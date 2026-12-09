@@ -27,7 +27,7 @@ const authValue = {
 };
 const CODE = 'cmc_abcdefghijklmnopqrstuv';
 const KEY = 'cm_agent_test_key';
-const CONFIRM = "The copy that's running now stops the moment you move it. If it's partway through a reply, the new copy answers that message again, so the pod may see two answers. Its memory and pods move with it. Sessions saved on the old computer don't.";
+const CONFIRM = "The copy that's running now loses access the moment you move it, and stops the next time it reaches Commonly. If it's partway through a reply, the new copy answers that message again, so the pod may see two answers. Its memory and pods move with it. Sessions saved on the old computer don't.";
 
 const placementIs = (placement) => axios.get.mockImplementation((url) => (url.includes('/agent-binding/placement')
   ? Promise.resolve({ data: placement })

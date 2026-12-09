@@ -105,9 +105,14 @@ export const revokeRuntimeCredentials = async (
  * where a mismatch would leave a copy behind, and a hash names one token.
  * The caller decides who may revoke; this only makes the revoke total.
  */
-export const revokeRuntimeTokenEverywhere = async (tokenHash: string): Promise<void> => {
+export const revokeRuntimeTokenEverywhere = async (
+  tokenHash: string,
+  // The reason its ledger row records, when this write is the one that ends
+  // it (a row backfilled since the caller's own reason-bearing write).
+  reason: RuntimeRevokedReason | null = null,
+): Promise<void> => {
   if (!tokenHash) return;
-  await revokeRuntimeCredentials([tokenHash]);
+  await revokeRuntimeCredentials([tokenHash], {}, reason);
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -294,9 +299,12 @@ const revokeRuntimeTokensRead = async (
   // next request is answered with that reason, never as merely invalid.
   if (reason) await revokeRuntimeCredentials(read.hashes, {}, reason);
   await tombstoneUnledgeredKeys(read.hashes, { reason, tombstoneOwner }, owner.agentUser?._id || read.agentUserId);
+  // With the reason again: an existing-key request can backfill an active
+  // ledger row for a pre-ledger key after the writes above looked for one,
+  // and that row is ended here, so it must say why too.
   for (const tokenHash of read.hashes) {
     // eslint-disable-next-line no-await-in-loop
-    await revokeRuntimeTokenEverywhere(tokenHash);
+    await revokeRuntimeTokenEverywhere(tokenHash, reason);
   }
   if (read.ledgerIds.length) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -589,6 +597,18 @@ const moveSeqOf = (move: AgentMoveFence): number => Number(move?.seq || 0);
 const moveHoldsAgent = (move: AgentMoveFence, issuer: any): boolean => {
   if (issuer?.moveSeq != null) return issuer.moveSeq !== moveSeqOf(move);
   return Boolean(move?.until && new Date(move.until).getTime() > Date.now());
+};
+
+/**
+ * F782: a forced rotation (the page's runtime-tokens route, a provision)
+ * revokes before it mints. While a move holds the agent the key there is the
+ * move's, so the rotation is refused before it ends anything, not only at its
+ * mint. Called after the rotation reads the keys it would end: a move that
+ * held the agent at that read still holds it here, and one that claims after
+ * it mints a key the read doesn't have.
+ */
+const refuseWhileMoving = async (agentUserId: unknown): Promise<void> => {
+  if (moveHoldsAgent(await readAgentMove(agentUserId), null)) throw new AgentMovingTokenRefused();
 };
 
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
@@ -978,6 +998,7 @@ module.exports = {
   MintAuthorityLost,
   TokenChangedDuringWrite,
   AgentMovingTokenRefused,
+  refuseWhileMoving,
   runsInProcess,
   issueRuntimeTokenForInstallation,
   issueUserTokenForInstallation,

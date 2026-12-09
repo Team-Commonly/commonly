@@ -274,7 +274,8 @@ describe('moving an agent to another seat (F782)', () => {
     await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
 
     const back = await AgentEvent.findById(held._id).lean();
-    expect(back).toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, deliveredAt: null, attempts: 1 }));
+    // Its attempt comes back with it: the old seat's claim answered nothing.
+    expect(back).toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, deliveredAt: null, attempts: 0 }));
     expect(back.releasedAt).toBeNull();
     expect((await AgentEvent.findById(inProcess._id).lean()).status).toBe('delivered');
     // At the requeue cap it stays for the sweep to retire, as the requeue leaves it.
@@ -499,6 +500,26 @@ describe('moving an agent to another seat (F782)', () => {
       expect((await User.findById(bot._id).lean()).botMetadata.machineId).toBe('machine-a');
       expect(lines).not.toHaveBeenCalled();
       expect((await AgentCredential.findOne({ tokenHash: hash(token) }).lean()).status).toBe('active');
+    });
+
+    // A hosted install on the older engine (the Durable Object) isn't
+    // in-process, but no computer's work list carries it either, so a move
+    // would revoke the worker's key and leave nothing to run it.
+    it('an agent Commonly hosts on its older engine', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Durable pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentInstallation.updateOne({ agentName: NAME, podId: room._id }, { $set: { 'config.runtime.runtimeType': 'hosted' } });
+      for (const body of [{ to: 'new' }, { to: 'machine', machineId: 'machine-b' }]) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await ownerPost(owner, body);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('in_process_agent_no_token');
+      }
+      await unchanged(bot, token, 'machine-a');
+      expect((await User.findById(bot._id).select('+agentMove').lean()).agentMove || null).toBeNull();
     });
 
     it('a move that read the agent before another move came and went', async () => {
@@ -864,6 +885,304 @@ describe('moving an agent to another seat (F782)', () => {
       const { bot } = await boundAgent(owner, a, [room]);
       await moving(bot, -1000);
       expect((await daemonPost(b, '/adopt')).body).toEqual(expect.objectContaining({ adopted: true }));
+    });
+
+    it('a mint that read the agent before a move came and went is taken back, though no move holds it now', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Came and went pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.updateOne({ tokenHash: hash(token) }, { $set: { status: 'revoked' } });
+      await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [], agentMove: { seq: 2, until: null } } });
+      const agentUser = await User.findById(bot._id);
+      const realSave = agentUser.save.bind(agentUser);
+      agentUser.save = async (...args) => {
+        // A whole move runs while the key is saved: its hold has already ended.
+        await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 3, until: null } } });
+        return realSave(...args);
+      };
+      await expect(issueRuntimeTokenForAgent(agentUser, 'seat', null, { ownerUserId: owner._id }))
+        .rejects.toMatchObject({ code: 'agent_moving' });
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(0);
+      expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
+    });
+
+    it('the page\'s forced rotation during a move ends no key: the move\'s key stays live', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Forced rotation pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      // The move has stored its key and still holds the agent.
+      await moving(bot);
+      const res = await request(app)
+        .post(`/api/registry/pods/${room._id}/agents/${NAME}/runtime-tokens`)
+        .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+        .send({ instanceId: 'default', force: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('agent_moving');
+      expect((await agentCall(token)).status).toBe(204);
+    });
+  });
+
+  describe('a move racing what comes after it', () => {
+    const daemonGet = (machine, path) => request(app)
+      .get(`/api/agent-binding${path}`)
+      .set('Authorization', `Bearer ${machine.daemonToken}`);
+
+    // A computer that ran the agent before keeps its record, and a daemon with
+    // a record starts the saved key unless told to refresh it. The move tells
+    // it, once, as the owner's reconnect does.
+    it('the computer it moves to is told to refresh a saved key, on the work list it adopts from', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const b = await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Saved key pod');
+      await boundAgent(owner, a, [room]);
+      await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+
+      const requested = (await daemonGet(b, '/assigned').expect(200)).body.agents.find((row) => row.agentName === NAME);
+      expect(requested.state).toBe('requested');
+      expect(requested.reconnectRequestedAt).toBeTruthy();
+      expect((await daemonPost(b, '/adopt')).body).toEqual(expect.objectContaining({ adopted: true }));
+      const bound = (await daemonGet(b, '/assigned').expect(200)).body.agents.find((row) => row.agentName === NAME);
+      expect(bound.state).toBe('bound');
+      // The same directive, so a daemon that applied it on adopt doesn't again.
+      expect(bound.reconnectRequestedAt).toBe(requested.reconnectRequestedAt);
+      const rotated = await daemonPost(b, '/runtime-token', { rotate: true });
+      expect(rotated.status).toBe(201);
+      expect((await agentCall(rotated.body.token)).status).toBe(204);
+      // Another computer's list never carries it.
+      expect((await daemonGet(a, '/assigned').expect(200)).body.agents.find((row) => row.agentName === NAME)).toBeUndefined();
+    });
+
+    it('a daemon rotation that stalls past its hold ends no key the next rotation made', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Rotation stall pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const realFind = AgentCredential.find.bind(AgentCredential);
+      let second;
+      let stalled = false;
+      jest.spyOn(AgentCredential, 'find').mockImplementation((filter, ...rest) => {
+        const query = realFind(filter, ...rest);
+        if (stalled || !(filter?.agentUserId && filter?.kind === 'runtime' && filter?.status === 'active')) return query;
+        stalled = true;
+        // The first rotation stalls just before it reads the keys: its hold
+        // lapses, and a second rotation on the same computer runs to the end.
+        return {
+          select: (...fields) => ({
+            lean: async () => {
+              await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.until': new Date(Date.now() - 1) } });
+              second = await daemonPost(a, '/runtime-token', { rotate: true });
+              return query.select(...fields).lean();
+            },
+          }),
+        };
+      });
+
+      const first = await daemonPost(a, '/runtime-token', { rotate: true });
+
+      expect(second.status).toBe(201);
+      expect(first.status).toBe(409);
+      expect(first.body.code).toBe('agent_moving');
+      expect((await agentCall(second.body.token)).status).toBe(204);
+    });
+
+    // A handover can land after the move's first owner check: the new owner's
+    // key, stored before the move reads the keys, must not be ended by it.
+    it('a move whose agent changed hands before it read the keys ends none of them', async () => {
+      process.env.BYO_CONNECT_CODE = '0';
+      const owner = await person();
+      const recipient = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Handover gap pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      const theirs = hash('cm_user_token_of_the_new_owner');
+      const realUpdateOne = User.updateOne.bind(User);
+      let landed = false;
+      jest.spyOn(User, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+        const written = await realUpdateOne(filter, update, ...rest);
+        const unbinds = update?.$set && 'botMetadata.machineId' in update.$set && filter?.['agentMove.seq'] != null;
+        if (unbinds && !landed) {
+          landed = true;
+          await realUpdateOne({ _id: bot._id }, {
+            $set: { 'botMetadata.ownerUserId': String(recipient._id), apiTokenHash: theirs, apiTokenLast4: 'ner1' },
+          });
+        }
+        return written;
+      });
+
+      const res = await ownerPost(owner, { to: 'new' });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('mint_authority_lost');
+      expect((await User.findById(bot._id).select('+apiTokenHash').lean()).apiTokenHash).toBe(theirs);
+      expect((await AgentCredential.findOne({ tokenHash: hash(token) }).lean()).status).toBe('active');
+    });
+
+    // Paused after its last hold check before the revoke: everything the next
+    // move made meanwhile (its key, a user token, its seat's delivery and its
+    // socket) is left as it is when the first move wakes.
+    it('a move paused after its last check before the revoke leaves the next move\'s seat alone', async () => {
+      process.env.BYO_CONNECT_CODE = '0';
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Paused after check pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await User.updateOne({ _id: bot._id }, { $set: { apiTokenHash: hash('cm_user_token_before'), apiTokenLast4: 'fore' } });
+      const after = hash('cm_user_token_after_the_snapshot');
+      const closed = jest.spyOn(agentWebSocketService, 'disconnectIdentity').mockImplementation(() => {});
+      const realExists = User.exists.bind(User);
+      let second;
+      let successorDelivery;
+      let closedBySecond = 0;
+      let paused = false;
+      jest.spyOn(User, 'exists').mockImplementation(async (filter, ...rest) => {
+        const found = await realExists(filter, ...rest);
+        if (paused || filter?.['agentMove.seq'] == null) return found;
+        paused = true;
+        await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.until': new Date(Date.now() - 1) } });
+        second = await ownerPost(owner, { to: 'new' });
+        closedBySecond = closed.mock.calls.length;
+        await User.updateOne({ _id: bot._id }, { $set: { apiTokenHash: after, apiTokenLast4: 'shot' } });
+        successorDelivery = await AgentEvent.create({
+          agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+          deliveredAt: new Date(), deliveryNonce: 'new-seat', attempts: 1, payload: {},
+        });
+        return found;
+      });
+
+      const first = await ownerPost(owner, { to: 'new' });
+
+      expect(second.status).toBe(200);
+      expect(first.status).toBe(409);
+      expect(first.body.code).toBe('move_in_progress');
+      expect((await agentCall(second.body.token)).status).toBe(204);
+      expect((await agentCall(token)).body.code).toBe('agent_moved');
+      expect((await User.findById(bot._id).select('+apiTokenHash').lean()).apiTokenHash).toBe(after);
+      expect(await AgentEvent.findById(successorDelivery._id).lean())
+        .toEqual(expect.objectContaining({ status: 'delivered', deliveryNonce: 'new-seat' }));
+      expect(closed.mock.calls.length).toBe(closedBySecond);
+    });
+
+    // The old seat's attempt is given back with its delivery, so a claim its
+    // in-flight poll lands after the move can't push the row to the cap.
+    it('a held event comes back with its attempt, so a late claim from the old seat still requeues', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Attempt pod');
+      await boundAgent(owner, a, [room]);
+      const held = await AgentEvent.create({
+        agentName: NAME, instanceId: 'default', podId: room._id, type: 'chat.mention', status: 'delivered',
+        deliveredAt: new Date(), deliveryNonce: 'old-seat', attempts: 2, payload: {},
+      });
+
+      await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+      expect(await AgentEvent.findById(held._id).lean()).toEqual(expect.objectContaining({ status: 'pending', attempts: 1 }));
+
+      // The old seat's poll passed its auth before the revoke and claims now.
+      await AgentEvent.updateOne({ _id: held._id }, {
+        $set: { status: 'delivered', deliveryNonce: 'late', deliveredAt: new Date(Date.now() - 30 * 60_000) },
+        $inc: { attempts: 1 },
+      });
+      await AgentEventService.garbageCollect();
+      const requeued = await AgentEvent.findById(held._id).lean();
+      expect(requeued.status).toBe('pending');
+      const claimed = await AgentEventService.list({ agentName: NAME, instanceId: 'default' });
+      expect(claimed.map((event) => String(event._id))).toContain(String(held._id));
+    });
+
+    // A key issued for a pre-ledger key while the move revokes it (the
+    // ledger row backfilled between the move's two looks) still says why.
+    it('a legacy key whose ledger row is backfilled during the revoke is still refused as moved', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Backfill pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.deleteOne({ tokenHash: hash(token) });
+      const read = await tokensModule.readIdentityTokens(NAME, 'default', { agentUserId: bot._id });
+      const realFind = AgentCredential.find.bind(AgentCredential);
+      let backfilled = false;
+      jest.spyOn(AgentCredential, 'find').mockImplementation((filter, ...rest) => {
+        if (!backfilled && filter?.tokenHash?.$in) {
+          backfilled = true;
+          return {
+            select: (...fields) => ({
+              lean: async () => {
+                await AgentCredential.create({
+                  tokenHash: hash(token), kind: 'runtime', ownerUserId: owner._id, agentUserId: bot._id, status: 'active',
+                });
+                return realFind(filter, ...rest).select(...fields).lean();
+              },
+            }),
+          };
+        }
+        return realFind(filter, ...rest);
+      });
+
+      await tokensModule.revokeIdentityTokensRead(read, { reason: 'agent_moved', tombstoneOwner: owner._id });
+
+      expect(backfilled).toBe(true);
+      const row = await AgentCredential.findOne({ tokenHash: hash(token) }).lean();
+      expect(row).toEqual(expect.objectContaining({ status: 'revoked', revokedReason: 'agent_moved' }));
+      expect((await agentCall(token)).body.code).toBe('agent_moved');
+    });
+
+    it('a stalled move to a new computer never replaces the next move\'s connect code', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Code fence pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      const realMint = codeService.mintConnectCode;
+      let second;
+      let stalled = false;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async (...args) => {
+        if (!stalled) {
+          stalled = true;
+          await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.until': new Date(Date.now() - 1) } });
+          second = await ownerPost(owner, { to: 'new' });
+        }
+        return realMint(...args);
+      });
+
+      const first = await ownerPost(owner, { to: 'new' });
+
+      expect(second.status).toBe(200);
+      expect(second.body.connectCode).toBeTruthy();
+      expect(first.status).toBe(409);
+      expect(first.body.code).toBe('move_in_progress');
+      expect(first.body.token).toBeUndefined();
+      const redeemed = await redeemConnectCode(second.body.connectCode);
+      expect(redeemed).toEqual(expect.objectContaining({ outcome: 'redeemed' }));
+      expect((await agentCall(redeemed.token)).status).toBe(204);
+    });
+
+    // A page mint that read the agent before the move claimed it can store its
+    // key after the move's read. Its own second look takes it back; the move
+    // ends it too, and makes its own, instead of answering "already moving".
+    it('a key another request stored mid-move doesn\'t stop the move to a new computer', async () => {
+      process.env.BYO_CONNECT_CODE = '0';
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Stray key pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const stray = `cm_agent_${'z'.repeat(40)}`;
+      const realRelease = AgentEventService.releaseHeldForMove.bind(AgentEventService);
+      jest.spyOn(AgentEventService, 'releaseHeldForMove').mockImplementationOnce(async (...args) => {
+        await AgentCredential.create({ tokenHash: hash(stray), kind: 'runtime', ownerUserId: owner._id, agentUserId: bot._id });
+        await User.updateOne({ _id: bot._id }, { $push: { agentRuntimeTokens: { tokenHash: hash(stray), label: 'page', createdAt: new Date() } } });
+        return realRelease(...args);
+      });
+
+      const res = await ownerPost(owner, { to: 'new' });
+
+      expect(res.status).toBe(200);
+      expect((await agentCall(res.body.token)).status).toBe(204);
+      expect((await agentCall(stray)).status).toBe(401);
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, kind: 'runtime', status: 'active' })).toBe(1);
     });
   });
 });

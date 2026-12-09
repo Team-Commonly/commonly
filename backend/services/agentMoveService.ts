@@ -32,6 +32,7 @@ import AgentEventService from './agentEventService';
 import { AGENT_MOVED } from './runtimeRevokeReasons';
 import { machineHasLiveAuthorization } from './machineService';
 import { installationIdentityFilterForNames, IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { KERNEL_RUN_RUNTIME_TYPES } from './configWriteGuard';
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 const User = require('../models/User');
@@ -124,19 +125,40 @@ const lostHold = () => new AgentMoveRefused(409, 'move_in_progress', 'This agent
 // person who started it, on either kind of move.
 const ownerChanged = () => new AgentMoveRefused(409, 'mint_authority_lost', 'This agent changed hands while it was moving, so it wasn\'t moved.');
 
-/** The new computer's connect code, when this instance issues them (F525). */
-const connectCodeFor = async (agentUserId: unknown, rawToken: string) => {
+/**
+ * The new computer's connect code, when this instance issues them (F525). It
+ * replaces only a code made before this move claimed the agent: a later one
+ * is a move that took over once this one's hold lapsed, and its code stays.
+ * Null with `superseded` when that is what stopped it.
+ */
+const connectCodeFor = async (agentUserId: unknown, rawToken: string, claimedAt: Date) => {
   if (process.env.BYO_CONNECT_CODE !== '1') return null;
   try {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { mintConnectCode } = require('./agentConnectCodeService');
-    return await mintConnectCode({ agentUserId, rawToken });
+    return await mintConnectCode({ agentUserId, rawToken, replacesOnlyBefore: claimedAt });
   } catch (error) {
+    if ((error as { code?: string }).code === 'connect_code_superseded') return { superseded: true as const };
     // The key itself still goes back; the page shows its key lines.
     console.warn('[agent-move] connect code mint failed:', (error as { code?: string }).code || (error as Error).message);
     return null;
   }
 };
+
+// Commonly runs it, on either hosted engine: a computer's work list never
+// carries a hosted or native install (routes/agentBinding.ts /assigned), so a
+// move would end its keys and leave nothing to run it. runsInProcess counts
+// only the in-process engine; a hosted install on the Durable Object isn't
+// in-process, and isn't the owner's to move either.
+const commonlyRunsIt = async (agentName: string, instanceId: string): Promise<boolean> => Boolean(
+  await AgentInstallation.exists({
+    ...installationIdentityFilterForNames(AgentIdentityService.identityNames(agentName), instanceId),
+    status: { $ne: 'uninstalled' },
+    'config.runtime.runtimeType': {
+      $regex: new RegExp(`^\\s*(${[...KERNEL_RUN_RUNTIME_TYPES].join('|')})\\s*$`, 'i'),
+    },
+  }).collation(IDENTITY_COLLATION),
+);
 
 const tellPods = async (agentUser: any, agentName: string, instanceId: string): Promise<number> => {
   // Every active row of the identity, read as revocation reads it: under each
@@ -191,7 +213,7 @@ export const moveAgentSeat = async ({
   const identity = { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId };
   const agentUser = await User.findOne(identity).select('+agentMove');
   if (!agentUser) throw new AgentMoveRefused(404, 'agent_not_found', 'Agent identity not found');
-  if (await runsInProcess(agentUser, null)) {
+  if (await runsInProcess(agentUser, null) || await commonlyRunsIt(agentName, instanceId)) {
     throw new AgentMoveRefused(409, 'in_process_agent_no_token', 'Commonly runs this agent, so it has no computer to move from.');
   }
 
@@ -209,9 +231,32 @@ export const moveAgentSeat = async ({
 
   // 1. Claim. Anything else holding the agent is a move (or a daemon mint)
   // under way.
+  // Taken before the claim, so it is never later than the stored claim time.
+  const claimedAt = new Date();
   const seq = await claimSeatHold(agentUser, to);
   if (seq === null) throw lostHold();
   const mine = { _id: agentUser._id, 'agentMove.seq': seq };
+  const stillMine = async () => Boolean(await User.exists(mine));
+
+  // 3. Revoke every key the agent holds, under each name it goes by, saying
+  // why. Only the keys read here, and only while the hold is still this
+  // move's: a move that stalled past its hold, while another took the agent
+  // and made a key, must not end that key. A key made after the read is never
+  // in it, however long the revoke waits after the checks.
+  const retireRead = async () => {
+    const read = await readIdentityTokens(agentName, instanceId, { agentUserId: agentUser._id });
+    // What the old seat holds, read with the keys and before the hold check:
+    // every delivery here was claimed before any move that takes over could
+    // claim, so handing back exactly these (by their nonces) never hands
+    // back a delivery the next seat claimed.
+    const held = await AgentEventService.heldForMove(agentName, instanceId);
+    if (!(await stillMine())) throw lostHold();
+    // F659: a handover that landed since the first owner check may have given
+    // the new owner a key before the read. The read then has it; stop first.
+    if (stillOwner && !(await stillOwner())) throw ownerChanged();
+    await revokeIdentityTokensRead(read, { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId });
+    return held;
+  };
 
   const result: MoveResult = { moved: true, to, podsTold: 0 };
   try {
@@ -221,13 +266,12 @@ export const moveAgentSeat = async ({
     const unbound = await User.updateOne(mine, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': null } });
     if (unbound.matchedCount !== 1) throw lostHold();
 
-    // 3. Revoke every key the agent holds, under each name it goes by, saying
-    // why. Only the keys read here, and only while the hold is still this
-    // move's: a move that stalled past its hold, while another took the agent
-    // and made a key, must not end that key.
-    const read = await readIdentityTokens(agentName, instanceId, { agentUserId: agentUser._id });
-    if (!(await User.exists(mine))) throw lostHold();
-    await revokeIdentityTokensRead(read, { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId });
+    // 3. (retireRead above.)
+    const held = await retireRead();
+    // A move that took over closed every socket the agent had when it ran;
+    // one opened since is that move's seat's. Sockets are by identity, not by
+    // key, so this one closes them only while the hold is still its own.
+    if (!(await stillMine())) throw lostHold();
     try {
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const agentWebSocketService = require('./agentWebSocketService');
@@ -238,13 +282,20 @@ export const moveAgentSeat = async ({
       console.warn('[agent-move] closing agent sockets failed:', (error as Error).message);
     }
 
-    // 4. What the old seat held goes back to pending now, not after the sweep.
-    await AgentEventService.releaseHeldForMove(agentName, instanceId);
+    // 4. What the old seat held goes back to pending now, not after the sweep:
+    // the deliveries read in step 3, each only while it is still that claim.
+    await AgentEventService.releaseHeldForMove(agentName, instanceId, held);
 
     // 5. The new seat, only while the agent is still theirs.
     if (stillOwner && !(await stillOwner())) throw ownerChanged();
     if (to === 'machine') {
-      const requested = await User.updateOne(mine, { $set: { 'botMetadata.requestedMachineId': target } });
+      // With a refresh directive, as the owner's reconnect sets: a computer
+      // that ran the agent before kept a record, whose key step 3 ended, and
+      // its daemon starts a saved key unless told to refresh it. It applies a
+      // directive once (it records which), keeping its adapter and settings.
+      const requested = await User.updateOne(mine, {
+        $set: { 'botMetadata.requestedMachineId': target, 'botMetadata.reconnectRequestedAt': new Date() },
+      });
       if (requested.matchedCount !== 1) throw lostHold();
       if (stillOwner && !(await stillOwner())) {
         // A handover landed after the check above: take the placement back,
@@ -258,10 +309,9 @@ export const moveAgentSeat = async ({
       }
       result.machineId = target;
     } else {
-      const forNew = await User.findById(agentUser._id);
       // The mint reads the rule again once the key is stored, and takes the
       // key back if the agent changed hands meanwhile.
-      const minted = await issueRuntimeTokenForAgent(forNew, 'Moved to a new computer', null, {
+      const mint = async () => issueRuntimeTokenForAgent(await User.findById(agentUser._id), 'Moved to a new computer', null, {
         ownerUserId, moveSeq: seq, ...(stillOwner ? { stillAuthorized: stillOwner } : {}),
       }).catch((error: { code?: string }) => {
         // Another move took the agent after this one's hold lapsed.
@@ -269,12 +319,25 @@ export const moveAgentSeat = async ({
         if (error?.code === 'mint_authority_lost') throw ownerChanged();
         throw error;
       });
+      let minted = await mint();
+      if (minted?.existing && await stillMine()) {
+        // A key stored after step 3's read while this move still holds the
+        // agent: a mint that read the agent before the move claimed it (that
+        // mint's own second look takes it back too). End it as step 3 does,
+        // and mint once more.
+        await retireRead();
+        minted = await mint();
+      }
       // A key already there was made by whatever took the agent after this
       // move's hold lapsed (another move to a new computer): not this move's.
       if (minted?.existing) throw lostHold();
       if (!minted?.token) throw new Error('The new key was not minted');
+      const code = await connectCodeFor(agentUser._id, minted.token, claimedAt);
+      // A newer move's code is there (it took over once this one's hold
+      // lapsed, and ended this move's key): this move set nothing up.
+      if (code && 'superseded' in code) throw lostHold();
+      if (!(await stillMine())) throw lostHold();
       result.token = minted.token;
-      const code = await connectCodeFor(agentUser._id, minted.token);
       if (code) {
         result.connectCode = code.code;
         result.connectCodeExpiresAt = code.expiresAt;

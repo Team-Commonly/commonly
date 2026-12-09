@@ -341,6 +341,13 @@ interface EnqueueOptions {
   deliveryMode?: 'wake' | 'digest';
 }
 
+/** A delivery a move reads to hand back (F782): which claim it was, and its attempts then. */
+export interface HeldForMove {
+  _id: unknown;
+  deliveryNonce: string | null;
+  attempts: number;
+}
+
 interface ListOptions {
   agentName: string;
   podId?: unknown;
@@ -3375,22 +3382,61 @@ class AgentEventService {
   // nonce cleared so the old seat can no longer ack it, and without a release
   // stamp (this is not the runner's hand-back). The same requeue cap applies;
   // a row at the cap stays for the sweep to retire with its line. In-process
-  // rows are never a seat's, so they are left alone. Returns how many moved.
-  static async releaseHeldForMove(agentName: string, instanceId: string): Promise<number> {
+  // rows are never a seat's, so they are left alone.
+  //
+  // In two steps, so a move hands back only what the old seat held: the move
+  // reads the deliveries (heldForMove) before it checks its hold is still its
+  // own, and releases exactly those, each only while it is still the same
+  // claim (its nonce). A delivery a later seat claimed, after another move
+  // took over, has its own nonce and is left alone.
+  static async heldForMove(agentName: string, instanceId: string): Promise<HeldForMove[]> {
+    const name = String(agentName || '').toLowerCase();
+    if (!name) return [];
+    const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
+    const rows = await AgentEvent.find({
+      agentName: name,
+      instanceId: String(instanceId || 'default'),
+      status: 'delivered',
+      inProcessQueued: { $ne: true },
+      $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
+    }).select('_id deliveryNonce attempts').lean() as Array<{ _id: unknown; deliveryNonce?: string | null; attempts?: number }>;
+    return rows.map((row) => ({
+      _id: row._id, deliveryNonce: row.deliveryNonce ?? null, attempts: Number(row.attempts) || 0,
+    }));
+  }
+
+  // The attempt the old seat's claim spent is given back too, as a turn handed
+  // back before it ran gets its attempt back (requeueInProcess): otherwise a
+  // claim the old seat's in-flight poll lands after the move can take a row
+  // released one short of the cap to it, and the sweep retires it unanswered
+  // instead of requeuing it to the new seat. Returns how many moved.
+  static async releaseHeldForMove(
+    agentName: string,
+    instanceId: string,
+    held?: HeldForMove[],
+  ): Promise<number> {
     const name = String(agentName || '').toLowerCase();
     if (!name) return 0;
-    const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
-    const result = await AgentEvent.updateMany(
-      {
-        agentName: name,
-        instanceId: String(instanceId || 'default'),
-        status: 'delivered',
-        inProcessQueued: { $ne: true },
-        $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
-      },
-      { $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null } },
-    ) as { modifiedCount?: number };
-    const moved = result?.modifiedCount || 0;
+    const rows = held ?? await this.heldForMove(name, instanceId);
+    let moved = 0;
+    for (const row of rows) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await AgentEvent.updateOne(
+        {
+          _id: row._id,
+          agentName: name,
+          instanceId: String(instanceId || 'default'),
+          status: 'delivered',
+          inProcessQueued: { $ne: true },
+          deliveryNonce: row.deliveryNonce ?? null,
+        },
+        {
+          $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null },
+          ...(row.attempts > 0 ? { $inc: { attempts: -1 } } : {}),
+        },
+      ) as { modifiedCount?: number };
+      moved += result?.modifiedCount || 0;
+    }
     if (moved > 0) notifyAgentEventWaiters(name, String(instanceId || 'default'));
     return moved;
   }

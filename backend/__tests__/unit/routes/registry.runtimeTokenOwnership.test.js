@@ -83,6 +83,8 @@ const mockIssueUser = jest.fn().mockResolvedValue({ token: 'cm_user_existing', s
 jest.mock('../../../routes/registry/tokens', () => ({
   normalizeScopes: jest.fn((s) => s || []),
   readRuntimeTokens: jest.fn().mockResolvedValue({ hashes: [], ledgerIds: [] }),
+  // F782: no move holds the agent in these cases.
+  refuseWhileMoving: jest.fn().mockResolvedValue(undefined),
   // The force paths revoke what they read, and go on with the documents it
   // loads again.
   revokeRuntimeTokensRead: async (owner, ...rest) => {
