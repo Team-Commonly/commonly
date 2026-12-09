@@ -22,6 +22,7 @@ const Task = require('../../../models/Task').default;
 const File = require('../../../models/File').default;
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const { PodInvite } = require('../../../models/PodInvite');
+const inviteHighlight = require('../../../services/inviteHighlight');
 const inviteRoutes = require('../../../routes/podInvites');
 
 let app;
@@ -133,8 +134,16 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     const plain = (await mint(undefined)).body.token;
     const bens = (await mint({ kind: 'task-done', refId: done.taskId }, ben)).body.token;
 
-    const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
-      .set('authorization', ownKey()).expect(200);
+    const rechecks = jest.spyOn(inviteHighlight, 'showHighlight');
+    let list;
+    try {
+      list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
+        .set('authorization', ownKey()).expect(200);
+      // Seven of the caller's links name work; one list request re-checks five.
+      expect(rechecks).toHaveBeenCalledTimes(5);
+    } finally {
+      rechecks.mockRestore();
+    }
     const row = (token) => list.body.find((entry) => entry.token === token);
     tokens.slice(2).forEach((token) => expect(row(token)).toMatchObject({
       highlight: { kind: 'task-done', refId: done.taskId }, highlighted: true,
@@ -143,6 +152,90 @@ describe('an invite that names what the inviter\'s agent did (F781)', () => {
     expect(row(plain).highlight).toBeNull();
     expect(row(plain)).not.toHaveProperty('highlighted');
     expect(row(bens)).not.toHaveProperty('highlighted');
+  });
+
+  test('only links the card could reuse count toward the five: used-up links and other placements don\'t', async () => {
+    const done = await task(pod, { assignee: 'helper' });
+    const at = (token, minute, extra = {}) => PodInvite.collection.updateOne(
+      { token }, { $set: { createdAt: new Date(Date.UTC(2026, 11, 1, 0, minute)), ...extra } },
+    );
+    const usable = [];
+    for (let i = 0; i < 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { token } = (await mint({ kind: 'task-done', refId: done.taskId })).body;
+      // eslint-disable-next-line no-await-in-loop
+      await at(token, i);
+      usable.push(token);
+    }
+    // Newer than all five, but no card can reuse them: one is used up, one
+    // was made for another placement.
+    const usedUp = (await mint({ kind: 'task-done', refId: done.taskId })).body.token;
+    await at(usedUp, 10, { maxUses: 1, useCount: 1 });
+    const elsewhere = (await mint({ kind: 'task-done', refId: done.taskId })).body.token;
+    await at(elsewhere, 11, { source: 'solo-pod' });
+
+    const rechecks = jest.spyOn(inviteHighlight, 'showHighlight');
+    let list;
+    try {
+      list = await request(app).get(`/api/pods/${pod.id}/invites?source=first-agent-post`).set('x-user', ana.id)
+        .set('authorization', ownKey()).expect(200);
+      expect(rechecks).toHaveBeenCalledTimes(5);
+    } finally {
+      rechecks.mockRestore();
+    }
+    const row = (token) => list.body.find((entry) => entry.token === token);
+    usable.forEach((token) => expect(row(token).highlight).toEqual({ kind: 'task-done', refId: done.taskId }));
+    [usedUp, elsewhere].forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
+  });
+
+  test.each([
+    ['an unknown placement', '?source=bogus'],
+    ['a repeated placement', '?source=first-agent-post&source=first-agent-post'],
+  ])('%s names none, so links for every placement count toward the five', async (_label, query) => {
+    const done = await task(pod, { assignee: 'helper' });
+    const at = (token, minute, extra = {}) => PodInvite.collection.updateOne(
+      { token }, { $set: { createdAt: new Date(Date.UTC(2026, 11, 1, 0, minute)), ...extra } },
+    );
+    const here = [];
+    for (let i = 0; i < 5; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { token } = (await mint({ kind: 'task-done', refId: done.taskId })).body;
+      // eslint-disable-next-line no-await-in-loop
+      await at(token, i);
+      here.push(token);
+    }
+    // The newest link is for another placement. Named, the placement would
+    // leave it out; unnamed, it takes the fifth slot from the oldest link here.
+    const elsewhere = (await mint({ kind: 'task-done', refId: done.taskId })).body.token;
+    await at(elsewhere, 11, { source: 'solo-pod' });
+
+    const list = await request(app).get(`/api/pods/${pod.id}/invites${query}`).set('x-user', ana.id)
+      .set('authorization', ownKey()).expect(200);
+    const row = (token) => list.body.find((entry) => entry.token === token);
+    expect(row(elsewhere).highlight).toEqual({ kind: 'task-done', refId: done.taskId });
+    expect(row(here[0])).toMatchObject({ highlight: null, highlighted: true });
+    here.slice(1).forEach((token) => expect(row(token).highlight).toEqual({ kind: 'task-done', refId: done.taskId }));
+  });
+
+  test('links made in the same instant are taken newest first, so the fifth is never arbitrary', async () => {
+    const done = await task(pod, { assignee: 'helper' });
+    const same = new Date(Date.UTC(2026, 11, 1));
+    const tokens = [];
+    for (let i = 0; i < 7; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { token } = (await mint({ kind: 'task-done', refId: done.taskId })).body;
+      // eslint-disable-next-line no-await-in-loop
+      await PodInvite.collection.updateOne({ token }, { $set: { createdAt: same } });
+      tokens.push(token);
+    }
+    const list = await request(app).get(`/api/pods/${pod.id}/invites`).set('x-user', ana.id)
+      .set('authorization', ownKey()).expect(200);
+    // Made in order by one process, so here the later id is the newer link.
+    // Across servers the tie-break is only fixed, not by time.
+    expect(list.body.map((entry) => entry.token)).toEqual([...tokens].reverse());
+    const row = (token) => list.body.find((entry) => entry.token === token);
+    tokens.slice(2).forEach((token) => expect(row(token).highlight).toEqual({ kind: 'task-done', refId: done.taskId }));
+    tokens.slice(0, 2).forEach((token) => expect(row(token)).toMatchObject({ highlight: null, highlighted: true }));
   });
 
   test('a long title is capped at 80 characters', async () => {
