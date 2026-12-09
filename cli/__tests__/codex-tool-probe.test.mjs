@@ -58,18 +58,20 @@ const post = async (env, body) => {
  * A turn the way Codex runs one: it offers `tools`, and when the model calls
  * `exec`, it runs the script and sends back what `nested` lists.
  */
-const fakeCodex = ({ tools, nested = null, answer = true } = {}) => jest.fn(async ({ env }) => {
+const fakeCodex = ({
+  tools, nested = null, answer = true, output = null,
+} = {}) => jest.fn(async ({ env }) => {
   const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] });
   const call = items.find((item) => item.type === 'custom_tool_call' && item.name === 'exec');
   if (!call || !answer) return;
   await post(env, {
     model: 'm',
     tools,
-    input: [call, {
+    input: [call, ...(answer === 'no-output' ? [] : [{
       type: 'custom_tool_call_output',
       call_id: call.call_id,
-      output: [{ type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: JSON.stringify(nested) }],
-    }],
+      output: output ?? [{ type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: JSON.stringify(nested) }],
+    }])],
   });
 });
 
@@ -208,13 +210,34 @@ describe('readOfferedTools', () => {
     ['a turn that never asks the model', async () => {}, /Codex sent no request/],
     ['exec offered, its tools never listed', fakeCodex({
       tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: false,
-    }), /tools nested under exec could not be listed/],
+    }), /tools nested under exec could not be listed: Codex sent nothing after asking exec to list them/],
+    ['exec answered without its output', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: 'no-output',
+    }), /could not be listed: Codex answered without the listing's output/],
+    ['exec printed no list', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }],
+      output: [{ type: 'input_text', text: 'Script failed:\n  ReferenceError: tools is not defined' }],
+    }), /could not be listed: the listing printed "Script failed: ReferenceError: tools is not defined"/],
+    ['exec printed nothing', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], output: '',
+    }), /could not be listed: the listing printed nothing/],
   ])('%s is a failed check, not an empty list', async (_name, runTurn, why) => {
     const error = await readOfferedTools({ runTurn, version: '0.170.0', model: 'gpt-6-astra' }).catch((e) => e);
     expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
     expect(error.unmeasuredTools).toEqual([]);
     expect(error.message).toMatch(why);
     expect(error.message).toContain('Codex 0.170.0');
+  });
+
+  test('a listing that failed carries the top-level tools, and quotes at most 300 characters', async () => {
+    const runTurn = fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec'), fn('wait'), fn(STUB_TOOL_FLAT)] }],
+      output: 'x'.repeat(400),
+    });
+    const error = await readOfferedTools({ runTurn, version: '0.170.0', model: 'gpt-6-astra' }).catch((e) => e);
+    expect(error.offered).toEqual(['exec', 'wait']);
+    expect(error.message).toContain(`printed "${'x'.repeat(300)}"`);
+    expect(error.message).not.toContain('x'.repeat(301));
   });
 
   // A failed setup is a check that couldn't run, so it is retried as runtime.

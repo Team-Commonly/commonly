@@ -314,8 +314,13 @@ const runSmoke = async (root) => {
           throw stopped;
         },
       }).then(() => null, (error) => error);
-      console.log(`${model}: offered ${JSON.stringify(seen.offered)}`
-        + `${seen.refused ? `, refused for ${JSON.stringify(seen.refused)}` : ', passes'}`);
+      if (seen.readError) {
+        console.log(`${model}: not read (top-level tools ${JSON.stringify(seen.readError.offered ?? null)}): `
+          + `${seen.readError.message}`);
+      } else {
+        console.log(`${model}: offered ${JSON.stringify(seen.offered)}`
+          + `${seen.refused ? `, refused for ${JSON.stringify(seen.refused)}` : ', passes'}`);
+      }
       if (outcome !== stopped) {
         fail(`${model}: the check did not finish: ${outcome?.message || 'the turn ran past it'}`
           + ' (a seat on this model would be refused on every turn)');

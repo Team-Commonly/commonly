@@ -92,6 +92,20 @@ process.stdin.on('data', (data) => {
 
 const builtIn = (names) => names.filter((name) => !name.includes(PROBE_MCP_TOOL));
 
+// How far the `exec` listing got, for the log of a check that couldn't read it.
+// What it printed is the stub's own script running, so it holds no secret.
+const listingOutcome = (requests, listed) => {
+  if (requests.length < 2) return 'Codex sent nothing after asking exec to list them';
+  if (!listed) return 'Codex answered without the listing\'s output';
+  const text = (Array.isArray(listed.output) ? listed.output : [listed.output])
+    .map((part) => (typeof part === 'string' ? part : part?.text))
+    .filter((part) => typeof part === 'string')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `the listing printed ${text ? JSON.stringify(text.slice(0, 300)) : 'nothing'}`;
+};
+
 /** Every tool name a Responses request offers, with namespaces as `ns.name`. */
 export const offeredToolNames = (body) => {
   const name = (tool) => (tool?.type === 'namespace'
@@ -349,7 +363,12 @@ export const readOfferedTools = async ({
       .flatMap((body) => body?.input || [])
       .find((item) => item?.call_id === LIST_CALL_ID && /output/.test(String(item?.type)));
     const nested = listed ? nestedToolNames(listed.output) : null;
-    if (!nested) throw probeFailure(version, model, 'the tools nested under exec could not be listed');
+    if (!nested) {
+      throw Object.assign(
+        probeFailure(version, model, `the tools nested under exec could not be listed: ${listingOutcome(stub.requests, listed)}`),
+        { offered: builtIn(top) },
+      );
+    }
     return builtIn([...top, ...nested]);
   } finally {
     // A close that fails must not replace the turn's own outcome, nor skip the rm.
