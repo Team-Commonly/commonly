@@ -550,6 +550,58 @@ describe('V2Thread agent delivery hint', () => {
     }
   });
 
+  test('two agents sharing an instance name: the hint names the listening one by a handle that reaches it', async () => {
+    // claude/ops listens; codex/ops never connected and wins the shared @ops.
+    // The pick is per install, so the handle must be the listening install's own.
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', state: 'listening', isOwner: true },
+        { agentName: 'codex', instanceId: 'ops', displayName: 'Ops', state: 'never-connected', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 2 }),
+        jest.fn(),
+        { agents: [
+          { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['claude-ops'] },
+          { agentName: 'codex', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['ops', 'codex-ops'] },
+        ] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      await screen.findByText(/isn.t connected yet/);
+
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent('@claude-ops');
+      expect(hint).not.toHaveTextContent(/@ops\b/);
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
+  test('a lone install keeps its instance name as the handle', async () => {
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', state: 'listening', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 1 }),
+        jest.fn(),
+        { agents: [{ agentName: 'claude', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['ops', 'claude-ops'] }] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent(/@ops\b/);
+      expect(hint).not.toHaveTextContent('@claude-ops');
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
   test('stays hidden when every agent in the pod was woken', async () => {
     const sendSpy = jest.fn();
     renderHarness(

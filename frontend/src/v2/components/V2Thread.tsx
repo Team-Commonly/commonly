@@ -2461,20 +2461,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           : undefined;
         const wokenAgent = unwokenAgent ? agents.find(isWoken) : undefined;
         const exampleAgent = anyWoken ? unwokenAgent : agents.find(canAnswer);
-        // Same handle rule as the typeahead: human-chosen instanceId is the
-        // identity and stays; an opaque per-user token must never be the
-        // suggested handle ("Try @u3f9c2a1b7d") — persona displayName slug
-        // first (@scout), then agentName.
-        const rawMentionHandle = exampleAgent?.instanceId
-          && exampleAgent.instanceId.toLowerCase() !== 'default'
-          && !isOpaqueInstanceToken(exampleAgent.instanceId)
-          ? exampleAgent.instanceId
-          : (slugifyAgentHandle(exampleAgent?.displayName || exampleAgent?.profile?.displayName)
-            || exampleAgent?.agentName);
-        // F607: beside a sibling install the default's bare name can wake the
-        // sibling, so the hint suggests its explicit handle.
-        const mentionHandle = (exampleAgent && mentionHandleFor(exampleAgent, agents))
-          || normalizeAgentSegment(rawMentionHandle);
+        // The handle the typeahead inserts for that install: a human-chosen
+        // instanceId or the display slug, never an opaque per-user token, and,
+        // when another install claims the same key (claude/ops beside
+        // codex/ops, or a default beside its sibling, F607), the key the
+        // server routes to this install alone. The pick above is per install,
+        // so a shared handle could name one agent and wake the other.
+        const mentionHandle = exampleAgent ? agentMentionValues(exampleAgent, agents).value : '';
         if (
           delivery
           && delivery.enqueued === 0

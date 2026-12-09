@@ -25,11 +25,11 @@ to miss, because nothing about the mention itself names the installer.
   migration finished): no `AgentRun` is stamped and the per-person ceiling
   doesn't apply. The hosted turn meter counts the whole identity's
   acknowledged events for the day against the plan of whoever installed the
-  row the agent's key authenticates as (`req.agentInstallation`, not the
-  pod's row; `hostedCapsForOwner(installedBy).turnsPerDay`, checked in the
-  runtime events read). Once it is spent the agent gets no events until the
-  UTC reset, so a teammate's ask still uses one of that person's hosted
-  turns.
+  row the agent's key authenticates as (`req.agentInstallation`, not
+  necessarily the pod's row; `hostedCapsForOwner(installedBy).turnsPerDay`,
+  checked in the runtime events read). Once it is spent the agent gets no
+  events until the UTC reset, so a teammate's ask still uses one of that
+  person's hosted turns.
 - **BYO and push-webhook agents** run on the owner's own setup: their machine,
   server or provider key. Commonly counts no turns for them.
 - **Other runtimes** (legacy moltbot and the like): no claim is made.
@@ -68,8 +68,8 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
   run is stamped with that row and their turns are the ones spent. On the
   Durable Object engine the meter belongs to the row the key authenticates
   as, and an own-setup agent runs on its owner's setup, so `owner` is left
-  off and the copy says "its owner". Such a row never counts as self-installed, even when
-  the mentioner was an agent.
+  off and the copy says "its owner". Such a row never counts as
+  self-installed, even when the mentioner was an agent.
 - **No count of the owner's remaining turns ever goes to someone else.**
 - `approvesFirst` mirrors [ask-before-others](./ask-before-others.md):
   `approverFor` is asked with the viewer as the asker. A failed owner read
