@@ -27,6 +27,7 @@ const {
   identityHoldsRuntimeToken,
   ownsIdentityCountingPaused,
   ownsRuntimeIdentity,
+  pauseIdentityOlderRows,
   relabelIdentityDmRows,
   setIdentityDmRowsStatus,
   takeBackInstallation,
@@ -535,6 +536,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (rowsToRestore.length && await holdsToken()) {
         await Promise.all(rowsToRestore.map(({ key, previous }: any) => takeBackInstallation(key, previous)));
         return refuseTokenHeld();
+      }
+      // The rows above are read by the exact id, so an older row of this agent
+      // in the same pod would stay active and keep answering there.
+      if (status === 'paused') {
+        await pauseIdentityOlderRows(name.toLowerCase(), normalizedInstanceId, writablePodIds,
+          isInstanceAdmin ? undefined : userId);
       }
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);

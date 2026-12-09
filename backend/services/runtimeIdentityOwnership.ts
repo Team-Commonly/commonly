@@ -394,6 +394,38 @@ export const setIdentityDmRowsStatus = async (
   return settled.map((row) => row.podId);
 };
 
+/**
+ * Pause the agent's rows in an older shape in the pods where a write just paused
+ * its own row: a default row stored with no instance id, or an id stored in
+ * another case. The write reads its rows by the exact id, so without this an
+ * older row stays active, mentions still reach it (they go to every active row
+ * in a pod) and runtime auth still accepts it, so the paused agent answers
+ * there. `installedBy`, when given, limits it to rows that person installed, as
+ * the write itself is limited. A resume doesn't bring these rows back: the
+ * agent's own row is the one delivery reads, and the older row was only ever a
+ * leftover beside it. Returns how many rows it paused.
+ */
+export const pauseIdentityOlderRows = async (
+  agentName: string, instanceId: string, podIds: unknown[], installedBy?: unknown,
+): Promise<number> => {
+  if (!podIds.length) return 0;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentInstallation } = require('../models/AgentRegistry');
+  const rows: Array<{ _id: unknown; instanceId?: string | null }> = await AgentInstallation.find({
+    ...installationIdentityFilter(agentName, instanceId),
+    podId: { $in: podIds },
+    status: 'active',
+    ...(installedBy ? { installedBy: { $eq: installedBy } } : {}),
+  }).collation(RUNTIME_INSTALLATION_COLLATION).select('_id instanceId').lean();
+  const older = rows.filter((row) => row.instanceId !== instanceId);
+  if (!older.length) return 0;
+  const { modifiedCount } = await AgentInstallation.updateMany(
+    { _id: { $in: older.map((row) => row._id) }, status: 'active' },
+    { $set: { status: 'paused' } },
+  );
+  return modifiedCount;
+};
+
 /** Paused and nothing running: a DM opened now shouldn't be what wakes the agent. */
 export const identityIsPaused = async (agentName: string, instanceId: string): Promise<boolean> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require

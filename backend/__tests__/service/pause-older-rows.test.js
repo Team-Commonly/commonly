@@ -1,0 +1,116 @@
+// Pausing an agent in a pod reaches its rows there in an older shape (F795).
+// The status write reads its rows by the exact instance id, while mentions go
+// to every active row in a pod and runtime auth accepts the older shapes, so an
+// older row left active kept a paused agent answering. Real mongod, through the
+// real route, because every claim here is about which rows the write reaches.
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const agentConfig = require('../../routes/registry/agent-config');
+
+const SECRET = 'pause-older-rows-test';
+const NAME = 'older-rows-agent';
+const LONG_AGO = Math.floor(new Date('2025-01-01T00:00:00Z').getTime() / 1000);
+
+describe('pausing an agent reaches its older rows in the same pod', () => {
+  let app; let owner; let other; let admin; let pods;
+  let seconds = 0;
+
+  const bearer = (user) => `Bearer ${jwt.sign({ id: String(user._id) }, SECRET)}`;
+  const setStatus = (user, podId, status) => request(app).patch(`/api/registry/pods/${podId}/agents/${NAME}`)
+    .set('Authorization', bearer(user)).send({ status });
+  const own = (podId) => ({
+    agentName: NAME, instanceId: 'default', podId, version: '1', installedBy: owner._id,
+    config: new Map([['runtime', { runtimeType: 'wrapper' }]]),
+  });
+  // Written straight to the collection, as rows from before the current
+  // shape were: no instance id at all, or one stored in another case.
+  const older = (podId, installedBy, extra = {}) => AgentInstallation.collection.insertOne({
+    _id: mongoose.Types.ObjectId.createFromTime(LONG_AGO + (seconds += 1)),
+    agentName: NAME, podId, version: '1', installedBy, status: 'active', config: {}, ...extra,
+  });
+  const statuses = async (podId) => (await AgentInstallation.find({ agentName: NAME, podId }).sort({ _id: 1 }).lean())
+    .map((row) => [row.instanceId === undefined ? '(none)' : row.instanceId, row.status]);
+
+  beforeAll(async () => {
+    process.env.JWT_SECRET = SECRET;
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', agentConfig);
+    owner = await User.create({ username: 'older-rows-owner', email: 'older-rows-owner@test.com', password: 'password123' });
+    other = await User.create({ username: 'older-rows-other', email: 'older-rows-other@test.com', password: 'password123' });
+    admin = await User.create({
+      username: 'older-rows-admin', email: 'older-rows-admin@test.com', password: 'password123', role: 'admin',
+    });
+  });
+
+  afterAll(async () => closeMongoDb());
+
+  beforeEach(async () => {
+    await AgentInstallation.deleteMany({ agentName: NAME });
+    await Pod.deleteMany({ name: /^Older rows / });
+    const members = [owner._id, other._id];
+    pods = {};
+    for (const key of ['noId', 'cased', 'theirs', 'olderOnly', 'errored']) {
+      // eslint-disable-next-line no-await-in-loop
+      pods[key] = await Pod.create({ name: `Older rows ${key}`, type: 'chat', createdBy: owner._id, members });
+    }
+    await AgentInstallation.create([
+      own(pods.noId._id), own(pods.cased._id), own(pods.theirs._id), own(pods.errored._id),
+      { ...own(pods.noId._id), instanceId: 'second' },
+    ]);
+    await older(pods.noId._id, owner._id);
+    await older(pods.cased._id, owner._id, { instanceId: 'Default' });
+    await older(pods.theirs._id, other._id);
+    await older(pods.olderOnly._id, owner._id);
+    await older(pods.errored._id, owner._id, { status: 'error' });
+  });
+
+  it('pauses the owner\'s older rows in every pod the pause reaches, and nothing else', async () => {
+    const res = await setStatus(owner, pods.noId._id, 'paused');
+    expect(res.status).toBe(200);
+    expect(res.body.updatedPods).toBe(4);
+
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'paused'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'paused'], ['default', 'paused']]);
+    // Another person's row is theirs: the owner's write is limited to rows the
+    // owner installed, here as everywhere else.
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'paused']]);
+    // A pod the write doesn't reach (no row of the agent's own there), and a
+    // row that isn't running, stay as they were.
+    expect(await statuses(pods.olderOnly._id)).toEqual([['(none)', 'active']]);
+    expect(await statuses(pods.errored._id)).toEqual([['(none)', 'error'], ['default', 'paused']]);
+
+    // Runtime auth reads the older shapes, so nothing active is left for it in
+    // the paused pods.
+    const stillActive = await AgentInstallation.find({
+      agentName: NAME, podId: { $in: [pods.noId._id, pods.cased._id] },
+      $or: [{ instanceId: 'default' }, { instanceId: null }], status: 'active',
+    }).collation({ locale: 'en', strength: 2 }).lean();
+    expect(stillActive).toEqual([]);
+  });
+
+  it('leaves the older rows paused on resume, with the agent\'s own row back', async () => {
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
+
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'active'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'paused'], ['default', 'active']]);
+    // The pod's one row for writes is the running one again.
+    const row = await AgentInstallation.rowInPod(NAME, pods.noId._id);
+    expect(row.instanceId).toBe('default');
+    expect(row.status).toBe('active');
+  });
+
+  it('pauses another person\'s older row for an instance admin', async () => {
+    const res = await setStatus(admin, pods.theirs._id, 'paused');
+    expect(res.status).toBe(200);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'paused'], ['default', 'paused']]);
+  });
+});
