@@ -32,6 +32,17 @@ import { Types } from 'mongoose';
 const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const RoomGrant = require('../models/RoomGrant');
+
+/**
+ * Where a runtime puts its wake reference, as `<eventId>:<deliveryId>`: this
+ * header on a CAP post and on the broker's push and gh routes, and this key
+ * in `params._meta` on a broker MCP tool call. Never in a body or in a tool's
+ * arguments, which reach the vendor and the call's digest.
+ */
+export const WAKE_HEADER = 'x-commonly-wake';
+export const WAKE_META_KEY = 'commonly/wake';
 
 export interface WakeReference {
   eventId: string;
@@ -113,7 +124,67 @@ export const wakeMessageId = async (
   }
 };
 
-export default { parseWakeReference, wakeMessageId, PERSON_WOKEN_EVENT_TYPES };
+/**
+ * The pod a broker grant acts in: its target pod, or the pod a seat grant is
+ * bound to for a task. A seat grant bound to nothing has no pod, so no one is
+ * named on its calls.
+ */
+const grantPodId = async (grantId: string): Promise<string | null> => {
+  const grant = await RoomGrant.findOne({ grantId }).select('target binding').lean() as {
+    target?: { kind?: string; id?: unknown }; binding?: { podId?: unknown } | null;
+  } | null;
+  if (!grant) return null;
+  if (grant.target?.kind === 'pod' && grant.target.id) return String(grant.target.id);
+  return grant.binding?.podId ? String(grant.binding.podId) : null;
+};
+
+/**
+ * The wake reference a request carries. A spawn credential minted for one turn
+ * holds that turn's (`turnWake`, named at the mint), and it wins: every call
+ * the turn's tools make with it, through any adapter or transport, names the
+ * turn's wake with nothing to pass along. Otherwise what the caller presented
+ * (the header, or `_meta` on an MCP call). It is only a reference: whoever
+ * uses it still verifies it.
+ */
+export const wakeFor = (
+  credential: { turnWake?: unknown } | null | undefined,
+  presented: unknown,
+): unknown => {
+  const bound = credential?.turnWake;
+  return typeof bound === 'string' && bound ? bound : (presented ?? null);
+};
+
+/**
+ * F756: the person a seat's broker call acts for, from the wake reference it
+ * sent (`BrokerCallInput.onBehalfOfUserId`). It is named only when the
+ * delivery woke the agent in the pod the grant acts in, by the rule a post
+ * uses (messageActorService.personWhoAsked), so a call on one pod's grant
+ * never names someone who asked in another. It decides nothing: the grant and
+ * the connection owner still decide the call. Null when there's no reference
+ * or it doesn't verify; never throws.
+ */
+export const askerForGrantCall = async (
+  raw: unknown,
+  caller: { grantId: string; agentUserId: string; agentName: string; instanceId?: string | null },
+): Promise<string | null> => {
+  if (raw == null || raw === '') return null;
+  try {
+    const podId = await grantPodId(caller.grantId);
+    if (!podId) return null;
+    const messageId = await wakeMessageId(raw, { agentName: caller.agentName, instanceId: caller.instanceId, podId });
+    if (!messageId) return null;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { personWhoAsked } = require('./messageActorService');
+    return await personWhoAsked(podId, String(caller.agentUserId), messageId) as string | null;
+  } catch (error) {
+    console.warn('[wake-reference] asker read failed; recording the owner only:', (error as Error).message);
+    return null;
+  }
+};
+
+export default {
+  parseWakeReference, wakeMessageId, wakeFor, askerForGrantCall, PERSON_WOKEN_EVENT_TYPES, WAKE_HEADER, WAKE_META_KEY,
+};
 
 // CJS compat: let require() return the default export directly
 module.exports = exports.default; Object.assign(module.exports, exports);

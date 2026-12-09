@@ -10,10 +10,23 @@ const mongoose = require('mongoose');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: () => {} }) }) }));
+// The author of the woken message, as the PG message store reports it.
+const mockFindAuthor = jest.fn();
+jest.mock('../../models/pg/Message', () => ({
+  resolveId: async (id) => String(id),
+  findAuthor: (...args) => mockFindAuthor(...args),
+}));
 
 const AgentEvent = require('../../models/AgentEvent');
+const Pod = require('../../models/Pod');
+const RoomGrant = require('../../models/RoomGrant');
+const User = require('../../models/User');
 const AgentEventService = require('../../services/agentEventService');
-const { parseWakeReference, wakeMessageId } = require('../../services/wakeReferenceService');
+const AgentCredential = require('../../models/AgentCredential').default;
+const { mintSpawnCredential } = require('../../services/spawnCredentialService');
+const {
+  askerForGrantCall, parseWakeReference, wakeFor, wakeMessageId,
+} = require('../../services/wakeReferenceService');
 
 jest.setTimeout(30_000);
 
@@ -49,6 +62,30 @@ describe('a wake reference names the message that woke the turn (F756)', () => {
     expect(await wakeMessageId(reference, caller)).toBe(messageId);
     // The string form a header carries.
     expect(await wakeMessageId(`${reference.eventId}:${reference.deliveryId}`, caller)).toBe(messageId);
+  });
+
+  // The turn's spawn credential carries its wake from the mint, so its tools
+  // name it with no header. The binding lasts exactly as long as the delivery.
+  test('a turn\'s spawn credential holds its wake until the ack', async () => {
+    const { reference } = await claimed();
+    const seat = await AgentCredential.create({
+      tokenHash: 'seat-hash', kind: 'runtime', ownerUserId: new mongoose.Types.ObjectId(),
+      agentUserId: new mongoose.Types.ObjectId(), scopes: [],
+    });
+    const minted = await mintSpawnCredential({
+      seat: seat.toObject(), spawnId: `scout:${reference.eventId}`, wake: `${reference.eventId}:${reference.deliveryId}`,
+    });
+    expect(minted.ok).toBe(true);
+    const child = await AgentCredential.findById(minted.credentialId).lean();
+    expect(await wakeMessageId(wakeFor(child, null), caller)).toBe(messageId);
+    // A header naming something else doesn't move it.
+    expect(wakeFor(child, 'something-else')).toBe(child.turnWake);
+
+    await AgentEventService.acknowledge(reference.eventId, 'scout', 'default', null, reference.deliveryId);
+    expect(await wakeMessageId(wakeFor(child, null), caller)).toBeNull();
+    // A seat row has no bound wake: what was presented is used.
+    expect(wakeFor(seat.toObject(), 'presented')).toBe('presented');
+    expect(wakeFor(null, undefined)).toBeNull();
   });
 
   test('the ack ends it: an old wake can\'t name its person on a later call', async () => {
@@ -109,5 +146,95 @@ describe('a wake reference names the message that woke the turn (F756)', () => {
     const { reference } = await claimed();
     jest.spyOn(AgentEvent, 'findOne').mockImplementation(() => { throw new Error('read failed'); });
     await expect(wakeMessageId(reference, caller)).resolves.toBeNull();
+  });
+});
+
+describe('a seat\'s broker call names who asked only in its grant\'s pod (F756)', () => {
+  let sam;
+  let agent;
+  let podId;
+  let otherPod;
+
+  const user = (name, extra = {}) => User.create({
+    username: `${name}-${new mongoose.Types.ObjectId()}`,
+    email: `${name}-${new mongoose.Types.ObjectId()}@test.com`,
+    password: 'Password123!',
+    ...extra,
+  });
+  const grant = (over = {}) => RoomGrant.create({
+    grantId: `grant_${new mongoose.Types.ObjectId()}`,
+    connectionId: 'conn-1',
+    installationId: 'conn-1',
+    target: { kind: 'pod', id: String(podId) },
+    tools: ['github.list_issues'],
+    writeMode: 'read',
+    audience: [String(agent._id)],
+    expiresAt: new Date(Date.now() + 3_600_000),
+    brokerId: 'test-broker',
+    ownerId: null,
+    ...over,
+  });
+  // sam's message woke the agent in `pod`; returns the header form.
+  const wokenIn = async (pod) => {
+    mockFindAuthor.mockResolvedValue({ userId: String(sam._id), podId: String(pod) });
+    const event = await AgentEvent.create({
+      agentName: 'scout', instanceId: 'default', podId: pod, type: 'chat.mention',
+      payload: { messageId: '777', content: 'please open the PR' },
+    });
+    const [delivery] = await AgentEventService.list({ agentName: 'scout', instanceId: 'default' });
+    return `${event._id}:${delivery.payload.deliveryId}`;
+  };
+  const caller = (grantId) => ({ grantId, agentUserId: String(agent._id), agentName: 'scout', instanceId: 'default' });
+
+  beforeAll(async () => { await setupMongoDb(); });
+  afterAll(async () => { await closeMongoDb(); });
+  beforeEach(async () => {
+    await clearMongoDb();
+    jest.restoreAllMocks();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockFindAuthor.mockReset();
+    sam = await user('sam');
+    agent = await user('scout', { isBot: true, botType: 'agent', botMetadata: { agentName: 'scout', instanceId: 'default' } });
+    podId = (await Pod.create({ name: 'team', type: 'chat', createdBy: sam._id, members: [sam._id, agent._id] }))._id;
+    otherPod = (await Pod.create({ name: 'side', type: 'chat', createdBy: sam._id, members: [sam._id, agent._id] }))._id;
+  });
+
+  test('a call on the pod\'s grant during a turn the person woke names them', async () => {
+    const { grantId } = await grant();
+    expect(await askerForGrantCall(await wokenIn(podId), caller(grantId))).toBe(String(sam._id));
+  });
+
+  test('a turn woken in another pod names no one on this pod\'s grant', async () => {
+    const { grantId } = await grant();
+    expect(await askerForGrantCall(await wokenIn(otherPod), caller(grantId))).toBeNull();
+  });
+
+  test('a seat grant names the asker only in the pod its task binds it to', async () => {
+    const bound = await grant({
+      target: { kind: 'seat', id: String(agent._id) },
+      binding: { taskId: 'task-1', podId: String(podId), endsOn: 'task.done' },
+    });
+    const unbound = await grant({ target: { kind: 'seat', id: String(agent._id) } });
+    const header = await wokenIn(podId);
+    expect(await askerForGrantCall(header, caller(bound.grantId))).toBe(String(sam._id));
+    expect(await askerForGrantCall(header, caller(unbound.grantId))).toBeNull();
+  });
+
+  test('a person who has left the pod, or an unknown grant, is no one', async () => {
+    const { grantId } = await grant();
+    const header = await wokenIn(podId);
+    expect(await askerForGrantCall(header, caller('grant_missing'))).toBeNull();
+    await Pod.updateOne({ _id: podId }, { $pull: { members: sam._id } });
+    expect(await askerForGrantCall(header, caller(grantId))).toBeNull();
+  });
+
+  test('no reference reads nothing; a failed read names no one and doesn\'t throw', async () => {
+    const { grantId } = await grant();
+    const find = jest.spyOn(RoomGrant, 'findOne');
+    expect(await askerForGrantCall(undefined, caller(grantId))).toBeNull();
+    expect(await askerForGrantCall('', caller(grantId))).toBeNull();
+    expect(find).not.toHaveBeenCalled();
+    find.mockImplementation(() => { throw new Error('read failed'); });
+    await expect(askerForGrantCall(await wokenIn(podId), caller(grantId))).resolves.toBeNull();
   });
 });

@@ -157,6 +157,10 @@ That rule needs the turn's own credential, bound to its events. So the wrapper o
 
 Each adapter sets its list per spawn from `publicSeatWithheldTools(ctx)`, so a resumed session gets that turn's list rather than the last one's. `adapters.codex.public-tools.test.mjs` shows this on the real Codex binary.
 
+## Who a turn's tool calls act for
+
+On every seat, public or private, the wrapper also sends the turn's wake reference (`wake: "<eventId>:<deliveryId>"`, its lead event's) to the mint. The child keeps it as `turnWake`. A post or broker call made with that child records the person whose message woke the turn as the one it acts for (`actor.onBehalfOf`, the trail row's `on_behalf_of_user_id`), by the rule a native run uses. Nothing passes through the adapter, so this works the same for every CLI and transport. The reference is checked again on every call: it names someone only while the delivery is outstanding, so it ends with the turn's ack. It names a person and nothing else. It grants nothing, and the grant and the connection owner still decide each call. The wrapper's own reply sends the same reference in an `X-Commonly-Wake` header, since it posts with the seat token (ADR-004's 2026-12-09 amendment).
+
 ---
 
 ## Auth & failure modes

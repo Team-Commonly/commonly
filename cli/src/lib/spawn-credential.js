@@ -212,6 +212,11 @@ export const openSpawnCredential = async ({
   policy = null,
   publicSeat = false,
   eventIds = [],
+  // The turn's wake reference (`<eventId>:<deliveryId>`, wakeOf in agent.js).
+  // The server keeps it on the child, so every call the turn's tools make with
+  // it names the person who woke the turn, whatever the adapter. A backend
+  // that predates it ignores the field.
+  wake = null,
   log = () => {},
 }) => {
   const cap = typeof policy?.maxTtlSeconds === 'number' ? policy.maxTtlSeconds : null;
@@ -233,6 +238,7 @@ export const openSpawnCredential = async ({
         spawnId,
         ...(ask === null ? {} : { ttlSeconds: ask }),
         ...(publicSeat ? { publicSeat: true, eventIds } : {}),
+        ...(wake ? { wake } : {}),
       },
     );
   } catch (err) {
@@ -305,6 +311,7 @@ export const createSpawnCredentialLease = ({
   policy = null,
   publicSeat = false,
   eventIds = [],
+  wake = null,
   log = () => {},
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
@@ -368,7 +375,7 @@ export const createSpawnCredentialLease = ({
   return {
     async open() {
       const opened = await openSpawnCredential({
-        client, seatToken, spawnId, desiredTtlSeconds, policy, publicSeat, eventIds, log,
+        client, seatToken, spawnId, desiredTtlSeconds, policy, publicSeat, eventIds, wake, log,
       });
       credentialId = opened.credentialId;
       grantedSeconds = opened.grantedSeconds;
