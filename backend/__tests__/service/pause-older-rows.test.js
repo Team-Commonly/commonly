@@ -1,0 +1,177 @@
+// Pausing an agent in a pod reaches its rows there in an older shape, and a
+// resume brings them back (F795). The status write reads its rows by the exact
+// instance id, while mentions go to every active row in a pod and runtime auth
+// accepts the older shapes, so an older row left active kept a paused agent
+// answering. Real mongod, through the real route, because every claim here is
+// about which rows the write reaches.
+const express = require('express');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const agentConfig = require('../../routes/registry/agent-config');
+const { decidingRows, decidingKey } = require('../../services/agentWorkState');
+const { setIdentityOlderRowsStatus } = require('../../services/runtimeIdentityOwnership');
+
+const SECRET = 'pause-older-rows-test';
+const NAME = 'older-rows-agent';
+const LONG_AGO = Math.floor(new Date('2025-01-01T00:00:00Z').getTime() / 1000);
+
+describe('pausing and resuming an agent reach its older rows in the same pod', () => {
+  let app; let owner; let other; let admin; let pods;
+  let seconds = 0;
+
+  const bearer = (user) => `Bearer ${jwt.sign({ id: String(user._id) }, SECRET)}`;
+  const setStatus = (user, podId, status) => request(app).patch(`/api/registry/pods/${podId}/agents/${NAME}`)
+    .set('Authorization', bearer(user)).send({ status });
+  const own = (podId) => ({
+    agentName: NAME, instanceId: 'default', podId, version: '1', installedBy: owner._id,
+    config: new Map([['runtime', { runtimeType: 'wrapper' }]]),
+  });
+  // Written straight to the collection, as rows from before the current
+  // shape were: no instance id at all, or one stored in another case.
+  const older = (podId, installedBy, extra = {}) => AgentInstallation.collection.insertOne({
+    _id: mongoose.Types.ObjectId.createFromTime(LONG_AGO + (seconds += 1)),
+    agentName: NAME, podId, version: '1', installedBy, status: 'active', config: {}, ...extra,
+  });
+  const statuses = async (podId) => (await AgentInstallation.find({ agentName: NAME, podId }).sort({ _id: 1 }).lean())
+    .map((row) => [row.instanceId === undefined ? '(none)' : row.instanceId, row.status]);
+
+  beforeAll(async () => {
+    process.env.JWT_SECRET = SECRET;
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', agentConfig);
+    const person = (name, extra = {}) => User.create({
+      username: `older-rows-${name}`, email: `older-rows-${name}@test.com`, password: 'password123', ...extra,
+    });
+    owner = await person('owner');
+    other = await person('other');
+    admin = await person('admin', { role: 'admin' });
+  });
+
+  afterAll(async () => closeMongoDb());
+
+  beforeEach(async () => {
+    await AgentInstallation.deleteMany({ agentName: NAME });
+    await Pod.deleteMany({ name: /^Older rows / });
+    const members = [owner._id, other._id];
+    pods = {};
+    for (const key of ['noId', 'cased', 'theirs', 'olderOnly', 'errored']) {
+      // eslint-disable-next-line no-await-in-loop
+      pods[key] = await Pod.create({ name: `Older rows ${key}`, type: 'chat', createdBy: owner._id, members });
+    }
+    await AgentInstallation.create([
+      own(pods.noId._id), own(pods.cased._id), own(pods.theirs._id), own(pods.errored._id),
+      { ...own(pods.noId._id), instanceId: 'second' },
+    ]);
+    await older(pods.noId._id, owner._id);
+    await older(pods.cased._id, owner._id, { instanceId: 'Default' });
+    await older(pods.theirs._id, other._id);
+    await older(pods.olderOnly._id, owner._id);
+    await older(pods.errored._id, owner._id, { status: 'error' });
+  });
+
+  it('pauses the owner\'s older rows in every pod the pause reaches, and nothing else', async () => {
+    const res = await setStatus(owner, pods.noId._id, 'paused');
+    expect(res.status).toBe(200);
+    expect(res.body.updatedPods).toBe(4);
+
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'paused'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'paused'], ['default', 'paused']]);
+    // Another person's row is theirs: the owner's write is limited to rows the
+    // owner installed, here as everywhere else.
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'paused']]);
+    // A pod the write doesn't reach (no row of the agent's own there), and a
+    // row that isn't running, stay as they were.
+    expect(await statuses(pods.olderOnly._id)).toEqual([['(none)', 'active']]);
+    expect(await statuses(pods.errored._id)).toEqual([['(none)', 'error'], ['default', 'paused']]);
+
+    // Runtime auth reads the older shapes, so nothing active is left for it in
+    // the paused pods.
+    const stillActive = await AgentInstallation.find({
+      agentName: NAME, podId: { $in: [pods.noId._id, pods.cased._id] },
+      $or: [{ instanceId: 'default' }, { instanceId: null }], status: 'active',
+    }).collation({ locale: 'en', strength: 2 }).lean();
+    expect(stillActive).toEqual([]);
+  });
+
+  it('brings the older rows back on resume, so the pod\'s consent stays the owner\'s latest choice', async () => {
+    // Work-sharing consent is read from the pod's oldest active row, which here
+    // is the older one: it holds the owner's latest choice, off, while the
+    // agent's own row still carries an earlier files grant. Were the older row
+    // left paused, that earlier grant would decide.
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+      { $set: { workSharing: { mode: 'off', setBy: owner._id } } },
+    );
+    await AgentInstallation.updateOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: 'default' },
+      { $set: { workSharing: { mode: 'files', setBy: owner._id } } },
+    );
+    const consent = async () => (await decidingRows([{ agentName: NAME, instanceId: 'default' }], [pods.noId._id]))
+      .get(decidingKey({ agentName: NAME, instanceId: 'default' }, pods.noId._id))?.workSharing?.mode;
+    expect(await consent()).toBe('off');
+    expect((await setStatus(owner, pods.noId._id, 'paused')).status).toBe(200);
+    expect((await setStatus(owner, pods.noId._id, 'active')).status).toBe(200);
+
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+    expect(await statuses(pods.cased._id)).toEqual([['Default', 'active'], ['default', 'active']]);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'active'], ['default', 'active']]);
+    expect(await statuses(pods.errored._id)).toEqual([['(none)', 'error'], ['default', 'active']]);
+    const olderRow = await AgentInstallation.collection.findOne(
+      { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+    );
+    const row = await AgentInstallation.rowInPod(NAME, pods.noId._id);
+    expect(String(row._id)).toBe(String(olderRow._id));
+    expect(row.status).toBe('active');
+    expect(await consent()).toBe('off');
+  });
+
+  it('keeps an older row paused on resume where a row of its own would be refused', async () => {
+    // An in-process row beside a runtime token: one identity has one runtime.
+    const native = await Pod.create({
+      name: 'Older rows native', type: 'chat', createdBy: owner._id, members: [owner._id, other._id],
+    });
+    await AgentInstallation.create(own(native._id));
+    await older(native._id, owner._id, {
+      config: { runtime: { runtimeType: 'native' } }, runtimeTokens: [{ tokenHash: 'held', label: 'test' }],
+    });
+    expect((await setStatus(owner, native._id, 'paused')).status).toBe(200);
+    expect(await statuses(native._id)).toEqual([['(none)', 'paused'], ['default', 'paused']]);
+
+    expect((await setStatus(owner, native._id, 'active')).status).toBe(200);
+    expect(await statuses(native._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
+    // The rows with nothing in their way came back.
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+  });
+
+  it('leaves a row someone else installed between the read and the write', async () => {
+    // The row is uninstalled and installed again by another member while the
+    // owner's pause is between its read and its write.
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    const spy = jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (filter, update) => {
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.noId._id, instanceId: { $exists: false } },
+        { $set: { installedBy: other._id } },
+      );
+      return realUpdateMany(filter, update);
+    });
+    try {
+      expect(await setIdentityOlderRowsStatus(NAME, 'default', 'paused', [pods.noId._id], owner._id)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+  });
+
+  it('pauses another person\'s older row for an instance admin', async () => {
+    const res = await setStatus(admin, pods.theirs._id, 'paused');
+    expect(res.status).toBe(200);
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'paused'], ['default', 'paused']]);
+  });
+});

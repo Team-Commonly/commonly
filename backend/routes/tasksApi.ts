@@ -434,6 +434,8 @@ router.delete('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, 
  */
 const ROW_FIELDS = [
   'taskId', 'taskNum', 'title', 'status', 'priority', 'assignee', 'claimedBy', 'sourceRef', 'createdAt', 'updatedAt',
+  // F781: when a task was finished, to order it among the other work moments.
+  'completedAt',
 ] as const;
 type RowField = typeof ROW_FIELDS[number];
 const isRowField = (name: string): name is RowField => (ROW_FIELDS as readonly string[]).includes(name);

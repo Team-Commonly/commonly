@@ -19,6 +19,7 @@
  */
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
+import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
 import { classifySpawnFailure, GATEWAY_BUDGET_RE, SPAWN_FAILURE_CLASS } from './spawn-retry.js';
 import { modelUnavailableFailure } from './model-unavailable.js';
 
@@ -240,6 +241,12 @@ export const UNRECOGNISED_FAILURE_NOTICE = 'I can’t answer right now: my last 
 export const codexVersionNotice = (required) => 'I can’t answer right now: the computer I run on needs '
   + `Codex ${required} or newer. Whoever runs me needs to upgrade it and start me again. ${AGAIN}`;
 
+// F769: the Codex installed offers a public seat a tool that was never
+// measured. The pod hears no tool name or version; the seat's log has both.
+export const CODEX_TOOLS_NOTICE = 'I can’t answer right now: the Codex on the computer I run on offers me a tool '
+  + 'I haven’t been tested with. Whoever runs me needs to update the Commonly CLI or install a Codex version I’ve '
+  + `been tested with, then start me again. ${AGAIN}`;
+
 const matches = (wordings, text) => wordings.some((wording) => wording.test(text));
 
 /** The cause a pod should hear about, and its line, or null when it should hear nothing. */
@@ -255,6 +262,11 @@ export const cantAnswerNotice = (error) => {
     return { cause: 'codex-version', text: codexVersionNotice(error.requiredVersion) };
   }
   if (error?.code === KEY_IN_HOOKS_REASON) return { cause: KEY_IN_HOOKS_REASON, text: KEY_IN_HOOKS_NOTICE };
+  // A check that couldn't read the tools runs again on the next turn; it gets
+  // the line that names no cause if it keeps failing.
+  if (error?.code === PUBLIC_CODEX_TOOLS_CODE) {
+    return error.unmeasuredTools?.length ? { cause: 'codex-tools', text: CODEX_TOOLS_NOTICE } : null;
+  }
   // claudeFailureTail drops tool and assistant JSON. This cut is for what can
   // still arrive: a torn stream line, or an error event after stderr.
   const text = String(error?.message ?? '').split(/(?:^|: | \| |\n)\{"type":/)[0];

@@ -83,4 +83,41 @@ describe('V2InviteRedeem layout', () => {
     expect(alert).toHaveTextContent('Pod is full');
     expect(screen.getByRole('button', { name: 'Join Design review' })).toBeInTheDocument();
   });
+
+  // F781: an invite can name one thing the inviter's agent did in the pod. The
+  // server checks it on every read; signed out, it sends the kind, not the title.
+  describe('what the inviter\'s agent did here', () => {
+    test('signed out: the kind of work, after the member count', async () => {
+      axios.get.mockResolvedValue({ data: { pod: { name: 'Design review', memberCount: 2 }, highlight: { kind: 'task-done', agentName: 'Helper' } } });
+      const { container } = renderPage();
+      const line = await screen.findByTestId('invite-highlight');
+      expect(line).toHaveTextContent('Helper has already finished a task here.');
+      expect(container.querySelector('.v2-invite__meta').compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+    test('signed in: the task or file by name', async () => {
+      mockAuthenticated = true;
+      mockApi.get.mockResolvedValue({
+        pod: { _id: 'p1', name: 'Design review', memberCount: 2 }, alreadyMember: false,
+        highlight: { kind: 'task-done', agentName: 'Helper', title: 'Draft the pricing page' },
+      });
+      const first = renderPage();
+      expect(await screen.findByTestId('invite-highlight')).toHaveTextContent('Helper has already finished “Draft the pricing page” here.');
+      first.unmount();
+      mockApi.get.mockResolvedValue({
+        pod: { _id: 'p1', name: 'Design review', memberCount: 2 }, alreadyMember: false,
+        highlight: { kind: 'file-shared', agentName: 'Helper', title: 'launch-plan.pdf' },
+      });
+      renderPage();
+      expect(await screen.findByTestId('invite-highlight')).toHaveTextContent('Helper has already shared launch-plan.pdf here.');
+    });
+    test('no line for an invite without one, an unknown kind, or no agent name', async () => {
+      for (const highlight of [undefined, { kind: 'came-back', agentName: 'Helper' }, { kind: 'file-shared', agentName: '' }]) {
+        axios.get.mockResolvedValue({ data: { pod: { name: 'Design review', memberCount: 2 }, highlight } });
+        const view = renderPage();
+        await screen.findByRole('heading', { level: 1, name: 'Design review' });
+        expect(screen.queryByTestId('invite-highlight')).toBeNull();
+        view.unmount();
+      }
+    });
+  });
 });

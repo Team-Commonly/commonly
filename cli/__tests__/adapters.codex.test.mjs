@@ -39,6 +39,7 @@ await jest.unstable_mockModule('child_process', () => ({
 }));
 
 const { default: codexAdapter, codexNativeBinary, privateCodexHomeDenies } = await import('../src/lib/adapters/codex.js');
+const { publicCodexToolsError, PUBLIC_CODEX_TOOLS_CODE } = await import('../src/lib/adapters/codex-tool-probe.js');
 // These turns use a fake spawn, so no Codex answers for its version. A test of
 // the version itself is in adapters.codex.version-floor.test.mjs.
 const codex = {
@@ -50,7 +51,10 @@ const codex = {
   // aren't about it don't expect, and which would be made under the real home
   // of whoever runs the suite. CI runs it on Linux.
   spawn: (prompt, ctx) => codexAdapter.spawn(prompt, {
-    _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {}, _platform: 'darwin', ...ctx,
+    _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {}, _platform: 'darwin',
+    // The start check's dry turn is a spawn too (F769): it has tests of its own.
+    _checkOfferedTools: async () => {},
+    ...ctx,
   }),
 };
 const {
@@ -2878,6 +2882,7 @@ describe('a repository set up to run programs', () => {
         agentName: 'refuse-test-agent',
         _platform: 'darwin',
         _codexVersion: '0.162.1',
+        _checkOfferedTools: async () => {},
         _publicCodexHome: join(root, 'public'),
         _refuseCodeRunningGitSetup: refuser,
         _spawnImpl: impl,
@@ -2915,4 +2920,90 @@ describe('a repository set up to run programs', () => {
     expect(error).toBeUndefined();
     expect(refuser).not.toHaveBeenCalled();
     expect(calls).toHaveLength(1);  });
+});
+
+// F769: before a public seat's turn, the tools its Codex offers are checked
+// (codex-tool-probe.js). The check itself is tested in codex-tool-probe.test.mjs
+// and on the real binary in adapters.codex.public-tools.test.mjs.
+describe('codex adapter — the check of the tools a public seat is offered', () => {
+  let root;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'commonly-codex-tool-check-'));
+    await Promise.all(['operator', 'workspace', 'probe/workspace', 'probe/operator']
+      .map((dir) => mkdir(join(root, dir), { recursive: true })));
+    await writeFile(join(root, 'operator', 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"k"}', 'utf8');
+    await writeFile(join(root, 'probe', 'operator', 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"k"}', 'utf8');
+  });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  const seat = (check, { sandbox = { trust: 'public', mode: 'workspace' }, impl } = {}) => codex.spawn('hi', {
+    sessionId: null,
+    cwd: join(root, 'workspace'),
+    environment: { model: 'gpt-5.5', ...(sandbox ? { sandbox } : {}) },
+    env: { PATH: '/opt/seat/bin', HOME: root, CODEX_HOME: join(root, 'operator') },
+    agentName: 'tool-check-agent',
+    _publicCodexHome: join(root, 'public'),
+    _workspaceGitServer: () => null,
+    _spawnImpl: impl,
+    _checkOfferedTools: check,
+  });
+
+  test('a public seat is checked once, with its Codex version, model and PATH, before Codex starts', async () => {
+    const order = [];
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok', onCall: () => order.push('turn') });
+    const check = jest.fn(async () => { order.push('check'); });
+    await seat(check, { impl });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0][0]).toMatchObject({ version: '0.162.1', model: 'gpt-5.5', path: '/opt/seat/bin' });
+    expect(order).toEqual(['check', 'turn']);
+    expect(calls).toHaveLength(1);
+  });
+
+  test('a refusal stops the turn before Codex starts, and keeps its code', async () => {
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    const refusal = publicCodexToolsError({ version: '0.162.1', model: 'gpt-5.5', tools: ['web_fetch'] });
+    const error = await seat(async () => { throw refusal; }, { impl }).catch((e) => e);
+    expect(error).toBe(refusal);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(calls).toHaveLength(0);
+  });
+
+  test('a private seat is not checked', async () => {
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    const check = jest.fn(async () => {});
+    await seat(check, { sandbox: null, impl });
+    expect(check).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  test('the dry turn is this seat\'s own public spawn, with the stub MCP server, and is not checked again', async () => {
+    const { impl, calls } = makeSpawnImpl({ outputContents: 'ok' });
+    const probeRoot = join(root, 'probe');
+    const stubServer = join(probeRoot, 'mcp.mjs');
+    const check = jest.fn(async ({ runTurn }) => {
+      await runTurn({
+        env: {
+          PATH: '/opt/seat/bin', HOME: probeRoot, CODEX_HOME: join(probeRoot, 'operator'), OPENAI_BASE_URL: 'http://127.0.0.1:9/v1',
+        },
+        root: probeRoot,
+        timeoutMs: 1000,
+        mcp: [{ name: 'commonly', transport: 'stdio', command: [process.execPath, stubServer] }],
+      });
+    });
+    await seat(check, { impl });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(2);
+    const [dry, turn] = calls;
+    const flags = (args) => args.map((a, i) => (a === '-c' ? args[i + 1] : null)).filter(Boolean);
+    // Only the folders, the MCP servers and the model route are the probe's own.
+    const shared = (args) => flags(args).filter((f) => !/^(mcp_servers\.|permissions\.|shell_environment_policy\.set=|openai_base_url=)/.test(f));
+    // The same public profile as the seat's own turn, in the probe's folders.
+    expect(flags(dry.args)).toContain('default_permissions="commonly_public"');
+    expect(shared(dry.args)).toEqual(shared(turn.args));
+    expect(dry.opts.cwd).toBe(join(probeRoot, 'workspace'));
+    expect(dry.opts.env.CODEX_HOME).toBe(join(probeRoot, 'public'));
+    expect(flags(dry.args)).toContain(`mcp_servers.commonly.args=${JSON.stringify([stubServer])}`);
+    expect(turn.opts.cwd).toBe(join(root, 'workspace'));
+  });
 });

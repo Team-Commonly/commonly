@@ -34,8 +34,9 @@ export const UI_EVENTS: Record<string, PropSchema> = {
   'empty-state-shown': {},
   'stuck-help-click': {},
   'get-started-click': { step: ['connect', 'run-hosted', 'first-task'] },
-  'teammate-card-shown': { where: ['workspace', 'pod'] },
-  'teammate-card-click': { where: ['workspace', 'pod'] },
+  // F781: `moment` is the work moment the card named.
+  'teammate-card-shown': { where: ['workspace', 'pod'], moment: ['file-shared', 'task-done', 'came-back'] },
+  'teammate-card-click': { where: ['workspace', 'pod'], moment: ['file-shared', 'task-done', 'came-back'] },
   'teammate-card-dismiss': { where: ['workspace', 'pod'] },
   'discord-click': { where: ['card', 'byo', 'connect', 'feedback-menu'] },
 };

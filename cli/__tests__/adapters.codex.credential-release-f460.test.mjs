@@ -23,7 +23,10 @@ const { default: codexAdapter } = await import('../src/lib/adapters/codex.js');
 
 const codex = {
   spawn: (prompt, ctx) => codexAdapter.spawn(prompt, {
-    _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {}, _platform: 'darwin', ...ctx,
+    _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {}, _platform: 'darwin',
+    // The start check's dry turn is a spawn too (F769): it has tests of its own.
+    _checkOfferedTools: async () => {},
+    ...ctx,
   }),
 };
 

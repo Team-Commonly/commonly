@@ -109,6 +109,7 @@ import {
 } from '../upstream-refusal.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
+import { checkOfferedTools } from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
 
@@ -858,7 +859,10 @@ const writePublicCodexInstructions = async (publicHome, ctx, ops = hostHomeFileO
 //
 // Measured against the tool list sent to the model, on codex-cli 0.162.1 with
 // gpt-5.5, gpt-5.6 and gpt-6 models and on 0.159.3 with gpt-5.5 and gpt-6 models
-// (adapters.codex.public-tools.test.mjs).
+// (adapters.codex.public-tools.test.mjs). A tool not named here is not turned
+// off, so the tools each Codex version offers are read before a public seat's
+// first turn on it, and one outside the measured set refuses the turn
+// (codex-tool-probe.js).
 const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
   '-c', 'web_search="disabled"',
   '-c', 'features.multi_agent=false',
@@ -876,7 +880,8 @@ const PUBLIC_BUILTIN_TOOL_FLAGS = Object.freeze([
 // tool list, on new and resumed threads, on 0.159.3 and 0.162.1. An older version
 // isn't tested to this bar. A later one runs as it is, so the BYO workflows'
 // 0.164.0 is allowed, though these checks have not been run on it, nor on Linux
-// on any version.
+// on any version. What a later version offers a public seat is checked before
+// its first turn instead (F769, docs/cli/codex-public-tool-check.md).
 export const PUBLIC_CODEX_MIN_VERSION = '0.159.3';
 
 // The exact line `codex --version` printed on every version tested. Anything else
@@ -2409,7 +2414,14 @@ const runCodex = ({
   });
 });
 
-export default {
+// A value in env whatever the case of its name: Windows names are
+// case-insensitive, and a seat's env is a plain copy of them.
+const envValue = (env, name) => {
+  const key = Object.keys(env || {}).find((candidate) => candidate.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
+};
+
+const codexAdapter = {
   get requiresModel() { return seatModelRequired(); },
   name: 'codex',
   // See claude.js for the rationale — identity-bearing runtime tag persisted
@@ -2676,8 +2688,9 @@ export default {
       const privateProfile = publicSandboxMode === null && !trustedContainerPerimeter && !operatorUnconfined;
       // Before the public home is prepared, so a refused seat changes nothing.
       // A private profile uses the same permission keys, tested to the same bar.
+      let codexVersion = null;
       if (publicSandboxMode !== null || privateProfile) {
-        const codexVersion = await readCodexVersion(ctx, childEnv);
+        codexVersion = await readCodexVersion(ctx, childEnv);
         if (!meetsMinimumVersion(codexVersion, PUBLIC_CODEX_MIN_VERSION)) {
           throw publicCodexVersionError({
             found: codexVersion,
@@ -2685,6 +2698,41 @@ export default {
             seat: publicSandboxMode !== null ? 'public seat' : 'private seat',
           });
         }
+      }
+      // F769: the flags above turn built-in tools off by name, so a tool a later
+      // Codex adds would reach strangers unnoticed. Once per Codex version and
+      // model, a dry turn through this same public spawn, against a model stub
+      // on loopback, reads the tools Codex offers; one outside the measured set
+      // refuses the turn (codex-tool-probe.js). The dry turn is a public spawn
+      // too, so it skips this check.
+      if (publicSandboxMode !== null && !ctx._toolProbe) {
+        await (ctx._checkOfferedTools || checkOfferedTools)({
+          version: codexVersion,
+          model: seatModel,
+          path: envValue(childEnv, 'PATH'),
+          runTurn: ({
+            env, root, timeoutMs, mcp,
+          }) => codexAdapter.spawn('Reply with the word done.', {
+            cwd: join(root, 'workspace'),
+            agentName: 'codex-tool-probe',
+            timeoutMs,
+            environment: {
+              model: seatModel,
+              ...(ctx.environment?.effort ? { effort: ctx.environment.effort } : {}),
+              sandbox: ctx.environment?.sandbox,
+              mcp,
+            },
+            env,
+            _toolProbe: true,
+            _codexVersion: codexVersion,
+            _publicCodexHome: join(root, 'public'),
+            _workspaceGitServer: () => null,
+            _platform: ctx._platform,
+            _commandResolution: ctx._commandResolution,
+            _spawnImpl: ctx._spawnImpl,
+            _refuseCodeRunningGitSetup: ctx._refuseCodeRunningGitSetup,
+          }),
+        });
       }
       const publicCodexHome = publicSandboxMode !== null
         ? await preparePublicCodexHome(ctx, childEnv, { login: !route })
@@ -2875,3 +2923,5 @@ export default {
     }
   },
 };
+
+export default codexAdapter;

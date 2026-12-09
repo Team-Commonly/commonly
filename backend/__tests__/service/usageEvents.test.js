@@ -165,6 +165,20 @@ describe('usage events', () => {
     ]);
   });
 
+  it('keeps the teammate card\'s work moment (F781) only for the three kinds', async () => {
+    const user = await makeUser();
+    await post(user, { name: 'teammate-card-shown', screen: '/', props: { where: 'pod', moment: 'task-done' } }).expect(204);
+    await post(user, { name: 'teammate-card-click', screen: '/', props: { where: 'pod', moment: 'came-back' } }).expect(204);
+    await post(user, { name: 'teammate-card-shown', screen: '/', props: { where: 'pod', moment: 'Draft the pricing page' } })
+      .expect(204);
+    const stored = await rows().find({ name: /^teammate-card/ }).sort({ _id: 1 }).toArray();
+    expect(stored.map((row) => row.props)).toEqual([
+      { where: 'pod', moment: 'task-done' },
+      { where: 'pod', moment: 'came-back' },
+      { where: 'pod' },
+    ]);
+  });
+
   it('counts a Discord link click by where it sits, and drops any other place', async () => {
     const user = await makeUser();
     await post(user, { name: 'discord-click', screen: '/', props: { where: 'card' } }).expect(204);

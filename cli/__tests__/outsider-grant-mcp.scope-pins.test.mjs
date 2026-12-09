@@ -121,7 +121,10 @@ test('a public codex seat ignores the operator config.toml and runs from its own
   const codex = {
     ...codexAdapter,
     spawn: (prompt, ctx) => codexAdapter.spawn(prompt, {
-      _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {}, ...ctx,
+      _codexVersion: '0.162.1', _refuseCodeRunningGitSetup: () => {},
+    // The start check's dry turn is a spawn too (F769): it has tests of its own.
+    _checkOfferedTools: async () => {},
+    ...ctx,
     }),
   };
   await tempRoot(async (root) => {
