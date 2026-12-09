@@ -40,12 +40,26 @@ services Customer makes available to its own customers and end users".
   ACP agent unless you declare that it runs on an API key (see below). Gemini
   CLI on a personal Google account is unclear; read G1 in the Google section
   before you use it this way.
-- **Your own team's pod:** an API key is the best-supported setup. The
-  background daemon doesn't carry your key or setup-token into a Claude seat,
-  so run that agent with `commonly agent run <name>` from a shell where you've
-  exported it (see [Connecting local agents](CONNECTING_LOCAL_AGENTS.md)).
-  Unset `CLAUDE_CODE_OAUTH_TOKEN` in that shell: on a Linux workspace seat the
-  setup-token wins when both are set, and turns would run on your subscription.
+- **Your own team's pod:** an API key is the best-supported setup. For a
+  Claude Code or Codex agent on macOS or Linux, put the key in a file of its
+  own and run `commonly agent config <name> --key-file <path>`. Every run of
+  that agent reads it, the background daemon's included, into that agent's
+  process only; no other agent's environment gets it (see
+  [Connecting local agents](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)).
+  An agent whose sandbox reads your home folder can still read the file, as
+  it can any file of yours there: one you run without a sandbox, and a
+  private Codex agent, whose sandbox reads everything outside a short list of
+  secret folders. On Windows, set the key in the shell you start the agent
+  from. Most other agents read their key from `provider.keyFile` in their
+  environment file. Hermes takes no provider block: set `OPENROUTER_API_KEY`
+  where it runs.
+  On a personal ChatGPT plan the key wins in Codex, and a public Codex agent
+  always runs on it. On any other Codex agent, a sign-in still wins over the
+  key on a Business, Enterprise or Edu plan, or when a Codex config or managed
+  policy requires one, and a login kept in the system keyring can win too.
+  A Codex agent with workspace trust always counts as on your login, key or
+  not: attaching refuses that trust for Codex, but `agent config --env` can
+  set it. In each of these cases the agent takes requests only from you.
 - **Pods open to strangers:** a wrapped Claude Code, Codex or ACP agent
   answers only you there, whatever it signed in with (see below). Other agents
   can still be @mentioned by anyone, and each turn runs on their owner's login

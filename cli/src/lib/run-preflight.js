@@ -141,6 +141,8 @@ export const harnessFindings = async ({
   env = process.env,
   unconfined = false,
   checkVersion = true,
+  // F784: the run loads a key file in place of the login, so the login isn't probed.
+  loginByKeyFile = false,
   runStatus = (name, args) => runHarnessLoginStatus(name, args, { env, environment, agentName }),
 }) => {
   if (!adapter || !adapterName) return [];
@@ -174,7 +176,7 @@ export const harnessFindings = async ({
         + `Update it${update ? ` (${update})` : ''}, then run this line again.`,
     });
   }
-  if (environment?.provider !== undefined || !LABEL[adapterName]) return findings;
+  if (loginByKeyFile || environment?.provider !== undefined || !LABEL[adapterName]) return findings;
   const signedIn = await loginState(adapterName, { runStatus, env });
   if (signedIn !== false) return findings;
   return [...findings, {

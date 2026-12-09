@@ -534,6 +534,28 @@ describe('tick', () => {
     // desired stays true → exit handler schedules the respawn.
   });
 
+  // F784: the agent's key file is a host-local field of its record, which the
+  // server never sees, so every rewrite the daemon makes keeps it.
+  test('the daemon\'s record rewrites keep the agent\'s key file', async () => {
+    let model = 'opus';
+    let adapter = 'claude';
+    const apiKeyFile = '/Users/me/.config/commonly/wren.key';
+    const tokens = { 'wren-test': { agentName: 'wren-test', adapter, apiKeyFile } };
+    const { supervisor, saveToken } = makeHarness({
+      rows: () => [boundRow({ runtime: { runtimeType: 'wrapper', model, adapter } })],
+      tokens,
+      resolveAdapter: async (runtime) => runtime?.adapter || 'claude',
+    });
+    await supervisor.tick();
+    model = 'sonnet';
+    await supervisor.tick();
+    adapter = 'codex';
+    await supervisor.tick();
+    expect(saveToken.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const [, saved] of saveToken.mock.calls) expect(saved.apiKeyFile).toBe(apiKeyFile);
+    expect(tokens['wren-test']).toEqual(expect.objectContaining({ adapter: 'codex', apiKeyFile }));
+  });
+
   test('a declared adapter change updates the token record and restarts the seat', async () => {
     let adapter = 'claude';
     const tokens = { 'wren-test': { agentName: 'wren-test', adapter } };

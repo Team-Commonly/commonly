@@ -137,6 +137,10 @@ import { createClaimedWorkGate } from '../lib/claimed-work-gate.js';
 import {
   commitAttributionEnabled, prepareCommitAttribution, withCommitAttributionChoice,
 } from '../lib/commit-attribution.js';
+import {
+  applySeatKeyFile, attachKeyFile, keyFileArgument, keyFileRefusal, keyInsideTurnHooks, seatKeyFileLine,
+  withKeyFileChoice,
+} from '../lib/seat-key-file.js';
 import { detectBwrap } from '../lib/sandbox/bwrap.js';
 import { resolveCodexSandboxMode, resolvePublicSandboxMode } from '../lib/sandbox/mode.js';
 import {
@@ -2484,6 +2488,12 @@ export const performRun = ({
   // F656: false when the person turned commit attribution off for this agent
   // (the record's `commitAttribution`). Unset is on, as it always was.
   commitAttribution: commitAttributionOn = true,
+  // F784: the real path of the key file `agent run` loaded into this process,
+  // or null. Each confined Claude turn checks it against the git hooks folder
+  // that turn binds (seat-key-file.js keyInsideTurnHooks).
+  seatKeyFile = null,
+  // Tests only: the check above, so a test can run it as Linux.
+  keyInsideTurnHooksImpl = keyInsideTurnHooks,
   // F642: called after each turn that delivered an answer to a person who was
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
@@ -3714,6 +3724,18 @@ export const performRun = ({
           model: seatEnvironment?.model,
           effort: seatEnvironment?.effort,
         });
+      }
+      // F784: the hooks folder this turn's jail binds is read for this turn's
+      // folder, and the turn before could have moved it onto the key file's.
+      const hooksHoldKey = keyInsideTurnHooksImpl({
+        keyFile: seatKeyFile,
+        adapterName: adapter?.name,
+        environment: placement.environment,
+        hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
+      });
+      if (hooksHoldKey) {
+        throw new Error(`the key file is inside ${hooksHoldKey}, the git hooks folder this turn's sandbox would read, `
+          + 'so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
       }
       await runtimeConnected;
       let providerKey;
@@ -6535,8 +6557,14 @@ Docs:
     .option('--yes', 'Skip the import confirmation prompt')
     .option('--wake-on-message', `Wake this agent on every message in the pod, not only @mentions (ADR-018 ambient wake; default off). Change later with: ${CLI} agent wake <name> on|off`)
     .option('--confirm-narrowing', NARROWING_FLAG_HELP)
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder). Kept on this computer only")
     .option('--instance <url>', 'Target Commonly instance')
     .action(async (adapterName, opts) => {
+      const keyFile = opts.keyFile ? keyFileArgument(opts.keyFile) : null;
+      if (keyFile && keyFileRefusal(adapterName)) {
+        console.error(keyFileRefusal(adapterName));
+        process.exit(1);
+      }
       const instanceUrl = resolveInstanceUrl(opts.instance);
       const token = getToken(opts.instance);
       if (!token) { console.error(`Not logged in. Run: ${CLI} login`); process.exit(1); }
@@ -6562,6 +6590,16 @@ Docs:
           log: (line) => console.warn(`[attach] ${line}`),
         });
 
+        // F784: the attach has happened, so a key file that fails its check
+        // is left off the record with the reason, never a lost agent.
+        const keyFileOutcome = keyFile ? await attachKeyFile({
+          adapterName: wrappedCli,
+          keyFile,
+          environment,
+          workspacePath: workspace?.path || null,
+          agentName: opts.name,
+          cli: CLI,
+        }) : null;
         saveAgentToken(opts.name, {
           agentName: opts.name,
           displayName,
@@ -6574,7 +6612,10 @@ Docs:
             environment,
             workspacePath: workspace?.path || null,
           } : {}),
+          ...(keyFileOutcome?.fields || {}),
         });
+        if (keyFileOutcome?.saved) console.log(keyFileOutcome.line);
+        else if (keyFileOutcome) console.warn(keyFileOutcome.line);
 
         console.log(`✓ ${wrappedCli} detected at ${detected.path} (${detected.version})`);
         console.log(`✓ Agent '${installation.agentName}' registered in pod ${opts.pod} (${instanceId})`);
@@ -6724,6 +6765,9 @@ Docs:
     // undefined (the saved choice) rather than commander's implied true.
     .addOption(new Option('--commit-attribution').hideHelp())
     .option('--no-commit-attribution', "Don't add Co-authored-by and Agent-Model trailers to this agent's commits; saved for its later runs, and --commit-attribution turns them back on")
+    // The path form first, so no flag leaves opts.keyFile undefined (the saved choice).
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder), in this agent's process only, so the daemon runs it on the key too. Saved for its later runs; --no-key-file goes back to your login")
+    .option('--no-key-file', 'Stop using the saved key file; the agent goes back to your own login')
     .option('--api-url <url>', 'The Commonly instance this agent joins (the Connect your own agent page fills it in; same as COMMONLY_API_URL)')
     .option('--connect <code>', "The connect code from the Connect your own agent page's line, traded once for this agent's key; it stops working once the agent has listened, or after 30 minutes")
     .action(async (typedName, opts) => {
@@ -6910,6 +6954,13 @@ Docs:
       // F689: a first run also stops on a harness below the version its turns
       // need, which it used to start, then refuse every turn. A saved seat's
       // adapter warns at start instead, and its turns say so in the pod.
+      // F784: a key file chosen for this run stands in for the harness login,
+      // so a signed-out harness doesn't stop a first run that brings its own
+      // key. The file's own checks run below, before the record is saved, and
+      // a file that fails one stops the run there.
+      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
+      const loginByKeyFile = !keyFileRefusal(record.adapter)
+        && Boolean(withKeyFileChoice(record, keyFileChoice)?.apiKeyFile);
       const harnessProblems = await harnessFindings({
         adapterName: record.adapter,
         adapter: getAdapter(record.adapter),
@@ -6918,6 +6969,7 @@ Docs:
         checkInstalled: !bootstrapped,
         checkVersion: bootstrapped,
         unconfined: opts.unsandboxed === true,
+        loginByKeyFile,
       });
       const harnessOutcome = preflightOutcome(harnessProblems, { firstRun: bootstrapped });
       for (const line of harnessOutcome.lines) console.error(`${stamp()} [${name}] ${line}`);
@@ -7026,6 +7078,30 @@ Docs:
       // F656: --[no-]commit-attribution is saved on the record, so a later run
       // and a daemon-started seat (which passes no flag) keep the choice.
       record = withCommitAttributionChoice(record, opts.commitAttribution);
+      // F784: so is --[no-]key-file. The key is loaded here, before the record
+      // is saved, so a file that fails a check is never saved; this process is
+      // the agent's, and its turns read the key from it.
+      if (typeof keyFileChoice === 'string' && keyFileRefusal(record.adapter)) {
+        console.error(`${stamp()} [${name}] ${keyFileRefusal(record.adapter)}`);
+        process.exit(1);
+      }
+      record = withKeyFileChoice(record, keyFileChoice);
+      let seatKeyFile = null;
+      try {
+        seatKeyFile = await applySeatKeyFile({
+          adapterName: record.adapter,
+          keyFile: record.apiKeyFile,
+          environment: runEnvironment,
+          workspacePath: record.workspacePath,
+        });
+      } catch (err) {
+        // A first run has saved no record yet, so `agent config` can't find
+        // the agent: running again without the flag is the way back.
+        console.error(`${stamp()} [${name}] ${err.message}. ${saved
+          ? `Fix the file, or go back to your own login with: ${CLI} agent config ${name} --no-key-file`
+          : 'Fix the file, or run this command again without --key-file to use your own login'}`);
+        process.exit(1);
+      }
       if (saved && record !== saved) saveAgentToken(name, record);
       if (bootstrapped) {
         // A named instance is saved under its seat key; an unnamed run keeps
@@ -7106,6 +7182,9 @@ Docs:
         console.log(`${stamp()} [${name}] commit attribution is off: this agent's commits get no Co-authored-by `
           + `or Agent-Model trailers. To turn it back on: ${CLI} agent run ${name} --commit-attribution`);
       }
+      if (seatKeyFile) {
+        console.log(`${stamp()} [${name}] ${seatKeyFileLine(seatKeyFile, record.adapter, { environment: runEnvironment })}`);
+      }
       console.log(`${stamp()} [${name}] ${process.env.COMMONLY_MANAGED_RUNNER === '1'
         ? DAEMON_SEAT_LINE
         : foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
@@ -7161,6 +7240,7 @@ Docs:
         spawnCredentialTtlSeconds: resolveSpawnTtlSeconds(process.env),
         refusalHandoff: opts.refusalHandoff || null,
         commitAttribution: commitAttributionEnabled(record),
+        seatKeyFile: seatKeyFile?.ignored ? null : seatKeyFile?.keyFile || null,
         log: (line) => console.log(`${stamp()} [${name}] ${line}`),
         // Both sinks are stamped, and both must be — but not for the reason
         // this comment gave until now, which its own PR falsified.
@@ -7457,12 +7537,58 @@ Use --local to find the name you'd pass to 'agent run' or 'agent detach'.
     .option('--model <id>', 'Model identifier to use on the next daemon restart')
     .option('--effort <level>', 'Reasoning effort (low|medium|high|xhigh|max)')
     .option('--env <path>', 'Replace the ADR-008 environment spec with this JSON file')
+    .option('--key-file <path>', "A Claude Code or Codex agent: run on the API key in this file (mode 0600, outside the agent's folder) from its next start. Kept on this computer only")
+    .option('--no-key-file', 'Stop using the saved key file; the agent goes back to your own login from its next start')
     .option('--instance <url>', 'Target Commonly instance')
     .action(async (name, opts) => {
       const record = loadAgentToken(name);
       if (!record) {
         console.error(`No token file for '${name}' — is it attached on this machine? (${CLI} agent list --local)`);
         process.exit(1);
+      }
+      // F784: the key file is this computer's, so it never reaches the server.
+      // It is checked now, so a bad file is found before the agent restarts.
+      const keyFileChoice = typeof opts.keyFile === 'string' ? keyFileArgument(opts.keyFile) : opts.keyFile;
+      // A new --env can widen what the sandbox reads, so the file is checked
+      // against the spec the agent will run with: the typed file, or the saved
+      // one when only the environment changes.
+      const savedKeyFileOnly = keyFileChoice === undefined && Boolean(opts.env) && Boolean(record.apiKeyFile);
+      if (typeof keyFileChoice === 'string' || savedKeyFileOnly) {
+        const adapterName = opts.adapter || record.adapter;
+        let environment = record.environment;
+        try {
+          if (opts.env) environment = await parseEnvironmentFile(pathResolve(opts.env));
+        } catch (err) {
+          console.error(`Failed: ${err.message}`);
+          process.exit(1);
+        }
+        try {
+          if (typeof keyFileChoice === 'string' && keyFileRefusal(adapterName)) {
+            throw new Error(keyFileRefusal(adapterName));
+          }
+          await applySeatKeyFile({
+            adapterName,
+            keyFile: savedKeyFileOnly ? record.apiKeyFile : keyFileChoice,
+            environment,
+            workspacePath: record.workspacePath,
+            env: {},
+          });
+        } catch (err) {
+          console.error(`Failed: ${err.message}${savedKeyFileOnly
+            ? `. That is the saved key file, checked against the new environment; add --no-key-file to stop using it`
+            : ''}`);
+          process.exit(1);
+        }
+      }
+      const restartHint = `  It applies from the agent's next start: ${CLI} daemon restart, or stop and start its ${CLI} agent run.`;
+      if (keyFileChoice !== undefined && !opts.adapter && !opts.model && !opts.effort && !opts.env) {
+        const next = withKeyFileChoice(record, keyFileChoice);
+        if (next !== record) saveAgentToken(name, next);
+        console.log(keyFileChoice === false
+          ? `✓ ${name} no longer uses a key file; it runs on your own login`
+          : `✓ ${name} runs on the API key in ${keyFileChoice}`);
+        console.log(restartHint);
+        return;
       }
       const instance = opts.instance || record.instanceUrl;
       const ownerToken = getToken(instance);
@@ -7485,15 +7611,15 @@ Use --local to find the name you'd pass to 'agent run' or 'agent detach'.
           effort: opts.effort,
           envPath: opts.env ? pathResolve(opts.env) : null,
         });
-        if (result.environment || result.adapter) {
-          saveAgentToken(name, {
-            ...record,
-            ...(result.environment ? { environment: result.environment } : {}),
-            ...(result.adapter ? { adapter: result.adapter } : {}),
-          });
-        }
+        const next = withKeyFileChoice({
+          ...record,
+          ...(result.environment ? { environment: result.environment } : {}),
+          ...(result.adapter ? { adapter: result.adapter } : {}),
+        }, keyFileChoice);
+        if (result.environment || result.adapter || next.apiKeyFile !== record.apiKeyFile) saveAgentToken(name, next);
         console.log(`✓ Updated ${result.agentName} in pod ${result.podId} (${result.changed.join(', ')})`);
         console.log('  The daemon will apply the change on its next poll; a standalone agent run needs a restart.');
+        if (keyFileChoice !== undefined) console.log(restartHint);
       } catch (err) {
         console.error(`Failed: ${err.message}`);
         process.exit(1);
