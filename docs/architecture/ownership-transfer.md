@@ -542,16 +542,21 @@ Three pod writes that depend on who the creator is meet a handover this way:
     which two deletes can share to the millisecond. So a delete never renews,
     checks or lets go of a claim another delete took over, and a renewal whose
     answer was lost doesn't matter: whatever time it wrote, the claim is still
-    the delete's own. A stamp put back after a takeover carries its own id
-    again, so the delete that wrote it can still let go of it. A delete
+    the delete's own.
+  - **A takeover lists the claim it displaced** (`Pod.displacedDeleteClaims`,
+    hidden, oldest first) in the same write that stamps its own. A delete
     that lets go after another took the pod over from it records that it
-    has (`Pod.releasedDeleteClaimIds`, hidden), and the delete holding the
-    pod then never puts its stamp back. Either order ends with no stamp:
-    let go first, and the takeover's release finds the record; let go
-    second, and it lets go of the stamp put back for it. A release that
-    leaves the pod unclaimed clears the record. Only the stamp a delete
-    took over itself goes back on, so after two takeovers in a row (each
-    needs the claim stalled past its hold) the first stamp isn't restored.
+    has (`Pod.releasedDeleteClaimIds`, hidden). The delete holding the pod
+    when it lets go puts back the newest listed claim whose delete hasn't
+    let go, stamp and id, and keeps the older ones still waiting listed
+    under it. So the pod stays stamped while any delete that held it may
+    still be writing, however many takeovers came between: with A, then B
+    taking over, then C, and B letting go while C holds the pod, C's release
+    puts A's stamp back. A stamp put back carries its own id again, so the
+    delete that wrote it can still let go of it. The release that leaves
+    no listed claim waiting clears the stamp and both lists. A claim with
+    no id (written before claims had one) can't let go itself, so it always
+    goes back on.
   - **The transaction's client goes back to the pool** before the Postgres
     row is deleted again after a failed commit, so that retry can run with
     one client in the pool.

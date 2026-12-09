@@ -111,6 +111,7 @@ export interface IPod extends Document {
   // F659: which delete holds that stamp. A delete matches its own claim by
   // this, never by the stamp's time, which two deletes can share.
   deleteClaimId?: string;
+  displacedDeleteClaims?: Array<{ claimId: string | null; at: Date }>;
   releasedDeleteClaimIds?: string[];
   messages: Types.ObjectId[];
   announcements: Types.ObjectId[];
@@ -210,8 +211,16 @@ const PodSchema = new Schema<IPod>(
     ownershipFence: { type: Number, select: false, default: undefined },
     deletingAt: { type: Date, select: false, default: undefined },
     deleteClaimId: { type: String, select: false, default: undefined },
-    // F659: the claims of deletes that let go after another delete took the
-    // pod over from them, so that delete never puts their stamp back.
+    // F659: the claims later deletes took the pod over from, oldest first.
+    // Whichever delete holds the pod when it lets go puts back the newest one
+    // whose delete hasn't let go, since that delete may still be writing.
+    displacedDeleteClaims: {
+      type: [{ _id: false, claimId: { type: String, default: null }, at: Date }],
+      select: false,
+      default: undefined,
+    },
+    // F659: the displaced claims whose deletes have let go, so no release
+    // puts their stamp back.
     releasedDeleteClaimIds: { type: [String], select: false, default: undefined },
     messages: [{ type: Schema.Types.ObjectId, ref: 'Message' }],
     announcements: [{ type: Schema.Types.ObjectId, ref: 'Announcement' }],

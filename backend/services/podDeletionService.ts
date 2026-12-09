@@ -67,8 +67,8 @@ const claimWithHeadroom = () => ({ $gt: new Date(Date.now() - deleteClaimTiming.
 export interface PodDeleteClaim {
   /**
    * Stops renewing, then lets go of the claim, only while it's still this
-   * delete's. A stamp this delete took over goes back on, since the delete
-   * that wrote it may still be writing, unless that delete has let go since.
+   * delete's. The newest stamp a takeover displaced whose delete hasn't let
+   * go goes back on, since that delete may still be writing.
    */
   release: () => Promise<void>;
   /** Stops renewing: the pod is gone. */
@@ -95,18 +95,30 @@ export const claimPodForDelete = async (
   // The claim's own id. Two deletes can stamp the same millisecond, so a
   // delete finds its claim by this, never by the stamp's time.
   const id = randomUUID();
+  // A stamp past its hold, from a delete that stopped or stalled, joins the
+  // pod's list of displaced claims in the same write. Whichever delete holds
+  // the pod when it lets go puts back the newest of those whose delete hasn't
+  // let go (release), so only the delete that wrote a stamp clears it, and
+  // only once its own cascade has stopped, however many takeovers came after.
+  const hadStamp = { $ne: [{ $ifNull: ['$deletingAt', null] }, null] };
+  const displacedNow = {
+    $concatArrays: [
+      { $ifNull: ['$displacedDeleteClaims', []] },
+      [{ claimId: { $ifNull: ['$deleteClaimId', null] }, at: '$deletingAt' }],
+    ],
+  };
   const before = await Pod.findOneAndUpdate(
     { _id: podId, ...match, deletingAt: { $not: liveDeleteClaim() } },
-    { $set: { deletingAt: new Date(), deleteClaimId: id } },
-    { new: false, projection: { deletingAt: 1, deleteClaimId: 1 } },
-  ).lean() as { deletingAt?: Date, deleteClaimId?: string } | null;
+    [{
+      $set: {
+        displacedDeleteClaims: { $cond: [hadStamp, displacedNow, '$displacedDeleteClaims'] },
+        deletingAt: new Date(),
+        deleteClaimId: id,
+      },
+    }],
+    { new: false, projection: { _id: 1 } },
+  ).lean() as { _id: unknown } | null;
   if (!before) return null;
-  // A stamp past its hold, from a delete that stopped or stalled: this one
-  // puts it back if it lets go, so only the delete that wrote a stamp clears
-  // it, and only once its own cascade has stopped.
-  const tookOver = before.deletingAt instanceof Date
-    ? { deletingAt: before.deletingAt, deleteClaimId: before.deleteClaimId }
-    : null;
   const ours = { deleteClaimId: id };
   // One renewal at a time: a slow one isn't queued behind by more.
   let renewing: Promise<void> | null = null;
@@ -133,36 +145,73 @@ export const claimPodForDelete = async (
     release: async () => {
       await end();
       // One write, whichever claim the pod holds when it lands:
-      // - this delete's: it goes, and the stamp this delete took over goes
-      //   back on, unless the delete that wrote it has let go since;
-      // - another's (this one was taken over): this delete records that it
-      //   has let go, so the delete holding it now never puts this one's
-      //   stamp back.
-      // A release that leaves the pod unclaimed clears that record: no delete
-      // holds the pod to read it. Only the stamp a delete took over itself
-      // goes back on, so after two takeovers in a row the first stamp isn't
-      // restored (each takeover needs the claim stalled past its hold).
+      // - this delete's: it goes, and the newest displaced claim whose delete
+      //   hasn't let go goes back on, stamp and id, with the older ones still
+      //   waiting listed under it. With none left, the pod is unclaimed and
+      //   both lists go;
+      // - another's (a takeover displaced this one): this delete records that
+      //   it has let go, so no release puts its stamp back.
+      // A claim with no id (written before claims had one) never lets go
+      // itself, so it always goes back on, as its stamp did before.
       const released = { $ifNull: ['$releasedDeleteClaimIds', []] };
+      const displaced = { $ifNull: ['$displacedDeleteClaims', []] };
       const isOurs = { $eq: ['$deleteClaimId', id] };
-      const restore = tookOver?.deleteClaimId
-        ? { $not: [{ $in: [tookOver.deleteClaimId, released] }] }
-        : Boolean(tookOver);
-      const stillReleased = tookOver?.deleteClaimId ? { $setDifference: [released, [tookOver.deleteClaimId]] } : released;
-      const heldByAnother = { $ne: [{ $ifNull: ['$deleteClaimId', null] }, null] };
-      const releasedIds = {
-        $cond: [
-          isOurs,
-          { $cond: [restore, stillReleased, []] },
-          { $cond: [heldByAnother, { $setUnion: [released, [id]] }, released] },
-        ],
+      const stillWriting = {
+        $filter: {
+          input: displaced,
+          as: 'claim',
+          cond: { $or: [{ $eq: ['$$claim.claimId', null] }, { $not: [{ $in: ['$$claim.claimId', released] }] }] },
+        },
       };
+      const listedAsDisplaced = { $in: [id, { $map: { input: displaced, as: 'claim', in: '$$claim.claimId' } }] };
+      const releasedNow = { $setUnion: [released, [id]] };
       await Pod.updateOne({ _id: podId }, [{
         $set: {
-          deletingAt: { $cond: [isOurs, { $cond: [restore, tookOver?.deletingAt ?? null, '$$REMOVE'] }, '$deletingAt'] },
-          deleteClaimId: {
-            $cond: [isOurs, { $cond: [{ $and: [restore, Boolean(tookOver?.deleteClaimId)] }, tookOver?.deleteClaimId ?? null, '$$REMOVE'] }, '$deleteClaimId'],
+          deletingAt: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: { $cond: [{ $gt: [{ $size: '$$waiting' }, 0] }, { $arrayElemAt: ['$$waiting.at', -1] }, '$$REMOVE'] },
+              },
+            }, '$deletingAt'],
           },
-          releasedDeleteClaimIds: { $cond: [{ $eq: [{ $size: releasedIds }, 0] }, '$$REMOVE', releasedIds] },
+          deleteClaimId: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: {
+                  $cond: [
+                    { $gt: [{ $size: '$$waiting' }, 0] },
+                    { $ifNull: [{ $arrayElemAt: ['$$waiting.claimId', -1] }, '$$REMOVE'] },
+                    '$$REMOVE',
+                  ],
+                },
+              },
+            }, '$deleteClaimId'],
+          },
+          displacedDeleteClaims: {
+            $cond: [isOurs, {
+              $let: {
+                vars: { waiting: stillWriting },
+                in: {
+                  $cond: [
+                    { $gt: [{ $size: '$$waiting' }, 1] },
+                    { $slice: ['$$waiting', { $subtract: [{ $size: '$$waiting' }, 1] }] },
+                    '$$REMOVE',
+                  ],
+                },
+              },
+            }, '$displacedDeleteClaims'],
+          },
+          // The ids recorded are only ever read against the list above: a
+          // claim put back or dropped from it takes its record with it.
+          releasedDeleteClaimIds: {
+            $cond: [
+              isOurs,
+              '$$REMOVE',
+              { $cond: [listedAsDisplaced, releasedNow, '$releasedDeleteClaimIds'] },
+            ],
+          },
         },
       }]);
     },

@@ -4168,7 +4168,9 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // Ana's delete has checked she's the creator; Ben's Accept lands before its claim.
       const realClaim = Pod.findOneAndUpdate;
       const spy = jest.spyOn(Pod, 'findOneAndUpdate').mockImplementation(function acceptFirst(...args) {
-        if (accepted || !args[1]?.$set?.deletingAt) return realClaim.apply(Pod, args);
+        // The claim is a one-stage pipeline that stamps deletingAt.
+        const claimStage = Array.isArray(args[1]) ? args[1][0] : null;
+        if (accepted || !claimStage?.$set?.deletingAt) return realClaim.apply(Pod, args);
         return {
           lean: async () => {
             accepted = await post(ben, `/${offered.body.transfer.id}/accept`);
@@ -4816,7 +4818,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     describe('a delete that took over another\'s claim (F659)', () => {
-      const claimOf = (pod) => Pod.findById(pod._id).select('+deletingAt +deleteClaimId +releasedDeleteClaimIds').lean();
+      const claimOf = (pod) => Pod.findById(pod._id)
+        .select('+deletingAt +deleteClaimId +displacedDeleteClaims +releasedDeleteClaimIds').lean();
       /** A delete that stalled past its hold, and one that took the pod over from it. */
       const stalledThenTakenOver = async () => {
         const ana = await person('ana');
@@ -4833,6 +4836,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const after = await claimOf(pod);
         expect(after.deletingAt).toBeUndefined();
         expect(after.deleteClaimId).toBeUndefined();
+        expect(after.displacedDeleteClaims).toBeUndefined();
         expect(after.releasedDeleteClaimIds).toBeUndefined();
       };
 
@@ -4856,16 +4860,49 @@ describe('handing an agent or a pod to another person (F659)', () => {
         await expectNoClaim(pod);
       });
 
-      test('after two takeovers in a row, the deletes letting go oldest first leave nothing on the pod', async () => {
-        const { pod, stalled, later } = await stalledThenTakenOver();
-        // The second delete stalls past its hold too, and a third takes over.
+      // A, B and C: B took the pod over from A, then C from B. Any of them may
+      // still be writing until it lets go, so in every order of letting go
+      // the pod keeps a stamp held by one that hasn't, and ends with none.
+      test.each([
+        ['A', 'B', 'C'], ['A', 'C', 'B'], ['B', 'A', 'C'],
+        ['B', 'C', 'A'], ['C', 'A', 'B'], ['C', 'B', 'A'],
+      ])('after two takeovers in a row, letting go in the order %s %s %s keeps the pod stamped until the last', async (...order) => {
+        const { pod, stalled, later, stalledClaim } = await stalledThenTakenOver();
+        const laterClaim = (await claimOf(pod)).deleteClaimId;
+        // B stalls past its hold too, and C takes over.
         await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date(Date.now() - 11 * 60 * 1000) } });
         const third = await podDeletion.claimPodForDelete(pod._id, { createdBy: (await Pod.findById(pod._id).lean()).createdBy });
         expect(third).not.toBeNull();
-        await stalled.release();
+        const thirdClaim = (await claimOf(pod)).deleteClaimId;
+        const deletes = {
+          A: { claim: stalled, id: stalledClaim },
+          B: { claim: later, id: laterClaim },
+          C: { claim: third, id: thirdClaim },
+        };
+        const stillOut = new Set(['A', 'B', 'C']);
+        for (const name of order) {
+          await deletes[name].claim.release();
+          stillOut.delete(name);
+          if (!stillOut.size) break;
+          const now = await claimOf(pod);
+          expect(now.deletingAt).toBeInstanceOf(Date);
+          expect([...stillOut].map((one) => deletes[one].id)).toContain(now.deleteClaimId);
+        }
+        await expectNoClaim(pod);
+      });
+
+      test('B lets go while C holds the pod: C puts back A\'s stamp, since A may still be writing', async () => {
+        const { pod, stalled, later, stalledClaim } = await stalledThenTakenOver();
+        await Pod.updateOne({ _id: pod._id }, { $set: { deletingAt: new Date(Date.now() - 11 * 60 * 1000) } });
+        const third = await podDeletion.claimPodForDelete(pod._id, { createdBy: (await Pod.findById(pod._id).lean()).createdBy });
         await later.release();
-        expect((await claimOf(pod)).releasedDeleteClaimIds).toHaveLength(2);
         await third.release();
+        const between = await claimOf(pod);
+        expect(between.deleteClaimId).toBe(stalledClaim);
+        expect(between.deletingAt).toBeInstanceOf(Date);
+        // So a handover's accept still refuses until A lets go.
+        expect(between.displacedDeleteClaims).toBeUndefined();
+        await stalled.release();
         await expectNoClaim(pod);
       });
     });
