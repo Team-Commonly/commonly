@@ -151,12 +151,20 @@ const profileIdsOf = (agentName: string, instanceId: string): string[] => {
  * the last owner can't write it after the rewrite. The agent is marked
  * before its profiles and cleared after them, so a profile that settles
  * after any run's mark has reached it is marked through that run, and the
- * `$max` keeps a mark that reached the profile itself. Idempotent, and
- * correct whenever it runs: install calls it right after its upsert, and
- * every clear calls it again, so a lock an install left (it stopped before
- * settling) doesn't last past the next handover or retirement. With no
- * agent account no handover can be under way. A failed read leaves the
- * lock: the profile is refused rather than written.
+ * `$max` keeps a mark that reached the profile itself.
+ *
+ * It settles only the profiles it found locked before it read the agent.
+ * A profile made after that read (a stale run's clear can be the caller,
+ * while a newer run marks) waits for a settle that reads the agent after
+ * it exists: one made later than the read could otherwise take numbers
+ * from before a newer run's mark. Every profile it settles existed when
+ * the agent was read, so a run whose agent mark came after that read
+ * marks the profile itself. That makes it correct whenever it runs:
+ * install calls it right after its upsert, and every clear calls it
+ * again, so a lock an install left (it stopped before settling) doesn't
+ * last past the next handover or retirement. With no agent account no
+ * handover can be under way. A failed read leaves the lock: the profile
+ * is refused rather than written.
  */
 export const settleNewAgentProfiles = async (
   botId: unknown,
@@ -166,6 +174,10 @@ export const settleNewAgentProfiles = async (
 ): Promise<void> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentProfile = require('../models/AgentProfile');
+  const locked = await AgentProfile.find({
+    agentId: { $in: profileIdsOf(agentName, instanceId) }, handoverBirthLock: true, ...(podId ? { podId } : {}),
+  }).select('_id').lean() as Array<{ _id: unknown }>;
+  if (!locked.length) return;
   let marked = 0;
   let cleared = 0;
   if (botId) {
@@ -176,7 +188,7 @@ export const settleNewAgentProfiles = async (
     cleared = agent.handoverClearedThrough || 0;
   }
   await AgentProfile.updateMany(
-    { agentId: { $in: profileIdsOf(agentName, instanceId) }, handoverBirthLock: true, ...(podId ? { podId } : {}) },
+    { _id: { $in: locked.map(({ _id }) => _id) }, handoverBirthLock: true },
     [{
       $set: {
         handoverMarkedThrough: { $max: [{ $ifNull: ['$handoverMarkedThrough', 0] }, marked] },

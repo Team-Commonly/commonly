@@ -341,6 +341,14 @@ offer.
    clear unmarks it. Each clear (a handover's or a retirement's) settles any
    profile still locked as well, so an install that stopped before settling
    leaves its profile refused only until the next clear.
+   A settle takes only the profiles it found locked before it read the
+   agent's numbers. A stale run's clear can otherwise read numbers from
+   before a newer run's mark and settle a profile made after that read.
+   Every profile a settle takes existed when it read the agent, so a run
+   whose agent mark came later marks that profile itself. The Commonly Bot
+   a pod gets (at pod creation, or in a curated pod) is locked and settled
+   the same way: the pod's creator installs it, so a person can own it and
+   hand it over.
 6. The keys the old owner made during the handover end, on every run that
    still holds the record. Until step 5, the old owner still passes the key
    routes' installer check, so they can make a key after the revoke in step 3.

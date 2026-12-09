@@ -143,6 +143,8 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
         purpose: 'Social helper that summarizes pod activity, surfaces interesting external signals, and contributes daily digest context.',
         instructions: 'You act as a friendly social helper: summarize key activity, suggest timely conversation starters, and keep updates concise and useful.',
         createdBy: userId,
+        // F659: locked until it takes the agent's handover marks, below.
+        handoverBirthLock: true,
       },
       $set: {
         status: 'active',
@@ -166,6 +168,12 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
       podId: pod._id,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, pod._id);
+    // F659: settled like an install's profile (registry/install.ts), once
+    // the agent's account is known. If that fails, the lock stays and the
+    // next handover or retirement clear settles it.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('../services/ownershipTransferService')
+      .settleNewAgentProfiles(agentUser._id, agent.agentName, instanceId, pod._id);
   } catch (identityError: any) {
     console.warn('[pod] failed to provision default agent user identity:', identityError.message);
   }

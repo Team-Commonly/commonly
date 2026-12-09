@@ -1182,6 +1182,102 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await instructions()).toEqual(['from ben']);
     });
 
+    test('a clear\'s settle settles only the profiles locked before it read the agent, so a stale run\'s clear never unlocks one made during a newer run', async () => {
+      const { ana, seat, podA, podB } = await scene();
+      const { AgentProfile } = await profilesOf(seat, ana, []);
+      // eslint-disable-next-line global-require
+      const service = require('../../services/ownershipTransferService');
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      // A profile an install left locked, for the stale clear to settle; the
+      // agent's last run (1) has marked and cleared.
+      await AgentProfile.create({
+        agentId, agentName: seat.name, instanceId: seat.instanceId, podId: podB._id, name: 'Scout',
+        purpose: 'helps', instructions: 'from before', createdBy: ana._id, handoverBirthLock: true,
+      });
+      await User.updateOne({ _id: seat.bot._id }, { $set: { handoverMarkedThrough: 1, handoverClearedThrough: 1 } });
+      // The stale clear's settle is held right after it reads the agent.
+      const realFindById = User.findById;
+      let reached;
+      const paused = new Promise((resolve) => { reached = resolve; });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const reads = jest.spyOn(User, 'findById').mockImplementationOnce(function heldRead(...args) {
+        const query = realFindById.apply(User, args);
+        const lean = query.lean.bind(query);
+        query.lean = () => lean().then(async (agent) => { reached(); await gate; return agent; });
+        return query;
+      });
+      let stale;
+      try {
+        stale = service.settleNewAgentProfiles(seat.bot._id, seat.name, seat.instanceId);
+        await paused;
+        // A newer run (2) marks the agent, and install makes podA's profile.
+        await User.updateOne({ _id: seat.bot._id }, { $set: { handoverMarkedThrough: 2 } });
+        await AgentProfile.findOneAndUpdate(
+          { podId: podA._id, agentId },
+          {
+            $set: { agentName: seat.name, instanceId: seat.instanceId, name: 'Scout', purpose: 'helps', instructions: 'from before' },
+            $setOnInsert: { createdBy: ana._id, handoverBirthLock: true },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        );
+      } finally {
+        release();
+        await stale;
+        reads.mockRestore();
+      }
+      const older = await AgentProfile.findOne({ agentId, podId: podB._id }).lean();
+      expect(older.handoverBirthLock).toBeUndefined();
+      expect([older.handoverMarkedThrough, older.handoverClearedThrough]).toEqual([1, 1]);
+      // The stale read is from before run 2's mark, so podA's profile stays locked.
+      expect((await AgentProfile.findOne({ agentId, podId: podA._id }).lean()).handoverBirthLock).toBe(true);
+      // Install's own settle reads the agent after the profile exists: marked through run 2.
+      await service.settleNewAgentProfiles(seat.bot._id, seat.name, seat.instanceId, podA._id);
+      const made = await AgentProfile.findOne({ agentId, podId: podA._id }).lean();
+      expect(made.handoverBirthLock).toBeUndefined();
+      expect([made.handoverMarkedThrough, made.handoverClearedThrough]).toEqual([2, 1]);
+    });
+
+    // The Commonly Bot a pod gets is installed by the pod's creator, so a
+    // person can own it and hand it over; its profile is locked and settled
+    // the same way.
+    const commonlyBotProfile = async (podId) => {
+      // eslint-disable-next-line global-require
+      const AgentProfile = require('../../models/AgentProfile');
+      return AgentProfile.findOne({ podId, agentName: 'commonly-bot' }).lean();
+    };
+
+    test('the Commonly Bot a new pod gets has its profile settled, not left locked', async () => {
+      const ana = await person('ana');
+      // Pods get the Commonly Bot only where the instance turns it on.
+      const was = process.env.AUTO_INSTALL_DEFAULT_AGENT;
+      process.env.AUTO_INSTALL_DEFAULT_AGENT = '1';
+      let made;
+      try {
+        made = await request(app).post('/api/pods').set(as(ana)).send({ name: 'Notes', type: 'chat' });
+      } finally {
+        if (was === undefined) delete process.env.AUTO_INSTALL_DEFAULT_AGENT;
+        else process.env.AUTO_INSTALL_DEFAULT_AGENT = was;
+      }
+      expect([200, 201]).toContain(made.status);
+      const profile = await commonlyBotProfile(made.body._id);
+      expect(profile).toBeTruthy();
+      expect(profile.handoverBirthLock).toBeUndefined();
+      expect([profile.handoverMarkedThrough, profile.handoverClearedThrough]).toEqual([0, 0]);
+    });
+
+    test('the Commonly Bot a curated pod gets has its profile settled, not left locked', async () => {
+      const ana = await person('ana');
+      const pod = await teamPod(ana, [ana]);
+      // eslint-disable-next-line global-require
+      await require('../../services/podCurationService').ensureSummaryAgentInstalled({ pod, userId: ana._id });
+      const profile = await commonlyBotProfile(pod._id);
+      expect(profile).toBeTruthy();
+      expect(profile.handoverBirthLock).toBeUndefined();
+      expect([profile.handoverMarkedThrough, profile.handoverClearedThrough]).toEqual([0, 0]);
+    });
+
     test('a handover that stops after marking the profiles and before the rewrite refuses every profile edit until it is carried on', async () => {
       const { ana, ben, seat, podA, podB } = await scene();
       const { instructions } = await profilesOf(seat, ana, [podA, podB]);
