@@ -15,6 +15,25 @@
 
 import { readFileSync } from 'fs';
 import { PACKAGE_VERSION } from './version.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/**
+ * The `commonly_*` tool a request is made for. The server records each such
+ * request as one tool call on the pod's record, after checking the name
+ * against the route that answered (backend/config/commonly-tool-routes.json).
+ * The header carries the name only: never the arguments.
+ */
+export const TOOL_HEADER = 'X-Commonly-Tool';
+const TOOL_NAME = /^commonly_[a-z0-9_]{1,64}$/;
+const toolScope = new AsyncLocalStorage();
+
+/** Run `fn` so that every request it makes names `toolName`. */
+export const withToolName = (toolName, fn) => toolScope.run(toolName, fn);
+
+const toolHeader = () => {
+  const name = toolScope.getStore();
+  return typeof name === 'string' && TOOL_NAME.test(name) ? { [TOOL_HEADER]: name } : {};
+};
 
 const USER_AGENT = `commonly-mcp/${PACKAGE_VERSION}`;
 
@@ -192,6 +211,7 @@ export const request = async (config, {
     Authorization: `Bearer ${config.token}`,
     'User-Agent': USER_AGENT,
     Accept: 'application/json',
+    ...toolHeader(),
   };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -257,6 +277,7 @@ export const requestUpload = async (config, {
       Authorization: `Bearer ${config.token}`,
       'User-Agent': USER_AGENT,
       Accept: 'application/json',
+      ...toolHeader(),
     },
     body: form,
   }));

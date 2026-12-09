@@ -97,6 +97,47 @@ endpoint. Every writer and the endpoint are off unless the pod is listed in
   is read. The v2 view (slice 4) calls the API from another origin. It can
   read these headers only after CORS exposes them.
 
+- **The MCP server names the tool; the route decides whether to believe it.**
+  `@commonlyai/mcp` sends `X-Commonly-Tool: <tool name>` on every request a
+  tool call makes. The backend (`middleware/commonlyCallRecord.ts`) records
+  the call only if `config/commonly-tool-routes.json` lists that tool for the
+  route that actually answered, read when the response finishes as
+  `req.baseUrl + req.route.path`. The header is a claim, so a wrong name can
+  only relabel the agent's own call as another tool that the same route
+  serves. It never picks the actor, the pod or the task. A CI test runs every
+  MCP tool through a fake fetch and checks each request against the table, and
+  another walks the routers to check every row is a route the server mounts.
+- **A router's own root answers as `<mount>/`.** The answered path drops a
+  trailing slash before it is compared, or `GET /api/artifacts` never matches.
+- **One line per call:** a `tool.call` with `surface: commonly` and `status`
+  `completed` (a response under 400) or `failed`. There's no `tool.update`,
+  because the call has finished by the time it is written. Like every server
+  line, it carries no arguments, no `argsDigest` and nothing from the response.
+- **The pod comes from the request, the task from the path.** Each row says
+  where its pod is: a path parameter, the body (read when the request arrives,
+  before a handler can rewrite it), the query, or a lookup of the message,
+  thread, hand-back, ask or event the path names. A delete looks the pod up
+  before the route runs. A route with no pod is not recorded, and a taskless
+  call stays on the pod chain. A call goes on its task's chain only when it
+  succeeded, so a refused call on an unknown task never opens a chain for it.
+- **It records only what the agent could do anyway.** The line is written only
+  for an agent token (a person's request is never recorded), only when that
+  token's installations reach the pod, and only for a pod in `RECORD_V1_PODS`.
+- **Known gap:** a request that ends in the app's error handler (`next(err)`)
+  is not recorded, because Express restores `req.baseUrl` before that handler
+  runs and the answered route can no longer be read.
+- **The owner's view.** `GET /api/registry/agents/:name/instances/:instanceId/commonly-calls`
+  answers only the user the agent's record names as its owner
+  (`botMetadata.ownerUserId`). An admin gets no wider view. It reads only pods
+  where the record is on and that user is a member, the pods whose record they
+  can already read. It finds the agent's lines by event key
+  (`commonly_call/<agentId>/<uuid>`) and returns the 50 newest. `enabled:
+  false` means there's nothing this user could see, and the settings row isn't
+  drawn. A store outage is a 503, never an empty list. The key query has no
+  index of its own and scans those pods' lines. That's fine while the record
+  is on for a few listed pods, and it needs an index before the record is on
+  by default.
+
 ### Decisions taken in slice 4 (TASK-562)
 
 - **One entry point per reader the route serves.** `GET /api/v1/tasks/:podId`
