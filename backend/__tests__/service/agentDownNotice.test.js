@@ -30,6 +30,7 @@ const {
   noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, EMAIL_NOTICE,
 } = require('../../services/agentDownNoticeService');
 const { agentReach, noteOfflineMention } = require('../../services/neverConnectedMentionService');
+const AgentEventService = require('../../services/agentEventService');
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-08T15:00:00Z');
@@ -265,9 +266,9 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(await reach()).toBeNull();
     });
 
-    // The legacy row is the older one, as it is in real data. rowInPod picks
-    // the oldest active row and install writes land on it, so reach reads it.
-    it('reads the oldest active row where a legacy row is active beside the canonical one', async () => {
+    // The legacy row is the older one, as it is in real data, so the oldest
+    // row is not the one event delivery reads. Reach reads delivery's row.
+    it('reads the row event delivery reads where a legacy row is active beside the canonical one', async () => {
       const { pod } = await world();
       const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
       const { _id, instanceId, ...rest } = canonical;
@@ -276,12 +277,15 @@ describe('the owner hears when their agent is down (F783)', () => {
         ...rest, _id: legacyId, config: { runtime: { runtimeType: 'native' } },
       });
       expect(String((await AgentInstallation.rowInPod('ada-agent', pod._id))._id)).toBe(String(legacyId));
+      const delivered = await AgentEventService.resolveEffectiveInstallation('ada-agent', 'default', String(pod._id));
+      expect(String(delivered._id)).toBe(String(_id));
       const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
-      // The legacy row is native; the canonical one would read as Bring your own.
-      expect((await reach()).state).toBe('reachable');
-
-      await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'uninstalled' } });
+      // The canonical row is Bring your own and its agent is dark; the legacy
+      // row, which events never reach, would read as native and reachable.
       expect((await reach()).state).toBe('gone-dark');
+
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect((await reach()).state).toBe('reachable');
       await AgentInstallation.collection.updateMany({ agentName: 'ada-agent' }, { $set: { status: 'paused' } });
       expect(await reach()).toBeNull();
     });

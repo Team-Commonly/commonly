@@ -62,13 +62,13 @@ name or pod text, like every Needs you email. The five-minute pass closes the ro
 listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
 after the row. Whether it listens is `agentReach`, which reads the agent's active install in every stored
 shape: a default row from before instance ids were stored, or an id stored in another case. Where two rows
-are active it reads the oldest, the one `rowInPod` picks for writes. A completed turn is read from the
+are active it reads the one with a stored id, the row event delivery reads. A completed turn is read from the
 runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
 on a completed turn and a later failed one doesn't replace. Neither it nor `User.lastTurn` moves backward when
 a report commits after a newer one (`$max`, and a `lastTurn` written only over an older `at`), and a login
 failure a newer report already replaced tells the owner nothing. Only that evidence closes it: an agent whose
-tokens were revoked reads as never connected, and a paused install is still in the pod, so neither is back. A row still open after 7 days
-closes as `missed`. Each pass checks up to 200 rows, starting after the last row the pass before checked, so
+tokens were revoked reads as never connected, and a paused install is still in the pod, so neither is back.
+A row still open after 7 days closes as `missed`. Each pass checks up to 200 rows, starting after the last row the pass before checked, so
 every open row gets its turn. The row's `actorUserId` is the agent, so the Your Team card shows Needs you while it is
 open. Because both causes share the day's row, a sign-out on a day the agent was already reported dark
 reaches the room but not the owner until the next day. The hooks are

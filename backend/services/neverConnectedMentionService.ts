@@ -31,8 +31,11 @@ type NeverConnectedAgent = {
  *
  * The install is read in every shape it is stored in, as runtime auth and
  * rowInPod read it: a default row from before instance ids were stored has
- * none, and an older id can be mixed-case. Where two rows are active, the
- * oldest is read: the one rowInPod picks, so install writes land on it.
+ * none, and an older id can be mixed-case. Where two rows are active, the one
+ * with a stored id is read: event delivery (resolveEffectiveInstallation)
+ * matches the id exactly, so that row decides where the agent's events go,
+ * and the ask hand-off reads both. rowInPod picks the oldest row for writes
+ * instead; the two agree once a pod has no legacy row.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
@@ -46,7 +49,8 @@ export async function agentReach({
       status: 'active',
     },
     null,
-    { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
+    // A stored id sorts above a missing one.
+    { collation: IDENTITY_COLLATION, sort: { instanceId: -1, _id: 1 } },
   ).lean() as Record<string, unknown> | null;
   if (!install) return null;
 
