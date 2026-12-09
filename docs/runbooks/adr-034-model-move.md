@@ -198,24 +198,74 @@ email, on staging by hand if no real seat makes them in the hour: `mismatch`/`re
 `model=StalledConnectEpisode`, no rise in `[stalled-connect] notice write failed` or `resolution check failed`,
 no `Digest sent but a stalled-connect line could not be marked`, and no `[waiting-email] episode failed`.
 
-**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, nor `0034` before `0032`.** The migration
+The fifteenth is `AuditLog` (table `audit_logs`, migration `0040`, `STORE_MODE_AUDIT_LOG`), the append-only
+record of security-relevant actions. Its writers (`services/auditService.ts`, `services/agentConnectCodeService.ts`,
+four in `routes/pods.ts`, two in `routes/admin/pods.ts`, one in `routes/registry/owned-entry.ts`) call
+`recordAudit`, which is the helper's `create`. No application code reads, updates or deletes an audit row (the
+store's own `repair` and `verify` read documents, and `repair` clears their `pgPending` markers), it has no TTL
+index, populate or aggregate, and nothing reaches its collection by name. `userId` is an ObjectId in Mongo and hex
+text in Postgres. A pg-read returns the six optional fields (`fileName`, `target`, `detail`, `userId`, `ip`,
+`userAgent`) as null when unset, both for a document the schema wrote, which holds them as null, and for one
+written around the schema, which lacks them; `verify` treats both the same, since `toRow` maps a missing field
+to null. Postgres text can't hold NUL, so `toRow` stores one as U+FFFD; a pod name with NUL passes the route's
+checks, and its copy would otherwise fail every time. **Before its step 1, step 0 also counts documents whose
+`userId` can't become hex text and back**, with two queries that must each return 0: `{ userId: { $ne: null,
+$not: { $type: 'objectId' } } }` (a scalar that isn't an ObjectId) and `{ userId: { $type: 'array' } }` (any
+array, which the first misses when an element is an ObjectId, since `$type` matches array elements). The row
+keeps the id as hex text, and the read back turns it into an ObjectId. Its watch must see each kind of writer once, on staging by hand if no
+real one runs in the hour: an attachment URL mint, a connect-code redemption, a pod's visibility, join-policy,
+run-cap or name change, an admin's pod change and an owned registry entry's change. Look for
+`mismatch`/`repair` lines for `model=AuditLog`, and no rise in the callers' own failure lines
+(`auditService.logAttachmentTokenMint failed`, `Connect code audit write failed`, the four `[pods] … audit
+log write failed` lines, `[admin/pods] audit log write failed` and `[registry] owned-entry audit log write
+failed`).
+
+**Migration order: `0024` must not be applied before `0023`, `0025` before `0024`, `0026` before `0025`, `0027` before `0026`, `0028` before `0027`, `0034` before `0032`, nor `0040` before `0036`.** The migration
 runner matches history to the sorted file list by position, so an instance that has run `0024` refuses to
 boot once a `0023` file appears. `0023` (`DiscordSummaryHistory`) is on main, so `0024` follows it, and
 `0025` (`AgentTaskRowWakeState`) follows `0024`, and `0026` (`AgentProviderKey`) follows `0025`, and `0027`
 (`HostedMcpDcrRegistration`) follows `0026`, and `0028` (`WaitlistRequest`) follows `0027`, and `0034`
 (`StalledConnectEpisode`) follows `0032`, the last on main when it was numbered (`0033` belongs to another
-open lane; whichever of the two merges second renumbers above the other).
+open lane; whichever of the two merges second renumbers above the other). `0040` (`AuditLog`) follows `0036`,
+the last on main when it was numbered; `0037` to `0039` belong to other open lanes, and a lane that merges
+after `0040` renumbers above it.
 
-**A model whose callers delete does not enter dual yet.** A completed delete removes the document and its
-row, and the version with them, so a recreated id starts again at version 1 and a late copy, a pg-mode
-compare-and-set or a backfill of the old document can land on it. The prerequisite is deletes as tombstones
-in both stores that keep the version. Until then the helper's `remove` throws outside `mongo` unless the
-store was created with `allowDeletes: true`, which is unsafe for exactly that reason.
+**A model whose callers delete enters dual only as a tombstone store.** A plain delete removes the
+document and its row, and the version with them, so a late copy, a pg-mode compare-and-set or a backfill of
+the old document could land on a recreated row. So the helper's `remove`, `removeWhere` and
+`removeManyWhere` throw outside `mongo` unless the store passes `deletes: 'tombstone'` over an adapter
+created with `tombstones: true` (ADR-034, amendment of 2026-11-26):
+
+- **Postgres keeps a tombstone.** A delete leaves the row at the delete's version with `pg_deleted = true`,
+  `deleted_at` set and every payload column NULL. Every copy goes through the same version-guarded upsert,
+  so a late copy of the deleted document at a lower version is a no-op under the row lock. Reads leave
+  tombstones out.
+- **Mongo deletes stay real and two-phase:** mark, tombstone the row, delete the document.
+- **Outside `mongo`, ids are never reused.** Mongo mints every id; a tombstone store refuses, outside
+  `mongo`, a `create` with a caller-supplied `_id`, `upsert(id)`, and an `insertIfAbsent` or
+  `findOneAndUpdateWhere` upsert whose filter or fields name `_id`. A `mongo`-mode period after a rollback
+  can reuse one; the reset section below says how `--verify` shows it and how to clear it.
+- **`releaseKeys`** frees the marked document's unique fields in the mark step (dual and pg-read only): a
+  `'sentinel'` field becomes `"\0deleted:" + _id`, an `'unset'` field (a partial or sparse index) is removed.
+  Without it, a re-insert under the same key while a delete waits for repair gets `11000`.
+- **`removeManyWhere(filter)`** reads the matching ids in `_id` order, 500 at a time, and deletes each in
+  two phases with the filter checked again; a crash part-way leaves marked documents that `repair`
+  finishes. In `mongo`, `removeWhere` and `removeManyWhere` are one `deleteOne`/`deleteMany`.
+
+**The table of a tombstone store** has `pg_deleted BOOLEAN NOT NULL DEFAULT false`, `deleted_at
+TIMESTAMPTZ`, a partial index `WHERE pg_deleted` (on `deleted_at`, for a prune), plain `UNIQUE` indexes,
+and every payload column nullable. A unique index needs no partial form: Postgres treats NULLs as distinct,
+so a tombstone never holds a key.
+
+**Pruning tombstones:** none at first. A later manual prune may delete only rows with `pg_deleted` and
+`deleted_at` older than 7 days, and only while no backfill is running, because a backfill cursor can hold a
+document for hours and its copy must still meet the tombstone.
+
 None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTaskWakeState`,
 `NeedsYouEmailQuota`, `AgentComputerTakeover`, `BillingEvent`, `DiscordSummaryHistory`, `NeedsYouEmail`,
-`AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest` and
-`StalledConnectEpisode` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
-`HostedMcpDcrRegistration`, `WaitlistRequest` and `StalledConnectEpisode` has a TTL index).
+`AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
+`StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
+`HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index).
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because
@@ -243,8 +293,8 @@ value.
 | # | Do | Done when | Roll back |
 |---|---|---|---|
 | 1 | **Back up** the model's Mongo collection (`mongodump --collection`) and the Postgres table (`pg_dump -t`). | Both dumps restore on a scratch server. | Nothing to undo. |
-| 2 | **Set `STORE_MODE_<MODEL>=dual` on every replica**, and restart them. | Every replica is up on the new setting. | Set it back to `mongo` (or unset) and restart. Mongo has every write. Then `TRUNCATE` the table before trying dual again (see below). |
-| 3 | **Backfill.** First `TRUNCATE` the table. Then run a dry run, `--apply`, and `--verify`. | `--verify` exits 0: `missing`, `differs` and `extra` are 0, and the two checksums match. | The table is only a copy. `TRUNCATE` it, or go back to mongo as in row 2. |
+| 2 | **Set `STORE_MODE_<MODEL>=dual` on every replica**, and restart them. | Every replica is up on the new setting. | Set it back to `mongo` (or unset) and restart. Mongo has every write. Then reset the table before trying dual again (see below). |
+| 3 | **Backfill.** First reset the table: `TRUNCATE` it, or for a tombstone store `DELETE FROM <table> WHERE NOT pg_deleted`. Then run a dry run, `--apply`, and `--verify`. | `--verify` exits 0: `missing`, `differs` and `extra` are 0, and the two checksums match. | The table is only a copy. Reset it as above, or go back to mongo as in row 2. |
 | 4 | **Watch** the compare and the repair job for as long as the model's writes need to cover their real paths: `[dual-store] mismatch model=<Model>` lines from the sampled compare and failed copies, and `[dual-store] repair model=<Model>` lines from the five-minute repair job. Run `--verify` again at the end. | Every mismatch is explained, and the repair job has nothing left to copy. | As in row 2. |
 | 5 | **Read cut:** set `STORE_MODE_<MODEL>=pg-read` on every replica and restart, only after zero unexplained mismatches and a clean `--verify`. ADR-034 D3 also asks for the `commonly verify` scenarios to pass. | Reads come from Postgres. Measure p95 on the model's hot paths. | Set it back to `dual` and restart. Writes never stopped going to Mongo first, so no acknowledged write is lost. |
 
@@ -267,6 +317,30 @@ row written during the mixed window. A dual write that lands between the `TRUNCA
 itself, and the backfill copies everything else. The backfill refuses to run unless the model's mode is
 `dual` or `pg-read` in its own environment.
 
+**A tombstone store's reset keeps its tombstones** (`DELETE FROM <table> WHERE NOT pg_deleted`). They are
+safe to keep because the store never lets an id come back outside `mongo`, and they must stay: a backfill
+or late copy of a deleted document is refused only by its tombstone. A `mongo`-mode period after a rollback
+can reuse an id, because nothing checks there. `--verify` then reports that row as `differs` with
+`fields=pg_deleted`, and the document's writes log `tombstoned` mismatches, until one of its writes passes
+the tombstone's version and its copy replaces the tombstone. To clear it sooner:
+
+1. `--verify` logs a hashed id. Find the raw id among the tombstones:
+
+   ```sql
+   SELECT <id> FROM <table>
+   WHERE pg_deleted AND left(encode(sha256(convert_to(<id>::text, 'UTF8')), 'hex'), 12) = '<hashed id>';
+   ```
+
+2. Check that a live Mongo document has that id, then delete that one tombstone:
+   `DELETE FROM <table> WHERE <id> = '<id>' AND pg_deleted`.
+3. Run `--apply`, then `--verify`. The repair job copies only documents that carry a pending marker, and
+   one created in `mongo` mode may have none.
+
+One gap remains. A replica still in `mongo` that deletes a
+document during the rolling restart, while a dual copy of it is held across the reset, leaves that copy's
+row behind if the process crashes before the copy's own cleanup (which writes a tombstone at the copy's
+version + 1). `--verify` then reports it as `extra`; run the reset again.
+
 ### What the counts mean
 
 - **Backfill:** `scanned` counts the live documents. `inserted` is what was copied, or what a dry run would
@@ -276,7 +350,16 @@ itself, and the backfill copies everything else. The backfill refuses to run unl
 - **Verify:** `mongo` and `pg` are the row counts on each side. `missing` is a live document with no row,
   `differs` is a row whose fields differ (normalised the same way as the sampled compare) or whose version
   is not the document's (`fields=pgVersion`), and `extra` is a row with no live document. A document marked
-  deleted counts as absent. `--verify` runs only in dual or pg-read.
+  deleted counts as absent. For a tombstone store, `tombstones` counts the tombstone rows, which `pg` and
+  `checksumPg` leave out; a tombstone whose id is a live document counts as `differs`
+  (`fields=pg_deleted`), because that document's copies would all be refused. `--verify` runs only in dual
+  or pg-read.
+- **The `tombstoned` mismatch** (`[dual-store] mismatch ... kind=tombstoned`) is a copy refused by a
+  tombstone while the Mongo document is live. Only a reused id produces it. The store refuses one outside
+  `mongo`, so it means a `mongo`-mode period after a rollback reused an id; the reset section above says
+  how to clear it. The document keeps its marker, so `pg-read` stays on Mongo for the model and the repair
+  job counts it `failed` on every pass until someone explains it. A late copy of a document that is deleted,
+  or being deleted, is refused silently, as it should be.
 
 **A `differs` or `missing` on a live system can be a write in flight**, caught between its Mongo commit and
 its copy. Run `--verify` again; only a difference that stays across runs needs explaining. The backfill
@@ -299,6 +382,13 @@ leaves a write pending, even while Mongo is up. A replica that cached "flagged" 
 up to 5 seconds, so during an outage those reads fail until the cache expires and the failed check
 falls back to Postgres. A `pg-ahead` mismatch means Postgres holds a version Mongo never wrote, which
 only a rollback from `pg` can produce. That case is out of scope until step 4 is lifted.
+
+**A document that fails every repair pass** (`pg-ahead`, `tombstoned`, or a `toRow` it cannot map) stays
+flagged, so `pg-read` keeps reading Mongo for the whole model until it is fixed. It cannot starve the rest:
+each replica's repair walks the flagged documents in `_id` order, resuming after the last one it tried and
+wrapping around, so every flagged document is tried within a few passes however many fail. The operator
+action is to list the model's flagged documents (`pgPending` exists, from a one-off container), fix the cause (for `tombstoned`, delete the
+tombstone as above), and let the next pass copy it.
 
 ## Helper shapes for AgentProviderKey, HostedMcpDcrRegistration and WaitlistRequest
 

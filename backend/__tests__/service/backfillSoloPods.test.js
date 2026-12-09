@@ -97,6 +97,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       message_id TEXT NOT NULL, user_id VARCHAR(24) NOT NULL, emoji VARCHAR(32) NOT NULL)`);
     if (process.env.INTEGRATION_TEST !== 'true') {
       await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // The two tables a pod's delete empties by FK cascade (0001). pg-mem has
       // no cascade, so only a real Postgres run sees them go.
       await mockPg.query(`CREATE TABLE IF NOT EXISTS thread_user_state (id SERIAL PRIMARY KEY,

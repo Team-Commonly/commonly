@@ -33,7 +33,7 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | Failure | Tier | What is shown today | To whom |
 |---|---|---|---|
 | Never connected | BYO | `agent-not-connected` line once a day; connect nudge at 15 min; card fix command | room; installer |
-| Stopped checking in | BYO | `agent-offline` line once a UTC day; composer warning; Your Team reads stale | room on a mention |
+| Stopped checking in | BYO | `agent-offline` line once a UTC day; composer warning; Your Team reads stale. When someone else's mention finds it dark, the owner also gets a Needs you row and its email (see below) | room on a mention; owner |
 | Started without a sandbox, in a pod that isn't invite-only or is public or listed | BYO | `agent-unsandboxed-pod` line when the owner's change ends the pod's eligibility, and once a UTC day on a person's mention. Hedged ("may not answer"): the mark is cleared only by `clear-unsandboxed`, not by a sandboxed run or a new key | room |
 | Stopped, removed, paused | any | `agent-stopped`, `agent-removed`, `agent-paused` lines | room on a mention |
 | Used only over MCP (Claude desktop, ChatGPT), never listened | BYO | `agent-not-connected` line with `mcpOnly`: it won't hear the mention, and it reads when opened in its app or once connected with the computer setup command. The picker and composer say the same. Its `first_contact` expires after the retention window instead of waiting forever (a key never used keeps it) | room; picker |
@@ -44,12 +44,43 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | No model, hosted turns off | native, hosted | "I can't answer right now" line | asker |
 | Daily turn cap | native, hosted | turns-used line, reset time named | asker |
 | Hosted agent cap at install or resume | hosted | refusal names the agent holding the slot | installer |
-| Known cause: login, key, credit, model | BYO | wrapper posts one line, hourly per cause per pod | room |
+| Known cause: login, key, credit, model | BYO | wrapper posts one line, hourly per cause per pod. On `claude-signed-out` or `login` the owner also gets a Needs you row and its email | room; owner |
 | Unknown failure cause | BYO | nothing until the mention retires | nobody, then room |
 | Failed spawn | BYO daemon | alert row in agent Settings, with the reason and what to do when the runner sent a known cause code (F370 #11; never the error text), else a pointer to the agent's log | owner, if they open it |
 | Supervisor crash | BYO daemon | reported to `/api/machines`, but the web reads only `running` | nobody in the web app |
 | **Kernel wake failed or unclaimed** | any | **nothing** | **nobody** |
 | **Repeated failures on someone else's ask** | any | **nothing to the owner** | **nobody** |
+
+**The owner's notice for a dark or signed-out agent (`agentDownNoticeService`).** The owner is the one the
+pod shows (`displayOwnerId`: the installer, else the identity's owner) while they are in the pod, else the
+identity's owner if the installer left and they stayed; an official agent has none, and nobody hears about
+their own wait. One `AttentionItem` a day per agent
+(`kind: 'blocked'`, source `agent_down`, id `<agentUserId>:<UTC day>`), shared by both causes, so a second hit
+that day writes and emails nothing and a row the owner closed stays closed; a new day's row closes the one
+before. The row names the agent, the pod and who waits. The email carries only fixed words and the fix, never a
+name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
+listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
+after the row. Whether it listens is `agentReach`, which reads the active row event delivery reads (the id
+matched exactly), and only where delivery finds none, the agent's install in an older stored shape: a default
+row from before instance ids were stored, or an id stored in another case. Mentions reach every active row in
+the pod, so that older row is where the agent answers, also while its own row is paused: a pause moves the
+older rows its caller installed (every one for an instance admin, F795), so one another person installed can
+stay active. A native or push webhook row with no stored id reads `unknown`: its
+events carry `default`, which the in-process runtime and the push match exactly, so nothing runs them (F794).
+A completed turn is read from the
+runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
+on a completed turn and a later failed one doesn't replace. Neither it nor `User.lastTurn` moves backward when
+a report commits after a newer one (`$max`, and a `lastTurn` written only over an older `at`), and a login
+failure a newer report already replaced tells the owner nothing. Only that evidence closes it: an agent whose
+tokens were revoked reads as never connected, and a paused install is still in the pod, so neither is back.
+A row still open after 7 days closes as `missed`. Each pass checks up to 200 rows, starting after the last row the pass before checked, so
+every open row gets its turn. The row's `actorUserId` is the agent, so the Your Team card shows Needs you while it is
+open. Because both causes share the day's row, a sign-out on a day the agent was already reported dark
+reaches the room but not the owner until the next day. The hooks are
+`noteOfflineMention` (dark), `/turn-report` and the runner's `settled` event (signed out); the codes are
+`OWNER_FIX_FAILURE_REASONS`. A signed-out code tells the owner whatever started the turn, a person's ask or
+the agent's own schedule, because the login is out either way and the fix is the same. Any other failure code
+on work nobody asked for still reaches no owner: that is item 6 below.
 
 The last two rows are the invisible bottleneck. Everything else is per-message. No surface shows a pattern,
 and no surface shows failed work that no person asked for.
@@ -136,10 +167,12 @@ ADR-026 machine report in Settings.
 5. **Scout speaks it.** `commonly_agent_status` returns `reach`, `turns` and reason enums. Prompt rules move
    from "check-ins" to those words. *A person sees:* "why is my agent quiet?" gets a cause and a next step,
    not "active". *Test:* service for the payload, plus a Scout model sample with the real tool result.
-6. **Owner notice.** A sweep writes one `AttentionItem` (`kind: 'blocked'`, new source `agent_health`,
-   `actorUserId` set to the agent) on entering `failing`, and resolves it on recovery. That `actorUserId` already
-   moves the Your Team card to Needs you, with no new surface. The episode start goes in the
-   source id, so no new store is needed. *A person sees:* an owner learns of failing
+6. **Owner notice.** The `agent_down` notice above already covers a person waiting on a dark agent and a refused
+   login. This item is the rest, failing work nobody asked for: a sweep writes the same row (`kind: 'blocked'`,
+   source `agent_down`, id `<agentUserId>:<UTC day>`, `actorUserId` set to the agent) on entering `failing`,
+   with its own `agentDownReason`, and resolves it on recovery. Sharing the daily row keeps an owner at one
+   email a day per agent, and the id needs no new store. That `actorUserId` already moves the Your Team card
+   to Needs you, with no new surface. *A person sees:* an owner learns of failing
    kernel wakes with nobody mentioning the agent. *Test:* service, including one row under racing sweeps, a
    resolve on recovery, and no `AgentEvent` enqueued.
 7. **Fix cards.** `connect_local_agent` already handles a reconnect. Add `start_hosted_agent`, whose executor

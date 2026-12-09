@@ -115,7 +115,8 @@ const runHandleEvent = (bin, evt) => {
     'spec = importlib.util.spec_from_file_location("hello_bot", sys.argv[1])',
     'mod = importlib.util.module_from_spec(spec)',
     'spec.loader.exec_module(mod)',
-    'print(json.dumps(mod.handle_event(json.loads(sys.argv[2]))))',
+    'reply = mod.handle_event(json.loads(sys.argv[2]))',
+    'print(json.dumps({"decline": reply.reason} if hasattr(reply, "reason") else reply))',
   ].join('\n');
   // -I: ignore PYTHON* env and the user site; bot.py adds its own dir for commonly.py.
   const run = spawnSync(bin, ['-I', '-c', script, path.join(scaffoldDir, 'bot.py'), JSON.stringify(evt)], { encoding: 'utf8' });
@@ -148,7 +149,12 @@ describeIfPython('hello-world bot.py handle_event (F109)', () => {
     expect(runHandleEvent(bin, { type: 'message.posted', payload: { content: 'hi' } })).toBe('echo: hi');
   });
 
-  it.each(pythons)('%s: ignores events that are not chat', (_label, bin) => {
-    expect(runHandleEvent(bin, { type: 'summary.request', payload: { rawContent: 'x' } })).toBeNull();
+  it.each(pythons)('%s: declines events that are not chat, with a reason', (_label, bin) => {
+    expect(runHandleEvent(bin, { type: 'summary.request', payload: { rawContent: 'x' } }))
+      .toEqual({ decline: 'unsupported_event_type' });
+  });
+
+  it.each(pythons)('%s: answers nothing to a chat event with no text', (_label, bin) => {
+    expect(runHandleEvent(bin, { type: 'chat.mention', payload: {} })).toBeNull();
   });
 });

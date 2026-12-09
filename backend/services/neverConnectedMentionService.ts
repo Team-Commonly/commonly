@@ -2,6 +2,7 @@ import {
   emitNotConnectedLine, emitOfflineLine, hasNotConnectedLineToday, hasOfflineLineSince,
 } from './systemActionLineService';
 import { classifyRuntime, deriveAgentState, type AgentReachState } from './agentStateService';
+import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -27,15 +28,40 @@ type NeverConnectedAgent = {
  * listener. Its mention is still delivered and retried, so handing the ask to
  * another agent would answer it twice once the endpoint is back. The pod's
  * status line says the delivery failed (agent-states).
+ *
+ * The install is the row event delivery reads (resolveEffectiveInstallation:
+ * the name lowercased, the id exactly as given), since that row decides where
+ * the agent's events go, and the ask hand-off reads both. Only where delivery
+ * finds no active row is the install read in its older shapes, as runtime auth
+ * and rowInPod read it: a default row from before instance ids were stored has
+ * none, and an older id can be in another case. Mentions still reach such a
+ * row (they go to every active row in the pod, by its stored id, or `default`
+ * where it has none), so it says whether the agent is there. That holds when
+ * the agent's own row is paused: a pause moves the older rows its caller
+ * installed, every one for an instance admin (setIdentityOlderRowsStatus), so
+ * one another person installed can stay active, and the agent answers there.
+ *
+ * A native or push webhook row with no stored instance id reads `unknown`:
+ * its events carry `default`, which the in-process runtime and the webhook
+ * push match exactly, so neither runs them, and no poll comes. A row whose id
+ * differs only in case is reached by that id, so it reads as usual. rowInPod
+ * picks the oldest row for writes, which can differ from delivery's while a
+ * pod keeps a legacy row.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
 }: {
   podId: string; agentName: string; instanceId: string; now?: Date;
 }): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true } | null> {
-  const install = await AgentInstallation.findOne({
-    podId, agentName, instanceId, status: 'active',
-  }).lean() as Record<string, unknown> | null;
+  const name = String(agentName).toLowerCase();
+  const id = String(instanceId || 'default');
+  const install = (await AgentInstallation.findOne({
+    agentName: name, instanceId: id, podId: { $eq: podId }, status: 'active',
+  }).lean() || await AgentInstallation.findOne(
+    { ...installationIdentityFilter(name, id.toLowerCase()), podId: { $eq: podId }, status: 'active' },
+    null,
+    { collation: IDENTITY_COLLATION, sort: { _id: 1 } },
+  ).lean()) as Record<string, unknown> | null;
   if (!install) return null;
 
   const agent = await User.findOne({
@@ -46,8 +72,10 @@ export async function agentReach({
   if (!agent) return null;
 
   const row = install as Parameters<typeof deriveAgentState>[0];
+  const { isNative, isPushWebhook } = classifyRuntime(row);
+  if (install.instanceId == null && (isNative || isPushWebhook)) return { agent, state: 'unknown' };
   const { state, mcpOnly } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
-  if (classifyRuntime(row).isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
+  if (isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
   return { agent, state, ...(mcpOnly ? { mcpOnly } : {}) };
 }
 
@@ -174,6 +202,17 @@ export async function noteOfflineMention({
   const reach = await agentReach({ podId, agentName, instanceId, now });
   if (reach?.state !== 'gone-dark') return false;
   const { agent } = reach;
+
+  // F783: the owner hears too, through Needs you and its email, at most once
+  // a day per agent. Off the room's path: a failed notice never stops the line,
+  // so the require runs inside the promise and a load failure is caught too.
+  // Required here, not at the top, because that service reads agentReach.
+  Promise.resolve()
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    .then(() => require('./agentDownNoticeService').noteAgentDark({
+      podId, agent: { ...agent, isBot: true }, senderId, now,
+    }))
+    .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
 
   const agentKey = `${agentName}:${instanceId}`;
   const flightKey = `offline:${podId}:${agentKey}`;

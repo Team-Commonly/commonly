@@ -454,9 +454,11 @@
   background: var(--v2-bg-subtle);
   border-radius: 4px;
 }
-/* Codex on Windows: the routes that work, as a short list under its note. */
-.v2-feature--byo .v2-byo__codex-ways p { margin: 0 0 4px; }
-.v2-feature--byo .v2-byo__codex-ways ul { margin: 0; padding-left: 18px; }
-.v2-feature--byo .v2-byo__codex-ways li + li { margin-top: 4px; }
+/* Codex on Windows: the routes that work, as a short list under its note.
+   F773: the needs list above "Get my connect command" takes the same shape. */
+.v2-feature--byo .v2-byo__codex-ways p, .v2-feature--byo .v2-byo__prereqs p { margin: 0 0 4px; }
+.v2-feature--byo .v2-byo__codex-ways ul, .v2-feature--byo .v2-byo__prereqs ul { margin: 0; padding-left: 18px; }
+.v2-feature--byo .v2-byo__codex-ways li + li, .v2-feature--byo .v2-byo__prereqs li + li { margin-top: 4px; }
+.v2-byo__prereqs code { font-family: var(--v2-font-mono); font-size: 12px; white-space: nowrap; }
 /* Commands named inside the Windows notes: a flag never splits at its hyphens. */
 .v2-byo__listen-note code, .v2-byo__add-computer > .v2-byo__hint code { font-family: var(--v2-font-mono); font-size: 12px; white-space: nowrap; }

@@ -7,7 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
-import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
@@ -708,26 +708,51 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
   if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
   try {
-    await User.updateOne({ _id: req.agentUser._id }, {
-      $set: {
-        lastTurn: {
-          harness: harness!.id,
-          version: body.version,
-          outcome: body.outcome,
-          reason: body.reason,
-          ...(hasFailure ? {
-            failure: {
-              platform: body.failure.platform,
-              exitCode: body.failure.exitCode,
-              status: body.failure.status,
-              providerCode: body.failure.providerCode,
-              ms: body.failure.ms,
-            },
-          } : {}),
-          at: new Date(),
+    const at = new Date();
+    // A report can commit after a newer one: the server stalled on it past the
+    // CLI's timeout, and the CLI sent the next. Neither field moves backward.
+    // Newer means stamped later here, which is when the handler ran, not when
+    // the turn did.
+    if (body.outcome === 'completed') {
+      // F783: kept apart from lastTurn, which the next failed report
+      // replaces, so the owner's signed-out row still sees this completion.
+      await User.updateOne({ _id: req.agentUser._id }, { $max: { lastCompletedTurnAt: at } });
+    }
+    const written = await User.updateOne(
+      { _id: req.agentUser._id, $or: [{ 'lastTurn.at': { $lt: at } }, { 'lastTurn.at': { $exists: false } }] },
+      {
+        $set: {
+          lastTurn: {
+            harness: harness!.id,
+            version: body.version,
+            outcome: body.outcome,
+            reason: body.reason,
+            ...(hasFailure ? {
+              failure: {
+                platform: body.failure.platform,
+                exitCode: body.failure.exitCode,
+                status: body.failure.status,
+                providerCode: body.failure.providerCode,
+                ms: body.failure.ms,
+              },
+            } : {}),
+            at,
+          },
         },
       },
-    });
+    );
+    // A failure a newer report already replaced tells the owner nothing: the
+    // agent has moved on from it.
+    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)
+      && written?.matchedCount === 1) {
+      // F783: tell the owner outside the app; never on the seat's path, so
+      // even a load failure lands in the catch, not the report's answer.
+      const agentUserId = req.agentUser._id;
+      Promise.resolve()
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        .then(() => require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
+        .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+    }
     return res.json({ recorded: true });
   } catch (error) {
     console.error('Turn report failed:', (error as Error).message);

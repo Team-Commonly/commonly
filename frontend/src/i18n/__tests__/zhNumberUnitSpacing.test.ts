@@ -55,6 +55,8 @@ const OPAQUE_PLACEHOLDERS = [
   'cli',
   // approvalCard.runRequest.asked names the person who asked the agent (F371).
   'requester',
+  // attentionText.agentDarkDetail names the person waiting on an offline agent (F783).
+  'who',
   // board.card.needs names the task a blocked card waits on (TASK-123), not a count.
   'dep',
   // board.detail.agentFor names the person an agent holding a task belongs to (F402).

@@ -137,6 +137,22 @@ describe('harnessFindings', () => {
     });
   });
 
+  // F784: a run that loads a key file in place of the login (agent run
+  // --key-file, or a saved one) isn't stopped by a signed-out harness. The
+  // file's own checks still stop a first run when it fails one.
+  test.each(['claude', 'codex'])('a %s run on a key file is not probed for a login', async (adapterName) => {
+    const runStatus = jest.fn(status(1));
+    expect(await harnessFindings({
+      adapterName, adapter: installed, env: {}, runStatus, loginByKeyFile: true,
+    })).toEqual([]);
+    expect(runStatus).not.toHaveBeenCalled();
+  });
+
+  test('a key file skips only the login: a missing harness is still reported', async () => {
+    const [finding] = await harnessFindings({ adapterName: 'claude', adapter: absent, env: {}, loginByKeyFile: true });
+    expect(finding.reason).toBe('harness-missing');
+  });
+
   test('an adapter with no checked login probe is not asked', async () => {
     const runStatus = jest.fn(status(1));
     expect(await harnessFindings({ adapterName: 'pi', adapter: installed, env: {}, runStatus })).toEqual([]);

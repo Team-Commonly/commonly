@@ -2626,6 +2626,31 @@ const V2AgentBYO: React.FC = () => {
       </p>
     );
   };
+  // F773: what the command needs, said before the click. Both of 12-07's
+  // signups pressed the button and left; the needs used to show only after it.
+  // Claude Code and Codex get their sign-in, OpenCode (Mac lines only) its
+  // install and key. A runner refused here has no command, so nothing to need.
+  const prereqTool = mode !== 'byo' ? null
+    : listenAdapter === 'claude' || listenAdapter === 'codex' ? listenAdapter
+      : listenAdapter === 'opencode' && setupOs === 'mac' ? 'opencode' : null;
+  const prereqsBlock = prereqTool ? (
+    <div className="v2-byo__hint v2-byo__prereqs" data-testid="byo-prereqs">
+      <p>{t('agentByo.prereqs.title')}</p>
+      <ul>
+        <li data-testid="byo-prereq-node">
+          <Trans
+            i18nKey="agentByo.prereqs.node"
+            components={{
+              cmd: <code />,
+              site: <a className="v2-byo__link" href="https://nodejs.org" target="_blank" rel="noopener noreferrer" />,
+            }}
+          />
+        </li>
+        <li data-testid="byo-prereq-tool">{t(`agentByo.prereqs.${prereqTool}`)}</li>
+        {setupOs === 'linux' && <li data-testid="byo-prereq-bwrap">{t('agentByo.listen.needsLinuxBwrap')}</li>}
+      </ul>
+    </div>
+  ) : null;
   const opencodeName = sanitizeAgentName(name) || DEFAULT_AGENT_NAME;
   const opencodeLines = podId ? opencodeSnippet({ agentName: opencodeName, podId, model: model.trim() }) : '';
   const byoAlternative = mode === 'byo' && listenAdapter !== 'claude' && listenAdapter !== 'codex' ? (
@@ -2881,6 +2906,7 @@ const V2AgentBYO: React.FC = () => {
               above the button, so the click never lands somewhere unshown. */}
           {runnerPicker}
           {accountUseLine(listenAdapter)}
+          {!isOtherOwner && prereqsBlock}
           {!isOtherOwner && <button
             type="button"
             onClick={() => {
@@ -2950,6 +2976,11 @@ const V2AgentBYO: React.FC = () => {
         <div className="v2-byo__form">
           {showYourAgents && <h2 className="v2-byo__label v2-byo__yours-heading">{t('agentByo.yours.addAnother')}</h2>}
           {hostedHeldLine}
+          {/* F773: someone whose hosted agent already answers learns what
+              bringing their own adds, rather than only a link back to it. */}
+          {hostedHeld && (
+            <p className="v2-byo__hint" data-testid="byo-hosted-byo-adds">{t('agentByo.hosted.byoAdds')}</p>
+          )}
           {(hostedOffered || machineOffered) && (
             <>
             <p className="v2-byo__modes-question" id="byo-modes-question">{t('agentByo.mode.label')}</p>
@@ -3190,6 +3221,7 @@ const V2AgentBYO: React.FC = () => {
             </div>
           )}
           {nameLookupError && (mode === 'byo' || mode === 'machine' || mode === 'hosted') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
+          {!isOtherOwner && prereqsBlock}
           {mode === null ? (
             // Signal §3 not yet: a muted line where the act will be, until a
             // place to run it is chosen. Plain text, not a box, so it can't
@@ -3227,11 +3259,10 @@ const V2AgentBYO: React.FC = () => {
           {/* The run command is the quick try; it dies with its Terminal. The
               daemon is the one that keeps the agent running (TASK-645 item 3). */}
           {mode === 'byo' && machines.length === 0 && listenerAvailable && (
-            // F507: it also says what the command needs, before the agent exists.
-            // Two newcomers created one and never ran its command; the needs line
-            // used to appear only on the page after create.
+            // F507 said what the command needs here, after the button; F773
+            // moved that into the list above it, so this says only how it runs.
             <p className="v2-byo__hint" data-testid="byo-quick-try">
-              {t(setupOs === 'windows' ? 'agentByo.quickTryWindows' : 'agentByo.quickTry', { tool: listenToolLabel })}
+              {t(setupOs === 'windows' ? 'agentByo.quickTryWindows' : 'agentByo.quickTry')}
             </p>
           )}
           {/* F564: the connectors caveat follows the line that says how to run it.
@@ -3494,84 +3525,17 @@ const V2AgentBYO: React.FC = () => {
                 {t('agentByo.listen.useDifferentRunner')}
               </button>
             </p>
-            {/* Before anyone runs the lines: both adapters stop on this host until they choose a route. */}
-            {listenerAvailable && setupOs === 'linux' && (listenAdapter === 'claude' || listenAdapter === 'codex') && (
-              <p className="v2-byo__listen-note" data-testid="byo-listen-linux-ubuntu">
-                {t('agentByo.listen.linuxUbuntu')}
-              </p>
-            )}
-            {/* Directly above the lines it explains. Codex on Linux keeps its own profile and no flag. */}
-            {listenerAvailable && setupOs === 'linux' && listenAdapter === 'codex' && (
-              <p className="v2-byo__listen-note" data-testid="byo-listen-linux-codex">
-                {t('agentByo.listen.linuxCodex')}
-              </p>
-            )}
-            {/* Both Windows last lines carry --unsandboxed. */}
-            {/* Before the paste: the three ways a Windows visitor stops before the CLI runs (F342). */}
-            {listenerAvailable && setupOs === 'windows' && (
-              <p className="v2-byo__listen-note" data-testid="byo-listen-windows-check">
-                <Trans i18nKey="agentByo.listen.windowsCheck" components={{ cmd: <code /> }} />
-              </p>
-            )}
+            {/* F773: what holds back an agent on Windows, said in plain words
+                beside the command and never folded: Claude Code can't run
+                commands there, and Codex runs with your own access while
+                anyone in the pod can direct it. Read before the paste. */}
             {listenerAvailable && setupOs === 'windows' && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-windows">
                 <Trans
-                  i18nKey={lineCopy(listenAdapter === 'codex' ? 'agentByo.listen.windowsCodex' : 'agentByo.listen.windowsNote')}
+                  i18nKey={listenAdapter === 'codex' ? 'agentByo.listen.windowsCodexSafety' : 'agentByo.listen.windowsClaudeSafety'}
                   components={{ cmd: <code />, name: <>{issued.agentName}</> }}
                 />
               </p>
-            )}
-            {/* Codex on Windows: every route that works, whether or not this pod
-                qualifies. Invite-only with --unsandboxed, WSL 2 (Codex under
-                bubblewrap there, in any pod), or hosted. The WSL lines are the
-                page's Linux lines, walked on Ubuntu, not yet inside WSL. */}
-            {setupOs === 'windows' && listenAdapter === 'codex' && (
-              <div className="v2-byo__listen-note v2-byo__codex-ways" data-testid="byo-listen-windows-codex-ways">
-                <p>{t('agentByo.listen.windowsCodexWays')}</p>
-                <ul>
-                  {listenerAvailable && podIsConfirmedPrivate(repoPod) && (
-                    <li data-testid="byo-codex-way-invite">
-                      <Trans i18nKey={lineCopy('agentByo.listen.windowsCodexWayInvite')} components={{ cmd: <code /> }} />
-                    </li>
-                  )}
-                  <li data-testid="byo-codex-way-wsl">
-                    <Trans
-                      i18nKey={lineCopy('agentByo.listen.windowsCodexWayWsl')}
-                      components={{
-                        cmd: <code />,
-                        linux: (
-                          <button
-                            type="button"
-                            className="v2-byo__link"
-                            data-testid="byo-codex-way-wsl-linux"
-                            onClick={() => setSetupOs('linux')}
-                          />
-                        ),
-                      }}
-                    />
-                  </li>
-                  {/* With no listener the won't-answer line above carries the one Run it here button. */}
-                  {hostedOffered && listenerAvailable && (
-                    <li data-testid="byo-codex-way-hosted">
-                      <Trans
-                        i18nKey="agentByo.listen.windowsCodexWayHosted"
-                        components={{
-                          hosted: (
-                            <button
-                              type="button"
-                              className="v2-byo__link"
-                              data-testid="byo-codex-way-hosted-button"
-                              disabled={submitting}
-                              onClick={startHostedInstead}
-                            />
-                          ),
-                        }}
-                      />
-                      {error && !hostedOfferShown && <span className="v2-byo__error" role="alert"> {error}</span>}
-                    </li>
-                  )}
-                </ul>
-              </div>
             )}
             {listenerAvailable && (
               <div className="v2-byo__command" onCopy={handCopyListen}>
@@ -3606,11 +3570,99 @@ const V2AgentBYO: React.FC = () => {
                 {lineCheck === 'failed' && <> {t('agentByo.listen.lineCheckFailed', { name: issued.agentName })}</>}
               </p>
             )}
-            {/* Windows Terminal asks before a multi-line paste, with Paste anyway
-                focused; Cancel runs none of the lines (windows-latest probe, 11-13). */}
+            {/* F773: on Windows the command leads and the rest folds here (the
+                walk of 12-08: 146 words sat above the Claude Code command). The
+                fold holds the three ways a Windows visitor stops before the CLI
+                runs (F342), what --unsandboxed means, and the paste prompt. */}
             {listenerAvailable && setupOs === 'windows' && (
-              <p className="v2-byo__listen-note" data-testid="byo-listen-windows-paste">
-                {t(lineCopy('agentByo.listen.windowsPaste'))}
+              <details className="v2-byo__more" data-testid="byo-listen-windows-before">
+                <summary>{t('agentByo.listen.beforeRunSummary')}</summary>
+                <p className="v2-byo__listen-note" data-testid="byo-listen-windows-check">
+                  <Trans i18nKey="agentByo.listen.windowsCheck" components={{ cmd: <code /> }} />
+                </p>
+                <p className="v2-byo__listen-note" data-testid="byo-listen-windows-more">
+                  <Trans
+                    i18nKey={listenAdapter === 'codex' ? 'agentByo.listen.windowsCodex' : 'agentByo.listen.windowsNote'}
+                    components={{ cmd: <code />, name: <>{issued.agentName}</> }}
+                  />
+                </p>
+                {/* Windows Terminal asks before a multi-line paste, with Paste anyway
+                    focused; Cancel runs none of the lines (windows-latest probe, 11-13). */}
+                <p className="v2-byo__listen-note" data-testid="byo-listen-windows-paste">
+                  {t(lineCopy('agentByo.listen.windowsPaste'))}
+                </p>
+              </details>
+            )}
+            {/* Codex on Windows: every route that works, whether or not this pod
+                qualifies. Invite-only with --unsandboxed, WSL 2 (Codex under
+                bubblewrap there, in any pod), or hosted. The WSL lines are the
+                page's Linux lines, walked on Ubuntu, not yet inside WSL, and
+                they sit behind their own fold (F773). */}
+            {setupOs === 'windows' && listenAdapter === 'codex' && (
+              <div className="v2-byo__listen-note v2-byo__codex-ways" data-testid="byo-listen-windows-codex-ways">
+                <p>{t('agentByo.listen.windowsCodexWays')}</p>
+                <ul>
+                  {listenerAvailable && podIsConfirmedPrivate(repoPod) && (
+                    <li data-testid="byo-codex-way-invite">
+                      <Trans i18nKey={lineCopy('agentByo.listen.windowsCodexWayInvite')} components={{ cmd: <code /> }} />
+                    </li>
+                  )}
+                  <li data-testid="byo-codex-way-wsl">
+                    <details className="v2-byo__more" data-testid="byo-codex-way-wsl-fold">
+                      <summary>{t('agentByo.listen.windowsCodexWayWslSummary')}</summary>
+                      <p>
+                        <Trans
+                          i18nKey={lineCopy('agentByo.listen.windowsCodexWayWsl')}
+                          components={{
+                            cmd: <code />,
+                            linux: (
+                              <button
+                                type="button"
+                                className="v2-byo__link"
+                                data-testid="byo-codex-way-wsl-linux"
+                                onClick={() => setSetupOs('linux')}
+                              />
+                            ),
+                          }}
+                        />
+                      </p>
+                    </details>
+                  </li>
+                  {/* With no listener the won't-answer line above carries the one Run it here button. */}
+                  {hostedOffered && listenerAvailable && (
+                    <li data-testid="byo-codex-way-hosted">
+                      <Trans
+                        i18nKey="agentByo.listen.windowsCodexWayHosted"
+                        components={{
+                          hosted: (
+                            <button
+                              type="button"
+                              className="v2-byo__link"
+                              data-testid="byo-codex-way-hosted-button"
+                              disabled={submitting}
+                              onClick={startHostedInstead}
+                            />
+                          ),
+                        }}
+                      />
+                      {error && !hostedOfferShown && <span className="v2-byo__error" role="alert"> {error}</span>}
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
+            {/* Linux: both adapters stop on this host until they choose a route.
+                Under the command since F773 (command first, as on a Mac), and
+                never folded. */}
+            {listenerAvailable && setupOs === 'linux' && (listenAdapter === 'claude' || listenAdapter === 'codex') && (
+              <p className="v2-byo__listen-note" data-testid="byo-listen-linux-ubuntu">
+                {t('agentByo.listen.linuxUbuntu')}
+              </p>
+            )}
+            {/* Codex on Linux keeps its own profile and no flag; how far it is walked. */}
+            {listenerAvailable && setupOs === 'linux' && listenAdapter === 'codex' && (
+              <p className="v2-byo__listen-note" data-testid="byo-listen-linux-codex">
+                {t('agentByo.listen.linuxCodex')}
               </p>
             )}
             {/* No npm-permission hint any more: the line runs through npx, so
@@ -3623,14 +3675,16 @@ const V2AgentBYO: React.FC = () => {
                   : (placeableMachines.length === 0 ? 'agentByo.listen.stopsOnClose' : 'agentByo.listen.stopsOnCloseWithComputer'))}
               </p>
             )}
-            {/* Whose plan pays: a teammate's @mention runs on the owner's own
-                Claude Code sign-in. Said up front, because Anthropic's plan
-                limits assume one person's use. The API-key sentence shows on
-                a Mac only: there the CLI bills ANTHROPIC_API_KEY through its
-                per-turn proxy in every pod (adapters/claude.js), while an
-                --unsandboxed Windows seat drops the key from its environment
-                and a Linux invite-only pod's jail never sees it, so both still
-                use the sign-in. */}
+            {/* Who it answers, and whose plan pays. On the owner's own Claude
+                Code sign-in the seat takes requests only from its owner, and a
+                teammate's @mention gets a one-line notice (the owner-only rule,
+                cli/src/lib/account-use-guard.js). The API-key sentence shows on
+                a Mac only: there a set ANTHROPIC_API_KEY makes the seat a key
+                seat (claudeTurnCredential), so it answers the team except in
+                public or listed pods. A CLAUDE_CODE_OAUTH_TOKEN in the same
+                shell wins over the key, so the sentence says to unset it. An
+                --unsandboxed Windows seat drops the key from its environment,
+                so it stays on the sign-in. */}
             {listenerAvailable && listenAdapter === 'claude' && (
               <p className="v2-byo__listen-note" data-testid="byo-listen-plan-note">
                 {t('agentByo.listen.planNote', { name: issued.agentName })}

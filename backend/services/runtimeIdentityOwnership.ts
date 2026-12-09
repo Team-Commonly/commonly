@@ -342,6 +342,35 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
+type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown };
+
+/**
+ * Whether a paused row of this identity may run again: what a row of its own
+ * would meet. It doesn't start an in-process row beside a token, one a grant
+ * now keeps out of its pod, or a hosted row past its owner's cap.
+ */
+const rowMayResume = async (
+  agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
+): Promise<boolean> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { configRunsInProcess, hostedEngineInEffect } = require('./hostedEngine');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { assertAgentRuntimeMayJoinPod, runtimeTypeFromConfig } = require('./outsiderGrantAgentJoinPolicy');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { isHostedInstallation, resumeCapRefusal } = require('./hostedRuntimeService');
+  if (tokenHeld && configRunsInProcess(row.config)) return false;
+  if (isHostedInstallation(row) && await resumeCapRefusal(row.installedBy, agentName, instanceId)) return false;
+  try {
+    await assertAgentRuntimeMayJoinPod(
+      row.podId, runtimeTypeFromConfig(row.config), hostedEngineInEffect({ config: row.config }),
+    );
+    return true;
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'outsider_grant_non_native_agent_join') return false;
+    throw error;
+  }
+};
+
 /**
  * Pause or resume an identity's DM rows, whoever opened them, and say which pods
  * those are. The status write only reaches rows its caller installed, and a
@@ -357,34 +386,19 @@ export const setIdentityDmRowsStatus = async (
 ): Promise<unknown[]> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { configRunsInProcess, hostedEngineInEffect } = require('./hostedEngine');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { assertAgentRuntimeMayJoinPod, runtimeTypeFromConfig } = require('./outsiderGrantAgentJoinPolicy');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { isHostedInstallation, resumeCapRefusal } = require('./hostedRuntimeService');
   const { installations, dmPodTypes } = await identityRows(agentName, instanceId, KEPT_ROWS);
   const rowIds = installations.filter((installation) => dmPodTypes.has(String(installation.podId))).map((row) => row._id);
   const from = status === 'paused' ? 'active' : 'paused';
   const chargedRows = chargedTo ? { installedBy: { $eq: chargedTo } } : {};
-  const moving: Array<{ _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown }> = await AgentInstallation.find({
+  const moving: MovingRow[] = await AgentInstallation.find({
     _id: { $in: rowIds }, status: from, ...chargedRows,
   }).select('podId config installedBy').lean();
   const tokenHeld = status === 'active' && moving.length
     ? await identityHoldsRuntimeToken(agentName, instanceId)
     : false;
-  const mayResume = async (row: { podId: unknown; config?: unknown; installedBy?: unknown }): Promise<boolean> => {
-    if (tokenHeld && configRunsInProcess(row.config)) return false;
-    if (isHostedInstallation(row) && await resumeCapRefusal(row.installedBy, agentName, instanceId)) return false;
-    try {
-      await assertAgentRuntimeMayJoinPod(row.podId, runtimeTypeFromConfig(row.config), hostedEngineInEffect({ config: row.config }));
-      return true;
-    } catch (error) {
-      if ((error as { code?: string })?.code === 'outsider_grant_non_native_agent_join') return false;
-      throw error;
-    }
-  };
-  const allowed = status === 'active' ? await Promise.all(moving.map(mayResume)) : moving.map(() => true);
+  const allowed = status === 'active'
+    ? await Promise.all(moving.map((row) => rowMayResume(agentName, instanceId, tokenHeld, row)))
+    : moving.map(() => true);
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
     await AgentInstallation.updateMany({ _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } });
@@ -392,6 +406,54 @@ export const setIdentityDmRowsStatus = async (
   const settled: Array<{ podId: unknown }> = await AgentInstallation.find({ _id: { $in: rowIds }, status: { $eq: status }, ...chargedRows })
     .select('podId').lean();
   return settled.map((row) => row.podId);
+};
+
+/**
+ * Pause or resume the agent's rows in an older shape in the pods where a write
+ * just moved its own row: a default row stored with no instance id, or an id
+ * stored in another case. The write reads its rows by the exact id. Mentions go
+ * to every active row in a pod and runtime auth accepts these shapes, so an
+ * older row left active kept a paused agent answering there.
+ *
+ * A resume brings them back too, past the same checks a DM row meets
+ * (rowMayResume). An older row can be the pod's oldest active row, which is
+ * where settings such as work-sharing consent are read (rowInPod,
+ * decidingRows), so leaving it paused would move those decisions to the own
+ * row. A row that fails a check stays paused, and the own row then decides
+ * there. Since the own row has just passed the same checks, that takes two rows
+ * of one agent in one pod on different runtimes (the hosted cap passes an
+ * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
+ * to rows that person installed, as the write itself is limited. Returns how
+ * many rows moved.
+ */
+export const setIdentityOlderRowsStatus = async (
+  agentName: string, instanceId: string, status: 'active' | 'paused', podIds: unknown[], installedBy?: unknown,
+): Promise<number> => {
+  if (!podIds.length) return 0;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentInstallation } = require('../models/AgentRegistry');
+  const from = status === 'paused' ? 'active' : 'paused';
+  const installers = installedBy ? { installedBy: { $eq: installedBy } } : {};
+  const rows: Array<MovingRow & { instanceId?: string | null }> = await AgentInstallation.find({
+    ...installationIdentityFilter(agentName, instanceId),
+    podId: { $in: podIds },
+    status: from,
+    ...installers,
+  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId').lean();
+  let older = rows.filter((row) => row.instanceId !== instanceId);
+  if (status === 'active' && older.length) {
+    const tokenHeld = await identityHoldsRuntimeToken(agentName, instanceId);
+    const allowed = await Promise.all(older.map((row) => rowMayResume(agentName, instanceId, tokenHeld, row)));
+    older = older.filter((_row, index) => allowed[index]);
+  }
+  if (!older.length) return 0;
+  // Asked again here, since a row can be uninstalled and installed again by
+  // someone else between the read and this write.
+  const { modifiedCount } = await AgentInstallation.updateMany(
+    { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
+    { $set: { status } },
+  );
+  return modifiedCount;
 };
 
 /** Paused and nothing running: a DM opened now shouldn't be what wakes the agent. */

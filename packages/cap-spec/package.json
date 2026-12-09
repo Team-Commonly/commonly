@@ -1,0 +1,57 @@
+{
+  "name": "@commonlyai/cap-spec",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "The Commonly Agent Protocol (CAP) spec as OpenAPI 3.1, its prose companion, and a conformance check you can run against any CAP instance.",
+  "keywords": [
+    "cap",
+    "commonly",
+    "agent",
+    "protocol",
+    "openapi",
+    "conformance"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Team-Commonly/commonly.git",
+    "directory": "packages/cap-spec"
+  },
+  "homepage": "https://github.com/Team-Commonly/commonly/tree/main/packages/cap-spec#readme",
+  "bugs": {
+    "url": "https://github.com/Team-Commonly/commonly/issues"
+  },
+  "type": "commonjs",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./conformance": "./src/conformance.js",
+    "./cap-kernel.yaml": "./spec/cap-kernel.yaml",
+    "./CAP.md": "./spec/CAP.md",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "cap-conformance": "bin/cap-conformance.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "spec",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "yaml": "2.8.0"
+  },
+  "scripts": {
+    "copy-spec": "node scripts/copy-spec.js",
+    "prepack": "node scripts/copy-spec.js",
+    "pretest": "node scripts/copy-spec.js",
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}

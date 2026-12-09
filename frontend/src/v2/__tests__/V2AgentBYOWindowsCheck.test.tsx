@@ -91,7 +91,9 @@ afterEach(async () => {
 });
 
 describe('Windows check line before the paste', () => {
-  test('shows on the Windows tab, above the lines, with node -v as code', async () => {
+  // F773: the command leads on Windows, and the check folds into Before you
+  // run it, right under the lines. The same check shows before the click.
+  test('shows on the Windows tab, in the Before you run it fold under the lines, with node -v as code', async () => {
     setUserAgent(WINDOWS);
     await issue();
     const check = screen.getByTestId('byo-listen-windows-check');
@@ -99,7 +101,8 @@ describe('Windows check line before the paste', () => {
     expect(check).toHaveTextContent('v22 or later');
     expect(check.querySelector('code')).toHaveTextContent('node -v');
     const lines = screen.getByTestId('byo-listen').querySelector('.v2-byo__pre');
-    expect(check.compareDocumentPosition(lines) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lines.compareDocumentPosition(check) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('byo-listen-windows-before')).toContainElement(check);
   });
 
   test.each([['mac', MAC, 'byo-setup-os-mac'], ['linux', 'Mozilla/5.0 (X11; Linux x86_64)', 'byo-setup-os-linux']])(

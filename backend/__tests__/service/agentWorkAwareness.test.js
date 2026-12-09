@@ -343,7 +343,12 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       expect(await workOf(bob, pod, claude)).toBeUndefined();
       expect((await report(claude, pod, tree())).status).toBe(403);
-      expect((await share(alice, claude, pod, 'branch')).status).toBe(409);
+      // Narrowing is withdrawing and always lands (F767); widening back is refused,
+      // and the narrowed consent still doesn't stand there.
+      expect((await share(alice, claude, pod, 'branch')).status).toBe(200);
+      expect((await share(alice, claude, pod, 'files')).status).toBe(409);
+      expect((await report(claude, pod, tree())).status).toBe(403);
+      expect(await workOf(bob, pod, claude)).toBeUndefined();
     });
 
     test('someone who isn\'t in the pod gets no agent states at all', async () => {
@@ -1274,7 +1279,9 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
 
       const late = await shareAt(alice, claude, pod, 'files', seen);
       expect(late.status).toBe(409);
-      expect(late.body).toEqual({ code: 'work_sharing_changed', mode: 'off', version: off.body.version });
+      expect(late.body).toEqual({
+        code: 'work_sharing_changed', mode: 'off', toAgents: false, version: off.body.version,
+      });
       expect(await modeOf(claude, pod)).toBe('off');
       expect(mockEmit).not.toHaveBeenCalled();
     });
@@ -1884,7 +1891,11 @@ describe('where each agent is working (ADR-038 phase 1, F657)', () => {
       await AgentInstallation.updateOne({ podId: pod._id }, { $set: { workSharing: consent(alice) } });
 
       expect(await workSharingForReport(claude.name, 'default', String(pod._id)))
-        .toEqual({ mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String) });
+        .toEqual({
+          mode: 'files', grantId: expect.any(String), revision: 0, installationId: expect.any(String),
+          // F765: the install generation and the consent's giver, for hand-back snapshots.
+          generation: 0, giver: expect.any(String),
+        });
       expect(await workSharingForReport(claude.name, 'default', { $ne: null })).toBeNull();
       expect(await workSharingForReport(claude.name, { $ne: 'nobody' }, String(pod._id))).toBeNull();
       expect(await workSharingForReport({ $ne: 'nobody' }, 'default', String(pod._id))).toBeNull();

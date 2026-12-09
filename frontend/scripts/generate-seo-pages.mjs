@@ -325,6 +325,7 @@ const renderLanding = (landing, guides, faq = [], siteLinks = '') => {
         <section id="features">
           <p class="seo-kicker">${escapeHtml(landing.features.kicker)}</p>
           <h2>${escapeHtml(landing.features.title)}</h2>
+          <p>${escapeHtml(landing.features.sub)}</p>
           <div class="seo-grid">${featureCards}</div>
         </section>
         <section>

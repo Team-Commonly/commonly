@@ -92,7 +92,7 @@ boundary holds.
 | Step | What | Rollback |
 |---|---|---|
 | 1. Extract | Callers move to the repository, which still reads and writes Mongo. No behaviour change. | Revert the PR. |
-| 2. Dual | Writes go to both stores. Reads stay on Mongo, and a sample is read from Postgres too, compared, and any mismatch logged. A per-model mode (`mongo`, `dual`, `pg-read`, `pg`; default `mongo`) selects the step. A backfill copies history. | Mode to `mongo`. Mongo is complete. The Postgres rows go stale and stay; `TRUNCATE` the table before the next backfill, which never discards rows itself (runbook). |
+| 2. Dual | Writes go to both stores. Reads stay on Mongo, and a sample is read from Postgres too, compared, and any mismatch logged. A per-model mode (`mongo`, `dual`, `pg-read`, `pg`; default `mongo`) selects the step. A backfill copies history. | Mode to `mongo`. Mongo is complete. The Postgres rows go stale and stay; reset the table before the next backfill, which never discards rows itself: `TRUNCATE` it, or for a tombstone store delete only its live rows, so each tombstone keeps the version that refuses a late copy (runbook). |
 | 3. Read cut | Reads come from Postgres; writes still go to both. | Mode to `dual`. Mongo is still complete. |
 | 4. Drop | Mongo writes stop, and the Mongo code is deleted one release later. | Before deletion: mode to `dual` plus a reverse backfill that carries each row's `pg_version` into the document's version. After: restore from backup. |
 
@@ -103,13 +103,24 @@ the same Mongo write:** each write bumps a per-document version and sets `pgPend
 conditional update that matches that version, so an earlier write finishing late can never clear a later
 write's marker. A crash between the two leaves the marker set, so nothing depends on recording the
 failure after the fact. **A delete is two-phase:** it first marks the document deleted and pending in
-Mongo, then deletes the Postgres row, and only then removes the Mongo document. A delete that crashes
-halfway is therefore still a flagged document. **That is not yet enough for a model whose callers
-delete:** a completed delete removes the version with the document and the row, so a recreated id starts
-again at version 1, under any late copy of the old one. Until deletes are tombstones in both stores that
-keep the version, the helper refuses `remove` outside `mongo` unless a store opts in, and such a model
-stays in `mongo`. A sparse index on `pgPending` makes the repair a cheap
-scan: it re-copies each flagged document, or deletes its Postgres row if it is marked deleted, then
+Mongo, then writes the Postgres row's tombstone (amendment below), and only then removes the Mongo
+document. A delete that crashes halfway is therefore still a flagged document. **Amended 2026-11-26: a delete keeps its version in
+Postgres.** A plain delete removed the version with the document and the row, so a late copy of the old
+document could land after it. A store whose callers delete now opts in with `deletes: 'tombstone'`, and the
+helper refuses deletes outside `mongo` without it. The Postgres row stays as a tombstone at the delete's
+version, every payload column NULL, written through the same version-guarded upsert as every copy, so a
+late copy at a lower version is a no-op under the row lock and a dead row holds no unique key. Mongo
+deletes stay real and two-phase. Outside `mongo` an id is never reused: Mongo mints them, and a tombstone
+store refuses a caller-supplied `_id`. A `mongo`-mode period after a rollback can reuse one, since nothing
+checks there. `--verify` reports it while the tombstone stands, and the runbook's reset section clears it;
+once the new document's own writes pass the tombstone's version, its copy replaces the tombstone. `releaseKeys` frees a marked document's unique fields for the mark
+window, so Mongo takes a re-insert under the same key at once; if the delete's Postgres write failed, the
+new document's copy stays flagged until repair writes the old row's tombstone. A soft delete in Mongo was
+rejected: every caller's reads would change in prod, and each unique index would need a drop-and-recreate
+to become partial. The reverse backfill before step 4's deletion, not yet built, will turn each tombstone
+into a Mongo delete.
+A sparse index on `pgPending` makes the repair a cheap
+scan: it re-copies each flagged document, or tombstones its Postgres row if it is marked deleted, then
 clears the marker the same conditional way. The dual-store helper's tests cover two writes interleaving,
 and a delete crashing at each step. A failed Postgres write counts as a mismatch, and a model in `pg-read` goes back to `dual` while
 any of its documents are flagged, including after a restart, until the repair finds none. Each replica
@@ -119,7 +130,11 @@ from `pg-read` to `dual` never loses an acknowledged write: Mongo has every one 
 an update or delete applies only to the row version it read, and re-reads on a lost race, so an update
 racing a delete never brings the row back. A Postgres row at a version Mongo never wrote, which a
 rollback from `pg` without carrying `pg_version` back would produce, counts as a `pg-ahead` mismatch and
-keeps the document flagged, so reads stay on Mongo instead of serving the row.
+keeps the document flagged, so reads stay on Mongo instead of serving the row. The same holds for a
+delete: a live row at or above the delete's version refuses its tombstone, so the delete and repair both
+keep the marked document rather than delete it and leave that row for `pg-read` to serve. If the Mongo
+delete fails after the tombstone is written, repair finishes the delete. A retried `remove(id)` does not:
+it matches only documents not yet marked `pgDeleted`.
 
 Step 4 is the only one-way door, and it is taken per model. **A model reaches step 3 when the
 `commonly verify` scenarios pass against both stores and the compare log shows zero unexplained

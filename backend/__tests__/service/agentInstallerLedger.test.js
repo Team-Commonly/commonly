@@ -54,6 +54,7 @@ describe('the installer ledger (F722)', () => {
     mockPg = await setupPgDb();
     if (process.env.INTEGRATION_TEST !== 'true') {
       await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      await mockPg.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
     }
     app = express();
     app.use(express.json());
@@ -305,7 +306,9 @@ describe('the installer ledger (F722)', () => {
       // their agent, through the model it's handed.)
       'scripts/revive-native-installations.ts: reactivate',
       // Pauses and resumes an identity's existing rows; their installers were
-      // recorded when the rows were made.
+      // recorded when the rows were made. Once for its DM rows, once for its
+      // older rows beside the one a pod write moved.
+      'services/runtimeIdentityOwnership.ts: reactivate',
       'services/runtimeIdentityOwnership.ts: reactivate',
     ]);
   });

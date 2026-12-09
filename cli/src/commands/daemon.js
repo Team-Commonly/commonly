@@ -46,6 +46,7 @@ import {
 } from '../lib/daemon-service.js';
 
 import { daemonLogsDir, daemonSeatLogPath, readLogTail } from '../lib/daemon-logs.js';
+import { seatChildEnv } from '../lib/daemon-parent.js';
 import { watchWindowsLauncher } from '../lib/daemon-service-windows.js';
 import {
   DAEMON_LOCK_EXIT, acquireDaemonLock, daemonLockPath, daemonLockWaitMs,
@@ -76,6 +77,28 @@ const SETUP_CHILD_ENV = 'COMMONLY_DAEMON_SETUP_STEP';
 // other (or an unknown saved key) is refused with the register line instead of
 // quietly serving the registered one.
 const instanceKey = (url) => String(url || '').replace(/\/+$/, '').toLowerCase();
+/**
+ * Starts one seat as `daemon run` supervises it: the ordinary
+ * `commonly agent run <recordKey>`, logging to its own file. `seatChildEnv`
+ * names this daemon to the seat, so the seat stops when the daemon is gone
+ * (F738). Exported so tests reach the spawn this daemon really makes.
+ */
+export const spawnSeatChild = (recordKey, {
+  spawnFn = spawn,
+  cliPath = process.argv[1],
+  home = homedir(),
+} = {}) => {
+  const seatLog = daemonSeatLogPath(recordKey, home);
+  const out = openSync(seatLog, 'a', 0o600);
+  chmodSync(seatLog, 0o600);
+  return spawnFn(process.execPath, [cliPath, 'agent', 'run', recordKey], {
+    stdio: ['ignore', out, out],
+    // Windows: never flash a console window per seat (no-op elsewhere).
+    windowsHide: true,
+    env: seatChildEnv(),
+  });
+};
+
 export const daemonRunInstanceRefusal = (record, instanceArg, resolve = resolveInstance) => {
   if (!instanceArg) return null;
   const wanted = resolve(instanceArg)?.url;
@@ -865,15 +888,7 @@ Examples:
           // another instance, which `agent run` resolves the same way (F427).
           spawnChild: (recordKey) => {
             warnMissingSeatKey(recordKey);
-            const seatLog = daemonSeatLogPath(recordKey);
-            const out = openSync(seatLog, 'a', 0o600);
-            chmodSync(seatLog, 0o600);
-            return spawn(process.execPath, [process.argv[1], 'agent', 'run', recordKey], {
-              stdio: ['ignore', out, out],
-              // Windows: never flash a console window per seat (no-op elsewhere).
-              windowsHide: true,
-              env: { ...process.env, COMMONLY_MANAGED_RUNNER: '1' },
-            });
+            return spawnSeatChild(recordKey);
           },
           loadToken: loadAgentToken,
           saveToken: saveAgentToken,

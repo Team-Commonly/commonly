@@ -67,6 +67,9 @@ test('HTML and inherited NGINX locations enforce the same image source policy', 
   assert.deepEqual(originMap.trim().split('\n').map((line) => line.trim()), [
     'localhost "http://localhost:5000";',
     '127.0.0.1 "http://localhost:5000";',
+    // A self-host opened at an IP address (a VPN address, docs/deployment/
+    // SELF_HOSTED.md) reaches its API on port 5000 at that same address.
+    '~^(\\d+\\.\\d+\\.\\d+\\.\\d+)$ "http://$1:5000";',
     '~^app-dev\\.(.+)$ "https://api-dev.$1 http://api-dev.$1";',
     '~^app\\.(.+)$ "https://api.$1 http://api.$1";',
     'default "https://api.$host http://api.$host";',

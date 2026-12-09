@@ -46,9 +46,10 @@ name: Publish npm packages
 #
 # A package npm has never served can't be published from here: npm attaches a
 # trusted publisher only to a package that already exists. So a new package
-# (@commonlyai/provider-proxy, F745) is skipped with a notice until an owner of
-# the @commonlyai scope publishes it once by hand and names this workflow as
-# its trusted publisher. The next run tags that first version and takes over.
+# (@commonlyai/provider-proxy, F745; @commonlyai/cap-spec, F763; @commonlyai/sdk,
+# F747) is skipped with a notice until an owner of the @commonlyai scope
+# publishes it once by hand and names this workflow as its trusted publisher.
+# The next run tags that first version and takes over.
 
 on:
   push:
@@ -57,15 +58,19 @@ on:
       - 'cli/**'
       - 'packages/seats/**'   # bundled into the cli tarball (bundleDependencies)
       - 'packages/provider-proxy/**'   # published on its own, and bundled into the cli tarball
+      - 'packages/cap-spec/**'
+      - 'docs/openapi/cap-kernel.yaml'   # cap-spec copies these two in at prepack
+      - 'docs/architecture/CAP.md'
+      - 'packages/sdk-js/**'
       - 'commonly-mcp/**'
       - 'docs/agents/skills/commonly/SKILL.md'   # cli prepublishOnly copies it in
   workflow_dispatch:
     inputs:
       package:
-        description: 'Package dir to publish (cli | commonly-mcp | packages/provider-proxy | all)'
+        description: 'Package dir to publish (cli | commonly-mcp | packages/provider-proxy | packages/cap-spec | packages/sdk-js | all)'
         default: 'all'
         type: choice
-        options: [ all, cli, commonly-mcp, packages/provider-proxy ]
+        options: [ all, cli, commonly-mcp, packages/provider-proxy, packages/cap-spec, packages/sdk-js ]
 
 permissions:
   contents: read
@@ -96,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [ cli, commonly-mcp, packages/provider-proxy ]
+        pkg: [ cli, commonly-mcp, packages/provider-proxy, packages/cap-spec, packages/sdk-js ]
     # No job-level `if` on matrix: jobs.<id>.if cannot see the matrix context
     # (only github/needs/vars/inputs), and a workflow that fails validation
     # never appears in the check set — it is absent, not red. The package
@@ -107,10 +112,10 @@ jobs:
     env:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
-      TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || 'provider-proxy-v' }}
-      # Only the package whose first version is still a hand publish may be
+      TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || matrix.pkg == 'packages/cap-spec' && 'cap-spec-v' || matrix.pkg == 'packages/sdk-js' && 'sdk-js-v' || 'provider-proxy-v' }}
+      # Only the packages whose first version is still a hand publish may be
       # absent from npm. For the others an E404 is an error, not a skip.
-      MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' }}
+      MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' || matrix.pkg == 'packages/cap-spec' || matrix.pkg == 'packages/sdk-js' }}
     steps:
       - uses: actions/checkout@v4
 

@@ -1,8 +1,9 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import AgentRuntimeObservation, { SPAWN_FAILURE_REASONS } from '../models/AgentRuntimeObservation';
+import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { machineRunnerContext } from './agentProviderKey';
-import { normalizeWorkReport, workSharingForReport } from './agentWorkState';
+import { normalizeWorkReport, workSharingForReport, workSnapshotOf } from './agentWorkState';
 import { AgentInstallation } from '../models/AgentRegistry';
 
 import { WALKED_HARNESSES } from './runtimeInventory';
@@ -41,12 +42,22 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
       at: body.at ? new Date(body.at) : now },
   });
   if (body.event === 'settled') Object.assign(set, { turnRunning: false, lastTurnAt: now,
-    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}) });
+    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}),
+    ...(body.outcome === 'completed' ? { lastCompletedAt: now } : {}) });
   await AgentRuntimeObservation.updateOne({ agentUserId: target.bot._id }, {
     $set: set,
     // A new wrapper process starts with no work record (ADR-038 §3).
     ...(body.event === 'connected' ? { $unset: { work: 1 } } : { $setOnInsert: { connectedAt: now } }),
   }, { upsert: true });
+  if (body.event === 'settled' && body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+    // F783: tell the owner outside the app; never on the runner's path, so
+    // even a load failure lands in the catch, not the observation's answer.
+    const agentUserId = target.bot._id;
+    Promise.resolve()
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      .then(() => require('./agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
+      .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+  }
   return res.json({ recorded: true });
 };
 
@@ -167,12 +178,39 @@ const recordWorkReport = async (
     }
     return false;
   };
+  // F765 (ADR-038 §8): the first report after a hand-back is that hand-back's
+  // snapshot, if it is under the grant the hand-back was filed under. A
+  // report that finds no repo stores none and ends the wait. A failure here
+  // never fails the report; the hand-back keeps waiting until its window ends.
+  const fillHandBackSnapshots = async (work: Parameters<typeof workSnapshotOf>[0] | null) => {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const handBacks = require('../repositories/handBackRepository');
+      await handBacks.fillWorkSnapshots({
+        agentUserId: String(agentUserId),
+        podId: String(body.podId),
+        grantId: consent.grantId,
+        now,
+        snapshot: work ? workSnapshotOf(work, consent.mode, now) : null,
+        installationId: consent.installationId,
+        generation: consent.generation,
+        giver: consent.giver,
+      });
+    } catch (error) {
+      console.warn('[work] hand-back snapshot not stored:', (error as Error).message);
+    }
+  };
   if (!report) {
     // A clear that a newer record from the same row refused stored nothing.
     const cleared = await land('$$REMOVE');
+    if (body.work === null) await fillHandBackSnapshots(null);
     return body.work === null ? res.json({ recorded: cleared }) : res.status(400).json({ code: 'invalid_work_report' });
   }
-  const { paths, pathsTruncated, ...rest } = report;
+  // `committedRead` is only for a hand-back's snapshot (ADR-038 §8): the live
+  // record keeps the fields it always had.
+  const {
+    paths, pathsTruncated, committedRead: _snapshotOnly, ...rest
+  } = report;
   const writeId = new mongoose.Types.ObjectId();
   const record = Object.fromEntries(Object.entries({
     ...rest,
@@ -190,6 +228,8 @@ const recordWorkReport = async (
   if (!after || after.grantId !== consent.grantId) {
     // Only this write's record: a newer report's may have replaced it since.
     await AgentRuntimeObservation.updateOne({ agentUserId, 'work.writeId': writeId }, { $unset: { work: 1 } });
+  } else {
+    await fillHandBackSnapshots(report);
   }
   return res.json({ recorded: true });
 };

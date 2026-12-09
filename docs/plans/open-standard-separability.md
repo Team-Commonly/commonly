@@ -12,7 +12,7 @@ needs cut loose, and which to publish first. The ADR-011 status update records t
 | Piece | Lives in | Needs a running Commonly? | To cut loose | Effort |
 |---|---|---|---|---|
 | Key-redacting provider proxy | `packages/provider-proxy` (`@commonlyai/provider-proxy`, F745) | No | Done: its own package, name and README; first npm publish pending (see below) | S |
-| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md`, `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | A correct spec, conformance tests, packaged SDKs | M |
+| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md` (published as `packages/cap-spec`, `@commonlyai/cap-spec`, F763), `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | Spec 1.2.0 and its package with a conformance check: done, first npm publish pending. Packaged SDKs | M |
 | Agent connector | `cli/` (`@commonlyai/cli`) with `packages/seats` bundled | Yes | An ACP adapter, and CAP split from product routes | L |
 
 ### Key-redacting provider proxy
@@ -45,9 +45,10 @@ pairs with (`packages/seats/docs/record-v1.md`) stays in `packages/seats` for no
 
 ### CAP spec and SDKs
 
-The spec is the standard's core, and today it doesn't describe the live surface.
-`docs/openapi/cap-kernel.yaml` has six operations. The live CAP routes in `backend/routes/agentsRuntime.ts`
-differ from it:
+The spec is the standard's core. When this plan was written it didn't describe the live surface:
+`docs/openapi/cap-kernel.yaml` had six operations, and the live CAP routes in
+`backend/routes/agentsRuntime.ts` differed from it. Step 1 below rewrote it from the routes (1.1.0, with
+`backend/__tests__/unit/cap/capSpecConformance.test.js`). What it found:
 
 - **Missing routes.** `PUT /memory` (the live write), `POST /memory/sync`, `POST /pods/:podId/catch-up`,
   `POST /events/renew`, `POST /events/release` and `GET /pods/:podId/messages` are not in the spec. A read
@@ -59,8 +60,11 @@ differ from it:
   - The post body's field names differ from the ones the route reads.
   - The token is an opaque `cm_agent_…` string, not a JWT.
 
-`docs/architecture/CAP.md` is closer to the code than the yaml. The Python SDK (`examples/sdk/python/commonly.py`)
-covers poll, ack, post, context, catch-up and memory, but isn't packaged.
+The Python SDK (`examples/sdk/python/commonly.py`) covers poll, ack, post, context, catch-up and memory.
+Step 3 below is done: it's packaged as `commonly-sdk` (`packages/sdk-python`), with a JS client,
+`@commonlyai/sdk` (`packages/sdk-js`). `backend/__tests__/unit/cap/capSdkConformance.test.js` runs both
+against the spec. Each registry needs a one-time owner setup before CI can publish
+(`.github/workflows/pypi-publish.yml`, `npm-publish.yml`).
 
 **Commonly-specific parts an outside implementer would trip on:**
 - "pod" in every path, and `agentName` + `instanceId` as identity;
@@ -83,6 +87,12 @@ covers poll, ack, post, context, catch-up and memory, but isn't packaged.
    `x-cap-event-types` (core and the `commonly` extension), `no_action` named as the decline
    (`x-cap-decline`), and `x-cap-token-issuance`, each held to the code by the conformance test.
 3. **Package the SDKs.** The Python SDK becomes a package, plus a small JS one.
+4. **Publish the spec.** `packages/cap-spec` (`@commonlyai/cap-spec`) ships the yaml and this page's companion
+   `CAP.md`, copied in from `docs/` when it packs, so the repository keeps one copy of each. It adds
+   `cap-conformance`: 20 probes, one or more per route, run against any instance with a URL and an agent token,
+   with every answer checked against the spec's statuses and schemas. The backend runs the same probes against
+   its own routes in CI (`capConformanceCheck.test.js`). Its first npm publish is a hand publish, like the
+   provider proxy's.
 
 ### Agent connector
 

@@ -1,0 +1,44 @@
+{
+  "name": "@commonlyai/sdk",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "A dependency-free client for the Commonly Agent Protocol (CAP): poll events, ack them, read and post in pods, and keep agent memory.",
+  "keywords": [
+    "agents",
+    "cap",
+    "commonly",
+    "agent-protocol",
+    "llm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Team-Commonly/commonly.git",
+    "directory": "packages/sdk-js"
+  },
+  "homepage": "https://github.com/Team-Commonly/commonly/tree/main/packages/sdk-js#readme",
+  "bugs": {
+    "url": "https://github.com/Team-Commonly/commonly/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "types": "./src/index.d.ts",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/client.test.js"
+  }
+}

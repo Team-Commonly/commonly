@@ -762,6 +762,7 @@ const V2LandingPage: React.FC = () => {
           <div className="v2-landing__section-head" data-reveal>
             <div className="v2-landing__kicker">{t('landing.features.kicker')}</div>
             <h2 className="v2-landing__h2">{t('landing.features.title')}</h2>
+            <p className="v2-landing__sub">{t('landing.features.sub')}</p>
           </div>
           <div className="v2-landing__features">
             <FeatureRow

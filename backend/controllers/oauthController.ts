@@ -7,7 +7,7 @@ const { cleanSignupRef } = require('../utils/signupRef');
 const { cleanSignupTouch, signupSourceFields } = require('../utils/signupSource');
 const AgentIdentityService = require('../services/agentIdentityService');
 const {
-  isInviteOnlyRegistrationEnabled,
+  isInvitationRequired,
   redeemInvitationCode,
   createDefaultWorkspacePod,
 } = require('./authController');
@@ -377,7 +377,7 @@ exports.oauthCallback = async (req: any, res: any) => {
         invitationRedeemed = await redeemInvitationCode(code);
         if (!invitationRedeemed) return loginErrorRedirect(res, 'invitation_invalid', stateRow.next);
       }
-      if (isInviteOnlyRegistrationEnabled() && !invitationRedeemed) {
+      if (!invitationRedeemed && await isInvitationRequired()) {
         return loginErrorRedirect(res, 'invitation_required', stateRow.next);
       }
 

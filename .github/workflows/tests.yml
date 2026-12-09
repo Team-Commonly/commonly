@@ -98,7 +98,7 @@ jobs:
           if [ -n "$base" ] && ! printf '%s' "$base" | grep -qE '^0{40}$'; then
             files=$(git diff --no-renames --name-only "$base"...HEAD 2>/dev/null || git diff --no-renames --name-only "$base" HEAD)
             printf '%s\n' "$files"
-            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|package(-lock)?\.json)' && backend=true
+            printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|examples/sdk/|docs/openapi/|docs/architecture/CAP\.md$|package(-lock)?\.json)' && backend=true
             printf '%s\n' "$files" | grep -qE '^(frontend/|backend/|README\.md$|docs/assets/|e2e/|docs/adr/|docs/cli/|docs-site/|cli/src/commands/login\.js$|commonly-mcp/src/tools\.js$)' && frontend=true
             printf '%s\n' "$files" | grep -qE '^(k8s/|charts?/|helm/|scripts/verify-backend-worker-chart\.sh$|scripts/verify-pg-roles-chart\.js$|scripts/verify-pdb-chart\.js$|scripts/verify-service-account-tokens-chart\.js$|scripts/verify-network-policy-chart\.js$|scripts/verify-dev-provider-env\.js$|scripts/verify-agent-default-model\.(js|test\.mjs)$|scripts/monitoring/apply-alerting\.py$|scripts/litellm-guard-check\.py$|docs/runbooks/alerting\.md$|package(-lock)?\.json)' && chart=true
             # A change to this workflow runs the full suite as a self-test, so a
@@ -137,6 +137,10 @@ jobs:
       # look-alikes (hex colours, ADR decisions, cell references) it lets through.
       - name: Internal labels guard test
         run: node --test scripts/check-internal-labels.test.mjs
+      # The migration-order check: a change branched before a higher number
+      # merged fails and is told the next free number; one above main passes.
+      - name: Migration order check test
+        run: node --test scripts/check-migration-order.test.mjs
 
   backend-tests:
     name: Backend tests (${{ matrix.shard }}/3)
@@ -198,6 +202,48 @@ jobs:
       - name: Backend JavaScript lint (errors)
         run: cd backend && npm run lint -- --quiet
 
+  # The PostgreSQL boot runner matches applied history to the sorted migration
+  # files by position, so a migration a change adds must sort after every one
+  # main has now. A PR that branched before a higher number merged is still
+  # green against its own merge base, and merging it stops every backend that
+  # already ran the higher one at start ("history mismatch"). This compares
+  # against main as it is now, and in the queue against main plus the PRs ahead.
+  # A light leg: the Test & Coverage gate needs it to succeed.
+  migration-order:
+    name: New migrations sort after main's
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Every added migration sorts after main's newest
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request)
+              # Main as it is now, not the PR's base when the event fired.
+              git fetch --no-tags origin main
+              main=$(git rev-parse FETCH_HEAD); head="$PR_HEAD" ;;
+            merge_group) main="$QUEUE_BASE"; head="$QUEUE_HEAD" ;;
+            push) main="$PUSH_BEFORE"; head="$SHA" ;;
+            *) echo "· nothing to compare on $EVENT"; exit 0 ;;
+          esac
+          if [ -z "$main" ] || printf '%s' "$main" | grep -qE '^0{40}$'; then
+            echo "· no earlier main to compare with"; exit 0
+          fi
+          node scripts/check-migration-order.mjs --main "$main" --head "$head"
+
   frontend-tests:
     name: Frontend tests
     needs: [changes]
@@ -252,6 +298,7 @@ jobs:
             commonly-mcp/package-lock.json
             cli/package-lock.json
             workers/agent-runtime/package-lock.json
+            packages/cap-spec/package-lock.json
       - run: npm ci --include=dev
       # CLI tests load backend TypeScript through ts-node.
       - run: cd backend && npm ci --include=dev
@@ -282,7 +329,22 @@ jobs:
       # The provider proxy is its own package (F745), bundled into the CLI too.
       # Its node:test suite has no dependencies either.
       - run: cd packages/provider-proxy && npm test
+      # The CAP spec package (F763): the validator, the spec's coverage by the
+      # probes, what it packs, and its command against a stub server. Its one
+      # dependency is yaml. The backend's service tests run the same probes
+      # against the real routes (capConformanceCheck.test.js).
+      - run: cd packages/cap-spec && npm ci && npm test
       - run: cd workers/agent-runtime && npm run typecheck && npm test
+      # The CAP SDKs. The Python package ships a tracked copy of
+      # examples/sdk/python/commonly.py, which must match it. Both are checked
+      # against the spec by backend/__tests__/unit/cap/capSdkConformance.test.js.
+      - name: CAP SDK tests
+        run: |
+          node scripts/sync-sdk-python.mjs --check
+          python3 -I -m unittest discover -s examples/sdk/python -p 'test_*.py'
+          python3 -I -m unittest discover -s packages/sdk-python/tests
+          python3 -I -m unittest discover -s scripts -p 'test_pypi_release_plan.py'
+          cd packages/sdk-js && npm ci && npm test
 
   # F540: Ubuntu 26.04 starts bubblewrap's namespace but refuses the private
   # network a public OpenCode seat raises inside it. On this host the egress
@@ -316,7 +378,7 @@ jobs:
   test-gate:
     name: Test & Coverage
     if: always()
-    needs: [changes, backend-tests, backend-checks, frontend-tests, tool-tests, sandbox-ubuntu-2604, service-test, chart-lint]
+    needs: [changes, backend-tests, backend-checks, migration-order, frontend-tests, tool-tests, sandbox-ubuntu-2604, service-test, chart-lint]
     runs-on: ubuntu-latest
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
