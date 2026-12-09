@@ -434,15 +434,15 @@ const SCALAR_TYPES = new Set(['String', 'Number', 'Date', 'Boolean', 'ObjectId']
 
 /**
  * A filter that matches an episode only as a copy read it: its `_id`, and
- * every scalar path the schema has (the event snapshot's by dotted path) equal
- * to the row's value, or absent where the row had none. Every write after an
- * open changes one of them (the count, the watermark, the status, an alert
- * stamp; Mongoose's `updatedAt` too), so a write since the read makes it miss,
- * whether or not it took a version. The snapshot's per-status counts and
- * targets, a Mixed and an array, are written only at the open, and the store's
- * filters match scalars only. The `pg*` markers are the store's own: the
- * version is matched by the caller, and a pending marker clears when a copy
- * lands, which changes nothing about the episode.
+ * every top-level scalar path the schema has equal to the row's value, or
+ * absent where the row had none. Every write after an open changes one of them
+ * (the count, the watermark, the status, an alert stamp; Mongoose's
+ * `updatedAt` too), so a write since the read makes it miss, whether or not it
+ * took a version. The event snapshot is one embedded path, left out: it is
+ * written only at the open, and the store's filters refuse a nested-document
+ * value. The `pg*` markers are the store's own: the version is matched by the
+ * caller, and a pending marker clears when a copy lands, which changes nothing
+ * about the episode.
  */
 const asRead = (row: Doc): Doc => {
   const filter: Doc = { _id: row._id };

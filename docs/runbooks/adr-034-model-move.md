@@ -337,7 +337,7 @@ individual alert stamp are `setWhere`; the rollup stamp is `updateManyWhere`, wh
 when the rollup was delivered, as Mongoose's dropped `undefined` did; and the purge is `removeManyWhere`, one
 mark, tombstone and delete per episode, with its dry-run count on `countMongo`. A solo pod's delete makes the
 purge's call by pod. With the solo-pod backfill's copy it reads the pod's episodes as stored, leaving out a
-marked one, hands them over, then removes each through `removeWhere` matching it as read: its `pgVersion` and every scalar field
+marked one, hands them over, then removes each through `removeWhere` matching it as read: its `pgVersion` and every top-level scalar field
 (`asRead`). An episode written since stays for the next batch, whether the write took a version or came from a
 replica still in `mongo` during a rolling switch, which takes none; every one removed leaves a tombstone. **Every read stays on Mongo in
 `pg-read`:** the covered check and the open lookup decide whether a message opens an episode or is absorbed,
