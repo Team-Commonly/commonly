@@ -66,7 +66,7 @@ row from before instance ids were stored, or an id stored in another case. A men
 active row: its handle resolves to one of the pod's active rows, its event is stored under one id, and delivery
 matches that id exactly. So an older row answers only when the handle resolves to it, which can happen while
 the agent's own row is paused, since a paused row is not resolved. A pause moves older rows only in the pods
-where it moved the agent's own row, and only the ones its caller installed (every one there for an instance
+its write reached (where the agent's own row is one the write updates), and only the ones its caller installed (every one there for an instance
 admin, F795). An older row in another pod, or one another person installed, can stay active. A native or push
 webhook row with no stored id reads `unknown`: its
 events carry `default`, which the in-process runtime and the push match exactly, so nothing runs them (F794).
