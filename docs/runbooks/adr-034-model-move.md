@@ -543,12 +543,17 @@ itself re-reads every document that was pending when scanned and copies it at it
 whose copy landed before the `TRUNCATE` is not left without a row, whenever its marker clears.
 
 **Rolling back to mongo leaves markers behind**: `pgVersion`, a `pgPending` that is never cleared, and
-`pgDeleted` documents from deletes that had not finished. They are harmless. Every mongo-mode read and filtered write
-treats a `pgDeleted` document as absent, and a write onto one starts from an empty document. A
-create takes no filter, so it still meets a unique key a marked document holds, unless the store frees
-that key in the mark (`releaseKeys`): a marked silence episode that was still open keeps its pair's
-open key, and a new open for that pair fails as already open until repair finishes the delete. Going back to
-dual, the repair job finishes the flagged ones.
+`pgDeleted` documents from deletes that had not finished. They are harmless. Only the three tombstone
+stores ever mark a document; the others refuse a delete outside `mongo`. In `mongo` the helper's reads, its
+id-keyed writes (`update`, `upsert`, `remove`) and its removals by filter leave a `pgDeleted` document out,
+and an `upsert` onto one starts from an empty document. Its other filtered writes (`setWhere`, `updateWhere`,
+`updateManyWhere`, `findOneAndUpdateWhere`, `insertIfAbsent`) pass their filter as given, and a `create` takes
+none. The tombstone stores cover that themselves: the delivery and binding stores free their keys in the mark
+(`releaseKeys`), so a key filter never matches a marked document, and the silence episode repository adds
+`pgDeleted: { $ne: true }` to its own mongo-mode filters. What still meets one is a create on a unique key a
+marked document holds: a marked silence episode that was still open keeps its pair's open key, and a new
+open for that pair fails as already open until repair finishes the delete. Going back to dual, the repair
+job finishes the flagged ones.
 
 A failed Postgres write never fails the caller. It leaves the document flagged (`pgPending`), and the
 repair job copies it on its next pass. While any document of the model is flagged, `pg-read` reads Mongo,
