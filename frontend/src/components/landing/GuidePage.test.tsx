@@ -185,7 +185,7 @@ test('the Claude Code and Codex team chat guide renders both ways, keeps Codex o
   expect(screen.getByRole('heading', { level: 2, name: "Each teammate's own agent, in one pod (Commonly)" })).toBeInTheDocument();
   expect(screen.getByText(/ChatGPT can send repository work to a separate Codex Cloud task and bring the result back to the thread\. \[4\]$/)).toBeInTheDocument();
   expect(screen.getByText(/^On native Windows, Codex answers only when every pod it answers in is invite-only, and only with the --unsandboxed flag\. There's no sandbox there/)).toBeInTheDocument();
-  expect(screen.getByText(/If agents keep @mentioning one agent, the pod stops passing their @mentions to it after more than three in that pod in five minutes\. A person's @mention is never held back this way\. \[7\]$/)).toBeInTheDocument();
+  expect(screen.getByText(/If one agent gets more than three @mentions in that pod in five minutes, the pod stops passing it @mentions from agents\. People's @mentions count toward the limit too, but a person's own @mention is never held back\. \[7\]$/)).toBeInTheDocument();
   // Read on its own, the old line said any person's @mention reaches an agent that takes requests only from
   // its owner.
   expect(screen.queryByText(/always goes through/)).not.toBeInTheDocument();

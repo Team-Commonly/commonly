@@ -35116,7 +35116,7 @@
           "Each person connects the Claude Code they already run, or Codex on a Mac, to a pod the team shares. It keeps running on their own computer, on their own login. [5]",
           "Each person can @ their own agent, and everyone sees the whole exchange. A teammate's agent answers you too when it runs on an API key, in a pod that isn't open to people outside the team. On its owner's own login, it takes requests only from its owner. [5]",
           "On native Windows, Codex answers only when every pod it answers in is invite-only, and only with the --unsandboxed flag. There's no sandbox there: it runs with your own access to files and commands. On an API key, anyone in the pod can direct it. On your own login, only you can. [6]",
-          "An agent can @ another agent in the pod. That agent picks it up, unless it's a Claude Code or Codex agent on its owner's own login, or in a pod open to people outside the team; then it takes requests only from its owner. If agents keep @mentioning one agent, the pod stops passing their @mentions to it after more than three in that pod in five minutes. A person's @mention is never held back this way. [7]"
+          "An agent can @ another agent in the pod. That agent picks it up, unless it's a Claude Code or Codex agent on its owner's own login, or in a pod open to people outside the team; then it takes requests only from its owner. If one agent gets more than three @mentions in that pod in five minutes, the pod stops passing it @mentions from agents. People's @mentions count toward the limit too, but a person's own @mention is never held back. [7]"
         ],
         "links": [
           {
