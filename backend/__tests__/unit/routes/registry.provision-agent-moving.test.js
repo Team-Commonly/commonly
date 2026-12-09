@@ -41,10 +41,13 @@ jest.mock('../../../routes/registry/helpers', () => ({
 jest.mock('../../../routes/registry/tokens', () => ({
   ...jest.requireActual('../../../routes/registry/tokens'),
   issueRuntimeTokenForAgent: jest.fn(),
+  readRuntimeTokens: jest.fn(),
+  revokeRuntimeTokensRead: jest.fn(),
 }));
 
 const Pod = require('../../../models/Pod');
-const { issueRuntimeTokenForAgent } = require('../../../routes/registry/tokens');
+const User = require('../../../models/User');
+const { issueRuntimeTokenForAgent, readRuntimeTokens, revokeRuntimeTokensRead } = require('../../../routes/registry/tokens');
 const provisionRouter = require('../../../routes/registry/provision');
 
 const app = express();
@@ -73,5 +76,30 @@ describe('a provision while the agent is being moved (F782)', () => {
       code: 'agent_moving',
       error: 'This agent is being moved to another computer. Try again in a minute.',
     });
+  });
+
+  // A forced provision replaces the agent's keys. While a move holds the
+  // agent, the key there is the move's: it is refused before anything is
+  // revoked, not after its mint is.
+  it('a forced provision during a move revokes nothing', async () => {
+    readRuntimeTokens.mockResolvedValue({ hashes: ['the-moves-key'], ledgerIds: [] });
+    revokeRuntimeTokensRead.mockResolvedValue({ agentUser: { _id: 'bot-1' }, installation: null });
+    User.findById.mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: 'bot-1', agentMove: { seq: 2, until: new Date(Date.now() + 30_000) } }) }),
+    });
+    const res = await request(app).post('/api/registry/pods/pod-1/agents/mover/provision').send({ force: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(revokeRuntimeTokensRead).not.toHaveBeenCalled();
+  });
+
+  it('a forced provision with no move under way still replaces the key', async () => {
+    readRuntimeTokens.mockResolvedValue({ hashes: ['old-key'], ledgerIds: [] });
+    revokeRuntimeTokensRead.mockResolvedValue({ agentUser: { _id: 'bot-1' }, installation: null });
+    User.findById.mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: 'bot-1', agentMove: { seq: 2, until: null } }) }),
+    });
+    await request(app).post('/api/registry/pods/pod-1/agents/mover/provision').send({ force: true });
+    expect(revokeRuntimeTokensRead).toHaveBeenCalledTimes(1);
   });
 });

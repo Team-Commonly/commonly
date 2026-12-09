@@ -170,6 +170,27 @@ describe('agent run (performRun)', () => {
     expect(run.scheduled).toHaveLength(0);
   });
 
+  // One pod's batch ran as one turn; the moved answer comes to its first ack.
+  // The batch's later events ran too but were never acked: they go back with
+  // the rest of what the stopped run holds, as the turn-time stop hands back.
+  test('a moved answer to a batch\'s first ack hands back the batch\'s other events too', async () => {
+    const server = workServer({
+      page: [wake('evt-a', 'pod-a'), wake('evt-b', 'pod-a')],
+      ack: () => Promise.reject(movedRefusal()),
+    });
+    const run = startRun();
+    await drain();
+    await run.runScheduled();
+    expect(run.spawn).toHaveBeenCalledTimes(1);
+    expect(run.errors).toContainEqual(expect.objectContaining({ code: 'agent_moved' }));
+    const acks = server.post.mock.calls.filter(([route]) => String(route).endsWith('/ack'));
+    expect(acks).toHaveLength(1);
+    const released = server.post.mock.calls
+      .filter(([route]) => route === '/api/agents/runtime/events/release')
+      .flatMap(([, body]) => body.events.map((entry) => entry.eventId));
+    expect(released).toEqual(expect.arrayContaining(['evt-b']));
+  });
+
   // A moved answer inside a turn reaches the loop wrapped (the pod's context
   // read wraps its cause). It is still a stop, not a failed turn to retry.
   test('a moved answer inside a turn stops the run instead of scheduling a retry', async () => {

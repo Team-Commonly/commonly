@@ -482,7 +482,11 @@ router.get('/assigned', bindingRateLimit, daemonAuth('agents:adopt'), async (req
         state: meta.machineId === machine.machineId ? 'bound' : 'requested',
         podIds: entry.podIds,
         runtime: entry.runtime,
-        ...(meta.machineId === machine.machineId && meta.reconnectRequestedAt
+        // A requested row carries it too (F782): a move to this computer sets
+        // one, so a daemon that kept a record from an earlier run refreshes
+        // that key as it adopts, instead of starting the one the move revoked.
+        ...((meta.machineId === machine.machineId || meta.requestedMachineId === machine.machineId)
+          && meta.reconnectRequestedAt
           ? { reconnectRequestedAt: meta.reconnectRequestedAt } : {}),
         ...(environment ? { environment } : {}),
         // Why a live grant is not on this row, for the daemon that would
@@ -565,6 +569,14 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
         const read = await readRuntimeTokens({ agentUser, agentName, instanceId });
         if (!(await stillAuthorized())) {
           return res.status(409).json({ code: 'mint_authority_lost', message: 'Agent ownership changed during token rotation' });
+        }
+        // F782: and the hold is still this rotation's. One that stalled past
+        // its hold, while another rotation or a move took the agent and made
+        // a key, would read that key and end it; its own mint is refused
+        // after, which doesn't bring the key back. A key made after this
+        // check isn't in the read.
+        if (!(await User.exists({ _id: agentUser._id, 'agentMove.seq': held }))) {
+          return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
         }
         ({ agentUser } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId }, read));
       }

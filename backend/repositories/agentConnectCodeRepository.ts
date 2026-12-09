@@ -46,18 +46,33 @@ const requirePool = (): PgPool => {
  * Store an agent's new code in place of its older one, and clear expired rows.
  * The unique index on agent_user_id makes the replace one statement, so two
  * mints at once still leave exactly one live code.
+ *
+ * With `replacesOnlyBefore`, an existing code is replaced only if it was made
+ * before then (F782: a move replaces no code a move that took over from it
+ * made). Returns whether this code is the one stored.
  */
-export const replaceForAgent = async (row: Omit<ConnectCodeRow, 'redeems'>, now: Date): Promise<void> => {
+export const replaceForAgent = async (
+  row: Omit<ConnectCodeRow, 'redeems'>,
+  now: Date,
+  { replacesOnlyBefore = null }: { replacesOnlyBefore?: Date | null } = {},
+): Promise<boolean> => {
   const pool = requirePool();
   await pool.query('DELETE FROM agent_connect_codes WHERE expires_at <= $1', [now]);
-  await pool.query(
-    `INSERT INTO agent_connect_codes (code_hash, agent_user_id, token_hash, sealed, iv, tag, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+  const { rows } = await pool.query(
+    // created_at is the caller's clock, the one a move's claim time is read
+    // on, so the two compare on one clock.
+    `INSERT INTO agent_connect_codes (code_hash, agent_user_id, token_hash, sealed, iv, tag, expires_at, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (agent_user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash,
        token_hash = EXCLUDED.token_hash, sealed = EXCLUDED.sealed, iv = EXCLUDED.iv, tag = EXCLUDED.tag,
-       redeems = 0, expires_at = EXCLUDED.expires_at, created_at = CURRENT_TIMESTAMP`,
-    [row.codeHash, row.agentUserId, row.tokenHash, row.sealed, row.iv, row.tag, row.expiresAt],
+       redeems = 0, expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at
+     ${replacesOnlyBefore ? 'WHERE agent_connect_codes.created_at < $9' : ''}
+     RETURNING code_hash`,
+    [row.codeHash, row.agentUserId, row.tokenHash, row.sealed, row.iv, row.tag, row.expiresAt, now,
+      ...(replacesOnlyBefore ? [replacesOnlyBefore] : [])],
   );
+  // A skipped update returns no row in Postgres (pg-mem returns the kept one).
+  return rows[0]?.code_hash === row.codeHash;
 };
 
 /**

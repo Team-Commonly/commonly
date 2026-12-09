@@ -3861,7 +3861,7 @@
       "moveSeat": "Move this agent",
       "moveSeatTo": "Move to",
       "moveSeatNew": "A new computer",
-      "moveSeatConfirm": "The copy that's running now stops the moment you move it. If it's partway through a reply, the new copy answers that message again, so the pod may see two answers. Its memory and pods move with it. Sessions saved on the old computer don't.",
+      "moveSeatConfirm": "The copy that's running now loses access the moment you move it, and stops the next time it reaches Commonly. If it's partway through a reply, the new copy answers that message again, so the pod may see two answers. Its memory and pods move with it. Sessions saved on the old computer don't.",
       "moveSeatMovedMachine": "Moved. It starts on {{name}} once that computer picks it up.",
       "moveSeatRunOneLine": "Run this on the new computer to start the agent there. The code works once, for 30 minutes.",
       "moveSeatRunKey": "Run these lines on the new computer to start the agent there. They hold the agent's key, so keep them to yourself.",

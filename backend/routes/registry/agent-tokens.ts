@@ -59,6 +59,7 @@ const {
   revokeEveryIdentityToken,
   revokeRuntimeTokenEverywhere,
   readRuntimeTokens,
+  refuseWhileMoving,
   revokeRuntimeTokensRead,
   ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
@@ -243,6 +244,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       };
       const read = await readRuntimeTokens(owner);
       if (!(await stillAuthorized())) throw new MintAuthorityLost();
+      // F782: a move holding the agent owns the key there now. Refused
+      // before anything is revoked, so a move never hands back a dead key.
+      await refuseWhileMoving(agentUser?._id);
       await recordLegacyKeys(
         agentUser, installation.installedBy || userId,
         installation.agentName || name, normalizedInstanceId,

@@ -5836,7 +5836,7 @@ export const performRun = ({
             // Idle polls and batches with no model turn keep their cadence.
             completedModelTurn = true;
           }
-          for (const entry of batch.entries) {
+          for (const [entryIndex, entry] of batch.entries.entries()) {
             const event = entry.event;
             // No result: an item a failure during refusal isolation never
             // reached. Unacked, the kernel redelivers it.
@@ -5855,6 +5855,13 @@ export const performRun = ({
               if (terminalError) {
                 running = false;
                 onError?.(terminalError);
+                // F782: moved while the batch ran. This event and the batch's
+                // later ones ran but are unacked: hand them back with the rest
+                // of what the stopped run holds, as a stop mid-turn does.
+                if (isAgentMoved(ackErr)) {
+                  tickUnsettled.push(...batch.entries.slice(entryIndex)
+                    .filter((later) => later.result).map((later) => later.event));
+                }
                 break;
               }
               onError?.(new Error(`Ack failed for ${event._id}: ${ackErr.message}`));
