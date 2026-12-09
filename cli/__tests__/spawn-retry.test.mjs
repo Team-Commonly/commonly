@@ -13,6 +13,7 @@ import {
   spawnRetryPolicy,
 } from '../src/lib/spawn-retry.js';
 import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
+import { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } from '../src/lib/adapters/codex-tool-probe.js';
 import { PUBLIC_TOOL_FAILED_CODE } from '../src/lib/public-tool-error.js';
 import { adapterFailure, markExternalSignal, markHostDeferral } from '../src/lib/upstream-refusal.js';
 
@@ -569,6 +570,19 @@ describe('a public seat refused for its Codex version', () => {
   test('so is one whose version could not be read', () => {
     expect(classifySpawnFailure(publicCodexVersionError({ found: null, required: '0.159.3' })))
       .toBe(SPAWN_FAILURE_CLASS.CONFIGURATION);
+  });
+
+  // F769: only whoever runs the seat can change the Codex it offers tools from.
+  test('a Codex offering an unmeasured tool waits like a wrong version', () => {
+    const error = publicCodexToolsError({ version: '0.170.0', model: 'gpt-5.5', tools: ['web_fetch'] });
+    expect(classifySpawnFailure(error)).toBe(SPAWN_FAILURE_CLASS.CONFIGURATION);
+  });
+
+  test('a tool check that could not read the tools is retried', () => {
+    const unread = Object.assign(new Error('public seat refused this turn: could not read which tools Codex offers'), {
+      code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: [],
+    });
+    expect(classifySpawnFailure(unread)).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
   });
 });
 

@@ -1,0 +1,286 @@
+/**
+ * The start check of what a public Codex seat is offered (F769), without Codex:
+ * a fake turn talks to the probe's model stub the way Codex does. The real
+ * binary is in adapters.codex.public-tools.test.mjs, and the adapter's wiring
+ * in adapters.codex.test.mjs.
+ */
+import {
+  afterEach, beforeEach, describe, expect, jest, test,
+} from '@jest/globals';
+import { spawn } from 'child_process';
+import { stat } from 'fs/promises';
+import http from 'http';
+import { join } from 'path';
+import {
+  MEASURED_PUBLIC_CODEX_TOOLS,
+  PUBLIC_CODEX_TOOLS_CODE,
+  checkOfferedTools,
+  forgetOfferedTools,
+  nestedToolNames,
+  offeredToolNames,
+  publicCodexToolsError,
+  readOfferedTools,
+  unmeasuredTools,
+} from '../src/lib/adapters/codex-tool-probe.js';
+
+// The stub's own MCP tool, as Codex names it on each model.
+const STUB_TOOL_FLAT = 'mcp__commonly__commonly_tool_probe';
+const fn = (name) => ({ type: 'function', name });
+
+const GPT55 = [
+  ...['apply_patch', 'exec_command', 'request_user_input', 'view_image', 'write_stdin', 'tool_search',
+    'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(fn),
+];
+
+/** Reads the stub's server-sent events into the output items. */
+const readItems = (text) => text.split('\n')
+  .filter((line) => line.startsWith('data: '))
+  .map((line) => JSON.parse(line.slice(6)))
+  .filter((event) => event.type === 'response.output_item.done')
+  .map((event) => event.item);
+
+const post = async (env, body) => {
+  const res = await fetch(`${env.OPENAI_BASE_URL}/responses`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  return readItems(await res.text());
+};
+
+/**
+ * A turn the way Codex runs one: it offers `tools`, and when the model calls
+ * `exec`, it runs the script and sends back what `nested` lists.
+ */
+const fakeCodex = ({ tools, nested = null, answer = true } = {}) => jest.fn(async ({ env }) => {
+  const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] });
+  const call = items.find((item) => item.type === 'custom_tool_call' && item.name === 'exec');
+  if (!call || !answer) return;
+  await post(env, {
+    model: 'm',
+    tools,
+    input: [call, {
+      type: 'custom_tool_call_output',
+      call_id: call.call_id,
+      output: [{ type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: JSON.stringify(nested) }],
+    }],
+  });
+});
+
+beforeEach(() => forgetOfferedTools());
+
+describe('offeredToolNames', () => {
+  test('reads functions, namespaces and tools added in the input', () => {
+    expect(offeredToolNames({
+      tools: [
+        fn('exec_command'),
+        { type: 'namespace', name: 'functions', tools: [fn('exec')] },
+        { type: 'namespace', name: 'collaboration', tools: [fn('spawn_agent')] },
+        { type: 'web_search' },
+      ],
+      input: [{ type: 'additional_tools', tools: [fn('late_tool')] }],
+    })).toEqual(['exec_command', 'exec', 'collaboration.spawn_agent', 'web_search', 'late_tool']);
+  });
+
+  test('a body without tools offers none', () => {
+    expect(offeredToolNames(null)).toEqual([]);
+    expect(offeredToolNames({})).toEqual([]);
+  });
+});
+
+describe('nestedToolNames', () => {
+  test('reads the last JSON list of names in the output', () => {
+    expect(nestedToolNames([
+      { type: 'input_text', text: 'Script completed\nOutput:\n' },
+      { type: 'input_text', text: '["apply_patch","exec_command"]' },
+    ])).toEqual(['apply_patch', 'exec_command']);
+    expect(nestedToolNames('noise [1,2] then ["a"]')).toEqual(['a']);
+  });
+
+  test('output with no list of names is null', () => {
+    expect(nestedToolNames('unsupported custom tool call: exec')).toBeNull();
+    expect(nestedToolNames([{ type: 'input_text', text: '[1, 2]' }])).toBeNull();
+    expect(nestedToolNames(undefined)).toBeNull();
+  });
+});
+
+describe('readOfferedTools', () => {
+  test('reads a flat tool list, leaving out the stub MCP server\'s own tool', async () => {
+    const runTurn = fakeCodex({ tools: [...GPT55, fn(STUB_TOOL_FLAT)] });
+    const names = await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' });
+    expect(names.sort()).toEqual(GPT55.map((tool) => tool.name).sort());
+  });
+
+  test('reads the tools nested under exec by running it once', async () => {
+    const runTurn = fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec'), fn('wait')] }],
+      nested: ['apply_patch', 'exec_command', 'mcp__commonly__commonly_tool_probe'],
+    });
+    const names = await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-6-astra' });
+    expect(names).toEqual(['exec', 'wait', 'apply_patch', 'exec_command']);
+    expect(runTurn).toHaveBeenCalledTimes(1);
+  });
+
+  test('the dry turn gets a loopback model route, a scratch root and the stub MCP server', async () => {
+    let seen;
+    const runTurn = jest.fn(async (turn) => {
+      seen = turn;
+      expect((await stat(join(turn.root, 'workspace'))).isDirectory()).toBe(true);
+      await post(turn.env, { tools: [fn('exec_command')] });
+    });
+    await readOfferedTools({
+      runTurn, version: '0.162.1', model: 'gpt-5.5', path: '/opt/codex/bin',
+    });
+    const { env, mcp, root } = seen;
+    expect(env.OPENAI_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+    for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY']) expect(env[name]).toBe(env.OPENAI_BASE_URL.replace(/\/v1$/, ''));
+    expect(env.PATH).toBe('/opt/codex/bin');
+    expect(env.CODEX_HOME).toBe(join(root, 'operator'));
+    expect(mcp).toEqual([{ name: 'commonly', transport: 'stdio', command: [process.execPath, join(root, 'mcp.mjs')] }]);
+    // Nothing is left behind.
+    await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('the stub MCP server answers as one, with its one tool', async () => {
+    let listed;
+    const runTurn = async ({ env, mcp }) => {
+      const [command, ...args] = mcp[0].command;
+      const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+      const replies = [];
+      let buffer = '';
+      const got = new Promise((resolve) => {
+        child.stdout.on('data', (data) => {
+          buffer += data;
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          replies.push(...lines.filter(Boolean).map((line) => JSON.parse(line)));
+          if (replies.length === 2) resolve();
+        });
+      });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      child.stdin.write('not json\n');
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+      await got;
+      child.kill();
+      listed = replies;
+      await post(env, { tools: [fn('exec_command')] });
+    };
+    await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' });
+    expect(listed[0]).toMatchObject({ id: 1, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } } });
+    expect(listed[1].result.tools.map((tool) => tool.name)).toEqual(['commonly_tool_probe']);
+  });
+
+  test('the stub refuses any host Codex tries through the proxy', async () => {
+    let status;
+    const runTurn = async ({ env }) => {
+      const proxy = new URL(env.HTTPS_PROXY);
+      status = await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: 'api.openai.com:443',
+        });
+        req.on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+        req.on('error', reject);
+        req.end();
+      });
+      await post(env, { tools: [fn('exec_command')] });
+    };
+    await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' });
+    expect(status).toBe(403);
+  });
+
+  test('a turn that sent its request and then failed still shows its tools', async () => {
+    const runTurn = async ({ env }) => {
+      await post(env, { tools: [fn('exec_command')] });
+      throw new Error('codex exited with code 1');
+    };
+    expect(await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-5.5' })).toEqual(['exec_command']);
+  });
+
+  test.each([
+    ['a turn that fails before asking the model', async () => { throw new Error('spawn codex ENOENT'); }, /spawn codex ENOENT/],
+    ['a turn that never asks the model', async () => {}, /Codex sent no request/],
+    ['exec offered, its tools never listed', fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: false,
+    }), /tools nested under exec could not be listed/],
+  ])('%s is a failed check, not an empty list', async (_name, runTurn, why) => {
+    const error = await readOfferedTools({ runTurn, version: '0.170.0', model: 'gpt-6-astra' }).catch((e) => e);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual([]);
+    expect(error.message).toMatch(why);
+    expect(error.message).toContain('Codex 0.170.0');
+  });
+});
+
+describe('unmeasuredTools', () => {
+  test('names each tool outside the measured set once, in order', () => {
+    expect(unmeasuredTools(['exec_command', 'web_fetch', 'browser', 'web_fetch'])).toEqual(['web_fetch', 'browser']);
+    expect(unmeasuredTools(MEASURED_PUBLIC_CODEX_TOOLS)).toEqual([]);
+  });
+});
+
+describe('checkOfferedTools', () => {
+  const runTurn = () => {};
+
+  test('a Codex offering only measured tools passes', async () => {
+    const read = jest.fn(async () => ['exec_command', 'tool_search']);
+    await expect(checkOfferedTools({
+      version: '0.162.1', model: 'gpt-5.5', runTurn, read,
+    })).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ version: '0.162.1', model: 'gpt-5.5', runTurn }));
+  });
+
+  test('one unmeasured tool refuses, naming the tool, the version and the model', async () => {
+    const read = async () => ['exec_command', 'web_fetch'];
+    const error = await checkOfferedTools({
+      version: '0.170.0', model: 'gpt-5.5', runTurn, read,
+    }).catch((e) => e);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual(['web_fetch']);
+    expect(error.message).toContain('Codex 0.170.0 offers gpt-5.5 a tool this seat has not been checked with: web_fetch');
+  });
+
+  test('the tools are read once per version and model, and seats starting together share the read', async () => {
+    let release;
+    const read = jest.fn(() => new Promise((resolve) => { release = () => resolve(['exec_command']); }));
+    const both = Promise.all([
+      checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read }),
+      checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read }),
+    ]);
+    release();
+    await both;
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read });
+    expect(read).toHaveBeenCalledTimes(1);
+    await checkOfferedTools({ version: '0.162.1', model: 'gpt-6-astra', runTurn, read: async () => ['exec'] });
+    await checkOfferedTools({ version: '0.163.0', model: 'gpt-5.5', runTurn, read: async () => ['exec_command'] });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a refusal is remembered too, so a later turn is refused without a dry turn', async () => {
+    const read = jest.fn(async () => ['web_fetch']);
+    for (let turn = 0; turn < 2; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(checkOfferedTools({ version: '0.170.0', model: 'gpt-5.5', runTurn, read }))
+        .rejects.toMatchObject({ code: PUBLIC_CODEX_TOOLS_CODE });
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a read that failed is forgotten, so the next turn reads again', async () => {
+    const read = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('could not read'), { code: PUBLIC_CODEX_TOOLS_CODE }))
+      .mockResolvedValueOnce(['exec_command']);
+    await expect(checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read }))
+      .rejects.toMatchObject({ code: PUBLIC_CODEX_TOOLS_CODE });
+    await expect(checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read })).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('publicCodexToolsError', () => {
+  test('names several tools', () => {
+    const error = publicCodexToolsError({ version: '0.170.0', model: null, tools: ['a', 'b'] });
+    expect(error.message).toContain('Codex 0.170.0 offers tools this seat has not been checked with: a, b.');
+    expect(error.message).toContain('update the Commonly CLI');
+  });
+});
+
+afterEach(() => forgetOfferedTools());

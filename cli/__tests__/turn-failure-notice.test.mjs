@@ -2,6 +2,7 @@ import { adapterFailure } from '../src/lib/upstream-refusal.js';
 import { classifySpawnFailure, SPAWN_FAILURE_CLASS } from '../src/lib/spawn-retry.js';
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../src/lib/public-tool-error.js';
 import { publicCodexVersionError } from '../src/lib/adapters/tested-version.js';
+import { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } from '../src/lib/adapters/codex-tool-probe.js';
 import { claudeFailureTail } from '../src/lib/adapters/claude.js';
 import { claimReleaseFor } from '../src/lib/claim-outcome.js';
 import {
@@ -11,6 +12,7 @@ import {
   CLAUDE_SIGNED_OUT_READ_ONLY_NOTICE,
   CLAUDE_TERMS_FIX,
   CLAUDE_TERMS_NOTICE,
+  CODEX_TOOLS_NOTICE,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
@@ -417,8 +419,25 @@ describe('cantAnswerNotice', () => {
     });
   });
 
+  // F769: a Codex that offers a public seat a tool nobody measured.
+  describe('a public seat refused for a tool its Codex offers', () => {
+    test('the pod hears what whoever runs it should do, and not which tool or version', () => {
+      const notice = cantAnswerNotice(publicCodexToolsError({ version: '0.170.0', model: 'gpt-5.5', tools: ['web_fetch'] }));
+      expect(notice).toEqual({ cause: 'codex-tools', text: CODEX_TOOLS_NOTICE });
+      expect(notice.text).toContain('update the Commonly CLI');
+      ['web_fetch', '0.170.0', 'gpt-5.5'].forEach((detail) => expect(notice.text).not.toContain(detail));
+    });
+
+    test('a check that could not read the tools gets no line of its own: it runs again', () => {
+      const unread = Object.assign(new Error('could not read which tools Codex offers'), {
+        code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: [],
+      });
+      expect(cantAnswerNotice(unread)).toBeNull();
+    });
+  });
+
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3')].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');

@@ -20,6 +20,9 @@ import http from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import codex from '../src/lib/adapters/codex.js';
+import {
+  MEASURED_PUBLIC_CODEX_TOOLS, PUBLIC_CODEX_TOOLS_CODE, checkOfferedTools, readOfferedTools, unmeasuredTools,
+} from '../src/lib/adapters/codex-tool-probe.js';
 
 // Each test starts Codex at least once.
 jest.setTimeout(60000);
@@ -96,7 +99,7 @@ describeWithCodex('a public codex seat, on the real binary', () => {
   let model;
 
   const runTurn = async ({
-    modelName, reply, mcp, sessionId = null, path = process.env.PATH, ownerWoken,
+    modelName, reply, mcp, sessionId = null, path = process.env.PATH, ownerWoken, check,
   }) => {
     if (!model) model = await startModel(reply);
     const proxy = `http://127.0.0.1:${model.port}`;
@@ -119,6 +122,8 @@ describeWithCodex('a public codex seat, on the real binary', () => {
         NO_PROXY: '127.0.0.1,localhost',
       },
       _publicCodexHome: join(root, 'public'),
+      // Unset, the real start check runs (F769), with its own stub model.
+      _checkOfferedTools: check,
       // These tests read Codex's own tool list. A seat's MCP servers add Codex's
       // MCP tools to it, so the git tool is left out here, and the tests that
       // want MCP pass their own (adapters.codex.workspace-git.test.mjs has git).
@@ -338,5 +343,36 @@ describeWithCodex('a public codex seat, on the real binary', () => {
     const found = requests.at(-1).body.input.find((item) => item.type === 'tool_search_output');
     expect(JSON.stringify(found.tools)).toContain('commonly_post_message');
     expect(JSON.stringify(found.tools)).not.toContain('spawn_agent');
+  });
+
+  // F769: before a public seat's turn, the adapter reads what this Codex offers
+  // it, through a dry turn of its own against a stub, with a stub MCP server.
+  test.each(['gpt-5.5', 'gpt-5.6', 'gpt-6-astra'])('the start check reads %s\'s tools, all of them measured', async (modelName) => {
+    let offered;
+    await runTurn({
+      modelName,
+      reply: () => null,
+      check: async (opts) => { offered = await readOfferedTools(opts); },
+    });
+    expect(unmeasuredTools(offered)).toEqual([]);
+    // The stub MCP server's own tool is never counted as a built-in, but its
+    // presence brings in the MCP resource tools a real seat gets.
+    expect(offered.filter((name) => name.includes('commonly_tool_probe'))).toEqual([]);
+    expect(offered).toEqual(expect.arrayContaining(['exec_command', 'read_mcp_resource']));
+    if (modelName === 'gpt-5.5') expect(offered).toContain('tool_search');
+    if (modelName === 'gpt-6-astra') expect(offered).toEqual(expect.arrayContaining(['exec', 'apply_patch']));
+  });
+
+  test('a Codex offering a tool nobody measured is refused before the model is asked, naming it', async () => {
+    const measured = MEASURED_PUBLIC_CODEX_TOOLS.filter((name) => name !== 'view_image');
+    const error = await runTurn({
+      modelName: 'gpt-5.5',
+      reply: () => null,
+      check: (opts) => checkOfferedTools({ ...opts, measured }),
+    }).catch((e) => e);
+    expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+    expect(error.unmeasuredTools).toEqual(['view_image']);
+    expect(error.message).toMatch(/Codex \d+\.\d+\.\d+ offers gpt-5\.5 a tool this seat has not been checked with: view_image\./);
+    expect(model.requests).toEqual([]);
   });
 });

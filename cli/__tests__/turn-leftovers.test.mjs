@@ -67,6 +67,7 @@ const runTurn = async (adapter, extra = {}) => {
     sessionId: null,
     // A private Codex seat is version-gated (F387); CI has no codex binary.
     _codexVersion: '0.162.1',
+    _checkOfferedTools: async () => {},
     _spawnImpl: (_cmd, _args, options) => {
       markedEnv = options.env;
       return realSpawn(process.execPath, ['-e', TURN, pidFile], { ...options, cwd: home });
@@ -187,6 +188,7 @@ describe('codex: what a public seat\'s turn leaves running', () => {
       agentName: `f201-${trust || 'private'}`,
       _homeDir: home,
       _codexVersion: '0.162.1',
+      _checkOfferedTools: async () => {},
       _publicCodexHome: path.join(home, `codex-home-${trust || 'private'}-${Date.now()}`),
       _privateCodexHome: path.join(privateCodexHomes, `seat-${trust || 'private'}`),
       env: { ...outside, HOME: home, CODEX_HOME: path.join(home, 'operator-codex') },
