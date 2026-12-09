@@ -122,7 +122,10 @@ Check that line after a change: it shows what the backend actually got. It
 says whether sign-ups are open and, while they need a code, how many codes
 `REGISTRATION_INVITE_CODES` holds. It never prints the codes themselves. The
 line gives the rule as it stood when the backend started; for the rule now, ask
-the API: `curl http://localhost:5000/api/auth/registration-policy`.
+the API: `curl http://localhost:5000/api/auth/registration-policy`. If you set
+`COMMONLY_BIND_ADDRESS` to one address (see [Reaching it from other machines](#reaching-it-from-other-machines)),
+the API answers only there, so put your `COMMONLY_API_URL` in place of
+`http://localhost:5000`.
 
 **Upgrading an install from before this rule.** Sign-ups used to be open by
 default. On an instance that already has an account they now need a code, and
