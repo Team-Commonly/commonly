@@ -17,7 +17,6 @@ const AgentEvent = require('../models/AgentEvent');
 const AgentRun = require('../models/AgentRun');
 const ApprovalAction = require('../models/ApprovalAction');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
-const OnboardingSilenceEpisode = require('../models/OnboardingSilenceEpisode');
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
@@ -26,6 +25,7 @@ const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
 const AttentionItem = require('../models/AttentionItem');
 const handBackRepository = require('../repositories/handBackRepository');
+const onboardingSilenceEpisodeRepository = require('../repositories/onboardingSilenceEpisodeRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('./agentDmRowService');
 
@@ -315,11 +315,38 @@ const readBatch = async (collection: any, conditions: Record<string, unknown>): 
   return rows;
 };
 
+type Rows = Record<string, unknown>[];
+
+/**
+ * With a copy, a batch at a time until a read finds none: read, hand the batch
+ * to `copy`, then remove each row only if it's unchanged.
+ */
+const copyThenRemove = async (
+  part: string,
+  read: () => Promise<Rows>,
+  removeUnchanged: (rows: Rows) => Promise<number>,
+  copy: PodRowCopy,
+): Promise<number> => {
+  let removed = 0;
+  let stalls = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await read();
+    if (!rows.length) return removed;
+    // eslint-disable-next-line no-await-in-loop
+    await copy(part, forCopy(rows));
+    // eslint-disable-next-line no-await-in-loop
+    const deletedCount = await removeUnchanged(rows);
+    removed += deletedCount;
+    stalls = deletedCount ? 0 : stalls + 1;
+    if (stalls >= MAX_STALLS) throw new Error(`${part}: its rows kept changing while they were copied`);
+  }
+};
+
 /**
  * Removes one model's rows that match `filter`; returns how many went.
- * Without `copy`, one deleteMany. With it, a batch at a time: read through the
- * driver (every field, whatever the schema hides), hand the batch to `copy`,
- * then remove each row only if it's unchanged.
+ * Without `copy`, one deleteMany. With it, copyThenRemove: each batch read
+ * through the driver (every field, whatever the schema hides).
  */
 const removeRows = async (
   part: string,
@@ -332,20 +359,29 @@ const removeRows = async (
     return result?.deletedCount ?? 0;
   }
   const conditions = model.find(filter).cast(model);
-  let removed = 0;
-  let stalls = 0;
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const rows = await readBatch(model.collection, conditions);
-    if (!rows.length) return removed;
-    // eslint-disable-next-line no-await-in-loop
-    await copy(part, forCopy(rows));
-    // eslint-disable-next-line no-await-in-loop
-    const { deletedCount } = await model.collection.deleteMany({ $or: rows.map(sameRow) });
-    removed += deletedCount;
-    stalls = deletedCount ? 0 : stalls + 1;
-    if (stalls >= MAX_STALLS) throw new Error(`${part}: its rows kept changing while they were copied`);
-  }
+  return copyThenRemove(
+    part,
+    () => readBatch(model.collection, conditions),
+    async (rows) => (await model.collection.deleteMany({ $or: rows.map(sameRow) })).deletedCount,
+    copy,
+  );
+};
+
+/**
+ * ADR-034: a pod's silence episodes go through their store, so outside mongo
+ * each one deleted leaves its Postgres row a tombstone that refuses a late
+ * copy of it. In mongo it removes them exactly as removeRows did.
+ */
+const SILENCE_EPISODES: Part = {
+  part: 'OnboardingSilenceEpisode',
+  run: (podId, copy) => (copy
+    ? copyThenRemove(
+      'OnboardingSilenceEpisode',
+      () => onboardingSilenceEpisodeRepository.readEpisodesForPodCopy(String(podId), readBatch),
+      onboardingSilenceEpisodeRepository.removeCopiedEpisodes,
+      copy,
+    )
+    : onboardingSilenceEpisodeRepository.removeEpisodesForPurge({ podId: String(podId) })),
 };
 
 /**
@@ -550,7 +586,7 @@ const LEFTOVER_PARTS: Part[] = [
   keyedToPod('AgentRun', AgentRun),
   keyedToPod('ApprovalAction', ApprovalAction),
   keyedToPod('PodMemberFirstMessage', PodMemberFirstMessage),
-  keyedToPod('OnboardingSilenceEpisode', OnboardingSilenceEpisode),
+  SILENCE_EPISODES,
   {
     part: 'message_claims',
     run: async (podId, copy) => {

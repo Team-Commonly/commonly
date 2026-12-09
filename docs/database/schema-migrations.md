@@ -781,8 +781,8 @@ none; one `CHECK` keeps a live row's required fields set and two mirror the
 'open'`, as Mongo's partial index is, and a partial index on `deleted_at`
 `WHERE pg_deleted` serves a later prune. `STORE_MODE_ONBOARDING_SILENCE_EPISODE`
 selects the store. Its callers, `services/onboardingSilenceService.ts`,
-`services/onboardingAlertService.ts`, `routes/admin/analytics.ts` and
-`services/syntheticAccountPurgeService.ts`, import
+`services/onboardingAlertService.ts`, `routes/admin/analytics.ts`,
+`services/syntheticAccountPurgeService.ts` and `services/podDeletionService.ts`, import
 `repositories/onboardingSilenceEpisodeRepository`; ESLint fences the model.
 `0047` must be applied after `0046`, never before it.
 
@@ -792,7 +792,14 @@ selects the store. Its callers, `services/onboardingSilenceService.ts`,
 - `countEpisodesDetectedSince`, `markEpisodesCollapsedIntoRollup` and
   `markEpisodeAlertSent` are the alert's.
 - `listEpisodesDetectedSince` is the admin report's.
-- `countEpisodesForPurge` and `removeEpisodesForPurge` are the purge's.
+- `countEpisodesForPurge` and `removeEpisodesForPurge` are the purge's, and
+  `removeEpisodesForPurge` is also a solo pod's delete, by pod.
+- `readEpisodesForPodCopy` and `removeCopiedEpisodes` are a solo pod's delete
+  with the backfill's copy. In `mongo` they read and remove as every other
+  model's rows there (the matching documents as stored, and a `deleteMany`
+  of each one still exactly as read). In `dual` and `pg-read` the read leaves
+  out a marked document and the removal is `removeWhere` at the `pgVersion` it
+  was read at, a tombstone per episode.
 
 In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
 `updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,

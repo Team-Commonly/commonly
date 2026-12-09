@@ -326,15 +326,19 @@ The eighteenth is `OnboardingSilenceEpisode` (table `onboarding_silence_episodes
 `STORE_MODE_ONBOARDING_SILENCE_EPISODE`), the record behind the "signed up, typed, got no reply" alert: one
 episode per (user, pod) silence, open until something answers, and the third tombstone store. Its writers are
 the five-minute alert pass (`onboardingSilenceService` opens, absorbs and resolves episodes;
-`onboardingAlertService` stamps the alert or the rollup) and the synthetic-account purge, which deletes an
-account's episodes by pod and by user. In `mongo` every call makes its pre-step-2 Mongoose call exactly, on the
+`onboardingAlertService` stamps the alert or the rollup), the synthetic-account purge, which deletes an
+account's episodes by pod and by user, and a pod's delete that takes its leftovers (account deletion's solo pods,
+in `podDeletionService`), which deletes the pod's episodes. In `mongo` every call makes its pre-step-2 Mongoose call exactly, on the
 model directly, because the helper's mongo paths differ (they add `pgDeleted: { $ne: true }`, `.lean()`, an
 `_id` sort or a `findOneAndUpdate`). In `dual` and `pg-read`: the open is the helper's `create` (its `11000` on
 the partial open index comes from Mongo before any copy, and the scan still reads it as "already open"); the
 absorb is `findOneAndUpdateWhere` with the same watermark filter, `$inc` and `$set`; the resolve and the
 individual alert stamp are `setWhere`; the rollup stamp is `updateManyWhere`, which sets `alertSentAt` only
 when the rollup was delivered, as Mongoose's dropped `undefined` did; and the purge is `removeManyWhere`, one
-mark, tombstone and delete per episode, with its dry-run count on `countMongo`. **Every read stays on Mongo in
+mark, tombstone and delete per episode, with its dry-run count on `countMongo`. A solo pod's delete makes the
+purge's call by pod. With the solo-pod backfill's copy it reads the pod's episodes as stored, leaving out a
+marked one, hands them over, then removes each through `removeWhere` at the `pgVersion` it was read at, so an
+episode written since stays for the next batch and every one removed leaves a tombstone. **Every read stays on Mongo in
 `pg-read`:** the covered check and the open lookup decide whether a message opens an episode or is absorbed,
 the resolution sweep decides what is closed, the rolling-hour count decides whether a pass collapses into one
 rollup, and the admin report is what an admin is told, so each reads Mongo through `findPageMongo` or
@@ -374,7 +378,8 @@ Its watch must see the alert pass's writes on its own: within the hour, at least
 episode (or, on staging, a test newcomer typing into a pod with an active agent and waiting past the
 threshold), its alert stamp, an absorb of a second silent message, and a resolve once an agent answers, each
 document at a new version with its row matching. On staging, run the synthetic-account purge's dry run and then
-`--apply` against a journey account with episodes, and see one tombstone row per deleted episode. Watch
+`--apply` against a journey account with episodes, and see one tombstone row per deleted episode; delete a
+test account that owns a solo pod with an episode in it, and see that episode's tombstone too. Watch
 `mismatch`/`repair` lines for `model=OnboardingSilenceEpisode`, the pass's own
 `[onboarding-silence] pass ... opened= absorbed= resolved=` line every five minutes with no new errors, the
 admin report (`GET /api/admin/analytics/silence`) unchanged, `repair` reporting `deleted` for any purge whose
@@ -431,7 +436,8 @@ None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTas
 `StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
 `HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index). `GithubGigDelivery` does delete (its receipt
 release), and so do `GithubGigBinding` (its
-unbind) and `OnboardingSilenceEpisode` (the synthetic-account purge); all three are tombstone stores.
+unbind) and `OnboardingSilenceEpisode` (the synthetic-account purge, and a solo pod's delete); all three are
+tombstone stores.
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because

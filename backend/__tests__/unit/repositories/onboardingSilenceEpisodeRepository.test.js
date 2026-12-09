@@ -99,6 +99,8 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
   });
 
   const raw = (id) => OnboardingSilenceEpisode.findById(id).lean();
+  // podDeletionService's batch reader, in short: every matching document as stored.
+  const readAll = (collection, conditions) => collection.find(conditions).sort({ _id: 1 }).toArray();
   const tombstones = () => [...mockPg.current.rows.entries()].filter(([, entry]) => entry.deleted);
   const live = () => [...mockPg.current.rows.entries()].filter(([, entry]) => !entry.deleted);
 
@@ -236,6 +238,29 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       expect(doc).not.toHaveProperty('alertSentAt');
       expect(doc.pgVersion).toBeUndefined();
       expect(doc.pgPending).toBeUndefined();
+      expect(mockPg.current.calls).toEqual([]);
+    });
+
+    it("a pod's delete with a copy reads and removes as it does every model's rows, with no Postgres call", async () => {
+      const podId = String(new ObjectId());
+      const [kept, changed] = await Promise.all(['1', '2'].map((m) => repo.openEpisode(fields({
+        podId, firstMessageId: m,
+      }))));
+      const other = await repo.openEpisode(fields());
+      let conditions;
+      const rows = await repo.readEpisodesForPodCopy(podId, (collection, where) => {
+        conditions = where;
+        return readAll(collection, where);
+      });
+      expect(conditions).toEqual({ podId });
+      expect(rows.map((row) => String(row._id)).sort()).toEqual([String(kept._id), String(changed._id)].sort());
+      // Changed after the read: it stays, as any model's row does.
+      await OnboardingSilenceEpisode.updateOne({ _id: changed._id }, { $set: { messageCount: 2 } });
+      expect(await repo.removeCopiedEpisodes(rows)).toBe(1);
+      expect(await raw(kept._id)).toBeNull();
+      expect(await raw(changed._id)).toMatchObject({ messageCount: 2 });
+      expect(await raw(other._id)).not.toBeNull();
+      expect(await repo.removeCopiedEpisodes([])).toBe(0);
       expect(mockPg.current.calls).toEqual([]);
     });
   });
@@ -508,6 +533,60 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       await expect(repo.openEpisode(fields({ _id: new ObjectId() }))).rejects.toThrow(/refuses a caller-chosen _id/);
       expect(await OnboardingSilenceEpisode.countDocuments({})).toBe(0);
     });
+
+    it("a pod's delete with a copy tombstones each episode it read; one written since stays for the next read",
+      async () => {
+        const store = onboardingSilenceEpisodeStore();
+        const podId = String(new ObjectId());
+        const kept = await repo.openEpisode(fields());
+        const [first, second] = await Promise.all(['1', '2'].map((m) => repo.openEpisode(fields({
+          podId, firstMessageId: m,
+        }))));
+        const rows = await repo.readEpisodesForPodCopy(podId, readAll);
+        expect(rows.map((row) => String(row._id)).sort()).toEqual([String(first._id), String(second._id)].sort());
+        // Written after the read, through the store: a newer version.
+        await repo.markEpisodeAlertSent(String(second._id), NOW);
+        expect(await repo.removeCopiedEpisodes(rows)).toBe(1);
+        expect(await raw(first._id)).toBeNull();
+        expect(mockPg.current.rows.get(String(first._id))).toEqual({
+          row: { id: String(first._id) }, version: 2, deleted: true,
+        });
+        const again = await repo.readEpisodesForPodCopy(podId, readAll);
+        expect(again.map((row) => String(row._id))).toEqual([String(second._id)]);
+        expect(again[0].alertSentAt).toEqual(NOW);
+        expect(await repo.removeCopiedEpisodes(again)).toBe(1);
+        expect(mockPg.current.rows.get(String(second._id))).toMatchObject({ version: 3, deleted: true });
+        expect(await repo.readEpisodesForPodCopy(podId, readAll)).toEqual([]);
+        expect(live().map(([id]) => id)).toEqual([String(kept._id)]);
+        expect(await store.verify()).toMatchObject({
+          mongo: 1, pg: 1, missing: 0, differs: 0, extra: 0, tombstones: 2,
+        });
+      });
+
+    it("a pod's delete with a copy leaves out an episode an earlier delete left marked, for repair", async () => {
+      const podId = String(new ObjectId());
+      const episode = await repo.openEpisode(fields({ podId }));
+      const { remove } = mockPg.current;
+      mockPg.current.remove = () => Promise.reject(new Error('tombstone write failed'));
+      expect(await repo.removeEpisodesForPurge({ podId })).toBe(1);
+      mockPg.current.remove = remove;
+      expect(await raw(episode._id)).toMatchObject({ pgDeleted: true });
+      expect(await repo.readEpisodesForPodCopy(podId, readAll)).toEqual([]);
+    });
+
+    it("a pod's delete with a copy takes an episode written before the store took over at its first version",
+      async () => {
+        delete process.env[ENV];
+        const f = fields();
+        const created = await repo.openEpisode(f);
+        process.env[ENV] = mode;
+        const rows = await repo.readEpisodesForPodCopy(f.podId, readAll);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).not.toHaveProperty('pgVersion');
+        expect(await repo.removeCopiedEpisodes(rows)).toBe(1);
+        expect(await raw(created._id)).toBeNull();
+        expect(mockPg.current.rows.get(String(created._id))).toMatchObject({ version: 1, deleted: true });
+      });
   });
 
   describe('pg', () => {
@@ -533,6 +612,8 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       await expect(repo.listEpisodesDetectedSince(since)).rejects.toThrow(refused);
       await expect(repo.countEpisodesForPurge({ podId: f.podId })).rejects.toThrow(refused);
       await expect(repo.removeEpisodesForPurge({ podId: f.podId })).rejects.toThrow(refused);
+      await expect(repo.readEpisodesForPodCopy(f.podId, readAll)).rejects.toThrow(refused);
+      await expect(repo.removeCopiedEpisodes([{ _id: new ObjectId(), pgVersion: 1 }])).rejects.toThrow(refused);
       expect(await OnboardingSilenceEpisode.countDocuments({})).toBe(0);
       expect(mockPg.current.calls).toEqual([]);
     });

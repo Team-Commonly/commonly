@@ -342,15 +342,67 @@ export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number
 }
 
 /**
- * The synthetic-account purge's delete, by pod or by user, returning how many
- * episodes it deleted. mongo makes the pre-step-2 `deleteMany(filter)`. dual
- * and pg-read make the helper's removeManyWhere: each matching episode is
- * marked, its row tombstoned at the delete's version, then deleted, one at a
- * time; a crash part-way leaves marked documents that repair finishes.
+ * Deletes episodes by pod or by user, returning how many it deleted: the
+ * synthetic-account purge, and a pod's delete that takes its leftovers
+ * (podDeletionService, for account deletion's solo pods) without a copy.
+ * mongo makes the pre-step-2 `deleteMany(filter)`. dual and pg-read make the
+ * helper's removeManyWhere: each matching episode is marked, its row
+ * tombstoned at the delete's version, then deleted, one at a time; a crash
+ * part-way leaves marked documents that repair finishes.
  */
 export async function removeEpisodesForPurge(filter: PurgeFilter): Promise<number> {
   const mode = storeMode(NAME);
   if (mode === 'mongo') return (await OnboardingSilenceEpisode.deleteMany(filter)).deletedCount;
   if (mode === 'pg') throw notYetInPg('removeEpisodesForPurge');
   return onboardingSilenceEpisodeStore().removeManyWhere(filter);
+}
+
+/**
+ * A pod's delete with a copy (podDeletionService, for the solo-pod backfill's
+ * backup): the next batch of the pod's episodes, read as stored. `read` is
+ * podDeletionService's batch reader, handed the collection and the
+ * conditions; it only reads. mongo reads with the conditions every other
+ * model's rows get there, the pre-step-2 read. dual and pg-read leave out an
+ * episode an earlier delete left marked, as removeManyWhere does: it already
+ * reads as deleted, and repair finishes it.
+ */
+export async function readEpisodesForPodCopy(
+  podId: string,
+  read: (collection: unknown, conditions: Doc) => Promise<Doc[]>,
+): Promise<Doc[]> {
+  const mode = storeMode(NAME);
+  if (mode === 'pg') throw notYetInPg('readEpisodesForPodCopy');
+  const conditions = OnboardingSilenceEpisode.find({ podId }).cast(OnboardingSilenceEpisode) as Doc;
+  return read(
+    OnboardingSilenceEpisode.collection,
+    mode === 'mongo' ? conditions : { $and: [conditions, { pgDeleted: { $ne: true } }] },
+  );
+}
+
+/**
+ * Removes the episodes readEpisodesForPodCopy returned and the copy took,
+ * each only while it is still as read, and returns how many went. mongo makes
+ * the pre-step-2 removal every model's rows get there: one deleteMany
+ * matching each document exactly as read. dual and pg-read remove each
+ * through the store at the version it was read at, so its row is left a
+ * tombstone; an episode written since has a newer version and stays, for the
+ * next read to copy again.
+ */
+export async function removeCopiedEpisodes(rows: Doc[]): Promise<number> {
+  const mode = storeMode(NAME);
+  if (mode === 'pg') throw notYetInPg('removeCopiedEpisodes');
+  if (!rows.length) return 0;
+  if (mode === 'mongo') {
+    const sameRow = (row: Doc) => ({ _id: row._id, $expr: { $eq: ['$$ROOT', { $literal: row }] } });
+    return (await OnboardingSilenceEpisode.collection.deleteMany({ $or: rows.map(sameRow) })).deletedCount;
+  }
+  let removed = 0;
+  for (const row of rows) {
+    // Every write through the store bumps pgVersion, so the same version is
+    // the same episode. One written before the store took over has none.
+    const atVersion = typeof row.pgVersion === 'number' ? row.pgVersion : { $exists: false };
+    // eslint-disable-next-line no-await-in-loop -- one versioned delete at a time
+    if (await onboardingSilenceEpisodeStore().removeWhere({ _id: row._id, pgVersion: atVersion })) removed += 1;
+  }
+  return removed;
 }
