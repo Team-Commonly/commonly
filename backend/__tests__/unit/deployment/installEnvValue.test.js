@@ -158,7 +158,9 @@ describe('install.sh reports what the running backend has', () => {
   test('an unresolved expression sends the reader to the backend log, not to a guess', () => {
     const envText = 'REGISTRATION_INVITE_ONLY=${SIGNUPS_CLOSED:-false}\n';
     const out = run(`report_signups "$(${inviteOnly})"`, { envText });
-    expect(out).toContain('[registration] log line');
+    expect(out).toContain("isn't known yet");
+    expect(out).toContain('[registration]');
+    expect(out).toMatch(/logs backend$/);
     expect(out).not.toContain('need one');
     expect(run('report_signups true')).toContain('new\n  accounts need one');
   });

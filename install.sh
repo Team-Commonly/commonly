@@ -105,8 +105,9 @@ report_signups() {
     false|0|no|off)
       echo "  Sign-ups are open to anyone who can reach it (REGISTRATION_INVITE_ONLY=false)." ;;
     *'$'*)
-      echo "  Who can sign up depends on REGISTRATION_INVITE_ONLY in $ENV_FILE, which the"
-      echo "  backend hadn't reported yet. Its [registration] log line says:"
+      echo "  Who can sign up isn't known yet: REGISTRATION_INVITE_ONLY in $ENV_FILE is an"
+      echo "  expression, and the backend isn't answering. Once it is, its [registration]"
+      echo "  log line says who can. To see it:"
       echo "    $COMPOSE --env-file $ENV_FILE -f docker-compose.local.yml logs backend" ;;
     *)
       echo "  The first account signs up without an invitation code. After it, new"

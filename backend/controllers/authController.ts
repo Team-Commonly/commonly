@@ -84,7 +84,8 @@ const logRegistrationPolicyAtBoot = async (log: (line: string) => void = console
   // How many codes it read, never the codes, so an operator who added one
   // can see the backend got it.
   const count = getInvitationCodes().length;
-  const codes = `It has ${count} invitation code${count === 1 ? '' : 's'} from REGISTRATION_INVITE_CODES.`;
+  const codes = count === 0 ? 'REGISTRATION_INVITE_CODES holds no codes.'
+    : `REGISTRATION_INVITE_CODES holds ${count} code${count === 1 ? '' : 's'}.`;
   if (!await hasPersonAccount()) {
     log('[registration] The first account can sign up without an invitation code. After it, new accounts need one. '
       + codes);

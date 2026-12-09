@@ -111,15 +111,15 @@ describe('self-host: the first account signs up, then sign-ups need a code', () 
     // An operator who added codes can see the backend got them, without the
     // codes in the log.
     test('it says how many codes it read, and never a code', async () => {
-      expect((await linesFor())[0]).toContain('It has 0 invitation codes from REGISTRATION_INVITE_CODES.');
+      expect((await linesFor())[0]).toContain('REGISTRATION_INVITE_CODES holds no codes.');
       process.env.REGISTRATION_INVITE_CODES = ' secret-one , ,secret-two ';
-      expect((await linesFor())[0]).toContain('It has 2 invitation codes from REGISTRATION_INVITE_CODES.');
+      expect((await linesFor())[0]).toContain('REGISTRATION_INVITE_CODES holds 2 codes.');
       await User.create({ username: 'owner', email: 'owner@example.com', password: 'unused' });
       const [line] = await linesFor();
-      expect(line).toContain('It has 2 invitation codes from REGISTRATION_INVITE_CODES.');
+      expect(line).toContain('REGISTRATION_INVITE_CODES holds 2 codes.');
       expect(line).not.toMatch(/secret-/);
       process.env.REGISTRATION_INVITE_CODES = 'only-one';
-      expect((await linesFor())[0]).toContain('It has 1 invitation code from REGISTRATION_INVITE_CODES.');
+      expect((await linesFor())[0]).toContain('REGISTRATION_INVITE_CODES holds 1 code.');
     });
 
     test('an instance that opened sign-ups says they are open', async () => {
