@@ -7,13 +7,15 @@
  * A turn's spawn credential carries its own wake, which wins over a header.
  */
 let mockCredential = null;
+const mockAgentId = '507f1f77bcf86cd799439011';
+const mockPodId = '507f1f77bcf86cd799439055';
 
 jest.mock('jsonwebtoken', () => ({ sign: jest.fn(), verify: jest.fn(), decode: jest.fn() }));
 
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, res, next) => {
-  req.agentUser = { _id: 'bot-1' };
-  req.agentInstallations = [{ podId: 'pod-1', status: 'active', agentName: 'seat', instanceId: 'default' }];
-  req.agentAuthorizedPodIds = ['pod-1'];
+  req.agentUser = { _id: mockAgentId };
+  req.agentInstallations = [{ podId: mockPodId, status: 'active', agentName: 'seat', instanceId: 'default' }];
+  req.agentAuthorizedPodIds = [mockPodId];
   req.agentCredential = mockCredential;
   next();
 });
@@ -70,7 +72,7 @@ app.use('/api/agents/runtime', router);
 
 const WAKE = '507f1f77bcf86cd799439033:delivery-nonce';
 const post = (body, wake) => {
-  const req = request(app).post('/api/agents/runtime/pods/pod-1/messages');
+  const req = request(app).post(`/api/agents/runtime/pods/${mockPodId}/messages`);
   return (wake ? req.set('X-Commonly-Wake', wake) : req).send(body);
 };
 const posted = () => AgentMessageService.postMessage.mock.calls[0][0];
@@ -85,7 +87,7 @@ describe('POST /pods/:podId/messages names who asked only from its wake referenc
 
   test('a verified header hands the woken message to the post, for the actor only', async () => {
     await post({ content: 'hi' }, WAKE).expect(200);
-    expect(mockWakeMessageId).toHaveBeenCalledWith(WAKE, { agentName: 'seat', instanceId: 'default', podId: 'pod-1' });
+    expect(mockWakeMessageId).toHaveBeenCalledWith(WAKE, { agentName: 'seat', instanceId: 'default', podId: mockPodId });
     expect(posted()).toEqual(expect.objectContaining({ wakeMessageId: '101' }));
     // It isn't an answer: the answer rule's field stays unset.
     expect(posted()).not.toHaveProperty('answeringMessageId');

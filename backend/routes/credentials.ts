@@ -93,8 +93,10 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
       // in Mongo keeps a busy seat's thousands of children out of Settings.
       filter = { agentUserId: agent._id, kind: 'runtime', scopes: { $ne: 'spawn' } };
     }
+    // A spawn child's turn binding (its wake's delivery nonce, the events that
+    // woke the turn) is the server's to check, never something to list back.
     const rows = await AgentCredential.find(filter)
-      .select('-tokenHash')
+      .select('-tokenHash -turnWake -turnEventIds')
       .sort({ createdAt: -1 })
       .lean();
     const machineIds = [...new Set(rows.map((row) => row.machineId).filter(Boolean))];
