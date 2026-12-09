@@ -66,8 +66,9 @@ The line follows the install the mention reaches. A handle the server routes
 to an install (its `mentionKeys` on the pod's agent list) is that install's,
 over any guess from the agent's name: with two `claude` installs, `@claude`
 shows the line of the one the server sends it to. A routed handle whose
-install has no row in the pod's states shows no line, never another
-install's.
+install has no row in the pod's states shows no line and no reach warning,
+never another install's. The bare `default` is never one of these handles:
+it is every default install's instance id.
 
 ## The first ask after an invite
 

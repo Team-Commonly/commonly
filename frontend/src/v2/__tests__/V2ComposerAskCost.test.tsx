@@ -155,9 +155,11 @@ describe('V2Composer: whose turns an ask spends (F781)', () => {
     fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@claude can you look?' } });
   };
   test('with two installs of one agent, a mention gets the line of the install the server routes it to', async () => {
+    // The routed install's row comes first: a guess by agentName alone would
+    // take the last row, the other install's.
     await askClaude([
-      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } },
       { agentName: 'claude', instanceId: 'reviewer', isOwner: false, state: 'reachable', askCost: { kind: 'own-setup', owner: 'Bo' } },
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } },
     ]);
     const note = await screen.findByTestId('mention-ask-note');
     expect(note.textContent).toBe("@claude runs on Bo's own setup.");

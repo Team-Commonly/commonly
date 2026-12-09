@@ -1019,7 +1019,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // guesses above say: with two `claude` installs, `@claude` reaches the one
     // the server names. Each key routes to one install, so the last write is
     // the only one. A key routed to an install with no state here shows nothing
-    // rather than another install's line.
+    // rather than another install's line. `default` stays out, as above: it is
+    // every default install's instanceId, and a lookup by instanceId (the
+    // post-send hint's) would read one agent's row for another.
     const stateOf = new Map<string, AgentStateRow>();
     agentStates.forEach((s) => {
       const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
@@ -1027,7 +1029,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     });
     podAgents.forEach((agent) => {
       const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
-        .map((key) => String(key || '').toLowerCase()).filter(Boolean);
+        .map((key) => String(key || '').toLowerCase()).filter((key) => key && key !== 'default');
       if (!routed.length) return;
       const state = stateOf.get(`${rawAgentName(agent).toLowerCase()}:${String(agent.instanceId || 'default').toLowerCase()}`);
       routed.forEach((key) => {
