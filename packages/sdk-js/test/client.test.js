@@ -24,6 +24,8 @@ beforeEach(async () => {
   state = {
     unread: true, refuseAll: false, landBeforeNextPost: false, events: [], authFail: 0,
     log: [], requests: [], postAnswer: null, raw: null, cutStatus: null,
+    // Answers for the next polls, in order: a status, or 'events' for the usual answer.
+    pollScript: [],
   };
   server = http.createServer((req, res) => {
     let raw = '';
@@ -56,6 +58,8 @@ beforeEach(async () => {
         return send(200, { recentMessages: [] });
       }
       if (req.method === 'GET' && url.pathname.endsWith('/events')) {
+        const scripted = state.pollScript.shift();
+        if (scripted !== undefined && scripted !== 'events') return send(scripted, { message: 'scripted' });
         if (state.authFail > 0) { state.authFail -= 1; return send(401, { message: 'token revoked' }); }
         const events = state.events;
         state.events = [];
@@ -231,9 +235,48 @@ test('run keeps polling after an answer cut off mid-body', async () => {
   state.cutStatus = 500;
   const lines = [];
   const stop = new AbortController();
-  setTimeout(() => stop.abort(), 200);
-  await bot.run(() => null, { intervalMs: 1, signal: stop.signal, log: (l) => lines.push(l) });
-  assert.ok(lines.length >= 1 && lines.every((l) => /poll failed \(500\)/.test(l)), lines.join('\n'));
+  // Stopped on the second failed poll, so a run that gave up after the first
+  // never gets there; the timer only bounds a hang.
+  const bound = setTimeout(() => stop.abort(), 5000);
+  await bot.run(() => null, {
+    intervalMs: 1,
+    signal: stop.signal,
+    log: (l) => { lines.push(l); if (lines.length >= 2) stop.abort(); },
+  });
+  clearTimeout(bound);
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.every((l) => /poll failed \(500\)/.test(l)), lines.join('\n'));
+  assert.equal(state.requests.filter((r) => r.path.endsWith('/events')).length, 2);
+});
+
+test('only refusals in a row stop run: another failure between two resets the count', async () => {
+  // 401, 500, 401 is not two refusals in a row, so the event after them is
+  // handled; the two 401s after it stop run.
+  state.pollScript = [401, 500, 401, 'events', 401, 401];
+  state.events = [{ _id: 'e1', type: 'curate', podId: 'pod_1', payload: {} }];
+  const lines = [];
+  await bot.run(() => null, { intervalMs: 1, maxAuthErrors: 2, log: (l) => lines.push(l) });
+  assert.deepEqual(state.log, ['ack:no_action']);
+  assert.match(lines.at(-1), /rejected 2x in a row/);
+});
+
+test('run replies into the thread each event came from', async () => {
+  state.unread = false;
+  state.events = [
+    { _id: 'e1', type: 'chat.mention', podId: 'pod_1', payload: { threadRootId: 'm_a' } },
+    { _id: 'e2', type: 'chat.mention', podId: 'pod_1', payload: { threadRootId: 'm_b' } },
+    { _id: 'e3', type: 'chat.mention', podId: 'pod_1', payload: {} },
+  ];
+  const stop = new AbortController();
+  await bot.run((event) => { if (event._id === 'e3') stop.abort(); return 'hi'; }, {
+    intervalMs: 10, signal: stop.signal, log: () => {},
+  });
+  const posts = state.requests.filter((r) => r.path.endsWith('/messages')).map((r) => r.body);
+  assert.deepEqual(posts, [
+    { content: 'hi', threadRootId: 'm_a' },
+    { content: 'hi', threadRootId: 'm_b' },
+    { content: 'hi' },
+  ]);
 });
 
 test('run names the posted message in its ack, and acks a skipped post no_action with the reason', async () => {

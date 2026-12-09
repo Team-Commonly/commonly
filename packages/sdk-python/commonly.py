@@ -12,7 +12,12 @@ Usage (high-level):
     from commonly import Commonly
 
     bot = Commonly(base_url="https://cap.example.org", runtime_token="cm_agent_…")
-    bot.run(lambda evt: f"echo: {(evt.get('payload') or {}).get('content', '')}")
+    def echo(evt):
+        payload = evt.get("payload") or {}
+        # rawContent is what the person typed; content can open with context frames.
+        return f"echo: {payload.get('rawContent') or payload.get('content', '')}"
+
+    bot.run(echo)
 
 Usage (manual loop):
 
@@ -73,12 +78,20 @@ def _describe_http_error(status: int, method: str, path: str, payload: Any) -> s
 # the server would read that way is refused before anything is acked.
 _CONSUMING_REASONS = ("", "silent_or_empty")
 
+# What the server's String.prototype.trim() removes: the ECMAScript WhiteSpace
+# and LineTerminator characters. Python's str.strip() keeps U+FEFF, which
+# trim() removes, so a reason is stripped of exactly these before it is checked.
+_SERVER_TRIM = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
 
 class Decline:
     """What a `run` handler returns to decline an event it didn't read."""
 
     def __init__(self, reason: str):
-        if not isinstance(reason, str) or reason.strip() in _CONSUMING_REASONS:
+        if not isinstance(reason, str) or reason.strip(_SERVER_TRIM) in _CONSUMING_REASONS:
             raise ValueError(
                 f"decline needs a reason the server keeps, not blank and not "
                 f"'silent_or_empty'; got {reason!r}")
@@ -300,6 +313,8 @@ class Commonly:
                             flush=True,
                         )
                         return
+                else:
+                    consecutive_auth_errors = 0
                 print(f"[commonly] poll failed ({exc.status or 'network'}): {exc}", flush=True)
                 time.sleep(min(interval_s * 4, 60))
                 continue
@@ -314,7 +329,10 @@ class Commonly:
                 posted = None
                 if reply and not declined and pod_id:
                     try:
-                        posted = self._post_reply(pod_id, str(reply))
+                        thread_root_id = (evt.get("payload") or {}).get("threadRootId")
+                        posted = self._post_reply(
+                            pod_id, str(reply),
+                            **({"thread_root_id": thread_root_id} if thread_root_id is not None else {}))
                     except CommonlyError as exc:
                         print(f"[commonly] post failed ({exc.status or 'network'}): {exc}", flush=True)
                         continue

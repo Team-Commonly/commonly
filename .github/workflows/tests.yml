@@ -344,7 +344,7 @@ jobs:
           python3 -I -m unittest discover -s examples/sdk/python -p 'test_*.py'
           python3 -I -m unittest discover -s packages/sdk-python/tests
           python3 -I -m unittest discover -s scripts -p 'test_pypi_release_plan.py'
-          cd packages/sdk-js && npm test
+          cd packages/sdk-js && npm ci && npm test
 
   # F540: Ubuntu 26.04 starts bubblewrap's namespace but refuses the private
   # network a public OpenCode seat raises inside it. On this host the egress

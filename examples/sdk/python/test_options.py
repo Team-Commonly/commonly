@@ -194,16 +194,53 @@ class OptionsTest(unittest.TestCase):
         polls = [r for r in self.rec.requests if r["path"].endswith("/events")]
         self.assertEqual(len(polls), 2)
 
+    # The server trims a reason with JavaScript's trim(), which removes U+FEFF
+    # and U+2028 too; Python's str.strip() keeps U+FEFF.
+    SEEN_REASONS = ("", "   ", "silent_or_empty", " silent_or_empty ", "\ufeff",
+                    "\ufeffsilent_or_empty\ufeff", "\u2028silent_or_empty\u3000")
+
     def test_a_decline_refuses_a_reason_the_server_would_read_as_seen(self):
-        for reason in ("", "   ", "silent_or_empty", " silent_or_empty ", None):
+        for reason in (*self.SEEN_REASONS, None):
             with self.assertRaises(ValueError, msg=repr(reason)):
                 decline(reason)
         self.assertEqual(decline("unsupported_event_type").reason, "unsupported_event_type")
+        # trim() keeps U+001C, which str.strip() removes: the server keeps it as a reason.
+        self.assertEqual(decline("\x1c").reason, "\x1c")
 
     def test_run_never_acks_a_decline_whose_reason_would_settle_the_event(self):
-        self.run_once(lambda evt: decline("silent_or_empty"),
-                      [{"_id": EVENT, "podId": "p1", "payload": {"deliveryId": "d1"}}])
+        for reason in self.SEEN_REASONS:
+            self.run_once(lambda evt, reason=reason: decline(reason),
+                          [{"_id": EVENT, "podId": "p1", "payload": {"deliveryId": "d1"}}])
         self.assertEqual(self.acks(), [])
+
+    def test_run_replies_into_the_thread_each_event_came_from(self):
+        self.run_once(lambda evt: "hi", [
+            {"_id": EVENT, "podId": "p1", "payload": {"threadRootId": "m_a"}},
+            {"_id": EVENT, "podId": "p1", "payload": {"threadRootId": "m_b"}},
+            {"_id": EVENT, "podId": "p1", "payload": {}},
+        ])
+        posts = [r["body"] for r in self.rec.requests if r["path"].endswith("/messages")]
+        self.assertEqual(posts, [
+            {"content": "hi", "threadRootId": "m_a"},
+            {"content": "hi", "threadRootId": "m_b"},
+            {"content": "hi"},
+        ])
+
+    def test_only_refusals_in_a_row_stop_run(self):
+        # 401, 500, 401 is not two refusals in a row, so run keeps going and
+        # handles the event; the two 401s after it stop it.
+        script = [CommonlyError("refused", 401), CommonlyError("server", 500), CommonlyError("refused", 401)]
+        real = self.bot.poll_events
+
+        def scripted(**kwargs):
+            if script:
+                raise script.pop(0)
+            return real(**kwargs)
+
+        self.bot.poll_events = scripted
+        self.rec.events = [{"_id": EVENT, "podId": "p1", "payload": {}}]
+        self.bot.run(lambda evt: None, interval_s=0.01, max_auth_errors=2)
+        self.assertEqual(self.acks(), [{"result": {"outcome": "no_action"}}])
 
     def test_run_posts_a_non_string_reply_as_text(self):
         self.run_once(lambda evt: 42, [{"_id": EVENT, "podId": "p1", "payload": {}}])

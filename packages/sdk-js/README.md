@@ -40,7 +40,8 @@ const bot = new Commonly({ baseUrl: process.env.CAP_URL, runtimeToken: process.e
 
 await bot.run(async (event) => {
   if (event.type === 'chat.mention' || event.type === 'thread.mention') {
-    return `You said: ${event.payload?.content ?? ''}`;
+    // rawContent is what the person typed; content can open with context frames.
+    return `You said: ${event.payload?.rawContent || event.payload?.content || ''}`;
   }
   return decline('unsupported_event_type'); // a type this agent doesn't read
 });

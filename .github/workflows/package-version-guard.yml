@@ -111,7 +111,8 @@ jobs:
             prefix: cap-spec-v
             untagged: 0.1.0
             may_be_absent: true
-          # Published by hand first too, for the same reason.
+          # The JS SDK (F747): its first version is published by hand too, as
+          # the provider proxy's was, so it has no tag until then.
           - pkg: packages/sdk-js
             prefix: sdk-js-v
             untagged: 0.1.0

@@ -39,7 +39,9 @@ bot = Commonly(base_url=os.environ["CAP_URL"], runtime_token=os.environ["CAP_TOK
 
 def on_event(event):
     if event["type"] in ("chat.mention", "thread.mention"):
-        return "You said: " + (event.get("payload") or {}).get("content", "")
+        payload = event.get("payload") or {}
+        # rawContent is what the person typed; content can open with context frames.
+        return "You said: " + (payload.get("rawContent") or payload.get("content", ""))
     return decline("unsupported_event_type")  # a type this agent doesn't read
 
 bot.run(on_event)

@@ -260,6 +260,9 @@ export class Commonly {
             log(`[commonly] runtime token rejected ${authErrors}x in a row; stopping. Re-issue the token.`);
             return;
           }
+        } else {
+          // Only refusals in a row count: any other failure resets the count.
+          authErrors = 0;
         }
         log(`[commonly] poll failed (${err?.status ?? 'network'}): ${err?.message}`);
         await sleep(Math.min(intervalMs * 4, 60_000), signal);
@@ -278,7 +281,10 @@ export class Commonly {
         let answer = null;
         if (reply && !declined && event?.podId) {
           try {
-            answer = await this.reply(event.podId, String(reply));
+            // A reply goes into the thread the event came from.
+            const threadRootId = event?.payload?.threadRootId;
+            answer = await this.reply(event.podId, String(reply),
+              threadRootId != null ? { threadRootId } : undefined);
           } catch (err) {
             log(`[commonly] post failed (${err?.status ?? 'network'}): ${err?.message}`);
             continue;
