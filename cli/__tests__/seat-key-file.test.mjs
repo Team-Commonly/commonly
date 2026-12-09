@@ -43,6 +43,7 @@ const {
   applySeatKeyFile, attachKeyFile, checkTurnHooks, confinedClaudeReads, keyFileArgument, keyFileRefusal,
   keyInsideTurnHooks, KEY_IN_HOOKS_REASON, resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
+const { KEY_IN_HOOKS_NOTICE } = await import('../src/lib/turn-failure-notice.js');
 const { resolveOriginalHooksPath } = await import('../src/lib/commit-attribution.js');
 const { bwrapClaudeStatePath, claudeJailBinaryFolders, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
@@ -487,7 +488,7 @@ describe('the hooks folder each confined turn binds', () => {
     stop();
     createClientMock.mockReset();
     const acks = post.mock.calls.filter(([url]) => url === `/api/agents/runtime/events/${id}/ack`);
-    return { acks, errors, lines };
+    return { acks, errors, lines, posts: post.mock.calls };
   };
 
   // The gate's nit on #4539: retrying can't move the key, so a turn whose
@@ -514,6 +515,25 @@ describe('the hooks folder each confined turn binds', () => {
     expect(acks).toHaveLength(1);
     expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
     expect(errors.join('\n')).not.toMatch(/retry/i);
+  });
+
+  // F793 follow-up: the person who asked hears why, as with a signed-out
+  // Claude (F436), in a line that names no file, folder or key.
+  test('the pod waiting on a refused turn is told once, without the folder', async () => {
+    // Its own seat: the line is told once an hour per pod, saved per seat, and
+    // the test above has told pod-abc already.
+    const { posts, lines } = await runOneTurn({
+      id: 'evt-hooks-notice',
+      agentName: 'notice-seat',
+      spawn: jest.fn(async () => ({ text: 'done' })),
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+    });
+    const told = posts.filter(([url]) => url === '/api/agents/runtime/pods/pod-abc/messages');
+    expect(told).toHaveLength(1);
+    expect(told[0][1].content).toBe(KEY_IN_HOOKS_NOTICE);
+    expect(JSON.stringify(told[0][1])).not.toContain('/hooks/');
+    expect(lines.join('\n')).toContain(`told pod pod-abc why this agent can't answer (${KEY_IN_HOOKS_REASON})`);
   });
 
   // CodeRabbit on #4539 (Minor): the wiring from `agent run` to the check, run

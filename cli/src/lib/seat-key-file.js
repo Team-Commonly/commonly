@@ -167,8 +167,12 @@ export const checkTurnHooks = ({
   return { folder, holdsKey: !outside };
 };
 
-/** What a turn whose hooks folder holds the key is acked with: a setup fault, never retried. */
-export const KEY_IN_HOOKS_REASON = 'key-file-in-hooks-folder';
+/**
+ * What a turn whose hooks folder holds the key is acked with: a setup fault,
+ * never retried. Kept with the pod line it is told with (turn-failure-notice
+ * can't import this file: the Claude adapter this file reads imports it).
+ */
+export { KEY_IN_HOOKS_REASON } from './turn-failure-notice.js';
 
 /**
  * The key file's real path, after the checks a provider key file gets: an

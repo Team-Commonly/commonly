@@ -667,6 +667,15 @@ describe('a bwrap workspace seat\'s folder is held to the realpath it was first 
         for (const fd of opened) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
       });
 
+      // F793 follow-up: a folder gone by the time it is held says it was removed.
+      test('a checked folder removed before it is held refuses the turn, and says it was removed', async () => {
+        fs.rmSync(hooks, { recursive: true, force: true });
+        const { impl, calls } = recorder();
+        await expect(fdTurn(impl, { originalHooksSource: hooks }))
+          .rejects.toThrow(/the git hooks folder .* was removed after it was checked, .*\(ENOENT\)$/);
+        expect(calls).toHaveLength(0);
+      });
+
       test('a folder that opens as somewhere other than the checked one refuses the turn too', async () => {
         const { impl, calls } = recorder();
         await expect(fdTurn(impl, {

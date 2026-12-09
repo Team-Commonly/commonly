@@ -198,6 +198,7 @@ import {
   UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   claudeSetupFault,
   claudeSetupFaultResult,
+  keyInHooksError,
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
@@ -3729,7 +3730,9 @@ export const performRun = ({
       // folder, and the turn before could have moved it onto the key file's.
       // F793: the jail mounts the folder this check compared, not the path
       // again, and a key inside it is a setup fault: retrying can't move the
-      // key, so the turn is acked as refused instead of held for a retry.
+      // key, so the turn is acked as refused instead of held for a retry. The
+      // pods waiting on it are told, as a signed-out Claude's are (F436), and
+      // the line names no file or folder; only this log does.
       const hooks = checkTurnHooksImpl({
         keyFile: seatKeyFile,
         adapterName: adapter?.name,
@@ -3737,8 +3740,11 @@ export const performRun = ({
         hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
       });
       if (hooks.holdsKey) {
-        log(`[${event.type}] the key file is inside ${hooks.folder}, the git hooks folder this turn's sandbox would `
-          + 'read, so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
+        const refusal = keyInHooksError(hooks.folder);
+        log(`[${event.type}] ${refusal.message}`);
+        // A matched cause with its own line, which countSpawnFailure never sees.
+        unrecognisedFailureStreak = 0;
+        await noticeCantAnswer(refusal, event.turnEvents || [event]);
         return claudeSetupFaultResult({ reason: KEY_IN_HOOKS_REASON });
       }
       await runtimeConnected;

@@ -1696,8 +1696,11 @@ const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
     held.passFds.push(openHeldPath(source, { directory: true, ...(ctx._fdPath ? { fdPath: ctx._fdPath } : {}) }));
   } catch (error) {
     closeHeldPaths(held.passFds);
+    // The check only passes a folder that was there, so a missing one was
+    // removed in between. The turn is retried, and the retry checks again.
+    const what = error?.code === 'ENOENT' ? 'was removed' : 'changed';
     throw Object.assign(
-      new Error(`refusing this turn: the git hooks folder ${source} changed after it was checked, `
+      new Error(`refusing this turn: the git hooks folder ${source} ${what} after it was checked, `
         + `before the sandbox could hold it (${error?.code || 'unreadable'})`, { cause: error }),
       { code: error?.code },
     );
