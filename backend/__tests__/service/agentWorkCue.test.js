@@ -578,6 +578,14 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       ['the peer\'s consent giver left the pod', ({ ben, pod }) => Pod.updateOne(
         { _id: pod._id }, { $pull: { members: ben._id } },
       )],
+      // Someone else installing the agent pauses its consent and moves no
+      // grant, so the last read asks about ownership again too.
+      ['the peer\'s consent giver no longer owns it', async ({ alice, orbit }) => {
+        await install(orbit, await privatePod(alice, [alice, orbit.bot]), alice);
+      }],
+      ['the recipient\'s consent giver no longer owns it', async ({ ben, nova }) => {
+        await install(nova, await privatePod(ben, [ben, nova.bot]), ben);
+      }],
     ])('a pod change while the owner names are read is seen: %s', async (_, change) => {
       const setUp = await pair();
       const { paused, release } = pauseOwnerNames();
@@ -599,6 +607,22 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       const building = cue(nova, pod);
       await paused;
       await removeBot(alice, pod, orbit);
+      release();
+      const frame = await building;
+      expect(frame).toContain('- kai ');
+      expect(frame).not.toContain('orbit');
+    });
+    test('a peer that changes owner during the owner-name read is dropped, the others stay', async () => {
+      const { alice, ben, nova, orbit, pod } = await pair();
+      const kai = await agent(ben, 'kai');
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: kai.bot._id } });
+      await install(kai, pod);
+      expect((await share(kai, pod, 'files', true)).status).toBe(200);
+      expect((await report(kai, pod, tree(['src/auth.ts'], { branch: 'kai-work' }))).status).toBe(200);
+      const { paused, release } = pauseOwnerNames();
+      const building = cue(nova, pod);
+      await paused;
+      await install(orbit, await privatePod(alice, [alice, orbit.bot]), alice);
       release();
       const frame = await building;
       expect(frame).toContain('- kai ');

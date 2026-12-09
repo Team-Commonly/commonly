@@ -637,20 +637,27 @@ export const workCueFor = async ({
     // right before the frame is written, so what changed while the names were
     // read is seen: a consent saved (the grant changes with every change of
     // mode or `toAgents`, so the same grant is the same consent), a bot
-    // removed from the pod, a consent giver who left, or the pod opened up.
+    // removed from the pod, a consent giver who left, someone else installing
+    // the agent (which pauses its consent), or the pod opened up.
     // A member removal or a privacy change moves no grant, which is why the
     // pod is read again too. The pod or the recipient fails: no frame. A peer
     // fails: that peer is left out.
-    const [podLast, lastRead] = await Promise.all([
+    const lastMemo = new Map<string, Promise<boolean>>();
+    const [podLast, lastRead, ownedLast] = await Promise.all([
       Pod.findById(podKey).select('type publicRead communityListed joinPolicy members')
         .lean() as Promise<(PodPrivacy & { members?: unknown[] }) | null>,
       decidingRows([mine, ...peers].map(({ installation }) => installation), [podKey]),
+      Promise.all([mine, ...peers].map(({ installation }) => (
+        giverOwnsAgent(installation.agentName, installation.instanceId, installation.workSharing, lastMemo)
+      ))),
     ]);
+    const ownsLast = new Map([mine, ...peers].map((entry, index) => [entry, ownedLast[index]]));
     if (!podLast || !podCarriesWork(podLast)) return '';
     const membersLast = new Set((podLast.members || []).map(memberIdOf));
     const unchanged = (entry: ShownWork<WorkCandidate>): boolean => {
       const now = lastRead.get(decidingKey(entry.installation, podKey))?.workSharing as ConsentShape | undefined;
-      return Boolean(now?.grantId) && String(now!.grantId) === String(entry.standing.grantId)
+      return ownsLast.get(entry) === true
+        && Boolean(now?.grantId) && String(now!.grantId) === String(entry.standing.grantId)
         && now!.toAgents === true && consentStands(now, podLast)
         && membersLast.has(String(entry.bot?._id || ''));
     };
