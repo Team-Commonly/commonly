@@ -35,6 +35,12 @@ interface UseV2ThreadMentionsArgs {
   members: V2PodMember[];
   agents: V2Agent[];
   agentStateByHandle: Map<string, MentionAgentState>;
+  /**
+   * The state of the one install the server routes a bare `@default` to, or
+   * null. `default` is every default install's instanceId, so it is never a
+   * key of agentStateByHandle; only a typed `@default` reads this.
+   */
+  routedDefaultState?: MentionAgentState | null;
   draft: string;
   setDraft: (value: string | ((current: string) => string)) => void;
   inputRef: RefObject<HTMLTextAreaElement>;
@@ -56,6 +62,7 @@ export const useV2ThreadMentions = ({
   members,
   agents,
   agentStateByHandle,
+  routedDefaultState = null,
   draft,
   setDraft,
   inputRef,
@@ -154,13 +161,19 @@ export const useV2ThreadMentions = ({
     return items;
   }, [agentStateByHandle, agents, members, selfUsername, t]);
 
+  // A typed handle's state. `@default` reaches whichever install the server
+  // routes it to, so it reads that install's row and no other.
+  const typedHandleState = useCallback((handle: string) => (
+    agentStateByHandle.get(handle) || (handle === 'default' ? routedDefaultState || undefined : undefined)
+  ), [agentStateByHandle, routedDefaultState]);
+
   const warnings = useMemo<V2ComposerWarning[]>(() => {
     if (!draft.includes('@')) return [];
     const tokens: string[] = draft.match(/@([a-z0-9][\w-]*)/gi) || [];
     const seen = new Set<string>();
     return tokens.reduce<V2ComposerWarning[]>((rows, token) => {
       const agentName = token.slice(1).toLowerCase();
-      const state = agentStateByHandle.get(agentName);
+      const state = typedHandleState(agentName);
       if (!state || (state.state !== 'gone-dark' && state.state !== 'never-connected') || seen.has(agentName)) {
         return rows;
       }
@@ -176,7 +189,7 @@ export const useV2ThreadMentions = ({
       });
       return rows;
     }, []);
-  }, [agentStateByHandle, draft]);
+  }, [typedHandleState, draft]);
 
   // F781: whose turns each mentioned agent's answer spends, for an agent the
   // viewer didn't install. An agent with a reach warning gets that instead:
@@ -187,7 +200,7 @@ export const useV2ThreadMentions = ({
     const seen = new Set<string>();
     return tokens.reduce<V2ComposerAskNote[]>((rows, token) => {
       const agentName = token.slice(1).toLowerCase();
-      const state = agentStateByHandle.get(agentName);
+      const state = typedHandleState(agentName);
       const cost = state?.askCost;
       if (!state || !cost || seen.has(agentName)) return rows;
       if (state.state === 'gone-dark' || state.state === 'never-connected') return rows;
@@ -202,7 +215,7 @@ export const useV2ThreadMentions = ({
       });
       return rows;
     }, []);
-  }, [agentStateByHandle, draft]);
+  }, [typedHandleState, draft]);
 
   const filteredMentions = useMemo(() => {
     if (!mentionOpen) return [];

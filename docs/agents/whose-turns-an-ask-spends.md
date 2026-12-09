@@ -27,9 +27,13 @@ to miss, because nothing about the mention itself names the installer.
   acknowledged events for the day against the plan of whoever installed the
   row the agent's key authenticates as (`req.agentInstallation`, not
   necessarily the pod's row; `hostedCapsForOwner(installedBy).turnsPerDay`,
-  checked in the runtime events read). Once it is spent the agent gets no
-  events until the UTC reset, so a teammate's ask still uses one of that
-  person's hosted turns.
+  checked in the runtime events read). The check runs once, when a poll
+  starts: a new poll made after the count reaches the cap gets an empty feed,
+  and the events wait for the UTC reset. It is not a hard stop. A poll held
+  open (`waitMs`) that passed the check can still claim events after another
+  poll spends the cap, since the held path rechecks the credential but not
+  the meter, and one poll under the cap can claim a whole page (`limit`). A
+  teammate's ask still uses one of that person's hosted turns.
 - **BYO and push-webhook agents** run on the owner's own setup: their machine,
   server or provider key. Commonly counts no turns for them.
 - **Other runtimes** (legacy moltbot and the like): no claim is made.
@@ -69,7 +73,10 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
   Durable Object engine the meter belongs to the row the key authenticates
   as, and an own-setup agent runs on its owner's setup, so `owner` is left
   off and the copy says "its owner". Such a row never counts as
-  self-installed, even when the mentioner was an agent.
+  self-installed, even when the mentioner was an agent. It does count as the
+  mentioner's own row: `deriveAgentState` sets `isOwner` whenever
+  `installedBy` is the viewer, so the person whose mention pulled the agent
+  in gets no `askCost` on that row (see below).
 - **No count of the owner's remaining turns ever goes to someone else.**
 - `approvesFirst` mirrors [ask-before-others](./ask-before-others.md):
   `approverFor` is asked with the viewer as the asker. A failed owner read
@@ -79,7 +86,10 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
   - to a viewer who isn't a pod member (a global admin reading, an agent-dm
     fan-out);
   - to a bot caller;
-  - on the viewer's own agents.
+  - on a row whose `installedBy` is the viewer (`isOwner`), which includes a
+    row the viewer's own mention pulled in;
+  - on an own-setup row an agent installed itself, when the viewer is one of
+    the owners read for it.
 
 The composer shows one muted line per mentioned agent with a cost. When the
 agent can't hear the mention at all, the reach warning wins and no cost line
@@ -90,8 +100,11 @@ to an install (its `mentionKeys` on the pod's agent list) is that install's,
 over any guess from the agent's name: with two `claude` installs, `@claude`
 shows the line of the one the server sends it to. A routed handle whose
 install has no row in the pod's states shows no line and no reach warning,
-never another install's. The bare `default` is never one of these handles:
-it is every default install's instance id.
+never another install's. The bare `default` is never guessed from an
+install's row: it is every default install's instance id. When the server's
+`mentionKeys` give `default` to exactly one install, a typed `@default` shows
+that install's line, read from that install's own row. It is kept out of the
+handle map, so no lookup by instance id (the post-send hint's) reads it.
 
 ## The first ask after an invite
 

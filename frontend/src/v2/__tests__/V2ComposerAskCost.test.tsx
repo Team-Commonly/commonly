@@ -173,6 +173,39 @@ describe('V2Composer: whose turns an ask spends (F781)', () => {
     expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
   });
 
+  // `default` is every default install's instanceId, so it is never guessed
+  // from one install's row. When the server routes it to one install, it
+  // reaches that install as surely as `@claude` does, and gets its line.
+  test.each(['@claude help', '@default help'])('%s, routed by the server to another person\'s listening install, gets its line', async (text) => {
+    mockStates([
+      { agentName: 'codex', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Cy' } },
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
+    ]);
+    renderChat(makeDetail({ agents: [
+      { agentName: 'claude', instanceId: 'default', displayName: 'Claude', mentionKeys: ['claude', 'claude-default', 'default'] },
+      { agentName: 'codex', instanceId: 'default', displayName: 'Codex', mentionKeys: ['codex', 'codex-default'] },
+    ] }));
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: text } });
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe(`${text.split(' ')[0]} runs on Ana's own setup.`);
+  });
+  test('`default` the server routes to no install, or to two, shows no line', async () => {
+    mockStates([
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'listening', askCost: { kind: 'own-setup', owner: 'Ana' } },
+      { agentName: 'codex', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Cy' } },
+    ]);
+    renderChat(makeDetail({ agents: [
+      { agentName: 'claude', instanceId: 'default', displayName: 'Claude', mentionKeys: ['claude', 'default'] },
+      { agentName: 'codex', instanceId: 'default', displayName: 'Codex', mentionKeys: ['codex', 'default'] },
+    ] }));
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@default help' } });
+    await screen.findByDisplayValue('@default help');
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
+  });
+
   test.each([
     ['still loading', () => new Promise(() => {})],
     ['failed', () => Promise.reject(new Error('read failed'))],

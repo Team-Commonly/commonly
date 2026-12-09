@@ -1036,7 +1036,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     // the server names. Each key routes to one install, so the last write is
     // the only one. A key routed to an install with no state here shows nothing
     // rather than another install's line. `default` stays out, as above: it is
-    // every default install's instanceId.
+    // every default install's instanceId. A routed `default` has its own read
+    // below.
     podAgents.forEach((agent) => {
       const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
         .map((key) => String(key || '').toLowerCase()).filter((key) => key && key !== 'default');
@@ -1049,6 +1050,17 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     });
     return map;
   }, [agentStates, agentStatesPodId, pod?._id, agents, installStateOf]);
+
+  // The server does route a bare `@default` when its mentionKeys give it to
+  // one install. The composer reads that install's own row for a typed
+  // `@default`, kept apart from the map above so no lookup by instanceId ever
+  // takes it. No install, or more than one, names none.
+  const routedDefaultState = useMemo<AgentStateRow | null>(() => {
+    if (!pod?._id || agentStatesPodId !== pod._id) return null;
+    const routedTo = (agents || []).filter((agent) => (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
+      .some((key) => String(key || '').toLowerCase() === 'default'));
+    return routedTo.length === 1 ? installStateOf(routedTo[0]) || null : null;
+  }, [agents, agentStatesPodId, pod?._id, installStateOf]);
 
   // F781: a person who just joined by invite sees a one-time hint to ask an
   // agent someone else installed here, until they post or dismiss it.
@@ -1099,6 +1111,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     members,
     agents,
     agentStateByHandle,
+    routedDefaultState,
     draft,
     setDraft,
     inputRef: composerInputRef,
