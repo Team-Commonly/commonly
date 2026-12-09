@@ -32,12 +32,20 @@ type NeverConnectedAgent = {
  * The install is the row event delivery reads (resolveEffectiveInstallation:
  * the name lowercased, the id exactly as given), since that row decides where
  * the agent's events go, and the ask hand-off reads both. Only where delivery
- * finds no row is the install read in its older shapes, as runtime auth and
- * rowInPod read it: a default row from before instance ids were stored has
- * none, and an older id can be in another case. Delivery then has nowhere to
- * send the agent's events, so they wait for it to poll, and the older row is
- * the one that says whether it does. rowInPod picks the oldest row for writes,
- * which can differ from delivery's while a pod keeps a legacy row.
+ * finds no active row is the install read in its older shapes, as runtime auth
+ * and rowInPod read it: a default row from before instance ids were stored has
+ * none, and an older id can be in another case. Mentions still reach such a
+ * row (they go to every active row in the pod, by its stored id, or `default`
+ * where it has none), so it says whether the agent is there. That holds when
+ * the agent's own row is paused: pausing in a pod other than a DM writes only
+ * that row, and the agent answers through the older one.
+ *
+ * A native or push webhook row with no stored instance id reads `unknown`:
+ * its events carry `default`, which the in-process runtime and the webhook
+ * push match exactly, so neither runs them, and no poll comes. A row whose id
+ * differs only in case is reached by that id, so it reads as usual. rowInPod
+ * picks the oldest row for writes, which can differ from delivery's while a
+ * pod keeps a legacy row.
  */
 export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
@@ -63,8 +71,10 @@ export async function agentReach({
   if (!agent) return null;
 
   const row = install as Parameters<typeof deriveAgentState>[0];
+  const { isNative, isPushWebhook } = classifyRuntime(row);
+  if (install.instanceId == null && (isNative || isPushWebhook)) return { agent, state: 'unknown' };
   const { state, mcpOnly } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
-  if (classifyRuntime(row).isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
+  if (isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
   return { agent, state, ...(mcpOnly ? { mcpOnly } : {}) };
 }
 
