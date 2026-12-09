@@ -46,7 +46,9 @@ const {
   GUEST_CODEX, GUEST_CODEX_VERSION, GUEST_HOME, GUEST_HOST, GUEST_TURN_DIR, MICROVM_FLAG_ENV, microvmSeatHome,
   startMicrovmTurn,
 } = microsandbox;
-const { PUBLIC_CODEX_TOOLS_CODE, publicCodexToolsError } = await import('../src/lib/adapters/codex-tool-probe.js');
+const {
+  PUBLIC_CODEX_TOOLS_CODE, TOOL_CHECK_KEY, publicCodexToolsError,
+} = await import('../src/lib/adapters/codex-tool-probe.js');
 
 const FLAG_ON = { [MICROVM_FLAG_ENV]: '1' };
 
@@ -1294,7 +1296,7 @@ describe('the codex adapter in a microVM', () => {
       // The dry turn's model is the stub, on a key only it takes; the seat's
       // key and gateway never reach it.
       expect(proxy.started[0]).toEqual(expect.objectContaining({
-        provider: { baseURL: 'http://127.0.0.1:9/v1' }, keyMaterial: 'commonly-tool-probe',
+        provider: { baseURL: 'http://127.0.0.1:9/v1' }, keyMaterial: TOOL_CHECK_KEY,
       }));
       expect(proxy.started[1]).toEqual(expect.objectContaining({
         provider: { baseURL: 'https://gateway.example/v1' }, keyMaterial: HOST_KEY,
@@ -1354,7 +1356,7 @@ describe('the codex adapter in a microVM', () => {
         OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', HOME: '/probe',
       });
       expect(env).toEqual({
-        PATH: '/seat/bin', USERPROFILE: 'C:\\Users\\seat', OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', CODEX_API_KEY: 'commonly-tool-probe',
+        PATH: '/seat/bin', USERPROFILE: 'C:\\Users\\seat', OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', CODEX_API_KEY: TOOL_CHECK_KEY,
       });
     });
 

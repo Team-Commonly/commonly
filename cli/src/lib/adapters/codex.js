@@ -110,7 +110,7 @@ import {
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { startProviderProxy } from '../provider-proxy.js';
 import {
-  catalogReplacesCodexOwn, checkOfferedTools, readSeatModelCatalog, signedInDefaultModel,
+  TOOL_CHECK_KEY, catalogReplacesCodexOwn, checkOfferedTools, readSeatModelCatalog, signedInDefaultModel,
 } from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
@@ -2156,7 +2156,7 @@ const MODEL_ROUTE_ENVS = [...new Set([...CODEX_PROVIDER_KEY_ENVS, ...MICROVM_PRO
 // for the tool check's stub: its key and base URL stay out of the dry turn.
 export const microvmToolCheckEnv = (source, probeEnv) => {
   const env = Object.fromEntries(Object.entries(source || {}).filter(([name]) => !MODEL_ROUTE_ENVS.includes(name)));
-  return { ...env, OPENAI_BASE_URL: probeEnv.OPENAI_BASE_URL, CODEX_API_KEY: 'commonly-tool-probe' };
+  return { ...env, OPENAI_BASE_URL: probeEnv.OPENAI_BASE_URL, CODEX_API_KEY: TOOL_CHECK_KEY };
 };
 
 const runMicrovmTurn = async ({

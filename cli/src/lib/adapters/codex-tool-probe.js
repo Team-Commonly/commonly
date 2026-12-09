@@ -65,6 +65,13 @@ const PROBE_TIMEOUT_MS = 60000;
 const LIST_NESTED = 'text(JSON.stringify(Object.keys(tools)))';
 const LIST_CALL_ID = 'commonly-tool-probe';
 
+// The dry turn's API key, which only the stub takes. A microVM dry turn
+// reaches the stub through the host proxy, which scrubs its key from every
+// response, so the key must appear nowhere in what the stub sends. It once
+// equalled the listing's call id: Codex got `[redacted]` as the id, and the
+// listing's output never matched.
+export const TOOL_CHECK_KEY = 'commonly-tool-check-key';
+
 // The stub MCP server's one tool. Codex offers it under a name of its own
 // making (`mcp__commonly.commonly_tool_probe`, `mcp__commonly__commonly_tool_probe`),
 // so any offered name holding it is the stub's, not a built-in.
@@ -96,7 +103,13 @@ const builtIn = (names) => names.filter((name) => !name.includes(PROBE_MCP_TOOL)
 // What it printed is the stub's own script running, so it holds no secret.
 const listingOutcome = (requests, listed) => {
   if (requests.length < 2) return 'Codex sent nothing after asking exec to list them';
-  if (!listed) return 'Codex answered without the listing\'s output';
+  if (!listed) {
+    // What it sent instead, by kind and call id only, never content.
+    const last = (requests.at(-1)?.input || []).slice(-5)
+      .map((item) => [item?.type || 'message', item?.name, item?.call_id].filter(Boolean).join(' '));
+    return `Codex answered without the listing's output, in ${requests.length - 1} more request(s), `
+      + `the last ending with: ${last.join(', ') || 'nothing'}`;
+  }
   const text = (Array.isArray(listed.output) ? listed.output : [listed.output])
     .map((part) => (typeof part === 'string' ? part : part?.text))
     .filter((part) => typeof part === 'string')
@@ -328,7 +341,7 @@ export const readOfferedTools = async ({
       await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
       await writeFile(
         join(root, 'operator', 'auth.json'),
-        JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'commonly-tool-probe' }),
+        JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: TOOL_CHECK_KEY }),
       );
       await writeFile(join(root, 'mcp.mjs'), PROBE_MCP_SERVER);
       if (modelCatalog) await writeFile(modelCatalog, JSON.stringify({ models: catalog }));

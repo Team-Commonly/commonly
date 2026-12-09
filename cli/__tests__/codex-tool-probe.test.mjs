@@ -14,9 +14,11 @@ import {
 import http from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { Readable } from 'stream';
 import {
   MEASURED_PUBLIC_CODEX_TOOLS,
   PUBLIC_CODEX_TOOLS_CODE,
+  TOOL_CHECK_KEY,
   catalogReplacesCodexOwn,
   checkOfferedTools,
   codexCatalogEntry,
@@ -30,6 +32,7 @@ import {
   unmeasuredTools,
 } from '../src/lib/adapters/codex-tool-probe.js';
 import { SPAWN_FAILURE_CLASS, classifySpawnFailure } from '../src/lib/spawn-retry.js';
+import { redactProviderMaterial } from '../src/lib/provider-proxy.js';
 
 // The stub's own MCP tool, as Codex names it on each model.
 const STUB_TOOL_FLAT = 'mcp__commonly__commonly_tool_probe';
@@ -47,11 +50,18 @@ const readItems = (text) => text.split('\n')
   .filter((event) => event.type === 'response.output_item.done')
   .map((event) => event.item);
 
-const post = async (env, body) => {
+const post = async (env, body, through = async (text) => text) => {
   const res = await fetch(`${env.OPENAI_BASE_URL}/responses`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
-  return readItems(await res.text());
+  return readItems(await through(await res.text()));
+};
+
+// What the host provider proxy does to every response on its way to Codex.
+const scrubbedOf = (key) => async (text) => {
+  const chunks = [];
+  for await (const chunk of Readable.from([Buffer.from(text)]).pipe(redactProviderMaterial(key))) chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
 };
 
 /**
@@ -59,9 +69,9 @@ const post = async (env, body) => {
  * `exec`, it runs the script and sends back what `nested` lists.
  */
 const fakeCodex = ({
-  tools, nested = null, answer = true, output = null,
+  tools, nested = null, answer = true, output = null, through,
 } = {}) => jest.fn(async ({ env }) => {
-  const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] });
+  const items = await post(env, { model: 'm', tools, input: [{ type: 'message', role: 'user', content: 'hi' }] }, through);
   const call = items.find((item) => item.type === 'custom_tool_call' && item.name === 'exec');
   if (!call || !answer) return;
   await post(env, {
@@ -127,6 +137,22 @@ describe('readOfferedTools', () => {
     const names = await readOfferedTools({ runTurn, version: '0.162.1', model: 'gpt-6-astra' });
     expect(names).toEqual(['exec', 'wait', 'apply_patch', 'exec_command']);
     expect(runTurn).toHaveBeenCalledTimes(1);
+  });
+
+  // A microVM dry turn reaches the stub through the host proxy, which scrubs
+  // its key from every response. The listing's call id once was the key.
+  test.each([
+    ['the dry turn\'s key', TOOL_CHECK_KEY, true],
+    ['a key equal to the listing\'s call id', 'commonly-tool-probe', false],
+  ])('the listing through a proxy that scrubs %s', async (_label, key, listed) => {
+    const runTurn = fakeCodex({
+      tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }],
+      nested: ['exec_command'],
+      through: scrubbedOf(key),
+    });
+    const read = readOfferedTools({ runTurn, version: '0.172.0', model: 'gpt-6.1-sol' });
+    if (listed) await expect(read).resolves.toEqual(['exec', 'exec_command']);
+    else await expect(read).rejects.toThrow(/answered without the listing's output.*custom_tool_call exec \[redacted\]/);
   });
 
   test('the dry turn gets a loopback model route, a scratch root and the stub MCP server', async () => {
@@ -213,7 +239,7 @@ describe('readOfferedTools', () => {
     }), /tools nested under exec could not be listed: Codex sent nothing after asking exec to list them/],
     ['exec answered without its output', fakeCodex({
       tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }], answer: 'no-output',
-    }), /could not be listed: Codex answered without the listing's output/],
+    }), /could not be listed: Codex answered without the listing's output, in 1 more request\(s\), the last ending with: custom_tool_call exec commonly-tool-probe\)/],
     ['exec printed no list', fakeCodex({
       tools: [{ type: 'namespace', name: 'functions', tools: [fn('exec')] }],
       output: [{ type: 'input_text', text: 'Script failed:\n  ReferenceError: tools is not defined' }],
