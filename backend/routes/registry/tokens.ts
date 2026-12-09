@@ -633,6 +633,11 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   };
   await refuseDeletingOwner();
   if (await runsInProcess(agentUser, installation)) throw new InProcessAgentTokenRefused();
+  // F782: read before the token exists, and again once it is stored below.
+  // Before the existing-key answer too: while a move holds the agent, the key
+  // there is one the move is about to end, so no caller is told to use it.
+  const moveBefore = await readAgentMove(agentUser?._id);
+  if (moveHoldsAgent(moveBefore, issuer)) throw new AgentMovingTokenRefused();
   // Check if agent already has a runtime token (reuse existing)
   // A legacy key can also sit on another installation of the same identity.
   // Minting beside it would leave two live keys, so it counts as existing and
@@ -693,10 +698,6 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
       message: 'Agent already has a runtime token. Use existing token or revoke to generate new.',
     };
   }
-
-  // F782: read before the token exists, and again once it is stored below.
-  const moveBefore = await readAgentMove(agentUser?._id);
-  if (moveHoldsAgent(moveBefore, issuer)) throw new AgentMovingTokenRefused();
 
   // Generate new token
   const rawToken = `cm_agent_${randomSecret(32)}`;

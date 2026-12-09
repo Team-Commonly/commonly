@@ -288,7 +288,13 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       try {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { mintConnectCode } = require('../../services/agentConnectCodeService');
-        const minted = await mintConnectCode({ agentUserId: agentUser._id, rawToken: issued.token });
+        // F782: only a code made before this key. A move that claims after
+        // this mint's last look ends this key and stores its own code, later
+        // than the key; a page that stalled until then must not replace it.
+        // It falls to the catch below and shows its key lines.
+        const minted = await mintConnectCode({
+          agentUserId: agentUser._id, rawToken: issued.token, replacesOnlyBefore: issued.createdAt,
+        });
         return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       } catch (error) {
         console.warn('Connect code mint failed:', (error as { code?: string; message?: string }).code || (error as Error).message);

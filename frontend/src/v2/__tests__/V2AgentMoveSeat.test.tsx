@@ -88,7 +88,7 @@ test('moving to a new computer shows the one line with its code, and never the k
   expect(command.textContent).toContain(`--connect ${CODE}`);
   expect(command.textContent).toContain('agent run nib --adapter claude');
   expect(command.textContent).not.toContain(KEY);
-  expect(screen.getByText('Run this on the new computer to start the agent there. The code works once, for 30 minutes.')).toBeInTheDocument();
+  expect(screen.getByText('Run this on the new computer to start the agent there. The code stops working once the agent connects, or after 30 minutes.')).toBeInTheDocument();
   expect(axios.post).toHaveBeenCalledWith('/api/agent-binding/move-agent',
     { agentName: 'nib', instanceId: 'default', to: 'new' }, expect.anything());
 });
