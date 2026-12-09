@@ -62,6 +62,13 @@ The composer shows one muted line per mentioned agent with a cost. When the
 agent can't hear the mention at all, the reach warning wins and no cost line
 appears.
 
+The line follows the install the mention reaches. A handle the server routes
+to an install (its `mentionKeys` on the pod's agent list) is that install's,
+over any guess from the agent's name: with two `claude` installs, `@claude`
+shows the line of the one the server sends it to. A routed handle whose
+install has no row in the pod's states shows no line, never another
+install's.
+
 ## The first ask after an invite
 
 A person who joins through an invite can get a one-time hint above the

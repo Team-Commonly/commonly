@@ -99,7 +99,7 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
 
   describe('an agent its owner runs that put itself in the pod (its own User is the installer)', () => {
     let counterSelf = 0;
-    const selfInstalled = async (pod, { recordOwner }) => {
+    const selfInstalled = async (pod, { recordOwner, homeInstall = true }) => {
       counterSelf += 1;
       const agentName = `selfrun${counterSelf}`;
       const agentBot = await person(`${agentName}-bot`, {
@@ -107,11 +107,13 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
         botMetadata: { agentName, instanceId: 'default', ...(recordOwner ? { ownerUserId: String(owner._id) } : {}) },
       });
       // Where the owner put it first, and the pod it then put itself in.
-      const home = await podWith([owner]);
-      await AgentInstallation.create({
-        agentName, instanceId: 'default', podId: home._id, version: '1', installedBy: owner._id,
-        config: new Map([['runtime', BYO]]),
-      });
+      if (homeInstall) {
+        const home = await podWith([owner]);
+        await AgentInstallation.create({
+          agentName, instanceId: 'default', podId: home._id, version: '1', installedBy: owner._id,
+          config: new Map([['runtime', BYO]]),
+        });
+      }
       await AgentInstallation.create({
         agentName, instanceId: 'default', podId: pod._id, version: '1', installedBy: agentBot._id,
         config: new Map([['runtime', BYO], ['autonomy', { autoJoined: true, autoJoinSource: 'self-install' }]]),
@@ -125,6 +127,14 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
     ])('names the person who owns it (%s) to a guest, and gives that person no line', async (_how, recordOwner) => {
       const pod = await podWith([owner, guest]);
       const agentName = await selfInstalled(pod, { recordOwner });
+      expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+      expect((await states(pod, owner))[agentName].askCost).toBeUndefined();
+    });
+
+    it('names the owner recorded on its bot row even with no install of theirs anywhere', async () => {
+      // Only the recorded owner can name anyone here: no person installed it.
+      const pod = await podWith([owner, guest]);
+      const agentName = await selfInstalled(pod, { recordOwner: true, homeInstall: false });
       expect((await states(pod, guest))[agentName].askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
       expect((await states(pod, owner))[agentName].askCost).toBeUndefined();
     });

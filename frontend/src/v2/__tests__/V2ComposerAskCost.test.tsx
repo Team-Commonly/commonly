@@ -2,7 +2,7 @@
 // F781: a pod member who @s an agent someone else installed sees whose turns
 // the answer spends, named by the owner's label, and never a count of them.
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2Thread from '../components/V2Thread';
 import { AuthContext } from '../../context/AuthContext';
@@ -140,6 +140,35 @@ describe('V2Composer: whose turns an ask spends (F781)', () => {
     fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@review-buddy can you look?' } });
     const note = await screen.findByTestId('mention-ask-note');
     expect(note.textContent).toBe("@review-buddy answers on Ana's daily turns.");
+  });
+
+  // Two installs of one agent: the server routes `@claude` to one of them
+  // (its mentionKeys), and the line must be that install's, never the other's.
+  const twoClaudes = [
+    { agentName: 'claude', instanceId: 'default', displayName: 'Claude', mentionKeys: ['claude-default'] },
+    { agentName: 'claude', instanceId: 'reviewer', displayName: 'Reviewer', mentionKeys: ['claude', 'reviewer'] },
+  ];
+  const askClaude = async (states) => {
+    mockStates(states);
+    renderChat(makeDetail({ agents: twoClaudes }));
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), { target: { value: '@claude can you look?' } });
+  };
+  test('with two installs of one agent, a mention gets the line of the install the server routes it to', async () => {
+    await askClaude([
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } },
+      { agentName: 'claude', instanceId: 'reviewer', isOwner: false, state: 'reachable', askCost: { kind: 'own-setup', owner: 'Bo' } },
+    ]);
+    const note = await screen.findByTestId('mention-ask-note');
+    expect(note.textContent).toBe("@claude runs on Bo's own setup.");
+  });
+  test('a mention routed to an install with no state here shows no line, not another install\'s', async () => {
+    await askClaude([
+      { agentName: 'claude', instanceId: 'default', isOwner: false, state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } },
+    ]);
+    await screen.findByDisplayValue('@claude can you look?');
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('mention-ask-note')).not.toBeInTheDocument();
   });
 
   test.each([

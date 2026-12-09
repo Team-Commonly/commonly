@@ -1003,19 +1003,36 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       }
     });
     // F781: and by the handles that route to it, which the composer inserts:
-    // a display-name slug (`@review-buddy` for a `claude` install) or another
-    // key the server registered. A handle another row already holds keeps it.
+    // a display-name slug (`@review-buddy` for a `claude` install). A slug
+    // another row already holds keeps it.
     const podAgents = agents || [];
+    const installOf = (agentName: string, instanceId: string) => podAgents.find((one) => (
+      rawAgentName(one).toLowerCase() === agentName && String(one.instanceId || 'default').toLowerCase() === instanceId));
     agentStates.forEach((s) => {
       const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
       if (!agentName) return;
-      const instanceId = String(s.instanceId || 'default').toLowerCase();
-      const agent = podAgents.find((one) => rawAgentName(one).toLowerCase() === agentName
-        && String(one.instanceId || 'default').toLowerCase() === instanceId);
-      if (!agent) return;
-      const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : []).map((key) => String(key || '').toLowerCase());
-      [agentMentionValues(agent, podAgents).value, ...routed].forEach((key) => {
-        if (key && !map.has(key)) map.set(key, s);
+      const agent = installOf(agentName, String(s.instanceId || 'default').toLowerCase());
+      const { value } = agent ? agentMentionValues(agent, podAgents) : { value: '' };
+      if (value && !map.has(value)) map.set(value, s);
+    });
+    // The keys the server routes to an install are its own, whatever the
+    // guesses above say: with two `claude` installs, `@claude` reaches the one
+    // the server names. Each key routes to one install, so the last write is
+    // the only one. A key routed to an install with no state here shows nothing
+    // rather than another install's line.
+    const stateOf = new Map<string, AgentStateRow>();
+    agentStates.forEach((s) => {
+      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
+      if (agentName) stateOf.set(`${agentName}:${String(s.instanceId || 'default').toLowerCase()}`, s);
+    });
+    podAgents.forEach((agent) => {
+      const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
+        .map((key) => String(key || '').toLowerCase()).filter(Boolean);
+      if (!routed.length) return;
+      const state = stateOf.get(`${rawAgentName(agent).toLowerCase()}:${String(agent.instanceId || 'default').toLowerCase()}`);
+      routed.forEach((key) => {
+        if (state) map.set(key, state);
+        else map.delete(key);
       });
     });
     return map;
