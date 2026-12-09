@@ -628,9 +628,9 @@ on, and that is unchanged. `pg` refuses before any write until step 4.
 Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
 any text field as U+FFFD; a pod name with one passes the route's checks.
 
-## Tool-call on-behalf-of column (0038)
+## Tool-call on-behalf-of column (0043)
 
-`0038_tool_call_on_behalf_of.sql` adds a nullable `on_behalf_of_user_id` to
+`0043_tool_call_on_behalf_of.sql` adds a nullable `on_behalf_of_user_id` to
 `tool_calls`. It holds the person a brokered call acted for (F658): the author
 of the message a native run claimed, by the same rule the message columns use
 (`messageActorService.personWhoAsked`: a person, in this pod, not the agent).
@@ -677,19 +677,18 @@ message columns, and nothing here lets the asker decide a call. A writer that
 takes the asker from a less trusted event source (F756, for agents running
 outside Commonly) has to prove that the event really woke the run.
 
-**Numbering.** `0038` was picked above three open lanes holding `0035`, `0036`
-and `0037`. The runner matches history to the sorted file list by position,
-the rule the `0034` section states. So once any instance has run `0038`, a
-lower-numbered file merged after it refuses to boot. Either those lanes merge
-first, or whichever lane merges after `0038` renumbers above it.
+**Numbering.** This file was `0038` while three lower-numbered lanes were
+open, and became `0043` once `0042` merged ahead of it. The runner matches
+history to the sorted file list by position, the rule the `0034` section
+states, so a lane merging after this one numbers above `0043`.
 
-**Rollback across 0038.** An image without this file fails boot on the extra
+**Rollback across 0043.** An image without this file fails boot on the extra
 `schema_migrations` row, as with 0030. Before rolling back, run against its
 database:
 
 ```sql
 ALTER TABLE tool_calls DROP COLUMN IF EXISTS on_behalf_of_user_id;
-DELETE FROM schema_migrations WHERE version = '0038_tool_call_on_behalf_of.sql';
+DELETE FROM schema_migrations WHERE version = '0043_tool_call_on_behalf_of.sql';
 ```
 
 The older image's INSERT names its columns, so it never writes this one.

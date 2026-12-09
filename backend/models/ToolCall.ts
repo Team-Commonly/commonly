@@ -88,7 +88,7 @@ export interface ToolCallRecord {
   callerConfinement?: CallerConfinement;
   /**
    * F658: the person the agent acted for, when a person started the run
-   * (migration 0038). Set by the server from the run's claimed message, never
+   * (migration 0043). Set by the server from the run's claimed message, never
    * from a request. Absent when no person asked.
    */
   onBehalfOfUserId?: string;
