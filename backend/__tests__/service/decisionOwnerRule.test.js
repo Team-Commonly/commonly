@@ -1054,6 +1054,26 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(forBob.body.items[0].closedBy).toEqual({ name: alice.username });
     });
 
+    test('the owner\'s close hands the withdraw their own handle, so it needs no lookup of its own (F735)', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await sendHandBack(claude, pod, bob);
+      const card = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      // eslint-disable-next-line global-require
+      const HandBackService = require('../../services/handBackService');
+      const withdraw = jest.spyOn(HandBackService, 'withdraw');
+      try {
+        expect((await closeCard(alice, card._id)).status).toBe(200);
+        expect(withdraw).toHaveBeenCalledTimes(1);
+        const { caller } = withdraw.mock.calls[0][0];
+        expect(caller.kind).toBe('human');
+        expect(String(caller.userId)).toBe(String(alice._id));
+        expect(caller.username).toBe(alice.username);
+      } finally {
+        withdraw.mockRestore();
+      }
+      expect((await DecisionRequest.findById(card._id).lean()).closedBy.username).toBe(alice.username);
+    });
+
     test('a person who withdraws a hand-back stays named by the stored handle when the name lookup fails (F735)', async () => {
       const { alice, bob, claude, pod } = await teamPod();
       await User.updateOne({ _id: alice._id }, { $set: { displayName: 'Alice Chen' } });

@@ -750,7 +750,10 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
       )}
       {!ruling && closed && (
         <p className="v2-decision-card__settled" role="status">
-          {decisionClosedCopy(t, closedByHere ?? decision.closedBy)}
+          {/* A close made here says "you". Otherwise the card's own record of
+              who closed it wins once it arrives: a close that met another's
+              may only have learned their handle. */}
+          {decisionClosedCopy(t, closedByHere?.you ? closedByHere : (decision.closedBy ?? closedByHere))}
         </p>
       )}
       {!ruling && !closed && closePending && (

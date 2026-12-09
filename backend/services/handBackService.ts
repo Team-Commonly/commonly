@@ -1253,6 +1253,15 @@ export const withdraw = async (input: {
   const withdrawnBy = caller.kind === 'agent'
     ? { kind: 'agent', userId: caller.agentUserId, ...(reason ? { reason } : {}) }
     : { kind: 'owner', userId: caller.userId, ...(reason ? { reason } : {}) };
+  // F735: a person's withdraw closes the card as theirs, so the card says who
+  // closed it. An agent withdrawing its own work leaves it withdrawn. The
+  // handle is stored with the id (ADR-037), so the card still names them when
+  // the read-side name lookup fails. A caller that has it passes it; otherwise
+  // it is looked up here, before any ruling lock is taken, so a slow read never
+  // outlives the lock. A failed lookup stores the id alone.
+  const closerHandle = caller.kind === 'human'
+    ? caller.username || await usernameOf(caller.userId).catch(() => '')
+    : '';
 
   /**
    * One try: lock the open card the record shows (if any), then move the
@@ -1308,19 +1317,10 @@ export const withdraw = async (input: {
     }
     if (openCard && lockToken) {
       try {
-        // F735: a person's withdraw closes the card as theirs, so the card says
-        // who closed it. An agent withdrawing its own work leaves it withdrawn.
-        // The handle is stored with the id (ADR-037), so the card still names
-        // them when the read-side name lookup fails. A caller that has it
-        // passes it; otherwise it is looked up here, and a failed lookup
-        // stores the id alone.
-        const handle = caller.kind === 'human'
-          ? caller.username || await usernameOf(caller.userId).catch(() => '')
-          : '';
         await decisions.closeDecision(openCard, {
           lockToken,
           ...(caller.kind === 'human'
-            ? { closedBy: { userId: caller.userId, ...(handle ? { username: handle } : {}) } }
+            ? { closedBy: { userId: caller.userId, ...(closerHandle ? { username: closerHandle } : {}) } }
             : {}),
         });
       } catch (error) {

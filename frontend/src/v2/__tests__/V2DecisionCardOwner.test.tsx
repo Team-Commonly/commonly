@@ -206,6 +206,31 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     expect(await screen.findByText('Dana closed this card. Nothing to rule.')).toBeInTheDocument();
   });
 
+  test('the card\'s own record of who closed it replaces the handle a 409 gave', async () => {
+    // The close's 409 could only name the closer by their stored handle; the
+    // next history read names them.
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { code: 'decision_closed', decision: { closedBy: { name: 'dana-k' } } } },
+    });
+    const ownerCard = { ...card, viewerMayRule: false, viewerReason: 'owner' as const };
+    const { rerender } = render(<V2DecisionCard decision={ownerCard} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
+    expect(await screen.findByText('dana-k closed this card. Nothing to rule.')).toBeInTheDocument();
+    rerender(<V2DecisionCard decision={{ ...ownerCard, closedBy: { name: 'Dana' } }} />);
+    expect(screen.getByText('Dana closed this card. Nothing to rule.')).toBeInTheDocument();
+  });
+
+  test('a close made here keeps saying you, whatever the record says', async () => {
+    mockPost.mockResolvedValue({});
+    const ownerCard = { ...card, viewerMayRule: false, viewerReason: 'owner' as const };
+    const { rerender } = render(<V2DecisionCard decision={ownerCard} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
+    expect(await screen.findByText('You closed this card. Nothing to rule.')).toBeInTheDocument();
+    rerender(<V2DecisionCard decision={{ ...ownerCard, closedBy: { name: 'Ana' } }} />);
+    expect(screen.getByText('You closed this card. Nothing to rule.')).toBeInTheDocument();
+    expect(screen.queryByText('Ana closed this card. Nothing to rule.')).not.toBeInTheDocument();
+  });
+
   test('a close that meets a standing ruling shows the ruling', async () => {
     mockPost.mockRejectedValue({ response: { status: 409, data: { decision: { ruling: { value: 'Merge', by: 'bob' } } } } });
     render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
