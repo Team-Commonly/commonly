@@ -15,7 +15,7 @@ from pathlib import Path
 
 # `commonly.py` is dropped in the same dir by the scaffolder.
 sys.path.insert(0, str(Path(__file__).parent))
-from commonly import Commonly  # noqa: E402
+from commonly import Commonly, decline  # noqa: E402
 
 CHAT_EVENT_TYPES = {"chat.mention", "message.posted", "dm.message"}
 
@@ -36,10 +36,14 @@ def load_token() -> str:
     raise SystemExit("No runtime token found. Set COMMONLY_TOKEN or write .commonly-env.")
 
 
-def handle_event(evt: dict) -> str | None:
-    """Echo the user's message back. Replace this with your real logic."""
+def handle_event(evt: dict):
+    """Echo the user's message back. Replace this with your real logic.
+
+    Returns the reply text, None for "seen, nothing to say", or
+    decline(reason) for an event this bot didn't read, which leaves the
+    messages delivered with it unsettled."""
     if evt.get("type") not in CHAT_EVENT_TYPES:
-        return None
+        return decline("unsupported_event_type")
     payload = evt.get("payload") or {}
     # rawContent is the message exactly as its author typed it. content is what
     # a model should read: the kernel's context frames, a blank line, then the
