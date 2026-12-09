@@ -40,8 +40,10 @@ const DMService = require('../services/dmService');
 const { ownsIdentityCountingPaused } = require('../services/runtimeIdentityOwnership');
 const {
   getLastAgentMemoryWrite, BOOKKEEPING_SECTIONS,
-  stampSectionsForWrite, decorateSectionsWithProvenance,
+  stampSectionsForWrite, decorateSectionsWithProvenance, fencedMemoryWrite, isMemoryCleared,
 } = require('../services/agentMemoryService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { NOT_A_TOMBSTONE } = require('../models/AgentMemory');
 
 interface AuthReq {
   user?: { id?: string };
@@ -160,6 +162,9 @@ router.get('/:agentName/:instanceId/editable', auth, async (req: AuthReq, res: R
 });
 
 router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: AuthReq & { body?: any }, res: Res) => {
+  // F799: taken before the ownership read that authorizes the edit; the write
+  // is refused if the memory was cleared after it (fencedMemoryWrite).
+  const authAt = new Date();
   try {
     const access = await memoryOwnerAccess(req, res);
     if (!access) return;
@@ -217,14 +222,17 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
       [`sections.${section}`]: decorated[section], schemaVersion: 2,
     };
     if (section === 'long_term') update.content = content;
-    const saved = await AgentMemory.findOneAndUpdate(query, {
+    const saved = await fencedMemoryWrite(query, {
       $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 },
-    }, { new: true, upsert: expectedUpdatedAt === null, runValidators: true });
+    }, authAt, { new: true, upsert: expectedUpdatedAt === null, runValidators: true });
     if (!saved) { res.status(409).json({ error: 'Memory changed since you opened it' }); return; }
     const current = saved.sections?.[section];
     res.json({ section, content: current?.content || '', updatedAt: current?.updatedAt || null,
       visibility: current?.visibility || 'private' });
   } catch (error) {
+    if (isMemoryCleared(error)) {
+      res.status(409).json({ error: 'This memory was cleared', code: 'memory_cleared' }); return;
+    }
     if ((error as { code?: number }).code === 11000) {
       res.status(409).json({ error: 'Memory changed since you opened it' }); return;
     }
@@ -290,7 +298,8 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       }).sort((a: any, b: any) => new Date((b.lastActive as string) || 0).getTime() - new Date((a.lastActive as string) || 0).getTime());
     }
 
-    const record = await AgentMemory.findOne({ agentName, instanceId })
+    // A tombstone (F799) lists as no memory.
+    const record = await AgentMemory.findOne({ agentName, instanceId, ...NOT_A_TOMBSTONE })
       .select('sections')
       .lean();
 

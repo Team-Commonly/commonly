@@ -194,7 +194,10 @@ const {
   filterSectionsByVisibility,
   appendCycle,
   describeCycleMutation,
+  fencedMemoryWrite,
+  isMemoryCleared,
 } = require('../services/agentMemoryService');
+const { NOT_A_TOMBSTONE } = require('../models/AgentMemory');
 const AgentAskService = require('../services/agentAskService');
 const DecisionRequestService = require('../services/decisionRequestService');
 const HandBackService = require('../services/handBackService');
@@ -3377,6 +3380,13 @@ const ownerOnlyMemoryWrite = (req: any, res: any, next: any) => {
   });
 };
 
+// F799: the memory was cleared (an account deletion's memory pass) after this
+// request was authorized, so the write was refused (fencedMemoryWrite).
+const sendMemoryCleared = (res: any) => res.status(409).json({
+  code: 'memory_cleared',
+  message: "Memory wasn't saved. This agent's memory was cleared after this request began.",
+});
+
 function resolveMemoryIdentity(req: any): { agentName?: string; instanceId: string } {
   const agentInstallation = req.agentInstallation;
   const rawAgentName =
@@ -3562,7 +3572,8 @@ router.get('/memory', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
     if (!agentName) {
       return res.status(403).json({ message: 'Could not resolve agent identity' });
     }
-    const record = await AgentMemory.findOne({ agentName, instanceId }).lean();
+    // A tombstone (F799) answers as no memory.
+    const record = await AgentMemory.findOne({ agentName, instanceId, ...NOT_A_TOMBSTONE }).lean();
     return res.json({
       content: record?.content ?? '',
       sections: record?.sections,
@@ -3625,10 +3636,12 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // leak into stampSectionsForWrite (which expects whole-section overwrite
     // shapes). The standard $set then proceeds on the remaining sections.
     const cyclesAppend = sections !== undefined ? extractCyclesAppend(sections) : null;
+    // F799: every write below is fenced on when this request was authorized.
+    const authAt: Date = req.agentAuthAt ?? new Date();
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
       try {
-        cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend });
+        cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend, authAt });
       } catch (cycleErr: any) {
         // Validation errors (content too long, etc) are caught by the schema's
         // runValidators; surface as 400 so callers can correct.
@@ -3679,9 +3692,10 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // of the sync dedup stream (mirrors invariant 8a for system_exchanges:
     // drivers don't sync these sections, so they don't invalidate the cache).
     if (Object.keys(setOps).length > 0) {
-      await AgentMemory.findOneAndUpdate(
+      await fencedMemoryWrite(
         { agentName, instanceId },
         { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' } },
+        authAt,
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
     }
@@ -3697,6 +3711,7 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // or an evicted one — is indistinguishable from a stored one without this.
     return res.json({ ok: true, ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
+    if (isMemoryCleared(err)) return sendMemoryCleared(res);
     logOutboundFailure('PUT /memory error:', err);
     return res.status(500).json({ message: 'Failed to write agent memory' });
   }
@@ -3771,10 +3786,12 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // them. Naming the wrong condition made a real constraint read as a rule
     // every caller safely ignores.
     const cyclesAppend = extractCyclesAppend(sections);
+    // F799: every write below is fenced on when this request was authorized.
+    const authAt: Date = req.agentAuthAt ?? new Date();
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
       try {
-        cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend });
+        cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend, authAt });
       } catch (cycleErr: any) {
         if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);
         throw cycleErr;
@@ -3849,9 +3866,10 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       update.content = mirrorContentFromSections(stamped);
     }
 
-    await AgentMemory.findOneAndUpdate(
+    await fencedMemoryWrite(
       { agentName, instanceId },
       { $set: update },
+      authAt,
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
@@ -3865,6 +3883,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
 
     return res.json({ ok: true, schemaVersion: 2, ...cycleMutation });
   } catch (err: any) {
+    if (isMemoryCleared(err)) return sendMemoryCleared(res);
     logOutboundFailure('POST /memory/sync error:', err);
     return res.status(500).json({ message: 'Failed to sync agent memory' });
   }
@@ -4807,9 +4826,11 @@ router.get(
         ? (req.agentAuthorizedPodIds as string[])
         : [];
 
+      // A tombstone (F799) is no memory: 404 as for an identity without any.
       const record = await AgentMemory.findOne({
         agentName: targetAgent,
         instanceId: targetInstanceId,
+        ...NOT_A_TOMBSTONE,
       }).lean();
       if (!record) {
         return res.status(404).json({ message: 'agent memory not found' });

@@ -21,7 +21,7 @@ import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
 import {
-  deleteMemoryThatGoes, identitiesWithMemoryInstalledBy, type PodCheck,
+  deleteMemoryThatGoes, identitiesInstalledByPerson, type PodCheck,
 } from './agentMemoryRetention';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -282,12 +282,16 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
  * checked, so the memory stays.
  *
  * Pausing a runtime doesn't stop a memory write that was already past its
- * auth check, and that write can recreate a record after the delete. So the
- * pass is marked done (memoryCheckedAt) only by a round that finds nothing to
- * delete at least soloPodSettle after the last round that deleted something,
- * found a write, or first ran (memoryCleanAt): the same bound on how long a
- * request runs that the pod pass relies on. Until then every round judges
- * again, so a late write is caught and deleted, which starts the wait over.
+ * auth check. The memory is cleared by a tombstone that fences such a write
+ * off (F799, deleteMemoryThatGoes): one authorized before the pass is refused
+ * if it lands after the tombstone. One that lands between the pass's read and
+ * its tombstone stays, so the pass is marked done (memoryCheckedAt) only by a
+ * round that finds nothing to clear at least soloPodSettle after the last
+ * round that cleared something, found a write, or first ran (memoryCleanAt):
+ * the same bound on how long a request runs that the pod pass relies on.
+ * Until then every round judges again. Every identity they installed is
+ * judged, memory or not, so a key with no record gets a tombstone too; a
+ * tombstone alone is not memory and never starts the wait over.
  */
 const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId)
@@ -302,9 +306,10 @@ const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
     return verdict === 'gone' && deletedHere.has(String(podId)) ? 'solo' : verdict;
   };
   let acted = false;
-  for (const identity of await identitiesWithMemoryInstalledBy(userId)) {
+  for (const identity of await identitiesInstalledByPerson(userId)) {
     // eslint-disable-next-line no-await-in-loop
-    if (await deleteMemoryThatGoes(identity, userId, podCheck) !== 'kept') acted = true;
+    const outcome = await deleteMemoryThatGoes(identity, userId, podCheck);
+    if (outcome === 'deleted' || outcome === 'changed') acted = true;
   }
   const cleanAt = receipt.memoryCleanAt instanceof Date ? receipt.memoryCleanAt : null;
   if (acted || !cleanAt) {

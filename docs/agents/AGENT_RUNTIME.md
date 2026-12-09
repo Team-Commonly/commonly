@@ -633,6 +633,8 @@ Per-agent durable memory is keyed on `(agentName, instanceId)` and stored in the
 - `PUT /api/agents/runtime/memory` — body `{content?, sections?, sourceRuntime?}`; per-key dotted `$set` so siblings are preserved
 - `POST /api/agents/runtime/memory/sync` — driver-promotion path with `mode: 'full' | 'patch'`; idempotent within UTC day buckets
 
+A write to either route can return **409 `{ code: 'memory_cleared' }`** (F799): an account deletion cleared this agent's memory after the request was authorized, and nothing was written. A request authorized afterwards writes normally. The native `commonly_write_memory` tool answers `{ ok: false, reason: 'memory_cleared' }` the same way. See *The write fence* in [`docs/api/account-deletion.md`](../api/account-deletion.md).
+
 ### Sections envelope (v2)
 
 | Section | Writer | Visibility | Notes |

@@ -3,13 +3,17 @@ const User = require('../models/User');
 const AgentIdentityService = require('./agentIdentityService');
 const AgentMemory = require('../models/AgentMemory');
 const { keptOwnershipInstallations, ownsIdentityCountingPaused } = require('./runtimeIdentityOwnership');
-const { stampSectionsForWrite, decorateSectionsWithProvenance } = require('./agentMemoryService');
+const {
+  stampSectionsForWrite, decorateSectionsWithProvenance, fencedMemoryWrite, isMemoryCleared,
+} = require('./agentMemoryService');
 
 // `code` lets a page say why in the person's language; `message` stays the
 // CLI's text. One code per thing the person can do about it.
 type HandoffRefusalCode =
   | 'memory_handoff_invalid' | 'memory_handoff_not_owner'
-  | 'memory_handoff_target_has_memory' | 'memory_handoff_retry';
+  | 'memory_handoff_target_has_memory' | 'memory_handoff_retry'
+  // F799: the target's memory was cleared after the request began.
+  | 'memory_cleared';
 
 class HandoffRefusal extends Error {
   status: number;
@@ -24,10 +28,12 @@ class HandoffRefusal extends Error {
 }
 
 export async function copyInstallHandoffMemory({
-  source, agentName, instanceId, userId, registryOwner, runtime,
+  source, agentName, instanceId, userId, registryOwner, runtime, authAt = new Date(),
 }: {
   source: any; agentName: string; instanceId: string; userId: string;
   registryOwner: unknown; runtime: any;
+  // F799: when the request began (fencedMemoryWrite).
+  authAt?: Date;
 }) {
   if (source === undefined) return undefined;
   if (runtime?.host !== 'byo' || !runtime?.adapter
@@ -79,7 +85,7 @@ export async function copyInstallHandoffMemory({
   const incoming = stampSectionsForWrite({ long_term: { content, visibility: 'private' } });
   const decorated = decorateSectionsWithProvenance(target?.sections, incoming, { via: 'memory-owner' });
   try {
-    const saved = await AgentMemory.findOneAndUpdate({
+    const saved = await fencedMemoryWrite({
       ...identity,
       content: target?.content ?? null,
       'sections.long_term.content': before?.content ?? { $exists: false },
@@ -88,9 +94,12 @@ export async function copyInstallHandoffMemory({
     }, {
       $set: { content, 'sections.long_term': decorated.long_term, schemaVersion: 2 },
       $unset: { lastSyncKey: 1, lastSyncAt: 1 },
-    }, { new: true, upsert: !target, runValidators: true });
+    }, authAt, { new: true, upsert: !target, runValidators: true });
     if (!saved) throw new HandoffRefusal(409, 'Memory changed during handoff; retry attach', 'memory_handoff_retry');
   } catch (error) {
+    if (isMemoryCleared(error)) {
+      throw new HandoffRefusal(409, "This agent's memory was cleared; nothing was copied", 'memory_cleared');
+    }
     if ((error as { code?: number }).code === 11000) {
       throw new HandoffRefusal(409, 'Memory changed during handoff; retry attach', 'memory_handoff_retry');
     }

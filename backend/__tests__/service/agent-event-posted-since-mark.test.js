@@ -25,7 +25,11 @@ const { Pool } = pg.adapters.createPg();
 const mockPool = new Pool();
 jest.mock('../../config/db-pg', () => ({ pool: mockPool }));
 jest.mock('../../config/socket', () => ({ getIO: () => ({ to: () => ({ emit: jest.fn() }) }) }));
-jest.mock('../../services/agentMemoryService', () => ({ buildMemoryDigestBundle: jest.fn(() => ({})) }));
+jest.mock('../../services/agentMemoryService', () => ({
+  buildMemoryDigestBundle: jest.fn(() => ({})),
+  // F799: the native routing read stamps when it found the installation.
+  stampMemoryAuthAt: (installation) => installation,
+}));
 jest.mock('../../services/nativeRuntimeService', () => ({ runAgent: jest.fn() }));
 
 const User = require('../../models/User');

@@ -132,6 +132,15 @@ interface IAgentMemory extends Document {
   // memoryDigest in CAP event payload is computed against `lastSeenRevision`.
   revision?: number;
   lastSeenRevision?: number;
+  // F799: an account deletion's memory pass cleared this identity's memory
+  // at memoryClearedAt and left this record as a tombstone (no content).
+  // A write that puts content into memory lands only when it was authorized
+  // after memoryClearedAt (agentMemoryService.fencedMemoryWrite), and clears
+  // memoryTombstone; memoryClearedAt stays, so older writes stay refused.
+  // A tombstone is not memory: reads that ask "has memory" exclude it
+  // (NOT_A_TOMBSTONE).
+  memoryClearedAt?: Date;
+  memoryTombstone?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -319,11 +328,18 @@ const agentMemorySchema = new Schema<IAgentMemory>(
     // (Phase 2). Both default to 0 so a fresh agent's first digest is empty.
     revision: { type: Number, default: 0 },
     lastSeenRevision: { type: Number, default: 0 },
+    // F799: see IAgentMemory.
+    memoryClearedAt: { type: Date, default: undefined },
+    memoryTombstone: { type: Boolean, default: undefined },
   },
   { timestamps: true },
 );
 
 agentMemorySchema.index({ agentName: 1, instanceId: 1 }, { unique: true });
+
+/** F799: matches every memory record but a tombstone. Add it to any read that
+ * asks whether an identity has memory, lists it, or counts it. */
+export const NOT_A_TOMBSTONE = { memoryTombstone: { $ne: true } } as const;
 
 const AgentMemory: Model<IAgentMemory> =
   (mongoose.models.AgentMemory as Model<IAgentMemory>) ||

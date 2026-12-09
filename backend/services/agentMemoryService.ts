@@ -22,6 +22,104 @@ import type {
   SystemExchangeKind,
 } from '../models/AgentMemory';
 
+// F799: the memory write fence. An account deletion's memory pass
+// (agentMemoryRetention.deleteMemoryThatGoes) clears an identity's memory by
+// leaving a tombstone that says when (memoryClearedAt). A write that puts
+// content into memory carries the moment it was authorized (authAt: the
+// runtime request's auth, a native turn's installation read, a trigger's
+// start, a person's request), and lands only on a record cleared before that
+// moment. The pass stamps memoryClearedAt after it saw no active install, and
+// a writer stamps authAt before it read one, so a write authorized before the
+// pass finds the tombstone newer and is refused instead of recreating what
+// the pass cleared. Docs: docs/api/account-deletion.md.
+
+/** A write refused because the identity's memory was cleared after it was authorized. */
+export class MemoryClearedError extends Error {
+  readonly code = 'memory_cleared' as const;
+
+  readonly status = 409;
+
+  constructor(agentName: string, instanceId: string) {
+    super(`Memory for ${agentName}/${instanceId} was cleared after this write was authorized`);
+    this.name = 'MemoryClearedError';
+  }
+}
+
+export const isMemoryCleared = (error: unknown): error is MemoryClearedError => (
+  error instanceof MemoryClearedError || (error as { code?: unknown } | null)?.code === 'memory_cleared'
+);
+
+const isDuplicateKey = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 11000;
+
+type MemoryKey = { agentName: string; instanceId: string };
+
+// Only on a refused write, never on the way to a successful one.
+const clearedSince = async (key: MemoryKey, authAt: Date): Promise<boolean> => Boolean(await AgentMemory.exists({
+  agentName: key.agentName, instanceId: key.instanceId, memoryClearedAt: { $gt: authAt },
+}));
+
+/**
+ * The one way to write content into an identity's memory record. `filter`
+ * names the record by its exact key (agentName, instanceId), plus any
+ * compare-and-set conditions the caller has. Adds the fence (the record was
+ * never cleared, or cleared before authAt) and drops the tombstone flag, then
+ * runs AgentMemory.findOneAndUpdate with the caller's update and options.
+ *
+ * A record cleared after authAt doesn't match, so an upsert tries to insert a
+ * second record under the key and the unique index refuses it (E11000). That
+ * non-equality condition also stops Mongo retrying an upsert that lost a race
+ * with another first insert, so an E11000 is retried once here; a second one
+ * is a refusal when the record was cleared after authAt (MemoryClearedError),
+ * and otherwise goes back to the caller as it came. A write that isn't an
+ * upsert and matches nothing is a refusal on the same test.
+ */
+export async function fencedMemoryWrite(
+  filter: MemoryKey & Record<string, unknown>,
+  update: Record<string, unknown> | Record<string, unknown>[],
+  authAt: Date,
+  options: Record<string, unknown> = {},
+): Promise<any> {
+  const key = { agentName: filter.agentName, instanceId: filter.instanceId };
+  const fencedFilter = { ...filter, memoryClearedAt: { $not: { $gt: authAt } } };
+  const fencedUpdate = Array.isArray(update)
+    ? [...update, { $set: { memoryTombstone: '$$REMOVE' } }]
+    : { ...update, $unset: { ...((update.$unset as Record<string, unknown>) || {}), memoryTombstone: 1 } };
+  const write = () => AgentMemory.findOneAndUpdate(fencedFilter, fencedUpdate as any, options as any);
+  let result: unknown;
+  try {
+    result = await write();
+  } catch (error) {
+    if (!isDuplicateKey(error)) throw error;
+    try {
+      result = await write();
+    } catch (again) {
+      if (isDuplicateKey(again) && await clearedSince(key, authAt)) {
+        throw new MemoryClearedError(key.agentName, key.instanceId);
+      }
+      throw again;
+    }
+  }
+  if (result == null && !options.upsert && await clearedSince(key, authAt)) {
+    throw new MemoryClearedError(key.agentName, key.instanceId);
+  }
+  return result;
+}
+
+// When a native turn's installation was read: the moment its memory writes
+// were authorized (F799). agentEventService.resolveInProcessInstallation
+// stamps it; a turn can wait for its lane long after that read.
+const installationReadAt = new WeakMap<object, Date>();
+
+export function stampMemoryAuthAt<T>(installation: T, at: Date): T {
+  if (installation && typeof installation === 'object') installationReadAt.set(installation as object, at);
+  return installation;
+}
+
+export function memoryAuthAtFor(installation: unknown): Date | undefined {
+  return installation && typeof installation === 'object'
+    ? installationReadAt.get(installation as object) : undefined;
+}
+
 // ADR-012 §1: allow-list test for the agent-facing write tool. Returns true
 // only for sections agents are permitted to address via `commonly_save_my_memory`
 // (PUT /memory and POST /memory/sync). `system_exchanges` is excluded by
@@ -165,6 +263,9 @@ interface AppendLongTermMemoryArgs {
   instanceId: string;
   content: string;
   now?: Date;
+  // F799: when the write was authorized (fencedMemoryWrite). Defaults to now,
+  // for a caller authorized just before the call.
+  authAt?: Date;
 }
 
 /**
@@ -182,6 +283,7 @@ export async function appendLongTermMemory(
   args: AppendLongTermMemoryArgs,
 ): Promise<boolean> {
   const { agentName, instanceId, now = new Date() } = args;
+  const authAt = args.authAt ?? new Date();
   const content = typeof args.content === 'string' ? args.content.trim() : '';
   if (!agentName || !instanceId || !content) return false;
 
@@ -241,7 +343,7 @@ export async function appendLongTermMemory(
     ],
   });
 
-  await AgentMemory.findOneAndUpdate(
+  await fencedMemoryWrite(
     { agentName, instanceId },
     [
       {
@@ -286,6 +388,7 @@ export async function appendLongTermMemory(
         },
       },
     ] as any,
+    authAt,
     { upsert: true, new: true },
   );
 
@@ -736,6 +839,9 @@ interface AppendSystemExchangeArgs {
   // notices, leaving two entries of any other kind. Off by default — a caller
   // whose takeaway carries real per-event content must keep every append.
   dedupeWindowMs?: number;
+  // F799: when the trigger started, before it resolved whose memory to write
+  // (fencedMemoryWrite). Defaults to now.
+  authAt?: Date;
 }
 
 export async function appendSystemExchange(
@@ -751,6 +857,7 @@ export async function appendSystemExchange(
     takeaway = '',
     ts = new Date(),
     dedupeWindowMs = 0,
+    authAt = new Date(),
   } = args;
 
   if (!agentName || !instanceId) {
@@ -813,7 +920,8 @@ export async function appendSystemExchange(
   // No byteSize here: ISystemExchangesSection deliberately omits the field
   // in Phase 1 — see the model. Phase 2's digest builder recomputes from
   // `entries` directly; no benefit to caching it here.
-  const updated = await AgentMemory.findOneAndUpdate(
+  // A record cleared after authAt refuses it (MemoryClearedError).
+  const updated = await fencedMemoryWrite(
     { agentName, instanceId },
     {
       $push: {
@@ -835,8 +943,11 @@ export async function appendSystemExchange(
         instanceId,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
-  ).select({ revision: 1 }).lean<{ revision?: number } | null>();
+    authAt,
+    {
+      upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true, projection: { revision: 1 }, lean: true,
+    },
+  ) as { revision?: number } | null;
 
   return { revision: updated?.revision ?? 1 };
 }
@@ -862,6 +973,9 @@ interface AppendCycleArgs {
   content: string;
   podId?: string;
   ts?: Date;
+  // F799: when the caller's request was authorized (fencedMemoryWrite).
+  // Defaults to now.
+  authAt?: Date;
 }
 
 // A write path that mutates its payload must report the mutation. `content`
@@ -941,6 +1055,7 @@ export async function appendCycle(
     content,
     podId,
     ts = new Date(),
+    authAt = new Date(),
   } = args;
 
   if (!agentName || !instanceId) return null;
@@ -958,8 +1073,8 @@ export async function appendCycle(
   // "just reached the cap" from "evicted at the cap". Both leave the array at
   // exactly CYCLE_ENTRY_CAP afterwards, so a post-image can't tell them apart.
   // Projected down to each entry's `ts` so this costs a count, not 20KB of
-  // content.
-  const prior = await AgentMemory.findOneAndUpdate(
+  // content. A record cleared after authAt refuses it (MemoryClearedError).
+  const prior = await fencedMemoryWrite(
     { agentName, instanceId },
     {
       $push: {
@@ -975,14 +1090,16 @@ export async function appendCycle(
       $currentDate: { 'sections.cycles.updatedAt': true },
       $setOnInsert: { agentName, instanceId },
     },
+    authAt,
     {
       upsert: true,
       new: false,
       setDefaultsOnInsert: true,
       runValidators: true,
       projection: { 'sections.cycles.entries.ts': 1 },
+      lean: true,
     },
-  ).lean<{ sections?: { cycles?: { entries?: unknown[] } } } | null>();
+  ) as { sections?: { cycles?: { entries?: unknown[] } } } | null;
 
   const priorCount = prior?.sections?.cycles?.entries?.length ?? 0;
 

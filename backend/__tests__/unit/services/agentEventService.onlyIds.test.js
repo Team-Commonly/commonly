@@ -16,6 +16,8 @@ const mongoose = require('mongoose');
 
 jest.mock('../../../services/agentMemoryService', () => ({
   buildMemoryDigestBundle: jest.fn(() => ({})),
+  // F799: the native routing read stamps when it found the installation.
+  stampMemoryAuthAt: (installation) => installation,
 }));
 jest.mock('../../../services/agentIdentityService', () => ({
   getAgentTypeConfig: jest.fn(() => ({ runtime: 'moltbot' })),

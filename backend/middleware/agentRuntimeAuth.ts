@@ -116,6 +116,10 @@ const checkOutsiderGrantRuntimeNarrowing = async (
 };
 
 export default async function agentRuntimeAuth(req: Request, res: Response, next: NextFunction): Promise<void | Response> {
+  // F799: when this request was authorized, taken before any read that
+  // authorizes it. A memory write is refused if the identity's memory was
+  // cleared after this (agentMemoryService.fencedMemoryWrite).
+  req.agentAuthAt = new Date();
   try {
     const token = extractToken(req);
     if (!token || !token.startsWith('cm_agent_')) {

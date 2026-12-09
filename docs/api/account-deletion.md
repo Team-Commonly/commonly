@@ -349,22 +349,54 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   only stays unrecorded, which keeps the memory. Once the pods are done
   (`soloPodsDeletedAt`) and none of the person's runtimes is still active (the
   pass checks this itself, so a round where the pause failed leaves it for a
-  later one), the memory pass judges every identity with memory that an
-  install row or the ledger names them for. For the pod test, a pod on
+  later one), the memory pass judges every identity that an install row or
+  the ledger names them for, memory or not. For the pod test, a pod on
   `soloPodsDeleted` that's gone counts as solo, a pod still standing is judged as it is now, and a pod that went any
-  other way is `gone`, which keeps the memory. A `goes` verdict deletes the
+  other way is `gone`, which keeps the memory. A `goes` verdict clears the
   identity's memory records under every name, as they were read
   (`deleteMemoryThatGoes`, matching each record's `updatedAt`; a record with
   none stored keeps the memory). The verdict reads the memory before the
   ledger and the install rows: someone else who installs the agent records it
   in the ledger first, so a write for them that the ledger read missed lands
-  after the memory read and the delete can't match it. A record written since
-  the read stays, and the next sweep judges again. Pausing a runtime doesn't
-  stop a write already past its auth check, so the pass marks itself done
-  (`memoryCheckedAt`) only on a round that finds nothing to delete at least
-  the solo-pod settle time (`soloPodSettle`) after the last round that deleted
-  something, found such a write, or first ran (`memoryCleanAt`). A late write
-  is judged again and deleted, which starts that wait over. The person's own
+  after the memory read and the clear can't match it. A record written since
+  the read stays, and the next sweep judges again.
+- **The write fence (F799).** Pausing a runtime doesn't stop a write already
+  past its auth check, and before F799 such a write could recreate memory
+  after the pass was done. Now clearing a record leaves a tombstone in its
+  place: the same key, no content, and the time the pass started that round
+  (`memoryClearedAt`, stamped before it read the memory), with
+  `memoryTombstone: true`. Every identity key the pass knows that has no
+  record (each name, with each spelling of the instance on the install rows,
+  the bot rows and the identity) gets a tombstone too, so a first write is
+  fenced as well. Every write that puts content into memory carries the moment
+  it was authorized: a runtime request's auth (`req.agentAuthAt`, set on the
+  first line of `agentRuntimeAuth`), a native turn's installation read, a
+  system-exchange trigger's start, a person's edit or install hand-off
+  request. It lands only on a record cleared before that moment
+  (`agentMemoryService.fencedMemoryWrite`), and it drops the tombstone flag
+  when it does. The order is what makes it hold. The pass pauses the
+  person's runtimes, sees none active, stamps the time, reads the memory and
+  writes the tombstone. A stale writer stamped its time before it read an
+  active install, so its time is older than the pass's. The write and the
+  tombstone touch the same record, so Mongo puts one first. If the write
+  lands first, the tombstone's compare-and-set misses and the next round
+  judges again. If the tombstone lands first, the write's filter matches
+  nothing and its upsert hits the unique key, so nothing lands: the request
+  gets 409 `{ code: 'memory_cleared' }`, a native turn's tool gets
+  `memory_cleared`, and a trigger skips that agent. Someone who installs the
+  agent afterwards authenticates after the pass, so their writes land and
+  clear the tombstone. A normal uninstall never sets `memoryClearedAt`, so an
+  agent's memory still survives uninstall and reinstall. A tombstone is not
+  memory: the pass, `identitiesWithMemoryInstalledBy`, `GET /memory` (which
+  answers as for an identity with no memory), the shared-memory read, the
+  public profile and the owner's memory view all skip it, and a tombstone
+  alone never makes the pass run again. Because a write can still land
+  between the read and the tombstone, the settle loop stays: the pass marks
+  itself done (`memoryCheckedAt`) only on a round that finds nothing to clear
+  at least the solo-pod settle time (`soloPodSettle`) after the last round
+  that cleared something, found such a write, or first ran
+  (`memoryCleanAt`). Such a write is judged again and cleared, which starts
+  that wait over. The person's own
   delete request doesn't run the pass: it waits for the pods, which are usually still waiting then. The deletion screen says so: "If
   we can tell an agent only ever worked with you, it loses the memory Commonly
   keeps for it." Runtime-side files, such as a runtime's own `MEMORY.md` or
@@ -378,7 +410,14 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   (`POD_LIST_ROLLOUT_MARGIN_MS`), so an identity created while older replicas
   were still serving reads as from before the ledger and keeps its memory. A
   rollback past the ledger isn't covered: roll back past it only with the
-  memory pass in mind.
+  memory pass in mind. The write fence compares times taken on different
+  servers. The pass's time comes minutes after the pause, since it waits for
+  pods to settle, so ordinary clock skew is far smaller, but skew of minutes
+  between two backend pods isn't covered. It fences only the keys the pass
+  knows: a writer that uses a name or instance spelling that no install row,
+  bot row or alias list carries isn't fenced. A request that stamped its time
+  before someone else's install existed, and then read that new install as
+  active, is refused although it was theirs; it gets 409 and can retry.
 
 ## Failures and retries
 

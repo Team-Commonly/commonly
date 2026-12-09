@@ -22,6 +22,8 @@ import { installersOf, identitiesInstalledBy } from '../repositories/agentInstal
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { NOT_A_TOMBSTONE } = require('../models/AgentMemory');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
@@ -74,8 +76,12 @@ const timeOf = (value: unknown): number => {
 
 type MemoryRow = {
   _id?: unknown;
+  agentName?: unknown;
+  instanceId?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  revision?: unknown;
+  lastSeenRevision?: unknown;
   sections?: {
     system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
     cycles?: { entries?: { podId?: unknown }[] };
@@ -85,7 +91,7 @@ type MemoryRow = {
 /** The verdict, and the memory records it was reached on, as they were read. */
 const judge = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
-): Promise<MemoryVerdict & { memories: MemoryRow[] }> => {
+): Promise<MemoryVerdict & { memories: MemoryRow[]; keys: AgentIdentity[] }> => {
   const instanceId = identity.instanceId || 'default';
   const names = namesOf(identity.agentName);
   const person = String(personId);
@@ -102,18 +108,31 @@ const judge = async (
   // lands after this read, where the delete can't match it. Read the other
   // way round, their write could land between the two reads and be deleted
   // as the leaving person's.
-  const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+  // A tombstone (F799) is not memory: it names no pod and dates nothing.
+  const memories = await (AgentMemory.find({
+    agentName: { $in: names }, ...instanceFilter(instanceId), ...NOT_A_TOMBSTONE,
+  })
     .collation(IDENTITY_COLLATION)
-    .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+    .select('_id agentName instanceId createdAt updatedAt revision lastSeenRevision '
+      + 'sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
     .lean() as Promise<MemoryRow[]>);
   const [ledger, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
     AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
-      .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
-        { podId?: unknown; installedBy?: unknown; createdAt?: unknown }[]>,
+      .collation(IDENTITY_COLLATION).select('podId installedBy createdAt instanceId').lean() as Promise<
+        { podId?: unknown; installedBy?: unknown; createdAt?: unknown; instanceId?: unknown }[]>,
     User.find({ isBot: true, 'botMetadata.agentName': { $in: names }, ...botInstanceFilter(instanceId) })
-      .collation(IDENTITY_COLLATION).select('createdAt').lean() as Promise<{ createdAt?: unknown }[]>,
+      .collation(IDENTITY_COLLATION).select('createdAt botMetadata.instanceId').lean() as Promise<
+        { createdAt?: unknown; botMetadata?: { instanceId?: unknown } }[]>,
   ]);
+  // Every exact key a writer could use for this identity: each name, with each
+  // spelling of the instance the identity, its install rows and its bot rows
+  // carry. Writers store the name lowercased and the instance as given, with
+  // 'default' for none.
+  const instances = new Set<string>([instanceId, ...rows.map((row) => row.instanceId),
+    ...bots.map((bot) => bot.botMetadata?.instanceId)]
+    .map((id) => (isDefaultInstance(id) && !String(id ?? '').trim() ? 'default' : String(id))));
+  const keys = names.flatMap((agentName) => [...instances].map((id) => ({ agentName, instanceId: id })));
 
   // Who installed it. An install row naming someone else proves it, ledger
   // or not; only the ledger can show that nobody else ever did.
@@ -157,9 +176,9 @@ const judge = async (
     else if (verdict === 'gone') block('a pod that is gone');
   }
 
-  if (!blockers.length) return { verdict: 'goes', blockers, memories };
+  if (!blockers.length) return { verdict: 'goes', blockers, memories, keys };
   const stays = blockers.some((kind) => (STAYS_BECAUSE as readonly string[]).includes(kind));
-  return { verdict: stays ? 'stays' : 'unclear', blockers, memories };
+  return { verdict: stays ? 'stays' : 'unclear', blockers, memories, keys };
 };
 
 /** Whether this identity's memory goes with `personId`'s account. Read-only. */
@@ -171,38 +190,94 @@ export const memoryVerdict = async (
 };
 
 /**
- * What deleteMemoryThatGoes did: deleted every memory record the identity
- * has, kept them (the verdict isn't 'goes'), or deleted what it judged and
- * found a record written since, which it leaves for another look.
+ * What deleteMemoryThatGoes did: cleared every memory record the identity
+ * has ('deleted'), kept them (the verdict isn't 'goes'), cleared what it
+ * judged and found a record written since, which it leaves for another look
+ * ('changed'), or found no memory to clear ('none').
  */
-export type MemoryOutcome = 'deleted' | 'kept' | 'changed';
+export type MemoryOutcome = 'deleted' | 'kept' | 'changed' | 'none';
+
+const isDuplicateKey = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 11000;
 
 /**
- * Deletes the identity's memory when the verdict is 'goes'. Only the records
- * as judged go: one written after the read (a later updatedAt, or a record
- * that's new) stays, and the outcome says so, so the caller can judge again.
+ * Clears the identity's memory when the verdict is 'goes', by leaving a
+ * tombstone (F799): the record keeps its key and loses its content, and says
+ * when it was cleared (memoryClearedAt), stamped before the memory was read.
+ * Every write into memory is fenced on it (agentMemoryService.fencedMemoryWrite):
+ * one authorized before then is refused, so a write that was already past its
+ * auth check when the person's runtimes were paused can't put the memory back.
+ *
+ * Only the records as judged are cleared: one written after the read (a later
+ * updatedAt, or a record that's new) stays, and the outcome says so, so the
+ * caller can judge again. Every key a writer could use for the identity that
+ * has no record gets a tombstone too, so a first write is fenced as well.
  */
 export const deleteMemoryThatGoes = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
 ): Promise<MemoryOutcome> => {
-  const { verdict, memories } = await judge(identity, personId, podCheck);
+  // Before the read: a writer that read an active install did so before the
+  // pass saw none, so its authorization is older than this.
+  const clearedAt = new Date();
+  const { verdict, memories, keys } = await judge(identity, personId, podCheck);
   if (verdict !== 'goes') return 'kept';
   // A record without a stored updatedAt can't be matched as read; it stays.
   if (memories.some((memory) => !(memory.updatedAt instanceof Date))) return 'kept';
-  const asJudged = memories.map((memory) => ({ _id: memory._id, updatedAt: memory.updatedAt }));
-  if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
+  let cleared = 0;
+  for (const memory of memories) {
+    // The raw collection: the tombstone is written as given, with no schema
+    // defaults (content) and the key exactly as stored.
+    // The revision counters keep rising: a late ack's $max carries at most the
+    // old revision, so it stays below this one, and the next installer's
+    // system exchange increments from here, so their memory cue still shows.
+    const revision = Number.isFinite(memory.revision) ? Number(memory.revision) : 0;
+    const lastSeenRevision = Number.isFinite(memory.lastSeenRevision) ? Number(memory.lastSeenRevision) : 0;
+    // eslint-disable-next-line no-await-in-loop
+    const { modifiedCount } = await AgentMemory.collection.replaceOne(
+      { _id: memory._id, updatedAt: memory.updatedAt },
+      {
+        agentName: memory.agentName,
+        ...(memory.instanceId !== undefined ? { instanceId: memory.instanceId } : {}),
+        revision: revision + 1,
+        lastSeenRevision,
+        memoryClearedAt: clearedAt,
+        memoryTombstone: true,
+        ...(memory.createdAt instanceof Date ? { createdAt: memory.createdAt } : {}),
+        updatedAt: new Date(),
+      },
+    );
+    cleared += modifiedCount;
+  }
+  for (const key of keys) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await AgentMemory.collection.updateOne(key, {
+        $setOnInsert: {
+          revision: 0,
+          lastSeenRevision: 0,
+          memoryClearedAt: clearedAt,
+          memoryTombstone: true,
+          createdAt: clearedAt,
+          updatedAt: clearedAt,
+        },
+      }, { upsert: true });
+    } catch (error) {
+      // A writer's first record got there first: the check below finds it.
+      if (!isDuplicateKey(error)) throw error;
+    }
+  }
   const left = await AgentMemory.exists({
     agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),
+    ...NOT_A_TOMBSTONE,
   }).collation(IDENTITY_COLLATION);
-  return left ? 'changed' : 'deleted';
+  if (left) return 'changed';
+  return cleared ? 'deleted' : 'none';
 };
 
 /**
- * The identities a person installed that have memory to lose: every identity
- * an install row (any status) or the ledger names them for, with a memory
- * record.
+ * Every identity a person installed: each one an install row (any status) or
+ * the ledger names them for, memory or not.
  */
-export const identitiesWithMemoryInstalledBy = async (personId: string): Promise<AgentIdentity[]> => {
+export const identitiesInstalledByPerson = async (personId: string): Promise<AgentIdentity[]> => {
   const rows = await AgentInstallation.find({ installedBy: personId }).select('agentName instanceId').lean() as
     { agentName?: string; instanceId?: string | null }[];
   const fromLedger = await identitiesInstalledBy(personId);
@@ -218,11 +293,20 @@ export const identitiesWithMemoryInstalledBy = async (personId: string): Promise
     };
     found.set(`${identity.agentName}:${identity.instanceId.toLowerCase()}`, identity);
   });
+  return [...found.values()];
+};
+
+/**
+ * The identities a person installed that have memory to lose: those of
+ * identitiesInstalledByPerson with a memory record. A tombstone (F799) is not
+ * one.
+ */
+export const identitiesWithMemoryInstalledBy = async (personId: string): Promise<AgentIdentity[]> => {
   const withMemory: AgentIdentity[] = [];
-  for (const identity of found.values()) {
+  for (const identity of await identitiesInstalledByPerson(personId)) {
     // eslint-disable-next-line no-await-in-loop
     const exists = await AgentMemory.exists({
-      agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId),
+      agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId), ...NOT_A_TOMBSTONE,
     }).collation(IDENTITY_COLLATION);
     if (exists) withMemory.push(identity);
   }

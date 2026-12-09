@@ -473,6 +473,8 @@ describe('nativeRuntimeService — hosted installs on the native engine', () => 
     expect(result.status).toBe('succeeded');
     expect(appendLongTermMemory).toHaveBeenCalledWith({
       agentName: 'maya-agent', instanceId: 'default', content: 'hosted note',
+      // F799: the turn's memory writes are fenced on when it was authorized.
+      authAt: expect.any(Date),
     });
     expect(AgentMemory.findOneAndUpdate).not.toHaveBeenCalled();
   });

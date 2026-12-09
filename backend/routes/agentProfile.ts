@@ -203,7 +203,8 @@ router.get('/:agentName/:instanceId?', async (req: Req, res: Res) => {
     // than public identity. The owner/admin memory view keeps the exact section.
     let lastAgentWrite: ReturnType<typeof coarsenAgentMemoryWrite> = null;
     let memoryEntryCount = 0;
-    const memRecord = await AgentMemory.findOne({ agentName, instanceId })
+    // A tombstone (F799) is no memory: `has` stays false.
+    const memRecord = await AgentMemory.findOne({ agentName, instanceId, ...AgentMemory.NOT_A_TOMBSTONE })
       .select('sections')
       .lean();
     if (memRecord) {

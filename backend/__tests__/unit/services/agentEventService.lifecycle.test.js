@@ -51,6 +51,8 @@ jest.mock('../../../models/Task', () => ({
 
 jest.mock('../../../services/agentMemoryService', () => ({
   buildMemoryDigestBundle: jest.fn(() => ({})),
+  // F799: the native routing read stamps when it found the installation.
+  stampMemoryAuthAt: (installation) => installation,
 }));
 
 jest.mock('../../../models/AgentRegistry', () => ({

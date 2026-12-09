@@ -14,7 +14,7 @@ import mongoose from 'mongoose';
 
 import Pod from '../models/Pod';
 import User from '../models/User';
-import { appendSystemExchange, truncateTakeaway } from './agentMemoryService';
+import { appendSystemExchange, isMemoryCleared, truncateTakeaway } from './agentMemoryService';
 import { resolveAssigneeAgent } from './taskAssigneeService';
 
 interface AgentMember {
@@ -87,6 +87,25 @@ async function resolveAgentMembers(podId: string): Promise<{
     .filter((a) => a.agentName);
 
   return { podType: pod.type, podName: pod.name, agents };
+}
+
+// F799: each trigger takes its start (authAt) before it resolves whose memory
+// to write. An agent whose memory was cleared after that (an account
+// deletion's memory pass) gets nothing: the fence refuses the write, and that
+// is the intended outcome, not a dropped append.
+async function appendUnlessCleared(
+  args: Parameters<typeof appendSystemExchange>[0],
+): Promise<Awaited<ReturnType<typeof appendSystemExchange>> | 'cleared'> {
+  try {
+    return await appendSystemExchange(args);
+  } catch (err) {
+    if (!isMemoryCleared(err)) throw err;
+    console.info(
+      `[system-exchange] not written: memory cleared since the trigger started kind=${args.kind} `
+      + `agentName=${args.agentName} instanceId=${args.instanceId}`,
+    );
+    return 'cleared';
+  }
 }
 
 // Build a human-readable surfaceLabel for an entry. Format mirrors the design
@@ -172,6 +191,7 @@ export async function findPreviousNonSilentMessage(podId: string, senderUserId: 
 // Splitting into two kinds was an alternative; keeping one kind + role-shaped
 // takeaway lets the digest builder render uniformly without a kind-table.
 export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs): Promise<void> {
+  const authAt = new Date();
   const { podId, senderAgentName, senderInstanceId, ts = new Date() } = args;
   try {
     if (!podId || typeof podId !== 'string' || !mongoose.isValidObjectId(podId)) return;
@@ -235,7 +255,7 @@ export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs)
       const takeaway = isSpeaker
         ? speakerTakeaway
         : truncateTakeaway(`@${speakerLabel}: ${speakerTakeaway}`);
-      const result = await appendSystemExchange({
+      const result = await appendUnlessCleared({
         agentName: a.agentName,
         instanceId: a.instanceId,
         kind: 'agent-dm-conclusion',
@@ -244,6 +264,7 @@ export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs)
         peers,
         takeaway,
         ts,
+        authAt,
       });
       // appendSystemExchange returns null (it does NOT throw) on a rejected
       // input (missing identity, unknown kind, bad surfacePodId). A null here
@@ -275,6 +296,7 @@ interface RecordAgentDmLoopTripArgs {
 // describing the trip. The guard itself is in agentMentionService; this hook
 // runs alongside the existing console.warn.
 export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Promise<void> {
+  const authAt = new Date();
   const { podId, ts = new Date() } = args;
   try {
     if (!podId || typeof podId !== 'string' || !mongoose.isValidObjectId(podId)) return;
@@ -304,7 +326,7 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
       const peers = agents
         .filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId))
         .map((p) => p.instanceId);
-      const result = await appendSystemExchange({
+      const result = await appendUnlessCleared({
         agentName: a.agentName,
         instanceId: a.instanceId,
         kind: 'agent-dm-loop-trip',
@@ -314,6 +336,7 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
         takeaway,
         ts,
         dedupeWindowMs: LOOP_TRIP_DEDUPE_WINDOW_MS,
+        authAt,
       });
       if (result === null) {
         console.error(
@@ -346,6 +369,7 @@ interface RecordTaskCompletedArgs {
 // the assignee gets the entry. Takeaway format: "<title> → <prUrl|status>",
 // head-truncated to 280 chars.
 export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promise<void> {
+  const authAt = new Date();
   const {
     podId,
     assignee,
@@ -374,7 +398,7 @@ export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promis
       : '';
     const takeaway = truncateTakeaway(`${titlePart}${tailPart}`);
 
-    const result = await appendSystemExchange({
+    const result = await appendUnlessCleared({
       agentName: assigneeLower,
       instanceId,
       kind: 'task-completed',
@@ -383,6 +407,7 @@ export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promis
       peers: [],
       takeaway,
       ts,
+      authAt,
     });
     if (result === null) {
       console.error(

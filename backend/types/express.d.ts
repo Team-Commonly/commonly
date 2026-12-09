@@ -32,6 +32,9 @@ declare global {
       agentInstallation?: IAgentInstallationRegistry | null;
       agentInstallations?: IAgentInstallationRegistry[];
       agentAuthorizedPodIds?: string[];
+      // F799: when agentRuntimeAuth began, before any read that authorized
+      // the request. The memory write fence compares it with memoryClearedAt.
+      agentAuthAt?: Date;
 
       // Set by appAuth.js
       appInstallation?: IAppInstallation;

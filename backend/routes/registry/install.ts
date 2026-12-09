@@ -198,6 +198,9 @@ installRouter.get('/install/memory-handoff', installRateLimit, auth, (_req: any,
 // exists already. Its instanceId is the row's, and losing a race to its own
 // double click answers the route's refusal, not install's 400 or a 500.
 const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Record<string, unknown> }) => {
+  // F799: before any read that authorizes the install; the memory hand-off is
+  // refused if the target's memory was cleared after it.
+  const requestStartedAt = new Date();
   let handoffRegistryClaim: { id: unknown; agentName: string; userId: unknown; version: number } | null = null;
   let handoffFinished = false;
   try {
@@ -506,6 +509,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       return copyInstallHandoffMemory({
         source: req.body.memoryFrom, agentName: safeAgentName, instanceId: normalizedInstanceId,
         userId, registryOwner: agent.publisher?.userId, runtime: normalizeConfigMap(config)?.runtime,
+        authAt: requestStartedAt,
       });
     };
 

@@ -73,7 +73,7 @@ import {
   availableByoHandoffName,
   type ByoHandoffAdapter,
 } from './byoHandoffService';
-import { appendLongTermMemory } from './agentMemoryService';
+import { appendLongTermMemory, isMemoryCleared, memoryAuthAtFor } from './agentMemoryService';
 import { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } from './cloudRuntimeOwnership';
 
 // --- public surface --------------------------------------------------------
@@ -1101,6 +1101,12 @@ interface DispatchContext {
   /** F786: a full read of the pod's MEMORY.md that passed the guard in this turn. */
   podMemoryReadPassed?: string;
   /**
+   * F799: when this turn's memory writes were authorized: the earlier of the
+   * installation's read and the turn's start. A write is refused if the
+   * memory was cleared after it.
+   */
+  memoryAuthAt?: Date;
+  /**
    * The agent's own bot User id, the author id its pod posts carry. Null until
    * resolved, and null when it cannot be: then no pod message gives an address.
    */
@@ -1520,11 +1526,23 @@ export async function dispatchTool(
         if (!content) {
           return { content: { ok: false, error: 'content is required' }, error: 'missing_content' };
         }
-        await appendLongTermMemory({
-          agentName: ctx.agentName,
-          instanceId: ctx.instanceId,
-          content,
-        });
+        try {
+          await appendLongTermMemory({
+            agentName: ctx.agentName,
+            instanceId: ctx.instanceId,
+            content,
+            authAt: ctx.memoryAuthAt,
+          });
+        } catch (err) {
+          // F799: cleared after this turn was authorized; nothing was written.
+          if (isMemoryCleared(err)) {
+            return {
+              content: { ok: false, written: false, reason: 'memory_cleared' },
+              error: 'memory_cleared',
+            };
+          }
+          throw err;
+        }
         return { content: { ok: true, written: true } };
       }
 
@@ -2724,6 +2742,11 @@ export async function runAgent(
   installation: any,
   trigger: NativeRunTrigger,
 ): Promise<NativeRunResult> {
+  // F799: the turn's memory writes are authorized as of the earlier of this
+  // and the read that found its installation active (memoryAuthAtFor).
+  const turnStartedAt = new Date();
+  const installationReadAt = memoryAuthAtFor(installation);
+  const memoryAuthAt = installationReadAt && installationReadAt < turnStartedAt ? installationReadAt : turnStartedAt;
   // Preconditions — never throw; callers fire-and-forget.
   if (!installation || !installation.podId || !installation.agentName) {
     return failedResult('', 'config', 'installation missing podId or agentName');
@@ -3227,6 +3250,7 @@ export async function runAgent(
       : undefined,
     ownUserId: null,
     givenAddresses: new GivenAddresses(),
+    memoryAuthAt,
     answeringMessageId: claimMessageId || undefined,
     greetedUserId: triggerType === 'first_contact'
       ? String((trigger.payload as { userId?: unknown } | null)?.userId || '') || undefined

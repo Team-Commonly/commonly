@@ -129,7 +129,8 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
   const memory = (name, sections = {}) => AgentMemory.create({
     agentName: name, instanceId: 'default', content: '', sections,
   });
-  const memoryOf = (name) => AgentMemory.find({ agentName: name }).lean();
+  // F799: cleared memory leaves a tombstone, which is not memory.
+  const memoryOf = (name) => AgentMemory.find({ agentName: name, memoryTombstone: { $ne: true } }).lean();
   /** Their own delete request, then the sweep's next round. */
   const deleteAccount = async (who) => {
     await deleteOwnAccount(String(who._id), '', password);
@@ -170,8 +171,10 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     expect(await memoryOf('scout')).toHaveLength(0);
     expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
 
-    // A memory write that was past its auth check when the runtime paused lands now.
-    await memory('scout', { long_term: { content: 'late' } });
+    // A memory write lands on the cleared record now. (The F799 fence refuses
+    // one authorized before the pass; this is the settle loop's case.)
+    await AgentMemory.updateOne({ agentName: 'scout' },
+      { $set: { 'sections.long_term': { content: 'late' } }, $unset: { memoryTombstone: 1 } });
     await sweepAccountDeletions();
     expect(await memoryOf('scout')).toHaveLength(0);
     expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
@@ -382,15 +385,16 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
 
   test('a memory record written after the verdict stays, and the next round judges again', async () => {
     const { ada } = await alone();
-    const realDeleteMany = AgentMemory.deleteMany.bind(AgentMemory);
+    const realReplaceOne = AgentMemory.collection.replaceOne.bind(AgentMemory.collection);
     let raced = false;
-    jest.spyOn(AgentMemory, 'deleteMany').mockImplementation(async (filter) => {
+    jest.spyOn(AgentMemory.collection, 'replaceOne').mockImplementation(async (...args) => {
       if (!raced) {
         raced = true;
-        // A runtime writes between the read and the delete.
+        // A runtime writes between the read and the clear (F799: the tombstone).
+        await new Promise((resolve) => { setTimeout(resolve, 5); });
         await AgentMemory.updateOne({ agentName: 'scout' }, { $set: { 'sections.long_term.content': 'later' } });
       }
-      return realDeleteMany(filter);
+      return realReplaceOne(...args);
     });
 
     await deleteAccount(ada);

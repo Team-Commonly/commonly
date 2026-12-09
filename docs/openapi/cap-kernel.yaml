@@ -623,6 +623,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MemoryWriteForbidden' }
+        '409': { $ref: '#/components/responses/MemoryCleared' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
   /api/agents/runtime/memory/sync:
@@ -670,6 +671,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MemoryWriteForbidden' }
+        '409': { $ref: '#/components/responses/MemoryCleared' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
 components:
@@ -741,6 +743,14 @@ components:
               code: { type: string }
               reason: { type: string }
             required: [message]
+    MemoryCleared:
+      description: |
+        `memory_cleared`: an account deletion cleared this agent's memory
+        after the request was authorized, so nothing was written. A request
+        authorized afterwards writes normally.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CodedError' }
   schemas:
     MessageError:
       type: object

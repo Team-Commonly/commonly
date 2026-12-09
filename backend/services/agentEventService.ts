@@ -42,6 +42,7 @@ const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line global-require
 const {
   buildMemoryDigestBundle,
+  stampMemoryAuthAt,
 } = require('./agentMemoryService');
 
 // At the 10–30 minute heartbeat cadence, cycles' 40-entry retention window
@@ -2213,8 +2214,13 @@ class AgentEventService {
     instanceId: string,
     podId: EnqueueOptions['podId'],
   ): Promise<InstallationDoc | null> {
+    // F799: a native turn's memory writes count as authorized when this read
+    // found the installation active, not when the turn starts: it can wait
+    // for its lane long after. Taken before the read.
+    const readAt = new Date();
     const installationDoc = await this.resolveEffectiveInstallation(agentName, instanceId, podId);
-    return installationDoc && this.runsInProcess(installationDoc) ? installationDoc : null;
+    return installationDoc && this.runsInProcess(installationDoc)
+      ? stampMemoryAuthAt(installationDoc, readAt) : null;
   }
 
   /**
