@@ -193,12 +193,21 @@ const setupFailure = (version, model, step, error) => Object.assign(
 
 /**
  * The model catalog a seat's Codex cached in its home (`models_cache.json`),
- * as its `models` list, or null when there is none to read: no file, one that
- * isn't JSON, or one with no list. Codex fetches a fresh catalog then, as it
- * would for a seat that never had one. Only `models` is kept; the file's other
- * fields (the account it was fetched for among them) are never copied.
+ * as its `models` list, or null when there is none it would run on: no file,
+ * one that isn't JSON or has no list, one another Codex version wrote, or one
+ * that lists no model. The dry turn then runs on Codex's own catalog. Only
+ * `models` is kept; the file's other fields (the account it was fetched for
+ * among them) are never copied.
+ *
+ * The dry turn hands the list over whole (`model_catalog_json`), which stands
+ * in for Codex's own catalog, so only a cache Codex itself would run on alone
+ * is read (codex-rs/models-manager, 0.162.1). Codex skips a cache another
+ * version wrote (cache.rs) and fetches again. A fetched list replaces its own
+ * catalog only when it lists a model; otherwise it adds to it
+ * (manager.rs, apply_remote_models). An empty list, which `model_catalog_json`
+ * refuses outright, would fail every dry turn.
  */
-export const readSeatModelCatalog = async (codexHome) => {
+export const readSeatModelCatalog = async (codexHome, { version = null } = {}) => {
   if (!codexHome) return null;
   let text;
   try {
@@ -206,12 +215,18 @@ export const readSeatModelCatalog = async (codexHome) => {
   } catch {
     return null;
   }
+  let cached;
   try {
-    const models = JSON.parse(text)?.models;
-    return Array.isArray(models) ? models : null;
+    cached = JSON.parse(text);
   } catch {
     return null;
   }
+  const models = cached?.models;
+  if (!Array.isArray(models) || !models.some((model) => model?.visibility === 'list')) return null;
+  // Codex compares its version without a pre-release part (client_version_to_whole).
+  const whole = typeof version === 'string' ? version.split(/[-+]/)[0] : null;
+  if (whole && cached.client_version !== whole) return null;
+  return models;
 };
 
 const catalogHash = (models) => (models

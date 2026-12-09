@@ -2732,7 +2732,9 @@ const codexAdapter = {
         // key (the proxy route, or an API-key auth.json) runs on Codex's own,
         // since that route ignores a fetched catalog.
         const onSignIn = !route && await codexAuthKind(operatorCodexHome(ctx), routeEnv) !== 'apikey';
-        const catalog = onSignIn ? await readSeatModelCatalog(await seatCatalogHome(ctx)) : null;
+        const catalog = onSignIn
+          ? await readSeatModelCatalog(await seatCatalogHome(ctx), { version: codexVersion })
+          : null;
         await (ctx._checkOfferedTools || checkOfferedTools)({
           version: codexVersion,
           model: seatModel,

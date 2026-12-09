@@ -2052,8 +2052,8 @@ describe('codex adapter — the public Codex home on Linux', () => {
   test('a seat\'s first turn after the move is checked with the catalog its old home cached', async () => {
     const first = await publicSpawn(fakeHome, { platform: 'darwin', cwd: project });
     const legacy = first[0].opts.env.CODEX_HOME;
-    const models = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
-    await writeFile(join(legacy, 'models_cache.json'), JSON.stringify({ models }));
+    const models = [{ slug: 'gpt-5.5', visibility: 'list', tool_mode: 'code_mode_only' }];
+    await writeFile(join(legacy, 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models }));
     await mkdir(join(fakeHome, '.codex'), { recursive: true });
     await writeFile(join(fakeHome, '.codex', 'auth.json'), '{"tokens":{"id_token":"x"}}');
     const signIn = { CODEX_API_KEY: '', CODEX_ACCESS_TOKEN: '' };
@@ -2066,8 +2066,8 @@ describe('codex adapter — the public Codex home on Linux', () => {
     expect(existsSync(join(home, 'models_cache.json'))).toBe(true);
 
     // From then on, the moved home's own catalog.
-    const moved = [{ slug: 'gpt-5.5', tool_mode: 'code_mode' }];
-    await writeFile(join(home, 'models_cache.json'), JSON.stringify({ models: moved }));
+    const moved = [{ slug: 'gpt-5.5', visibility: 'list', tool_mode: 'code_mode' }];
+    await writeFile(join(home, 'models_cache.json'), JSON.stringify({ client_version: '0.162.1', models: moved }));
     await publicSpawn(fakeHome, { cwd: project, env: signIn, extra: { _checkOfferedTools: check } });
     expect(check.mock.calls[1][0].catalog).toEqual(moved);
   });
@@ -3035,7 +3035,7 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
 
   // F791: a seat signed in with ChatGPT runs on the catalog its Codex cached.
   describe('the model catalog', () => {
-    const models = [{ slug: 'gpt-5.5', tool_mode: 'code_mode_only' }];
+    const models = [{ slug: 'gpt-5.5', visibility: 'list', tool_mode: 'code_mode_only' }];
     const signIn = () => writeFile(join(root, 'operator', 'auth.json'), '{"tokens":{"id_token":"x"}}', 'utf8');
     const cache = async () => {
       await mkdir(join(root, 'public'), { recursive: true });
@@ -3053,6 +3053,16 @@ describe('codex adapter — the check of the tools a public seat is offered', ()
       expect(check).toHaveBeenCalledWith(expect.objectContaining({
         catalog: models, sandboxMode: 'workspace', effort: null,
       }));
+    });
+
+    test('a catalog another Codex version cached is not the one this seat runs on', async () => {
+      await signIn();
+      await mkdir(join(root, 'public'), { recursive: true });
+      await writeFile(join(root, 'public', 'models_cache.json'), JSON.stringify({ client_version: '0.161.0', models }), 'utf8');
+      const { impl } = makeSpawnImpl({ outputContents: 'ok' });
+      const check = jest.fn(async () => {});
+      await seat(check, { impl });
+      expect(check.mock.calls[0][0].catalog).toBeNull();
     });
 
     test.each([

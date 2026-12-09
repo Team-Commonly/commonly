@@ -359,12 +359,16 @@ describe('readSeatModelCatalog', () => {
     await rm(home, { recursive: true, force: true });
   });
 
+  const listed = { slug: 'gpt-6.1-sol', visibility: 'list', experimental_supported_tools: ['clock'] };
+  const hidden = { slug: 'codex-auto-review', visibility: 'hide' };
+  const cache = (fields) => writeFile(join(home, 'models_cache.json'), JSON.stringify({
+    fetched_at: '2026-12-09T00:00:00Z', etag: '"e"', client_version: '0.162.1', identity: { account: 'someone' }, ...fields,
+  }));
+
   test('reads the models list Codex cached, and nothing else from the file', async () => {
-    const models = [{ slug: 'gpt-6.1-sol', experimental_supported_tools: ['clock'] }];
-    await writeFile(join(home, 'models_cache.json'), JSON.stringify({
-      fetched_at: '2026-12-09T00:00:00Z', etag: '"e"', client_version: '0.162.1', identity: { account: 'someone' }, models,
-    }));
-    await expect(readSeatModelCatalog(home)).resolves.toEqual(models);
+    const models = [listed, hidden];
+    await cache({ models });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toEqual(models);
   });
 
   test.each([
@@ -374,6 +378,31 @@ describe('readSeatModelCatalog', () => {
   ])('%s is no catalog', async (_label, text) => {
     if (text !== null) await writeFile(join(home, 'models_cache.json'), text);
     await expect(readSeatModelCatalog(home)).resolves.toBeNull();
+  });
+
+  // Codex adds a list that lists no model to its own catalog, and the dry
+  // turn's override refuses an empty one before Codex sends anything.
+  test.each([
+    ['an empty list', []],
+    ['a list with no listed model', [hidden]],
+  ])('%s is no catalog', async (_label, models) => {
+    await cache({ models });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toBeNull();
+  });
+
+  // Codex skips a cache another version wrote, and fetches again.
+  test.each([
+    ['another version', '0.161.0', null],
+    ['the same version with a pre-release part', '0.162.1-alpha.2', [listed]],
+    ['no version to compare', null, [listed]],
+  ])('a seat on %s', async (_label, version, expected) => {
+    await cache({ models: [listed] });
+    await expect(readSeatModelCatalog(home, { version })).resolves.toEqual(expected);
+  });
+
+  test('a cache with no version is skipped when the seat\'s is known', async () => {
+    await cache({ models: [listed], client_version: undefined });
+    await expect(readSeatModelCatalog(home, { version: '0.162.1' })).resolves.toBeNull();
   });
 
   test('no home is no catalog', async () => {

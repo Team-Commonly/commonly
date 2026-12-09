@@ -143,7 +143,10 @@ describe('codex adapter — a public seat on a provider gateway', () => {
     const ctx = await publicSeat({ CODEX_API_KEY: REAL_KEY }, {
       _checkOfferedTools: check, _startProviderProxy: fakeProxy([]), _spawnImpl: impl,
     });
-    await writeFile(join(ctx._publicCodexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'claude-haiku-5-5' }] }), 'utf8');
+    // A cache a signed-in seat would be checked with (adapters.codex.test.mjs).
+    await writeFile(join(ctx._publicCodexHome, 'models_cache.json'), JSON.stringify({
+      client_version: '0.162.1', models: [{ slug: 'claude-haiku-5-5', visibility: 'list' }],
+    }), 'utf8');
     await codex.spawn('hello', ctx);
     expect(check).toHaveBeenCalledTimes(1);
     expect(check.mock.calls[0][0].catalog).toBeNull();
