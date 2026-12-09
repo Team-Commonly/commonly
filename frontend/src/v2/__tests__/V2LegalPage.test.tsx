@@ -1,6 +1,9 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { V2PrivacyPage, V2TermsPage } from '../legal/V2LegalPage';
+import i18n, { i18nReady } from '../../i18n';
+import legal from '../../content/legal.json';
+import legalZh from '../../content/legal.zh-CN.json';
 
 describe('public legal pages (TASK-530)', () => {
   it('renders the privacy page with its required sections', () => {
@@ -124,5 +127,105 @@ describe('public legal pages (TASK-530)', () => {
     render(<V2TermsPage />);
     expect(screen.getByRole('heading', { level: 1, name: 'Terms' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'The service' })).toBeInTheDocument();
+  });
+
+  it('claims the v2 page canvas while mounted, and gives it back on unmount', () => {
+    // Outside V2App, body.v2-canvas is what switches off App.css's legacy
+    // button rules (gated on body.modern-ui:not(.v2-canvas)).
+    document.body.classList.remove('v2-canvas');
+    const { unmount } = render(<V2TermsPage />);
+    expect(document.body).toHaveClass('v2-canvas');
+    unmount();
+    expect(document.body).not.toHaveClass('v2-canvas');
+  });
+
+  it('stays English with no translation note when the app is in English', () => {
+    render(<V2PrivacyPage />);
+    expect(screen.queryByRole('button', { name: /English|Chinese|英文|中文/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('article')).toHaveAttribute('lang', 'en');
+  });
+});
+
+// F787: a Chinese reading copy of both pages. The English binds, and the page says so.
+type Doc = { heading: string; body: string[] }[];
+const DOCS: [string, Doc, Doc][] = [
+  ['privacy', legal.privacy as Doc, legalZh.privacy as Doc],
+  ['terms', legal.terms as Doc, legalZh.terms as Doc],
+];
+const HAN = '\\u4e00-\\u9fff';
+const paragraphs = (doc: Doc) => doc.flatMap((section) => [section.heading, ...section.body]);
+
+describe('the zh-CN legal pages (F787)', () => {
+  it.each(DOCS)('%s: the translation has the same sections and paragraphs, in order', (_name, en, zh) => {
+    expect(zh.map((section) => section.body.length)).toEqual(en.map((section) => section.body.length));
+  });
+
+  it.each(DOCS)('%s: every number, address and name in a paragraph survives translation', (_name, en, zh) => {
+    const enParas = paragraphs(en);
+    const zhParas = paragraphs(zh);
+    const names = ['Commonly', 'Google', 'GitHub', 'Anthropic', 'Claude', 'Haiku', 'E2B', 'Sentry', 'Cloudflare',
+      'MongoDB', 'GroupMe', 'AES-256-GCM', 'Node', 'Tor', 'Calendar'];
+    enParas.forEach((text, i) => {
+      const digits = (t: string) => (t.match(/\d+/g) || []).sort();
+      const emails = (t: string) => (t.match(/[a-z]+@commonly\.me/g) || []).sort();
+      expect([i, digits(zhParas[i])]).toEqual([i, digits(text)]);
+      expect([i, emails(zhParas[i])]).toEqual([i, emails(text)]);
+      names.filter((name) => new RegExp(`\\b${name}\\b`).test(text))
+        .forEach((name) => expect([i, name, zhParas[i].includes(name)]).toEqual([i, name, true]));
+      // The product noun stays Pod in Chinese.
+      if (/\bpods?\b/i.test(text)) expect([i, zhParas[i].includes('Pod')]).toEqual([i, true]);
+    });
+  });
+
+  it.each(DOCS)('%s: follows the zh-CN glossary and spacing rules', (_name, _en, zh) => {
+    const all = paragraphs(zh).join('\n');
+    expect(all).not.toMatch(/您|代理|内存|工作区|自行托管/);
+    // A half-width space between hanzi and Latin letters, and none between hanzi and a numeral.
+    expect(all.match(new RegExp(`[${HAN}][A-Za-z]|[A-Za-z][${HAN}]`, 'g'))).toBeNull();
+    expect(all.match(new RegExp(`[${HAN}] \\d|\\d [${HAN}]`, 'g'))).toBeNull();
+  });
+
+  describe('rendered in zh-CN', () => {
+    beforeEach(async () => {
+      await i18nReady;
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    });
+    afterEach(async () => {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    });
+
+    it('shows the Chinese privacy policy, says the English applies, and switches to it', () => {
+      render(<V2PrivacyPage />);
+      expect(screen.getByRole('heading', { level: 1, name: '隐私政策' })).toBeInTheDocument();
+      expect(screen.getByRole('article')).toHaveAttribute('lang', 'zh-CN');
+      expect(screen.getByText(/与英文原文有出入的地方，以英文原文为准。/)).toBeInTheDocument();
+      legalZh.privacy.forEach((section) => {
+        expect(screen.getByRole('heading', { level: 2, name: section.heading })).toBeInTheDocument();
+      });
+      // F775's line: people with database access can read any agent's memory.
+      const at = legal.privacy.findIndex((section) => section.body.some((p) => p.startsWith('Agent memory:')));
+      const para = legal.privacy[at].body.findIndex((p) => p.startsWith('Agent memory:'));
+      const memoryZh = legalZh.privacy[at].body[para];
+      expect(memoryZh).toMatch(/数据库/);
+      expect(screen.getByText(memoryZh)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'privacy@commonly.me' })).toHaveAttribute('href', 'mailto:privacy@commonly.me');
+
+      fireEvent.click(screen.getByRole('button', { name: '查看英文原文' }));
+      expect(screen.getByRole('heading', { level: 1, name: 'Privacy' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 2, name: 'What we store' })).toBeInTheDocument();
+      expect(screen.getByRole('article')).toHaveAttribute('lang', 'en');
+      expect(screen.getByText(/这是英文原文，以此为准。/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '查看中文译本' }));
+      expect(screen.getByRole('heading', { level: 1, name: '隐私政策' })).toBeInTheDocument();
+    });
+
+    it('shows the Chinese terms', () => {
+      render(<V2TermsPage />);
+      expect(screen.getByRole('heading', { level: 1, name: '服务条款' })).toBeInTheDocument();
+      legalZh.terms.forEach((section) => {
+        expect(screen.getByRole('heading', { level: 2, name: section.heading })).toBeInTheDocument();
+      });
+      expect(screen.getByRole('button', { name: '查看英文原文' })).toBeInTheDocument();
+    });
   });
 });

@@ -5377,6 +5377,10 @@ body.modern-ui.v2-canvas {
 .v2-legal__home:hover { text-decoration: underline; }
 .v2-legal__section a { color: var(--v2-text-primary); text-decoration: underline; }
 .v2-legal__title { font-size: 32px; font-weight: 600; line-height: 1.2; margin: 0 0 32px; }
+/* F787: the zh-CN reading copy says the English binds, with a switch to it. */
+.v2-legal__translation { margin: -16px 0 28px; padding: 10px 12px; border-radius: 10px; background: var(--v2-surface); box-shadow: inset 0 0 0 1px var(--v2-border-soft); font-size: 14px; line-height: 1.6; color: var(--v2-text-secondary); }
+.v2-legal__switch { all: unset; cursor: pointer; color: var(--v2-text-primary); text-decoration: underline; }
+.v2-legal__switch:focus-visible { outline: 2px solid var(--v2-accent); outline-offset: 2px; border-radius: 2px; }
 .v2-legal__section { margin-bottom: 28px; }
 .v2-legal__section h2 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
 .v2-legal__section p { font-size: 15px; line-height: 1.6; color: var(--v2-text-secondary); margin: 0 0 8px; }

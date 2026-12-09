@@ -1281,6 +1281,14 @@
     "turnUnavailable": "我现在没法回答，跟你的操作无关。请稍后再试。",
     "hostedModelFailed": "{{model}} 刚才没能回答。这条我没能回复完，这次不计入今天的轮数。你可以再问一次，或者换个问法。"
   },
+  "legal": {
+    "privacyTitle": "隐私政策",
+    "termsTitle": "服务条款",
+    "translationNote": "这是方便阅读的中文译本。与英文原文有出入的地方，以英文原文为准。",
+    "englishNote": "这是英文原文，以此为准。",
+    "readEnglish": "查看英文原文",
+    "readChinese": "查看中文译本"
+  },
   "landing": {
     "nav": {
       "primary": "主导航",

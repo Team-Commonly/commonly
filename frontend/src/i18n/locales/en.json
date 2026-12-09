@@ -1290,6 +1290,14 @@
     "turnUnavailable": "I can't answer right now, and it isn't anything you did. Please try again later.",
     "hostedModelFailed": "{{model}} could not answer just now. I couldn't finish a reply to this, and it didn't count against today's turns. You can ask again, or ask it a different way."
   },
+  "legal": {
+    "privacyTitle": "Privacy",
+    "termsTitle": "Terms",
+    "translationNote": "This is a Chinese translation to read by. Where it differs from the English, the English is what applies.",
+    "englishNote": "This is the English text, which is what applies.",
+    "readEnglish": "Read the English",
+    "readChinese": "Read the Chinese translation"
+  },
   "landing": {
     "nav": {
       "primary": "Primary",
