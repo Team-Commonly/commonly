@@ -18,9 +18,9 @@ model, effort and flags as the real turn, in a scratch folder.
 - **The model is a stub on loopback.** Codex gets an API key only the stub
   accepts, and proxy variables that point at the stub. The stub refuses
   `CONNECT`, the tunnel an HTTPS request to any other host takes. A plain HTTP
-  request through the proxy gets the stub's own reply when its path ends in
-  `/responses`, whatever host it names, and a 404 otherwise. Nothing leaves
-  the computer.
+  `POST` through the proxy gets the stub's own reply when its path ends in
+  `/responses`, whatever host it names; any other request gets a 404. Nothing
+  leaves the computer.
 - **The tools are read from the request.** The stub records the first request
   Codex sends and reads its tool list. On gpt-6 models, where most tools sit
   under `exec`, the stub asks `exec` once to list them.

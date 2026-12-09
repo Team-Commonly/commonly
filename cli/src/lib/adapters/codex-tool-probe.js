@@ -7,12 +7,14 @@
 // model, the adapter runs one dry turn through its own public spawn against a
 // model stub on loopback, and reads the tool list Codex sends. A name outside
 // the measured set refuses the seat's turns until it is measured, and the
-// refusal names the tool and the version. A release that offers the same tools
-// runs with no change here, whatever its version number.
+// refusal names the tool and the version. A release at or above the public
+// floor (PUBLIC_CODEX_MIN_VERSION) that offers the same tools runs with no
+// change here, whatever its version number.
 //
 // The dry turn uses an API key that only the stub accepts, so it measures the
-// API-key route. Proxy variables point at the stub too, which refuses any other
-// host Codex tries. Nothing leaves this computer. It has one MCP server, a stub
+// API-key route. Proxy variables point at the stub too: it refuses CONNECT, the
+// tunnel to any other host, and answers only a POST ending in /responses.
+// Nothing leaves this computer. It has one MCP server, a stub
 // with one tool, because every real seat has Commonly's and Codex adds built-ins
 // when a seat has any (tool_search, the MCP resource tools).
 
@@ -144,7 +146,7 @@ const startStub = async () => {
         : [done]);
     });
   });
-  // Anything Codex tries through the proxy variables is refused.
+  // A tunnel Codex opens through the proxy variables is refused.
   server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
   await new Promise((resolve, reject) => {
     server.once('error', reject);
