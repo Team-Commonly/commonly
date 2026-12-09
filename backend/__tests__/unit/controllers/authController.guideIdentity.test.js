@@ -170,13 +170,16 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
       process.env.LITELLM_BASE_URL = 'http://litellm.test';
       process.env.LITELLM_MASTER_KEY = 'k';
       // eslint-disable-next-line global-require
-      const { SCOUT_STARTS, SCOUT_HOSTED_START } = require('../../../config/native-agents/scout');
+      const { SCOUT_STARTS } = require('../../../config/native-agents/scout');
       await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1');
 
       const { starts } = mockPostMessage.mock.calls[0][0].payload;
       expect(starts[0]).toEqual({
         id: 'run-hosted',
-        label: SCOUT_HOSTED_START.label,
+        // The literal, not SCOUT_HOSTED_START.label: scout.ts:136 interpolates
+        // this text into Scout's prompt, so a rename here has to be a decision
+        // someone makes in both places, not a suite that follows the constant.
+        label: 'Run an agent here',
         href: '/v2/agents/byo?pod=pod-123&mode=hosted',
         action: 'run-hosted',
         caps: { agentsPerUser: 1, turnsPerDay: 30 },
