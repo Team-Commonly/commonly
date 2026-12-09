@@ -12,11 +12,17 @@ import {
   toHandBackView, type HandBackRecordWire, type V2DecisionCardData, type V2DecisionRuling, type V2HandBackView,
 } from './V2DecisionCard';
 import { MentionIdentityLabelsContext, MentionLabelsContext } from './V2MentionChip';
-import { buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap } from '../utils/mentionLabels';
+import {
+  agentMentionValues, buildAgentDisplayNames, useMentionIdentityLabelMap, useMentionLabelMap,
+} from '../utils/mentionLabels';
 import V2ThreadMessages, { ASK_START_ID, V2ThreadHistoryStatus } from './V2ThreadMessages';
 import { landOnMessage } from './V2MessageRow';
 import V2ThreadStarter from './V2ThreadStarter';
 import V2BringTeammate from './V2BringTeammate';
+import V2GuestAskHint from './V2GuestAskHint';
+import {
+  clearInviteJoined, guestAskTarget, joinedByInviteHere, viewerHasPosted, type GuestAskCandidate,
+} from '../utils/guestAskHint';
 import {
   isSoloHumanPod, teammateInviteMoment, type TeammateInviteMomentResult, type TeammateMomentTask,
 } from '../utils/teammateInviteMoment';
@@ -55,6 +61,7 @@ import { localizeRelativeTime } from '../utils/localizeRelativeTime';
 import {
   buildAgentUsername,
   isOpaqueInstanceToken,
+  rawAgentName,
   normalizeAgentSegment,
   slugifyAgentHandle,
 } from '../utils/threadAgentIdentity';
@@ -120,6 +127,12 @@ interface AgentStateRow {
   mcpOnly?: boolean;
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
   work?: unknown;
+  /** F781: whose turns this viewer's ask spends; only on an agent someone else installed. */
+  askCost?: {
+    kind: 'owner-turns' | 'own-setup'; owner?: string; approvesFirst?: boolean; approver?: string;
+    /** false: a mention pulled it in, so `owner` pays its turns but doesn't own it. */
+    ownsAgent?: boolean;
+  };
 }
 const REACH_IS_ACTIVE = new Set<AgentReachState>(['listening', 'reachable']);
 
@@ -964,10 +977,30 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     return () => { socket.off('agentWorkChanged', onWorkChanged); };
   }, [pod?._id, socket]);
 
+  // Each install's own row, by (agentName, instanceId), this pod's rows only.
+  // An install's reach is read here, never through a handle: a handle can
+  // route to a sibling install of the same agent.
+  const agentStateByInstall = useMemo(() => {
+    const map = new Map<string, AgentStateRow>();
+    if (!pod?._id || agentStatesPodId !== pod._id) return map;
+    agentStates.forEach((s) => {
+      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
+      if (agentName) map.set(`${agentName}:${String(s.instanceId || 'default').toLowerCase()}`, s);
+    });
+    return map;
+  }, [agentStates, agentStatesPodId, pod?._id]);
+  const installStateOf = useCallback((agent: (typeof agents)[number]) => agentStateByInstall.get(
+    `${rawAgentName(agent).toLowerCase()}:${String(agent.instanceId || 'default').toLowerCase()}`,
+  ), [agentStateByInstall]);
+
   // Lookup by every handle a mention could use: instanceId (what the
   // dropdown inserts for non-default instances) and agentName.
   const agentStateByHandle = useMemo(() => {
     const map = new Map<string, AgentStateRow>();
+    // F781: only this pod's rows. Moving pods keeps the last pod's rows until
+    // this pod's read lands (or for good, if it fails), and an agent of the
+    // same name there would show that pod's owner, approver or cost here.
+    if (!pod?._id || agentStatesPodId !== pod._id) return map;
     agentStates.forEach((s) => {
       // Defensive on shape: this surface promises "silence over a wrong
       // dot", and that must include a malformed payload. A backend
@@ -985,8 +1018,84 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         map.set(`${agentName}-default`.toLowerCase(), s);
       }
     });
+    // F781: and by the handles that route to it, which the composer inserts:
+    // a display-name slug (`@review-buddy` for a `claude` install). A slug
+    // another row already holds keeps it.
+    const podAgents = agents || [];
+    const installOf = (agentName: string, instanceId: string) => podAgents.find((one) => (
+      rawAgentName(one).toLowerCase() === agentName && String(one.instanceId || 'default').toLowerCase() === instanceId));
+    agentStates.forEach((s) => {
+      const agentName = typeof s?.agentName === 'string' ? s.agentName.toLowerCase() : '';
+      if (!agentName) return;
+      const agent = installOf(agentName, String(s.instanceId || 'default').toLowerCase());
+      const { value } = agent ? agentMentionValues(agent, podAgents) : { value: '' };
+      if (value && !map.has(value)) map.set(value, s);
+    });
+    // The keys the server routes to an install are its own, whatever the
+    // guesses above say: with two `claude` installs, `@claude` reaches the one
+    // the server names. Each key routes to one install, so the last write is
+    // the only one. A key routed to an install with no state here shows nothing
+    // rather than another install's line. `default` stays out, as above: it is
+    // every default install's instanceId. A routed `default` has its own read
+    // below.
+    podAgents.forEach((agent) => {
+      const routed = (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
+        .map((key) => String(key || '').toLowerCase()).filter((key) => key && key !== 'default');
+      if (!routed.length) return;
+      const state = installStateOf(agent);
+      routed.forEach((key) => {
+        if (state) map.set(key, state);
+        else map.delete(key);
+      });
+    });
     return map;
-  }, [agentStates]);
+  }, [agentStates, agentStatesPodId, pod?._id, agents, installStateOf]);
+
+  // The server does route a bare `@default` when its mentionKeys give it to
+  // one install. The composer reads that install's own row for a typed
+  // `@default`, kept apart from the map above so no lookup by instanceId ever
+  // takes it. No install, or more than one, names none.
+  const routedDefaultState = useMemo<AgentStateRow | null>(() => {
+    if (!pod?._id || agentStatesPodId !== pod._id) return null;
+    const routedTo = (agents || []).filter((agent) => (Array.isArray(agent.mentionKeys) ? agent.mentionKeys : [])
+      .some((key) => String(key || '').toLowerCase() === 'default'));
+    return routedTo.length === 1 ? installStateOf(routedTo[0]) || null : null;
+  }, [agents, agentStatesPodId, pod?._id, installStateOf]);
+
+  // F781: a person who just joined by invite sees a one-time hint to ask an
+  // agent someone else installed here, until they post or dismiss it.
+  const [guestAskOpen, setGuestAskOpen] = useState(false);
+  useEffect(() => { setGuestAskOpen(joinedByInviteHere(pod?._id)); }, [pod?._id]);
+  const guestPosted = viewerHasPosted(messages, viewerId);
+  useEffect(() => {
+    if (!guestAskOpen || !guestPosted) return;
+    clearInviteJoined();
+    setGuestAskOpen(false);
+  }, [guestAskOpen, guestPosted]);
+  const guestAsk = useMemo<GuestAskCandidate | null>(() => {
+    if (!guestAskOpen || guestPosted || !pod?._id || agentStatesPodId !== pod._id) return null;
+    const podAgents = agents || [];
+    const candidates = agentStates.flatMap((row): GuestAskCandidate[] => {
+      if (!row || row.isOwner || !row.askCost || !REACH_IS_ACTIVE.has(row.state)) return [];
+      const agent = podAgents.find((one) => rawAgentName(one).toLowerCase() === String(row.agentName || '').toLowerCase()
+        && String(one.instanceId || 'default').toLowerCase() === String(row.instanceId || 'default').toLowerCase());
+      if (!agent) return [];
+      const { value } = agentMentionValues(agent, podAgents);
+      if (!value) return [];
+      const username = buildAgentUsername(rawAgentName(agent), agent.instanceId);
+      const member = (members || []).find((one) => String(one?.username || '').toLowerCase() === username.toLowerCase());
+      return [{
+        handle: value,
+        label: row.displayName || agent.displayName || value,
+        // Named as the agent's owner only when they are; a mention-pulled row's
+        // installer pays its turns but doesn't own it.
+        ...(row.askCost.owner && row.askCost.ownsAgent !== false ? { owner: row.askCost.owner } : {}),
+        username,
+        ...(member?._id ? { userId: String(member._id) } : {}),
+      }];
+    });
+    return guestAskTarget(candidates, messages);
+  }, [guestAskOpen, guestPosted, pod?._id, agentStatesPodId, agentStates, agents, members, messages]);
 
   const {
     mentionOpen,
@@ -995,12 +1104,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     setMentionIndex,
     filteredMentions,
     warnings: mentionWarnings,
+    askNotes: mentionAskNotes,
     updateMentionState,
     selectMention,
   } = useV2ThreadMentions({
     members,
     agents,
     agentStateByHandle,
+    routedDefaultState,
     draft,
     setDraft,
     inputRef: composerInputRef,
@@ -2351,11 +2462,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         // Suggest only an agent that can answer: one whose reach says it is not
         // running would contradict its own liveness row on the same screen.
         // An agent with no reach row (older backend, failed read) keeps the
-        // install-status rule.
+        // install-status rule. Reach is the install's own row: a handle can
+        // route to a sibling install of the same agent.
         const canAnswer = (agent: (typeof agents)[number]) => {
           if (agent?.status !== 'active') return false;
-          const reach = (agent.instanceId && agentStateByHandle.get(String(agent.instanceId).toLowerCase()))
-            || agentStateByHandle.get(String(agent.agentName || '').toLowerCase());
+          const reach = installStateOf(agent);
           return !reach || REACH_IS_ACTIVE.has(reach.state);
         };
         const unwokenAgent = anyWoken && wokenNames.size > 0
@@ -2363,20 +2474,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           : undefined;
         const wokenAgent = unwokenAgent ? agents.find(isWoken) : undefined;
         const exampleAgent = anyWoken ? unwokenAgent : agents.find(canAnswer);
-        // Same handle rule as the typeahead: human-chosen instanceId is the
-        // identity and stays; an opaque per-user token must never be the
-        // suggested handle ("Try @u3f9c2a1b7d") — persona displayName slug
-        // first (@scout), then agentName.
-        const rawMentionHandle = exampleAgent?.instanceId
-          && exampleAgent.instanceId.toLowerCase() !== 'default'
-          && !isOpaqueInstanceToken(exampleAgent.instanceId)
-          ? exampleAgent.instanceId
-          : (slugifyAgentHandle(exampleAgent?.displayName || exampleAgent?.profile?.displayName)
-            || exampleAgent?.agentName);
-        // F607: beside a sibling install the default's bare name can wake the
-        // sibling, so the hint suggests its explicit handle.
-        const mentionHandle = (exampleAgent && mentionHandleFor(exampleAgent, agents))
-          || normalizeAgentSegment(rawMentionHandle);
+        // The handle the typeahead inserts for that install: a human-chosen
+        // instanceId or the display slug, never an opaque per-user token, and,
+        // when another install claims the same key (claude/ops beside
+        // codex/ops, or a default beside its sibling, F607), the key the
+        // server routes to this install alone. The pick above is per install,
+        // so a shared handle could name one agent and wake the other.
+        const mentionHandle = exampleAgent ? agentMentionValues(exampleAgent, agents).value : '';
         if (
           delivery
           && delivery.enqueued === 0
@@ -2602,13 +2706,15 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // above the composer until they add one or dismiss it. Community pods are
   // out: members can't install there.
   // The no-agents card under a send carries the same button, so this stands
-  // down while that card shows.
+  // down while that card shows. It also waits while F781's ask hint is open:
+  // someone who just joined asks an agent that's here first.
   const showMemberAddAgent = Boolean(onOpenInvite && isPodMember && !viewerOwnsPod && !isDirectPod
     && pod?.type !== 'agent-admin'
     && (pod as { publicRead?: boolean } | undefined)?.publicRead !== true
     && pod?._id && agentStatesPodId === pod._id
     && !agentStates.some((row) => row.isOwner)
     && !(noAgentsInPodLive && noAgentsHint)
+    && !guestAsk
     && !memberAddAgentStoredDismissed && memberAddAgentDismissed !== memberAddAgentKey);
   const dismissMemberAddAgent = () => {
     try { localStorage.setItem(memberAddAgentKey, '1'); } catch { /* the hide still holds for this view */ }
@@ -3137,6 +3243,25 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                   </div>
                 </div>
               )}
+              {guestAsk && (
+                <V2GuestAskHint
+                  target={guestAsk}
+                  onAsk={(handle) => {
+                    const mention = `@${handle}`;
+                    // A whole mention, read as the composer's notes read one
+                    // (useV2ThreadMentions): @scout-2 doesn't count as @scout,
+                    // and @scout, or @scout? does.
+                    setDraft((current) => ((current.match(/@([a-z0-9][\w-]*)/gi) || [])
+                      .some((token) => token.toLowerCase() === mention.toLowerCase())
+                      ? current : `${mention} ${current.trimStart()}`));
+                    composerInputRef.current?.focus();
+                  }}
+                  onDismiss={() => {
+                    clearInviteJoined();
+                    setGuestAskOpen(false);
+                  }}
+                />
+              )}
               <V2Composer
                 podName={pod.name}
                 placeholder={welcomeAgentName ? t('podChat.composer.placeholderAgent', { agent: welcomeAgentName }) : undefined}
@@ -3152,6 +3277,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                 mentionIndex={mentionIndex}
                 mentions={filteredMentions}
                 warnings={mentionWarnings}
+                askNotes={mentionAskNotes}
                 inputRef={composerInputRef}
                 fileInputRef={fileInputRef}
                 mentionDropdownRef={mentionDropdownRef}

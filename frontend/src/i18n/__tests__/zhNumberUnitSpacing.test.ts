@@ -63,6 +63,8 @@ const OPAQUE_PLACEHOLDERS = [
   'owner',
   // activity.decision.handBack.historyPeople names the person who reviews a hand-back (F687).
   'reviewer',
+  // podChat.askCost.approvesFirst names the person who approves others' asks (F781).
+  'approver',
   // agentHealth.status.offlineSince: a formatted time (13:05) or date (11月10日), not a count.
   'when',
   // Runtime ownership names the visible blocking Pods and installers.

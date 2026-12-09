@@ -921,6 +921,13 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
       }));
     }
 
+    // F781: whose turns a listed member's ask spends, on each agent they didn't
+    // install. The rules live in agentAskCost.
+    // eslint-disable-next-line global-require
+    await require('../services/agentAskCost').attachAskCost({
+      pod, callerId, installations, rows: agents,
+    }).catch((error: Error) => console.warn('Could not read whose turns an ask spends:', error.message));
+
     // ADR-038 (F657): where each agent is working, for the pod's listed
     // members only, with the collision hint. The rules live in agentWorkState.
     await attachWorkRecords({
