@@ -653,8 +653,18 @@ router.post('/move-agent', bindingRateLimit, auth, async (req: express.Request &
       instanceId,
       to,
       machineId,
-      // F659: a handover can finish while the move runs.
-      stillOwner: async () => (await ownsAgent(req.user?.id, agentName, instanceId)).owned === true,
+      // F659: a handover can finish while the move runs. It moves the agent's
+      // recorded owner first and rewrites the installations after, so the rule
+      // reads both: the installations alone still name the last owner between
+      // the two writes.
+      stillOwner: async () => {
+        if ((await ownsAgent(req.user?.id, agentName, instanceId)).owned !== true) return false;
+        const bot = await User.findOne({
+          isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
+        }).select('botMetadata.ownerUserId').lean() as { botMetadata?: { ownerUserId?: unknown } } | null;
+        const recorded = bot?.botMetadata?.ownerUserId;
+        return !recorded || String(recorded) === String(req.user?.id);
+      },
     });
     return res.json(result);
   } catch (err) {
