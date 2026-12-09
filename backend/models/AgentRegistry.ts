@@ -627,8 +627,11 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     if (githubIssueWrite !== undefined) existing.githubIssueWrite = githubIssueWrite === true;
     existing.retiredWithAgentAt = undefined;
     // An install that brings a row back clears a resume's stamp in the same
-    // write, so a failed resume's put-back can't pause it again.
+    // write, so a failed resume's put-back can't pause it again. Marked by
+    // hand: when the row had no stamp at read, assigning undefined is no
+    // change to the document, and a resume can stamp it before this save.
     existing.resumeOp = undefined;
+    existing.markModified('resumeOp');
     let saved;
     try {
       // eslint-disable-next-line no-await-in-loop

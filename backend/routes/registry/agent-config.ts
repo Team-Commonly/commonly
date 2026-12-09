@@ -770,7 +770,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
             code: 'installation_changed',
-            error: 'This agent was changed by someone else while saving. Reload and try again.',
+            error: 'This agent was changed elsewhere while saving. Reload and try again.',
           });
         }
         throw saveError;

@@ -772,22 +772,28 @@ still its own, and lifts the hold when it ends.
     back and nothing else, only while the row is still active under the same
     installer, so a settings write that landed in between stands; the rest of
     that request's write stands too, and it answers 409. When the question
-    can't be answered after saving, every row the request resumed goes back
-    before the error does, and a retry asks again. "Every row the request
-    resumed" is literal: each resume write stamps the row with that request's
-    own id (`resumeOp`) in the same update as its status, and each put-back,
-    in the route and in the older-row and DM helpers, matches that id. So a
-    write that failed before applying puts nothing back, a write that applied
-    but lost its answer still does (the route's own save included: its undo
-    goes by the id, not by which saves answered), and a resume another
-    request saved since stands, with the consent it leaves. A resume saves a
-    row only while it is still paused as read, so two resumes of one row
-    can't both save it: the second answers 409 `installation_changed`, and
-    the first request's id stays on every row it resumed, so its undo moves
-    them together. Every write that brings a row back otherwise (an install,
-    an upsert, a DM row coming back with its agent, an admin attach, the
-    native revive script) clears the stamp in the same write, so a failed
-    resume's put-back never pauses a row brought back since.
+    can't be answered after saving, the request puts back every row it resumed
+    before the error goes out, and a retry asks again. A put-back that itself
+    fails (the store down, say) is logged and the save's error goes back: that
+    row stays as the save left it, active, until it is written again, as with
+    the settings-save undo above. "Every row the request resumed" is literal:
+    each resume write stamps the row with that request's own id (`resumeOp`)
+    in the same update as its status, and each put-back, in the route and in
+    the older-row and DM helpers, matches that id. So a write that failed
+    before applying puts nothing back, a write that applied but lost its
+    answer still does (the route's own save included: its undo goes by the id,
+    not by which saves answered), and a resume another request saved since
+    stands, with the consent it leaves. A resume saves a row only while it is
+    still paused as read, so two resumes of one row can't both save it: the
+    second answers 409 `installation_changed`, and the first request's id
+    stays on every row it resumed, so its undo moves them together. The writes
+    that bring a paused or retired row back (an install, an upsert, a DM row
+    coming back with its agent, an admin attach, the native revive script)
+    clear the stamp in the same write, the install even when it read the row
+    unstamped and a resume stamped it before the install saved. So a failed
+    resume's put-back doesn't pause a row one of them brought back since. The
+    demo-pod seed and the signup scout row set rows active without clearing
+    it; neither runs on a row a resume could have stamped.
     Between that save and the check after it, the row is active, and a key
     the owner minted while it didn't count reaches that pod for that time.
     Closing it would take the installer's state inside the save (it lives in

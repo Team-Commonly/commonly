@@ -41,6 +41,7 @@ const tierPgHost = process.env.PG_HOST;
 delete process.env.PG_HOST;
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const User = require('../../models/User');
@@ -878,8 +879,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const stored = (await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash);
       expect(stored).toEqual([hash(minted.body.token)]);
       const probe = express();
+      // A limiter far above anything this test sends: the probe runs the
+      // database-backed auth middleware, and the repo's CodeQL rule
+      // (js/missing-rate-limiting) reads test files too.
+      const probeLimit = rateLimit({ windowMs: 60 * 1000, max: 10000 });
       // eslint-disable-next-line global-require
-      probe.get('/probe', require('../../middleware/agentRuntimeAuth'), (req, res2) => res2.json({ agent: String(req.agentUser._id) }));
+      probe.get('/probe', probeLimit, require('../../middleware/agentRuntimeAuth'), (req, res2) => res2.json({ agent: String(req.agentUser._id) }));
       const asAgent = await request(probe).get('/probe').set('Authorization', `Bearer ${minted.body.token}`);
       expect(asAgent.status).toBe(200);
       expect(asAgent.body.agent).toBe(String(seat.bot._id));
