@@ -24,6 +24,8 @@ await jest.unstable_mockModule('child_process', () => ({
 }));
 
 const claude = (await import('../src/lib/adapters/claude.js')).default;
+const { HOOKS_FOLDER_REMOVED } = await import('../src/lib/adapters/claude.js');
+const { classifySpawnFailure, SPAWN_FAILURE_CLASS } = await import('../src/lib/spawn-retry.js');
 const { holdWorkspaceRealpath, workspacePinFile, workspacePinDir } = await import('../src/lib/sandbox/workspace-pin.js');
 const { spawnSync } = await import('child_process');
 
@@ -667,12 +669,17 @@ describe('a bwrap workspace seat\'s folder is held to the realpath it was first 
         for (const fd of opened) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
       });
 
-      // F793 follow-up: a folder gone by the time it is held says it was removed.
-      test('a checked folder removed before it is held refuses the turn, and says it was removed', async () => {
+      // F793 follow-up: a folder gone by the time it is held says it was
+      // removed, and is retried as a runtime fault: the next attempt finds no
+      // folder and runs, so it waits out no configuration circuit.
+      test('a checked folder removed before it is held refuses the turn, says so, and retries quickly', async () => {
         fs.rmSync(hooks, { recursive: true, force: true });
         const { impl, calls } = recorder();
-        await expect(fdTurn(impl, { originalHooksSource: hooks }))
-          .rejects.toThrow(/the git hooks folder .* was removed after it was checked, .*\(ENOENT\)$/);
+        const refusal = await fdTurn(impl, { originalHooksSource: hooks }).catch((error) => error);
+        expect(refusal.message).toMatch(/the git hooks folder .* was removed after it was checked, before the sandbox could hold it$/);
+        expect(refusal.code).toBe(HOOKS_FOLDER_REMOVED);
+        expect(refusal.cause.code).toBe('ENOENT');
+        expect(classifySpawnFailure(refusal)).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
         expect(calls).toHaveLength(0);
       });
 

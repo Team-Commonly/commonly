@@ -1681,6 +1681,7 @@ const holdBindSources = (realpath, { write, fdPath }) => {
 // and checked as F211 holds the workspace, so a swap in the startup window
 // moves nothing; elsewhere the checked folder is the bind source. A caller with
 // no check behind it gets the folder's real path now.
+export const HOOKS_FOLDER_REMOVED = 'hooks_folder_removed';
 const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
   if (!hooksPath) return [];
   let source = ctx.originalHooksSource || hooksPath;
@@ -1697,12 +1698,18 @@ const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
   } catch (error) {
     closeHeldPaths(held.passFds);
     // The check only passes a folder that was there, so a missing one was
-    // removed in between. The turn is retried, and the retry checks again.
-    const what = error?.code === 'ENOENT' ? 'was removed' : 'changed';
+    // removed in between, and the next attempt finds no folder and runs. It
+    // carries neither the code nor the word ENOENT, which a missing binary
+    // carries: that holds the retry behind the 15-minute configuration circuit
+    // (spawn-retry.js classifySpawnFailure), and this retry needs no fix.
+    const removed = error?.code === 'ENOENT';
     throw Object.assign(
-      new Error(`refusing this turn: the git hooks folder ${source} ${what} after it was checked, `
-        + `before the sandbox could hold it (${error?.code || 'unreadable'})`, { cause: error }),
-      { code: error?.code },
+      new Error(removed
+        ? `refusing this turn: the git hooks folder ${source} was removed after it was checked, `
+          + 'before the sandbox could hold it'
+        : `refusing this turn: the git hooks folder ${source} changed after it was checked, `
+          + `before the sandbox could hold it (${error?.code || 'unreadable'})`, { cause: error }),
+      { code: removed ? HOOKS_FOLDER_REMOVED : error?.code },
     );
   }
   // stdio is 0-2, so the Nth held descriptor is the child's fd N + 2.
