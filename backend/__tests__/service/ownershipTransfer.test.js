@@ -1317,6 +1317,52 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await instructions()).toEqual(['from ben']);
     });
 
+    test('a profile install makes while the handover clears the others settles cleared, so the new owner\'s edits through it land', async () => {
+      const { ana, ben, seat, podB } = await scene();
+      const { AgentProfile, instructions } = await profilesOf(seat, ana, []);
+      const offered = await offerTo(ana, seat, ben);
+      let clearing;
+      const clearReached = new Promise((resolve) => { clearing = resolve; });
+      let releaseClear;
+      const clearReleased = new Promise((resolve) => { releaseClear = resolve; });
+      const realStamp = AgentProfile.updateMany;
+      let markSeen = false;
+      // The Accept stops just after it clears the agent's profiles (the rewrite
+      // is done), so a profile made now misses that clear.
+      const stamps = jest.spyOn(AgentProfile, 'updateMany').mockImplementation(function holdClear(...args) {
+        if (isProfileStamp('handoverMarkedThrough')(args) && !args[0]?.handoverBirthLock) markSeen = true;
+        if (markSeen && isProfileStamp('handoverClearedThrough')(args) && !args[0]?.handoverBirthLock) {
+          return (async () => {
+            const out = await realStamp.apply(AgentProfile, args);
+            clearing();
+            await clearReleased;
+            return out;
+          })();
+        }
+        return realStamp.apply(AgentProfile, args);
+      });
+      let accepted;
+      try {
+        const acceptance = post(ben, `/${offered.id}/accept`).then((answer) => answer);
+        expect(await Promise.race([clearReached.then(() => 'clearing'), acceptance.then(() => 'ended')])).toBe('clearing');
+        // The new owner adds the agent to podB now, and the install settles its profile.
+        await installProfile(AgentProfile, seat, podB, ben);
+        releaseClear();
+        accepted = await acceptance;
+      } finally {
+        releaseClear();
+        stamps.mockRestore();
+      }
+      expect(accepted.status).toBe(200);
+      // eslint-disable-next-line global-require
+      const agentId = require('../../routes/registry/helpers').buildAgentProfileId(seat.name, seat.instanceId);
+      const made = await AgentProfile.findOne({ agentId, podId: podB._id }).lean();
+      expect(made.handoverBirthLock).toBeUndefined();
+      expect(made.handoverMarkedThrough).toBe(made.handoverClearedThrough);
+      expect((await editInstructions(ben, seat, podB, 'from ben')).status).toBe(200);
+      expect(await instructions()).toEqual(['from ben']);
+    });
+
     /** A profile an install made and couldn't settle (its settle failed). */
     const lockedProfile = async (AgentProfile, seat, pod, ana) => {
       // eslint-disable-next-line global-require
@@ -1950,9 +1996,10 @@ describe('handing an agent or a pod to another person (F659)', () => {
       await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
       await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [podA._id, podB._id] } }, { $set: { status: 'paused' } });
       await AgentInstallation.updateOne({ agentName: seat.name, podId: podB._id }, { $set: { installedBy: ben._id } });
-      // A row in an older shape in each pod, with no instance id, paused with the rest.
+      // A row in an older shape in each pod, with no instance id, paused with the
+      // rest. Pod B's has a live installer, so only its pod's own row keeps it paused.
       const longAgo = Math.floor(Date.parse('2025-01-01T00:00:00Z') / 1000);
-      await AgentInstallation.collection.insertMany([[podA, ana], [podB, ben]].map(([pod, installer], index) => ({
+      await AgentInstallation.collection.insertMany([[podA, ana], [podB, ana]].map(([pod, installer], index) => ({
         _id: mongoose.Types.ObjectId.createFromTime(longAgo + index),
         agentName: seat.name, podId: pod._id, version: '1', installedBy: installer._id, status: 'paused', config: {},
       })));
@@ -2859,6 +2906,20 @@ describe('handing an agent or a pod to another person (F659)', () => {
         });
         return insertedId;
       };
+
+      test('an admin starts it for an owner who left every pod, one of them holding both rows, and not while they stay in one', async () => {
+        const { ana, cy, seat, podA, podB } = await scene();
+        await legacyRow(seat, podA, ana);
+        const admin = await person('admin', { role: 'admin' });
+        await Pod.updateOne({ _id: podA._id }, { $pull: { members: ana._id } });
+        const stillInB = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+        expect(stillInB.status).toBe(403);
+        expect(stillInB.body.error).toBe('not_owner');
+        await Pod.updateOne({ _id: podB._id }, { $pull: { members: ana._id } });
+        const started = await post(admin, '', { kind: 'agent', agentName: 'claude', toUserId: String(cy._id) });
+        expect(started.status).toBe(201);
+        expect(started.body.transfer).toMatchObject({ starter: 'admin', to: { id: String(cy._id) } });
+      });
 
       test('a recipient who isn\'t in the pod of the row with no instanceId can\'t be offered it', async () => {
         const { ana, ben, cy, seat } = await scene();
@@ -3924,6 +3985,87 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await transferStatus(offered.id)).toBe('accepting');
       expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
       expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.expire' })).toBe(0);
+    });
+
+    test('a read-back whose clock runs ahead of the database\'s leaves the offer and its card open', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      await AttentionItem.deleteMany({ 'source.type': 'ownership_transfer' });
+      const realFind = transferRepo.findById;
+      // This clock reads the offer as past its date; the database's hasn't reached it.
+      const find = jest.spyOn(transferRepo, 'findById').mockImplementationOnce(async (id) => (
+        { ...(await realFind(id)), expiresAt: new Date(Date.now() - 1000) }));
+      try {
+        await attentionItemService.recordOwnershipOffer({
+          recipientUserId: ben._id, podId: offered.podId || (await rowsOf(seat))[0].podId, transferId: offered.id,
+          title: 't', detail: 'd', i18n: { title: { key: 'x' } },
+        });
+      } finally {
+        find.mockRestore();
+      }
+      expect(await transferStatus(offered.id)).toBe('pending');
+      expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
+      expect(await AuditLog.countDocuments({ target: offered.id, action: 'ownership.transfer.expire' })).toBe(0);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+    });
+
+    describe('an answer read as past its date, while an Accept claims the offer', () => {
+      // The answer reads the offer pending; an Accept claims it before its date;
+      // by the time the answer decides, its clock has passed the date. The
+      // Accept stops partway, as on a retryable error, so the claim stands.
+      const staleRead = () => {
+        const realFind = transferRepo.findById;
+        return jest.spyOn(transferRepo, 'findById').mockImplementationOnce(async (id) => {
+          const read = await realFind(id);
+          expect(await transferRepo.claimAccepting(String(id))).not.toBeNull();
+          return { ...read, expiresAt: new Date(Date.now() - 1000) };
+        });
+      };
+
+      test.each([
+        ['an Accept', 'accept'],
+        ['a Decline', 'decline'],
+      ])('%s answers that the handover is still being finished, and leaves it to that run', async (_label, verb) => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        const find = staleRead();
+        let res;
+        try {
+          res = await post(ben, `/${offered.id}/${verb}`);
+        } finally {
+          find.mockRestore();
+        }
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('accept_in_progress');
+        expect(await transferStatus(offered.id)).toBe('accepting');
+        expect(await AttentionItem.countDocuments({ 'source.id': String(offered.id), status: 'open' })).toBe(1);
+      });
+
+      test('an Accept whose own claim missed answers the same', async () => {
+        const { ana, ben, seat } = await scene();
+        const offered = await offerTo(ana, seat, ben);
+        const realFind = transferRepo.findById;
+        // Its first read is current and before the date; its claim misses; its
+        // second read is the stale one, taken just before the other claim.
+        const find = jest.spyOn(transferRepo, 'findById')
+          .mockImplementationOnce((id) => realFind(id))
+          .mockImplementationOnce(async (id) => {
+            const read = await realFind(id);
+            expect(await transferRepo.claimAccepting(String(id))).not.toBeNull();
+            return { ...read, expiresAt: new Date(Date.now() - 1000) };
+          });
+        const claim = jest.spyOn(transferRepo, 'claimAccepting').mockImplementationOnce(async () => null);
+        let res;
+        try {
+          res = await post(ben, `/${offered.id}/accept`);
+        } finally {
+          find.mockRestore();
+          claim.mockRestore();
+        }
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('accept_in_progress');
+        expect(await transferStatus(offered.id)).toBe('accepting');
+      });
     });
 
     test('an offer the sweep can\'t show goes behind the rest, so it never keeps another from being shown', async () => {

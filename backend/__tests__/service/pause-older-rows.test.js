@@ -14,7 +14,8 @@ const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const agentConfig = require('../../routes/registry/agent-config');
 const { decidingRows, decidingKey } = require('../../services/agentWorkState');
-const { setIdentityOlderRowsStatus } = require('../../services/runtimeIdentityOwnership');
+const { setIdentityOlderRowsStatus, setIdentityDmRowsStatus } = require('../../services/runtimeIdentityOwnership');
+const AccountDeletion = require('../../models/AccountDeletion');
 
 const SECRET = 'pause-older-rows-test';
 const NAME = 'older-rows-agent';
@@ -167,6 +168,57 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
       spy.mockRestore();
     }
     expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'active']]);
+  });
+
+  it('a resume that a finished pause overtook leaves the older rows paused with their own row', async () => {
+    // The pause saved the own row after this resume saved it, and reached the
+    // older rows before this resume's write: the own row is paused by now.
+    await AgentInstallation.collection.updateMany({ agentName: NAME, podId: pods.noId._id }, { $set: { status: 'paused' } });
+    await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.noId._id], owner._id);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'paused'], ['default', 'paused'], ['second', 'paused']]);
+    // With the own row back, the older one follows.
+    await AgentInstallation.updateOne({ agentName: NAME, podId: pods.noId._id, instanceId: 'default' }, { $set: { status: 'active' } });
+    expect(await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.noId._id], owner._id)).toBe(1);
+    expect(await statuses(pods.noId._id)).toEqual([['(none)', 'active'], ['default', 'active'], ['second', 'paused']]);
+  });
+
+  // The installer's deletion becomes final after the resume asked about them
+  // and before its write: the deletion's pass found the row paused and left it.
+  const deletedDuringTheWrite = (user) => {
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    return jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (filter, update) => {
+      await AccountDeletion.create({ _id: user._id });
+      return realUpdateMany(filter, update);
+    });
+  };
+
+  it('an older row whose installer\'s deletion became final during the resume goes back to paused', async () => {
+    await AgentInstallation.collection.updateOne(
+      { agentName: NAME, podId: pods.theirs._id, instanceId: { $exists: false } }, { $set: { status: 'paused' } },
+    );
+    const spy = deletedDuringTheWrite(other);
+    try {
+      expect(await setIdentityOlderRowsStatus(NAME, 'default', 'active', [pods.theirs._id])).toBe(0);
+    } finally {
+      spy.mockRestore();
+      await AccountDeletion.deleteOne({ _id: other._id });
+    }
+    expect(await statuses(pods.theirs._id)).toEqual([['(none)', 'paused'], ['default', 'active']]);
+  });
+
+  it('a DM row whose installer\'s deletion became final during the resume goes back to paused, and its pod isn\'t named', async () => {
+    const dm = await Pod.create({ name: 'Older rows dm', type: 'agent-room', createdBy: other._id, members: [other._id] });
+    await AgentInstallation.create({ ...own(dm._id), installedBy: other._id, status: 'paused' });
+    const spy = deletedDuringTheWrite(other);
+    let named;
+    try {
+      named = await setIdentityDmRowsStatus(NAME, 'default', 'active');
+    } finally {
+      spy.mockRestore();
+      await AccountDeletion.deleteOne({ _id: other._id });
+    }
+    expect(named.map(String)).not.toContain(String(dm._id));
+    expect(await statuses(dm._id)).toEqual([['default', 'paused']]);
   });
 
   it('pauses another person\'s older row for an instance admin', async () => {

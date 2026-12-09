@@ -622,8 +622,32 @@ class AgentIdentityService {
     return { displayName, mirrorSynced };
   }
 
-  /** Set the one-sentence description a card shows; empty clears it. Null when no identity exists. */
-  static async setAgentDescription(agentType: string, instanceId: string, description: string): Promise<string | null> {
+  /**
+   * The agent's owner and ownership fence as setAgentDescription finds the
+   * agent (by its stored name and instance), null when there is none.
+   */
+  static async readDescriptionOwnership(agentType: string, instanceId: string): Promise<IdentityOwnership | null> {
+    const resolvedType = AgentIdentityService.resolveAgentType(agentType);
+    const user = await User.findOne({
+      isBot: true,
+      'botMetadata.agentName': resolvedType,
+      'botMetadata.instanceId': instanceId,
+    }).select('+ownershipFence').lean() as { botMetadata?: { ownerUserId?: unknown }; ownershipFence?: number } | null;
+    if (!user) return null;
+    return { ownerUserId: user.botMetadata?.ownerUserId ?? null, ownershipFence: user.ownershipFence ?? null };
+  }
+
+  /**
+   * Set the one-sentence description a card shows; empty clears it. Null when
+   * no identity exists. `asAuthorized` is the ownership the caller checked
+   * (readDescriptionOwnership), null if it found no identity: the sentence is
+   * written only while the agent's owner and fence are still those, so a
+   * handover that finished since keeps its new owner's sentence. Without it,
+   * no check.
+   */
+  static async setAgentDescription(
+    agentType: string, instanceId: string, description: string, asAuthorized?: IdentityOwnership | null,
+  ): Promise<string | null> {
     const resolvedType = AgentIdentityService.resolveAgentType(agentType);
     const user = await User.findOne({
       isBot: true,
@@ -631,9 +655,16 @@ class AgentIdentityService {
       'botMetadata.instanceId': instanceId,
     });
     if (!user) return null;
+    // One made since the caller found none is another write's.
+    if (asAuthorized === null) throw new AgentIdentityChangedError();
+    const fence = asAuthorized === undefined ? {} : {
+      'botMetadata.ownerUserId': asAuthorized.ownerUserId ?? { $in: [null] },
+      ownershipFence: asAuthorized.ownershipFence ?? { $in: [null] },
+    };
     // Only the description: writing back the botMetadata object read above
     // would also put back an owner or binding a handover changed since.
-    await User.updateOne({ _id: user._id }, { $set: { 'botMetadata.description': description } });
+    const written = await User.updateOne({ _id: user._id, ...fence }, { $set: { 'botMetadata.description': description } });
+    if (asAuthorized !== undefined && !written.matchedCount) throw new AgentIdentityChangedError();
     return description;
   }
 

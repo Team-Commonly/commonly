@@ -1400,9 +1400,12 @@ export const recordOwnershipOffer = async (offer: {
   // pending offer whose date has passed, before this write or during it, is
   // expired here, through the service and only while still pending: Accept
   // can claim it between this read and now (the read came before its date),
-  // and an Accept that stopped partway keeps its card for the retry. If the
-  // expiry doesn't land, the offer is read again and judged as it is now. A
-  // read that fails leaves the row showing, since the offer may still stand.
+  // and an Accept that stopped partway keeps its card for the retry. And only
+  // once the database's clock has passed the date too (expireOfferPastDate):
+  // Accept's claim reads that clock, so this clock running ahead never ends an
+  // offer that could still be claimed. If the expiry doesn't land, the offer
+  // is read again and judged as it is now. A read that fails leaves the row
+  // showing, since the offer may still stand.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const repository = require('../repositories/ownershipTransferRepository');

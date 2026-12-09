@@ -93,12 +93,12 @@ describe('reactivating an installation', () => {
   describe('an undo that keeps the edits another write made since (F659)', () => {
     const webhook = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' };
     // The row before a save moved it to native, and as that save left it.
-    const savedNative = async () => {
+    const savedNative = async (alsoSet = {}) => {
       await AgentInstallation.collection.insertOne({
         ...key, podId, installedBy: original, status: 'active', version: '1.0.0', config: { runtime: webhook }, scopes: ['context:read'],
       });
       const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
-      await AgentInstallation.updateOne({ ...key, podId }, { $set: { 'config.runtime': { runtimeType: 'native' } } });
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { 'config.runtime': { runtimeType: 'native' }, ...alsoSet } });
       return { previous, asLeft: await AgentInstallation.findOne({ ...key, podId }).lean() };
     };
     // Another write lands between the undo's read and its write, through the
@@ -132,8 +132,10 @@ describe('reactivating an installation', () => {
       expect(row.scopes).toEqual(['context:read', 'tasks:write']);
     });
 
-    it('a field the undo would change, written in between, stands, and the undo reads again', async () => {
-      const { previous, asLeft } = await savedNative();
+    it('a field the undo would change, written in between, stands, and the undo reads again and puts back the rest', async () => {
+      // The save changed the scopes too; nothing else touched them, so they go
+      // back, on the undo's second read: its first write missed on the runtime.
+      const { previous, asLeft } = await savedNative({ scopes: ['context:read', 'agents:write'] });
       const elsewhere = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/other', webhookSecret: 'whsec-other' };
       const spy = landsAfterTheRead({ $set: { 'config.runtime': elsewhere } });
       try {
@@ -142,6 +144,7 @@ describe('reactivating an installation', () => {
         spy.mockRestore();
       }
       expect((await stored()).config.runtime).toEqual(elsewhere);
+      expect((await stored()).scopes).toEqual(['context:read']);
     });
   });
 

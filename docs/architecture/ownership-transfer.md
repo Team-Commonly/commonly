@@ -30,7 +30,9 @@ on its own, so one that fails (or one offer's write in it) holds back none of
 the others:
 - ends the overdue pending offers, counting only the ones that did end;
 - writes the Activity row of an offer that has had none for 2 minutes, or ends
-  the offer (audit reason `offer_not_shown`) if that fails again. Once the row
+  the offer (audit reason `offer_not_shown`) if that write fails and it finds
+  no row. No earlier failure is needed: an offer whose start stopped before
+  its first write is ended the same way. Once the row
   is written, a failure to record that leaves the offer open: the next pass
   writes the same row again and records it. An offer whose row can't be
   written, nor its absence confirmed, stays pending; each try is recorded
@@ -96,9 +98,14 @@ claimed it between that read and now (the read came before its date) keeps it,
 and its row, for the retry, and the writer reads it again. A read that fails
 leaves the row up. A row closes as acted on
 (`resolvedBy: 'actioned'`) only when the recipient answered the offer,
-accepting or declining it; a cancelled or expired offer's row just closes. Accept or Decline on an offer that has ended closes
-its row as it answers `transfer_closed`, so a row left up when closing it
-failed doesn't stay actionable. The row stays on Activity while the offer stands, even
+accepting or declining it; a cancelled or expired offer's row just closes. Accept or Decline on an offer that has ended tries
+again to close its row as it answers `transfer_closed`, so a row left up when
+closing it failed doesn't stay actionable once a close lands. If that close
+fails too, the answer is still `transfer_closed` and the row stays open: the
+queue lists it, and a reload shows its actions again, until a later close
+lands. An offer read as past its date is expired by the reader only once the
+database's clock has passed that date too, the clock an Accept's claim reads,
+so an app clock running ahead never ends an offer an Accept could still claim. The row stays on Activity while the offer stands, even
 if the recipient has since left the pod it was shown in; Accept says why if
 that now refuses it. It also stays when that pod is deleted: a pod's delete
 leaves every handover row (an agent's offer is shown in one of its pods but
@@ -526,7 +533,9 @@ Three pod writes that depend on who the creator is meet a handover this way:
   anything goes, with a compare-and-set on the creator it checked (an admin's
   delete skips that part, here and at the end), and only when no other claim
   is live. A handover that landed first makes the claim
-  fail with 409 `pod_changed`, and nothing is deleted; a second delete while
+  fail with 409 `pod_changed`, or `pod_being_deleted` if the new creator's own
+  delete has claimed the pod by the time the miss is read back; either way
+  nothing is deleted; a second delete while
   a claim is live answers 409 `pod_being_deleted` and leaves that claim as it
   is. A claim that missed on another delete's claim that let go before the
   read after the miss (the creator unchanged) is tried again, up to 3 times,

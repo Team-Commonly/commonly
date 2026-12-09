@@ -464,6 +464,33 @@ describe('an agent-room row and who owns the agent', () => {
         expect((await setStatus(admin, home._id, 'active')).status).toBe(200);
       });
 
+      it('a pod whose installer is gone stays paused, and its full cap doesn\'t hold back an admin\'s resume here', async () => {
+        await hostHere(home._id);
+        const admin = await person();
+        await User.updateOne({ _id: admin._id }, { $set: { role: 'admin' } });
+        await Pod.updateOne({ _id: home._id }, { $addToSet: { members: admin._id } });
+        const leaving = await person();
+        const theirs = await pod('Theirs', [leaving._id, admin._id]);
+        await seedRow(leaving._id, theirs._id, { config: HOSTED, status: 'paused' });
+        // The leaving person still runs another hosted agent, so their cap is full.
+        await AgentInstallation.collection.insertOne({
+          agentName: 'another-agent', instanceId: 'default', podId: theirs._id, installedBy: leaving._id,
+          version: '1.0.0', status: 'active', config: HOSTED,
+        });
+        // eslint-disable-next-line global-require
+        const AccountDeletion = require('../../models/AccountDeletion');
+        await AccountDeletion.create({ _id: leaving._id });
+        try {
+          expect((await setStatus(owner, home._id, 'paused')).status).toBe(200);
+          const res = await setStatus(admin, home._id, 'active');
+          expect(res.status).toBe(200);
+          expect(await statusIn(home._id)).toBe('active');
+          expect(await statusIn(theirs._id)).toBe('paused');
+        } finally {
+          await AccountDeletion.deleteOne({ _id: leaving._id });
+        }
+      });
+
       it('a hosted DM comes back with its agent on an ordinary resume', async () => {
         await hostHere(home._id);
         const room = await seedRoom(guest);

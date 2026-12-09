@@ -169,10 +169,12 @@ export const findOpen = async (targetKey: string): Promise<OwnershipTransferReco
  * Compare-and-set: moves the record from one of `from` to `to`, stamping
  * `updated_at` (and `ended_at` for a closing status). Null when the record
  * wasn't in `from`. Not for accepting: a run claims, finishes and lets go of an
- * accepting record by its lease (below).
+ * accepting record by its lease (below). `pastDeadline` also requires its date
+ * to have passed by the database's own clock, the one `claimAccepting` reads.
  */
 export const transition = async (
   id: string, from: OwnershipTransferStatus[], to: OwnershipTransferStatus, now: Date = new Date(),
+  { pastDeadline = false }: { pastDeadline?: boolean } = {},
 ): Promise<OwnershipTransferRecord | null> => {
   if (to === 'accepting' || from.includes('accepting')) {
     throw new Error('An accepting record moves only by its lease');
@@ -180,7 +182,7 @@ export const transition = async (
   const closing = !OPEN_STATUSES.includes(to);
   const { rows } = await requirePool().query(
     `UPDATE ownership_transfers SET status = $2, updated_at = $3${closing ? ', ended_at = $3' : ''}
-     WHERE id = $1 AND ${inList(from, 4)} RETURNING *`,
+     WHERE id = $1 AND ${inList(from, 4)}${pastDeadline ? ' AND expires_at <= clock_timestamp()' : ''} RETURNING *`,
     [id, to, now, ...from],
   );
   return rows[0] ? toRecord(rows[0]) : null;

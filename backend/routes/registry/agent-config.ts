@@ -165,6 +165,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // finishes between the check and the rename moves the fence and refuses it.
     const identityAsAuthorized = displayName === undefined ? undefined
       : await AgentIdentityService.readIdentityOwnership(name, normalizedInstanceId);
+    // The same for the card's sentence, read the way its write finds the agent
+    // (setAgentDescription): a handover that finishes between the check and
+    // that write keeps the new owner's sentence.
+    const descriptionAsAuthorized = about === undefined ? undefined
+      : await AgentIdentityService.readDescriptionOwnership(name, normalizedInstanceId);
 
     const profileAgentId = buildAgentProfileId(name, normalizedInstanceId);
     // Writes these pods' profiles one at a time, each only while its write
@@ -565,21 +570,6 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (rowsEntering.length && await holdsToken()) {
       return refuseTokenHeld();
     }
-    if (status === 'active') {
-      const installers = new Set<string>(installationsToUpdate
-        .filter((entry: any) => isHostedInstallation(entry) && entry.status !== 'active')
-        .map((entry: any) => String(entry.installedBy)));
-      for (const installer of installers) {
-        // eslint-disable-next-line no-await-in-loop
-        const refusal = await resumeCapRefusal(installer, name.toLowerCase(), normalizedInstanceId);
-        if (refusal) {
-          logInstallRefusal('registry.resume', 'hosted_cap_reached', {
-            userId: installer, agentName: name.toLowerCase(), instanceId: normalizedInstanceId, used: refusal.used, cap: refusal.cap,
-          });
-          return res.status(403).json(refusal);
-        }
-      }
-    }
     // F659: an undo lands only on a row still as this write left it: the same
     // installer, ownership fence and install generation. A handover's cutover
     // (which moves the fence and the installer) or a reinstall since stands.
@@ -634,6 +624,24 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
     const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
+    // The hosted cap counts only the rows that will resume: a row kept paused
+    // above (its installer is gone) can't fill a cap that holds this pod back.
+    if (status === 'active') {
+      const installers = new Set<string>(installationsToUpdate
+        .filter((entry: any) => isHostedInstallation(entry) && entry.status !== 'active'
+          && !keptPaused.has(String(entry._id)))
+        .map((entry: any) => String(entry.installedBy)));
+      for (const installer of installers) {
+        // eslint-disable-next-line no-await-in-loop
+        const refusal = await resumeCapRefusal(installer, name.toLowerCase(), normalizedInstanceId);
+        if (refusal) {
+          logInstallRefusal('registry.resume', 'hosted_cap_reached', {
+            userId: installer, agentName: name.toLowerCase(), instanceId: normalizedInstanceId, used: refusal.used, cap: refusal.cap,
+          });
+          return res.status(403).json(refusal);
+        }
+      }
+    }
 
     // F659: a request that writes profiles asks, before it writes anything,
     // whether every profile it read is still as it read it and not marked by
@@ -837,7 +845,15 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       // The card's sentence is the shared User's, so it follows only when this
       // write reached every installation of the identity, as a rename must.
       if (requestedAbout !== undefined && installationsToUpdate.length === peerByPod.size) {
-        await AgentIdentityService.setAgentDescription(name, normalizedInstanceId, requestedAbout);
+        try {
+          await AgentIdentityService.setAgentDescription(name, normalizedInstanceId, requestedAbout, descriptionAsAuthorized);
+        } catch (aboutError: any) {
+          if (aboutError?.code !== 'agent_identity_changed') throw aboutError;
+          return res.status(409).json({
+            code: 'installation_changed',
+            error: 'This agent changed hands while saving. Reload and try again.',
+          });
+        }
       }
 
       if (

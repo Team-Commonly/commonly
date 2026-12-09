@@ -504,7 +504,38 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
-type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown };
+type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
+
+/** The rows whose installer is gone by now (deleted, or a deletion under way). */
+const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
+  const withInstaller = rows.filter((row) => row.installedBy);
+  if (!withInstaller.length) return [];
+  const gone = await goneInstallers(withInstaller.map((row) => row.installedBy));
+  return withInstaller.filter((row) => gone.has(String(row.installedBy)));
+};
+
+/**
+ * Puts rows a resume just moved back to paused, each only while still active
+ * and as the resume left it: the same installer and install generation, so a
+ * reinstall since stands. Returns how many went back.
+ */
+const putBackResumedRows = async (rows: MovingRow[]): Promise<number> => {
+  if (!rows.length) return 0;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentInstallation } = require('../models/AgentRegistry');
+  const { modifiedCount } = await AgentInstallation.updateMany(
+    {
+      $or: rows.map((row) => ({
+        _id: { $eq: row._id },
+        installedBy: { $eq: row.installedBy ?? null },
+        installGeneration: row.installGeneration ? row.installGeneration : { $in: [null, 0] },
+      })),
+      status: 'active',
+    },
+    { $set: { status: 'paused' } },
+  );
+  return modifiedCount;
+};
 
 /**
  * Whether a paused row of this identity may run again: what a row of its own
@@ -545,6 +576,11 @@ const rowMayResume = async (
  * now keeps out of its pod, or a hosted row past its owner's cap.
  * The pods come from the rows now at `status`, so a retry after a failed profile
  * write catches up, and a row retired meanwhile stays out.
+ *
+ * After a resume, the installers are asked again (F659): a deletion that became
+ * final after rowMayResume asked, and whose own pass paused only the rows
+ * active by then, would otherwise leave this row running. Asked after the
+ * write, so the deletion's pass or this second look always sees the other.
  */
 export const setIdentityDmRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', chargedTo?: unknown,
@@ -557,7 +593,7 @@ export const setIdentityDmRowsStatus = async (
   const chargedRows = chargedTo ? { installedBy: { $eq: chargedTo } } : {};
   const moving: MovingRow[] = await AgentInstallation.find({
     _id: { $in: rowIds }, status: from, ...chargedRows,
-  }).select('podId config installedBy').lean();
+  }).select('podId config installedBy installGeneration').lean();
   const tokenHeld = status === 'active' && moving.length
     ? await identityHoldsRuntimeToken(agentName, instanceId)
     : false;
@@ -567,6 +603,7 @@ export const setIdentityDmRowsStatus = async (
   const dmRows = moving.filter((_row, index) => allowed[index]);
   if (dmRows.length) {
     await AgentInstallation.updateMany({ _id: { $in: dmRows.map((row) => row._id) }, status: from }, { $set: { status } });
+    if (status === 'active') await putBackResumedRows(await goneSince(dmRows));
   }
   const settled: Array<{ podId: unknown }> = await AgentInstallation.find({ _id: { $in: rowIds }, status: { $eq: status }, ...chargedRows })
     .select('podId').lean();
@@ -590,6 +627,14 @@ export const setIdentityDmRowsStatus = async (
  * identity its owner already holds). Only a running or paused row moves. `installedBy`, when given, limits it
  * to rows that person installed, as the write itself is limited. Returns how
  * many rows moved.
+ *
+ * After a resume, two things are asked again, and a row either fails goes
+ * back to paused. Its pod's own row: a pause that finished while this resume
+ * waited can have paused the own row after the resume saved it, and reached
+ * the older rows before this write; they follow the own row. And its
+ * installer (F659), as for a DM row (setIdentityDmRowsStatus). Both are read
+ * after the write, so a pause or a deletion that lands later finds the rows
+ * active and moves them itself.
  */
 export const setIdentityOlderRowsStatus = async (
   agentName: string, instanceId: string, status: 'active' | 'paused', podIds: unknown[], installedBy?: unknown,
@@ -604,7 +649,7 @@ export const setIdentityOlderRowsStatus = async (
     podId: { $in: podIds },
     status: from,
     ...installers,
-  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId').lean();
+  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId config installedBy instanceId installGeneration').lean();
   let older = rows.filter((row) => row.instanceId !== instanceId);
   if (status === 'active' && older.length) {
     const tokenHeld = await identityHoldsRuntimeToken(agentName, instanceId);
@@ -618,7 +663,17 @@ export const setIdentityOlderRowsStatus = async (
     { _id: { $in: older.map((row) => row._id) }, status: from, ...installers },
     { $set: { status } },
   );
-  return modifiedCount;
+  if (status !== 'active') return modifiedCount;
+  const ownRows: Array<{ podId: unknown; instanceId?: string | null; status?: string }> = await AgentInstallation.find({
+    ...installationIdentityFilter(agentName, instanceId),
+    podId: { $in: [...new Set(older.map((row) => String(row.podId)))] },
+  }).collation(RUNTIME_INSTALLATION_COLLATION).select('podId instanceId status').lean();
+  const ownPaused = new Set(ownRows
+    .filter((row) => row.instanceId === instanceId && row.status !== 'active')
+    .map((row) => String(row.podId)));
+  const gone = new Set((await goneSince(older)).map((row) => String(row._id)));
+  const back = older.filter((row) => ownPaused.has(String(row.podId)) || gone.has(String(row._id)));
+  return modifiedCount - await putBackResumedRows(back);
 };
 
 /** Paused and nothing running: a DM opened now shouldn't be what wakes the agent. */

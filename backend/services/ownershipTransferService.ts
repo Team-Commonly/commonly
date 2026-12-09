@@ -149,9 +149,14 @@ const profileIdsOf = (agentName: string, instanceId: string): string[] => {
  * own handover marks as they stand now: a profile made after a handover
  * marked the agent's profiles is marked through that run too, so a save by
  * the last owner can't write it after the rewrite. The agent is marked
- * before its profiles and cleared after them, so a profile that settles
- * after any run's mark has reached it is marked through that run, and the
- * `$max` keeps a mark that reached the profile itself.
+ * before its profiles, so a profile that settles after any run's mark has
+ * reached it is marked through that run, and the `$max` keeps a mark that
+ * reached the profile itself. It is cleared before its profiles too (the
+ * rewrite is done by then): a profile that settles after the agent's clear
+ * is cleared through that run, and one made before it exists for the
+ * profiles' clear to reach. Cleared after them, a profile an install made
+ * and settled in between took the mark without the clear, and every later
+ * save through it was refused.
  *
  * It settles only the profiles it found locked before it read the agent.
  * A profile made after that read (a stale run's clear can be the caller,
@@ -238,8 +243,10 @@ const stampAgentProfiles = async (
     { timestamps: false },
   );
   // The agent is marked before its profiles, so a profile install makes
-  // after this run's mark settles marked (settleNewAgentProfiles).
-  if (field === 'handoverMarkedThrough') await stampAgent();
+  // after this run's mark settles marked (settleNewAgentProfiles), and
+  // cleared before them, so one made after the bulk clear below has run (or
+  // while it runs) settles cleared rather than marked through a finished run.
+  await stampAgent();
   await AgentProfile.updateMany(
     { agentId: { $in: profileIdsOf(agentName, instanceId) } },
     [{
@@ -250,12 +257,9 @@ const stampAgentProfiles = async (
     }],
     { timestamps: false },
   );
-  // Cleared after its profiles. Then any profile still locked (an install
-  // that stopped before settling) settles on the marks as they now stand.
-  if (field === 'handoverClearedThrough') {
-    await stampAgent();
-    await settleNewAgentProfiles(botId, agentName, instanceId);
-  }
+  // Then any profile still locked (an install that stopped before settling)
+  // settles on the marks as they now stand.
+  if (field === 'handoverClearedThrough') await settleNewAgentProfiles(botId, agentName, instanceId);
 };
 
 /** A run whose fence was raised past it: it lost its record, or a retirement holds the agent. */
@@ -639,7 +643,9 @@ export const startAgentTransfer = async (input: {
   if (!ownerId) return fail(409, 'no_owner', 'This agent has no owner on record');
   let starter: OwnershipTransferStarter = 'owner';
   if (!sameId(input.actorId, ownerId)) {
-    const ownerAway = await personGone(ownerId) || (await podsWithout(podRows, ownerId)).length === podRows.length;
+    // By pod, not row: a default identity stored both ways has two rows in one pod.
+    const podCount = new Set(podRows.map((row) => String(row.podId))).size;
+    const ownerAway = await personGone(ownerId) || (await podsWithout(podRows, ownerId)).length === podCount;
     if (!(await isAdmin(input.actorId)) || !ownerAway) return fail(403, 'not_owner', 'Only the agent\'s owner can hand it over');
     starter = 'admin';
   }
@@ -793,8 +799,9 @@ export const offerOrphanedPods = async (userId: string): Promise<number> => {
 
 const endTransfer = async (
   transfer: Transfer, status: 'declined' | 'cancelled' | 'expired', actorId: unknown,
+  { pastDeadline = false }: { pastDeadline?: boolean } = {},
 ): Promise<boolean> => {
-  const ended = await transfers.transition(transfer.id, ['pending'], status);
+  const ended = await transfers.transition(transfer.id, ['pending'], status, undefined, { pastDeadline });
   if (!ended) return false;
   await resolveOfferRow(transfer, status);
   await audit(status === 'declined' ? 'decline' : status === 'cancelled' ? 'cancel' : 'expire', transfer, actorId);
@@ -804,10 +811,12 @@ const endTransfer = async (
 /**
  * A pending offer the caller read as past its date ends as expired, only while
  * it is still pending: an Accept that claimed it since keeps it, and its card.
- * True when this call ended it (and took out its card).
+ * And only once the database's clock has passed its date too, the clock an
+ * Accept's claim reads: an app clock ahead of it never ends an offer an
+ * Accept could still claim. True when this call ended it (and took out its card).
  */
 export const expireOfferPastDate = async (transfer: Transfer): Promise<boolean> => (
-  endTransfer(transfer, 'expired', null)
+  endTransfer(transfer, 'expired', null, { pastDeadline: true })
 );
 
 const loadPending = async (id: string): Promise<Transfer> => {
@@ -822,7 +831,8 @@ const loadPending = async (id: string): Promise<Transfer> => {
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   if (transfer.expiresAt.getTime() <= Date.now()) {
-    await endTransfer(transfer, 'expired', null);
+    // An Accept may have claimed it since the read: answered as it stands now.
+    if (!(await endTransfer(transfer, 'expired', null))) return missedEnd(transfer.id);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   return transfer;
@@ -1291,7 +1301,8 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
   let transfer: Transfer | null;
   if (found.status === 'pending') {
     if (found.expiresAt.getTime() <= Date.now()) {
-      await endTransfer(found, 'expired', null);
+      // Another Accept may have claimed it since the read: answered as it stands now.
+      if (!(await endTransfer(found, 'expired', null))) return missedEnd(found.id);
       return fail(409, 'transfer_closed', 'This handover has already ended');
     }
     // Claimed before anything moves, so a second Accept never runs it twice.
@@ -1312,7 +1323,8 @@ export const acceptTransfer = async (input: { actorId: string; id: string }) => 
     if (now?.status === 'accepting') return fail(409, 'accept_in_progress', 'This handover is still being finished');
     // Its date passed between the check above and the claim: it ends here, as
     // a sweep would end it.
-    if (now?.status === 'pending' && now.expiresAt.getTime() <= Date.now()) await endTransfer(now, 'expired', null);
+    if (now?.status === 'pending' && now.expiresAt.getTime() <= Date.now()
+      && !(await endTransfer(now, 'expired', null))) return missedEnd(now.id);
     return fail(409, 'transfer_closed', 'This handover has already ended');
   }
   return carryOut(transfer, input.actorId);
