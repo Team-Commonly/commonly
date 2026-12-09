@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useV2Api } from './useV2Api';
 import { V2Pod, V2PodMember } from './useV2Pods';
+import type { MessageMentionTarget } from '../utils/mentionLabels';
 import { useSocket } from '../../context/SocketContext';
 import { useAuth } from '../../context/AuthContext';
 
@@ -27,6 +28,10 @@ export interface V2Message {
   message_type: string;
   // An agent's optional one-line summary of its post (null otherwise).
   summary?: string | null;
+  // F740: the agent each @handle reached when the message was sent. Null on
+  // older messages and on one that reached no agent; absent on a socket push,
+  // which goes out before the mention path records them.
+  mention_targets?: MessageMentionTarget[] | null;
   author_kind?: 'kernel' | null;
   created_at: string;
   createdAt?: string;
@@ -72,8 +77,10 @@ export interface V2Message {
   };
   // Sender-only feedback from the POST response. Socket broadcasts and
   // history omit it, so other pod members never see the notice.
+  // MENTION_UNDELIVERED (F757): the handle reached no agent because the
+  // server couldn't read its agents' labels; sending again usually works.
   mentionNotices?: Array<{
-    code: 'MENTION_NOT_IN_POD'; handle: string; message: string;
+    code: 'MENTION_NOT_IN_POD' | 'MENTION_UNDELIVERED'; handle: string; message: string;
     pods?: Array<{ id: string; name: string }>;
   }>;
   // Client-only, never sent or stored: when this row arrived live (a socket

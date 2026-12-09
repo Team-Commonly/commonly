@@ -91,7 +91,8 @@ export const resolveAgentOwnersOrThrow = async (input: OwnerLookup): Promise<Age
   // can be stored mixed case ('ReviewSeat'), and with the default instance
   // also matching a row from before instance ids were stored (missing or
   // null). The unique index is case-sensitive, so several spellings can be
-  // live in one pod, and every reader takes the oldest.
+  // live in one pod: this takes the exact row, else the oldest case variant,
+  // which is what rowInPod and the mention map take.
   const exact = { podId, agentName: key.agentName, instanceId: key.instanceId, status: LIVE_INSTALL };
   const identity = {
     podId, status: LIVE_INSTALL, ...installationIdentityFilter(key.agentName, key.instanceId.toLowerCase()),

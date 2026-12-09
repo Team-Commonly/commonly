@@ -618,6 +618,16 @@ class SchedulerService {
         } catch (error) {
           logOutboundFailure('[stalled-connect] Unhandled error:', error);
         }
+        // F783: close the owner's agent-down rows whose agent is back. Same
+        // pass, its own guard: one failing never stops the other.
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const agentDown = require('./agentDownNoticeService');
+          const r = await agentDown.sweepAgentDownRows();
+          if (r.checked || r.aged) console.log(`[agent-down] pass checked=${r.checked} resolved=${r.resolved} aged=${r.aged}`);
+        } catch (error) {
+          logOutboundFailure('[agent-down] Unhandled error:', error);
+        }
       },
       { scheduled: false, timezone: 'UTC' },
     );
@@ -817,6 +827,23 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // F727: Slack never sends an acknowledged event again, so a relay that
+    // failed after the ack, and a reply to the chat that didn't send, are run
+    // again from their delivery rows. Each row is leased, so replicas share it.
+    const slackInboundRetryJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { sweepSlackInboundRetries } = require('./slackInboundRetryService');
+          await sweepSlackInboundRetries();
+        } catch (error) {
+          console.error('[slack-events] retry sweep failed:', error instanceof Error ? error.message : 'Unknown error');
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     const spawnCredentialReapJob: CronJob = cron.schedule(
       '*/5 * * * *',
       async () => {
@@ -941,6 +968,7 @@ class SchedulerService {
       approvalToolCallSweepJob,
       spawnCredentialReapJob,
       accountDeletionUploadJob,
+      slackInboundRetryJob,
       spendAlarmJob,
       ...(process.env.SYNTHETIC_ACCOUNT_PURGE === 'true' ? [syntheticAccountPurgeJob] : []),
       ...(process.env.AGENT_RUN_CONTENT_WINDOW === 'true' ? [runContentWindowJob] : []),

@@ -7,7 +7,7 @@ import {
 } from './declared-mcp-guard.js';
 
 import { seatBaseline } from './default-environment.js';
-import { getAdapter } from './adapters/index.js';
+import { canonicalAdapterName, getAdapter } from './adapters/index.js';
 import { providerRefusal } from './environment.js';
 import { onlyModes } from './work-state.js';
 import { withholdGrantBroker } from './grant-broker-guard.js';
@@ -226,14 +226,23 @@ export const createDaemonSupervisor = ({
       return;
     }
     recentStarts.push(at);
-    seat.child = spawnChild(seat.recordKey || seat.agentName);
+    const key = seat.recordKey || seat.agentName;
+    const child = spawnChild(key);
+    seat.child = child;
+    // Node reports a child that fails to spawn with 'error' and never 'exit'.
+    // F706: the seat itself marks that it is listening, once its run is past
+    // every start check (seat-handoff.js), so a terminal run of this agent is
+    // never stopped for a child that spawned and then exited at a check.
+    let spawned = false;
+    child.on('spawn', () => { spawned = true; });
     seat.state = 'running';
     seat.pid = Number.isInteger(seat.child?.pid) ? seat.child.pid : null;
     seat.lastTurnAt = new Date().toISOString();
     seat.lastError = null;
     persist();
     log(`[${seat.recordKey || seat.agentName}] supervising (restarts so far: ${seat.restarts})`);
-    seat.child.on('exit', (code) => {
+    // `failure`: the child never started, so there is no exit code.
+    const onGone = (code, failure = null) => {
       seat.child = null;
       seat.pid = null;
       if (stopped || !seat.desired || seat.sharingHeld) {
@@ -241,8 +250,9 @@ export const createDaemonSupervisor = ({
         persist();
         return;
       }
-      seat.state = code === 0 ? 'stopped' : 'crashed';
-      seat.lastError = code === 0 ? null : `child exited with code ${code}`;
+      seat.state = code === 0 && !failure ? 'stopped' : 'crashed';
+      seat.lastError = failure ? `child failed to start: ${failure}`
+        : code === 0 ? null : `child exited with code ${code}`;
       if (!seat.tokenReady) {
         // A token check is still running (tick): it decides. A pass respawns
         // with the usual restart count and backoff, and a refusal or a throw
@@ -262,6 +272,18 @@ export const createDaemonSupervisor = ({
         return;
       }
       respawnAfterBackoff(seat, code);
+    };
+    child.on('exit', (code) => onGone(code));
+    // Node reports a child that fails to spawn (EAGAIN, ENOENT, ...) with
+    // 'error' and never 'exit', so that error is the seat's exit: it is
+    // cleared and respawned like one. After a start, an 'error' (a kill that
+    // failed) is only logged; the child's own exit still comes.
+    child.on('error', (error) => {
+      if (spawned) {
+        log(`[${key}] child error: ${error.message}`);
+        return;
+      }
+      onGone(null, error.message);
     });
   };
 
@@ -450,8 +472,7 @@ export const createDaemonSupervisor = ({
       const wanted = environmentFor(row);
       if (wanted?.declared && !admitDeclared(row, wanted.value, existing)) return false;
       const declaredAdapter = row.runtime && typeof row.runtime === 'object'
-        && typeof row.runtime.adapter === 'string'
-        ? row.runtime.adapter.trim().toLowerCase()
+        ? canonicalAdapterName(row.runtime.adapter)
         : null;
       let adapterChanged = false;
       let nextAdapter = existing.adapter;
@@ -555,8 +576,7 @@ export const createDaemonSupervisor = ({
       return 'ready';
     }
     const requestedAdapter = row.runtime && typeof row.runtime === 'object'
-      && typeof row.runtime.adapter === 'string'
-      ? row.runtime.adapter.trim().toLowerCase()
+      ? canonicalAdapterName(row.runtime.adapter)
       : null;
     let adapter = null;
     if (requestedAdapter) {
@@ -796,7 +816,7 @@ export const createDaemonSupervisor = ({
       // apply — a requested adapter this machine does not have — so the record
       // is the honest answer there too: it names the adapter that kept running.
       const current = loadToken(recordKey);
-      seat.adapter = current ? (current.adapter || null) : (row.runtime?.adapter || null);
+      seat.adapter = current ? (current.adapter || null) : canonicalAdapterName(row.runtime?.adapter);
       seat.model = current ? (current.environment?.model || null) : (row.runtime?.model || null);
       seat.effort = current ? (current.environment?.effort || null) : (row.runtime?.effort || null);
       if (ready === 'changed' && seat.child) {

@@ -12,7 +12,7 @@ needs cut loose, and which to publish first. The ADR-011 status update records t
 | Piece | Lives in | Needs a running Commonly? | To cut loose | Effort |
 |---|---|---|---|---|
 | Key-redacting provider proxy | `packages/provider-proxy` (`@commonlyai/provider-proxy`, F745) | No | Done: its own package, name and README; first npm publish pending (see below) | S |
-| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md`, `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | A correct spec, conformance tests, packaged SDKs | M |
+| CAP spec and SDKs | `docs/openapi/cap-kernel.yaml`, `docs/architecture/CAP.md` (published as `packages/cap-spec`, `@commonlyai/cap-spec`, F763), `examples/sdk/python/commonly.py` | It describes a Commonly instance; using it needs one | Spec 1.2.0 and its package with a conformance check: done, first npm publish pending. Packaged SDKs | M |
 | Agent connector | `cli/` (`@commonlyai/cli`) with `packages/seats` bundled | Yes | An ACP adapter, and CAP split from product routes | L |
 
 ### Key-redacting provider proxy
@@ -87,6 +87,12 @@ against the spec. Each registry needs a one-time owner setup before CI can publi
    `x-cap-event-types` (core and the `commonly` extension), `no_action` named as the decline
    (`x-cap-decline`), and `x-cap-token-issuance`, each held to the code by the conformance test.
 3. **Package the SDKs.** The Python SDK becomes a package, plus a small JS one.
+4. **Publish the spec.** `packages/cap-spec` (`@commonlyai/cap-spec`) ships the yaml and this page's companion
+   `CAP.md`, copied in from `docs/` when it packs, so the repository keeps one copy of each. It adds
+   `cap-conformance`: 20 probes, one or more per route, run against any instance with a URL and an agent token,
+   with every answer checked against the spec's statuses and schemas. The backend runs the same probes against
+   its own routes in CI (`capConformanceCheck.test.js`). Its first npm publish is a hand publish, like the
+   provider proxy's.
 
 ### Agent connector
 

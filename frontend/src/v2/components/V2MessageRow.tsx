@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import V2Lightbox, { type V2LightboxImage } from './V2Lightbox';
 import { Link, useNavigate } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
@@ -21,10 +21,14 @@ import { useV2Api } from '../hooks/useV2Api';
 import { getSignedAttachmentUrl } from '../../utils/signedAttachmentUrl';
 import { messageImageUrl } from '../utils/messageImageUrl';
 import { kernelLineText } from '../utils/kernelLineText';
+import { bareLinkPattern, trimBareLink } from '../utils/bareLinks';
 import { ShellGlyph } from '../icons/glyphs';
 
 import CardRenderBoundary from '../cards/CardRenderBoundary';
-import { renderWithMentions, useMentionLabels } from './V2MentionChip';
+import {
+  MentionPinsContext, renderWithMentions, useMentionIdentityLabels, useMentionLabels,
+} from './V2MentionChip';
+import { mentionPinsFor } from '../utils/mentionLabels';
 
 const V2UICard = lazy(() => import('../cards/V2UICard'));
 
@@ -231,25 +235,31 @@ export const prUrlsToRefLinks = (text: string): string => {
 };
 
 const LINK_DEST_ENCODE: Record<string, string> = { '(': '%28', ')': '%29', '[': '%5B', ']': '%5D', '\\': '%5C' };
+// A link already written in markdown (`[text](url)`, an image too) keeps its own
+// text and destination: a bare host inside its text must not start a second
+// link there (F733).
+// A label may run over a line break, as in CommonMark, but not a blank line,
+// which ends the paragraph and so the link. A line break is LF, CRLF or CR,
+// as in CommonMark, since a pasted message can keep CRLF. It also stops at another `[`,
+// so each scan ends at the next bracket: a long message of unclosed `[`
+// lines costs one pass, not one pass per line. A label with brackets inside
+// stays unmasked, as it was before labels could span lines.
+const MARKDOWN_LINK_RE = /!?\[(?:[^[\]\r\n]|(?:\r\n|\r|\n)(?![ \t]*[\r\n]))*\]\([^)\r\n]*\)/g;
+// What counts as a bare link, and where it opens: utils/bareLinks.ts (F733),
+// which also links `github.com/...` and `www.` hosts written without a scheme.
 export const linkifyBareUrls = (text: string): string => {
   const { masked, restore } = maskCode(text);
-  return restore(masked.replace(
-    /(?<![(<[])https?:\/\/[^\s<>"\u0000]+/g,
-    (raw) => {
-      let url = raw;
-      for (;;) {
-        const before = url;
-        url = url.replace(/[.,!?;:]+$/, '');
-        if (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
-          url = url.slice(0, -1);
-        }
-        if (url === before) break;
-      }
-      const label = url.replace(/[\\[\]]/g, '\\$&');
-      const dest = url.replace(/[()[\]\\]/g, (c) => LINK_DEST_ENCODE[c]);
-      return `[${label}](${dest})${raw.slice(url.length)}`;
-    },
-  ));
+  const written: string[] = [];
+  // U+0001 marks a kept link, so a stray one in the text is dropped first.
+  const unlinked = masked.replace(/\u0001/g, '')
+    .replace(MARKDOWN_LINK_RE, (link) => { written.push(link); return `\u0001${written.length - 1}\u0001`; });
+  const linked = unlinked.replace(bareLinkPattern({ markdown: true }), (raw) => {
+    const { url, rest, href } = trimBareLink(raw);
+    const label = url.replace(/[\\[\]]/g, '\\$&');
+    const dest = href.replace(/[()[\]\\]/g, (c) => LINK_DEST_ENCODE[c]);
+    return `[${label}](${dest})${rest}`;
+  });
+  return restore(linked.replace(/\u0001(\d+)\u0001/g, (_m, i) => written[Number(i)]));
 };
 
 const IMAGE_URL_RE = /^(?:https?:\/\/.+|\/api\/uploads\/[^\s]+)\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i;
@@ -1101,8 +1111,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           </div>
         )}
         {message.mentionNotices?.map((notice) => (
-          <div className="v2-msg__sender-notice" role="status" key={notice.handle}>
-            {notice.pods?.length ? <>
+          <div className="v2-msg__sender-notice" role="status" key={`${notice.code}:${notice.handle}`}>
+            {notice.code === 'MENTION_UNDELIVERED' ? t('podChat.mentionUndelivered', { handle: notice.handle })
+              : notice.pods?.length ? <>
               {t('podChat.mentionNotInPodWithPods', { handle: notice.handle })}{' '}
               {notice.pods.map((pod, index) => <React.Fragment key={pod.id}>
                 {index > 0 ? ', ' : ''}<Link to={`/v2/pods/${encodeURIComponent(pod.id)}`}>{pod.name}</Link>
@@ -1207,7 +1218,24 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   );
 };
 
+// F740: this message's chips name the agents its handles reached when it was
+// sent (`mention_targets`), not whoever holds the handle in the pod now. Only
+// chips read the pins: the author line and every other lookup in the row keep
+// the pod's labels. Rows are siblings, never nested, so one message's pins
+// reach only its own row. A pinned agent is looked up by its own username,
+// never by a handle another agent now answers to.
+const V2MessageRowWithPins: React.FC<V2MessageRowProps> = (props) => {
+  const identities = useMentionIdentityLabels();
+  const targets = props.message.mention_targets;
+  const pins = useMemo(() => mentionPinsFor(identities, targets), [identities, targets]);
+  return (
+    <MentionPinsContext.Provider value={pins}>
+      <V2MessageRow {...props} />
+    </MentionPinsContext.Provider>
+  );
+};
+
 // Memoized: a live message appends one row, and every other row's props are
 // unchanged, so only the new row renders. Callers keep the callbacks and maps
 // they pass here stable (V2Thread's aimAtMessageThread reads messages by ref).
-export default React.memo(V2MessageRow);
+export default React.memo(V2MessageRowWithPins);

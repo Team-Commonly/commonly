@@ -106,8 +106,15 @@ const COPY_TYPES_BY_STEP: Record<string, string[]> = {
 // Onboarding surfaces: each step also sets its write-once onboarding mark.
 const SURFACE_STEPS: Record<string, string> = {
   'invite-card-shown': 'inviteCardShownAt',
-  'invite-card-dismissed': 'inviteCardDismissedAt',
   'byo-offer-shown': 'byoOfferShownAt',
+};
+// F750. A dismissal is the person's choice, and the product reads it back so
+// the card stays away on every device, so its mark is written whatever the
+// usage setting says. Everything else this route writes only counts what a
+// page showed or what someone copied, which is usage data.
+const DISMISS_STEPS: Record<string, string> = {
+  'invite-card-dismissed': 'inviteCardDismissedAt',
+  'discord-card-dismissed': 'discordCardDismissedAt',
 };
 
 router.post('/byo-step', rateLimit({
@@ -121,6 +128,19 @@ router.post('/byo-step', rateLimit({
 }), auth, async (req: any, res: any) => {
   const step = String(req.body?.step || '');
   if (!BYO_STEPS.has(step)) return res.status(400).json({ error: 'unknown step' });
+  if (DISMISS_STEPS[step]) markSurface(req.userId, DISMISS_STEPS[step]);
+  // F750: the rest follows the same gate as /api/stats/ui-event (the
+  // person's setting, Do Not Track, Global Privacy Control, and off by default
+  // where the law asks for opt-in). A failed read records nothing more. The
+  // answer is the same either way, so a page can't tell what was kept.
+  let allowed = false;
+  try {
+    const user = await User.findById(req.userId).select('isBot preferences').lean();
+    allowed = Boolean(user) && !user.isBot && usageAllowed(req, user.preferences?.usageEvents);
+  } catch {
+    allowed = false;
+  }
+  if (!allowed) return res.json({ ok: true });
   // The welcome isn't a Bring your own step. Its write-once mark is the whole
   // record, so a repeat load adds no byo_telemetry row and reads no other field.
   if (step === 'welcome-shown') {
@@ -130,7 +150,7 @@ router.post('/byo-step', rateLimit({
   // Same for the shell's Discord card: the account mark is the record, and the
   // dismissal is what keeps the card from coming back on another device.
   if (step === 'discord-card-shown' || step === 'discord-card-dismissed') {
-    markSurface(req.userId, step === 'discord-card-shown' ? 'discordCardShownAt' : 'discordCardDismissedAt');
+    if (step === 'discord-card-shown') markSurface(req.userId, 'discordCardShownAt');
     return res.json({ ok: true });
   }
   if (step === 'mcp-command-copied' || step === 'cli-command-copied') {

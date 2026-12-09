@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { recordInstaller } = require('../repositories/agentInstallerRepository');
 const Pod = require('../models/Pod');
 const { defaultWorkspacePodFor } = require('../config/defaultWorkspacePod');
 const { mirrorMemberAdded, mirrorUser } = require('../services/pgMirrorWrite');
@@ -26,6 +27,7 @@ const { disconnectUserSessionSockets } = require('../services/sessionSocketServi
 const { isInstanceAccessRestricted, isInstanceEmailAllowed,
   INSTANCE_ACCESS_ERROR } = require('../services/instanceAccessPolicy');
 const { redeemPodInvite, isPodInviteRedeemable, POD_INVITE_TOKEN } = require('../services/podInviteRedemption');
+const { HUMAN_FILTER } = require('../services/userClassification');
 
 const joinCommunityPodBestEffort = (userId: any) => {
   void ensureUserInCommunityPod(userId).catch((err: Error) => {
@@ -45,6 +47,55 @@ const isInviteOnlyRegistrationEnabled = () => {
   const explicitValue = parseBooleanEnv(process.env.REGISTRATION_INVITE_ONLY);
   if (explicitValue !== null) return explicitValue;
   return process.env.NODE_ENV === 'production';
+};
+
+// Self-host (docker-compose.local.yml sets it): while no person has an
+// account, one may sign up without an invitation code, so the instance gets
+// its first account; from then on the invite-only rule applies. Off unless
+// set, so an instance that doesn't set it keeps its rule as it was.
+const isFirstAccountOpenEnabled = () => parseBooleanEnv(process.env.REGISTRATION_FIRST_ACCOUNT_OPEN) === true;
+
+const hasPersonAccount = async () => Boolean(await User.exists(HUMAN_FILTER));
+
+/**
+ * Whether a sign-up without an invitation code is refused now: invite-only
+ * is on, and it isn't the first account of an instance that opens for one.
+ * Two first sign-ups at the same moment can both get in; neither gets any
+ * more than a later invited account would.
+ */
+const isInvitationRequired = async () => {
+  if (!isInviteOnlyRegistrationEnabled()) return false;
+  if (!isFirstAccountOpenEnabled()) return true;
+  return hasPersonAccount();
+};
+
+/**
+ * One line at boot saying who can sign up, for an instance that opens for its
+ * first account. An install upgraded to this rule closes sign-ups it used to
+ * leave open, and this says so and how to open them, rather than leaving a
+ * teammate's refused sign-up as the first sign of it.
+ */
+const logRegistrationPolicyAtBoot = async (log: (line: string) => void = console.log) => {
+  if (!isFirstAccountOpenEnabled()) return;
+  if (!isInviteOnlyRegistrationEnabled()) {
+    log('[registration] Sign-ups are open: anyone who can reach this instance can create an account.');
+    return;
+  }
+  // How many codes it read, never the codes, so an operator who added one
+  // can see the backend got it.
+  const count = getInvitationCodes().length;
+  const codes = count === 0 ? 'REGISTRATION_INVITE_CODES holds no codes.'
+    : `REGISTRATION_INVITE_CODES holds ${count} code${count === 1 ? '' : 's'}.`;
+  if (!await hasPersonAccount()) {
+    log('[registration] The first account can sign up without an invitation code. After it, new accounts need one. '
+      + codes);
+    return;
+  }
+  log(`[registration] Sign-ups need an invitation code: this instance already has an account. ${codes} `
+    + 'To let anyone who can reach it sign up, set REGISTRATION_INVITE_ONLY=false in .env. '
+    + 'To invite someone, add a code to REGISTRATION_INVITE_CODES in .env and share it. '
+    + 'A value exported in the shell wins over .env, so unset an exported one first. '
+    + 'Apply either change with: docker compose --env-file .env -f docker-compose.local.yml up -d');
 };
 
 const getInvitationCodes = () => (process.env.REGISTRATION_INVITE_CODES || '')
@@ -273,6 +324,8 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
       const { createHash } = require('crypto');
       const scoutInstanceId = `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
+      // F722: the installer ledger first, so no install lands that it missed.
+      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId);
       await AgentInstallation.findOneAndUpdate(
         { agentName: scoutApp.agentName, podId: pod._id, instanceId: scoutInstanceId },
         {
@@ -400,6 +453,8 @@ const redeemInvitationCode = async (code: any) => {
 
 // Reused by oauthController so social signups honor the same invite gate.
 exports.isInviteOnlyRegistrationEnabled = isInviteOnlyRegistrationEnabled;
+exports.isInvitationRequired = isInvitationRequired;
+exports.logRegistrationPolicyAtBoot = logRegistrationPolicyAtBoot;
 exports.isEnvInvitationCodeValid = isEnvInvitationCodeValid;
 exports.consumeDbInvitationCode = consumeDbInvitationCode;
 exports.redeemInvitationCode = redeemInvitationCode;
@@ -510,7 +565,7 @@ exports.register = async (req: any, res: any) => {
       }
     }
 
-    if (isInviteOnlyRegistrationEnabled() && !invitationRedeemed) {
+    if (!invitationRedeemed && await isInvitationRequired()) {
       const codes = getInvitationCodes();
       const activeDbCodeExists = await InvitationCode.exists({
         isActive: true,
@@ -660,7 +715,9 @@ exports.redeemInvitation = async (req: any, res: any) => {
 
 exports.getRegistrationPolicy = async (_req: any, res: any) => {
   try {
-    const inviteOnly = isInviteOnlyRegistrationEnabled();
+    // Whether a sign-up needs a code now: false for an instance's first
+    // account when it opens for one, so the register page shows its form.
+    const inviteOnly = await isInvitationRequired();
     const activeDbCodeExists = await InvitationCode.exists({
       isActive: true,
       $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],

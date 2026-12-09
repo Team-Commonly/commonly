@@ -17,6 +17,7 @@ import ApprovalAction, {
 } from '../models/ApprovalAction';
 import Pod from '../models/Pod';
 import User from '../models/User';
+import { recordInstaller } from '../repositories/agentInstallerRepository';
 import { assertAgentRuntimeMayJoinPod } from './outsiderGrantAgentJoinPolicy';
 import { recordApprovalOutcome } from './brokerRecordService';
 import { nextFreeByoName } from './byoNameAllocator';
@@ -872,7 +873,7 @@ export const proposeAction = async (options: ProposeOptions): Promise<ProposeRes
     });
   } catch (error) {
     postThrew = true;
-    // A thrown 4xx (pod_not_found, dm_membership_refused) is a refusal that
+    // A thrown 4xx (pod_gone, dm_membership_refused) is a refusal that
     // will repeat, not a store failure (F180).
     const thrown = error as Error & { code?: string; statusCode?: number };
     const status = Number(thrown?.statusCode);
@@ -2115,6 +2116,8 @@ const executeConnectLocalAgent = async (row: IApprovalAction): Promise<unknown> 
     await mirrorRegistryRow(registryRow, 'approval.ephemeral');
   }
 
+  // F722: the installer ledger first, so no install lands that it missed.
+  await recordInstaller(agentName, 'default', row.ownerUserId);
   await AgentInstallation.findOneAndUpdate(
     { agentName, podId: row.podId, instanceId: 'default' },
     {
@@ -2247,6 +2250,8 @@ const executeCreatePod = async (row: IApprovalAction): Promise<unknown> => {
         ...((originConfig && typeof originConfig === 'object') ? originConfig : {}),
       };
     delete clonedConfig.wakeOnMessage;
+    // F722: the installer ledger first, so no install lands that it missed.
+    await recordInstaller(row.agentName, row.instanceId || 'default', row.ownerUserId);
     await AgentInstallation.findOneAndUpdate(
       { agentName: row.agentName, podId: pod._id, instanceId: row.instanceId || 'default' },
       {

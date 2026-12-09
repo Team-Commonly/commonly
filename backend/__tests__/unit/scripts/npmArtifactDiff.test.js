@@ -215,24 +215,24 @@ describe('package-version-guard.yml', () => {
   });
 });
 
-// F745, F747: a package not on npm yet (E404) is skipped only on the rows
-// whose first version is still a hand publish (provider-proxy and the SDK). On
-// any other row an E404 fails, as a registry that lost a published package
-// should.
+// F745, F763, F747: a package not on npm yet (E404) is skipped only on a row
+// whose first version is still a hand publish (provider-proxy, cap-spec and the
+// SDK). On any other row an E404 fails, as a registry that lost a published
+// package should.
 describe('a package missing from npm', () => {
-  test('the guard reads E404 as nothing to check only on a may_be_absent row: provider-proxy and the SDK', () => {
+  test('the guard reads E404 as nothing to check only on a may_be_absent row: provider-proxy, cap-spec and the SDK', () => {
     const guard = fs.readFileSync(GUARD, 'utf8');
     expect(guard).toContain(`if [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then`);
-    expect(guard.match(/may_be_absent: true/g)).toHaveLength(2);
+    expect(guard.match(/may_be_absent: true/g)).toHaveLength(3);
     const rows = guard.split('- pkg: ').slice(1);
     expect(rows.filter((row) => row.includes('may_be_absent: true')).map((row) => row.split('\n')[0]))
-      .toEqual(['packages/provider-proxy', 'packages/sdk-js']);
+      .toEqual(['packages/provider-proxy', 'packages/cap-spec', 'packages/sdk-js']);
   });
 
-  test('the publish job skips an E404 only for provider-proxy and the SDK', () => {
+  test('the publish job skips an E404 only for provider-proxy, cap-spec and the SDK', () => {
     const workflow = fs.readFileSync(WORKFLOW, 'utf8');
     expect(workflow).toContain(
-      "MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' || matrix.pkg == 'packages/sdk-js' }}",
+      "MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' || matrix.pkg == 'packages/cap-spec' || matrix.pkg == 'packages/sdk-js' }}",
     );
     expect(workflow).toContain(`elif [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then`);
     expect(workflow).not.toMatch(/elif grep -q 'E404'/);
@@ -389,5 +389,21 @@ describe('a package missing from npm, run for real', () => {
     expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/provider-proxy')).toBe('true');
     expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'cli')).toBe('false');
     expect(guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/provider-proxy').prefix).toBe('provider-proxy-v');
+  });
+
+  test('cap-spec is published as cap-spec-v, and skipped while npm lacks it', () => {
+    expect(publishJob.strategy.matrix.pkg).toContain('packages/cap-spec');
+    expect(evalForRow(publishJob.env.TAG_PREFIX, 'packages/cap-spec')).toBe('cap-spec-v');
+    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/cap-spec')).toBe('true');
+    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'commonly-mcp')).toBe('false');
+    const row = guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/cap-spec');
+    expect(row).toEqual(expect.objectContaining({ prefix: 'cap-spec-v', untagged: '0.1.0', may_be_absent: true }));
+
+    const absent = decideFor('packages/cap-spec', '@commonlyai/cap-spec', 'e404');
+    expect(absent.status).toBe(0);
+    expect(absent.output).toBe('name=@commonlyai/cap-spec\naction=skip\n');
+    expect(decideFor('packages/cap-spec', '@commonlyai/cap-spec', 'e500').status).not.toBe(0);
+    expect(guardFor('packages/cap-spec', '@commonlyai/cap-spec', 'e404').status).toBe(0);
+    expect(guardFor('packages/cap-spec', '@commonlyai/cap-spec', 'e500').status).toBe(1);
   });
 });

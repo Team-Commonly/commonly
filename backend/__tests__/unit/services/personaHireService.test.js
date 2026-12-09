@@ -26,6 +26,11 @@ jest.mock('../../../models/AgentRegistry', () => ({
 jest.mock('../../../models/Pod', () => ({
   updateOne: jest.fn(),
 }));
+// F722: every install path records its installer before the install write.
+const mockRecordInstaller = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../repositories/agentInstallerRepository', () => ({
+  recordInstaller: (...args) => mockRecordInstaller(...args),
+}));
 
 jest.mock('../../../services/agentIdentityService', () => ({
   getOrCreateAgentUser: jest.fn(),
@@ -57,6 +62,23 @@ describe('personaHireService.hirePersona', () => {
     AgentInstallation.findOneAndUpdate.mockResolvedValue({ _id: 'install-1' });
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue({ _id: 'bot-1' });
     Pod.updateOne.mockResolvedValue({});
+  });
+
+  it('records the hirer in the installer ledger before the install write', async () => {
+    await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
+
+    expect(mockRecordInstaller).toHaveBeenCalledWith('recorder', expectedInstanceId('user-42'), 'user-42');
+    expect(mockRecordInstaller.mock.invocationCallOrder[0])
+      .toBeLessThan(AgentInstallation.findOneAndUpdate.mock.invocationCallOrder[0]);
+  });
+
+  it('a ledger write that fails stops the hire before any install', async () => {
+    mockRecordInstaller.mockRejectedValueOnce(new Error('postgres is down'));
+
+    await expect(hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' }))
+      .rejects.toThrow('postgres is down');
+
+    expect(AgentInstallation.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('hires with the per-user identity and posts the intro', async () => {

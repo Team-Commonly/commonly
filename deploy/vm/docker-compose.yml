@@ -322,7 +322,7 @@ services:
   # callback and guard files are the chart's own.
   litellm:
     logging: *default-logging
-    image: ghcr.io/berriai/litellm:v1.106.2
+    image: ghcr.io/berriai/litellm:v1.106.2@sha256:7294b90f868c5c38c99b83021c7ba46f9b439e95f8e32964c925c7d2563a03f7
     restart: unless-stopped
     depends_on:
       postgres:

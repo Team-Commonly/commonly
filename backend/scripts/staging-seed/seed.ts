@@ -23,6 +23,7 @@ import Integration from '../../models/Integration';
 import { AgentInstallation } from '../../models/AgentRegistry';
 import { assertCredOutOutsideRepo } from './guard';
 import { UI_CARD_CATALOGUE, validateAgentCardPayload } from '../../services/uiCardValidation';
+import { recordInstaller } from '../../repositories/agentInstallerRepository';
 import {
   AGENTS, CONNECTED_HOSTED_ENTRY, HUMANS, MEMORIES, MESSAGES, POD, SEAT, SEED_EMAIL_DOMAIN,
   SEED_EPOCH, TASKS, agentUsername, seedObjectId,
@@ -169,7 +170,7 @@ async function seedUsers(report: StagingSeedReport, options: StagingSeedOptions)
   ));
 }
 
-async function seedPod(report: StagingSeedReport): Promise<Types.ObjectId[]> {
+async function seedPod(report: StagingSeedReport, pool: PgPoolLike): Promise<Types.ObjectId[]> {
   const podId = idOf(POD.key);
   const creator = idOf(HUMANS[0].key);
   // The seat installs the agents, so its owner-only views (agent settings,
@@ -196,6 +197,9 @@ async function seedPod(report: StagingSeedReport): Promise<Types.ObjectId[]> {
   ));
 
   for (const agent of AGENTS) {
+    // F722: the installer ledger first, so no install lands that it missed.
+    // eslint-disable-next-line no-await-in-loop
+    await recordInstaller(agent.agentName, agent.instanceId, installer, pool);
     count(report.mongo.installations, await AgentInstallation.updateOne(
       { agentName: agent.agentName, podId, instanceId: agent.instanceId },
       {
@@ -392,7 +396,7 @@ export async function runStagingSeed(options: StagingSeedOptions): Promise<Stagi
     podId: String(idOf(POD.key)),
   };
   await seedUsers(report, options);
-  const members = await seedPod(report);
+  const members = await seedPod(report, options.pool);
   await seedTasks(report);
   await seedMemory(report);
   await seedConnectors(report);

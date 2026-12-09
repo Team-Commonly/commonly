@@ -78,6 +78,9 @@ jobs:
           req GET /api/auth/registration-policy; row "registration policy" "$CODE" "$([ "$CODE" = 200 ] && echo PASS || echo FAIL)" "$BODY"
           req POST /api/auth/register "{\"username\":\"stranger\",\"email\":\"stranger@example.com\",\"password\":\"$pw\"}"
           row "register first user (no mail configured)" "$CODE" "$([[ "$CODE" =~ ^20 ]] && echo PASS || echo FAIL)" "$BODY"
+          # After the first account, sign-ups need an invitation code by default.
+          req POST /api/auth/register "{\"email\":\"second@example.com\",\"password\":\"$pw\"}"
+          row "a second sign-up needs an invitation code" "$CODE" "$([[ "$CODE" =~ ^(403|503)$ ]] && grep -q INVITATION body.json && echo PASS || echo FAIL)" "$BODY"
           req POST /api/auth/login "{\"email\":\"stranger@example.com\",\"password\":\"$pw\"}"
           TOKEN=$(node -e "try{process.stdout.write(require('./body.json').token||'')}catch{}")
           row "sign in" "$CODE" "$([ -n "$TOKEN" ] && echo PASS || echo FAIL)" "$([ -n "$TOKEN" ] && echo 'token [token]' || echo "$BODY")"

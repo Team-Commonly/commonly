@@ -111,6 +111,12 @@ module.exports = {
           }, {
             group: ['**/models/WaitlistRequest', '**/models/WaitlistRequest.*'],
             message: 'Use repositories/waitlistRequestRepository.',
+          }, {
+            group: ['**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*'],
+            message: 'Use repositories/stalledConnectEpisodeRepository.',
+          }, {
+            group: ['**/models/AuditLog', '**/models/AuditLog.*'],
+            message: 'Use repositories/auditLogRepository.',
           }],
         }],
         'no-restricted-modules': ['error', {
@@ -128,6 +134,8 @@ module.exports = {
             '**/models/AgentProviderKey', '**/models/AgentProviderKey.*',
             '**/models/HostedMcpDcrRegistration', '**/models/HostedMcpDcrRegistration.*',
             '**/models/WaitlistRequest', '**/models/WaitlistRequest.*',
+            '**/models/StalledConnectEpisode', '**/models/StalledConnectEpisode.*',
+            '**/models/AuditLog', '**/models/AuditLog.*',
           ],
         }],
       },

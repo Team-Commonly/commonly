@@ -8,6 +8,15 @@ export const installationIdentityFilter = (agentName: string, instanceId: string
     : { instanceId }),
 });
 
+/** Every row of an identity under any of its names (identityNames: an agent
+ * and its legacy aliases share one user), each name read as above, so a
+ * default-instance row with no instanceId counts too. Pair with
+ * IDENTITY_COLLATION. `agentNames` is never empty: identityNames always
+ * includes the name asked for. */
+export const installationIdentityFilterForNames = (agentNames: string[], instanceId: string) => ({
+  $or: agentNames.map((agentName) => installationIdentityFilter(agentName, instanceId)),
+});
+
 /** instanceId predates the normalized intake path, so a stored one can be
  * mixed-case. Pair this with installationIdentityFilter on a normalized id. */
 export const IDENTITY_COLLATION = { locale: 'en', strength: 2 };

@@ -1,6 +1,7 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
 import { compareTaskPriority, isTaskPriority } from '../utils/taskPriority';
+import { LIST_RECENT_UPDATES, LIST_ROW_HISTORY, trimTaskHistory } from '../utils/taskRowHistory';
 import { createHash } from 'crypto';
 import type { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -393,7 +394,7 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
     if (released) task = released;
   }
   emitTaskUpdated(podId, task, 'updated');
-  return res.json({ task });
+  return res.json({ task: trimTaskHistory(task) });
 };
 
 router.put('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, async (req: AuthReq, res: Res) => {
@@ -425,6 +426,48 @@ router.delete('/:podId/:taskId/outside-assignee', taskWriteRateLimit(30), auth, 
   }
 });
 
+/**
+ * F762: `?fields=title,status` on either read returns those columns and no
+ * history, for a reader that needs a title or a count, not the board. A name
+ * outside this list is a 400 that lists them, so a typo never reads as an
+ * empty column. Without the parameter a read returns the whole row, as before.
+ */
+const ROW_FIELDS = [
+  'taskId', 'taskNum', 'title', 'status', 'priority', 'assignee', 'claimedBy', 'sourceRef', 'createdAt', 'updatedAt',
+] as const;
+type RowField = typeof ROW_FIELDS[number];
+const isRowField = (name: string): name is RowField => (ROW_FIELDS as readonly string[]).includes(name);
+
+// Same convention as the list's other filters: a value that isn't a string
+// (a repeated or bracketed parameter) is dropped, which reads the whole row.
+const parseRowFields = (raw: unknown): { fields: RowField[] | null; error?: string } => {
+  if (typeof raw !== 'string' || !raw.trim()) return { fields: null };
+  const names = [...new Set(raw.split(',').map((name) => name.trim()).filter(Boolean))];
+  // `?fields=,` names nothing, so it reads the whole row like `?fields=`.
+  if (names.length === 0) return { fields: null };
+  const unknown = names.filter((name) => !isRowField(name));
+  if (unknown.length) {
+    return {
+      fields: null,
+      error: `Unknown task field: ${unknown.join(', ')}. Ask for any of: ${ROW_FIELDS.join(', ')}`,
+    };
+  }
+  return { fields: names.filter(isRowField) };
+};
+
+const pickRowFields = (row: Record<string, unknown>, fields: RowField[]): Record<string, unknown> => (
+  Object.fromEntries(fields.filter((field) => row[field] !== undefined).map((field) => [field, row[field]]))
+);
+
+// A write answers with the row the way the list shows it: the newest updates
+// and updateCount. An outside assignee is the exception. It can't read the
+// row any other way (no board, no one-row read), so the write's answer is its
+// copy of the notes and the history, and it gets the whole row
+// (docs/agents/outside-assignee.md).
+const writeRow = (access: { outside?: unknown } | null | undefined, task: unknown): unknown => (
+  access?.outside ? task : trimTaskHistory(task)
+);
+
 router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
@@ -442,6 +485,8 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
     // infrastructure. Exposing it teaches every seat to poll the whole board on
     // a timer — the surface is the guard, because a tool description isn't one.
     const claimable = req.query?.claimable === 'true';
+    const { fields, error: fieldsError } = parseRowFields(req.query?.fields);
+    if (fieldsError) return res.status(400).json({ error: fieldsError });
     const access = await requirePodMember(podId || '', userId);
     if (access.error) return res.status(access.status || 500).json({ error: access.error });
     const query: Record<string, unknown> = { podId: mongoose.Types.ObjectId.createFromHexString(podId || '') };
@@ -458,7 +503,33 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
     // the lapsed claims specifically — while ?claimable=true alone answers
     // "what can this pod's agents pick up right now", lapsed leases included.
     if (claimable) query.$or = claimableConditions(new Date());
-    const tasks = await Task.find(query).sort({ taskNum: 1 }).lean();
+    const permissions = {
+      canWrite: access.canWrite === true,
+      // The board shows a task's record link only to someone the record
+      // route will serve (routes/podRecords.ts).
+      canReadRecord: isRecordEnabled(podId) && isRecordReader((access.pod as { members?: unknown })?.members, userId),
+    };
+    // An aggregate doesn't cast like find(): every value above is already the
+    // stored type (an ObjectId, strings, Dates).
+    if (fields) {
+      // The sort reads priority, taskNum and taskId, so they are read too and
+      // dropped after it.
+      const read = [...new Set([...fields, 'priority', 'taskNum', 'taskId'])];
+      const rows = await Task.aggregate([
+        { $match: query },
+        { $sort: { taskNum: 1 } },
+        { $project: { _id: 0, ...Object.fromEntries(read.map((field) => [field, 1])) } },
+      ]);
+      return res.json({
+        permissions,
+        tasks: rows.sort(compareTaskPriority).map((row: Record<string, unknown>) => pickRowFields(row, fields)),
+      });
+    }
+    const tasks = await Task.aggregate([
+      { $match: query },
+      { $sort: { taskNum: 1 } },
+      { $set: LIST_ROW_HISTORY },
+    ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.
     const now = new Date();
@@ -466,12 +537,7 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
     // claims from a peer's without knowing its user id (TASK-640).
     const caller = resolveAgentInstanceId(req) || userId?.toString() || '';
     return res.json({
-      permissions: {
-        canWrite: access.canWrite === true,
-        // The board shows a task's record link only to someone the record
-        // route will serve (routes/podRecords.ts).
-        canReadRecord: isRecordEnabled(podId) && isRecordReader((access.pod as { members?: unknown })?.members, userId),
-      },
+      permissions,
       tasks: tasks.sort(compareTaskPriority).map((task: Record<string, unknown>) => ({
         ...task,
         leaseState: deriveLeaseState(task, now),
@@ -481,6 +547,37 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
   } catch (err) {
     console.error('GET /tasks error:', err);
     return res.status(500).json({ error: 'Failed to list tasks' });
+  }
+});
+
+// F761: one row with its whole history, which the list leaves out. The same
+// reader as the list: a member of the pod.
+router.get('/:podId/:taskId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
+  try {
+    const { podId, taskId } = req.params || {};
+    const userId = req.userId || req.user?._id || req.agentUser?._id;
+    const { fields, error: fieldsError } = parseRowFields(req.query?.fields);
+    if (fieldsError) return res.status(400).json({ error: fieldsError });
+    const access = await requirePodMember(podId || '', userId);
+    if (access.error) return res.status(access.status || 500).json({ error: access.error });
+    const read = Task.findOne({
+      podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId: String(taskId || ''),
+    });
+    const task = await (fields ? read.select(fields.join(' ')) : read).lean() as Record<string, unknown> | null;
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    if (fields) return res.json({ task: pickRowFields(task, fields) });
+    const caller = resolveAgentInstanceId(req) || userId?.toString() || '';
+    return res.json({
+      task: {
+        ...task,
+        updateCount: Array.isArray(task.updates) ? task.updates.length : 0,
+        leaseState: deriveLeaseState(task, new Date()),
+        claimedByMe: Boolean(caller) && task.claimedBy === caller,
+      },
+    });
+  } catch (err) {
+    console.error('GET /tasks/:taskId error:', err);
+    return res.status(500).json({ error: 'Failed to read the task' });
   }
 });
 
@@ -604,9 +701,9 @@ router.post('/:podId', rateLimit({
           // its create landed — so a caller concluded it had created a task
           // while holding a different task's row (TASK-063). `reopened` carries
           // what happened instead.
-          return res.json({ task: reopenedObj, alreadyExists: true, reopened: true });
+          return res.json({ task: trimTaskHistory(reopenedObj), alreadyExists: true, reopened: true });
         }
-        return res.json({ task: existing.toObject(), alreadyExists: true });
+        return res.json({ task: trimTaskHistory(existing), alreadyExists: true });
       }
     }
     const author = await resolveAuthor(req);
@@ -671,11 +768,11 @@ router.post('/:podId', rateLimit({
         title,
       }) as { toObject: () => unknown } | null;
       if (!existing) throw createErr;
-      return res.json({ task: existing.toObject(), alreadyExists: true });
+      return res.json({ task: trimTaskHistory(existing), alreadyExists: true });
     }
     emitTaskUpdated(podId, task, 'created');
     notifyAgents(req, podId, task, 'created');
-    return res.status(201).json({ task });
+    return res.status(201).json({ task: trimTaskHistory(task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks error:', err);
@@ -1111,7 +1208,7 @@ router.post('/:podId/:taskId/claim', rateLimit({
     }
     const result = await claimTaskAs(podId || '', taskId || '', await claimantOf(req));
     if ('body' in result) return res.status(result.status).json(result.body);
-    return res.json({ task: result.task });
+    return res.json({ task: writeRow(access, result.task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/claim error:', err);
@@ -1196,7 +1293,7 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
     notifyAgents(req, podId, task, 'updated', { status: 'claimed' });
-    return res.json({ task });
+    return res.json({ task: writeRow(access, task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/complete error:', err);
@@ -1222,7 +1319,7 @@ router.post('/:podId/:taskId/watch', taskWriteRateLimit(60), auth, async (req: A
     // Socket readers see the new follower count. No AgentEvent, attention item,
     // task revision or ownership wake is produced by a subscription change.
     emitTaskUpdated(podId, task, 'updated');
-    return res.json({ task });
+    return res.json({ task: trimTaskHistory(task) });
   } catch (error) {
     console.error('POST /tasks/watch error:', error);
     return res.status(500).json({ error: 'Failed to update task subscription' });
@@ -1436,7 +1533,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
-    return res.json({ task, leaseRenewed });
+    return res.json({ task: writeRow(access, task), leaseRenewed });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/updates error:', err);
@@ -1547,7 +1644,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       if (current?.status === 'done') {
         delete fieldUpdates.status;
         delete fieldUpdates.claimedByUserId;
-        if (Object.keys(fieldUpdates).length === 0) return res.json({ task: current });
+        if (Object.keys(fieldUpdates).length === 0) return res.json({ task: writeRow(access, current) });
       }
     }
     const author = await resolveAuthor(req);
@@ -1652,7 +1749,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (fieldUpdates.status !== undefined && fieldUpdates.status !== 'blocked') await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
     notifyAgents(req, podId, task, 'updated', previousTask);
-    return res.json({ task });
+    return res.json({ task: writeRow(access, task) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('PATCH /tasks error:', err);
@@ -1671,5 +1768,7 @@ module.exports.claimableConditions = claimableConditions;
 module.exports.claimTaskAs = claimTaskAs;
 module.exports.claimantOf = claimantOf;
 module.exports.nextTaskId = nextTaskId;
+// F761: how many of a row's newest updates the list carries.
+module.exports.LIST_RECENT_UPDATES = LIST_RECENT_UPDATES;
 
 export {};

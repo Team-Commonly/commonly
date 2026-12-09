@@ -8,7 +8,7 @@ import {
 } from './decisionOwnerRule';
 import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
 import AgentIdentityService from './agentIdentityService';
-import { IDENTITY_COLLATION } from './agentInstallationIdentity';
+import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -319,12 +319,14 @@ const workAgentIdentity = async (
   const fields = '_id username isBot botMetadata';
   const names = AgentIdentityService.identityNames(reviewed.agentName);
   const instance = reviewed.instanceId.toLowerCase();
+  // The sort pins the oldest row. Only the _id index serves this read today; it
+  // keeps the order if an index on botMetadata.* is ever added.
   const inPod = await User.findOne({
     _id: { $in: pod?.members || [] },
     isBot: true,
     'botMetadata.agentName': { $in: names },
     'botMetadata.instanceId': { $in: instance === 'default' ? ['default', null] : [reviewed.instanceId] },
-  }).collation(IDENTITY_COLLATION).select(fields).lean();
+  }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST).select(fields).lean();
   if (inPod) return inPod;
   const named = await User.findOne({
     username: AgentIdentityService.buildAgentUsername(

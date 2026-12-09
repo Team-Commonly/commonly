@@ -132,7 +132,10 @@ export const holdRunRequest = async ({
   threadRootId?: string | null;
 }): Promise<boolean | 'pending'> => {
   const agentName = String(install.agentName || event.agentName).toLowerCase();
-  const instanceId = String(install.instanceId || event.instanceId || 'default');
+  // The event's spelling, not the row's: where the agent has rows whose
+  // instance differs only by case, the event carries the one its runtime polls
+  // for, and the approved wake is queued under this (F759).
+  const instanceId = String(event.instanceId || install.instanceId || 'default');
   const displayName = String(install.displayName || agentName);
   const open = await ApprovalAction.findOne({
     podId: event.podId, agentName, instanceId, actionType: 'run_request', status: 'flagged',

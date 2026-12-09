@@ -5,7 +5,7 @@ const express = require('express');
 const auth = require('../../middleware/auth');
 const { AgentRegistry } = require('../../models/AgentRegistry');
 const User = require('../../models/User');
-const AuditLog = require('../../models/AuditLog');
+const { recordAudit } = require('../../repositories/auditLogRepository');
 const { getUserId } = require('./helpers');
 const { refreshBridgeRow } = require('../../services/installable/registryReconciler');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -70,7 +70,7 @@ router.patch('/agents/:name/owned-entry', ownedEntryRateLimit, auth, async (req:
         ? 'registry.entry.renamed'
         : entry.status === 'unpublished' ? 'registry.entry.retired' : 'registry.entry.restored';
       try {
-        await AuditLog.create({
+        await recordAudit({
           action,
           target: entry.agentName,
           detail: `role=${isOwner ? 'owner' : 'admin'} previousName=${previousName || ''} name=${entry.displayName || ''} previousStatus=${previousStatus} status=${entry.status}`,

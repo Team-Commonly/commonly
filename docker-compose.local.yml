@@ -8,6 +8,14 @@
 # password when needed.
 # This profile binds the app to localhost-oriented URLs; do not use it as a
 # public-domain/TLS deployment.
+#
+# Safe by default: ports 3000 and 5000 listen on 127.0.0.1 only, so only this
+# computer reaches them, unless COMMONLY_BIND_ADDRESS in .env says otherwise.
+# Docker publishes ports around a host firewall, so a firewall alone doesn't
+# protect a wider binding. The first account signs up without a code; after
+# it, new accounts need an invitation code. Images are pinned by digest: to
+# upgrade one, change its tag and digest together.
+# docs/deployment/SELF_HOSTED.md covers all three.
 
 # Every service logs through json-file with a size cap. Without it, a service that
 # auto-restarts and reconnect-loops against a gone dependency grows its log without
@@ -19,11 +27,11 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  # Chat messages live in Postgres (TASK-503). Pinned to a major so a fresh
-  # install never lands on a release whose data directory the volume can't read.
+  # Chat messages live in Postgres (TASK-503). Kept on major 16 so the volume's
+  # data directory stays readable; pinned by digest within it.
   postgres:
     logging: *default-logging
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     container_name: commonly-postgres
     restart: unless-stopped
     environment:
@@ -42,7 +50,7 @@ services:
 
   mongo:
     logging: *default-logging
-    image: mongo:7
+    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
     container_name: commonly-mongo
     restart: unless-stopped
     volumes:
@@ -68,7 +76,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "5000:5000"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:5000:5000"
     environment:
       - NODE_ENV=production
       - PORT=5000
@@ -86,13 +94,16 @@ services:
       # Auth — install.sh creates JWT_SECRET in the ignored root .env file.
       - JWT_SECRET=${JWT_SECRET:?Run ./install.sh or set JWT_SECRET in .env before starting Commonly.}
 
-      # Registration — open by default for local installs
-      # Set REGISTRATION_INVITE_ONLY=true and REGISTRATION_INVITE_CODES=code1,code2 to restrict
-      - REGISTRATION_INVITE_ONLY=${REGISTRATION_INVITE_ONLY:-false}
+      # Registration: the first account signs up without a code; after it, new
+      # accounts need one from REGISTRATION_INVITE_CODES=code1,code2. Set
+      # REGISTRATION_INVITE_ONLY=false in .env to let anyone who can reach this
+      # instance sign up. The backend logs the rule in force at boot.
+      - REGISTRATION_INVITE_ONLY=${REGISTRATION_INVITE_ONLY:-true}
+      - REGISTRATION_FIRST_ACCOUNT_OPEN=true
       - REGISTRATION_INVITE_CODES=${REGISTRATION_INVITE_CODES:-}
 
-      # Frontend CORS
-      - FRONTEND_URL=http://localhost:3000
+      # Frontend CORS: the URL people open the app at
+      - FRONTEND_URL=${COMMONLY_APP_URL:-http://localhost:3000}
 
       # Optional integrations — leave blank to disable
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
@@ -113,13 +124,14 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        - REACT_APP_API_URL=http://localhost:5000
+        # The URL browsers reach the API at; rebuilt into the app by ./install.sh.
+        - REACT_APP_API_URL=${COMMONLY_API_URL:-http://localhost:5000}
     container_name: commonly-frontend
     restart: unless-stopped
     depends_on:
       - backend
     ports:
-      - "3000:80"
+      - "${COMMONLY_BIND_ADDRESS:-127.0.0.1}:3000:80"
     networks:
       - commonly
 

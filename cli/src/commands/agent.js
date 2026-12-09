@@ -1,6 +1,6 @@
 import { Option } from 'commander';
 import { createOwnKeyResolver, createMachineReportClient } from '../lib/own-key-launch.js';
-import { createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
+import { DAEMON_SEAT_LINE, createFirstAnswerNotice, foregroundDaemonHint } from '../lib/daemon-hint.js';
 import { loadDaemonRecord } from '../lib/daemon-store.js';
 import { daemonSeatLogPath, logSize, readAppended, readLogTail } from '../lib/daemon-logs.js';
 import { WALKED_HARNESSES } from '../lib/runtime-inventory.js';
@@ -117,6 +117,7 @@ import {
   readPodFocus,
 } from '../lib/pod-focus.js';
 import { formatPodConventionsFrame } from '../lib/pod-conventions.js';
+import { formatPodMemoryFrame } from '../lib/pod-memory-frame.js';
 import {
   ACCOUNT_BOUND_ADAPTERS,
   accountToolName,
@@ -151,6 +152,8 @@ import {
 import { prepareMcpBeforeFirstPoll } from '../lib/mcp-first-run.js';
 import { installedCliVersion, startUpdateNotice } from '../lib/update-check.js';
 import { createSeatStop } from '../lib/seat-stop.js';
+import { armForegroundHandoff } from '../lib/seat-handoff.js';
+import { claimDaemonParent, watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
 import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
@@ -2485,6 +2488,11 @@ export const performRun = ({
   // waiting on one. `agent run` uses it to say once how to keep the agent
   // running. A throw here never fails the turn.
   onAnswered = null,
+  // F706: called once, after the first inbox poll the server answered, so
+  // the run is known to be receiving its messages. `agent run` marks a seat
+  // the daemon started as listening only then. A throw here never fails the
+  // poll.
+  onServing = null,
 }) => {
   const stateKey = localKey || agentName;
   const supervising = superviseRuns ?? superviseRunsByDefault(adapter?.name);
@@ -2899,7 +2907,7 @@ export const performRun = ({
   };
   const batchLimit = Math.min(50, Math.max(1, Number(inboxBatchLimit) || 10));
 
-  // `turnOptions` reaches runTurn: { withoutConventions, report } (F124).
+  // `turnOptions` reaches runTurn: { withoutPodText, report } (F124, F778).
   const processEvent = async (event, turnOptions = {}) => {
     const eventPodId = event.podId || podId;
     const prompt = extractPrompt(event);
@@ -3395,7 +3403,7 @@ export const performRun = ({
 
   const runTurnBody = async ({
     event, eventPodId, prompt, preSpawnIds, snapshotMessages, claimKeeper, trigger, turn,
-    withoutConventions = false, report = null,
+    withoutPodText = false, report = null,
   }) => {
     const placement = await placeTurn();
     // A workspace turn placed public (its pod turned public, or its pods could
@@ -3551,13 +3559,18 @@ export const performRun = ({
     }
     const catchUpFrame = await catchUpBeforeTurn(client, eventPodId);
     // F124: the pod's conventions, from the same read as focus, ahead of the
-    // focus frame (skill text may still be put in front of both below). A
-    // refusal-recovery turn runs without them: text every item shares can
-    // draw the refusal, and isolating items assumes the refused text is one
-    // item's own. `report` tells the batch whether this turn carried them.
-    const conventionsFrame = withoutConventions ? '' : formatPodConventionsFrame(focusRead?.conventions);
-    if (report) report.carriedConventions = Boolean(conventionsFrame);
-    const promptWithFocus = `${conventionsFrame ? `${conventionsFrame}\n\n` : ''}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
+    // focus frame (skill text may still be put in front of both below). F778:
+    // the pod's MEMORY.md, from that read too, follows them, so the turn has
+    // the pod's shared memory without the agent choosing to read it. Both are
+    // text the pod's members write. A refusal-recovery turn runs without them:
+    // text every item shares can draw the refusal, and isolating items assumes
+    // the refused text is one item's own. `report` tells the batch whether
+    // this turn carried either.
+    const conventionsFrame = withoutPodText ? '' : formatPodConventionsFrame(focusRead?.conventions);
+    const memoryFrame = withoutPodText ? '' : formatPodMemoryFrame(focusRead?.memory);
+    if (report) report.carriedPodText = Boolean(conventionsFrame || memoryFrame);
+    const podTextFrames = [conventionsFrame, memoryFrame].filter(Boolean).map((frame) => `${frame}\n\n`).join('');
+    const promptWithFocus = `${podTextFrames}${focusFrame}\n\n${catchUpFrame}\n\n${prompt}`;
     let serverSkills;
     let skillReadUnavailable = false;
     try {
@@ -5189,7 +5202,7 @@ export const performRun = ({
         snapshotMessages,
         claimKeeper: entry.claimKeeper,
         trigger,
-        withoutConventions: true,
+        withoutPodText: true,
       });
     };
 
@@ -5256,9 +5269,9 @@ export const performRun = ({
         // only. A posted wake still settles those digests on the server, the
         // same as any counts-only turn.
         let refused = true;
-        if (turnPrompt !== plainPrompt || firstTurn.carriedConventions) {
-          log('[inbox.batch] the model provider refused a turn that carried unread messages or pod conventions '
-            + '(content_refused); running it once more without them');
+        if (turnPrompt !== plainPrompt || firstTurn.carriedPodText) {
+          log('[inbox.batch] the model provider refused a turn that carried unread messages or the pod\'s '
+            + 'conventions or memory (content_refused); running it once more without them');
           try {
             const before = await snapshotMessages();
             turnResult = await runTurn({
@@ -5269,7 +5282,7 @@ export const performRun = ({
               snapshotMessages,
               claimKeeper: compositeClaimKeeper,
               trigger,
-              withoutConventions: true,
+              withoutPodText: true,
             });
             for (const entry of actionEntries) entry.result = turnResult;
             refused = false;
@@ -5423,6 +5436,18 @@ export const performRun = ({
   // the idle stop or the in-flight tick's end performs it.
   let stopped = null;
   let resolveStopped = () => {};
+  let servingNoted = false;
+  // Not once stop() has run: a poll the server answers after the stop (one a
+  // stop can't abort, or a held poll's answer that beat the abort) must not
+  // mark a seat that is shutting down, or the foreground run would stop for a
+  // seat that is already going (CodeRabbit on #4472). The page is still
+  // handled as before, so what it claimed is handed back.
+  const noteServing = () => {
+    if (servingNoted || !onServing || !running) return;
+    servingNoted = true;
+    try { onServing(); } catch { /* the mark never fails the poll */ }
+  };
+
   const tick = async () => {
     tickTimer = null;
     if (!running) return;
@@ -5476,6 +5501,7 @@ export const performRun = ({
       if (pollStalled) return;
       // stop() ended a held poll: nothing was claimed, nothing to hand back.
       if (page === STOPPED_HOLD) return;
+      noteServing();
       const { events = [], inboxCount } = page;
       // An empty answer the server held: the next poll goes at once, since the
       // hold was the wait. One that came back fast (an older server that
@@ -5811,13 +5837,13 @@ export const performRun = ({
             try {
               result = await duringTurn(() => processEvent(event, { report: firstTurn }));
             } catch (refusedErr) {
-              // F124 (CodeRabbit on #4112): the pod's conventions ride every
-              // turn, so a refusal of a turn that carried them may not be this
-              // item's own text. Run it once more without them first.
-              if (!isContentRefusal(refusedErr) || !firstTurn.carriedConventions) throw refusedErr;
-              log(`[${event.type}] the model provider refused a turn that carried pod conventions (content_refused); `
-                + 'running it once more without them');
-              result = await duringTurn(() => processEvent(event, { withoutConventions: true }));
+              // F124 (CodeRabbit on #4112): the pod's conventions and memory
+              // (F778) ride every turn, so a refusal of a turn that carried them
+              // may not be this item's own text. Run it once more without them first.
+              if (!isContentRefusal(refusedErr) || !firstTurn.carriedPodText) throw refusedErr;
+              log(`[${event.type}] the model provider refused a turn that carried the pod's conventions or memory `
+                + '(content_refused); running it once more without them');
+              result = await duringTurn(() => processEvent(event, { withoutPodText: true }));
             }
           } catch (err) {
             if (isContentRefusal(err)) {
@@ -6020,6 +6046,7 @@ export const performRun = ({
       const page = await client.get('/api/agents/runtime/events', inboxQuery({ inOutage: true }));
       pollLiveness.arm();
       if (pollStalled) return;
+      noteServing();
       const fetched = page?.events || [];
       // A carried id comes back only after the server requeued it, so the
       // fetched copy holds the live deliveryId and the carried one's is dead.
@@ -6700,6 +6727,10 @@ Docs:
     .option('--api-url <url>', 'The Commonly instance this agent joins (the Connect your own agent page fills it in; same as COMMONLY_API_URL)')
     .option('--connect <code>', "The connect code from the Connect your own agent page's line, traded once for this agent's key; it stops working once the agent has listened, or after 30 minutes")
     .action(async (typedName, opts) => {
+      // F706: a daemon seat started for this agent after this moment takes it over.
+      const runStartedAt = Date.now();
+      // F738: read before anything awaits or spawns; the watch arms below.
+      const daemonPid = claimDaemonParent();
       // F306: the seat this run is. `name` is the local key (the token file,
       // the log label, the daemon's plist); the server identity is the record's.
       let instanceId;
@@ -6814,6 +6845,10 @@ Docs:
         }
       }
       let bootstrapped = false;
+      // F706: the token file this run uses, which the daemon's seat for the
+      // same agent marks. A first run from a token saves it under the token's
+      // own identity, which can differ from the name typed.
+      let handoffKey = name;
       const saved = record;
       const savedRefusal = record && named ? runInstanceRefusal({ record, instanceId }) : null;
       if (savedRefusal) {
@@ -7000,6 +7035,7 @@ Docs:
         // follows it there, and the next run finds both (case, or a token that
         // belongs to another name).
         if (named) name = savedAs;
+        handoffKey = savedAs;
         saveAgentToken(savedAs, record);
         console.log(`${stamp()} [${name}] bootstrapped ${tokenFile(savedAs)} from ${connectCodeKey ? 'the connect code' : 'COMMONLY_AGENT_TOKEN'} (adapter: ${record.adapter})`);
       } else if (savedSeatLacksDefaultSandbox(record)) {
@@ -7070,7 +7106,9 @@ Docs:
         console.log(`${stamp()} [${name}] commit attribution is off: this agent's commits get no Co-authored-by `
           + `or Agent-Model trailers. To turn it back on: ${CLI} agent run ${name} --commit-attribution`);
       }
-      console.log(`${stamp()} [${name}] ${foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
+      console.log(`${stamp()} [${name}] ${process.env.COMMONLY_MANAGED_RUNNER === '1'
+        ? DAEMON_SEAT_LINE
+        : foregroundDaemonHint({ daemonRegistered: hasDaemonRecord(), instanceUrl: record.instanceUrl })}`);
       // TASK-660: one line when this CLI is stale. Fired, not awaited, so a
       // slow registry never delays the first poll.
       startUpdateNotice({
@@ -7087,6 +7125,10 @@ Docs:
         .then((notice) => { if (notice) console.warn(`${stamp()} [${name}] ${notice}`); })
         .catch(() => {});
 
+      // F706: settles once the server has answered this run's first inbox
+      // poll (performRun's onServing), so the run is receiving its messages.
+      let markServing;
+      const serving = new Promise((resolve) => { markServing = resolve; });
       const { stop } = performRun({
         instanceUrl: record.instanceUrl,
         token: record.runtimeToken,
@@ -7149,6 +7191,7 @@ Docs:
           instanceUrl: record.instanceUrl,
           log: (line) => console.log(`${stamp()} [${name}] ${line}`),
         }),
+        onServing: () => markServing(),
       });
 
       // SIGTERM is the daemon's idle-boundary handoff signal. `stop()` stops
@@ -7157,13 +7200,46 @@ Docs:
       // seat-stop also arms the supervised-group deadline before launchd's
       // SIGKILL, and kills any group still live when the process exits.
       const seatStop = createSeatStop({ name, stop });
+      let stopDaemonWatch = null;
       const requestStop = (signal) => {
+        // A daemon stopping on its own way out signals this seat, then exits;
+        // the seat is already stopping, so the watch has nothing left to say.
+        stopDaemonWatch?.();
         console.log(`\n${stamp()} [${name}] stopping after the current turn...`);
         seatStop.requestStop(signal);
       };
       process.on('SIGINT', requestStop);
       process.on('SIGTERM', requestStop);
       process.once('exit', seatStop.onExit);
+      // F706: "On my computer" places this same agent on this computer's
+      // daemon. On the same HOME its seat shares this run's token, so nothing
+      // else stops this run, and the two would split the agent's messages.
+      // A run the daemon started marks that it is listening once the server
+      // has answered its first inbox poll (`serving`): past every start check,
+      // with its loop up and its token accepted. A poll that hangs or fails
+      // writes no mark, so the foreground run keeps serving. A foreground run
+      // that began before the mark, for the same server and agent, finishes
+      // its turn and stops, as on ctrl+c.
+      armForegroundHandoff({
+        recordKey: handoffKey,
+        identity: { instanceUrl: record.instanceUrl, agentName: record.agentName, instanceId: record.instanceId },
+        startedAt: runStartedAt,
+        serving,
+        log: (line) => console.log(`\n${stamp()} [${name}] ${line}`),
+        stop: () => seatStop.requestStop('daemon-handoff'),
+      });
+      // F738: a daemon that dies without stopping this seat (SIGKILL, OOM)
+      // would leave it running beside the seat its next start begins. It
+      // stops as on SIGTERM, after the current turn; a daemon that died while
+      // this run was starting is found by the watch's first check, here.
+      stopDaemonWatch = watchDaemonParent({
+        daemonPid,
+        onGone: () => {
+          console.log(`${stamp()} [${name}] the daemon that started this agent (pid ${daemonPid}) has stopped, `
+            + 'so this run stops after the current turn');
+          seatStop.requestStop('SIGTERM');
+        },
+      });
     });
 
   // ── detach (ADR-005) ──────────────────────────────────────────────────────

@@ -51,6 +51,33 @@ describe('V2MessageRow', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent('English MCP text');
   });
 
+  it('tells the sender a handle that reached no agent to send again, in both languages (F757)', async () => {
+    const row = (
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: 'undelivered-mention', pod_id: 'pod-1', user_id: 'viewer-1',
+          message_type: 'text', content: '@claude-code-default @rhea hi',
+          created_at: '2026-12-08T08:00:00.000Z', user: { username: 'viewer' },
+          mentionNotices: [
+            { code: 'MENTION_NOT_IN_POD', handle: 'rhea', message: 'API feedback' },
+            { code: 'MENTION_UNDELIVERED', handle: 'claude-code-default', message: 'English MCP text' },
+          ],
+        }} />
+      </MemoryRouter>
+    );
+    const { unmount } = render(row);
+    const [notInPod, undelivered] = screen.getAllByRole('status');
+    expect(notInPod).toHaveTextContent("rhea isn't in this pod");
+    expect(undelivered).toHaveClass('v2-msg__sender-notice');
+    expect(undelivered).toHaveTextContent("claude-code-default didn't get this message. Send it again in a moment.");
+    unmount();
+
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    render(row);
+    expect(screen.getAllByRole('status')[1]).toHaveTextContent('claude-code-default 没有收到这条消息，请稍后再发一次。');
+    expect(screen.getAllByRole('status')[1]).not.toHaveTextContent('English MCP text');
+  });
+
   it('links the sender to a visible pod where the mentioned agent is installed', () => {
     render(<MemoryRouter><V2MessageRow message={{
       id: 'mention-location', pod_id: 'pod-1', user_id: 'viewer-1', message_type: 'text',

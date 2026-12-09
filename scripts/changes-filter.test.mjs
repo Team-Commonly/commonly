@@ -95,14 +95,19 @@ test('backend filter: backend/, cli/, packages/, root manifest', () => {
   assert.equal(classify(['frontend/src/x.tsx']).backend, false);
 });
 
-// The CAP conformance tests (backend/__tests__/unit/cap/) read the spec and run
-// both SDKs, so a change to either alone must still run them.
-test('backend filter: the CAP spec and the SDK examples', () => {
-  for (const f of ['docs/openapi/cap-kernel.yaml', 'examples/sdk/python/commonly.py']) {
-    assert.equal(classify([f]).backend, true, `${f} should trigger backend-tests`);
-  }
-  assert.equal(classify(['examples/hello-world-python/bot.py']).backend, false);
-  assert.equal(classify(['docs/architecture/CAP.md']).backend, false);
+// Backend suites hold the CAP spec and its prose to the routes
+// (capSpecConformance, capConformanceCheck), so editing either runs them.
+test('backend filter: the CAP spec and CAP.md', () => {
+  assert.equal(classify([p('docs', 'openapi', 'cap-kernel.yaml')]).backend, true);
+  assert.equal(classify([p('docs', 'architecture', 'CAP.md')]).backend, true);
+  assert.equal(classify([p('docs', 'architecture', 'other.md')]).backend, false);
+});
+
+// The CAP conformance tests (backend/__tests__/unit/cap/) run both SDKs, so a
+// change to an SDK alone must still run them.
+test('backend filter: the SDK examples', () => {
+  assert.equal(classify([p('examples', 'sdk', 'python', 'commonly.py')]).backend, true);
+  assert.equal(classify([p('examples', 'hello-world-python', 'bot.py')]).backend, false);
 });
 
 test('chart filter: k8s/, helm/, the chart-lint script/doc inputs', () => {
