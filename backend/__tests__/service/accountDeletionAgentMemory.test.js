@@ -63,6 +63,8 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
       // F765: account deletion clears the work snapshots on hand-backs.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
+      // F788: account deletion clears the setter on agent review dates.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
     }
   });
   beforeEach(async () => {
