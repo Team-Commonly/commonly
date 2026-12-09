@@ -20,13 +20,16 @@ to miss, because nothing about the mention itself names the installer.
 
   A teammate's ask uses one of those runs, so it counts toward the owner's
   ceiling and the install's cap for the day.
-- **Hosted agents on the Durable Object engine** (`hostedEngineOf` picks it
-  unless the stored engine is native): no `AgentRun` is stamped and the
-  per-person ceiling doesn't apply. The hosted turn meter counts the agent's
-  acknowledged events for the day against the installer's plan
-  (`hostedCapsForOwner(installedBy).turnsPerDay`, checked in the runtime
-  events read). Once it is spent the agent gets no events until the UTC
-  reset, so a teammate's ask still uses one of the installer's hosted turns.
+- **Hosted agents on the Durable Object engine** (the engine in effect,
+  `hostedEngineInEffect`, unless the stored engine is native and its
+  migration finished): no `AgentRun` is stamped and the per-person ceiling
+  doesn't apply. The hosted turn meter counts the whole identity's
+  acknowledged events for the day against the plan of whoever installed the
+  row the agent's key authenticates as (`req.agentInstallation`, not the
+  pod's row; `hostedCapsForOwner(installedBy).turnsPerDay`, checked in the
+  runtime events read). Once it is spent the agent gets no events until the
+  UTC reset, so a teammate's ask still uses one of that person's hosted
+  turns.
 - **BYO and push-webhook agents** run on the owner's own setup: their machine,
   server or provider key. Commonly counts no turns for them.
 - **Other runtimes** (legacy moltbot and the like): no claim is made.
@@ -59,8 +62,14 @@ that the viewer didn't install (`backend/services/agentAskCost.ts`):
   When no single person can be read, or the installer is a bot on an
   `owner-turns` row, the field is left off and the copy says "its owner".
 - `ownsAgent: false` marks a row a mention pulled in. There `installedBy` is
-  whoever mentioned the agent: their turns are the ones spent, but the agent
-  isn't theirs, so the invite hint doesn't call it "their agent".
+  whoever mentioned the agent, and the agent isn't theirs, so the invite hint
+  doesn't call it "their agent". `owner` names them only when the row runs
+  in-process (native, or hosted on the native engine in effect), where every
+  run is stamped with that row and their turns are the ones spent. On the
+  Durable Object engine the meter belongs to the row the key authenticates
+  as, and an own-setup agent runs on its owner's setup, so `owner` is left
+  off and the copy says "its owner". Such a row never counts as self-installed, even when
+  the mentioner was an agent.
 - **No count of the owner's remaining turns ever goes to someone else.**
 - `approvesFirst` mirrors [ask-before-others](./ask-before-others.md):
   `approverFor` is asked with the viewer as the asker. A failed owner read

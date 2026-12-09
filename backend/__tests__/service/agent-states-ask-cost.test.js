@@ -83,33 +83,55 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
 
   describe('a row a mention pulled in (written with no runtime, routed like its sibling)', () => {
     // As agentMentionService writes it: no runtime, the mentioner as installer.
-    // Routing runs it on the runtime of the identity's newest row that has one.
-    const pulledBeside = async (agentName, siblingRuntime) => {
+    // Routing runs it on the runtime of the identity's newest row that has one,
+    // which here belongs to someone else (the outsider owns the agent).
+    const pulledBeside = async (agentName, sibling, mentioner = owner) => {
       const pod = await podWith([owner, guest]);
-      if (siblingRuntime) {
+      if (sibling) {
         const home = await podWith([outsider]);
         await AgentInstallation.create({
           agentName, instanceId: 'default', podId: home._id, version: '1', installedBy: outsider._id,
-          config: new Map([['runtime', siblingRuntime]]),
+          config: new Map(Object.entries(sibling)),
         });
       }
       await AgentInstallation.create({
-        agentName, instanceId: 'default', podId: pod._id, version: '1', installedBy: owner._id,
+        agentName, instanceId: 'default', podId: pod._id, version: '1', installedBy: mentioner._id,
         config: new Map([['heartbeat', { enabled: false }], ['autoJoinSource', 'mention-resolution']]),
       });
       return pod;
     };
+    const NATIVE_HOSTED = {
+      runtime: { runtimeType: 'hosted' }, hosted: { engine: 'native', provisionedAt: new Date() },
+    };
 
-    it('beside a hosted sibling, names whose turns it spends and says the agent is not theirs', async () => {
-      const pod = await pulledBeside('pulled', { runtimeType: 'hosted' });
-      expect((await states(pod, guest)).pulled.askCost)
+    it.each([
+      ['a native agent', { runtime: { runtimeType: 'native' } }],
+      ['a hosted agent on the native engine', NATIVE_HOSTED],
+    ])('run in-process (%s), names the mentioner, whose turns it spends', async (_k, sibling) => {
+      const agentName = `pulled${sibling.hosted ? 'hosted' : 'native'}`;
+      const pod = await pulledBeside(agentName, sibling);
+      expect((await states(pod, guest))[agentName].askCost)
         .toEqual({ kind: 'owner-turns', owner: 'Ana', ownsAgent: false });
     });
 
-    it('beside a sibling its owner runs, reads as the owner\'s own setup', async () => {
-      const pod = await pulledBeside('pulledbyo', BYO);
-      expect((await states(pod, guest)).pulledbyo.askCost)
-        .toEqual(expect.objectContaining({ kind: 'own-setup', ownsAgent: false }));
+    it('on the Durable Object engine, names no one: the meter is the install its key authenticates as', async () => {
+      const pod = await pulledBeside('pulleddo', { runtime: { runtimeType: 'hosted' } });
+      expect((await states(pod, guest)).pulleddo.askCost).toEqual({ kind: 'owner-turns', ownsAgent: false });
+    });
+
+    it('beside a sibling its owner runs, reads as its owner\'s own setup and never names the mentioner', async () => {
+      const pod = await pulledBeside('pulledbyo', { runtime: BYO });
+      expect((await states(pod, guest)).pulledbyo.askCost).toEqual({ kind: 'own-setup', ownsAgent: false });
+    });
+
+    it('pulled in by another agent, never reads as self-installed: no owner from that agent\'s bot', async () => {
+      const mentioning = await person('pulling-agent', {
+        isBot: true, botMetadata: { agentName: 'puller', instanceId: 'default', ownerUserId: String(guest._id) },
+      });
+      const pod = await pulledBeside('pulledbyagent', { runtime: BYO }, mentioning);
+      // The guest owns the agent that did the mentioning, not this one: they
+      // still get the line, and it names no one.
+      expect((await states(pod, guest)).pulledbyagent.askCost).toEqual({ kind: 'own-setup', ownsAgent: false });
     });
 
     it('with no sibling that declares a runtime, gets no line', async () => {

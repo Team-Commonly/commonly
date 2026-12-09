@@ -50,8 +50,9 @@ export interface AskCost {
   owner?: string;
   /**
    * false when the installer isn't the agent's owner: a mention pulled the
-   * agent in, so `installedBy` names whoever mentioned it. Their turns are
-   * still the ones spent, but the agent isn't theirs.
+   * agent in, so `installedBy` names whoever mentioned it. On an in-process
+   * run their turns are the ones spent, and `owner` names them; anywhere else
+   * `owner` is left off, since neither their turns nor their setup is used.
    */
   ownsAgent?: false;
   /** The viewer's ask waits for the owner's approval (F371). */
@@ -119,9 +120,11 @@ const selfInstalledOwners = async (
   kinds: Array<AskCostKind | null>,
 ): Promise<Map<number, string[]>> => {
   const owners = new Map<number, string[]>();
+  // A row a mention pulled in stores whoever mentioned the agent (an agent
+  // can mention one) as its installer, so it never reads as self-installed.
   const candidates = installations
     .map((installation, index) => ({ installation, index }))
-    .filter(({ index }) => kinds[index] === 'own-setup');
+    .filter(({ installation, index }) => kinds[index] === 'own-setup' && !joinedByMention(installation as never));
   const installerIds = Array.from(new Set(candidates
     .map(({ installation }) => String(installation.installedBy || '')).filter(isId)));
   if (!installerIds.length) return owners;
@@ -194,7 +197,16 @@ export const attachAskCost = async ({ pod, callerId, installations, rows }: {
   // The person whose own agent this is gets no line on it.
   selfOwners.forEach((ids, index) => { if (ids.includes(callerId)) kinds[index] = null; });
   if (!kinds.some(Boolean)) return;
+  // A row a mention pulled in names whoever mentioned the agent. Their turns
+  // are the ones spent only where a run is stamped with this row: in-process
+  // (native, or hosted on the native engine in effect). On the Durable Object
+  // engine the meter belongs to the install the agent's key authenticates as
+  // (agentsRuntime's events read), and an own-setup agent runs on its owner's
+  // setup, so neither names the mentioner.
+  const namesInstaller = (index: number): boolean => !joinedByMention(installations[index] as never)
+    || (kinds[index] === 'owner-turns' && AgentEventService.runsInProcess(routed[index] as never));
   const ownerIdOf = (installation: InstallationLike, index: number): string => {
+    if (!namesInstaller(index)) return '';
     const owners = selfOwners.get(index);
     if (owners) return owners.length === 1 ? owners[0] : '';
     return String(installation.installedBy || '');
