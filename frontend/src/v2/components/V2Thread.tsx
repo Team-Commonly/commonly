@@ -1041,17 +1041,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       if (!agent) return [];
       const { value } = agentMentionValues(agent, podAgents);
       if (!value) return [];
+      const username = buildAgentUsername(rawAgentName(agent), agent.instanceId);
+      const member = (members || []).find((one) => String(one?.username || '').toLowerCase() === username.toLowerCase());
       return [{
         handle: value,
         label: row.displayName || agent.displayName || value,
         // Named as the agent's owner only when they are; a mention-pulled row's
         // installer pays its turns but doesn't own it.
         ...(row.askCost.owner && row.askCost.ownsAgent !== false ? { owner: row.askCost.owner } : {}),
-        username: buildAgentUsername(rawAgentName(agent), agent.instanceId),
+        username,
+        ...(member?._id ? { userId: String(member._id) } : {}),
       }];
     });
     return guestAskTarget(candidates, messages);
-  }, [guestAskOpen, guestPosted, pod?._id, agentStatesPodId, agentStates, agents, messages]);
+  }, [guestAskOpen, guestPosted, pod?._id, agentStatesPodId, agentStates, agents, members, messages]);
 
   const {
     mentionOpen,

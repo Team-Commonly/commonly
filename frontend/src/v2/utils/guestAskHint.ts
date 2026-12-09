@@ -28,6 +28,12 @@ export interface GuestAskCandidate {
   owner?: string;
   /** The agent's username in the thread, to find its posts. */
   username: string;
+  /**
+   * The agent's User id, when the pod's members list it. A live post can carry
+   * a display label where history carries the username, so its posts are
+   * found by id first.
+   */
+  userId?: string;
 }
 
 const authorIdOf = (message: V2Message): string => String(
@@ -50,9 +56,11 @@ export const guestAskTarget = (
   candidates: GuestAskCandidate[], messages: V2Message[],
 ): GuestAskCandidate | null => {
   if (!candidates.length) return null;
+  const byId = new Map(candidates.filter((candidate) => candidate.userId)
+    .map((candidate) => [String(candidate.userId), candidate]));
   const byUsername = new Map(candidates.map((candidate) => [candidate.username.toLowerCase(), candidate]));
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const hit = byUsername.get(authorNameOf(messages[i]));
+    const hit = byId.get(authorIdOf(messages[i])) || byUsername.get(authorNameOf(messages[i]));
     if (hit) return hit;
   }
   return candidates[0];

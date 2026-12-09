@@ -150,6 +150,25 @@ describe('V2Thread: the ask hint after an invite join (F781)', () => {
     expect(screen.getByRole('button', { name: '@scout' })).toBeInTheDocument();
   });
 
+  test('finds the agent that posted last by its id, when a live post carries its display label', async () => {
+    sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
+    const scoutId = '64b0c0ffee0000000000d001';
+    await open([samRow, scoutRow], shared({
+      members: [
+        { _id: 'u1', username: 'solo-user', isBot: false },
+        { _id: 'u2', username: 'ana', isBot: false },
+        { _id: scoutId, username: 'scout', isBot: true },
+      ],
+      messages: [
+        { id: 'm1', content: 'Morning', user: { username: 'sam-agent' } },
+        // As a live post arrives: the author's label where history has the username.
+        { id: 'm2', content: 'Done with the list', userId: { _id: scoutId, username: 'List Keeper' } },
+      ],
+    }));
+    await screen.findByTestId('guest-ask-hint');
+    expect(screen.getByRole('button', { name: '@scout' })).toBeInTheDocument();
+  });
+
   test('nothing without a join mark', async () => {
     await open([samRow]);
     await screen.findByPlaceholderText(/message launch/i);
