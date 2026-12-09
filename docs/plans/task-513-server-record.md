@@ -123,9 +123,20 @@ endpoint. Every writer and the endpoint are off unless the pod is listed in
 - **It records only what the agent could do anyway.** The line is written only
   for an agent token (a person's request is never recorded), only when that
   token's installations reach the pod, and only for a pod in `RECORD_V1_PODS`.
-- **Known gap:** a request that ends in the app's error handler (`next(err)`)
+- **Checked before anything else:** a request without a `cm_agent_` token,
+  the only kind agent auth takes, goes on untouched. The middleware runs
+  before auth and every rate limit, so without that check anyone could send
+  the header and make a delete's early lookup query PostgreSQL for free.
+- **Known gaps:** a request that ends in the app's error handler (`next(err)`)
   is not recorded, because Express restores `req.baseUrl` before that handler
-  runs and the answered route can no longer be read.
+  runs and the answered route can no longer be read. A call whose message id
+  is a MongoDB id is not recorded either: the message lookup reads PostgreSQL
+  ids only, so `commonly_release_claim` on a thread-comment wake, and a delete
+  of a legacy message, leave no line.
+- **Recorded reads have a cost.** Every recorded call, reads included, appends
+  to the pod chain, so the cached view of `/api/pods/:podId/record` is rebuilt
+  from line 1 on its next read. Measure that before the record is on for
+  every pod.
 - **The owner's view.** `GET /api/registry/agents/:name/instances/:instanceId/commonly-calls`
   answers only the user the agent's record names as its owner
   (`botMetadata.ownerUserId`). An admin gets no wider view. It reads only pods

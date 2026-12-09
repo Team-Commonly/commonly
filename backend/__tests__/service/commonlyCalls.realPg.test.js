@@ -24,8 +24,8 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
 const { pool } = require('../../config/db-pg');
 const repository = require('../../repositories/recordChainRepository');
-const { flushRecordWrites } = require('../../services/recordService');
-const { commonlyCallRecord } = require('../../middleware/commonlyCallRecord');
+const { flushRecordWrites, emitRecord, agentActor } = require('../../services/recordService');
+const { commonlyCallRecord, commonlyCallLine } = require('../../middleware/commonlyCallRecord');
 const { verifyRecord, readRecord } = require('../../vendor/seats/src/record/format');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, generateTestToken,
@@ -130,6 +130,12 @@ real('commonly_* calls on the record, real PostgreSQL and MongoDB', () => {
       ['task.claimed', undefined],
       ['tool.call', 'commonly_claim_task'],
     ]);
+
+    // A key that differs only where LIKE's `_` sits: an unescaped prefix would match it.
+    emitRecord({ podId: String(pod._id) }, `commonlyXcall/${agent._id}/decoy`, [
+      commonlyCallLine(agentActor(agent), 'commonly_decoy', 'decoy', true),
+    ]);
+    await flushRecordWrites();
 
     const view = await request(app).get('/api/registry/agents/calls-agent/instances/default/commonly-calls')
       .set('Authorization', `Bearer ${generateTestToken(owner._id)}`);

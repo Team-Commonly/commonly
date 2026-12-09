@@ -13,8 +13,7 @@
  */
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { createHash } from 'crypto';
-import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
+import { humanCredentialRateLimitKey } from '../../middleware/credentialRateLimitKey';
 import Pod from '../../models/Pod';
 import User from '../../models/User';
 import AgentIdentityService from '../../services/agentIdentityService';
@@ -37,11 +36,8 @@ const callsLimit = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: express.Request): string => {
-    const bearer = req.get('Authorization');
-    if (bearer) return `commonly-calls:${createHash('sha256').update(bearer).digest('hex').slice(0, 16)}`;
-    return cloudflareIpRateLimitKeyGenerator(req as never);
-  },
+  // The token auth() verifies, whichever header carries it.
+  keyGenerator: humanCredentialRateLimitKey,
   handler: (_req, res) => res.status(429).json({ code: 'rate_limited' }),
 });
 

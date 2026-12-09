@@ -31,6 +31,7 @@ import {
 } from '../services/recordService';
 import { ensurePodMatch } from '../services/agentPodScope';
 import { commonlyCallKey } from '../services/commonlyCallLog';
+import { resolveDualAuthCredential } from './dualAuth';
 
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 
@@ -196,6 +197,14 @@ const record = async (
 export const commonlyCallRecord = (req: Req, res: Res, next: () => void): void => {
   const tool = recordConfigured() ? req.get(TOOL_HEADER) : undefined;
   if (!tool || !TOOL_NAME.test(tool)) { next(); return; }
+  // Only an agent's call is recorded, and agent auth takes only a cm_agent_
+  // token, so a request without one goes on untouched. This runs before auth
+  // and every rate limit: without this check, anyone could send the header and
+  // make the early lookup below query PostgreSQL for free.
+  if (resolveDualAuthCredential({ header: (name: string) => req.get(name) } as never).verifier !== 'agent') {
+    next();
+    return;
+  }
   const match = matchToolRoute(req.method, req.path);
   if (!match || match.route.pod === 'none' || !match.route.tools.includes(tool)) { next(); return; }
   const call = { ...match, tool, toolCallId: randomUUID() };

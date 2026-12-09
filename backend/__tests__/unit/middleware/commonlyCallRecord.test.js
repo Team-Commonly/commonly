@@ -34,6 +34,8 @@ const OTHER_POD = '64b0000000000000000000a2';
 const AGENT_ID = '6a920d43b08dee6c42a81c9e';
 const OWNER_ID = '6a920d43b08dee6c42a81c9f';
 const AGENT = { _id: AGENT_ID, isBot: true, botMetadata: { ownerUserId: OWNER_ID } };
+// Only its shape is read here: auth itself runs later, in the route.
+const AGENT_BEARER = 'Bearer cm_agent_test_token';
 const MOUNTS = ['/api/agents/runtime', '/api/v1/tasks', '/api/messages', '/api/hand-backs', '/api/artifacts'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -126,7 +128,7 @@ describe('what a call records', () => {
   // Runs the middleware, then "answers" as the named route would, then fires finish.
   const call = async ({
     method = 'GET', url, tool, pattern, status = 200, agentUser = AGENT, scope = [POD], body, query,
-    answer, beforeFinish,
+    answer, beforeFinish, authorization = AGENT_BEARER,
   }) => {
     const listeners = [];
     const req = {
@@ -135,7 +137,7 @@ describe('what a call records', () => {
       baseUrl: '',
       body,
       query: query || {},
-      get: (name) => (name.toLowerCase() === 'x-commonly-tool' ? tool : undefined),
+      get: (name) => ({ 'x-commonly-tool': tool, authorization: authorization || undefined })[name.toLowerCase()],
       agentUser,
       agentInstallations: scope.map((podId) => ({ podId })),
       agentInstallation: { podId: scope[0] },
@@ -226,7 +228,11 @@ describe('what a call records', () => {
     PgMessage.findAuthor.mockImplementation(async () => { lookedUpBeforeRoute = true; return { userId: AGENT_ID, podId: POD }; });
     const listeners = [];
     const req = {
-      method: 'DELETE', path: '/api/messages/12', baseUrl: '', query: {}, get: () => 'commonly_delete_message',
+      method: 'DELETE',
+      path: '/api/messages/12',
+      baseUrl: '',
+      query: {},
+      get: (name) => ({ 'x-commonly-tool': 'commonly_delete_message', authorization: AGENT_BEARER })[name.toLowerCase()],
       agentUser: AGENT, agentInstallations: [{ podId: POD }], agentAuthorizedPodIds: [POD],
     };
     const res = { statusCode: 200, on: (event, fn) => listeners.push(fn) };
@@ -241,6 +247,18 @@ describe('what a call records', () => {
     await settle();
     expect(emitRecord.mock.calls[1][0]).toEqual({ podId: POD });
     expect(emitRecord.mock.calls[1][2][0].data.title).toBe('commonly_delete_message');
+  });
+
+  it('without an agent token, a delete runs no lookup: the header alone never reaches the database', async () => {
+    for (const authorization of [null, 'Bearer not-an-agent-token']) {
+      // eslint-disable-next-line no-await-in-loop
+      const { listeners } = await call({
+        method: 'DELETE', url: '/api/messages/12', tool: 'commonly_delete_message', pattern: '/api/messages/:id', authorization,
+      });
+      expect(listeners).toHaveLength(0);
+    }
+    expect(PgMessage.findAuthor).not.toHaveBeenCalled();
+    expect(emitRecord).not.toHaveBeenCalled();
   });
 
   it('a failed lookup lets the request through and records nothing', async () => {
@@ -266,6 +284,8 @@ describe('what a call records', () => {
         url: '/api/agents/runtime/memory', tool: 'commonly_read_agent_memory', pattern: '/api/agents/runtime/memory',
       }],
       ['for a path no row names', null, { url: `/api/agents/runtime/pods/${POD}/members`, pattern: '/api/agents/runtime/pods/:podId/members' }],
+      ['without an agent token', null, { authorization: null }],
+      ['for a person\'s token', null, { authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.e30.x' }],
     ])('%s, and adds no listener', async (_label, setup, over) => {
       if (setup) setup();
       const { listeners } = await call({ ...base, ...over });
