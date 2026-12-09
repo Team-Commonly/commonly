@@ -307,6 +307,12 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     const backdate = async () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
     };
+    // The pod list counts from a day after its marker (the rollout margin), so
+    // its marker goes back two days: agents made in a test then postdate it,
+    // and the installer list's marker alone decides "before the ledger".
+    beforeEach(async () => {
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - 2 * DAY)]);
+    });
     afterEach(async () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date()]);
     });

@@ -34,6 +34,11 @@ interface IAccountDeletion extends Document {
   // Each pod the pass deleted, written once its record is gone. A pod the
   // memory pass finds gone and not on this list went some other way.
   soloPodsDeleted?: string[];
+  // When the memory pass last deleted memory, found a record written while
+  // it ran, or first ran. The pass is marked done only by a later round, at
+  // least soloPodSettle after this, that finds nothing to delete, so a write
+  // already under way when the runtimes paused has landed and been judged.
+  memoryCleanAt?: Date;
   // When the memory pass finished, after the pods. Later rounds skip it.
   memoryCheckedAt?: Date;
 }
@@ -49,6 +54,7 @@ const schema = new Schema<IAccountDeletion>({
   podOffersTriedAt: { type: Date },
   memoryDue: { type: Boolean },
   soloPodsDeleted: { type: [String], default: undefined },
+  memoryCleanAt: { type: Date },
   memoryCheckedAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });

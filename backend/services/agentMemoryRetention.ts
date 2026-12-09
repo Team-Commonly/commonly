@@ -95,12 +95,19 @@ const judge = async (
   // Every envelope under any of the identity's names: an alias and its
   // canonical name can each hold one (runtime writes keep the name they were
   // given), and each can name pods the other doesn't.
-  const [ledger, memories, rows, bots] = await Promise.all([
+  // Read before the ledger and the install rows, and the delete matches these
+  // records as read here. Anyone else installs the agent only after recording
+  // it in the ledger, and it writes memory for them only once installed. So a
+  // ledger read that misses them came before any such write, and that write
+  // lands after this read, where the delete can't match it. Read the other
+  // way round, their write could land between the two reads and be deleted
+  // as the leaving person's.
+  const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
+    .collation(IDENTITY_COLLATION)
+    .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+    .lean() as Promise<MemoryRow[]>);
+  const [ledger, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
-    AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
-      .collation(IDENTITY_COLLATION)
-      .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
-      .lean() as Promise<MemoryRow[]>,
     AgentInstallation.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION).select('podId installedBy createdAt').lean() as Promise<
         { podId?: unknown; installedBy?: unknown; createdAt?: unknown }[]>,

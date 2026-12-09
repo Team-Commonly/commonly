@@ -30,11 +30,13 @@ const AccountDeletion = require('../../models/AccountDeletion');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { deleteOwnAccount, sweepAccountDeletions } = require('../../services/accountDeletionService');
 const { recordInstaller } = require('../../repositories/agentInstallerRepository');
-const { deleteMemoryThatGoes } = require('../../services/agentMemoryRetention');
+const installerRepository = require('../../repositories/agentInstallerRepository');
+const { deleteMemoryThatGoes, memoryVerdict } = require('../../services/agentMemoryRetention');
 const { soloPodSettle } = require('../../services/soloPodService');
 
 const password = 'Delete-this-account-123!';
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 describe('account deletion and the memory Commonly keeps for agents (F722)', () => {
   let seq = 0;
@@ -59,11 +61,16 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       // eslint-disable-next-line global-require
       const { join } = require('path');
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0029_hand_backs.sql'), 'utf8'));
+      // F765: account deletion clears the work snapshots on hand-backs.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
     }
   });
   beforeEach(async () => {
-    // The ledger started a day ago, so agents made in a test postdate it.
+    // The ledger started a day ago, so agents made in a test postdate it. The
+    // pod list counts from a day after its own start (the rollout margin), so
+    // it started two days ago.
     await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
+    await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - 2 * DAY)]);
   });
   afterEach(async () => {
     jest.restoreAllMocks();
@@ -150,7 +157,65 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     expect(await User.findById(agent._id)).not.toBeNull();
     const receipt = await AccountDeletion.findById(ada._id).lean();
     expect(receipt).toEqual(expect.objectContaining({ memoryDue: true, soloPodsDeleted: [String(workspace._id)] }));
-    expect(receipt.memoryCheckedAt).toBeInstanceOf(Date);
+    // Done only once a later round finds nothing left to delete.
+    expect(receipt.memoryCheckedAt).toBeUndefined();
+    await sweepAccountDeletions();
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeInstanceOf(Date);
+  });
+
+  test('memory a late write recreates is taken by a later round, which only then marks the pass done', async () => {
+    const { ada } = await alone();
+
+    await deleteAccount(ada);
+    expect(await memoryOf('scout')).toHaveLength(0);
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
+
+    // A memory write that was past its auth check when the runtime paused lands now.
+    await memory('scout', { long_term: { content: 'late' } });
+    await sweepAccountDeletions();
+    expect(await memoryOf('scout')).toHaveLength(0);
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
+
+    // Nothing to delete, but the last delete was too recent for a write still under way to have landed.
+    soloPodSettle.ms = 15 * 60 * 1000;
+    await sweepAccountDeletions();
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
+
+    await AccountDeletion.updateOne({ _id: ada._id },
+      { $set: { memoryCleanAt: new Date(Date.now() - 16 * 60 * 1000) } });
+    await sweepAccountDeletions();
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeInstanceOf(Date);
+  });
+
+  test('while a runtime they installed is still active, the memory pass waits', async () => {
+    const { ada } = await alone();
+    // Another agent of theirs works in a pod someone else uses, so its install
+    // outlives the pod pass.
+    const bob = await person();
+    const shared = await pod(ada, [ada, bob]);
+    await say(shared, bob, 'mine too');
+    await install('helper', shared, ada);
+    // Pausing their runtimes fails, in the request and in the sweep.
+    const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'updateMany').mockImplementation((filter, update, ...rest) => {
+      if (update?.$set?.status === 'paused') return Promise.reject(new Error('store down'));
+      return realUpdateMany(filter, update, ...rest);
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(deleteOwnAccount(String(ada._id), '', password)).rejects.toThrow('store down');
+    await expect(sweepAccountDeletions()).rejects.toThrow();
+
+    const receipt = await AccountDeletion.findById(ada._id).lean();
+    expect(receipt.soloPodsDeletedAt).toBeInstanceOf(Date);
+    expect(await AgentInstallation.countDocuments({ agentName: 'helper', status: 'active' })).toBe(1);
+    expect(await memoryOf('scout')).toHaveLength(1);
+    expect(receipt.memoryCheckedAt).toBeUndefined();
+
+    // Once the pause goes through, the pass runs.
+    jest.restoreAllMocks();
+    await sweepAccountDeletions();
+    expect(await memoryOf('scout')).toHaveLength(0);
   });
 
   test('memory that names a pod someone else used stays', async () => {
@@ -190,13 +255,33 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
   test('an agent from before the pod list keeps its memory, though the installer list covers it', async () => {
     const { ada } = await alone();
     await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() + DAY)]);
-    try {
-      await deleteAccount(ada);
-    } finally {
-      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - DAY)]);
-    }
+
+    await deleteAccount(ada);
 
     expect(await memoryOf('scout')).toHaveLength(1);
+  });
+
+  test('an agent born within a day of the pod list\'s start keeps its memory: older servers were still installing',
+    async () => {
+      // Servers still running the image from before the pod list record its
+      // installer but not its pod, until the rollout ends.
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - HOUR)]);
+      const { ada } = await alone();
+
+      expect(await memoryVerdict({ agentName: 'scout', instanceId: 'default' }, String(ada._id), async () => 'solo'))
+        .toEqual({ verdict: 'unclear', blockers: ['before the ledger'] });
+      await deleteAccount(ada);
+
+      expect(await memoryOf('scout')).toHaveLength(1);
+    });
+
+  test('an agent born two days after the pod list\'s start loses its memory', async () => {
+    await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - 2 * DAY)]);
+    const { ada } = await alone();
+
+    await deleteAccount(ada);
+
+    expect(await memoryOf('scout')).toHaveLength(0);
   });
 
   test('a pod that went some other way can\'t be checked, so the memory it names stays', async () => {
@@ -316,8 +401,48 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     await sweepAccountDeletions();
 
     expect(await memoryOf('scout')).toHaveLength(0);
+    expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeUndefined();
+    await sweepAccountDeletions();
     expect((await AccountDeletion.findById(ada._id).lean()).memoryCheckedAt).toBeInstanceOf(Date);
   });
+
+  test('a new installer\'s write after the ledger read survives: the delete matches the record as first read',
+    async () => {
+      const { ada, workspace } = await alone();
+      const cy = await person();
+      const check = async (podId) => (String(podId) === String(workspace._id) ? 'solo' : 'gone');
+      const realInstallersOf = installerRepository.installersOf;
+      const realFind = AgentMemory.find.bind(AgentMemory);
+      let ledgerAsked = false;
+      let releaseRead;
+      const ledgerRead = new Promise((resolve) => { releaseRead = resolve; });
+      jest.spyOn(installerRepository, 'installersOf').mockImplementationOnce(async (...args) => {
+        ledgerAsked = true;
+        const ledger = await realInstallersOf(...args);
+        // Someone else installs the agent and it writes to its memory, both
+        // after the ledger was read, so the verdict still names only Ada.
+        await recordInstaller('scout', 'default', cy._id, workspace._id);
+        await AgentMemory.updateOne({ agentName: 'scout' }, { $set: { 'sections.long_term.content': 'for cy' } });
+        releaseRead();
+        return ledger;
+      });
+      // A memory read that starts after the ledger was asked for waits for the
+      // write above, so it sees the new record: the order the delete must not
+      // depend on.
+      jest.spyOn(AgentMemory, 'find').mockImplementationOnce((...args) => {
+        const query = realFind(...args);
+        const waits = ledgerAsked;
+        const realLean = query.lean.bind(query);
+        query.lean = (...leanArgs) => (waits ? ledgerRead : Promise.resolve()).then(() => realLean(...leanArgs));
+        return query;
+      });
+
+      expect(await deleteMemoryThatGoes({ agentName: 'scout', instanceId: 'default' }, String(ada._id), check))
+        .toBe('changed');
+      const kept = await memoryOf('scout');
+      expect(kept).toHaveLength(1);
+      expect(kept[0].sections.long_term.content).toBe('for cy');
+    });
 
   test('the delete takes only the records it judged', async () => {
     // commonly-summarizer is a legacy name of commonly-bot: one identity, and

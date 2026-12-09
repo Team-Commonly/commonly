@@ -41,7 +41,7 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { deletePodCascade } = require('../../services/podDeletionService');
-const { installersOf } = require('../../repositories/agentInstallerRepository');
+const { installersOf, POD_LIST_ROLLOUT_MARGIN_MS } = require('../../repositories/agentInstallerRepository');
 const registryRoutes = require('../../routes/registry');
 const { seedNativeAgents } = require('../../scripts/seed-native-agents');
 
@@ -256,10 +256,17 @@ describe('the installer ledger (F722)', () => {
     expect(await installers('scout')).toEqual([String(ada._id)]);
   });
 
-  test('the ledger knows when it started', async () => {
+  test('the ledger knows when it started, and its pod list counts from a rollout margin after its marker', async () => {
+    const at = async (table) => new Date((await mockPg.query(`SELECT started_at FROM ${table}`)).rows[0].started_at);
+    const installersSince = await at('agent_installers_since');
+    const podsSince = await at('agent_install_pods_since');
+    expect(POD_LIST_ROLLOUT_MARGIN_MS).toBe(24 * 60 * 60 * 1000);
+
     const { since } = await installersOf(['scout'], 'default');
+
     expect(since).toBeInstanceOf(Date);
-    expect(since.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(since.getTime())
+      .toBe(Math.max(installersSince.getTime(), podsSince.getTime() + POD_LIST_ROLLOUT_MARGIN_MS));
   });
 
   // F722: the pod list is how a deleted pod still counts against clearing an

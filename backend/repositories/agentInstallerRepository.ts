@@ -56,7 +56,8 @@ export const recordInstaller = async (
 
 /**
  * Who the ledger says installed the identity, every pod it was installed in,
- * and since when both have been keeping count: the later of their two starts.
+ * and since when both have been keeping count: the later of their two starts,
+ * the pod list's taken a rollout margin late (POD_LIST_ROLLOUT_MARGIN_MS).
  */
 export type InstallerLedger = { since: Date | null; installers: string[]; pods: string[] };
 
@@ -65,6 +66,16 @@ const startOf = async (pool: PgPool, table: 'agent_installers_since' | 'agent_in
   const at = started?.started_at ? new Date(started.started_at as string) : null;
   return at && !Number.isNaN(at.getTime()) ? at : null;
 };
+
+/**
+ * How long after the pod list's marker its coverage starts. The marker is
+ * stamped when the migration runs, but servers still on the image from before
+ * the pod list keep installing through the rolling deploy: they record the
+ * installer and not the pod. A day is far longer than any rollout, so an
+ * identity created in that overlap reads as from before the ledger and keeps
+ * its memory. The installer list's own rollout drained long ago and needs none.
+ */
+export const POD_LIST_ROLLOUT_MARGIN_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The ledger for one identity under any of its names (an identity renamed
@@ -78,7 +89,7 @@ export const installersOf = async (agentNames: unknown[], instanceId: unknown): 
     await startOf(pool, 'agent_install_pods_since')];
   // Either list missing a start means neither can vouch for the whole life.
   const since = installersSince && podsSince
-    ? new Date(Math.max(installersSince.getTime(), podsSince.getTime())) : null;
+    ? new Date(Math.max(installersSince.getTime(), podsSince.getTime() + POD_LIST_ROLLOUT_MARGIN_MS)) : null;
   if (!names.length) return { since, installers: [], pods: [] };
   const placeholders = names.map((_name, index) => `$${index + 2}`).join(', ');
   const params = [instanceOf(instanceId), ...names];

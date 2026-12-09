@@ -276,27 +276,44 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
  * its memory is tied to was theirs alone. The agent's identity stays.
  *
  * Only in the sweep, only on receipts written since F722 (memoryDue), and only
- * once the pods are done (soloPodsDeletedAt) and the runtimes paused. A pod this
- * deletion deleted counts as theirs alone, one still standing is judged as it
- * is now, and one that went any other way can't be checked, so the memory
- * stays. A record written while this ran leaves the pass for a later round,
- * which judges again; otherwise it runs once.
+ * once the pods are done (soloPodsDeletedAt) and no runtime they installed is
+ * still active. A pod this deletion deleted counts as theirs alone, one still
+ * standing is judged as it is now, and one that went any other way can't be
+ * checked, so the memory stays.
+ *
+ * Pausing a runtime doesn't stop a memory write that was already past its
+ * auth check, and that write can recreate a record after the delete. So the
+ * pass is marked done (memoryCheckedAt) only by a round that finds nothing to
+ * delete at least soloPodSettle after the last round that deleted something,
+ * found a write, or first ran (memoryCleanAt): the same bound on how long a
+ * request runs that the pod pass relies on. Until then every round judges
+ * again, so a late write is caught and deleted, which starts the wait over.
  */
 const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId)
-    .select('memoryDue memoryCheckedAt soloPodsDeletedAt soloPodsDeleted').lean();
+    .select('memoryDue memoryCheckedAt memoryCleanAt soloPodsDeletedAt soloPodsDeleted').lean();
   if (!receipt?.memoryDue || receipt.memoryCheckedAt || !receipt.soloPodsDeletedAt) return;
+  // An active runtime can still write memory. revokeOwnedAccess pauses them
+  // every round; a round where it failed before the pause leaves this for later.
+  if (await AgentInstallation.exists({ installedBy: userId, status: 'active' })) return;
   const deletedHere = new Set((receipt.soloPodsDeleted || []).map(String));
   const podCheck: PodCheck = async (podId) => {
     const verdict = await soloVerdictById(podId, userId);
     return verdict === 'gone' && deletedHere.has(String(podId)) ? 'solo' : verdict;
   };
-  let changed = false;
+  let acted = false;
   for (const identity of await identitiesWithMemoryInstalledBy(userId)) {
     // eslint-disable-next-line no-await-in-loop
-    if (await deleteMemoryThatGoes(identity, userId, podCheck) === 'changed') changed = true;
+    if (await deleteMemoryThatGoes(identity, userId, podCheck) !== 'kept') acted = true;
   }
-  if (!changed) await AccountDeletion.updateOne({ _id: userId }, { $set: { memoryCheckedAt: new Date() } });
+  const cleanAt = receipt.memoryCleanAt instanceof Date ? receipt.memoryCleanAt : null;
+  if (acted || !cleanAt) {
+    await AccountDeletion.updateOne({ _id: userId }, { $set: { memoryCleanAt: new Date() } });
+    return;
+  }
+  if (Date.now() - cleanAt.getTime() < soloPodSettle.ms) return;
+  // Only on the wait this round read: a round that deleted meanwhile started it over.
+  await AccountDeletion.updateOne({ _id: userId, memoryCleanAt: cleanAt }, { $set: { memoryCheckedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -453,7 +470,9 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
         () => revokeOwnedAccess(userId),
-        // After the pods are done and the runtimes are paused (F722).
+        // F722. It checks for itself that the pods are done and that no
+        // runtime of theirs is still active, so a round where the step above
+        // failed before its pause leaves it for a later round.
         () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that

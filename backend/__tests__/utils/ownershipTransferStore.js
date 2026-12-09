@@ -1,8 +1,9 @@
 /**
  * F659: an in-memory Postgres with the handover table (migration 0042), for
  * suites that run the transfer service without a real database. It has the
- * installer ledger too (migration 0036): every install path writes it before
- * it installs, so a handover's Talk to fails without it. A suite mocks
+ * installer ledger too (migrations 0036 and 0044, its pod list): every install
+ * path writes both before it installs, so a handover's Talk to fails without
+ * them. A suite mocks
  * config/db-pg with `{ pool }` and sets the pool from here; the repository
  * reads it on each call. `*.realPg.test.js` suites cover the same SQL on the
  * real planner.
@@ -23,6 +24,7 @@ const MIGRATION = path.join(__dirname, '../../config/migrations/0042_ownership_t
 let databaseClockAheadMs = 0;
 const setDatabaseClockAhead = (ms) => { databaseClockAheadMs = ms; };
 const INSTALLER_LEDGER = path.join(__dirname, '../../config/migrations/0036_agent_installers.sql');
+const INSTALL_PODS = path.join(__dirname, '../../config/migrations/0044_agent_install_pods.sql');
 
 const startOwnershipTransferStore = async () => {
   const db = newDb();
@@ -40,6 +42,7 @@ const startOwnershipTransferStore = async () => {
   // makes; only the columns the handover writes are here.
   await pool.query('CREATE TABLE pods (id TEXT PRIMARY KEY, created_by TEXT, updated_at TIMESTAMPTZ)');
   await pool.query(fs.readFileSync(INSTALLER_LEDGER, 'utf8'));
+  await pool.query(fs.readFileSync(INSTALL_PODS, 'utf8'));
   await pool.query(fs.readFileSync(MIGRATION, 'utf8'));
   return pool;
 };
