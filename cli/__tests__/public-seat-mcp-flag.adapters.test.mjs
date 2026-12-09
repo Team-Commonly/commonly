@@ -149,6 +149,7 @@ test("a public codex seat's Commonly server gets the public-seat flag", async ()
   const calls = [];
   await codexAdapter.spawn('work safely', {
     _codexVersion: '0.162.1',
+    _checkOfferedTools: async () => {},
     _refuseCodeRunningGitSetup: () => {},
     sessionId: null,
     cwd: '/tmp/public-agent-workspace',

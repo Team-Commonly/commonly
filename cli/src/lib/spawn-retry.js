@@ -9,6 +9,7 @@
 
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
+import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
 import { modelUnavailableFailure } from './model-unavailable.js';
 
 export const SPAWN_FAILURE_CLASS = Object.freeze({
@@ -199,6 +200,11 @@ export const classifySpawnFailure = (error) => {
   }
   // Only whoever runs the seat can change this, so it waits as a missing CLI does.
   if (error?.code === PUBLIC_CODEX_VERSION_CODE) return SPAWN_FAILURE_CLASS.CONFIGURATION;
+  // F769: a Codex that offers a tool nobody measured waits the same way. A
+  // check that couldn't read the tools at all is retried: it runs again.
+  if (error?.code === PUBLIC_CODEX_TOOLS_CODE) {
+    return error.unmeasuredTools?.length ? SPAWN_FAILURE_CLASS.CONFIGURATION : SPAWN_FAILURE_CLASS.RUNTIME;
+  }
   // First: the refusal text carries none of the words below today, but a
   // refusal must never be read as a transient condition and retried.
   if (CONTENT_REFUSED_RE.test(text) || PI_CONTENT_STOP_RE.test(String(error?.message || '').trim())) {

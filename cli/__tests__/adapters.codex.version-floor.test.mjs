@@ -58,6 +58,8 @@ const runSeat = async ({ sandbox = PUBLIC, version, path = '/nonexistent', ...re
     env: { PATH: path, HOME: root, CODEX_HOME: join(root, 'operator') },
     _publicCodexHome: join(root, 'public'),
     _spawnImpl: impl,
+    // The start check's dry turn is a spawn too (F769): it has tests of its own.
+    _checkOfferedTools: async () => {},
     ...(version !== undefined ? { _codexVersion: version } : {}),
     ...rest,
   }).then((value) => ({ value }), (error) => ({ error }));

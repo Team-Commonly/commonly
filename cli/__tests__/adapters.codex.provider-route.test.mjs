@@ -93,6 +93,8 @@ const publicSeat = async (env, extra = {}) => {
     timeoutMs: 20_000,
     _publicCodexHome: publicHome,
     _codexVersion: '0.162.1',
+    // The start check's dry turn is a spawn too (F769): it has tests of its own.
+    _checkOfferedTools: async () => {},
     ...extra,
   };
 };
@@ -117,6 +119,7 @@ describe('codex adapter — a public seat on a provider gateway', () => {
       OPENAI_API_KEY: 'sk-openai-other-0123456789abcdef',
     }, {
       _codexVersion: undefined,
+      _checkOfferedTools: async () => {},
       _startProviderProxy: fakeProxy([]),
       _spawnImpl: impl,
       _versionProbe: {
@@ -293,6 +296,7 @@ describe('codex adapter — a public seat on a provider gateway', () => {
       environment: { model: 'gpt-test' },
       env: { PATH: process.env.PATH, CODEX_API_KEY: REAL_KEY, OPENAI_BASE_URL: 'https://gateway.example/v1' },
       _codexVersion: '0.162.1',
+      _checkOfferedTools: async () => {},
       _startProviderProxy: fakeProxy(started),
       _spawnImpl: impl,
     });

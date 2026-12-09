@@ -92,6 +92,7 @@ describe('codex adapter — a public seat gets its declared skills as AGENTS.md'
 
   const spawnSeat = (impl, environment, extra = {}) => codex.spawn('hi', {
     _codexVersion: '0.162.1',
+    _checkOfferedTools: async () => {},
     sessionId: null,
     cwd: workspace,
     agentName: 'skill-test-agent',
