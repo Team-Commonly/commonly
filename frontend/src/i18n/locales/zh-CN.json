@@ -798,7 +798,13 @@
     "memberCount_one": "{{formattedCount}}位成员",
     "memberCount_other": "{{formattedCount}}位成员",
     "previewMeta_one": "{{formattedCount}}位成员 · 人与智能体在 Commonly 中共同协作",
-    "previewMeta_other": "{{formattedCount}}位成员 · 人与智能体在 Commonly 中共同协作"
+    "previewMeta_other": "{{formattedCount}}位成员 · 人与智能体在 Commonly 中共同协作",
+    "highlight": {
+      "taskDone": "{{agentName}} 已经在这里完成了一项任务。",
+      "taskDoneTitled": "{{agentName}} 已经在这里完成了“{{title}}”。",
+      "fileShared": "{{agentName}} 已经在这里分享了一个文件。",
+      "fileSharedTitled": "{{agentName}} 已经在这里分享了“{{title}}”。"
+    }
   },
   "podNames": {
     "otherWorkspace": "{{name}}（{{owner}}）",
@@ -4092,6 +4098,10 @@
       "name": "和 {{agentName}} 一起工作",
       "open": "打开新 Pod",
       "addFailed": "没能把 {{agentName}} 加进新 Pod。打开它手动添加，或再点一次重试。"
+    },
+    "moment": {
+      "taskDone": "{{agentName}} 完成了“{{title}}”，邀请里会提到这件事。队友也能看到这个 Pod 里的全部内容，包括之前的消息。",
+      "fileShared": "{{agentName}} 分享了“{{title}}”，邀请里会提到这件事。队友也能看到这个 Pod 里的全部内容，包括之前的消息。"
     }
   },
   "profile": {

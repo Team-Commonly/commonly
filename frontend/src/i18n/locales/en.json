@@ -805,6 +805,12 @@
       "invalid": "This invite is no longer valid.",
       "dmRefused": "This is a private 1:1 conversation — it can't be joined with an invite link.",
       "joinFailed": "Could not join — try again."
+    },
+    "highlight": {
+      "taskDone": "{{agentName}} has already finished a task here.",
+      "taskDoneTitled": "{{agentName}} has already finished “{{title}}” here.",
+      "fileShared": "{{agentName}} has already shared a file here.",
+      "fileSharedTitled": "{{agentName}} has already shared {{title}} here."
     }
   },
   "podNames": {
@@ -4107,6 +4113,10 @@
       "name": "Working with {{agentName}}",
       "open": "Open the new pod",
       "addFailed": "Couldn't add {{agentName}} to the new pod. Open it to add them, or press again to retry."
+    },
+    "moment": {
+      "taskDone": "{{agentName}} finished “{{title}}”, and the invite will say so. They'll see everything in this pod, including earlier messages.",
+      "fileShared": "{{agentName}} shared {{title}}, and the invite will say so. They'll see everything in this pod, including earlier messages."
     }
   },
   "profile": {

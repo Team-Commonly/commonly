@@ -16,6 +16,11 @@ interface IPodInvite extends Document {
   inviterFirstSessionAt?: Date;
   /** First distinct outside human joining; repeated uses and bots never set it. */
   firstTeammateJoinedAt?: Date;
+  /**
+   * F781: one thing the inviter's agent did here, checked on create and on
+   * every read (services/inviteHighlight). Never display text.
+   */
+  highlight?: { kind: 'task-done' | 'file-shared'; refId: string; agentUserId: Types.ObjectId } | null;
   createdAt: Date;
   updatedAt: Date;
   isUsable(): boolean;
@@ -34,6 +39,14 @@ const PodInviteSchema = new Schema<IPodInvite>(
     source: { type: String, enum: INVITE_SOURCES },
     inviterFirstSessionAt: { type: Date },
     firstTeammateJoinedAt: { type: Date },
+    highlight: {
+      type: new Schema({
+        kind: { type: String, enum: ['task-done', 'file-shared'], required: true },
+        refId: { type: String, required: true, maxlength: 200 },
+        agentUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true },
 );

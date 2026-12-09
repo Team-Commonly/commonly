@@ -86,7 +86,7 @@ describe('task reads by field, and writes that answer with a list row (F762)', (
       },
       {
         ...stamps, podId: pod._id, taskNum: 3, taskId: 'TASK-003',
-        title: 'Done', status: 'done', priority: 'P2', watchers: [],
+        title: 'Done', status: 'done', priority: 'P2', watchers: [], completedAt: new Date(Date.UTC(2026, 11, 8, 12)),
       },
     ]);
   });
@@ -105,6 +105,15 @@ describe('task reads by field, and writes that answer with a list row (F762)', (
 
     const claimed = await get('?status=claimed&fields=taskId,claimedBy');
     expect(claimed.body.tasks).toEqual([{ taskId: 'TASK-001', claimedBy: 'nova-instance' }]);
+  });
+
+  test('when a task was finished is a field, on the list and on one row (F781)', async () => {
+    const list = await get('?status=done&fields=taskId,status,completedAt');
+    expect(list.status).toBe(200);
+    expect(list.body.tasks).toEqual([{ taskId: 'TASK-003', status: 'done', completedAt: '2026-12-08T12:00:00.000Z' }]);
+    const one = await get('/TASK-003?fields=completedAt');
+    expect(one.status).toBe(200);
+    expect(one.body).toEqual({ task: { completedAt: '2026-12-08T12:00:00.000Z' } });
   });
 
   test('an unknown field is refused with the list of fields, and the history is never a field', async () => {

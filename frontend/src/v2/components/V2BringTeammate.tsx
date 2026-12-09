@@ -13,9 +13,17 @@ interface TeammateNewPod {
   agentName: string;
   instanceId: string;
 }
+/** F781: what the person's own agent did; a file or a task can be named on the invite. */
+export interface TeammateMoment {
+  kind: 'file-shared' | 'task-done' | 'came-back';
+  refId?: string;
+  title?: string;
+}
+type InviteHighlight = { kind: 'file-shared' | 'task-done'; refId: string };
 interface InviteLink {
   token: string;
   source?: string;
+  highlight?: InviteHighlight | null;
   createdBy?: string | { _id?: string };
   expiresAt?: string | null;
   maxUses?: number | null;
@@ -27,6 +35,8 @@ interface Props {
   userId: string;
   source: TeammateInviteSource;
   agentName?: string;
+  /** F781: the work moment the card names, and the invite too when it carries a ref. */
+  moment?: TeammateMoment;
   enabled?: boolean;
   /** Set in the person's own workspace: the press makes a new pod, never shares this one. */
   newPod?: TeammateNewPod;
@@ -51,7 +61,8 @@ const errorOf = (error: unknown) => (error as { response?: { status?: number; da
 
 /** State and pending requests belong to one viewer/pod/placement. */
 const BringTeammateContent: React.FC<Props> = ({
-  podId, podName, userId, source, agentName, enabled = true, newPod, dismissedEverywhere = false, onPodCreated, onShown, children,
+  podId, podName, userId, source, agentName, moment, enabled = true, newPod, dismissedEverywhere = false, onPodCreated, onShown,
+  children,
 }) => {
   const { t } = useTranslation();
   const api = useV2Api();
@@ -71,6 +82,36 @@ const BringTeammateContent: React.FC<Props> = ({
   const lookup = useRef<Promise<string> | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
   const where = newPod ? 'workspace' : 'pod';
+  // The invite names a file or a task only when it opens this pod: the
+  // workspace stays private, and its invite opens a new pod.
+  const highlight: InviteHighlight | null = !newPod && moment?.refId
+    && (moment.kind === 'file-shared' || moment.kind === 'task-done')
+    ? { kind: moment.kind, refId: moment.refId } : null;
+  const highlightKey = highlight ? `${highlight.kind}:${highlight.refId}` : '';
+  // A link the server made without the highlight this card asked for (it
+  // didn't check out there): the card stops saying the invite names the work,
+  // and reuses that link for the same work rather than making one per press.
+  // Read by the lookup through a ref, so recording it never restarts a press.
+  const droppedStoreKey = `v2.teammate.dropped.${podId}.${source}`;
+  const [savedDrop] = useState((): { key: string; token: string } | null => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(droppedStoreKey) || 'null');
+      return saved && typeof saved.key === 'string' && /^[a-f0-9]{32}$/.test(saved.token)
+        ? { key: saved.key, token: saved.token } : null;
+    } catch { return null; }
+  });
+  const dropped = useRef(savedDrop);
+  const [droppedKey, setDroppedKey] = useState(savedDrop?.key || '');
+  const serverDropped = Boolean(highlightKey) && droppedKey === highlightKey;
+  // A link that does carry the highlight for that work (a new one the server
+  // took it on, or one the lookup found) ends the record: the work checks out
+  // again, and the card names it.
+  const forgetDrop = useCallback((key: string) => {
+    if (!key || dropped.current?.key !== key) return;
+    dropped.current = null;
+    setDroppedKey('');
+    try { localStorage.removeItem(droppedStoreKey); } catch { /* the record goes with this mount */ }
+  }, [droppedStoreKey]);
   // The pod the link opens. In the workspace it is the pod a press created,
   // kept so a retry or a reload reuses it rather than making another.
   // One saved pod per workspace and agent, so a second agent's card never
@@ -157,17 +198,28 @@ const BringTeammateContent: React.FC<Props> = ({
     }
     const existing = rows.find((row) => {
       const creator = typeof row.createdBy === 'string' ? row.createdBy : row.createdBy?._id;
-      return creator === userId && row.source === source && /^[a-f0-9]{32}$/.test(row.token)
+      // A link reused must name the same work, or none when this card names
+      // none, or be the link the server made without it for this same work.
+      const rowKey = row.highlight ? `${row.highlight.kind}:${row.highlight.refId}` : '';
+      const madeWithout = Boolean(highlightKey) && !row.highlight
+        && dropped.current?.key === highlightKey && dropped.current.token === row.token;
+      return creator === userId && row.source === source && (rowKey === highlightKey || madeWithout)
+        && /^[a-f0-9]{32}$/.test(row.token)
         && (!row.expiresAt || Date.parse(row.expiresAt) > Date.now())
         && (row.maxUses == null || (row.uses || 0) < row.maxUses);
     });
+    if (existing?.highlight) forgetDrop(highlightKey);
     return existing ? `${window.location.origin}/v2/invite/${existing.token}` : '';
-  }, [inNewPod, podId, source, userId]);
+  }, [forgetDrop, highlightKey, inNewPod, podId, source, userId]);
 
   useEffect(() => {
     generation.current += 1;
     active.current = !dismissed;
     lookup.current = null;
+    // A link found for other work (or none) never goes out under this card,
+    // and a press made for that work no longer speaks for it.
+    setUrl('');
+    setState('idle');
     return () => {
       active.current = false;
       clearTimeout(copiedTimer.current);
@@ -199,7 +251,7 @@ const BringTeammateContent: React.FC<Props> = ({
     setState(url ? 'idle' : 'creating');
     clearTimeout(copiedTimer.current);
     let destination = url;
-    trackUsage('teammate-card-click', { props: { where }, podId });
+    trackUsage('teammate-card-click', { props: { where, ...(moment ? { moment: moment.kind } : {}) }, podId });
     try {
       const target = await ensureInviteePod();
       if (!stillHere()) return;
@@ -208,11 +260,23 @@ const BringTeammateContent: React.FC<Props> = ({
         destination = await lookup.current;
         if (!stillHere()) return;
         if (!destination) {
-          const created = await apiRef.current.post<{ token: string }>(`/api/pods/${target}/invites`, {
-            expiresInHours: 168, maxUses: null, source,
-          });
+          const created = await apiRef.current.post<{ token: string; highlight?: InviteHighlight | null }>(
+            `/api/pods/${target}/invites`,
+            { expiresInHours: 168, maxUses: null, source, ...(highlight ? { highlight } : {}) },
+          );
           if (!/^[a-f0-9]{32}$/.test(created.token)) throw new Error('invalid invite token');
           destination = `${window.location.origin}/v2/invite/${created.token}`;
+          // `null` is the server saying it stored none; an older server says nothing.
+          // A press that outlived its moment records nothing: the one record
+          // slot may hold the drop of the work now shown.
+          if (highlight && created.highlight === null && stillHere()) {
+            const drop = { key: highlightKey, token: created.token };
+            dropped.current = drop;
+            setDroppedKey(drop.key);
+            try { localStorage.setItem(droppedStoreKey, JSON.stringify(drop)); } catch { /* this mount still has it */ }
+          } else if (highlight && created.highlight && stillHere()) {
+            forgetDrop(highlightKey);
+          }
         }
       }
       if (!stillHere()) return;
@@ -235,13 +299,23 @@ const BringTeammateContent: React.FC<Props> = ({
       if (inNewPod && podGone(error)) forgetNewPod();
       if (stillHere()) setState('error');
     } finally {
+      // Always: a press that outlived its card's moment must not leave the
+      // button off. Only a press started after this can copy again.
       busy.current = false;
-      if (stillHere()) setCopyBusy(false);
+      setCopyBusy(false);
     }
   };
 
   const body = source === 'first-agent-post' ? 'agentPost' : source === 'scout-first-session' ? 'scout' : 'solo';
-  const bodyText = newPod ? t('teammate.newPod.body', { agentName }) : t(`teammate.body.${body}`, { agentName });
+  // F781: name the work when there's a title to name; the workspace keeps its
+  // own copy, since its invite opens a new pod.
+  const momentText = !newPod && !serverDropped && moment?.title && (moment.kind === 'file-shared' || moment.kind === 'task-done')
+    ? t(moment.kind === 'task-done' ? 'teammate.moment.taskDone' : 'teammate.moment.fileShared', {
+      agentName, title: moment.title,
+    })
+    : '';
+  const bodyText = newPod ? t('teammate.newPod.body', { agentName })
+    : momentText || t(`teammate.body.${body}`, { agentName });
   const title = newPod ? t('teammate.newPod.title', { agentName }) : t('teammate.title', { podName });
   const label = state === 'creating' ? 'creating' : state === 'copied' ? 'copied'
     : state === 'manual' ? 'copyRetry' : state === 'error' ? 'retry' : 'act';
@@ -252,7 +326,9 @@ const BringTeammateContent: React.FC<Props> = ({
     if (!shown) return;
     onShownRef.current?.();
     recordByoStepOnce(apiRef.current, 'invite-card-shown', userId);
-    trackUsageOnce(`teammate-card-shown.${podId}.${source}`, 'teammate-card-shown', { props: { where }, podId });
+    trackUsageOnce(`teammate-card-shown.${podId}.${source}`, 'teammate-card-shown', {
+      props: { where, ...(moment ? { moment: moment.kind } : {}) }, podId,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown]);
   const card = shown ? (
