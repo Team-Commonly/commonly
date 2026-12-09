@@ -8,6 +8,8 @@ import { appDateLocale } from '../utils/appLocale';
 // owner once they accept (from their Needs-you row on Activity). Only the owner
 // can read the options (the server answers anyone else 403), so anyone else
 // sees nothing here. One offer waits at a time, with a way to take it back.
+// F788: an instance admin reads an agent's options too once its owner is away
+// (`asAdmin`), and gets wording that speaks of the owner, not "you".
 
 export type HandOverTarget =
   | { kind: 'agent'; agentName: string; instanceId: string; label: string }
@@ -17,7 +19,7 @@ interface Candidate { id: string; name: string; username?: string }
 // `to` is null when the offer was started for the owner, by an admin or on a
 // creator's leaving: the server doesn't say who it's for.
 interface Pending { id: string; to: { id: string; name: string } | null; expiresAt: string }
-interface Options { candidates: Candidate[]; blocked?: string; pending: Pending | null }
+interface Options { candidates: Candidate[]; blocked?: string; pending: Pending | null; asAdmin?: boolean }
 
 const statusOf = (error: unknown): number | undefined => (error as { response?: { status?: number } })?.response?.status;
 const codeOf = (error: unknown): string | undefined => (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
@@ -27,6 +29,7 @@ const optionsFrom = (data: Partial<Options> | undefined): Options => ({
     .filter((c) => typeof c?.id === 'string' && c.id)
     .map((c) => ({ id: String(c.id), name: String(c.name || c.username || ''), username: c.username })),
   ...(typeof data?.blocked === 'string' ? { blocked: data.blocked } : {}),
+  ...(data?.asAdmin === true ? { asAdmin: true } : {}),
   pending: data?.pending && typeof data.pending.id === 'string'
     ? {
       id: data.pending.id,
@@ -53,9 +56,10 @@ const targetKey = (target: HandOverTarget): string => (
  * that already showed keeps its retry (and a pending offer's take-back)
  * reachable. `refreshKey` rereads the options when the page's pods
  * may have changed. Without `onOwner` (the inspector, which knows the pod's
- * owner) a failed read offers a retry.
+ * owner) a failed read offers a retry. Its second argument is true for an admin
+ * reassigning an agent whose owner is away.
  */
-export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner: boolean) => void; refreshKey?: number }> = ({
+export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner: boolean, asAdmin?: boolean) => void; refreshKey?: number }> = ({
   target, onOwner, refreshKey = 0,
 }) => {
   const { t, i18n } = useTranslation();
@@ -84,7 +88,7 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
         const value = optionsFrom(res.data);
         setOptions({ key, value });
         setChosen((current) => (value.candidates.some((c) => c.id === current) ? current : value.candidates[0]?.id || ''));
-        onOwnerRef.current?.(true);
+        onOwnerRef.current?.(true, value.asAdmin === true);
       })
       .catch((requestError) => {
         if (!live) return;
@@ -108,7 +112,7 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
     const asked = key;
     const ok = await confirm({
       message: target.kind === 'agent'
-        ? t('handOver.confirmAgent', { name: target.label, person: person.name })
+        ? t(shown.asAdmin ? 'handOver.confirmAgentAdmin' : 'handOver.confirmAgent', { name: target.label, person: person.name })
         : t('handOver.confirmPod', { pod: target.label, person: person.name }),
       confirmLabel: t('handOver.offer'),
     });
@@ -192,7 +196,7 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
   } else {
     body = (
       <>
-        <p className="v2-hand-over__text">{target.kind === 'agent' ? t('handOver.agentIntro') : t('handOver.podIntro')}</p>
+        <p className="v2-hand-over__text">{target.kind === 'agent' ? t(shown.asAdmin ? 'handOver.adminIntro' : 'handOver.agentIntro') : t('handOver.podIntro')}</p>
         <div className="v2-hand-over__row">
           <select
             className="v2-hand-over__select"
@@ -222,7 +226,10 @@ export const V2HandOverBody: React.FC<{ target: HandOverTarget; onOwner?: (owner
   );
 };
 
-/** The agent settings page's row: a fold like How it runs, shown to the owner only. */
+/**
+ * The agent settings page's row: a fold like How it runs, shown to the owner,
+ * and to an instance admin once the owner is away (titled for reassigning).
+ */
 export const V2AgentHandOverRow: React.FC<{
   agentName: string; instanceId: string; label: string; icon: React.ReactNode; chev: React.ReactNode; refreshKey?: number;
 }> = ({
@@ -230,15 +237,20 @@ export const V2AgentHandOverRow: React.FC<{
 }) => {
   const { t } = useTranslation();
   const [owner, setOwner] = useState<boolean | null>(null);
+  const [asAdmin, setAsAdmin] = useState(false);
+  const onOwner = useCallback((isOwner: boolean, admin?: boolean) => {
+    setOwner(isOwner);
+    setAsAdmin(isOwner && admin === true);
+  }, []);
   return (
     <details className="disc" data-testid="agent-hand-over" hidden={owner !== true}>
       <summary>
-        <span className="lb">{icon}{t('handOver.agentTitle')}</span>
+        <span className="lb">{icon}{t(asAdmin ? 'handOver.adminTitle' : 'handOver.agentTitle')}</span>
         <span className="vl" />
         {chev}
       </summary>
       <div className="dbody">
-        <V2HandOverBody target={{ kind: 'agent', agentName, instanceId, label }} onOwner={setOwner} refreshKey={refreshKey} />
+        <V2HandOverBody target={{ kind: 'agent', agentName, instanceId, label }} onOwner={onOwner} refreshKey={refreshKey} />
       </div>
     </details>
   );

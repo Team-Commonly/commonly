@@ -267,4 +267,62 @@ describe('handing an agent or a pod to someone (F659)', () => {
       await act(async () => { await i18n.changeLanguage('en'); });
     }
   });
+
+  describe('an admin reassigning an agent whose owner is away (F788)', () => {
+    const row = () => (
+      <V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} />
+    );
+
+    test('the row, its intro and its confirm speak to the admin, and the offer goes through the same call', async () => {
+      client.get.mockResolvedValue({ data: { candidates: [BEN, CY], pending: null, asAdmin: true } });
+      client.post.mockResolvedValue({ data: {} });
+      render(row());
+      await screen.findByTestId('hand-over');
+      expect(screen.getByTestId('agent-hand-over')).not.toHaveAttribute('hidden');
+      expect(screen.getByText('Reassign its owner')).toBeInTheDocument();
+      expect(screen.queryByText('Hand it to someone')).toBeNull();
+      expect(screen.getByText("Its owner has left, so an admin can reassign it. Choose someone who's in every pod it's in. Its DMs don't count. They become its owner once they accept.")).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Who gets it'), { target: { value: CY.id } });
+      fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent("Hand Scout to Cy? Once they accept, it runs on their account. If it runs on its owner's computer, it stops until they connect it from theirs.");
+      expect(dialog).toHaveTextContent("It loses its owner's connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it.");
+      expect(dialog).not.toHaveTextContent('your');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Offer it' }));
+      await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {
+        kind: 'agent', agentName: 'claude', instanceId: 'default', toUserId: CY.id,
+      }));
+    });
+
+    test('in Chinese, the admin row, intro and confirm read in Chinese', async () => {
+      client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null, asAdmin: true } });
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      try {
+        render(row());
+        await screen.findByTestId('hand-over');
+        expect(screen.getByText('重新指定所有者')).toBeInTheDocument();
+        expect(screen.getByText('它的所有者已经离开，管理员可以把它转交给别人。选一位已加入它所在的每个 Pod 的人（它的私信不算）。对方接受后，就成了它的所有者。')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '发起转交' }));
+        const dialog = await screen.findByRole('alertdialog');
+        expect(dialog).toHaveTextContent('如果它在所有者的电脑上运行');
+        expect(dialog).toHaveTextContent('它不能再用所有者的连接器和密钥。');
+        expect(dialog).not.toHaveTextContent('你的');
+      } finally {
+        await act(async () => { await i18n.changeLanguage('en'); });
+      }
+    });
+
+    test('the owner\'s options keep the owner\'s wording', async () => {
+      client.get.mockResolvedValue({ data: { candidates: [BEN], pending: null } });
+      render(row());
+      await screen.findByTestId('hand-over');
+      expect(screen.getByText('Hand it to someone')).toBeInTheDocument();
+      expect(screen.queryByText('Reassign its owner')).toBeNull();
+      expect(screen.getByText("Choose someone who's in every pod it's in. Its DMs don't count. They become its owner once they accept.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('If it runs on your computer');
+      expect(dialog).toHaveTextContent('It loses your connectors and keys');
+    });
+  });
 });
