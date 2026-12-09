@@ -255,6 +255,20 @@ export function setAsideOwnText(messages: any[], stops: boolean[] | null): numbe
   return setAside;
 }
 export const HISTORY_WITHHELD_LINE = `- ${HISTORY_WITHHELD_TEXT}`;
+// F786: any member who can post may write the pod's MEMORY.md, so one line the
+// guard stops would fail every native turn in the pod, as one message did before
+// F555. On a stop at the first call, a frame the guard stops on its own (or
+// every frame, when the check can't be made) is set aside for this line and the
+// call is made again, and the file's text is remembered for an hour (F557's
+// store), so later turns leave it out before their first call. A changed file is
+// checked afresh. The line names no rule and repeats nothing from the file.
+export const POD_MEMORY_SET_ASIDE_TEXT = "This pod's MEMORY.md was left out of this turn: a content filter stopped "
+  + 'it. If the message below needs it, say you could not read it.';
+export const POD_MEMORY_WITHHELD_REASON = 'a content filter stopped it';
+// The F557 key's message-id slots; no message id has these forms. The frame
+// and a full read are keyed apart: a line past the cut stops the read only.
+const POD_MEMORY_STOP_ID = 'pod:MEMORY.md';
+const POD_MEMORY_READ_STOP_ID = 'pod:MEMORY.md:read';
 export const HISTORY_LEFT_OUT_NOTICE = "This pod's recent messages were left out of this turn: a content filter "
   + 'stopped them. If the message below needs earlier context, say you could not see it.';
 // F557: a pod message the guard stopped on its own is remembered for an hour, so
@@ -559,7 +573,8 @@ export const TOOLS = [
     function: {
       name: 'commonly_read_context',
       description:
-        'Read recent messages from the current pod. Returns up to 50 messages, each with its id, author and timestamp.',
+        'Read recent messages from the current pod. Returns up to 50 messages, each with its id, author and timestamp. '
+        + "With podMemory: true it also returns the pod's MEMORY.md as podMemory.",
       parameters: {
         type: 'object',
         properties: {
@@ -567,6 +582,11 @@ export const TOOLS = [
             type: 'number',
             description: 'Number of recent messages to fetch (max 50)',
             default: 20,
+          },
+          podMemory: {
+            type: 'boolean',
+            description: "Also return the pod's MEMORY.md (pod data written by its members and agents), "
+              + 'when the copy in your message was cut',
           },
         },
       },
@@ -1067,6 +1087,20 @@ interface DispatchContext {
    */
   withheldTexts?: Set<string>;
   /**
+   * F786: set when this turn left the pod's MEMORY.md out because the guard
+   * stopped it. A later commonly_read_context returns it as withheld.
+   */
+  podMemoryWithheld?: boolean;
+  /**
+   * F786: which texts this run's guardrails stop on their own
+   * (textsTheGuardStops), null when the check can't be made. Set by runAgent.
+   */
+  guardStops?: (texts: string[]) => Promise<boolean[] | null>;
+  /** F786: records on the run that the pod's MEMORY.md was left out. */
+  markPodMemoryWithheld?: () => void;
+  /** F786: a full read of the pod's MEMORY.md that passed the guard in this turn. */
+  podMemoryReadPassed?: string;
+  /**
    * The agent's own bot User id, the author id its pod posts carry. Null until
    * resolved, and null when it cannot be: then no pod message gives an address.
    */
@@ -1429,7 +1463,47 @@ export async function dispatchTool(
         // Other authors' messages may give commonly_fetch_url an address.
         byOtherAuthors(recent.filter(({ content }) => !withheld(content)), ctx.ownUserId)
           .forEach((text) => ctx.givenAddresses.add(text));
-        return { content: { messages } };
+        if (args.podMemory !== true) return { content: { messages } };
+        // F786: the pod's MEMORY.md, for when the copy in the turn was cut. Any
+        // member may write it, so a link in it gives no address, as in the frame.
+        const withheldRead = { content: { messages, podMemory: { withheld: true, reason: POD_MEMORY_WITHHELD_REASON } } };
+        if (ctx.podMemoryWithheld) return withheldRead;
+        const { readPodMemory, podMemoryForRead } = require('./podMemoryFrame');
+        // A read that fails keeps the messages: the memory is best effort here
+        // as in the frame, and says it couldn't be read rather than "no file".
+        let memory;
+        try {
+          memory = await readPodMemory(ctx.podId);
+        } catch (error) {
+          console.warn('[native-runtime] reading the pod memory for commonly_read_context failed:', (error as Error).message);
+          return { content: { messages, podMemory: { unavailable: true } } };
+        }
+        const read = podMemoryForRead(memory);
+        // The first-call check saw only the frame's first 4000 characters, and
+        // no set-aside reaches a read's result at a later call, so a stopped line
+        // past the cut would end the turn. What the read returns is checked here
+        // first: a read the guard stops (or can't check) is withheld, and one it
+        // stopped is remembered for an hour by its own key, so the frame, which
+        // passed, still shows in later turns. Outside a turn nothing checks it.
+        // Both the file's text and the read as the tool result carries it are
+        // checked, as the web and computer set-asides check what a call sends.
+        // A read that passed is not checked again in the turn.
+        if (read && ctx.guardStops && ctx.podMemoryReadPassed !== read.text) {
+          const key = stoppedHistoryKey(String(ctx.podId), POD_MEMORY_READ_STOP_ID, read.text);
+          let stopped = stoppedHistoryKnown(key);
+          if (!stopped) {
+            const stops = await ctx.guardStops([read.text, JSON.stringify(read)]);
+            if (stops?.some(Boolean)) rememberStoppedHistory(key);
+            stopped = !stops || stops.some(Boolean);
+          }
+          if (stopped) {
+            ctx.podMemoryWithheld = true;
+            ctx.markPodMemoryWithheld?.();
+            return withheldRead;
+          }
+          ctx.podMemoryReadPassed = read.text;
+        }
+        return { content: { messages, podMemory: read } };
       }
 
       case 'commonly_read_memory': {
@@ -3062,6 +3136,14 @@ export async function runAgent(
   } catch (err) {
     console.warn('[native-runtime] pod lookup failed:', (err as Error).message);
   }
+  // F786: the pod's MEMORY.md, framed as a CLI turn frames it (F778). Best
+  // effort: a failed read leaves the turn without it.
+  let podMemory: { text: string; updatedAt: string | null } | null = null;
+  try {
+    podMemory = await require('./podMemoryFrame').readPodMemory(installation.podId);
+  } catch (err) {
+    console.warn('[native-runtime] pod memory unavailable; turn continues without it:', (err as Error).message);
+  }
 
   // Create the run row up-front so even a crash leaves a trail.
   const AgentRun = require('../models/AgentRun');
@@ -3202,8 +3284,9 @@ export async function runAgent(
   }
 
   const systemPrompt = buildSystemPrompt(installation, cfg);
+  const readContextOffered = toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_read_context');
   let userMessage = nativeCueFromKernel(buildUserMessage(trigger, podName), String(podId), NATIVE_TOOL_NAMES, {
-    readContextOffered: toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_read_context'),
+    readContextOffered,
   });
   const modelFor = (connectorRun: boolean) => nativeModelFor({
     configured: cfg.model, connectorRun, nativeModel: NATIVE_RUNTIME_MODEL, chatModel: DEFAULT_MODEL,
@@ -3224,6 +3307,26 @@ export async function runAgent(
   // not one commonly_fetch_url may open on their strength; and in the user
   // message, so the owner's system prompt keeps the last word. The recent
   // messages and Scout's start cue are put in front of it below.
+  // F786: the pod's MEMORY.md goes in the same way and for the same reasons,
+  // between the conventions and the rest, the order a CLI turn has (F778). A
+  // file the guard stopped in an earlier turn here is left out up front.
+  const { formatPodMemoryFrame, NATIVE_POD_MEMORY_POINTER } = require('./podMemoryFrame');
+  const memoryFrame: string = formatPodMemoryFrame(podMemory, {
+    pointer: readContextOffered ? NATIVE_POD_MEMORY_POINTER : null,
+  });
+  const memoryStopKey = podMemory
+    ? stoppedHistoryKey(String(installation.podId), POD_MEMORY_STOP_ID, podMemory.text) : '';
+  let memoryShown = '';
+  if (memoryFrame) {
+    if (stoppedHistoryKnown(memoryStopKey)) {
+      memoryShown = POD_MEMORY_SET_ASIDE_TEXT;
+      dispatchCtx.podMemoryWithheld = true;
+      run.podMemorySetAside = true;
+    } else {
+      memoryShown = memoryFrame;
+    }
+    userMessage = `${memoryShown}\n\n${userMessage}`;
+  }
   if (conventionsFrame) userMessage = `${conventionsFrame}\n\n${userMessage}`;
   // F46: when the person writing owns an agent that has never connected, Scout's
   // turn carries its start command, so the answer can't leave them stuck.
@@ -3339,6 +3442,9 @@ export async function runAgent(
   // runGuardrails is what both the chat request and the web-result check send.
   let limitedUseOffered = false;
   let runGuardrails = NATIVE_RUNTIME_GUARDRAILS;
+  // F786: a full read of the pod's MEMORY.md is checked with what this run sends.
+  dispatchCtx.guardStops = (texts) => textsTheGuardStops(litellm, texts, runGuardrails);
+  dispatchCtx.markPodMemoryWithheld = () => { run.podMemorySetAside = true; };
 
   // F555: the guard scans the whole request on every call, history included,
   // so one pod message it stops would fail every later turn in the pod (a
@@ -3347,6 +3453,36 @@ export async function runAgent(
   // call is made once more. When no line stops alone, the check can't be made,
   // or that retry is stopped too, the history is left out. When the person's
   // own message stops on its own no retry can pass, so the turn ends as before.
+  // F786: the pod's MEMORY.md, checked at the first stop only, so before F555
+  // has withheld anything. Its frame is replaced by a fixed line and the call
+  // is made again. The user message is rebuilt from its parts, not searched,
+  // so a recent message that quotes the frame is never the copy replaced. The
+  // history's rest, which F555 rebuilds from, carries the line too.
+  let podMemoryChecked = false;
+  const setAsideStoppedPodMemory = async (): Promise<boolean> => {
+    if (podMemoryChecked || !memoryFrame || memoryShown !== memoryFrame) return false;
+    podMemoryChecked = true;
+    const stops = await textsTheGuardStops(litellm, [memoryFrame], runGuardrails);
+    if (stops && !stops[0]) return false;
+    // Only a file that stopped on its own is remembered, as for F557.
+    if (stops?.[0]) rememberStoppedHistory(memoryStopKey);
+    const userIndex = messages.findIndex((message) => message.role === 'user');
+    const setAside = (text: string): string => text.replace(memoryFrame, () => POD_MEMORY_SET_ASIDE_TEXT);
+    let content: string;
+    if (history) {
+      // rest opens with our own text (Scout's cue, the conventions, whose every
+      // line is quoted), so the first copy of the frame in it is the frame.
+      history.rest = setAside(history.rest);
+      content = withRecentHistory(history.lines, history.preWithheld, history.rest);
+    } else {
+      content = setAside(String(messages[userIndex].content));
+    }
+    messages[userIndex] = { ...messages[userIndex], content };
+    memoryShown = POD_MEMORY_SET_ASIDE_TEXT;
+    dispatchCtx.podMemoryWithheld = true;
+    run.podMemorySetAside = true;
+    return true;
+  };
   let historyChecks = 0;
   let historyWithheld = history ? history.preWithheld.filter(Boolean).length : 0;
   const setAsideStoppedHistory = async (): Promise<boolean> => {
@@ -3692,8 +3828,9 @@ export async function runAgent(
           // surfaces the raw proxy payload back to a possibly-malicious user.
           if (GUARDRAIL_REJECTION.test(bodyText)) {
             // F555: only at the first call, when nothing has run or posted.
+            // F786: the pod's MEMORY.md is tried first, then the history.
             if (turnIndex === 0 && !postedViaTool && webResults.length === 0 && computerResults.length === 0
-              && await setAsideStoppedHistory()) {
+              && (await setAsideStoppedPodMemory() || await setAsideStoppedHistory())) {
               continue;
             }
             // Once a turn, and never after a post: the person already has that answer.

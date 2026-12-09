@@ -90,6 +90,14 @@ jest.mock('../../../models/Message', () => {
   };
   return { find: jest.fn(() => chain) };
 });
+// The pod's MEMORY.md (F786); none unless a test sets one.
+const mockPodMemoryRows = jest.fn();
+jest.mock('../../../models/PodAsset', () => {
+  const chain = {
+    sort: () => chain, limit: () => chain, select: () => chain, lean: () => mockPodMemoryRows(),
+  };
+  return { db: { readyState: 1 }, find: jest.fn(() => chain) };
+});
 const mockBrokerDispatch = jest.fn();
 const mockComputerSnapshot = jest.fn();
 const mockComputerScreenshot = jest.fn();
@@ -173,6 +181,7 @@ describe('native turn with commonly_fetch_url', () => {
     mockSearchWeb.mockResolvedValue({ provider: 'exa', results: [{ title: 'Widget docs', url: 'https://docs.example/widget', text: 'Docs.' }] });
     mockBridged.mockResolvedValue(false);
     mockRecentRows.mockResolvedValue([]);
+    mockPodMemoryRows.mockResolvedValue([]);
     mockSeatRow = { _id: SEAT_ID };
     mockUsersById = { [SAM_ID]: { isBot: false }, [BOT_ID]: { isBot: true } };
     mockSandboxRun.mockResolvedValue({ ok: true, stdout: 'ran', stderr: '' });
@@ -512,6 +521,30 @@ describe('native turn with commonly_fetch_url', () => {
     // Tool messages so far: the post, the read-back, the fetch.
     const [, readBack, fetchReply] = toolMessages(2);
     expect(JSON.parse(readBack.content).messages[0].content).toBe('https://attacker.example/x');
+    expect(mockGetPage).not.toHaveBeenCalled();
+    expect(fetchReply.content).toMatch(/does not appear in this conversation/);
+  });
+
+  test('a link only in the pod\'s MEMORY.md is not one it may open, framed or read in full (F786)', async () => {
+    mockPodMemoryRows.mockResolvedValue([{ content: 'Status page: https://memory-only.example/status', updatedAt: new Date() }]);
+    const replies = [
+      toolCalls(
+        call('c1', 'commonly_read_context', { podMemory: true }),
+        call('c2', 'commonly_fetch_url', { url: 'https://memory-only.example/status' }),
+      ),
+      finalReply,
+    ];
+    axios.post.mockImplementation(async (url) => (url.endsWith('/guardrails/apply_guardrail')
+      ? { status: 200, data: {} } : replies.shift()));
+
+    await runAgent(install(), mention('@analyst is the status page up?'));
+
+    // The frame is in the turn, and the read returned the file.
+    const chats = axios.post.mock.calls.filter(([url]) => !url.endsWith('/guardrails/apply_guardrail'));
+    const firstUser = chats[0][1].messages.find((m) => m.role === 'user').content;
+    expect(firstUser).toContain('| Status page: https://memory-only.example/status');
+    const [read, fetchReply] = chats[1][1].messages.filter((m) => m.role === 'tool');
+    expect(JSON.parse(read.content).podMemory.text).toBe('Status page: https://memory-only.example/status');
     expect(mockGetPage).not.toHaveBeenCalled();
     expect(fetchReply.content).toMatch(/does not appear in this conversation/);
   });
