@@ -41,7 +41,7 @@ describe('staging seed', () => {
       // eslint-disable-next-line no-await-in-loop
       await applyTable(pool, table);
     }
-    for (const migration of ['0036_agent_installers.sql', '0039_agent_install_pods.sql']) {
+    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql']) {
       // eslint-disable-next-line no-await-in-loop
       await pool.query(fs.readFileSync(path.join(__dirname, '../../../config/migrations', migration), 'utf8'));
     }

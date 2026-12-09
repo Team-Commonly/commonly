@@ -39,7 +39,7 @@ describe('signup workspace exists in PG before Scout posts', () => {
       CREATE TABLE messages (pod_id text REFERENCES pods(id), content text);
     `);
     // Signup records the guide's installer and pod before installing it (F722).
-    for (const migration of ['0036_agent_installers.sql', '0039_agent_install_pods.sql']) {
+    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql']) {
       // eslint-disable-next-line no-await-in-loop
       await pool.query(require('fs').readFileSync(
         require('path').join(__dirname, '../../../config/migrations', migration), 'utf8',

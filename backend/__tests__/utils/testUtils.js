@@ -212,7 +212,7 @@ const setupPgDb = async () => {
     // F722: install paths write the installer ledger and its pod list before
     // they install. The shipped migrations themselves, so the tests run on the
     // tables that ship.
-    for (const migration of ['0036_agent_installers.sql', '0039_agent_install_pods.sql']) {
+    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql']) {
       // eslint-disable-next-line no-await-in-loop
       await pgPool.query(require('fs').readFileSync(
         require('path').join(__dirname, '../../config/migrations', migration), 'utf8',

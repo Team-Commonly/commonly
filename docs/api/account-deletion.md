@@ -305,7 +305,7 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   state, read and written only through `repositories/agentInstallerRepository`)
   keeps one row per identity and per person an install path names as its
   installer, never deleted. `agent_installers_since` records when it started.
-  Its pod list, `agent_install_pods` (migration 0039), keeps one row per
+  Its pod list, `agent_install_pods` (migration 0044), keeps one row per
   identity and pod it was installed in, also never deleted, so a pod deleted
   long ago still counts; `agent_install_pods_since` records when that list
   started. An install path that names no pod records `''`, which reads as a
