@@ -470,6 +470,9 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
           scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
           config: configObj,
         },
+        // F659: a row this sets active drops any resume's stamp, so that
+        // resume's put-back, if it fails later, can't pause the row again.
+        $unset: { resumeOp: 1 },
         $setOnInsert: {
           agentName: app.agentName,
           podId: podObjectId,

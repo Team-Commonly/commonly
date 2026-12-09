@@ -753,6 +753,50 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await AgentInstallation.findOne({ agentName: seat.name, podId: podA._id }).lean()).status).toBe('active');
     });
 
+    test('when the late check can\'t be read and the put-back fails too, the put-back is logged and the lookup\'s error goes on', async () => {
+      const { ben, seat, podA } = await scene();
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const AccountDeletion = require('../../models/AccountDeletion');
+      const { save } = AgentInstallation.prototype;
+      let saved = false;
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function saveMark(...args) {
+        const out = await save.apply(this, args);
+        saved = true;
+        return out;
+      });
+      const realFind = AccountDeletion.find;
+      const finds = jest.spyOn(AccountDeletion, 'find').mockImplementation((...args) => (saved
+        ? { select: () => ({ lean: () => Promise.reject(new Error('lookup failed')) }) }
+        : realFind.apply(AccountDeletion, args)));
+      // The put-back is the write fenced by this request's resumeOp.
+      const realUpdateOne = AgentInstallation.updateOne;
+      const updates = jest.spyOn(AgentInstallation, 'updateOne').mockImplementation(function updateOrFail(filter, ...rest) {
+        if (filter && Object.prototype.hasOwnProperty.call(filter, 'resumeOp')) return Promise.reject(new Error('put-back failed'));
+        return realUpdateOne.call(this, filter, ...rest);
+      });
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      let res;
+      let calls = [];
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        finds.mockRestore();
+        saves.mockRestore();
+        updates.mockRestore();
+        // Read before the restore, which clears them.
+        calls = logged.mock.calls.slice();
+        logged.mockRestore();
+      }
+      expect(saved).toBe(true);
+      expect(res.status).toBe(500);
+      expect(calls.some(([text, message]) => /could not pause resumed rows/.test(String(text)) && message === 'put-back failed')).toBe(true);
+      const routeError = calls.find(([text]) => text === 'Error updating agent:');
+      expect(routeError?.[1]?.message).toBe('lookup failed');
+    });
+
     const withAnasEndpoint = (seat, pod) => AgentInstallation.updateOne({ podId: pod._id, agentName: seat.name }, {
       $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
     });

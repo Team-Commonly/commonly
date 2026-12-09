@@ -109,6 +109,34 @@ describe('seedNativeAgents and the one-runtime check', () => {
     expect(demoPod.members.map(String)).toContain(String(agentUser._id));
   });
 
+  it('a row it sets active drops a resume\'s stamp, so that resume\'s put-back can\'t pause it again (F659)', async () => {
+    const app = FIRST_PARTY_APPS.find((entry) => !entry.perUser);
+    const stamped = await AgentInstallation.create({
+      agentName: app.agentName,
+      podId: demoPodId,
+      instanceId: 'default',
+      version: '1.0.0',
+      status: 'paused',
+      installedBy: creator._id,
+      config: { runtime: { runtimeType: 'native' } },
+      resumeOp: 'resume-1',
+    });
+    expect((await AgentInstallation.findById(stamped._id).lean()).resumeOp).toBe('resume-1');
+
+    await seedNativeAgents();
+
+    const seededRow = await AgentInstallation.findById(stamped._id).lean();
+    expect(seededRow.status).toBe('active');
+    expect(seededRow).not.toHaveProperty('resumeOp');
+    // A failed resume puts back only a row still carrying its own stamp.
+    const putBack = await AgentInstallation.updateOne(
+      { _id: stamped._id, status: 'active', resumeOp: { $eq: 'resume-1' } },
+      { $set: { status: 'paused' } },
+    );
+    expect(putBack.modifiedCount).toBe(0);
+    expect((await AgentInstallation.findById(stamped._id).lean()).status).toBe('active');
+  });
+
   it('seeds every first-party app when no identity holds a token', async () => {
     await seedNativeAgents();
 
