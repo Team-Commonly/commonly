@@ -1248,7 +1248,9 @@ export const closeOwnDecision = async (
     try {
       await HandBackService.withdraw({
         id: handBackId,
-        caller: { kind: 'human', userId: callerUserId },
+        caller: {
+          kind: 'human', userId: callerUserId, ...(caller.username ? { username: String(caller.username) } : {}),
+        },
         reason: "Closed by the agent's owner",
       });
     } catch (error) {

@@ -614,9 +614,9 @@ const V2DecisionCard: React.FC<V2DecisionCardProps> = ({ decision, onRuled, mess
     } catch (caught) {
       const response = (caught as {
         response?: {
-        status?: number;
-        data?: { code?: string; decision?: { ruling?: V2DecisionRuling; closedBy?: V2DecisionClosedBy } };
-      };
+          status?: number;
+          data?: { code?: string; decision?: { ruling?: V2DecisionRuling; closedBy?: V2DecisionClosedBy } };
+        };
       }).response;
       const code = response?.data?.code;
       const standing = response?.data?.decision?.ruling;

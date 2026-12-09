@@ -1221,7 +1221,8 @@ export const listForPod = async (podId: string, viewerUserId: string, ids?: stri
  */
 export const withdraw = async (input: {
   id: string;
-  caller: { kind: 'agent'; agentUserId: string; authorizedPod: (podId: string) => boolean } | { kind: 'human'; userId: string };
+  caller: { kind: 'agent'; agentUserId: string; authorizedPod: (podId: string) => boolean }
+    | { kind: 'human'; userId: string; username?: string };
   reason?: unknown;
 }): Promise<Record<string, unknown>> => {
   const reason = text(input.reason, 'reason', CAPS.itemText, { required: false });
@@ -1309,8 +1310,18 @@ export const withdraw = async (input: {
       try {
         // F735: a person's withdraw closes the card as theirs, so the card says
         // who closed it. An agent withdrawing its own work leaves it withdrawn.
+        // The handle is stored with the id (ADR-037), so the card still names
+        // them when the read-side name lookup fails. A caller that has it
+        // passes it; otherwise it is looked up here, and a failed lookup
+        // stores the id alone.
+        const handle = caller.kind === 'human'
+          ? caller.username || await usernameOf(caller.userId).catch(() => '')
+          : '';
         await decisions.closeDecision(openCard, {
-          lockToken, ...(caller.kind === 'human' ? { closedBy: { userId: caller.userId } } : {}),
+          lockToken,
+          ...(caller.kind === 'human'
+            ? { closedBy: { userId: caller.userId, ...(handle ? { username: handle } : {}) } }
+            : {}),
         });
       } catch (error) {
         console.warn('[hand-back] closing the withdrawn card failed; the sweep retries:', (error as Error).message);

@@ -1004,11 +1004,15 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect((await closeCard(alice, asked.body.decisionId)).status).toBe(200);
       const row = await DecisionRequest.findById(asked.body.decisionId).lean();
       expect(String(row.closedBy.userId)).toBe(String(alice._id));
+      expect(row.closedBy.username).toBe(alice.username);
 
+      const repliesBefore = PGMessage.create.mock.calls.length;
       const refused = await choose(bob, asked.body.decisionId);
       expect(refused.status).toBe(409);
       expect(refused.body.code).toBe('decision_closed');
       expect(refused.body.decision.closedBy).toEqual({ name: 'Alice Chen' });
+      // The refusal changed nothing: still closed, unruled, alice's, and no ruling reply.
+      await expectStillClosed(asked.body.decisionId, { closer: alice, repliesBefore });
 
       const forBob = await closedHistory(bob, pod);
       expect(forBob.body.items).toEqual([
@@ -1017,6 +1021,20 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const forAlice = await closedHistory(alice, pod);
       expect(forAlice.body.items).toEqual([expect.objectContaining({ closedBy: { name: 'Alice Chen', you: true } })]);
     });
+
+    // A refused ruling leaves the card exactly as it was and posts no ruling reply.
+    const expectStillClosed = async (decisionId, { closer, repliesBefore }) => {
+      const after = await DecisionRequest.findById(decisionId).lean();
+      expect(after.status).toBe('closed');
+      expect(after.ruling?.value).toBeUndefined();
+      if (closer) {
+        expect(String(after.closedBy.userId)).toBe(String(closer._id));
+        expect(after.closedBy.username).toBe(closer.username);
+      } else {
+        expect(after.closedBy).toBeUndefined();
+      }
+      expect(PGMessage.create.mock.calls.length).toBe(repliesBefore);
+    };
 
     const sendHandBack = (claude, pod, reviewer) => request(app)
       .post(`/api/agents/runtime/pods/${pod._id}/hand-backs`)
@@ -1031,8 +1049,42 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const row = await DecisionRequest.findById(card._id).lean();
       expect(row.status).toBe('closed');
       expect(String(row.closedBy.userId)).toBe(String(alice._id));
+      expect(row.closedBy.username).toBe(alice.username);
       const forBob = await closedHistory(bob, pod);
       expect(forBob.body.items[0].closedBy).toEqual({ name: alice.username });
+    });
+
+    test('a person who withdraws a hand-back stays named by the stored handle when the name lookup fails (F735)', async () => {
+      const { alice, bob, claude, pod } = await teamPod();
+      await User.updateOne({ _id: alice._id }, { $set: { displayName: 'Alice Chen' } });
+      const sent = await sendHandBack(claude, pod, bob);
+      const withdrawn = await request(app).post(`/api/hand-backs/${sent.body.handBack.id}/withdraw`)
+        .set('Authorization', `Bearer ${jwtFor(alice)}`).send({ reason: 'Not needed after all' });
+      expect(withdrawn.status).toBe(200);
+      const row = await DecisionRequest.findOne({ 'subject.type': 'hand_back' }).lean();
+      expect(String(row.closedBy.userId)).toBe(String(alice._id));
+      expect(row.closedBy.username).toBe(alice.username);
+
+      // The read-side name lookup (displayName) fails; the card names the stored handle.
+      const realFind = User.find.bind(User);
+      const lookup = jest.spyOn(User, 'find').mockImplementation((...args) => {
+        const query = realFind(...args);
+        const realSelect = query.select.bind(query);
+        query.select = (fields, ...rest) => (fields === 'username displayName'
+          ? { lean: () => Promise.reject(new Error('mongo timeout')) }
+          : realSelect(fields, ...rest));
+        return query;
+      });
+      try {
+        const forBob = await closedHistory(bob, pod);
+        expect(forBob.body.items[0].closedBy).toEqual({ name: alice.username });
+        const refused = await choose(bob, row._id, { value: 'Accept' });
+        expect(refused.body.decision.closedBy).toEqual({ name: alice.username });
+      } finally {
+        lookup.mockRestore();
+      }
+      const forBob = await closedHistory(bob, pod);
+      expect(forBob.body.items[0].closedBy).toEqual({ name: 'Alice Chen' });
     });
 
     test('a hand-back its agent withdrew reads withdrawn, with no closer (F735)', async () => {
@@ -1047,9 +1099,12 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const forBob = await closedHistory(bob, pod);
       expect(forBob.body.items).toHaveLength(1);
       expect(forBob.body.items[0]).not.toHaveProperty('closedBy');
+      const repliesBefore = PGMessage.create.mock.calls.length;
       const refused = await choose(bob, row._id, { value: 'Accept' });
+      expect(refused.status).toBe(409);
       expect(refused.body.code).toBe('decision_closed');
       expect(refused.body.decision).not.toHaveProperty('closedBy');
+      await expectStillClosed(row._id, { repliesBefore });
     });
 
     test('a teammate, an advisory card, and an already-ruled card are refused', async () => {
