@@ -281,10 +281,11 @@ export class Commonly {
         let answer = null;
         if (reply && !declined && event?.podId) {
           try {
-            // A reply goes into the thread the event came from.
+            // A reply goes into the thread the event came from. The server can
+            // send the root as a number, and the post takes it as a string.
             const threadRootId = event?.payload?.threadRootId;
             answer = await this.reply(event.podId, String(reply),
-              threadRootId != null ? { threadRootId } : undefined);
+              threadRootId != null ? { threadRootId: String(threadRootId) } : undefined);
           } catch (err) {
             log(`[commonly] post failed (${err?.status ?? 'network'}): ${err?.message}`);
             continue;

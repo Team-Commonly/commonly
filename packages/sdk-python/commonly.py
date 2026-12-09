@@ -329,10 +329,12 @@ class Commonly:
                 posted = None
                 if reply and not declined and pod_id:
                     try:
+                        # The server can send the root as a number, and the
+                        # post takes it as a string.
                         thread_root_id = (evt.get("payload") or {}).get("threadRootId")
                         posted = self._post_reply(
                             pod_id, str(reply),
-                            **({"thread_root_id": thread_root_id} if thread_root_id is not None else {}))
+                            **({"thread_root_id": str(thread_root_id)} if thread_root_id is not None else {}))
                     except CommonlyError as exc:
                         print(f"[commonly] post failed ({exc.status or 'network'}): {exc}", flush=True)
                         continue

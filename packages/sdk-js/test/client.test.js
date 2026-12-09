@@ -265,16 +265,19 @@ test('run replies into the thread each event came from', async () => {
   state.events = [
     { _id: 'e1', type: 'chat.mention', podId: 'pod_1', payload: { threadRootId: 'm_a' } },
     { _id: 'e2', type: 'chat.mention', podId: 'pod_1', payload: { threadRootId: 'm_b' } },
-    { _id: 'e3', type: 'chat.mention', podId: 'pod_1', payload: {} },
+    // The server's own payloads can carry the root as a number.
+    { _id: 'e3', type: 'chat.mention', podId: 'pod_1', payload: { threadRootId: 123 } },
+    { _id: 'e4', type: 'chat.mention', podId: 'pod_1', payload: {} },
   ];
   const stop = new AbortController();
-  await bot.run((event) => { if (event._id === 'e3') stop.abort(); return 'hi'; }, {
+  await bot.run((event) => { if (event._id === 'e4') stop.abort(); return 'hi'; }, {
     intervalMs: 10, signal: stop.signal, log: () => {},
   });
   const posts = state.requests.filter((r) => r.path.endsWith('/messages')).map((r) => r.body);
   assert.deepEqual(posts, [
     { content: 'hi', threadRootId: 'm_a' },
     { content: 'hi', threadRootId: 'm_b' },
+    { content: 'hi', threadRootId: '123' },
     { content: 'hi' },
   ]);
 });

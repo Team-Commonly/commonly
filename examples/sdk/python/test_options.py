@@ -217,12 +217,15 @@ class OptionsTest(unittest.TestCase):
         self.run_once(lambda evt: "hi", [
             {"_id": EVENT, "podId": "p1", "payload": {"threadRootId": "m_a"}},
             {"_id": EVENT, "podId": "p1", "payload": {"threadRootId": "m_b"}},
+            # The server's own payloads can carry the root as a number.
+            {"_id": EVENT, "podId": "p1", "payload": {"threadRootId": 123}},
             {"_id": EVENT, "podId": "p1", "payload": {}},
         ])
         posts = [r["body"] for r in self.rec.requests if r["path"].endswith("/messages")]
         self.assertEqual(posts, [
             {"content": "hi", "threadRootId": "m_a"},
             {"content": "hi", "threadRootId": "m_b"},
+            {"content": "hi", "threadRootId": "123"},
             {"content": "hi"},
         ])
 
