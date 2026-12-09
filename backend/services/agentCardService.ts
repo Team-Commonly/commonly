@@ -3,7 +3,7 @@
  * (GET /api/agent-card/:agentName/:instanceId; docs/agents/agent-record-page.md).
  *
  * Every part is limited to the pods listed for this viewer:
- *   - a pod is listed when the agent has a live installation there and
+ *   - a pod is listed when the agent has an installation there that isn't uninstalled, and
  *     DMService.canViewPod admits the viewer, without the admin bypass unless
  *     the admin asked for `scope=all`. Someone else's agent-room or agent-admin
  *     is never listed, only counted in hiddenPods. No listed pod answers
@@ -22,6 +22,7 @@ import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilterForNames } 
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { classifyRuntime } from './agentStateService';
 import { readRuntimeConfig } from './hostedRuntimeService';
+import { hostedRunsNative } from './hostedEngine';
 import { personIdFor } from './recordRedaction';
 import { maskGrantPeople, projectGrant } from './grantProjection';
 import { findProviderKey } from '../repositories/agentProviderKeyRepository';
@@ -147,8 +148,22 @@ const keySourceOf = (kind: RunsKind, ownKeySet: boolean): 'commonly' | 'owner' |
   return 'unknown';
 };
 
-const modelOf = (row: InstallRow | undefined): string | null => {
+/**
+ * The model it runs on. A native turn, and a hosted one on the native engine,
+ * runs on what nativeRuntimeService maps the pin to (F91: with the
+ * deployment's model set, any pin it doesn't offer runs on that model), so
+ * the card names that, not the stored pin. Every other runtime names its own.
+ */
+const modelOf = (row: InstallRow | undefined, kind: RunsKind): string | null => {
   if (!row) return null;
+  const hostedNative = kind === 'hosted' && hostedRunsNative(row);
+  if (kind === 'native' || hostedNative) {
+    // Lazy: the runtime module is large and loads the tool set.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    const { effectiveNativeModel } = require('./nativeRuntimeService') as typeof import('./nativeRuntimeService');
+    // A hosted run config names no model (hostedNativeRunConfig).
+    return effectiveNativeModel(hostedNative ? undefined : row.config?.model);
+  }
   const config = row.config || {};
   const model = typeof config.model === 'string' && config.model.trim()
     ? config.model : readRuntimeConfig(row).model;
@@ -170,7 +185,8 @@ const reviewView = async (record: reviews.AgentReviewRecord | null, ownerId: Id 
   const setter = record.setBy ? (await peopleById([record.setBy])).get(record.setBy) : undefined;
   let dueReason: ReviewView['dueReason'] = null;
   if (record.reviewBy && record.reviewBy < todayUtc(now)) dueReason = 'passed';
-  else if (record.reviewBy && record.setBy !== ownerId) dueReason = 'owner_changed';
+  // A setter who is gone (null) never matches, even an agent with no owner.
+  else if (record.reviewBy && (!record.setBy || record.setBy !== ownerId)) dueReason = 'owner_changed';
   return {
     reviewBy: record.reviewBy,
     setBy: record.setBy ? { userId: record.setBy, username: setter?.username ?? null } : null,
@@ -183,11 +199,17 @@ const reviewView = async (record: reviews.AgentReviewRecord | null, ownerId: Id 
 type Viewer = { id: Id; role: 'owner' | 'admin' | 'member' };
 
 /** The agent, its live rows, the pods this viewer may see, and who owns it. */
-const loadContext = async (input: { agentName: string; instanceId: string; viewerId: Id; scopeAll?: boolean }) => {
+const identityOf = (input: { agentName: string; instanceId: string }): { name: string; instance: string } => {
   const raw = String(input.agentName || '').trim();
   if (!raw) throw notFound();
-  const name = String(AgentIdentityService.resolveAgentType(raw) || raw).toLowerCase();
-  const instance = String(input.instanceId || 'default').trim().toLowerCase() || 'default';
+  return {
+    name: String(AgentIdentityService.resolveAgentType(raw) || raw).toLowerCase(),
+    instance: String(input.instanceId || 'default').trim().toLowerCase() || 'default',
+  };
+};
+
+const loadContext = async (input: { agentName: string; instanceId: string; viewerId: Id; scopeAll?: boolean }) => {
+  const { name, instance } = identityOf(input);
   const bot = await findAgent(name, instance);
   if (!bot) throw notFound();
   const rows = await AgentInstallation.find({
@@ -366,11 +388,17 @@ export const buildAgentCard = async (input: {
     reviews.getReview(idOf(bot._id)),
   ]);
 
-  // The oldest live row per pod carries the pod's work-sharing consent (OLDEST_FIRST).
+  // The oldest active row per pod carries the pod's work-sharing consent
+  // (OLDEST_FIRST), as the settings API reads and writes it; a pod with no
+  // active row reads off, as it does there.
   const consent = new Map<Id, string>();
+  const decided = new Set<Id>();
   listedRows.forEach((row) => {
     const podId = idOf(row.podId);
-    if (!consent.has(podId)) consent.set(podId, row.workSharing?.mode || 'off');
+    if (!consent.has(podId)) consent.set(podId, 'off');
+    if (row.status !== 'active' || decided.has(podId)) return;
+    decided.add(podId);
+    consent.set(podId, row.workSharing?.mode || 'off');
   });
 
   return {
@@ -394,7 +422,7 @@ export const buildAgentCard = async (input: {
     runs: {
       kind,
       runtimeType: primary ? (String(readRuntimeConfig(primary).runtimeType || '') || null) : null,
-      model: modelOf(primary),
+      model: modelOf(primary, kind),
       keySource: keySourceOf(kind, ownKeySet),
       machineName,
       ownKey: privileged && ownerId ? { set: ownKeySet, setAt: ownKeySet ? iso(providerKey?.setAt) : null } : null,
@@ -422,15 +450,34 @@ export const isValidReviewDate = (value: unknown, now = new Date()): value is st
   return value >= today && value <= todayUtc(limit);
 };
 
-/** The owner sets or clears the date. Anyone else who can see the agent is refused. */
+const reviewChanged = () => new AgentCardError(409, 'review_changed', 'The review date changed while this was saving');
+
+/**
+ * The owner sets or clears the date. Anyone else who can see the agent is refused.
+ *
+ * The owner is read from Mongo and the date written to Postgres, so no one
+ * statement can check both. The row's revision is read first, before the
+ * owner check, and the write lands only over that revision: if the agent
+ * changed hands and the new owner saved while this request sat between its
+ * check and its write, the write misses and answers 409 review_changed.
+ * Reading the revision after the owner check would let it pick up the new
+ * owner's row and overwrite it.
+ */
 export const setAgentReview = async (input: {
   agentName: string; instanceId: string; viewerId: Id; reviewBy: unknown; now?: Date;
 }): Promise<ReviewView> => {
+  const { name, instance } = identityOf(input);
+  const found = await findAgent(name, instance);
+  const before = found ? await reviews.getReview(idOf(found._id)) : null;
   const ctx = await loadContext({ agentName: input.agentName, instanceId: input.instanceId, viewerId: input.viewerId });
   if (ctx.viewer.role !== 'owner') throw new AgentCardError(403, 'not_owner', 'Only the agent\'s owner sets its review date');
   if (input.reviewBy !== null && !isValidReviewDate(input.reviewBy, input.now)) {
     throw new AgentCardError(400, 'invalid_review_date', 'Pick a date from today to two years out');
   }
-  const record = await reviews.setReview(idOf(ctx.bot._id), input.reviewBy as string | null, input.viewerId);
+  const agentUserId = idOf(ctx.bot._id);
+  // The revision was read for this same agent row; anything else is a change.
+  if (!found || idOf(found._id) !== agentUserId) throw reviewChanged();
+  const record = await reviews.setReview(agentUserId, input.reviewBy as string | null, input.viewerId, before ? before.revision : null);
+  if (!record) throw reviewChanged();
   return reviewView(record, ctx.ownerId, input.now);
 };

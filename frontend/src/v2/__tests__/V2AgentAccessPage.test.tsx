@@ -4,6 +4,7 @@ import path from 'path';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import i18n, { i18nReady } from '../../i18n';
+import { setupFocusManagement } from '../../utils/focusUtils';
 import V2AgentAccessPage, { agentAccessPath } from '../agents/V2AgentAccessPage';
 
 // F788 PR A: the agent's ownership and access page. The API is mocked with
@@ -28,7 +29,8 @@ const card = (overrides: Card = {}): Card => ({
   },
   grants: [{
     id: 'g1', podId: 'p-ops', podName: 'Ops', connector: 'GitHub', tools: ['read_issues', 'open_pull_requests'],
-    writeMode: null, endsAt: '2027-01-03T12:00:00.000Z',
+    // Local noon: Jan 3 wherever the suite runs, as dateLabel formats it.
+    writeMode: null, endsAt: new Date(2027, 0, 3, 12).toISOString(),
     connection: { kind: 'person', userId: 'u-ana', username: 'Ana' },
   }],
   workSharing: null,
@@ -268,6 +270,25 @@ test('a 400 and a 403 on save each show their message', async () => {
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Only the agent's owner can set its review date."));
 });
 
+test('a 409 on save shows the save error and reloads the card, so the page shows the date as it now stands', async () => {
+  let calls = 0;
+  const now = { reviewBy: '2027-02-01', setBy: { userId: 'u-bo', username: 'bo' }, setAt: '2026-12-09T10:00:00.000Z', due: true, dueReason: 'owner_changed' };
+  wire(() => {
+    calls += 1;
+    return Promise.resolve(calls === 1 ? ownerCard() : card({ review: now }));
+  });
+  mockPut.mockRejectedValueOnce(httpError(409, 'review_changed'));
+  setup();
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent("The review date didn't save. Try again.");
+  expect(await within(section('Review')).findByText(/Set by bo on/)).toBeInTheDocument();
+  expect(mockGet).toHaveBeenCalledTimes(2);
+  // The reloaded card says who may set it now: bo, not this viewer.
+  expect(screen.queryByLabelText('Review date')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent("The review date didn't save. Try again.");
+});
+
 describe('download', () => {
   const created: Blob[] = [];
   // jsdom has neither; left in place after the block, since the page revokes
@@ -347,6 +368,25 @@ test('in Chinese, a grant without one connector leaves no connector slot', async
   } finally {
     await act(async () => { await i18n.changeLanguage('en'); });
   }
+});
+
+// Last in the file: the app's handler stays on the document once installed.
+// App.tsx installs it in production, and its Escape listener blurs whatever
+// has focus unless the menu consumes the key.
+test('with the app\'s keyboard handler installed, Escape in the Download menu closes it and focus returns to Download', async () => {
+  setupFocusManagement();
+  wire(card());
+  setup();
+  const opener = await screen.findByRole('button', { name: 'Download' });
+  fireEvent.click(opener);
+  const item = screen.getByRole('menuitem', { name: 'Download as JSON' });
+  item.focus();
+  expect(item).toHaveFocus();
+
+  fireEvent.keyDown(item, { key: 'Escape' });
+
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(opener).toHaveFocus();
 });
 
 test('the route sits with the other agent pages, inside the app shell', () => {

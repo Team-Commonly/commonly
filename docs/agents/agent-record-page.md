@@ -21,7 +21,8 @@ The routes are for people. An agent's runtime token, or an agent holding a
 user token, gets `403 human_only`.
 
 **Which pods.** Everything on the page comes from the pods listed for the
-viewer. A pod is listed when the agent has a live installation in it and
+viewer. A pod is listed when the agent has an installation in it that isn't
+uninstalled (paused, stale and errored rows count) and
 `DMService.canViewPod` admits the viewer. canViewPod lets an instance admin
 read any pod, but the page is a listing, so an admin gets the same pods as
 anyone else (`DMService.listPodIdsForListing`) unless they ask for
@@ -61,6 +62,17 @@ no pod, so the pod rule can't say who may see it, and the page leaves it out.
 one connector, and `""` otherwise, including a grant with no tools; the page
 then words the line without a connector and keeps each tool's namespace.
 
+**Where it runs.** `runs.model` is the model the agent's turns run on. For a
+native agent, or a hosted one on the native engine, that is what
+`nativeRuntimeService.effectiveNativeModel` maps its pin to: with the
+deployment's native model set (F91), any pin the deployment doesn't offer runs
+on that model, so the page names it rather than the stored pin. A hosted run
+names no pin. Every other runtime shows the model its installation names.
+
+**Work sharing.** Each pod's consent is read from its oldest active row, as the
+work-sharing settings API reads and writes it. A pod whose rows are all
+paused, stale or errored reads `off`.
+
 **Approvals.** `decision` is one of `approved`, `declined`, `resolved` (an
 approval card closed without either) or `ruled` (a decision card). A ruling's
 chosen value is the card's own text and comes as `detail`; every other line has
@@ -82,7 +94,18 @@ it survives an uninstall and a reinstall.
 `due` is true with `dueReason: "passed"` once the date is behind today (UTC),
 or with `"owner_changed"` when whoever set it is no longer the owner: after a
 handover, or after the setter deleted their account. Account deletion nulls
-`set_by` and keeps the date.
+`set_by` and keeps the date. A date with no setter always reads as
+`owner_changed`, even for an agent with no owner of record.
+
+The owner is read from Mongo and the date written to Postgres, so a save
+fences on the row instead. Every write moves the row's `revision` (account
+deletion's clear included). A save reads the revision before its owner check
+and writes only over that revision, or inserts only where it read no row.
+When the row moved in between, for example because the agent changed hands
+and the new owner saved while this save waited, nothing is written and the
+answer is `409 review_changed`. The page then shows its save error and reads
+the card again. Reading the revision after the owner check would let a stalled
+save pick up the new owner's row and overwrite it.
 
 Without Postgres the page reads no date, and a save answers
 `503 review_store_unavailable`.

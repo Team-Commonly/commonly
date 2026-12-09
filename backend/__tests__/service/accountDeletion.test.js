@@ -148,8 +148,8 @@ describe('Self-serve account deletion', () => {
     const reviews = require('../../repositories/agentReviewRepository');
     const user = await makeUser();
     const other = await makeUser();
-    await reviews.setReview('agent-a', '2099-01-01', String(user._id));
-    await reviews.setReview('agent-b', '2099-02-02', String(other._id));
+    await reviews.setReview('agent-a', '2099-01-01', String(user._id), null);
+    await reviews.setReview('agent-b', '2099-02-02', String(other._id), null);
     await deletion(app, issueSessionToken(user)).expect(204);
     expect(await reviews.getReview('agent-a')).toMatchObject({ reviewBy: '2099-01-01', setBy: null });
     expect(await reviews.getReview('agent-b')).toMatchObject({ reviewBy: '2099-02-02', setBy: String(other._id) });

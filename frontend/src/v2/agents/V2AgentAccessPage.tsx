@@ -214,6 +214,7 @@ const V2AgentAccessPage: React.FC = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const downloadRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const locale = appDateLocale(i18n.resolvedLanguage);
 
@@ -252,6 +253,15 @@ const V2AgentAccessPage: React.FC = () => {
       setDraft(review?.reviewBy || '');
     } catch (error) {
       setSaveError(reviewError(error, t));
+      // 409 review_changed: the date changed (or the agent changed hands) while
+      // this saved. Read the card again, keeping the error, so the page shows
+      // the date as it now stands and who may set it.
+      if ((error as { response?: { status?: number } })?.response?.status === 409) {
+        api.get<AgentCard>(base).then((body) => {
+          setCard(body);
+          setDraft(body.review?.reviewBy || '');
+        }).catch(() => {});
+      }
     } finally {
       setSaving(false);
     }
@@ -329,8 +339,15 @@ const V2AgentAccessPage: React.FC = () => {
       {card.review.due && <span className="v2-agent-access__pill">{t('agentCard.reviewDue')}</span>}
       <span className="v2-agent-access__sp" />
       <div className="v2-agent-access__download" ref={menuRef}
-        onKeyDown={(event) => { if (event.key === 'Escape') setMenuOpen(false); }}>
-        <button type="button" className="v2-agent-access__key v2-agent-access__key--soft v2-agent-access__key--sm v2-agent-access__download-key"
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !menuOpen) return;
+          // Consumed here: App.tsx's document Escape handler (setupFocusManagement)
+          // would otherwise blur the button focus returns to.
+          event.stopPropagation();
+          setMenuOpen(false);
+          downloadRef.current?.focus();
+        }}>
+        <button type="button" ref={downloadRef} className="v2-agent-access__key v2-agent-access__key--soft v2-agent-access__key--sm v2-agent-access__download-key"
           aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
           aria-label={t('agentCard.download.label')} title={t('agentCard.download.label')} onClick={() => setMenuOpen((open) => !open)}>
           <RecordGlyph name="download" size={16} />

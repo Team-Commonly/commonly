@@ -152,6 +152,15 @@ export const nativeModelFor = ({
   return named || chatModel || LEGACY_DEFAULT_MODEL;
 };
 
+/**
+ * The model this deployment runs a native turn on for an installation pinned
+ * to `configured` (unset for a hosted install, whose run config names none),
+ * outside a connector turn: what a reader should be told it runs on (F788).
+ */
+export const effectiveNativeModel = (configured?: unknown): string => nativeModelFor({
+  configured, connectorRun: false, nativeModel: NATIVE_RUNTIME_MODEL, chatModel: DEFAULT_MODEL,
+});
+
 // Once per process for each agent and pin, so the spend check before the
 // DeepSeek route is deleted can see which agents were moved off their pin.
 const loggedPinMappings = new Set<string>();

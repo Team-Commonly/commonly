@@ -82,6 +82,8 @@
   /* 44px targets: the back key and the Download icon key */
   .v2-feature--agent-access .v2-agent-access__head .v2-agent-access__key--icon,
   .v2-feature--agent-access .v2-agent-access__download-key { width: 44px; height: 44px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--v2-text-secondary); }
+  /* The rule above matches the focus rule's specificity and comes later, so the back key gets its ring back. */
+  .v2-feature--agent-access .v2-agent-access__head .v2-agent-access__key--icon:focus-visible { box-shadow: 0 0 0 3px var(--v2-accent-soft), 0 0 0 1px var(--v2-accent); }
   .v2-feature--agent-access .v2-agent-access__menu button { height: 44px; }
   .v2-feature--agent-access .v2-agent-access__body { padding: 16px 16px 12px; }
   .v2-feature--agent-access .v2-agent-access__row--pair,

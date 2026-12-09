@@ -36,6 +36,9 @@ const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils
 
 jest.setTimeout(60_000);
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'agent-card-test';
+// The deployment's native model (F91). Set before anything loads
+// nativeRuntimeService, which reads it once; the card reports it for a native agent.
+process.env.NATIVE_RUNTIME_MODEL = 'claude-haiku';
 
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8');
 const AGENT = 'acmebot';
@@ -321,6 +324,53 @@ describe('agent card (F788)', () => {
     expect(forAlice.body.grants.find((g) => g.podId === String(open._id)).connection.kind).toBe('person');
   });
 
+  it('work sharing reads the oldest active row per pod, as the settings API does, never an older paused one', async () => {
+    const { alice, bot } = await world();
+    const podC = await podOf(alice, [alice, bot]);
+    // A legacy row (mixed-case instanceId) sits paused beside the current active one.
+    await install(bot, podC, alice, { instanceId: 'Default', status: 'paused', workSharing: { mode: 'off' } });
+    await install(bot, podC, alice, { workSharing: { mode: 'branch' } });
+    const res = await read(alice);
+    expect(res.body.workSharing).toEqual(expect.arrayContaining([{ podId: String(podC._id), podName: podC.name, mode: 'branch' }]));
+  });
+
+  it('a pod with only a paused row reads work sharing as off', async () => {
+    const { alice, bot } = await world();
+    const podC = await podOf(alice, [alice, bot]);
+    await install(bot, podC, alice, { status: 'paused', workSharing: { mode: 'branch' } });
+    const res = await read(alice);
+    expect(res.body.workSharing).toEqual(expect.arrayContaining([{ podId: String(podC._id), podName: podC.name, mode: 'off' }]));
+  });
+
+  it('a native agent reports the model it runs on (the deployment\'s), not a pin the runtime maps away', async () => {
+    const { alice, bot } = await world();
+    await AgentInstallation.deleteMany({ agentName: AGENT });
+    const podC = await podOf(alice, [alice, bot]);
+    await install(bot, podC, alice, { config: { runtime: { runtimeType: 'native' }, model: 'deepseek-v4-flash' } });
+    const res = await read(alice);
+    expect(res.body.runs).toMatchObject({ kind: 'native', model: 'claude-haiku' });
+  });
+
+  it('a hosted agent on the native engine reports the deployment\'s model', async () => {
+    const { alice, bot } = await world();
+    await AgentInstallation.deleteMany({ agentName: AGENT });
+    const podC = await podOf(alice, [alice, bot]);
+    await install(bot, podC, alice, {
+      config: { runtime: { runtimeType: 'hosted', model: 'gpt-4o' }, hosted: { engine: 'native', provisionedAt: new Date() } },
+    });
+    const res = await read(alice);
+    expect(res.body.runs).toMatchObject({ kind: 'hosted', model: 'claude-haiku' });
+  });
+
+  it('control: an agent on its own computer keeps the model it names', async () => {
+    const { alice, bot } = await world();
+    await AgentInstallation.deleteMany({ agentName: AGENT });
+    const podC = await podOf(alice, [alice, bot]);
+    await install(bot, podC, alice, { config: { runtime: { runtimeType: 'local-cli' }, model: 'deepseek-v4-flash' } });
+    const res = await read(alice);
+    expect(res.body.runs).toMatchObject({ kind: 'computer', model: 'deepseek-v4-flash' });
+  });
+
   it('another granter on a closed pod is named to its members', async () => {
     const { alice, bob, bot, podA } = await world();
     await grant(podA, bot, bob._id);
@@ -399,7 +449,8 @@ describe('agent card (F788)', () => {
       expect(res.body.viewer.role).toBe('owner');
       expect(res.body.review).toMatchObject({ due: true, dueReason: 'owner_changed' });
       // A date in the past (set before today) reads as passed.
-      await reviews.setReview(String(bot._id), daysFromToday(-3), String(bob._id));
+      const { revision } = await reviews.getReview(String(bot._id));
+      expect(await reviews.setReview(String(bot._id), daysFromToday(-3), String(bob._id), revision)).not.toBeNull();
       expect((await read(bob)).body.review).toMatchObject({ due: true, dueReason: 'passed' });
     });
 
@@ -409,6 +460,58 @@ describe('agent card (F788)', () => {
       await reviews.clearSetBy(String(alice._id));
       const res = await read(alice);
       expect(res.body.review).toMatchObject({ reviewBy: daysFromToday(5), setBy: null, due: true, dueReason: 'owner_changed' });
+    });
+
+    it('with no owner of record (two installers), a date whose setter is gone reads as owner_changed', async () => {
+      const { alice, bob, bot } = await world();
+      expect((await putReview(alice, daysFromToday(5))).status).toBe(200);
+      await User.updateOne({ _id: bot._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
+      const podC = await podOf(bob, [bob, bot]);
+      await install(bot, podC, bob);
+      await reviews.clearSetBy(String(alice._id));
+      const res = await read(alice);
+      expect(res.body.owner).toBeNull();
+      expect(res.body.review).toMatchObject({ reviewBy: daysFromToday(5), setBy: null, due: true, dueReason: 'owner_changed' });
+    });
+
+    it('control: the same owner saves twice in a row, and both answer 200', async () => {
+      const { alice } = await world();
+      expect((await putReview(alice, daysFromToday(5))).status).toBe(200);
+      const second = await putReview(alice, daysFromToday(9));
+      expect(second.status).toBe(200);
+      expect(second.body.reviewBy).toBe(daysFromToday(9));
+    });
+
+    // The owner check reads Mongo and the write lands in Postgres, so a save
+    // that stalled between them must not overwrite what the next owner saved.
+    it.each([
+      ['with a date already set', true],
+      ['with no date set yet', false],
+    ])('an owner who stalls after the owner check gets 409 review_changed when the agent changed hands and the new owner saved (%s)', async (_label, preset) => {
+      const { alice, bob, bot } = await world();
+      if (preset) expect((await putReview(alice, daysFromToday(3))).status).toBe(200);
+      const realSet = reviews.setReview;
+      let stalled = false;
+      const spy = jest.spyOn(reviews, 'setReview').mockImplementation(async (...args) => {
+        if (!stalled) {
+          stalled = true;
+          // Alice passed the owner check; before her write lands, bob takes
+          // the agent over and saves his own date.
+          await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': bob._id } });
+          const byBob = await putReview(bob, daysFromToday(20));
+          expect(byBob.status).toBe(200);
+        }
+        return realSet(...args);
+      });
+      try {
+        const byAlice = await putReview(alice, daysFromToday(7));
+        expect(stalled).toBe(true);
+        expect(byAlice.status).toBe(409);
+        expect(byAlice.body.code).toBe('review_changed');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await reviews.getReview(String(bot._id))).toMatchObject({ reviewBy: daysFromToday(20), setBy: String(bob._id) });
     });
   });
 });

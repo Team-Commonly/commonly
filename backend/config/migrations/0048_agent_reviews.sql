@@ -14,13 +14,19 @@
 -- Account deletion nulls set_by on every row the person set (clearSetBy); the
 -- date stays, and reads as due because nobody owns the setting any more.
 --
+-- revision moves on every write. The owner check reads Mongo and the write
+-- lands here, so a save writes only over the revision it read before that
+-- check (or inserts only where no row was): a save that stalled while the
+-- agent changed hands can't overwrite what the next owner saved.
+--
 -- Self-contained, and a no-op where the table already exists.
 CREATE TABLE IF NOT EXISTS agent_reviews (
   agent_user_id TEXT PRIMARY KEY,
   review_by DATE,
   set_by TEXT,
   set_at TIMESTAMPTZ,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  revision INTEGER NOT NULL DEFAULT 0
 );
 
 -- Account deletion finds the rows the person set.
