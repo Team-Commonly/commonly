@@ -61,7 +61,10 @@ model and effort, before the seat's VM boots or its HOME is touched.
 
 - **Its model is the stub, through the host's proxy**, as a real turn reaches
   its model, on a key only the stub takes. The seat's own keys and
-  `OPENAI_BASE_URL` are dropped from its environment.
+  `OPENAI_BASE_URL` are dropped from its environment. The proxy scrubs its
+  key from every response, so that key appears nowhere in what the stub
+  sends (`TOOL_CHECK_KEY`). It once matched the listing's call id, and on
+  gpt-6 the listing came back under `[redacted]` and couldn't be read.
 - **The stub MCP server runs behind the bridge.** The microVM otherwise runs
   only Commonly's server, so the stub is let through only as the very entry
   the dry turn was handed, which no declared environment can produce.
@@ -72,6 +75,11 @@ model and effort, before the seat's VM boots or its HOME is touched.
   so a microVM seat runs on an API key.
 - **Its result is kept apart.** It is kept per guest version (`0.172.0
   (microVM guest)`), so a host Codex of the same number is read separately.
+
+Measured by the Windows smoke (step 3b) with Codex 0.172.0 in the guest:
+`spike-model`, gpt-5.5 and gpt-6.1-sol, the last with its tools nested under
+`exec`, are all read and all pass. A seat turn's own check costs one dry turn,
+about one VM boot.
 
 ## What a refusal does
 
