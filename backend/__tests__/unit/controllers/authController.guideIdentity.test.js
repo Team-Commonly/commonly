@@ -190,6 +190,18 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
     }
   });
 
+  // F659: the 201 goes out before this install, so the person can install the
+  // guide into the new pod under the same instance id, pause it, and start a
+  // resume first. The install sets the row active and drops that resume's
+  // stamp, so the resume's put-back, if it fails later, can't pause the row.
+  test('the guide install drops a resume\'s stamp in the same write that sets the row active', async () => {
+    await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
+
+    const [, update] = mockInstallUpsert.mock.calls[0];
+    expect(update.$set.status).toBe('active');
+    expect(update.$unset).toEqual({ resumeOp: 1 });
+  });
+
   test('two users get two distinct guide identities — the memory-envelope fork', async () => {
     await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'aaaa1111');
     await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'bbbb2222');

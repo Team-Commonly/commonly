@@ -41,6 +41,7 @@ const tierPgHost = process.env.PG_HOST;
 delete process.env.PG_HOST;
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const User = require('../../models/User');
@@ -753,6 +754,50 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await AgentInstallation.findOne({ agentName: seat.name, podId: podA._id }).lean()).status).toBe('active');
     });
 
+    test('when the late check can\'t be read and the put-back fails too, the put-back is logged and the lookup\'s error goes on', async () => {
+      const { ben, seat, podA } = await scene();
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const AccountDeletion = require('../../models/AccountDeletion');
+      const { save } = AgentInstallation.prototype;
+      let saved = false;
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function saveMark(...args) {
+        const out = await save.apply(this, args);
+        saved = true;
+        return out;
+      });
+      const realFind = AccountDeletion.find;
+      const finds = jest.spyOn(AccountDeletion, 'find').mockImplementation((...args) => (saved
+        ? { select: () => ({ lean: () => Promise.reject(new Error('lookup failed')) }) }
+        : realFind.apply(AccountDeletion, args)));
+      // The put-back is the write fenced by this request's resumeOp.
+      const realUpdateOne = AgentInstallation.updateOne;
+      const updates = jest.spyOn(AgentInstallation, 'updateOne').mockImplementation(function updateOrFail(filter, ...rest) {
+        if (filter && Object.prototype.hasOwnProperty.call(filter, 'resumeOp')) return Promise.reject(new Error('put-back failed'));
+        return realUpdateOne.call(this, filter, ...rest);
+      });
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      let res;
+      let calls = [];
+      try {
+        res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+          .send({ instanceId: seat.instanceId, status: 'active' });
+      } finally {
+        finds.mockRestore();
+        saves.mockRestore();
+        updates.mockRestore();
+        // Read before the restore, which clears them.
+        calls = logged.mock.calls.slice();
+        logged.mockRestore();
+      }
+      expect(saved).toBe(true);
+      expect(res.status).toBe(500);
+      expect(calls.some(([text, message]) => /could not pause resumed rows/.test(String(text)) && message === 'put-back failed')).toBe(true);
+      const routeError = calls.find(([text]) => text === 'Error updating agent:');
+      expect(routeError?.[1]?.message).toBe('lookup failed');
+    });
+
     const withAnasEndpoint = (seat, pod) => AgentInstallation.updateOne({ podId: pod._id, agentName: seat.name }, {
       $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
     });
@@ -879,8 +924,12 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const stored = (await User.findById(seat.bot._id).lean()).agentRuntimeTokens.map((row) => row.tokenHash);
       expect(stored).toEqual([hash(minted.body.token)]);
       const probe = express();
+      // A limiter far above anything this test sends: the probe runs the
+      // database-backed auth middleware, and the repo's CodeQL rule
+      // (js/missing-rate-limiting) reads test files too.
+      const probeLimit = rateLimit({ windowMs: 60 * 1000, max: 10000 });
       // eslint-disable-next-line global-require
-      probe.get('/probe', require('../../middleware/agentRuntimeAuth'), (req, res2) => res2.json({ agent: String(req.agentUser._id) }));
+      probe.get('/probe', probeLimit, require('../../middleware/agentRuntimeAuth'), (req, res2) => res2.json({ agent: String(req.agentUser._id) }));
       const asAgent = await request(probe).get('/probe').set('Authorization', `Bearer ${minted.body.token}`);
       expect(asAgent.status).toBe(200);
       expect(asAgent.body.agent).toBe(String(seat.bot._id));

@@ -2140,6 +2140,9 @@ const executeConnectLocalAgent = async (row: IApprovalAction): Promise<unknown> 
         scopes: LOCAL_AGENT_SCOPES,
         config: { runtime: { runtimeType: 'webhook', host: 'byo' } },
       },
+      // F659: a row this sets active drops any resume's stamp, so that
+      // resume's put-back, if it fails later, can't pause the row again.
+      $unset: { resumeOp: 1 },
       $setOnInsert: {
         agentName,
         podId: row.podId,
@@ -2274,6 +2277,11 @@ const executeCreatePod = async (row: IApprovalAction): Promise<unknown> => {
           scopes: originInstall?.scopes || ['context:read', 'messages:write'],
           config: clonedConfig,
         },
+        // F659: the owner can install this agent into the new pod under this
+        // instance id and resume it before this write. A row this sets active
+        // drops that resume's stamp, so its put-back, if it fails later, can't
+        // pause the row again.
+        $unset: { resumeOp: 1 },
         $setOnInsert: {
           agentName: row.agentName,
           podId: pod._id,

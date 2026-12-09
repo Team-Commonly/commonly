@@ -14,7 +14,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { PodInvite } = require('../../models/PodInvite');
-const { AgentRegistry } = require('../../models/AgentRegistry');
+const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 
 // The join policy check runs between each route's pod read and its member
@@ -279,6 +279,24 @@ describe('POST /api/registry/admin/agents/claude-code/session-token attach (F619
     await expect(staleRemoveSave(stale, other._id)).rejects.toHaveProperty('name', 'VersionError');
     expect((await membersOf(pod._id)).sort())
       .toEqual([String(owner._id), String(other._id), String(sessionBot._id)].sort());
+  });
+
+  it('an attach that brings a paused row back clears a failed resume\'s stamp, so that resume\'s put-back misses it', async () => {
+    const pod = await Pod.create({ name: 'f659-attach-stamp', type: 'chat', createdBy: owner._id, members: [owner._id] });
+    await AgentInstallation.collection.insertOne({
+      agentName: 'claude-code', podId: pod._id, instanceId, status: 'paused', resumeOp: 'failed-resume',
+      version: '1.0.0', installedBy: owner._id, config: { runtime: { runtimeType: 'claude-code' } },
+    });
+
+    const res = await attach(pod._id);
+    expect(res.status).toBe(200);
+
+    const filter = { agentName: 'claude-code', podId: pod._id, instanceId };
+    const row = await AgentInstallation.collection.findOne(filter);
+    expect(row.status).toBe('active');
+    expect(row.resumeOp).toBeUndefined();
+    await AgentInstallation.updateOne({ ...filter, resumeOp: { $eq: 'failed-resume' } }, { $set: { status: 'paused' } });
+    expect((await AgentInstallation.collection.findOne(filter)).status).toBe('active');
   });
 });
 

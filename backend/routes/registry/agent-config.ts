@@ -770,7 +770,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
             code: 'installation_changed',
-            error: 'This agent was changed by someone else while saving. Reload and try again.',
+            error: 'This agent was changed elsewhere while saving. Reload and try again.',
           });
         }
         throw saveError;
@@ -810,7 +810,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       try {
         late = await goneOf(rowsResuming);
       } catch (lookupError) {
-        await pauseAgain(rowsResuming);
+        // A put-back that fails is logged, and the lookup's error is the one that goes on.
+        await pauseAgain(rowsResuming).catch((pauseError: Error) => {
+          console.error('[agent-config] could not pause resumed rows after the installer check failed:', pauseError?.message);
+        });
         throw lookupError;
       }
       if (late.length) {

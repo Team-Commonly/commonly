@@ -509,6 +509,35 @@ describe('pausing and resuming an agent reach its older rows in the same pod', (
       expect(await stampOf({ podId: pods.olderOnly._id })).toBeUndefined();
     });
 
+    it('when an install that read it unstamped saves after a resume stamped it and a pause put it back', async () => {
+      // The install reads a paused row with no stamp. Before it saves, a
+      // resume stamps and activates the row, and a pause puts it back without
+      // moving its generation, so the install's save still matches. Assigning
+      // undefined over a path that was unset at read writes nothing unless
+      // the save is told to, and the resume's later put-back would then pause
+      // the installed row.
+      await AgentInstallation.collection.updateOne(
+        { agentName: NAME, podId: pods.olderOnly._id },
+        { $set: { status: 'paused', instanceId: 'default' }, $unset: { resumeOp: 1 } },
+      );
+      const filter = { agentName: NAME, podId: pods.olderOnly._id, instanceId: 'default' };
+      const realSave = AgentInstallation.prototype.save;
+      const spy = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function saveAfterResumeAndPause(...args) {
+        await AgentInstallation.collection.updateOne(filter, { $set: { status: 'active', resumeOp: 'resume-a' } });
+        await AgentInstallation.collection.updateOne(filter, { $set: { status: 'paused' } });
+        return realSave.apply(this, args);
+      });
+      try {
+        await AgentInstallation.install(NAME, pods.olderOnly._id, { version: '1', installedBy: owner._id, instanceId: 'default' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await stampOf({ podId: pods.olderOnly._id })).toBeUndefined();
+      // The resume's put-back, as the route writes it: by its own id.
+      await AgentInstallation.updateOne({ ...filter, resumeOp: { $eq: 'resume-a' } }, { $set: { status: 'paused' } });
+      expect((await AgentInstallation.collection.findOne(filter)).status).toBe('active');
+    });
+
     it('when an upsert brings it back', async () => {
       await AgentInstallation.collection.updateOne(
         { agentName: NAME, podId: pods.olderOnly._id },
