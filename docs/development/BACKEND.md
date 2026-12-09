@@ -365,7 +365,7 @@ pod summaries and pod assets.
 Key query parameters:
 - `task`: Optional task hint used to rank tags, summaries, and assets.
 - `summaryLimit`: How many summaries to include (default `6`).
-- `assetLimit`: How many non-skill assets to include (default `12`).
+- `assetLimit`: How many non-skill assets to include (default `12`): newest first, or ranked by `task` when one is given. The pod's `MEMORY.md` always comes first, whatever its age, and counts toward the limit. This endpoint adds no agent's private memory and sets no token budget. The agent reads (`GET /api/agents/runtime/pods/:podId/context` and the bot route) also put the calling agent's own private `MEMORY.md` right after the pod's, and under the first one's `maxContextTokens` a memory larger than the whole asset budget is cut to fit it. An agent's private assets never feed skill synthesis, since skills are visible to the whole pod.
 - `tagLimit`: How many tags to include (default `16`).
 - `skillLimit`: How many skills to include (default `6`).
 - `skillMode`: Skill synthesis mode: `llm`, `heuristic`, or `none` (default `llm`).
