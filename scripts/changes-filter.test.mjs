@@ -103,6 +103,13 @@ test('backend filter: the CAP spec and CAP.md', () => {
   assert.equal(classify([p('docs', 'architecture', 'other.md')]).backend, false);
 });
 
+// The CAP conformance tests (backend/__tests__/unit/cap/) run both SDKs, so a
+// change to an SDK alone must still run them.
+test('backend filter: the SDK examples', () => {
+  assert.equal(classify([p('examples', 'sdk', 'python', 'commonly.py')]).backend, true);
+  assert.equal(classify([p('examples', 'hello-world-python', 'bot.py')]).backend, false);
+});
+
 test('chart filter: k8s/, helm/, the chart-lint script/doc inputs', () => {
   for (const f of ['k8s/helm/commonly/values.yaml', 'helm/x.yaml', 'scripts/verify-backend-worker-chart.sh', 'scripts/verify-dev-provider-env.js', 'scripts/verify-agent-default-model.js', 'scripts/verify-agent-default-model.test.mjs', 'scripts/monitoring/apply-alerting.py', 'scripts/litellm-guard-check.py', p('docs', 'runbooks', 'alerting.md')]) {
     assert.equal(classify([f]).chart, true, `${f} should trigger chart-lint`);

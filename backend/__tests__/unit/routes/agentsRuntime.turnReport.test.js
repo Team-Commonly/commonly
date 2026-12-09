@@ -24,24 +24,27 @@ app.use(express.json());
 app.use('/api/agents/runtime', require('../../../routes/agentsRuntime'));
 
 const post = (body) => request(app).post('/api/agents/runtime/turn-report').send(body);
-const stored = () => mockUpdateOne.mock.calls[0][1].$set.lastTurn;
+const lastTurnWrites = () => mockUpdateOne.mock.calls.filter(([, update]) => update.$set);
+const stored = () => lastTurnWrites()[0][1].$set.lastTurn;
+// F792: lastTurn lands only over an older report, or none.
+const OLDER_ONLY = (at) => ({ _id: 'seat-1', $or: [{ 'lastTurn.at': { $lt: at } }, { 'lastTurn.at': { $exists: false } }] });
 
 describe('POST /api/agents/runtime/turn-report', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAgentUser = { _id: 'seat-1' };
-    mockUpdateOne.mockResolvedValue({ acknowledged: true });
+    mockUpdateOne.mockResolvedValue({ acknowledged: true, matchedCount: 1 });
   });
 
   test('records a failed turn with its code, harness and version for the calling seat', async () => {
     const response = await post({ harness: 'codex', version: '0.149.1', outcome: 'failed', reason: 'codex-version' });
     expect(response.status).toBe(200);
-    expect(mockUpdateOne).toHaveBeenCalledWith(
-      { _id: 'seat-1' },
-      { $set: { lastTurn: {
-        harness: 'codex', version: '0.149.1', outcome: 'failed', reason: 'codex-version', at: expect.any(Date),
-      } } },
-    );
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+    const [[filter, update]] = mockUpdateOne.mock.calls;
+    expect(update).toEqual({ $set: { lastTurn: {
+      harness: 'codex', version: '0.149.1', outcome: 'failed', reason: 'codex-version', at: expect.any(Date),
+    } } });
+    expect(filter).toEqual(OLDER_ONLY(update.$set.lastTurn.at));
   });
 
   // F783: the owner hears of a failure only a fix on their computer settles.
@@ -55,6 +58,14 @@ describe('POST /api/agents/runtime/turn-report', () => {
     ['failed', 'codex-version'], ['failed', 'wont-start'], ['failed', null], ['completed', null],
   ])('a %s turn with reason %s tells nobody', async (outcome, reason) => {
     await post({ harness: 'codex', version: null, outcome, reason });
+    expect(mockNoteSignedOut).not.toHaveBeenCalled();
+  });
+
+  // F792: the lastTurn write matched nothing, as a newer report is stored.
+  test('a login failure that lands after a newer report tells nobody', async () => {
+    mockUpdateOne.mockResolvedValue({ acknowledged: true, matchedCount: 0 });
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'login' });
+    expect(response.status).toBe(200);
     expect(mockNoteSignedOut).not.toHaveBeenCalled();
   });
 
@@ -85,13 +96,19 @@ describe('POST /api/agents/runtime/turn-report', () => {
 
   // F783: the owner's signed-out row closes on a completed turn, so its time is
   // kept apart from lastTurn, which the next failed report replaces.
+  // F792: by $max, so a report that commits late never moves it back.
   test('a completed turn also stamps when it completed, at the report\'s own time; a failed one leaves it', async () => {
     await post({ harness: 'claude', version: null, outcome: 'completed', reason: null });
-    const { $set } = mockUpdateOne.mock.calls[0][1];
-    expect($set.lastCompletedTurnAt).toBeInstanceOf(Date);
-    expect($set.lastCompletedTurnAt).toBe($set.lastTurn.at);
+    expect(mockUpdateOne).toHaveBeenCalledTimes(2);
+    const [[stampFilter, stamp], [, { $set }]] = mockUpdateOne.mock.calls;
+    expect(stampFilter).toEqual({ _id: 'seat-1' });
+    expect(stamp).toEqual({ $max: { lastCompletedTurnAt: expect.any(Date) } });
+    expect(stamp.$max.lastCompletedTurnAt).toBe($set.lastTurn.at);
+    expect($set).not.toHaveProperty('lastCompletedTurnAt');
+    mockUpdateOne.mockClear();
     await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'wont-start' });
-    expect(mockUpdateOne.mock.calls[1][1].$set).not.toHaveProperty('lastCompletedTurnAt');
+    expect(mockUpdateOne).toHaveBeenCalledTimes(1);
+    expect(mockUpdateOne.mock.calls[0][1]).not.toHaveProperty('$max');
   });
 
   test('an unknown version is null, and an alias is stored as its catalog id', async () => {

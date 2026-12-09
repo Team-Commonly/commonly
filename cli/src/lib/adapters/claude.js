@@ -109,10 +109,12 @@ import {
 } from '../credential-file.js';
 import { MCP_READY_FILE_ENV, commonlyMcpReadyFile } from '../mcp-ready.js';
 import { supportedGitHooks } from '../commit-attribution.js';
-import { workspaceGitAttachment, workspaceGitEnabled } from '../workspace-git.js';
+import {
+  resolveRealGit, WORKSPACE_GIT_SERVER, workspaceGitAttachment, workspaceGitEnabled,
+} from '../workspace-git.js';
 import { deliverSeatCredential, withholdRuntimeCredential } from '../mcp-credential-delivery.js';
 import {
-  prepareMcpSpawn, PUBLIC_MCP_UNAVAILABLE_CODE, publicMcpUnavailableError, selectedMcpVersionDir,
+  mcpHomeDir, prepareMcpSpawn, PUBLIC_MCP_UNAVAILABLE_CODE, publicMcpUnavailableError, selectedMcpVersionDir,
   selectedMcpWithholdsTools,
 } from '../mcp-home.js';
 import { BACKGROUND_PROCESS_CUE, buildMemoryPreamble, ROW_SLICING_CUE } from '../memory-bridge.js';
@@ -1563,6 +1565,24 @@ const resolveClaudeInstall = (env) => {
 };
 
 /**
+ * F784: the folders a confined seat's bwrap jail binds whole on Linux, beyond
+ * bwrap's own baseline, that hold no seat data: claude's folder and its
+ * install, node's folder, the workspace git tool's folder in this CLI and the
+ * git it runs, and the Commonly MCP builds a public seat runs. A key file in
+ * one of them would be readable from inside the jail. Seatbelt on macOS grants
+ * each binary as a single file, so these are named for Linux only.
+ */
+export const claudeJailBinaryFolders = (env = process.env, { realGit = resolveRealGit } = {}) => {
+  const { claudeBin, claudeInstall } = resolveClaudeInstall(withClaudePath(env));
+  let git = null;
+  try { git = realGit(); } catch { git = null; }
+  return [...new Set([
+    isAbsolute(claudeBin) ? dirname(claudeBin) : null, claudeInstall, dirname(process.execPath),
+    dirname(WORKSPACE_GIT_SERVER), git ? dirname(git) : null, mcpHomeDir(env),
+  ].filter((path) => typeof path === 'string' && isAbsolute(path)))];
+};
+
+/**
  * F647: how the sign-in probe (`claude auth status`) runs for a seat, so it
  * reads the login the way the seat's turn does. A seat confined by Seatbelt
  * (public or workspace trust on macOS) gets its turn's state folder as HOME,
@@ -2572,13 +2592,13 @@ export default {
       // F153: a Seatbelt seat with no key signs in only through the keychain.
       // When that fails, say how to give it a key instead, as bwrap does.
       // F171: `commonly daemon install` carries no ANTHROPIC_API_KEY (claude
-      // declares no providerKeyEnv), so the key route is a seat run from a
-      // shell that has it; the hint must not send a daemon operator to a
-      // service file that never receives the key.
+      // declares no providerKeyEnv), so the hint must not send a daemon
+      // operator to a service file that never receives the key. F784: the
+      // agent's own key file is read by every run of it, the daemon's too.
       if (publicNativeSandbox && !providerProxy && /not logged in/i.test(String(err?.message))) {
         err.message = `${err.message}. Sign in with \`claude\` in your own terminal on this Mac, `
-          + `or run the agent with ANTHROPIC_API_KEY set (\`${CLI} agent run\` from a shell that has it; `
-          + 'the background daemon does not carry it)';
+          + `or give the agent an API key in a file: \`${CLI} agent config ${ctx.seatKey || ctx.agentName || '<name>'} `
+          + '--key-file <path>` (the background daemon uses it too)';
       }
       throw err;
     } finally {

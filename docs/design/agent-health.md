@@ -60,11 +60,20 @@ that day writes and emails nothing and a row the owner closed stays closed; a ne
 before. The row names the agent, the pod and who waits. The email carries only fixed words and the fix, never a
 name or pod text, like every Needs you email. The five-minute pass closes the row as `actioned` once the agent
 listens again in that pod, has left it (no install row there, or an uninstalled one), or completes a turn
-after the row. A completed turn is read from the runner's record or, for an agent with no runner, from
-`User.lastCompletedTurnAt`, which `/turn-report` stamps on a completed turn and a later failed one doesn't
-replace. Only that evidence closes it: an agent whose tokens were revoked reads as never connected, and a
-paused install is still in the pod, so neither is back. A row still open after 7 days
-closes as `missed`. Each pass checks up to 200 rows, starting after the last row the pass before checked, so
+after the row. Whether it listens is `agentReach`, which reads the active row event delivery reads (the id
+matched exactly), and only where delivery finds none, the agent's install in an older stored shape: a default
+row from before instance ids were stored, or an id stored in another case. Mentions reach every active row in
+the pod, so that older row is where the agent answers, also while its own row is paused: a pause moves the
+older rows its caller installed (every one for an instance admin, F795), so one another person installed can
+stay active. A native or push webhook row with no stored id reads `unknown`: its
+events carry `default`, which the in-process runtime and the push match exactly, so nothing runs them (F794).
+A completed turn is read from the
+runner's record or, for an agent with no runner, from `User.lastCompletedTurnAt`, which `/turn-report` stamps
+on a completed turn and a later failed one doesn't replace. Neither it nor `User.lastTurn` moves backward when
+a report commits after a newer one (`$max`, and a `lastTurn` written only over an older `at`), and a login
+failure a newer report already replaced tells the owner nothing. Only that evidence closes it: an agent whose
+tokens were revoked reads as never connected, and a paused install is still in the pod, so neither is back.
+A row still open after 7 days closes as `missed`. Each pass checks up to 200 rows, starting after the last row the pass before checked, so
 every open row gets its turn. The row's `actorUserId` is the agent, so the Your Team card shows Needs you while it is
 open. Because both causes share the day's row, a sign-out on a day the agent was already reported dark
 reaches the room but not the owner until the next day. The hooks are

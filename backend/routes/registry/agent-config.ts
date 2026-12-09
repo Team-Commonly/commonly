@@ -30,6 +30,7 @@ const {
   ownsRuntimeIdentity,
   relabelIdentityDmRows,
   setIdentityDmRowsStatus,
+  setIdentityOlderRowsStatus,
   takeBackInstallation,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
@@ -793,6 +794,17 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (late.length) {
         await pauseAgain(late);
         return res.status(409).json(installerGone);
+      }
+      // The rows above are read by the exact id, so an older row of this agent
+      // in the same pod would stay active and keep answering there. A resume
+      // leaves alone a pod whose own row stayed paused because its installer
+      // left, so the older row there stays paused too.
+      if (status === 'active' || status === 'paused') {
+        const olderRowPodIds = status === 'active'
+          ? writablePodIds.filter((id) => !keptPausedPodIds.has(String(id)))
+          : writablePodIds;
+        await setIdentityOlderRowsStatus(name.toLowerCase(), normalizedInstanceId, status, olderRowPodIds,
+          isInstanceAdmin ? undefined : userId);
       }
       if (effectiveDisplayName) {
         const dmPodIds = await relabelIdentityDmRows(name.toLowerCase(), normalizedInstanceId, effectiveDisplayName);

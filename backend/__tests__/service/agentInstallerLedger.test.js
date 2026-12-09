@@ -309,7 +309,9 @@ describe('the installer ledger (F722)', () => {
       // their agent, through the model it's handed.)
       'scripts/revive-native-installations.ts: reactivate',
       // Pauses and resumes an identity's existing rows; their installers were
-      // recorded when the rows were made.
+      // recorded when the rows were made. Once for its DM rows, once for its
+      // older rows beside the one a pod write moved.
+      'services/runtimeIdentityOwnership.ts: reactivate',
       'services/runtimeIdentityOwnership.ts: reactivate',
     ]);
   });

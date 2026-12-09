@@ -1944,6 +1944,34 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await profileIn(podB)).instructions).toBe('from the admin');
     });
 
+    test('an admin\'s resume brings the agent\'s older row back here, and leaves it paused where the own row stays paused', async () => {
+      const { ana, ben, cy, seat, podA, podB } = await scene();
+      const AgentProfile = require('../../models/AgentProfile');
+      await User.updateOne({ _id: cy._id }, { $set: { role: 'admin' } });
+      await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [podA._id, podB._id] } }, { $set: { status: 'paused' } });
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podB._id }, { $set: { installedBy: ben._id } });
+      // A row in an older shape in each pod, with no instance id, paused with the rest.
+      const longAgo = Math.floor(Date.parse('2025-01-01T00:00:00Z') / 1000);
+      await AgentInstallation.collection.insertMany([[podA, ana], [podB, ben]].map(([pod, installer], index) => ({
+        _id: mongoose.Types.ObjectId.createFromTime(longAgo + index),
+        agentName: seat.name, podId: pod._id, version: '1', installedBy: installer._id, status: 'paused', config: {},
+      })));
+      const agentId = `${seat.name.toLowerCase()}:${seat.instanceId}`;
+      await AgentProfile.create([podA, podB].map((pod) => ({
+        agentId, agentName: seat.name, podId: pod._id, name: seat.name, purpose: 'help', status: 'paused', createdBy: cy._id,
+      })));
+      await require('../../models/AccountDeletion').create({ _id: ben._id });
+      const res = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(cy))
+        .send({ instanceId: seat.instanceId, status: 'active' });
+      expect(res.status).toBe(200);
+      const olderIn = async (pod) => (await AgentInstallation.collection.findOne({
+        agentName: seat.name, podId: pod._id, instanceId: { $exists: false },
+      })).status;
+      expect(await olderIn(podA)).toBe('active');
+      // Pod B's own row stays paused, its installer gone, and so does its older row.
+      expect(await olderIn(podB)).toBe('paused');
+    });
+
     test('an admin\'s resume alone isn\'t held up by the locked profile of a pod whose row stays paused; a write that would reach it is', async () => {
       const { ben, cy, seat, podA, podB } = await scene();
       const AgentProfile = require('../../models/AgentProfile');

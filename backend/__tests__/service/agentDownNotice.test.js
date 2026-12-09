@@ -29,7 +29,9 @@ const Pod = require('../../models/Pod');
 const {
   noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, EMAIL_NOTICE,
 } = require('../../services/agentDownNoticeService');
-const { noteOfflineMention } = require('../../services/neverConnectedMentionService');
+const { agentReach, noteOfflineMention } = require('../../services/neverConnectedMentionService');
+const AgentEventService = require('../../services/agentEventService');
+const { webhookUrlHash } = require('../../services/agentStateService');
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-08T15:00:00Z');
@@ -231,6 +233,133 @@ describe('the owner hears when their agent is down (F783)', () => {
       }
       expect(await rowsFor(owner._id)).toHaveLength(1);
     });
+
+    // F792: the line and the owner's row read the install in every stored shape.
+    it('is reached for a default install from before instance ids were stored', async () => {
+      const { owner, asker, pod } = await world();
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      await noteOfflineMention({
+        podId: String(pod._id), agentName: 'ada-agent', instanceId: 'default', senderId: String(asker._id), messageId: 'm1',
+      });
+      expect(mockOfflineLine).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 50 && !(await rowsFor(owner._id)).length; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+      }
+      expect(await rowsFor(owner._id)).toHaveLength(1);
+    });
+  });
+
+  // F792: every reader of an agent's reach (the room's lines, the stranded
+  // event sweep, the ask hand-off and these rows) reads one install row.
+  describe('agentReach reads the install in every stored shape', () => {
+    it('finds a default install with no instance id, and an instance id stored in another case', async () => {
+      const { bot, pod } = await world();
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      expect(await reach()).toMatchObject({ state: 'gone-dark', agent: { _id: bot._id } });
+
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'ReviewSeat' } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.instanceId': 'reviewseat' } });
+      expect(await agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'reviewseat', now: NOW }))
+        .toMatchObject({ state: 'gone-dark' });
+      // Another instance's row is not this one's.
+      expect(await reach()).toBeNull();
+    });
+
+    // The legacy row is the older one, as it is in real data, so the oldest
+    // row is not the one event delivery reads. Reach reads delivery's row.
+    it('reads the row event delivery reads where a legacy row is active beside the canonical one', async () => {
+      const { pod } = await world();
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, instanceId, ...rest } = canonical;
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
+      await AgentInstallation.collection.insertOne({
+        ...rest, _id: legacyId, config: { runtime: { runtimeType: 'native' } },
+      });
+      expect(String((await AgentInstallation.rowInPod('ada-agent', pod._id))._id)).toBe(String(legacyId));
+      const delivered = await AgentEventService.resolveEffectiveInstallation('ada-agent', 'default', String(pod._id));
+      expect(String(delivered._id)).toBe(String(_id));
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      // The canonical row is Bring your own and its agent is dark; the legacy
+      // row, which events never reach, would read as native and reachable.
+      expect((await reach()).state).toBe('gone-dark');
+
+      // F794: with the canonical row gone, the native legacy row is the
+      // agent's install. It has no stored id, so its events carry `default`,
+      // which the in-process runtime matches exactly: nothing runs them, and
+      // nothing polls for them.
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect(await AgentEventService.resolveInProcessInstallation('ada-agent', 'default', String(pod._id))).toBeNull();
+      expect((await reach()).state).toBe('unknown');
+      await AgentInstallation.collection.updateMany({ agentName: 'ada-agent' }, { $set: { status: 'paused' } });
+      expect(await reach()).toBeNull();
+    });
+
+    // The same, where the older row stores the id in another case: the two
+    // ids are equal under the identity collation, so only delivery's exact
+    // read tells the rows apart.
+    it('reads the row event delivery reads where an older row stores the id in another case', async () => {
+      const { bot, pod } = await world();
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'reviewseat' } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.instanceId': 'reviewseat' } });
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, ...rest } = canonical;
+      const olderId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
+      await AgentInstallation.collection.insertOne({
+        ...rest, _id: olderId, instanceId: 'ReviewSeat', config: { runtime: { runtimeType: 'native' } },
+      });
+      const delivered = await AgentEventService.resolveEffectiveInstallation('ada-agent', 'reviewseat', String(pod._id));
+      expect(String(delivered._id)).toBe(String(_id));
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'reviewseat', now: NOW });
+      expect((await reach()).state).toBe('gone-dark');
+
+      // With delivery's row gone, the older spelling is the agent's install.
+      // Its mentions carry the id it stores, which the runtime matches, so it
+      // runs, and reads as reachable (F794).
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      const runs = await AgentEventService.resolveInProcessInstallation('ada-agent', 'ReviewSeat', String(pod._id));
+      expect(String(runs._id)).toBe(String(olderId));
+      expect((await reach()).state).toBe('reachable');
+    });
+
+    // F794: a legacy default row can stay active beside the agent's paused
+    // own row (a pause moves only the older rows its caller installed, F795),
+    // and mentions still reach the agent through it. Reach reads that row:
+    // listening when the agent answers there, dark when it stopped, so the
+    // offline line and the hand-off still come.
+    it.each(['paused', 'error', 'stale'])('reads the active legacy row while its own row is %s', async (status) => {
+      const { bot, pod } = await world();
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, instanceId, ...legacy } = canonical;
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
+      await AgentInstallation.collection.insertOne({ ...legacy, _id: legacyId });
+      await AgentInstallation.updateOne({ _id }, { $set: { status } });
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      expect((await reach()).state).toBe('gone-dark');
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': NOW } });
+      expect((await reach()).state).toBe('listening');
+    });
+
+    // F794: the webhook push reads only the exact row too, so a legacy push
+    // webhook's last good delivery says nothing about where events go now.
+    it('reads a push webhook found only in an older shape as unknown', async () => {
+      const { pod } = await world();
+      const url = 'https://hooks.example.test/ada';
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, {
+        $set: {
+          config: { runtime: { runtimeType: 'webhook', webhookUrl: url } },
+          webhookDelivery: { urlHash: webhookUrlHash(url), lastAttemptAt: NOW, lastOkAt: NOW },
+        },
+      });
+      const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
+      expect((await reach()).state).toBe('reachable');
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $unset: { instanceId: 1 } });
+      expect((await reach()).state).toBe('unknown');
+      // An id stored in another case is pushed to by that id, so it reads as usual.
+      await AgentInstallation.collection.updateOne({ agentName: 'ada-agent' }, { $set: { instanceId: 'DEFAULT' } });
+      expect((await reach()).state).toBe('reachable');
+    });
   });
 
   describe('a turn failed on the login', () => {
@@ -355,6 +484,34 @@ describe('the owner hears when their agent is down (F783)', () => {
       await AgentInstallation.deleteMany({});
       expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
       expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    // F792: a canonical row uninstalled while the agent's legacy default row
+    // stays active. The agent is still in the pod, so the row waits for it to
+    // listen again, which it then reads off the legacy row.
+    it('closes a dark row when the agent listens again on its legacy row, its canonical one uninstalled', async () => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
+      const { _id, instanceId, ...legacy } = canonical;
+      await AgentInstallation.collection.insertOne(legacy);
+      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
+      expect(await sweepAgentDownRows()).toEqual({ checked: 1, resolved: 1, aged: 0 });
+      expect((await rowsFor(owner._id))[0]).toMatchObject({ status: 'resolved', resolvedBy: 'actioned' });
+    });
+
+    it.each(['paused', 'error', 'stale'])('leaves a dark row open while a legacy default install is %s', async (status) => {
+      const { owner, asker, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: asker._id, now: NOW });
+      await AgentInstallation.collection.updateMany({}, { $unset: { instanceId: 1 }, $set: { status } });
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentRuntimeTokens.0.lastListenedAt': new Date() } });
+      expect(await sweepAgentDownRows({ now: NOW })).toEqual({ checked: 1, resolved: 0, aged: 0 });
+      expect((await rowsFor(owner._id))[0].status).toBe('open');
+      await AgentInstallation.collection.updateMany({}, { $set: { status: 'uninstalled' } });
+      expect((await sweepAgentDownRows({ now: NOW })).resolved).toBe(1);
     });
 
     // Paused is still installed, and hasn't come back: only leaving the pod or
