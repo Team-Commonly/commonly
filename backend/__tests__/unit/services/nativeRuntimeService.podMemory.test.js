@@ -480,6 +480,51 @@ describe('the pod\'s MEMORY.md in a native turn', () => {
       await runAgent(install({ tools: readTools }), ask());
       expect(toolResultsOf(chatBodies[1])[0].podMemory.text).toBe('Launch on the 14th.');
     });
+
+    test('a read is checked as the file and as the tool result carries it, once a turn when it passes', async () => {
+      mockMemory.rows = [memoryRow('Launch on the 14th.')];
+      scripted = [
+        toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })),
+        toolCallsReply(call('c2', 'commonly_read_context', { podMemory: true })),
+        textReply(),
+      ];
+      await runAgent(install({ tools: readTools }), ask());
+      // Each text goes to every guardrail of the run once: one read's worth.
+      const guardrails = new Set(guardChecks().map(([, body]) => body.guardrail_name)).size;
+      expect(guardrails).toBeGreaterThan(0);
+      const checked = guardChecks().map(([, body]) => String(body.text));
+      expect(checked.filter((text) => text === 'Launch on the 14th.')).toHaveLength(guardrails);
+      expect(checked.filter((text) => text.startsWith('{') && text.includes('Launch on the 14th.'))).toHaveLength(guardrails);
+      expect(toolResultsOf(chatBodies[2]).at(-1).podMemory.text).toBe('Launch on the 14th.');
+    });
+
+    test('a read the guard stops only as the tool result carries it is withheld', async () => {
+      mockMemory.rows = [memoryRow('Launch on the 14th.')];
+      const base = axios.post.getMockImplementation();
+      axios.post.mockImplementation(async (url, body) => (
+        url.endsWith('/guardrails/apply_guardrail') && String(body.text).startsWith('{')
+          ? { status: 400, data: {} } : base(url, body)));
+      scripted = [toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })), textReply()];
+      await runAgent(install({ tools: readTools }), ask());
+      expect(toolResultsOf(chatBodies[1])[0].podMemory).toEqual({ withheld: true, reason: POD_MEMORY_WITHHELD_REASON });
+    });
+
+    test('a full read that fails still returns the messages, and says the memory couldn\'t be read', async () => {
+      PgMessage.findByPodId.mockResolvedValue([{ id: 'm1', content: 'standup moved to 10', userId: { username: 'ana' } }]);
+      mockMemory.fail = new Error('pool exhausted');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      scripted = [toolCallsReply(call('c1', 'commonly_read_context', { podMemory: true })), textReply()];
+      let result;
+      try {
+        result = await runAgent(install({ tools: readTools }), ask());
+      } finally {
+        warn.mockRestore();
+      }
+      expect(result.status).toBe('succeeded');
+      const [read] = toolResultsOf(chatBodies[1]);
+      expect(read.podMemory).toEqual({ unavailable: true });
+      expect(read.messages.map((message) => message.content)).toContain('standup moved to 10');
+    });
   });
 
   describe('a MEMORY.md that passes alone', () => {

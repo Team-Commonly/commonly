@@ -1098,6 +1098,8 @@ interface DispatchContext {
   guardStops?: (texts: string[]) => Promise<boolean[] | null>;
   /** F786: records on the run that the pod's MEMORY.md was left out. */
   markPodMemoryWithheld?: () => void;
+  /** F786: a full read of the pod's MEMORY.md that passed the guard in this turn. */
+  podMemoryReadPassed?: string;
   /**
    * The agent's own bot User id, the author id its pod posts carry. Null until
    * resolved, and null when it cannot be: then no pod message gives an address.
@@ -1467,26 +1469,39 @@ export async function dispatchTool(
         const withheldRead = { content: { messages, podMemory: { withheld: true, reason: POD_MEMORY_WITHHELD_REASON } } };
         if (ctx.podMemoryWithheld) return withheldRead;
         const { readPodMemory, podMemoryForRead } = require('./podMemoryFrame');
-        const read = podMemoryForRead(await readPodMemory(ctx.podId));
+        // A read that fails keeps the messages: the memory is best effort here
+        // as in the frame, and says it couldn't be read rather than "no file".
+        let memory;
+        try {
+          memory = await readPodMemory(ctx.podId);
+        } catch (error) {
+          console.warn('[native-runtime] reading the pod memory for commonly_read_context failed:', (error as Error).message);
+          return { content: { messages, podMemory: { unavailable: true } } };
+        }
+        const read = podMemoryForRead(memory);
         // The first-call check saw only the frame's first 4000 characters, and
         // no set-aside reaches a read's result at a later call, so a stopped line
         // past the cut would end the turn. What the read returns is checked here
         // first: a read the guard stops (or can't check) is withheld, and one it
         // stopped is remembered for an hour by its own key, so the frame, which
         // passed, still shows in later turns. Outside a turn nothing checks it.
-        if (read && ctx.guardStops) {
+        // Both the file's text and the read as the tool result carries it are
+        // checked, as the web and computer set-asides check what a call sends.
+        // A read that passed is not checked again in the turn.
+        if (read && ctx.guardStops && ctx.podMemoryReadPassed !== read.text) {
           const key = stoppedHistoryKey(String(ctx.podId), POD_MEMORY_READ_STOP_ID, read.text);
           let stopped = stoppedHistoryKnown(key);
           if (!stopped) {
-            const stops = await ctx.guardStops([read.text]);
-            if (stops?.[0]) rememberStoppedHistory(key);
-            stopped = !stops || stops[0];
+            const stops = await ctx.guardStops([read.text, JSON.stringify(read)]);
+            if (stops?.some(Boolean)) rememberStoppedHistory(key);
+            stopped = !stops || stops.some(Boolean);
           }
           if (stopped) {
             ctx.podMemoryWithheld = true;
             ctx.markPodMemoryWithheld?.();
             return withheldRead;
           }
+          ctx.podMemoryReadPassed = read.text;
         }
         return { content: { messages, podMemory: read } };
       }

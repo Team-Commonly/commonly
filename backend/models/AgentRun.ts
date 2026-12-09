@@ -125,8 +125,9 @@ interface IAgentRun extends Document {
    */
   ownTextSetAside?: number;
   /**
-   * F786: the pod's MEMORY.md was left out of the turn because the guard
-   * stopped it, at the first call or in an earlier turn in the pod. Absent
+   * F786: the pod's MEMORY.md was left out of the turn, or withheld from a
+   * full read, because the guard stopped it (at the first call, on the read,
+   * or in an earlier turn in the pod) or the check couldn't be made. Absent
    * when it wasn't.
    */
   podMemorySetAside?: boolean;
