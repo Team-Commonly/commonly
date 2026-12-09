@@ -2903,6 +2903,8 @@
       "publicLine_one": "<b>{{count}} memory</b>, each kept in the pod it was written in.",
       "publicLine_other": "<b>{{count}} memories</b>, each kept in the pod it was written in.",
       "lastSavedAgo": "Last saved {{time}}.",
+      "notesLine_one": "<b>{{count}} note</b>.",
+      "notesLine_other": "<b>{{count}} notes</b>.",
       "ownerLine_one": "<b>{{notes}} notes</b> in {{count}} section.",
       "ownerLine_other": "<b>{{notes}} notes</b> in {{count}} sections.",
       "ownerLineSaved_one": "<b>{{notes}} notes</b> in {{count}} section, last saved to <section/> {{time}}.",
@@ -2960,6 +2962,7 @@
         "fromDeleted": "From a deleted account",
         "delete": "Delete",
         "deleteAll": "Delete all",
+        "deleteEverything": "Delete everything it saved here",
         "deleteFailed": "Couldn't delete that. Try again."
       }
     },

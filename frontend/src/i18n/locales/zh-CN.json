@@ -2883,6 +2883,7 @@
       "publicLine_one": "<b>{{count}}条记忆</b>，每条都留在写下它的 Pod 里。",
       "publicLine_other": "<b>{{count}}条记忆</b>，每条都留在写下它的 Pod 里。",
       "lastSavedAgo": "最后保存于 {{time}}。",
+      "notesLine_other": "<b>{{count}}条笔记</b>。",
       "ownerLine_one": "<b>{{notes}}条笔记</b>，分布在{{count}}个板块。",
       "ownerLine_other": "<b>{{notes}}条笔记</b>，分布在{{count}}个板块。",
       "ownerLineSaved_one": "<b>{{notes}}条笔记</b>，分布在{{count}}个板块，最后保存至 <section/>，{{time}}。",
@@ -2936,6 +2937,7 @@
         "fromDeleted": "来自已删除的账号",
         "delete": "删除",
         "deleteAll": "全部删除",
+        "deleteEverything": "删除全部已保存内容",
         "deleteFailed": "删除失败，请重试。"
       }
     },

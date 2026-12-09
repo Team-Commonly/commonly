@@ -177,6 +177,10 @@ describe('WEDGE — shared identity converges memory across tools', () => {
     // (F775: the identity is in one pod, so that record is the pod's row.)
     expect(await memoryOwners({ agentName: 'project-brain' })).toEqual(['project-brain']);
     expect(await PodAsset.countDocuments({ type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'project-brain' })).toBe(1);
+    // memoryOwners names each identity once, so also check the envelope (which
+    // may hold soul alone) kept no stray copy of the pod's sections.
+    const envelope = await AgentMemory.findOne({ agentName: 'project-brain' }).lean();
+    ['long_term', 'shared', 'dedup_state'].forEach((section) => expect(envelope?.sections?.[section]).toBeUndefined());
   });
 
   it('a later tool sees an earlier tool\'s update (read-after-write across tools)', async () => {

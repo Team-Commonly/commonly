@@ -71,6 +71,8 @@ interface PodEntry {
 interface MemoryIndex {
   viewerRole: 'owner' | 'admin';
   totalEntries: number;
+  // F775: notes kept per pod (and owner-private ones), which totalEntries doesn't count.
+  noteCount?: number;
   lastAgentWrite?: { section: string; updatedAt: string } | null;
   sections: Array<{ key: string; label: string; kind: string; notes: Array<{ header: string; snippet: string }> }>;
   pods?: PodEntry[];
@@ -566,17 +568,30 @@ const V2AgentProfile: React.FC<V2AgentProfileProps> = ({ shell }) => {
             </span>
           )}
         </h2>
-        {memIndex && memIndex.totalEntries > 0 ? (
+        {memIndex && memIndex.totalEntries + (memIndex.noteCount ?? 0) > 0 ? (
           <p className="v2-aprofile__note" data-testid="agent-profile-memory">
-            <Trans
-              i18nKey={memIndex.lastAgentWrite ? 'agentProfile.memory.ownerLineSaved' : 'agentProfile.memory.ownerLine'}
-              values={{
-                notes: memIndex.totalEntries,
-                count: memIndex.sections.length,
-                time: memIndex.lastAgentWrite ? timeAgo(memIndex.lastAgentWrite.updatedAt) : '',
-              }}
-              components={{ b: <b />, section: <>{memIndex.lastAgentWrite ? memorySectionLabel(memIndex.lastAgentWrite.section) : ''}</> }}
-            />
+            {(memIndex.noteCount ?? 0) > 0 ? (
+              // Pod notes aren't in sections, so a line that counts them doesn't
+              // say how many sections hold the total.
+              <>
+                <Trans
+                  i18nKey="agentProfile.memory.notesLine"
+                  values={{ count: memIndex.totalEntries + (memIndex.noteCount ?? 0) }}
+                  components={{ b: <b /> }}
+                />
+                {memIndex.lastAgentWrite && ` ${t('agentProfile.memory.lastSavedAgo', { time: timeAgo(memIndex.lastAgentWrite.updatedAt) })}`}
+              </>
+            ) : (
+              <Trans
+                i18nKey={memIndex.lastAgentWrite ? 'agentProfile.memory.ownerLineSaved' : 'agentProfile.memory.ownerLine'}
+                values={{
+                  notes: memIndex.totalEntries,
+                  count: memIndex.sections.length,
+                  time: memIndex.lastAgentWrite ? timeAgo(memIndex.lastAgentWrite.updatedAt) : '',
+                }}
+                components={{ b: <b />, section: <>{memIndex.lastAgentWrite ? memorySectionLabel(memIndex.lastAgentWrite.section) : ''}</> }}
+              />
+            )}
             {' '}
             {memIndex.viewerRole === 'admin' ? t('agentProfile.memory.privateAdmin') : t('agentProfile.memory.privateOwner')}
             {' '}

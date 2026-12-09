@@ -516,4 +516,66 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       .toBe('kept');
     expect(await memoryOf('scout')).toHaveLength(1);
   });
+
+  describe('F775: owner-private notes of an agent that lived only in their own pods', () => {
+    const ownerPrivate = {
+      'sections.owner_notes': { visibility: 'private', entries: [{ id: 'o1', ts: new Date(), content: 'ada private', status: 'current' }] },
+      'sections.owner_dm': { content: 'saved in her dm' },
+      'sections.nopod': { content: 'saved with no pod' },
+    };
+    const expectOwnerPrivateGone = async () => {
+      const [kept] = await memoryOf('scout');
+      // Before the ledger, F722 keeps the record itself; its owner-private notes go anyway.
+      expect(kept).toBeTruthy();
+      expect(kept.sections.owner_notes).toBeUndefined();
+      expect(kept.sections.owner_dm).toBeUndefined();
+      expect(kept.sections.nopod).toBeUndefined();
+    };
+
+    test('go with the account, though deleting the pods removed every install row first', async () => {
+      const { ada, workspace } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+
+      await deleteAccount(ada);
+
+      expect(await Pod.findById(workspace._id)).toBeNull();
+      expect(await AgentInstallation.countDocuments({ agentName: 'scout' })).toBe(0);
+      expect((await AccountDeletion.findById(ada._id).lean()).ownedIdentities)
+        .toEqual([expect.objectContaining({ agentName: 'scout', instanceId: 'default' })]);
+      await expectOwnerPrivateGone();
+    });
+
+    test('a notes step that fails in the request is done by a later sweep round', async () => {
+      const { ada } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // eslint-disable-next-line global-require
+      const notes = require('../../services/agentMemoryAccountDeletion');
+      jest.spyOn(notes, 'deleteAgentNotesFor').mockRejectedValueOnce(new Error('first try fails'));
+
+      await deleteOwnAccount(String(ada._id), '', password);
+      expect((await memoryOf('scout'))[0].sections.owner_dm).toBeTruthy();
+      await sweepAccountDeletions();
+
+      await expectOwnerPrivateGone();
+    });
+
+    test('an identity someone else has since installed keeps them', async () => {
+      const { ada } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      await deleteOwnAccount(String(ada._id), '', password);
+      const bob = await person();
+      const bobs = await pod(bob, [bob]);
+      await install('scout', bobs, bob);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+
+      await sweepAccountDeletions();
+
+      const [kept] = await memoryOf('scout');
+      expect(kept.sections.owner_dm.content).toBe('saved in her dm');
+      expect(kept.sections.nopod.content).toBe('saved with no pod');
+    });
+  });
 });

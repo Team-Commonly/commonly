@@ -328,7 +328,8 @@ function buildSkillCandidates({ assets, summariesWithTags, maxSkills = 6 }: {
 class PodContextService {
   static async loadPodForMember({ podId, userId }: LoadPodOptions): Promise<Record<string, unknown>> {
     const pod = await Pod.findById(podId)
-      .select('_id name description type members focus focusRevision conventions conventionsRevision createdAt updatedAt')
+      // publicRead/communityListed/joinPolicy: whether its agent notes may be read now (F775).
+      .select('_id name description type members focus focusRevision conventions conventionsRevision createdAt updatedAt publicRead communityListed joinPolicy')
       .lean() as Record<string, unknown> | null;
 
     if (!pod) {

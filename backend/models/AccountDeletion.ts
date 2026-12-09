@@ -41,6 +41,11 @@ interface IAccountDeletion extends Document {
   memoryCleanAt?: Date;
   // When the memory pass finished, after the pods. Later rounds skip it.
   memoryCheckedAt?: Date;
+  // F775: the agent identities they were the sole owner of when they asked,
+  // saved before their pods go. Deleting a pod removes its installation rows,
+  // so an agent that lived only in their pods can't be found by them later,
+  // and its owner-private notes must still go (agentMemoryAccountDeletion).
+  ownedIdentities?: Array<{ agentName: string; instanceId: string }>;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -56,6 +61,11 @@ const schema = new Schema<IAccountDeletion>({
   soloPodsDeleted: { type: [String], default: undefined },
   memoryCleanAt: { type: Date },
   memoryCheckedAt: { type: Date },
+  // No default: an absent list means a receipt from before F775.
+  ownedIdentities: {
+    type: [new Schema({ agentName: { type: String, required: true }, instanceId: { type: String, required: true } }, { _id: false })],
+    default: undefined,
+  },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
 schema.index({ soloPodsCheckAt: 1, _id: 1 });

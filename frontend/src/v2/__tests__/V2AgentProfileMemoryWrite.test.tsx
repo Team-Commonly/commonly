@@ -91,6 +91,57 @@ describe('V2AgentProfile memory-write visibility', () => {
     expect(screen.queryByText(/bookkeeping|Runtime metadata|Deduplication state|Long-term memory/)).toBeNull();
   });
 
+  // F775: after pods kept their own notes, most memory is pod notes, which
+  // totalEntries (envelope sections) doesn't count. The index's noteCount does.
+  it('shows the owner line and the open link when the only memory is pod notes', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 0, noteCount: 3, sections: [],
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent(/3 notes\./);
+    // Pod notes aren't in sections, so the line never counts sections for them.
+    expect(line).not.toHaveTextContent(/section/);
+    expect(screen.getByRole('link', { name: 'Open memory' })).toHaveAttribute('href', '/v2/agents/claude-code/observer/memory');
+    expect(screen.queryByText('No memory recorded yet.')).toBeNull();
+  });
+
+  it('counts sections and pod notes together without naming a section count', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 2, noteCount: 3,
+        sections: [{ key: 'long_term', label: 'Long-term', kind: 'long_term', notes: [] }],
+        lastAgentWrite: { section: 'long_term', updatedAt: new Date().toISOString() },
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent(/5 notes\. Last saved/);
+    expect(line).not.toHaveTextContent(/in 1 section/);
+  });
+
+  it('still says none when the index holds no sections and no notes', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    expect(await screen.findByText('No memory recorded yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open memory' })).toBeNull();
+  });
+
   it('shows an owner the revoked connection and a single Reconnect action', async () => {
     window.localStorage.setItem('token', 'owner-token');
     profileClient.get.mockImplementation((url: string) => {

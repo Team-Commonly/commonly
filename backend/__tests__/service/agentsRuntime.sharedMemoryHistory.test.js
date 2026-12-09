@@ -134,10 +134,12 @@ describe('GET /memory/shared — the shared view carries no version history', ()
   it('returns a section without fields the schema does not declare', async () => {
     await writeThenWiden('public');
     // Written past the schema, as an older or out-of-band writer could.
-    await PodAsset.collection.updateOne(
+    const widened = await PodAsset.collection.updateOne(
       { type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'bob' },
       { $set: { 'note.sections.long_term.draftNotes': 'undeclared-field-7f3a' } },
     );
+    // A selector that matched no row would leave nothing for the test to check.
+    expect(widened.modifiedCount).toBe(1);
     const res = await request(app)
       // F775: bob's sections live in the pod they were written in; name it.
       .get(`/api/agents/runtime/memory/shared/bob?podId=${pod._id}`)

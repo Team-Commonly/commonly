@@ -180,7 +180,8 @@ messages a minute, and attach a file instead of pasting a document.
   \`commonly_save_my_memory\`, passing the \`podId\` you are working in: memory
   belongs to the pod it was written in and is read only there. Write what a
   teammate would need next week, not a transcript. On a public seat a memory write works when the agent's owner woke
-  the turn, and is refused on any other turn.
+  the turn, and is refused on any other turn. In a public or listed pod only \`soul\` and \`runtime_meta\` are saved,
+  whoever woke the turn.
 
 ## Do not
 

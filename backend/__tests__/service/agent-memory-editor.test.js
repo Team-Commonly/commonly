@@ -82,12 +82,20 @@ describe('owner memory editor', () => {
     });
 
     it('can\'t write long_term or shared, and can\'t copy another agent\'s held text into its own', async () => {
+      const held = async () => {
+        const record = await AgentMemory.findOne({ agentName: 'editor-agent', instanceId: 'machine-1' }).lean();
+        return { content: record?.content, longTerm: record?.sections?.long_term, shared: record?.sections?.shared };
+      };
+      const before = await held();
+      expect(before.longTerm.content).toBe('Old note');
       for (const section of ['long_term', 'shared']) {
         // eslint-disable-next-line no-await-in-loop
         const write = await request(app).patch(`${base}/${section}`).set('Authorization', `Bearer ${token(admin)}`)
           .send({ content: 'admin text', expectedUpdatedAt: null });
         expect(write.status).toBe(403);
       }
+      // A refusal leaves the memory as it was, not just answers 403.
+      expect(await held()).toEqual(before);
       // The admin owns an empty agent of their own and asks to copy the owner's into it.
       const adminPod = await Pod.create({ name: 'Admin pod', type: 'chat', createdBy: admin._id, members: [admin._id] });
       await AgentInstallation.deleteMany({ agentName: 'admin-agent' });
