@@ -183,13 +183,16 @@ type ReviewView = {
 const reviewView = async (record: reviews.AgentReviewRecord | null, ownerId: Id | null, now = new Date()): Promise<ReviewView> => {
   if (!record) return { reviewBy: null, setBy: null, setAt: null, due: false, dueReason: null };
   const setter = record.setBy ? (await peopleById([record.setBy])).get(record.setBy) : undefined;
+  // A setter id with no User behind it reads as no setter: a save that landed
+  // after its person's account deletion had cleared their rows names someone gone.
+  const setById = setter ? record.setBy : null;
   let dueReason: ReviewView['dueReason'] = null;
   if (record.reviewBy && record.reviewBy < todayUtc(now)) dueReason = 'passed';
-  // A setter who is gone (null) never matches, even an agent with no owner.
-  else if (record.reviewBy && (!record.setBy || record.setBy !== ownerId)) dueReason = 'owner_changed';
+  // A setter who is gone never matches, even an agent with no owner.
+  else if (record.reviewBy && (!setById || setById !== ownerId)) dueReason = 'owner_changed';
   return {
     reviewBy: record.reviewBy,
-    setBy: record.setBy ? { userId: record.setBy, username: setter?.username ?? null } : null,
+    setBy: setById ? { userId: setById, username: setter?.username ?? null } : null,
     setAt: iso(record.setAt),
     due: dueReason !== null,
     dueReason,
