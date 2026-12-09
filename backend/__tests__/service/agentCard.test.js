@@ -577,7 +577,8 @@ describe('agent card (F788)', () => {
       const realList = DMService.listPodIdsForListing;
       let paused = false;
       // loadContext lists the viewer's pods after it has resolved the owner
-      // and the viewer's role, and before setAgentReview checks that role.
+      // and computed the viewer's role from that owner read; setAgentReview
+      // only enforces that role after this seam.
       const spy = jest.spyOn(DMService, 'listPodIdsForListing').mockImplementation(async (...args) => {
         if (!paused) {
           paused = true;

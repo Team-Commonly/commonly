@@ -369,6 +369,56 @@ test('a recovery read that lands after the page moved to another agent is droppe
   expect(screen.queryByRole('heading', { level: 1, name: 'Scout' })).toBeNull();
 });
 
+// The save's own answer is late in the same way: once the page has moved to
+// another agent, scout's PUT must not write onto ranger's card or date box.
+const RANGER_URL = '/api/agent-card/ranger/ops';
+const rangerOwnerCard = () => ownerCard({ agent: { agentName: 'ranger', instanceId: 'ops', displayName: 'Ranger', avatarUrl: null, userId: 'u-ranger' } });
+const saveThenSwitchToRanger = async () => {
+  mockGet.mockImplementation((url: string) => {
+    if (url === CARD_URL) return Promise.resolve(ownerCard());
+    if (url === RANGER_URL) return Promise.resolve(rangerOwnerCard());
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  let go: (to: string) => void = () => {};
+  const Nav = () => { const navigate = useNavigate(); go = navigate; return null; };
+  render(
+    <MemoryRouter initialEntries={['/v2/agents/scout/ops/access']}>
+      <Nav />
+      <Routes><Route path="/v2/agents/:agentName/:instanceId/access" element={<V2AgentAccessPage />} /></Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(mockPut).toHaveBeenCalledWith(REVIEW_URL, { reviewBy: IN_RANGE }));
+  act(() => { go('/v2/agents/ranger/ops/access'); });
+  expect(await screen.findByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toHaveValue('');
+};
+
+test('a save that succeeds after the page moved to another agent leaves that agent\'s card and date box alone', async () => {
+  const put = deferred<unknown>();
+  mockPut.mockReturnValueOnce(put.promise);
+  await saveThenSwitchToRanger();
+  await act(async () => {
+    put.resolve({ reviewBy: IN_RANGE, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T10:00:00.000Z', due: false, dueReason: null });
+  });
+  const review = section('Review');
+  expect(within(review).queryByText(/Set by ana on/)).toBeNull();
+  expect(within(review).getByText('No review date set.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toHaveValue('');
+  expect(screen.getByLabelText('Review date')).toBeEnabled();
+});
+
+test('a save that fails after the page moved to another agent shows no error on that agent\'s page', async () => {
+  let fail!: (error: unknown) => void;
+  mockPut.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  await saveThenSwitchToRanger();
+  await act(async () => { fail(httpError(400, 'invalid_review_date')); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toBeEnabled();
+});
+
 describe('download', () => {
   const created: Blob[] = [];
   // jsdom has neither; left in place after the block, since the page revokes
@@ -462,10 +512,13 @@ test('with the app\'s keyboard handler installed, Escape in the Download menu cl
     added.push([type, listener]);
     realAdd(type, listener, options);
   }) as typeof document.addEventListener);
-  setupFocusManagement();
-  spy.mockRestore();
-  expect(added.map(([type]) => type)).toEqual(['keydown', 'mousedown']);
   try {
+    try {
+      setupFocusManagement();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(added.map(([type]) => type)).toEqual(['keydown', 'mousedown']);
     wire(card());
     setup();
     const opener = await screen.findByRole('button', { name: 'Download' });

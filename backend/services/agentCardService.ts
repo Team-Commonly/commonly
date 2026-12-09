@@ -192,7 +192,7 @@ const reviewView = async (record: reviews.AgentReviewRecord | null, ownerId: Id 
   else if (record.reviewBy && (!setById || setById !== ownerId)) dueReason = 'owner_changed';
   return {
     reviewBy: record.reviewBy,
-    setBy: setById ? { userId: setById, username: setter?.username ?? null } : null,
+    setBy: setter && setById ? { userId: setById, username: setter.username ?? null } : null,
     setAt: iso(record.setAt),
     due: dueReason !== null,
     dueReason,

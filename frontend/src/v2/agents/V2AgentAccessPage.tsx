@@ -244,9 +244,9 @@ const V2AgentAccessPage: React.FC = () => {
     return () => document.removeEventListener('mousedown', away);
   }, [menuOpen]);
 
-  // A late recovery read checks both before it shows what it read: `page`
-  // moves when the page turns to another agent or closes, `latestSave` on
-  // every save. The newest save alone releases `saving`.
+  // A late answer (the save's own, or its recovery read) checks both before it
+  // shows anything: `page` moves when the page turns to another agent or
+  // closes, `latestSave` on every save. The newest save alone releases `saving`.
   const page = useRef(0);
   const latestSave = useRef(0);
   useEffect(() => {
@@ -263,9 +263,12 @@ const V2AgentAccessPage: React.FC = () => {
     setSaveError(null);
     try {
       const review = await api.put<AgentCard['review']>(`${base}/review`, { reviewBy });
-      setCard((now) => (now ? { ...now, review } : now));
-      setDraft(review?.reviewBy || '');
+      if (page.current === onPage && latestSave.current === mine) {
+        setCard((now) => (now ? { ...now, review } : now));
+        setDraft(review?.reviewBy || '');
+      }
     } catch (error) {
+      if (page.current !== onPage) return;
       setSaveError(reviewError(error, t));
       // 409 review_changed: the date changed (or the agent changed hands) while
       // this saved. Read the card again, keeping the error, so the page shows

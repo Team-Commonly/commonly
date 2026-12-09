@@ -109,7 +109,8 @@ and the new owner saved while this save waited, nothing is written and the
 answer is `409 review_changed`. The page then shows its save error and reads
 the card again, and stays saving until that read lands. It drops the read's
 answer if a newer save went out, the page moved to another agent, or the page
-closed in the meantime. Reading the revision after the owner check would let a stalled
+closed in the meantime, and it drops the save's own answer, success or
+error, once the page moved to another agent. Reading the revision after the owner check would let a stalled
 save pick up the new owner's row and overwrite it.
 
 Without Postgres the page reads no date, and a save answers
