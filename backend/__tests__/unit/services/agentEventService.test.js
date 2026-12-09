@@ -102,7 +102,10 @@ describe('AgentEventService', () => {
       select: () => ({
         lean: jest.fn().mockResolvedValue({
           revision: 7,
-          lastSeenRevision: 5,
+          // F775: a pod's digest counts from that pod's own checkpoint, not
+          // the agent-wide one another pod's ack may have raised.
+          lastSeenRevision: 6,
+          lastSeenRevisionByPod: { 'pod-1': 5 },
           sections: { /* shape-only */ },
         }),
       }),
@@ -149,7 +152,7 @@ describe('AgentEventService', () => {
     );
 
     expect(buildMemoryDigestBundle).toHaveBeenCalledWith(
-      expect.objectContaining({ revision: 7, lastSeenRevision: 5 }),
+      expect.objectContaining({ revision: 7 }),
       5,
     );
 

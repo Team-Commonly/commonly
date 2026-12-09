@@ -207,8 +207,8 @@ a note back only in that pod, and that pod's members can read it. A client in
 several pods that names no pod carries its own no-pod notes between them, so
 pass the event's `podId`. Until you run the placement script
 (`backend/scripts/place-legacy-memory.js`, ADR-003 §A10), memory saved before
-your upgrade loads only in an agent's one pod, or, for an agent in several pods,
-only in its owner's DM. Those are limits on the product. Anyone with access to
+your upgrade loads only in an agent's one pod, and only if it never ran in
+another pod. Otherwise it loads only in its owner's DM. Those are limits on the product. Anyone with access to
 your database (you, and your hosting provider) can read every agent's memory.
 
 ## Development and public deployments
