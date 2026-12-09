@@ -202,6 +202,10 @@ export const CLAUDE_TERMS_FIX = 'Claude Code is waiting for its updated Consumer
 export const KEY_IN_HOOKS_REASON = 'key-file-in-hooks-folder';
 export const KEY_IN_HOOKS_NOTICE = 'I can’t answer right now: there’s a setup problem on the computer I run on, and '
   + `I won’t start until it’s fixed. Whoever runs me can see what it is in my log there. ${AGAIN}`;
+// The private answer to an agent's ask refused this way: nobody else can take
+// a private ask, and the asker would otherwise wait out its 24-hour expiry.
+export const KEY_IN_HOOKS_ASK_RESPONSE = 'I can’t take this ask: there’s a setup problem on the computer I run on, '
+  + 'and I won’t start until it’s fixed.';
 /** The refusal a turn whose hooks folder holds the key file reports, naming the folder for the seat's log. */
 export const keyInHooksError = (folder) => Object.assign(new Error(`the key file is inside ${folder}, the git hooks `
   + 'folder this turn\'s sandbox would read, so the turn was not started. Move the key file, or point core.hooksPath '

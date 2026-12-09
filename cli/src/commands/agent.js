@@ -198,6 +198,7 @@ import {
   UNRECOGNISED_FAILURES_BEFORE_NOTICE,
   claudeSetupFault,
   claudeSetupFaultResult,
+  KEY_IN_HOOKS_ASK_RESPONSE,
   keyInHooksError,
   spawnFailureReason,
 } from '../lib/turn-failure-notice.js';
@@ -3744,6 +3745,19 @@ export const performRun = ({
         log(`[${event.type}] ${refusal.message}`);
         // A matched cause with its own line, which countSpawnFailure never sees.
         unrecognisedFailureStreak = 0;
+        // Asked privately, nobody else can take this up, as with the placement
+        // and connector refusals above. A failed answer throws, as theirs do, so
+        // the ask stays unacked and the retry refuses and answers again.
+        if (event.type === 'agent.ask' && event.payload?.requestId) {
+          try {
+            await client.post(
+              `/api/agents/runtime/asks/${encodeURIComponent(event.payload.requestId)}/respond`,
+              { content: KEY_IN_HOOKS_ASK_RESPONSE },
+            );
+          } catch (err) {
+            if (err?.status !== 409 || err?.body?.code !== 'already_responded') throw err;
+          }
+        }
         await noticeCantAnswer(refusal, event.turnEvents || [event]);
         return claudeSetupFaultResult({ reason: KEY_IN_HOOKS_REASON });
       }

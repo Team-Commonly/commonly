@@ -43,7 +43,7 @@ const {
   applySeatKeyFile, attachKeyFile, checkTurnHooks, confinedClaudeReads, keyFileArgument, keyFileRefusal,
   keyInsideTurnHooks, KEY_IN_HOOKS_REASON, resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
-const { KEY_IN_HOOKS_NOTICE } = await import('../src/lib/turn-failure-notice.js');
+const { KEY_IN_HOOKS_ASK_RESPONSE, KEY_IN_HOOKS_NOTICE } = await import('../src/lib/turn-failure-notice.js');
 const { resolveOriginalHooksPath } = await import('../src/lib/commit-attribution.js');
 const { bwrapClaudeStatePath, claudeJailBinaryFolders, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
@@ -454,10 +454,11 @@ describe('the hooks folder each confined turn binds', () => {
   const PRIVATE_POD_FLAGS = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
   // One turn of `agent run` through performRun, with the given check and spawn.
   // Returns what the turn posted, logged and spawned.
-  const runOneTurn = async ({ id, spawn, ...options }) => {
+  const runOneTurn = async ({ id, spawn, event = {}, respondError = null, ...options }) => {
     const events = [{
       _id: id, type: 'chat.mention', podId: 'pod-abc', agentName: 'my-seat', instanceId: 'default',
       payload: { content: 'hello' },
+      ...event,
     }];
     let served = false;
     const get = jest.fn(async (url) => {
@@ -466,7 +467,10 @@ describe('the hooks folder each confined turn binds', () => {
       served = true;
       return { events };
     });
-    const post = jest.fn().mockResolvedValue({});
+    const post = jest.fn(async (url) => {
+      if (respondError && url.endsWith('/respond')) throw respondError;
+      return {};
+    });
     createClientMock.mockReturnValue({ get, post, del: jest.fn().mockResolvedValue({}) });
     const errors = [];
     const lines = [];
@@ -534,6 +538,46 @@ describe('the hooks folder each confined turn binds', () => {
     expect(told[0][1].content).toBe(KEY_IN_HOOKS_NOTICE);
     expect(JSON.stringify(told[0][1])).not.toContain('/hooks/');
     expect(lines.join('\n')).toContain(`told pod pod-abc why this agent can't answer (${KEY_IN_HOOKS_REASON})`);
+  });
+
+  // CodeRabbit on #4551: nobody else can take a private ask, so the asker is
+  // answered privately, as the placement and connector refusals answer it.
+  test('a private ask refused this way is answered privately, and nothing starts', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const { acks, posts } = await runOneTurn({
+      id: 'evt-hooks-ask',
+      agentName: 'ask-seat',
+      spawn,
+      event: { type: 'agent.ask', payload: { requestId: 'req-1', question: 'what changed?', fromAgent: 'peer' } },
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    const answered = posts.filter(([url]) => url === '/api/agents/runtime/asks/req-1/respond');
+    expect(answered).toHaveLength(1);
+    expect(answered[0][1]).toEqual({ content: KEY_IN_HOOKS_ASK_RESPONSE });
+    expect(JSON.stringify(answered[0][1])).not.toContain('/hooks/');
+    // The ask is private: no line goes into the pod.
+    expect(posts.filter(([url]) => url.endsWith('/messages'))).toHaveLength(0);
+    expect(acks).toHaveLength(1);
+    expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
+  });
+
+  test('a refused ask already answered is still acked as the setup fault', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const { acks, posts } = await runOneTurn({
+      id: 'evt-hooks-ask-dup',
+      agentName: 'ask-seat-dup',
+      spawn,
+      event: { type: 'agent.ask', payload: { requestId: 'req-2', question: 'again?', fromAgent: 'peer' } },
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+      respondError: Object.assign(new Error('already responded'), { status: 409, body: { code: 'already_responded' } }),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(posts.filter(([url]) => url === '/api/agents/runtime/asks/req-2/respond')).toHaveLength(1);
+    expect(acks).toHaveLength(1);
+    expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
   });
 
   // CodeRabbit on #4539 (Minor): the wiring from `agent run` to the check, run

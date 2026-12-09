@@ -53,6 +53,7 @@ import { describeTurnReap, markTurn, turnReapEnabled } from '@commonlyai/seats/t
  */
 
 import { requireSeatModel, seatModelRequired } from './seat-model.js';
+import { HOOKS_FOLDER_REMOVED } from '../spawn-retry.js';
 import { buildReplyReceipt, claudeRunStats, REPLY_RECEIPT_ENV } from '../reply-receipt.js';
 import { spawn as childSpawn, spawnSync } from 'child_process';
 import {
@@ -1681,7 +1682,7 @@ const holdBindSources = (realpath, { write, fdPath }) => {
 // and checked as F211 holds the workspace, so a swap in the startup window
 // moves nothing; elsewhere the checked folder is the bind source. A caller with
 // no check behind it gets the folder's real path now.
-export const HOOKS_FOLDER_REMOVED = 'hooks_folder_removed';
+export { HOOKS_FOLDER_REMOVED };
 const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
   if (!hooksPath) return [];
   let source = ctx.originalHooksSource || hooksPath;
@@ -1698,10 +1699,10 @@ const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
   } catch (error) {
     closeHeldPaths(held.passFds);
     // The check only passes a folder that was there, so a missing one was
-    // removed in between, and the next attempt finds no folder and runs. It
-    // carries neither the code nor the word ENOENT, which a missing binary
-    // carries: that holds the retry behind the 15-minute configuration circuit
-    // (spawn-retry.js classifySpawnFailure), and this retry needs no fix.
+    // removed in between, and the next attempt finds no folder and runs. Its
+    // own code makes it a runtime retry before any text is read (spawn-retry.js
+    // classifySpawnFailure), and it leaves out ENOENT, which a missing binary
+    // carries and which holds a retry behind the 15-minute configuration circuit.
     const removed = error?.code === 'ENOENT';
     throw Object.assign(
       new Error(removed
