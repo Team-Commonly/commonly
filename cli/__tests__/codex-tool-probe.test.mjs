@@ -208,6 +208,17 @@ describe('readOfferedTools', () => {
     expect(error.message).toMatch(why);
     expect(error.message).toContain('Codex 0.170.0');
   });
+
+  test('a scratch folder that cannot be made leaves no stub listening', async () => {
+    const servers = () => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
+    const before = servers();
+    const runTurn = jest.fn();
+    await expect(readOfferedTools({
+      runTurn, version: '0.162.1', model: 'gpt-5.5', scratchParent: join(process.cwd(), 'no-such-folder-for-the-probe'),
+    })).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(servers()).toBe(before);
+  });
 });
 
 describe('unmeasuredTools', () => {
@@ -249,8 +260,16 @@ describe('checkOfferedTools', () => {
     await both;
     await checkOfferedTools({ version: '0.162.1', model: 'gpt-5.5', runTurn, read });
     expect(read).toHaveBeenCalledTimes(1);
-    await checkOfferedTools({ version: '0.162.1', model: 'gpt-6-astra', runTurn, read: async () => ['exec'] });
-    await checkOfferedTools({ version: '0.163.0', model: 'gpt-5.5', runTurn, read: async () => ['exec_command'] });
+    // Another model, or another version, is read again and judged on its own
+    // tools: neither reuses the approval above.
+    const otherModel = jest.fn(async () => ['exec', 'web_fetch']);
+    await expect(checkOfferedTools({ version: '0.162.1', model: 'gpt-6-astra', runTurn, read: otherModel }))
+      .rejects.toMatchObject({ code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: ['web_fetch'] });
+    const otherVersion = jest.fn(async () => ['exec_command', 'web_fetch']);
+    await expect(checkOfferedTools({ version: '0.163.0', model: 'gpt-5.5', runTurn, read: otherVersion }))
+      .rejects.toMatchObject({ code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: ['web_fetch'] });
+    expect(otherModel).toHaveBeenCalledWith(expect.objectContaining({ version: '0.162.1', model: 'gpt-6-astra' }));
+    expect(otherVersion).toHaveBeenCalledWith(expect.objectContaining({ version: '0.163.0', model: 'gpt-5.5' }));
     expect(read).toHaveBeenCalledTimes(1);
   });
 

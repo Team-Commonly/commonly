@@ -65,7 +65,8 @@ readable disk and network, host secret folders denied. On Linux it needs
 bubblewrap. See [codex-private-seats.md](codex-private-seats.md). Before a
 public Codex seat's first turn on a Codex version, the CLI reads the tools that
 version offers and refuses one nobody measured: see
-[codex-public-tool-check.md](codex-public-tool-check.md).
+[codex-public-tool-check.md](codex-public-tool-check.md). A seat whose turn
+runs in a microVM (native Windows, below) isn't checked this way.
 
 On native Windows, a confined Claude seat or a public Codex seat can run in a
 microVM, opt-in with `COMMONLY_SANDBOX_MICROVM=1` and the Windows Hypervisor

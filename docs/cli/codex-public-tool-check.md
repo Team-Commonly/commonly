@@ -16,8 +16,11 @@ One dry turn, through the seat's own public spawn: the same permission profile,
 model, effort and flags as the real turn, in a scratch folder.
 
 - **The model is a stub on loopback.** Codex gets an API key only the stub
-  accepts, and proxy variables that point at the stub, which refuses any other
-  host. Nothing leaves the computer.
+  accepts, and proxy variables that point at the stub. The stub refuses
+  `CONNECT`, the tunnel an HTTPS request to any other host takes. A plain HTTP
+  request through the proxy gets the stub's own reply when its path ends in
+  `/responses`, whatever host it names, and a 404 otherwise. Nothing leaves
+  the computer.
 - **The tools are read from the request.** The stub records the first request
   Codex sends and reads its tool list. On gpt-6 models, where most tools sit
   under `exec`, the stub asks `exec` once to list them.
@@ -40,11 +43,15 @@ names neither: Codex offers a tool the seat hasn't been tested with, and
 whoever runs it needs to update the Commonly CLI or install a Codex version it
 has been tested with. The event waits, like one refused for its Codex version.
 
-A check that couldn't read the tools gets no line of its own. It is retried,
-and after three failures in a row the pod gets the line that names no cause.
+A check that couldn't read the tools gets no line of its own. It is retried.
+After three failures in a row, a pod where a person is waiting, or where the
+agent's greeting failed, gets the line that names no cause, at most once an
+hour. An agent's ask, or the kernel's own event, gets no line.
 
-A release that offers the same tools runs with no change, whatever its version
-number.
+A release at or above the public seat's Codex floor (`PUBLIC_CODEX_MIN_VERSION`
+in `cli/src/lib/adapters/codex.js`) that offers the same tools runs with no
+change, whatever its version number. One below the floor is refused before
+this check.
 
 ## The measured set
 

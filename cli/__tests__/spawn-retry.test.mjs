@@ -578,11 +578,14 @@ describe('a public seat refused for its Codex version', () => {
     expect(classifySpawnFailure(error)).toBe(SPAWN_FAILURE_CLASS.CONFIGURATION);
   });
 
-  test('a tool check that could not read the tools is retried', () => {
-    const unread = Object.assign(new Error('public seat refused this turn: could not read which tools Codex offers'), {
-      code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: [],
-    });
+  // The read quotes the dry turn's own error, which can read as a missing
+  // CLI: the code decides, so the check runs again next turn.
+  test('a tool check that could not read the tools is retried, whatever the dry turn said', () => {
+    const text = 'public seat refused this turn: could not read which tools Codex 0.170.0 offers gpt-5.5 '
+      + '(spawn codex ENOENT). It is checked before a public seat answers anyone.';
+    const unread = Object.assign(new Error(text), { code: PUBLIC_CODEX_TOOLS_CODE, unmeasuredTools: [] });
     expect(classifySpawnFailure(unread)).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
+    expect(classifySpawnFailure(new Error(text))).toBe(SPAWN_FAILURE_CLASS.CONFIGURATION);
   });
 });
 

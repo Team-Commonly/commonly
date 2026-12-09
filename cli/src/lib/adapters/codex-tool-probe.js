@@ -173,13 +173,16 @@ const probeFailure = (version, model, why) => {
  * level and nested. `runTurn({ env, root, timeoutMs, mcp })` is the adapter's
  * own public spawn: `env` routes the model to the stub, `root` is a scratch
  * folder holding `workspace`, and `mcp` is the stub MCP server to declare.
+ * `scratchParent` is where that folder is made.
  */
 export const readOfferedTools = async ({
-  runTurn, version, model, timeoutMs = PROBE_TIMEOUT_MS, path, node = process.execPath,
+  runTurn, version, model, timeoutMs = PROBE_TIMEOUT_MS, path, node = process.execPath, scratchParent = tmpdir(),
 }) => {
-  const stub = await startStub();
-  const root = await mkdtemp(join(tmpdir(), 'commonly-codex-tool-probe-'));
+  // The folder first, so a failure making it leaves no stub listening.
+  const root = await mkdtemp(join(scratchParent, 'commonly-codex-tool-probe-'));
+  let stub = null;
   try {
+    stub = await startStub();
     await Promise.all(['workspace', 'home', 'operator'].map((dir) => mkdir(join(root, dir))));
     await writeFile(
       join(root, 'operator', 'auth.json'),
@@ -217,7 +220,7 @@ export const readOfferedTools = async ({
     if (!nested) throw probeFailure(version, model, 'the tools nested under exec could not be listed');
     return builtIn([...top, ...nested]);
   } finally {
-    await stub.close();
+    await stub?.close();
     await rm(root, { recursive: true, force: true }).catch(() => {});
   }
 };
