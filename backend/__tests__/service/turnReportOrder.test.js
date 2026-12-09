@@ -14,7 +14,10 @@ jest.mock('../../middleware/agentRuntimeAuth', () => (req, res, next) => {
   req.agentUser = { _id: mockSeatId };
   next();
 });
-jest.mock('../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: jest.fn(async () => true) }));
+const mockNoteSignedOut = jest.fn(async () => true);
+jest.mock('../../services/agentDownNoticeService', () => ({
+  noteAgentSignedOut: (...args) => mockNoteSignedOut(...args),
+}));
 
 const app = express();
 app.use(express.json());
@@ -33,6 +36,7 @@ describe('turn reports that commit out of order', () => {
 
   let count = 0;
   beforeEach(async () => {
+    mockNoteSignedOut.mockClear();
     count += 1;
     const seat = await User.create({
       username: `order-seat-${count}`,
@@ -63,13 +67,24 @@ describe('turn reports that commit out of order', () => {
     expect(after.lastCompletedTurnAt).toEqual(after.lastTurn.at);
   });
 
-  it('a failed report that lands late leaves the newer completed turn', async () => {
+  it('a failed report that lands late leaves the newer completed turn, and tells the owner nothing', async () => {
     const newer = new Date(Date.now() + HOUR);
     await storeNewer({ outcome: 'completed', at: newer }, newer);
     expect((await report('failed', 'login')).status).toBe(200);
     const after = await read();
     expect(after.lastTurn).toMatchObject({ outcome: 'completed', at: newer });
     expect(after.lastCompletedTurnAt).toEqual(newer);
+    await new Promise((resolve) => { setImmediate(resolve); });
+    expect(mockNoteSignedOut).not.toHaveBeenCalled();
+  });
+
+  it('a login failure in order tells the owner', async () => {
+    expect((await report('failed', 'login')).status).toBe(200);
+    for (let i = 0; i < 50 && !mockNoteSignedOut.mock.calls.length; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: mockSeatId, reason: 'login' });
   });
 
   it('a completed report that lands late leaves both newer times', async () => {

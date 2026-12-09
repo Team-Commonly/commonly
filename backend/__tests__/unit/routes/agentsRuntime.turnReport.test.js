@@ -33,7 +33,7 @@ describe('POST /api/agents/runtime/turn-report', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAgentUser = { _id: 'seat-1' };
-    mockUpdateOne.mockResolvedValue({ acknowledged: true });
+    mockUpdateOne.mockResolvedValue({ acknowledged: true, matchedCount: 1 });
   });
 
   test('records a failed turn with its code, harness and version for the calling seat', async () => {
@@ -58,6 +58,14 @@ describe('POST /api/agents/runtime/turn-report', () => {
     ['failed', 'codex-version'], ['failed', 'wont-start'], ['failed', null], ['completed', null],
   ])('a %s turn with reason %s tells nobody', async (outcome, reason) => {
     await post({ harness: 'codex', version: null, outcome, reason });
+    expect(mockNoteSignedOut).not.toHaveBeenCalled();
+  });
+
+  // F792: the lastTurn write matched nothing, as a newer report is stored.
+  test('a login failure that lands after a newer report tells nobody', async () => {
+    mockUpdateOne.mockResolvedValue({ acknowledged: true, matchedCount: 0 });
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'login' });
+    expect(response.status).toBe(200);
     expect(mockNoteSignedOut).not.toHaveBeenCalled();
   });
 

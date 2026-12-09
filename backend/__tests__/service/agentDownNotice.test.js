@@ -265,19 +265,23 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(await reach()).toBeNull();
     });
 
-    it('reads the canonical row where a legacy row is active beside it, and only an active row', async () => {
+    // The legacy row is the older one, as it is in real data. rowInPod picks
+    // the oldest active row and install writes land on it, so reach reads it.
+    it('reads the oldest active row where a legacy row is active beside the canonical one', async () => {
       const { pod } = await world();
       const canonical = await AgentInstallation.findOne({ agentName: 'ada-agent' }).lean();
-      const { _id, instanceId, ...legacy } = canonical;
+      const { _id, instanceId, ...rest } = canonical;
+      const legacyId = mongoose.Types.ObjectId.createFromTime(Math.floor(LONG_AGO.getTime() / 1000));
       await AgentInstallation.collection.insertOne({
-        ...legacy, config: { runtime: { runtimeType: 'native' } },
+        ...rest, _id: legacyId, config: { runtime: { runtimeType: 'native' } },
       });
+      expect(String((await AgentInstallation.rowInPod('ada-agent', pod._id))._id)).toBe(String(legacyId));
       const reach = () => agentReach({ podId: pod._id, agentName: 'ada-agent', instanceId: 'default', now: NOW });
-      // The canonical row is the Bring your own one; the legacy one would read as native.
-      expect((await reach()).state).toBe('gone-dark');
-
-      await AgentInstallation.updateOne({ _id }, { $set: { status: 'uninstalled' } });
+      // The legacy row is native; the canonical one would read as Bring your own.
       expect((await reach()).state).toBe('reachable');
+
+      await AgentInstallation.collection.updateOne({ _id: legacyId }, { $set: { status: 'uninstalled' } });
+      expect((await reach()).state).toBe('gone-dark');
       await AgentInstallation.collection.updateMany({ agentName: 'ada-agent' }, { $set: { status: 'paused' } });
       expect(await reach()).toBeNull();
     });

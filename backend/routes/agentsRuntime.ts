@@ -711,12 +711,14 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
     const at = new Date();
     // A report can commit after a newer one: the server stalled on it past the
     // CLI's timeout, and the CLI sent the next. Neither field moves backward.
+    // Newer means stamped later here, which is when the handler ran, not when
+    // the turn did.
     if (body.outcome === 'completed') {
       // F783: kept apart from lastTurn, which the next failed report
       // replaces, so the owner's signed-out row still sees this completion.
       await User.updateOne({ _id: req.agentUser._id }, { $max: { lastCompletedTurnAt: at } });
     }
-    await User.updateOne(
+    const written = await User.updateOne(
       { _id: req.agentUser._id, $or: [{ 'lastTurn.at': { $lt: at } }, { 'lastTurn.at': { $exists: false } }] },
       {
         $set: {
@@ -739,7 +741,10 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
         },
       },
     );
-    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+    // A failure a newer report already replaced tells the owner nothing: the
+    // agent has moved on from it.
+    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)
+      && written?.matchedCount === 1) {
       // F783: tell the owner outside the app; never on the seat's path, so
       // even a load failure lands in the catch, not the report's answer.
       const agentUserId = req.agentUser._id;
