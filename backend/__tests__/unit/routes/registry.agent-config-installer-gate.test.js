@@ -45,6 +45,7 @@ jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   ownsIdentityCountingPaused: jest.fn().mockResolvedValue({ owned: true }),
   relabelIdentityDmRows: jest.fn().mockResolvedValue([]),
   setIdentityDmRowsStatus: jest.fn().mockResolvedValue([]),
+  setIdentityOlderRowsStatus: jest.fn().mockResolvedValue(0),
 }));
 
 const Pod = require('../../../models/Pod');
