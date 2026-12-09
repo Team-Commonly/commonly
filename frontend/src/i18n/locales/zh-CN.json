@@ -604,6 +604,13 @@
     "stalledConnectDetail": "{{name}} 目前没有在运行，所以它无法回复这个 Pod 里的任何人。打开 Pod 并点击这个智能体：它的面板里有启动它的命令。",
     "stalledConnectDetailConnectable": "{{name}} 目前没有在运行，所以它无法回复这个 Pod 里的任何人。打开 Pod，点击这个智能体，在它的面板里点「连接」，获取在你电脑上运行的命令。",
     "hostedMcpDriftDetail": "重新固定前一律以 tool_drift 拒绝：{{tools}}。发现于连接 {{id}}。请用新抓取的 tools/list 重新固定。",
+    "agentDark": "{{name}} 似乎已离线，有人在等它",
+    "agentSignedOut": "{{name}} 的 Claude Code 未登录",
+    "agentLoginFailed": "{{name}} 的密钥或登录无效",
+    "agentDarkDetail": "{{who}} 在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
+    "agentDarkDetailUnnamed": "有人在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
+    "agentSignedOutDetail": "{{name}} 没能回复，因为运行它的电脑上没有登录 Claude Code。在那台电脑上打开 Claude Code 并登录（/login）。",
+    "agentLoginFailedDetail": "{{name}} 没能回复：运行它的那台电脑上，密钥或登录无效。在那台电脑上修好后，重新启动 {{name}}。",
     "aHandBack": "一项交回的工作",
     "durationHours_other": "{{count}}小时",
     "durationDays_other": "{{count}}天"

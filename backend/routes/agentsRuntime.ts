@@ -7,7 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
-import { SPAWN_FAILURE_REASONS } from '../config/spawnFailureReasons';
+import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
 export {};
 
@@ -708,8 +708,12 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   if (!valid) return res.status(400).json({ code: 'invalid_turn_report' });
   if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
   try {
+    const at = new Date();
     await User.updateOne({ _id: req.agentUser._id }, {
       $set: {
+        // F783: kept apart from lastTurn, which the next failed report
+        // replaces, so the owner's signed-out row still sees this completion.
+        ...(body.outcome === 'completed' ? { lastCompletedTurnAt: at } : {}),
         lastTurn: {
           harness: harness!.id,
           version: body.version,
@@ -724,10 +728,19 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
               ms: body.failure.ms,
             },
           } : {}),
-          at: new Date(),
+          at,
         },
       },
     });
+    if (body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+      // F783: tell the owner outside the app; never on the seat's path, so
+      // even a load failure lands in the catch, not the report's answer.
+      const agentUserId = req.agentUser._id;
+      Promise.resolve()
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        .then(() => require('../services/agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
+        .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+    }
     return res.json({ recorded: true });
   } catch (error) {
     console.error('Turn report failed:', (error as Error).message);

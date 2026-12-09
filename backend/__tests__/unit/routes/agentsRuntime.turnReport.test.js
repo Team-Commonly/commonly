@@ -16,6 +16,8 @@ jest.mock('../../../middleware/agentRuntimeAuth', () => (req, res, next) => {
   next();
 });
 jest.mock('../../../models/User', () => ({ updateOne: (...args) => mockUpdateOne(...args) }));
+const mockNoteSignedOut = jest.fn(async () => true);
+jest.mock('../../../services/agentDownNoticeService', () => ({ noteAgentSignedOut: (...args) => mockNoteSignedOut(...args) }));
 
 const app = express();
 app.use(express.json());
@@ -42,6 +44,33 @@ describe('POST /api/agents/runtime/turn-report', () => {
     );
   });
 
+  // F783: the owner hears of a failure only a fix on their computer settles.
+  test.each(['claude-signed-out', 'login'])('a %s failure tells the seat\'s owner', async (reason) => {
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason });
+    expect(response.status).toBe(200);
+    expect(mockNoteSignedOut).toHaveBeenCalledWith({ agentUserId: 'seat-1', reason });
+  });
+
+  test.each([
+    ['failed', 'codex-version'], ['failed', 'wont-start'], ['failed', null], ['completed', null],
+  ])('a %s turn with reason %s tells nobody', async (outcome, reason) => {
+    await post({ harness: 'codex', version: null, outcome, reason });
+    expect(mockNoteSignedOut).not.toHaveBeenCalled();
+  });
+
+  test('a failed owner notice never fails the report', async () => {
+    mockNoteSignedOut.mockRejectedValueOnce(new Error('mongo down'));
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'login' });
+    expect(response.status).toBe(200);
+  });
+
+  test('a notice that throws at once, as a module that fails to load would, never fails the report', async () => {
+    mockNoteSignedOut.mockImplementationOnce(() => { throw new Error('cannot load'); });
+    const response = await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'claude-signed-out' });
+    expect(response.status).toBe(200);
+    expect(mockNoteSignedOut).toHaveBeenCalledTimes(1);
+  });
+
   test('a failure no code names is recorded with no reason', async () => {
     const response = await post({ harness: 'codex', version: '0.125.0', outcome: 'failed', reason: null });
     expect(response.status).toBe(200);
@@ -52,6 +81,17 @@ describe('POST /api/agents/runtime/turn-report', () => {
     const response = await post({ harness: 'claude', version: '2.1.337', outcome: 'completed', reason: null });
     expect(response.status).toBe(200);
     expect(stored()).toMatchObject({ harness: 'claude', outcome: 'completed', reason: null });
+  });
+
+  // F783: the owner's signed-out row closes on a completed turn, so its time is
+  // kept apart from lastTurn, which the next failed report replaces.
+  test('a completed turn also stamps when it completed, at the report\'s own time; a failed one leaves it', async () => {
+    await post({ harness: 'claude', version: null, outcome: 'completed', reason: null });
+    const { $set } = mockUpdateOne.mock.calls[0][1];
+    expect($set.lastCompletedTurnAt).toBeInstanceOf(Date);
+    expect($set.lastCompletedTurnAt).toBe($set.lastTurn.at);
+    await post({ harness: 'claude', version: null, outcome: 'failed', reason: 'wont-start' });
+    expect(mockUpdateOne.mock.calls[1][1].$set).not.toHaveProperty('lastCompletedTurnAt');
   });
 
   test('an unknown version is null, and an alias is stored as its catalog id', async () => {

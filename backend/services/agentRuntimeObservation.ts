@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import AgentRuntimeObservation, { SPAWN_FAILURE_REASONS } from '../models/AgentRuntimeObservation';
+import { OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { machineRunnerContext } from './agentProviderKey';
 import { normalizeWorkReport, workSharingForReport, workSnapshotOf } from './agentWorkState';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -41,12 +42,22 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
       at: body.at ? new Date(body.at) : now },
   });
   if (body.event === 'settled') Object.assign(set, { turnRunning: false, lastTurnAt: now,
-    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}) });
+    ...(body.outcome ? { lastSpawnOutcome: body.outcome, lastSpawnFailure: body.reason || null } : {}),
+    ...(body.outcome === 'completed' ? { lastCompletedAt: now } : {}) });
   await AgentRuntimeObservation.updateOne({ agentUserId: target.bot._id }, {
     $set: set,
     // A new wrapper process starts with no work record (ADR-038 §3).
     ...(body.event === 'connected' ? { $unset: { work: 1 } } : { $setOnInsert: { connectedAt: now } }),
   }, { upsert: true });
+  if (body.event === 'settled' && body.outcome === 'failed' && OWNER_FIX_FAILURE_REASONS.includes(body.reason)) {
+    // F783: tell the owner outside the app; never on the runner's path, so
+    // even a load failure lands in the catch, not the observation's answer.
+    const agentUserId = target.bot._id;
+    Promise.resolve()
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      .then(() => require('./agentDownNoticeService').noteAgentSignedOut({ agentUserId, reason: body.reason }))
+      .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
+  }
   return res.json({ recorded: true });
 };
 
