@@ -672,7 +672,9 @@ unclaimed path is often another pod's work.
 The server accepts `committedRead` from this change on and keeps it only on a snapshot; the live
 record never carries it. A server from before this change refuses a report with a field it doesn't
 know, and clears the stored record as it does, so a wrapper that sends the field has to handle that
-refusal. Until a wrapper sends it, the card shows the list without marks.
+refusal. The wrapper sends it from F771 on and handles that refusal (§2, "`committedRead` against an
+older backend"). A snapshot from a wrapper before that, or one whose report went without the field,
+shows the list without marks.
 
 **History.** One snapshot per hand-back, taken once. "Nothing keeps history" (§3) still holds
 everywhere else.
@@ -681,7 +683,7 @@ everywhere else.
 - A turn that keeps working after it hands back gets a snapshot with that later work in it.
 - A turn that runs on for more than 20 minutes after the hand-back stores nothing.
 - A listed path shows the file changed, not that the change is the one claimed.
-- No mark shows until the wrapper sends `committedRead`.
+- No mark shows for a seat on a wrapper older than F771, which never sends `committedRead`.
 
 ## 9. Telling each agent what its peers in the pod are changing
 
