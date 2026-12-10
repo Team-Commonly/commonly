@@ -180,6 +180,7 @@ describe('a bot-token post stamps its machine too', () => {
   const apiTokenFor = async (seat) => {
     const account = await User.findById(seat.bot._id);
     const token = account.generateApiToken();
+    account.apiTokenScopes = ['agent:messages:write'];
     await account.save();
     return token;
   };

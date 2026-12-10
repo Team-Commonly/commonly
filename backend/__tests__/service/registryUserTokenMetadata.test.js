@@ -61,14 +61,14 @@ describe('registry user-token metadata on a real database', () => {
     bot.generateApiToken();
     await bot.save();
     const { apiTokenHash } = await User.collection.findOne({ _id: bot._id });
-    // A narrowing edit that never settled: the token is still unrestricted.
+    // An edit that never settled, on a token stored with no scopes: it still has none.
     await User.collection.updateOne({ _id: bot._id }, {
       $set: {
         apiTokenScopes: ['agent:context:read'],
         apiTokenScopesPending: { rev: 'stopped', for: apiTokenHash, until: new Date(Date.now() - 1000), had: false, scopes: [] },
       },
     });
-    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'all' });
+    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'none' });
     // A widening one that never settled: still the scopes from before it.
     await User.collection.updateOne({ _id: bot._id }, {
       $set: {
@@ -79,7 +79,7 @@ describe('registry user-token metadata on a real database', () => {
     expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: ['agent:context:read'], scopeMode: 'scoped' });
     // Once settled, the written scopes are the token's.
     await User.collection.updateOne({ _id: bot._id }, { $unset: { apiTokenScopesPending: 1 } });
-    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'all' });
+    expect((await metadata()).body).toMatchObject({ hasToken: true, scopes: [], scopeMode: 'none' });
   });
 });
 

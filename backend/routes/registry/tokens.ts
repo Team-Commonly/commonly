@@ -1,20 +1,10 @@
 import { isAccountDeleting } from '../../services/accountDeletionState';
 // Token issuance + scope helpers — extracted from registry.js (GH#112)
 const AgentIdentityService = require('../../services/agentIdentityService');
+const {
+  AGENT_USER_TOKEN_SCOPES, UNKNOWN_TOKEN_SCOPES, normalizeScopes, tokenScopesFor,
+} = require('../../services/agentTokenScopes');
 const { hash, randomSecret } = require('../../utils/secret');
-
-const AGENT_USER_TOKEN_SCOPES = new Set([
-  'agent:events:read',
-  'agent:events:ack',
-  'agent:context:read',
-  'agent:messages:read',
-  'agent:messages:write',
-]);
-
-const normalizeScopes = (scopes: any) => {
-  if (!Array.isArray(scopes)) return [];
-  return Array.from(new Set(scopes.filter((scope) => AGENT_USER_TOKEN_SCOPES.has(scope))));
-};
 
 const AUTO_GRANTED_INTEGRATION_SCOPES = [
   'integration:read',
@@ -665,6 +655,9 @@ const issueUserTokenForInstallation = async ({
   issuedBy?: unknown;
 }) => {
   const identity = { agentName: agentName.toLowerCase(), instanceId };
+  const normalizedScopes = tokenScopesFor(scopes);
+  // The routes refuse this first; this only stops a caller that didn't.
+  if (!normalizedScopes) throw new Error(UNKNOWN_TOKEN_SCOPES.error);
   if (await runsInProcess(null, identity)) throw new InProcessAgentTokenRefused();
   const agentUser = await AgentIdentityService.getOrCreateAgentUser(agentName.toLowerCase(), {
     instanceId,
@@ -672,7 +665,6 @@ const issueUserTokenForInstallation = async ({
     podId,
   });
   await AgentIdentityService.ensureAgentInPod(agentUser, podId);
-  const normalizedScopes = normalizeScopes(scopes);
   // A first look before anything is written: a rotation or a scope rewrite
   // would otherwise replace the token of an owner who took the agent over
   // since the caller's check.

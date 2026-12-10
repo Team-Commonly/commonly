@@ -24,6 +24,7 @@ const {
   issueRuntimeTokenForAgent,
   issueUserTokenForInstallation,
 } = require('./tokens');
+const { normalizeScopes } = require('../../services/agentTokenScopes');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 
 // A token issued here reaches a seat only through the provisioner. A seat outside
@@ -131,7 +132,9 @@ const reprovisionInstallation = async ({
       instanceId: normalizedInstanceId,
       displayName: installation.displayName,
       podId,
-      scopes: installation.scopes || [],
+      // An installation's scopes are a different list from a token's
+      // (`context:read`, not `agent:context:read`): only the shared ones narrow it.
+      scopes: normalizeScopes(installation.scopes),
       force,
       issuedBy: installation.installedBy,
     });
