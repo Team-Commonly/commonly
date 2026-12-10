@@ -32,7 +32,7 @@ to miss, because nothing about the mention itself names the installer.
   before the person has asked anything). An agent greets a person once; a
   hosted agent can greet them again in another pod where it hasn't spoken
   yet, once per pod (`greetedAtByPod`, and the pod's own claim). That holds
-  while its messages in the pod are visible: with none left, a pod stamp
+  while any message of its stays in the pod: with none left, a pod stamp
   older than 30 days (`HOSTED_GREETING_WINDOW_MS`) lets it greet there again
   (`claimPodGreeting`). Neither count
   includes it, so it spends neither limit, but it is still checked against

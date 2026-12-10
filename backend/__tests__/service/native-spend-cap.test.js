@@ -606,6 +606,7 @@ describe('during a run', () => {
     const result = await runAgent(install({ spendCapUsdPerDay: 0.05 }), ask());
     AgentRun.prototype.save.mockRestore();
     expect(result).toMatchObject({ status: 'failed', errorKind: 'spend_cap' });
+    expect(await agentPosts()).toEqual([SPEND_CAP_LINE]);
     const saved = await AgentRun.findById(result.runId).lean();
     expect(saved.completedAt).toBeInstanceOf(Date);
     expect(saved.metered).toBe(false);
