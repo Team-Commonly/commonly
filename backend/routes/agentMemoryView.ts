@@ -46,7 +46,7 @@ const {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { podLocalNotesAllowed, labelNotes } = require('../services/agentMemoryScope');
+const { podLocalNotesAllowed, labelNotes, sourceKind } = require('../services/agentMemoryScope');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { IDENTITY_COLLATION } = require('../services/agentInstallationIdentity');
 
@@ -472,6 +472,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       text: String(entry.content || ''),
       date: isoOrNull(entry.ts),
       status: entry.status === 'current' ? 'confirmed' : 'unconfirmed',
+      fromKind: sourceKind(entry.causedByKind as string | undefined),
     });
     const ownerNotes = ownerEntries.filter((entry) => entry.via !== 'placement').map(asOwnerNote);
     const placedHeld = ownerEntries.filter((entry) => entry.via === 'placement').map(asOwnerNote);

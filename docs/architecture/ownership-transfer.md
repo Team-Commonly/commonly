@@ -841,12 +841,19 @@ still its own, and lifts the hold when it ends.
   and Talk to opens a new room with the agent.
 - The agent's memory goes to the new owner, apart from the old owner's
   private memory of it (F775, ADR-003 §A9): the notes from the old owner's own
-  DM with it, what a driver saved there, and what was saved with no pod are
-  cleared in the accept, before the owner moves, the same set the old owner's
-  account deletion would clear. Agent-wide memory (its soul), pod notes and
+  DM with it, what a driver saved there, the cycles and exchanges the agent
+  logged there, and what was saved with no pod are cleared in the accept,
+  before the owner moves, the same set the old owner's account deletion would
+  clear (it deletes that DM, and its cycles and exchanges with it). The clear
+  covers every name the agent's install rows go by: an install under an older
+  name (`commonly-summarizer` for `commonly-bot`) keeps its memory under that
+  name, and moves with the rest. The DM's cycles and exchanges are found by
+  the pod ids the agent's records name, so a DM the agent has already left in
+  this accept is still found. Agent-wide memory (its soul), pod notes and
   held memory move with it, including what placement held in its owner notes
   (`via: 'placement'`) and anything it kept from the DMs that ended. A DM
   note is matched to the agent whatever the case of its instance id. The
   people in those DMs aren't told. The confirm tells the giver that its
-  memory goes with it except what it saved in their DM with it or outside any
-  pod, which is deleted.
+  memory goes with it, including what it saved before pods had memory, and
+  that what it has saved since then in their DM with it, or outside any pod,
+  is deleted.

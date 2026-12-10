@@ -3416,6 +3416,13 @@ async function resolveCapMemoryScope(
   const notAuthorized = { status: 403, body: { code: 'pod_not_authorized', message: 'This token is not installed in that pod.' } };
   if (podIdRaw === undefined || podIdRaw === null || podIdRaw === '') {
     const scope = await scopeForNoPod(identity);
+    // Auth needs an active row, so an owner scope with no pod that isn't
+    // no-pod-only means every row went after auth (a pod delete took them).
+    // Answering it would hand the owner's DM memory to the runtime, and
+    // writing it would land in the envelope, so it's refused.
+    if (scope.kind === 'owner' && !scope.podId && !scope.noPodOnly) {
+      return { status: 403, body: { code: 'agent_not_installed', message: 'This agent is no longer installed anywhere.' } };
+    }
     // The census counts rows of any status, and a pod delete can take the
     // token's own rows between auth and here: a pod it resolves to is held to
     // the rule a named pod is, never answered from.
@@ -3991,7 +3998,9 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     const hasWide = Object.keys(agentWide).length > 0;
     // F775: a full sync replaces the scope's own sections even when it carries
     // only agent-wide ones; a patch touches the scope only for what it carries.
-    const scopedWrite = Object.keys(scoped).length > 0 || mode === 'full';
+    // Where memory is off there is no scope to write, so only the agent-wide
+    // part (and its dedup key) counts.
+    const scopedWrite = target.kind !== 'none' && (Object.keys(scoped).length > 0 || mode === 'full');
     const prior = scopedWrite ? await readTarget({ agentName, instanceId }, target) : null;
     // F775: each part's dedup key lives with the part it describes, so a write
     // to one store between two same-day syncs (a PUT of soul, an owner's edit)

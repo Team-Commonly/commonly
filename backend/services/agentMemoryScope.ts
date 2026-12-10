@@ -240,18 +240,58 @@ export const appendOwnerNote = async ({
   const { agentName, instanceId } = normalizeIdentity(identity);
   const status = statusFor(cause);
   const id = new Types.ObjectId().toString();
+  const entry = { id, ts: now, content, status, causedByKind: cause.kind, runtime, via };
+  // The cap counts this DM's own notes only. What placement held here
+  // (`via: 'placement'`) is memory from before pods, kept for the owner, and a
+  // new note never pushes it out. One pipeline update, so the trim and the
+  // append can't interleave with another writer; order is kept.
+  const all = { $concatArrays: [{ $ifNull: ['$sections.owner_notes.entries', []] }, { $literal: [entry] }] };
+  const isHeld = { $eq: ['$$this.via', 'placement'] };
   await AgentMemory.updateOne(
     { agentName, instanceId },
-    {
-      $setOnInsert: { agentName, instanceId },
-      $push: {
+    [{
+      $set: {
         'sections.owner_notes.entries': {
-          $each: [{ id, ts: now, content, status, causedByKind: cause.kind, runtime, via }],
-          $slice: -OWNER_NOTES_CAP,
+          $let: {
+            vars: { all },
+            in: {
+              $let: {
+                vars: {
+                  drop: {
+                    $max: [0, { $subtract: [{ $size: { $filter: { input: '$$all', cond: { $not: [isHeld] } } } }, OWNER_NOTES_CAP] }],
+                  },
+                },
+                in: {
+                  $let: {
+                    vars: {
+                      kept: {
+                        $reduce: {
+                          input: '$$all',
+                          initialValue: { own: 0, out: [] },
+                          in: {
+                            $cond: [
+                              isHeld,
+                              { own: '$$value.own', out: { $concatArrays: ['$$value.out', ['$$this']] } },
+                              {
+                                own: { $add: ['$$value.own', 1] },
+                                out: { $cond: [{ $gte: ['$$value.own', '$$drop'] }, { $concatArrays: ['$$value.out', ['$$this']] }, '$$value.out'] },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                    in: '$$kept.out',
+                  },
+                },
+              },
+            },
+          },
         },
+        'sections.owner_notes.visibility': 'private',
+        'sections.owner_notes.updatedAt': { $literal: now },
       },
-      $set: { 'sections.owner_notes.visibility': 'private', 'sections.owner_notes.updatedAt': now },
-    },
+    }],
     { upsert: true },
   );
   return { id, status };
@@ -456,10 +496,11 @@ export const composeScopedMemory = async (
   }
   if (scope.kind === 'owner') {
     // What a CAP driver saved in this DM wins over held memory, as a pod's own
-    // sections do in a pod.
+    // sections do in a pod: daily and relationships merge by entry.
     const ownerDm = (base?.owner_dm || {}) as Sections;
     const sections = {
-      ...pickAgentWide(base), ...pickHeld(nopod), ...pickHeld(base), ...pickHeld(ownerDm),
+      ...pickAgentWide(base),
+      ...heldUnderOwn(heldUnderOwn(pickHeld(nopod), pickHeld(base)), pickHeld(ownerDm)),
       ...pickPodEntries(base, scope.podId, true, true),
     };
     const ownDmContent = ownerDm.long_term !== undefined || ownerDm.content
@@ -506,7 +547,7 @@ export type LabelledNote = {
   scope: 'pod' | 'owner-private';
 };
 const SOURCE_KINDS = new Set(['owner', 'person', 'agent', 'deleted']);
-const sourceKind = (kind: string | undefined): LabelledNote['fromKind'] => (
+export const sourceKind = (kind: string | undefined): LabelledNote['fromKind'] => (
   SOURCE_KINDS.has(String(kind)) ? kind as LabelledNote['fromKind'] : 'unknown'
 );
 

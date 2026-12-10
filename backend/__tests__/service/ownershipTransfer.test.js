@@ -2395,6 +2395,71 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ANA-room-note-cased' })).toBe(0);
     });
 
+    test('a handover clears the old owner\'s private memory kept under the agent\'s older name too (F775)', async () => {
+      const PodAsset = require('../../models/PodAsset');
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const seat = await agent(ana, 'commonly-bot');
+      const podA = await teamPod(ana, [ana, ben, seat.bot]);
+      const dm = await dmPod(ana, seat.bot);
+      await install(seat, podA, ana);
+      await install(seat, dm, ana);
+      // An install under the older name keeps its memory under that name.
+      await install({ ...seat, name: 'commonly-summarizer' }, podA, ana);
+      await AgentMemory.create({
+        agentName: 'commonly-summarizer', instanceId: 'default',
+        sections: {
+          owner_dm: { long_term: { content: 'ALIAS-DM' } },
+          owner_notes: { visibility: 'private', entries: [{ id: 'a', ts: new Date(), content: 'ALIAS-NOTE', status: 'current', causedByKind: 'owner' }] },
+        },
+      });
+      await PodAsset.create({
+        podId: dm._id, type: 'agent-note', title: 'note', content: 'ALIAS-room-note',
+        metadata: { scope: 'agent', agentName: 'commonly-summarizer', instanceId: 'default' },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: ana._id, causedByKind: 'owner' },
+      });
+      await AgentMemory.updateOne({ agentName: 'commonly-bot', instanceId: 'default' }, {
+        $set: { 'sections.owner_notes': { visibility: 'private', entries: [{ id: 'c', ts: new Date(), content: 'CANON-NOTE', status: 'current' }] } },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+
+      const alias = await AgentMemory.findOne({ agentName: 'commonly-summarizer', instanceId: 'default' }).lean();
+      expect(alias.sections.owner_dm).toBeUndefined();
+      expect(alias.sections.owner_notes).toBeUndefined();
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ALIAS-room-note' })).toBe(0);
+      const canonical = await AgentMemory.findOne({ agentName: 'commonly-bot', instanceId: 'default' }).lean();
+      expect(canonical.sections.owner_notes).toBeUndefined();
+    });
+
+    test('a handover removes the cycles and exchanges the agent logged in the old owner\'s DM, and keeps a shared pod\'s (F775)', async () => {
+      const { ana, ben, seat, podA, dm } = await scene();
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.cycles': {
+            visibility: 'private',
+            entries: [
+              { ts: new Date(), content: 'ANA-DM-cycle', podId: String(dm._id) },
+              { ts: new Date(), content: 'POD-A-cycle', podId: String(podA._id) },
+            ],
+          },
+          'sections.system_exchanges': {
+            visibility: 'private',
+            entries: [
+              { ts: new Date(), kind: 'task-completed', surfacePodId: String(dm._id), surfaceLabel: 'dm', peers: [], takeaway: 'ANA-DM-exchange' },
+              { ts: new Date(), kind: 'task-completed', surfacePodId: String(podA._id), surfaceLabel: 'team', peers: [], takeaway: 'POD-A-exchange' },
+            ],
+          },
+        },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+      expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle']);
+      expect(envelope.sections.system_exchanges.entries.map((entry) => entry.takeaway)).toEqual(['POD-A-exchange']);
+    });
+
     test('a rerun of an accept that already cleared the old owner\'s private notes clears nothing else (F775)', async () => {
       const { clearOwnerPrivateMemory } = require('../../services/agentMemoryAccountDeletion');
       const ana = await person('ana');

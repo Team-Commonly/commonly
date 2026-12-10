@@ -58,7 +58,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Hand Scout to Cy? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs.');
-    expect(dialog).toHaveTextContent('It loses your connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it, except what it saved in your DM with it or outside any pod. That part is deleted.');
+    expect(dialog).toHaveTextContent('It loses your connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it, including what it saved before pods had memory. What it has saved since then, in your DM with it or outside any pod, is deleted.');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Offer it' }));
     await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {
       kind: 'agent', agentName: 'claude', instanceId: 'default', toUserId: CY.id,
@@ -304,7 +304,7 @@ describe('handing an agent or a pod to someone (F659)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Offer it' }));
       const dialog = await screen.findByRole('alertdialog');
       expect(dialog).toHaveTextContent("Hand Scout to Cy? Once they accept, it runs on their account. If it runs on its owner's computer, it stops until they connect it from theirs.");
-      expect(dialog).toHaveTextContent("It loses its owner's connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it, except what it saved in its owner's DM with it or outside any pod. That part is deleted.");
+      expect(dialog).toHaveTextContent("It loses its owner's connectors and keys, and its DMs end, except the ones with Cy. Its memory goes with it, including what it saved before pods had memory. What it has saved since then, in its owner's DM with it or outside any pod, is deleted.");
       expect(dialog).not.toHaveTextContent('your');
       fireEvent.click(within(dialog).getByRole('button', { name: 'Offer it' }));
       await waitFor(() => expect(client.post).toHaveBeenCalledWith('/api/ownership-transfers', {

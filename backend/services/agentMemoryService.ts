@@ -764,6 +764,10 @@ export async function appendSystemExchange(
   if (!surfacePodId || typeof surfacePodId !== 'string') {
     return null;
   }
+  // F775: an exchange surfaced in a pod is read only in that pod, so a pod
+  // being deleted refuses it, as appendCycle does. One that passed this check
+  // is taken by the delete cascade's next pass.
+  await refuseIfPodClosed(surfacePodId);
 
   const entry: ISystemExchangeEntry = {
     ts,

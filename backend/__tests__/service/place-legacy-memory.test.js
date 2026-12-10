@@ -19,10 +19,10 @@ const {
   PlacementRefused, readOnlyDb, ReadOnlyViolation, run,
 } = require('../../scripts/place-legacy-memory');
 const {
-  composeScopedMemory, loadPodForMemory, podLocalNotesAllowed, scopeForPod,
+  appendOwnerNote, composeScopedMemory, loadPodForMemory, podLocalNotesAllowed, scopeForPod,
 } = require('../../services/agentMemoryScope');
 const { deleteAgentNotesFor } = require('../../services/agentMemoryAccountDeletion');
-const { MEMORY_HISTORY_CAP } = require('../../models/AgentMemory');
+const { MEMORY_HISTORY_CAP, OWNER_NOTES_CAP } = require('../../models/AgentMemory');
 
 const COLLECTIONS = ['agentmemories', 'agentinstallations', 'agentruns', 'podassets', 'pods', 'users'];
 const iso = (s) => new Date(s);
@@ -185,6 +185,12 @@ describe('place-legacy-memory', () => {
     }
   });
 
+  it('the all-identities table doesn\'t claim one pod means placeable: a one-pod identity can still be held', async () => {
+    const printed = formatReport(await buildReport(readOnlyDb(db)));
+    expect(printed).toMatch(/^notes, all identities:$/m);
+    expect(printed).not.toMatch(/one pod = placeable/);
+  });
+
   it('leaves every collection byte-identical', async () => {
     const before = await hashAll();
     await buildReport(readOnlyDb(db));
@@ -304,6 +310,39 @@ describe('place-legacy-memory', () => {
       const again = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
       expect(again.envelopesPlaced).toBe(0);
       expect(await hashAll()).toBe(afterFirst);
+    });
+
+    it('held notes past the owner-notes cap all stay when the owner\'s DM saves a note, and the DM reads them', async () => {
+      const days = OWNER_NOTES_CAP + 10;
+      const daily = Array.from({ length: days }, (_, i) => ({
+        date: new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10), content: `SECRET-held-day-${i}`,
+      }));
+      await db.collection('agentmemories').updateOne({ agentName: 'multi' }, { $set: { 'sections.daily': daily } });
+      const { out, sha } = await exportTo();
+      await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      const held = (await multi()).sections.owner_notes.entries.filter((entry) => entry.via === 'placement');
+      expect(held.length).toBeGreaterThan(OWNER_NOTES_CAP);
+
+      const identity = { agentName: 'multi', instanceId: 'm1' };
+      await appendOwnerNote({ identity, content: 'saved in the DM', cause: { kind: 'owner', userId: null }, runtime: 'native', via: 'native-tool' });
+      const read = await composeScopedMemory(identity, { kind: 'owner', podId: null, noPodOnly: false });
+      const contents = read.ownerNotes.map((entry) => entry.content);
+      expect(contents).toEqual(expect.arrayContaining([...held.map((entry) => entry.content), 'saved in the DM']));
+      expect(contents).toHaveLength(held.length + 1);
+    });
+
+    it('the owner-notes cap still drops the DM\'s own oldest note, keeps held ones in place, and keeps order', async () => {
+      const own = (i) => ({ id: `o${i}`, ts: new Date(), content: `own-${i}`, status: 'current', causedByKind: 'owner' });
+      const heldNote = (i) => ({ id: `h${i}`, ts: new Date(), content: `held-${i}`, status: 'pending', causedByKind: 'unknown', via: 'placement' });
+      const entries = [own(0), heldNote(0), ...Array.from({ length: OWNER_NOTES_CAP - 1 }, (_, i) => own(i + 1)), heldNote(1)];
+      await db.collection('agentmemories').insertOne({ agentName: 'capped', instanceId: 'default', sections: { owner_notes: { visibility: 'private', entries } } });
+      await appendOwnerNote({
+        identity: { agentName: 'capped', instanceId: 'default' }, content: 'own-new', cause: { kind: 'owner', userId: null }, runtime: 'native', via: 'native-tool',
+      });
+      const after = (await db.collection('agentmemories').findOne({ agentName: 'capped' })).sections.owner_notes.entries.map((entry) => entry.content);
+      expect(after.filter((text) => text.startsWith('own-'))).toHaveLength(OWNER_NOTES_CAP);
+      expect(after.slice(0, 2)).toEqual(['held-0', 'own-1']);
+      expect(after.slice(-2)).toEqual(['held-1', 'own-new']);
     });
 
     it('apply prints aggregates only', async () => {

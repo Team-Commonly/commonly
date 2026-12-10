@@ -382,7 +382,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   agent-room whose only person is them, so the sections a driver saved there
   before rows named the person go too) and every pending note they caused anywhere,
   and turns a confirmed note they caused into one from "a deleted account",
-  their id removed from it, its history and its writers. When they are an
+  their id removed from it, its history and its writers. Only confirmed notes
+  are turned: a pending note a turn adds between the delete and that update
+  keeps their id, so the next round deletes it. When they are an
   agent's sole owner by its install rows, it clears the agent's owner-private
   memory (`owner_notes`, `owner_dm`, `nopod`, and the cycles it saved with no
   pod, `noPod: true`). What placement held in `owner_notes` (`via:

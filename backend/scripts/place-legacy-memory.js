@@ -515,7 +515,7 @@ const formatReport = (report) => {
     });
   };
   table('notes, identities in 2+ pods:', report.notesTwoOrMorePods);
-  table('notes, all identities (one pod = placeable, no pod = left over):', report.notesAll);
+  table('notes, all identities:', report.notesAll);
   lines.push('notes held for the owner although a pod was in view:');
   HELD_REASONS.forEach((reason) => lines.push(`  held, ${HELD_LABELS[reason]}: ${report.held[reason]}`));
   return lines.join('\n');

@@ -339,16 +339,16 @@ const V2AgentMemory: React.FC = () => {
     return () => { cancelled = true; };
   }, [agentName, instanceId]);
 
-  // Which agent the page shows now, and the newest reload. A reload or a
-  // delete that answers after the page moved to another agent, or after a
-  // newer reload started, changes nothing.
-  const shownAgent = useRef('');
-  const latestReload = useRef(0);
+  // This visit to an agent's page, and its newest reload. A reload or a
+  // delete that answers after the page moved to another agent (or away and
+  // back), or after a newer reload in this visit started, changes nothing.
+  // A late answer from an earlier visit never counts as a reload of this one.
+  const visit = useRef<{ latestReload: number }>({ latestReload: 0 });
   const agentKey = `${agentName}:${instanceId || 'default'}`;
 
   useEffect(() => {
     let cancelled = false;
-    shownAgent.current = agentKey;
+    visit.current = { latestReload: 0 };
     setState('loading');
     axios
       .get<MemoryIndex>(`/api/agent-memory/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId || 'default')}`)
@@ -366,15 +366,16 @@ const V2AgentMemory: React.FC = () => {
   const memoryBase = `/api/agent-memory/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId || 'default')}`;
   const [deleteFailed, setDeleteFailed] = useState(false);
   const deleteThenReload = (url: string) => {
-    const forAgent = agentKey;
-    const stillHere = () => shownAgent.current === forAgent;
+    const thisVisit = visit.current;
+    const stillHere = () => visit.current === thisVisit;
     setDeleteFailed(false);
     axios.delete(url)
       .then(() => {
-        latestReload.current += 1;
-        const reload = latestReload.current;
+        if (!stillHere()) return undefined;
+        thisVisit.latestReload += 1;
+        const reload = thisVisit.latestReload;
         return axios.get<MemoryIndex>(memoryBase).then((res) => {
-          if (stillHere() && reload === latestReload.current) setIndex(res.data);
+          if (stillHere() && reload === thisVisit.latestReload) setIndex(res.data);
         });
       })
       .catch(() => { if (stillHere()) setDeleteFailed(true); });
@@ -410,14 +411,14 @@ const V2AgentMemory: React.FC = () => {
   // it can't be undone, and the list may show only a count, or only the notes
   // a search matched, while the delete takes all of them.
   const { confirm, dialog: confirmDialog } = useV2Confirm(`${agentName}:${instanceId}`);
+  // The delete always takes the pod's cycles and exchanges with its notes,
+  // whether or not the row shows saved sections, so the confirm always says
+  // it deletes everything the agent saved there.
   const askDeletePodNotes = async (row: PodNotesRow) => {
-    const everything = Boolean(row.sections);
-    const key = everything
-      ? (row.name ? 'confirmEverything' : 'confirmEverythingElsewhere')
-      : (row.name ? 'confirmAll' : 'confirmAllElsewhere');
+    const key = row.name ? 'confirmEverything' : 'confirmEverythingElsewhere';
     const confirmed = await confirm({
       message: t(`agentProfile.memory.pods.${key}`, { name: agentLabel, pod: row.name || '' }),
-      confirmLabel: t(everything ? 'agentProfile.memory.pods.deleteEverythingAction' : 'agentProfile.memory.pods.deleteAll'),
+      confirmLabel: t('agentProfile.memory.pods.deleteEverythingAction'),
     });
     if (confirmed) deletePodNotes(row);
   };

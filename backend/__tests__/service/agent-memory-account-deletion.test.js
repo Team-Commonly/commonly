@@ -66,6 +66,24 @@ describe('account deletion and agent notes', () => {
     expect(JSON.stringify(await PodAsset.find({}).sort({ _id: 1 }).lean())).toBe(snapshot);
   });
 
+  it('row 14: a pending note Ben causes while a round runs keeps his id, and the next round deletes it', async () => {
+    const realUpdateMany = PodAsset.updateMany.bind(PodAsset);
+    let late = false;
+    const spy = jest.spyOn(PodAsset, 'updateMany').mockImplementation((filter, ...rest) => {
+      // A turn Ben started lands its pending note just before the round anonymizes his notes.
+      if (!late && filter && filter['note.causedBy']) {
+        late = true;
+        return note(shared._id, 'ben late pending', { kind: 'person', userId: String(ben._id) })
+          .then(() => realUpdateMany(filter, ...rest));
+      }
+      return realUpdateMany(filter, ...rest);
+    });
+    try { await deleteAgentNotesFor(String(ben._id)); } finally { spy.mockRestore(); }
+    expect(late).toBe(true);
+    await deleteAgentNotesFor(String(ben._id));
+    expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ben late pending' })).toBe(0);
+  });
+
   it('row 15: the sole owner\'s deletion clears owner_notes; a shared identity\'s stay', async () => {
     await appendOwnerNote({ identity: AGENT, content: 'ana private', cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'native-tool' });
     await AgentMemory.updateOne({ agentName: 'keeper' }, { $set: {

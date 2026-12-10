@@ -34,7 +34,8 @@ export const capTargetFor = (scope: MemoryScope): CapTarget => {
   if (scope.noPodOnly) return { kind: 'nopod' };
   // The owner's own DM. Never the held sections: §A10 reads those as the
   // identity's only pod's, so a note kept there would reach that pod once the
-  // DM is gone.
+  // DM is gone. The envelope is an owner scope with no pod, which CAP refuses
+  // (`agent_not_installed`), so a CAP write never targets it.
   return scope.podId ? { kind: 'ownerdm' } : { kind: 'envelope' };
 };
 

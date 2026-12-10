@@ -112,8 +112,10 @@ const someoneElseInstalled = async (identity: Identity, userId: string): Promise
  * history when an account goes, so the rooms still list them). A room with
  * anyone else who isn't a bot isn't theirs alone, and keeps its rows.
  */
-const theirOwnAgentRooms = async (person: Types.ObjectId): Promise<Types.ObjectId[]> => {
-  const rooms = await Pod.find({ type: 'agent-room', members: person }).select('_id members').lean() as
+const theirOwnAgentRooms = async (person: Types.ObjectId, among?: string[]): Promise<Types.ObjectId[]> => {
+  const rooms = await Pod.find({
+    type: 'agent-room', members: person, ...(among ? { _id: { $in: among } } : {}),
+  }).select('_id members').lean() as
     Array<{ _id: Types.ObjectId; members?: unknown[] }>;
   const others = [...new Set(rooms.flatMap((room) => (room.members || []).map(String)))]
     .filter((id) => id !== String(person) && Types.ObjectId.isValid(id));
@@ -122,6 +124,35 @@ const theirOwnAgentRooms = async (person: Types.ObjectId): Promise<Types.ObjectI
   return rooms
     .filter((room) => !(room.members || []).some((member) => people.has(String(member))))
     .map((room) => room._id);
+};
+
+/**
+ * The cycles and exchanges an identity logged in this person's own rooms
+ * with it, under each of its names. A handover clears them with the rest of
+ * the last owner's private memory: account deletion gets the same result by
+ * deleting the room. The rooms come from the pods the records name, so a
+ * room the agent has already left is still found. Idempotent.
+ */
+export const clearRoomLogsOf = async (agentNames: string[], instanceId: string, userId: string): Promise<void> => {
+  if (!Types.ObjectId.isValid(userId) || !agentNames.length) return;
+  const records = { agentName: { $in: agentNames.map((name) => String(name).toLowerCase()) }, instanceId: instanceId || 'default' };
+  const found = await AgentMemory.find(records).collation(IDENTITY_COLLATION)
+    .select('sections.cycles.entries.podId sections.system_exchanges.entries.surfacePodId').lean() as
+    Array<{ sections?: { cycles?: { entries?: Array<{ podId?: unknown }> }; system_exchanges?: { entries?: Array<{ surfacePodId?: unknown }> } } }>;
+  const named = [...new Set(found.flatMap((record) => [
+    ...(record.sections?.cycles?.entries || []).map((entry) => entry.podId),
+    ...(record.sections?.system_exchanges?.entries || []).map((entry) => entry.surfacePodId),
+  ]).filter(Boolean).map(String))].filter((id) => Types.ObjectId.isValid(id));
+  if (!named.length) return;
+  const rooms = (await theirOwnAgentRooms(new Types.ObjectId(userId), named)).map(String);
+  if (!rooms.length) return;
+  // Pod ids are stored as strings on both entries.
+  await AgentMemory.updateMany(records, {
+    $pull: {
+      'sections.cycles.entries': { podId: { $in: rooms } },
+      'sections.system_exchanges.entries': { surfacePodId: { $in: rooms } },
+    },
+  }).collation(IDENTITY_COLLATION);
 };
 
 export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
@@ -139,8 +170,10 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
     { $set: { 'note.history.$[entry].by': null } },
     { arrayFilters: [{ 'entry.by': person }] },
   );
+  // Confirmed notes only: a pending note a turn adds after the delete above
+  // keeps their id, so the next round's delete still finds it.
   await PodAsset.updateMany(
-    { ...NOTE, 'note.causedBy': person },
+    { ...NOTE, 'note.causedBy': person, 'note.status': 'current' },
     { $set: { 'note.causedBy': null, 'note.causedByKind': 'deleted' }, $pull: { writers: person } },
   );
 

@@ -69,7 +69,7 @@ import type {
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
-import { clearOwnerPrivateMemory } from './agentMemoryAccountDeletion';
+import { clearOwnerPrivateMemory, clearRoomLogsOf } from './agentMemoryAccountDeletion';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transfers = require('../repositories/ownershipTransferRepository');
@@ -1033,17 +1033,26 @@ const acceptAgent = async (transfer: Transfer) => {
       // F775: the last owner's private memory doesn't move with the agent
       // (ADR-003 §A9): the new owner's DM and memory screen read owner-private
       // memory by current ownership. The same set their account deletion
-      // clears, plus the notes kept in their own DM with it. Counts nothing.
+      // clears, plus the notes, cycles and exchanges kept in their own DM with
+      // it. Under every name the agent's rows go by, since an install under an
+      // older name keeps its memory under that name and moves with the rest.
+      // Counts nothing.
       ['ownerPrivateMemoryCleared', async () => {
-        await clearOwnerPrivateMemory({ agentName: name, instanceId: instance });
+        const names = AgentIdentityService.identityNames(name);
+        // eslint-disable-next-line no-restricted-syntax
+        for (const known of names) {
+          // eslint-disable-next-line no-await-in-loop
+          await clearOwnerPrivateMemory({ agentName: known, instanceId: instance });
+        }
         // Never query `dmPersonId: null`: Mongo matches a missing field to null,
         // which is every pod note this agent has.
         if (from && Types.ObjectId.isValid(String(from))) {
+          await clearRoomLogsOf(names, instance, String(from));
           // Matched as install rows match an identity: placement and a
           // native append keep the instance id's case as they found it.
           await PodAsset.deleteMany({
             type: 'agent-note',
-            'metadata.agentName': String(name).toLowerCase(),
+            'metadata.agentName': { $in: names.map((known: string) => String(known).toLowerCase()) },
             'metadata.instanceId': instance || 'default',
             'note.dmPersonId': new Types.ObjectId(String(from)),
           }).collation(IDENTITY_COLLATION);

@@ -19,6 +19,8 @@ const PodAssetService = require('../services/podAssetService');
 // eslint-disable-next-line global-require
 const { memberOrAgentFilter, hideNotesUnlessAllowed } = require('../services/podMemorySearchService');
 // eslint-disable-next-line global-require
+const { IDENTITY_COLLATION } = require('../services/agentInstallationIdentity');
+// eslint-disable-next-line global-require
 const { acquirePod, acquireUserAll, IN_PROGRESS_CODE } = require('../services/indexRebuildGuard');
 
 interface AuthReq {
@@ -221,7 +223,12 @@ router.get('/pods/:podId/assets/:assetId', auth, async (req: AuthReq, res: Res) 
       { _id: assetId, podId },
       memberOrAgentFilter(null, user?.isBot ? user : null),
     ), pod);
-    const asset = await PodAsset.findOne(query).lean() as Record<string, unknown> & { _id: { toString: () => string } } | null;
+    // A bot's instance id is matched as install rows match it: notes keep the
+    // id's case as the runtime gave it, and the filter lowercases it. Its
+    // agent name is still required; the query's other values are ids and enums.
+    const found = PodAsset.findOne(query);
+    const asset = await (user?.isBot ? found.collation(IDENTITY_COLLATION) : found).lean() as
+      Record<string, unknown> & { _id: { toString: () => string } } | null;
     if (!asset) return res.status(404).json({ error: 'Asset not found' });
     res.json({ id: asset._id.toString(), title: asset.title, type: asset.type, content: asset.content, tags: asset.tags || [], source: asset.sourceRef, createdAt: asset.createdAt, updatedAt: asset.updatedAt });
   } catch (error) {

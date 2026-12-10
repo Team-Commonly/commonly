@@ -101,9 +101,10 @@ describe('notes by pod', () => {
     fireEvent.click(within(screen.getByText('Old project').closest('.v2m-pod')).getByRole('button', { name: 'Delete all' }));
     // A pod's notes go only after the owner confirms, in the app's own dialog.
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog).toHaveTextContent('Delete all of maya\'s notes in "Old project"? This cannot be undone.');
+    // The delete takes what it remembers about the pod too, so the confirm says so even for a row of notes only.
+    expect(dialog).toHaveTextContent('Delete everything maya saved in "Old project"? That\'s its notes there and what it remembers about the pod. This cannot be undone.');
     expect(axios.delete).not.toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_OUT}/notes`);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete all' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete everything' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_OUT}/notes`));
   });
 
@@ -130,8 +131,8 @@ describe('notes by pod', () => {
     const row = (await screen.findByText('Launch room')).closest('.v2m-pod');
     fireEvent.click(within(row).getByRole('button', { name: 'Delete all' }));
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog).toHaveTextContent('Delete all of maya\'s notes in "Launch room"? This cannot be undone.');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete all' }));
+    expect(dialog).toHaveTextContent('Delete everything maya saved in "Launch room"? That\'s its notes there and what it remembers about the pod. This cannot be undone.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete everything' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_IN}/notes`));
   });
 
@@ -271,6 +272,48 @@ describe('notes by pod', () => {
     expect(screen.queryByText('Ship on Friday')).toBeNull();
     expect(screen.queryByText('Use the blue logo')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a late delete from the previous agent doesn\'t drop the next agent\'s reload after its own delete', async () => {
+    const { useNavigate } = jest.requireActual('react-router-dom');
+    const GoToNova = () => {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/v2/agents/nova/default/memory')}>go to nova</button>;
+    };
+    const novaWith = (notes) => ({ ...index('owner'), podNotes: [{ ...index('owner').podNotes[0], notes }], ownerNotes: [], fromBefore: { notes: [] } });
+    const kept = { id: 'v2', text: 'Nova kept note', date: null, status: 'confirmed', fromKind: 'owner' };
+    const gone = { id: 'v1', text: 'Nova deleted note', date: null, status: 'confirmed', fromKind: 'owner' };
+    let novaReads = 0;
+    let finishNovaReload;
+    let finishMayaDelete;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/agent-memory/maya/default') return Promise.resolve({ data: index('owner') });
+      if (url === '/api/agent-memory/nova/default') {
+        novaReads += 1;
+        if (novaReads === 1) return Promise.resolve({ data: novaWith([gone, kept]) });
+        return new Promise((resolve) => { finishNovaReload = () => resolve({ data: novaWith([kept]) }); });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    axios.delete.mockImplementationOnce(() => new Promise((resolve) => { finishMayaDelete = () => resolve({ data: { ok: true } }); }))
+      .mockImplementationOnce(() => Promise.resolve({ data: { ok: true } }));
+    render(
+      <MemoryRouter initialEntries={['/v2/agents/maya/default/memory']}>
+        <Routes>
+          <Route path="/v2/agents/:agentName/:instanceId/memory" element={<><V2AgentMemory /><GoToNova /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(within((await screen.findByText('Ship on Friday')).closest('li')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(finishMayaDelete).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'go to nova' }));
+    fireEvent.click(within((await screen.findByText('Nova deleted note')).closest('li')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(finishNovaReload).toBeDefined());
+    // Maya's delete answers while nova's reload is still out.
+    await act(async () => { finishMayaDelete(); });
+    await act(async () => { finishNovaReload(); });
+    await waitFor(() => expect(screen.queryByText('Nova deleted note')).toBeNull());
+    expect(screen.getByText('Nova kept note')).toBeInTheDocument();
   });
 
   it('says so when a delete fails', async () => {

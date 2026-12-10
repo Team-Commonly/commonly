@@ -117,7 +117,7 @@ export interface IOwnerNoteEntry {
 }
 
 export interface IOwnerNotesSection {
-  entries: IOwnerNoteEntry[];        // oldest first; capped at OWNER_NOTES_CAP
+  entries: IOwnerNoteEntry[];        // oldest first; the DM's own notes capped at OWNER_NOTES_CAP, placement's (`via: 'placement'`) never trimmed
   visibility: 'private';
   updatedAt: Date;
 }
