@@ -43,8 +43,9 @@ const AgentMemory = require('../models/AgentMemory');
 const {
   buildMemoryDigestBundle,
 } = require('./agentMemoryService');
+// Called through the module, not destructured, so a test can make the lookup fail.
 // eslint-disable-next-line global-require
-const { digestSnapshotFor } = require('./agentMemoryScope');
+const agentMemoryScope = require('./agentMemoryScope');
 
 // At the 10–30 minute heartbeat cadence, cycles' 40-entry retention window
 // represents roughly 7–20 hours of normal activity. A day-old cursor is not
@@ -3203,8 +3204,8 @@ class AgentEventService {
     const wakeCandidates = await AgentEvent.find(wakeQuery)
       .sort({ createdAt: 1 })
       .limit(carriedOnly ? 50 : limit)
-      .select({ _id: 1 })
-      .lean() as Array<{ _id: unknown }>;
+      .select({ _id: 1, podId: 1 })
+      .lean() as Array<{ _id: unknown; podId?: unknown }>;
     // Digest rows are only claimed alongside a wake in the same pod.
     // A full wake page still needs to tell the driver about unread ambient
     // context. Probe one digest on full pages and reserve its slot only when
@@ -3215,7 +3216,7 @@ class AgentEventService {
     // carries them settles everything up to this snapshot when it is consumed.
     const digestSlots = limit - wakeCandidates.length || 1;
     const digestSnapshotAt = new Date();
-    let digestCandidates: Array<{ _id: unknown }> = [];
+    let digestCandidates: Array<{ _id: unknown; podId?: unknown }> = [];
     if (carriedOnly) {
       // Only the carried digest rows, and only beside a carried wake: no new
       // context is claimed for a turn that can't take it.
@@ -3223,16 +3224,16 @@ class AgentEventService {
         ? await AgentEvent.find({ ...query, _id: { $in: carriedOnly }, deliveryMode: 'digest' })
           .sort({ createdAt: -1 })
           .limit(50)
-          .select({ _id: 1 })
-          .lean() as Array<{ _id: unknown }>
+          .select({ _id: 1, podId: 1 })
+          .lean() as Array<{ _id: unknown; podId?: unknown }>
         : [];
     } else {
       digestCandidates = onePod && wakeCandidates.length > 0 && digestSlots > 0
         ? await AgentEvent.find({ ...batchQuery, deliveryMode: 'digest', createdAt: { $lte: digestSnapshotAt } })
           .sort({ createdAt: -1 })
           .limit(digestSlots)
-          .select({ _id: 1 })
-          .lean() as Array<{ _id: unknown }>
+          .select({ _id: 1, podId: 1 })
+          .lean() as Array<{ _id: unknown; podId?: unknown }>
         : [];
       if (limit > 1 && wakeCandidates.length === limit && digestCandidates.length > 0) wakeCandidates.pop();
     }
@@ -3271,13 +3272,19 @@ class AgentEventService {
     // A pod where notes are off (public or listed), or an event with no pod,
     // gets only the revision.
     const digestByPod = new Map<string, ReturnType<typeof buildMemoryDigestBundle>>();
+    // Pods whose scoped lookup failed: their events show no exchanges, so
+    // they're claimed with no revision and their ack advances nothing.
+    const failedDigestPods = new Set<string>();
     const digestFor = async (podId: unknown) => {
       const key = podId ? String(podId) : '';
       if (!digestByPod.has(key)) {
         const snapshot = key
-          ? await digestSnapshotFor({ agentName: safeAgentName, instanceId: safeInstanceId }, key, memoryDoc as any)
+          ? await agentMemoryScope.digestSnapshotFor(
+            { agentName: safeAgentName, instanceId: safeInstanceId }, key, memoryDoc as any,
+          )
             .catch((err: Error) => {
               console.warn('[agent-event] scoped digest skipped:', err.name || 'Error');
+              failedDigestPods.add(key);
               return { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
             })
           : { revision: memoryDoc?.revision, lastSeenRevision: memoryDoc?.lastSeenRevision, sections: {} };
@@ -3285,6 +3292,13 @@ class AgentEventService {
       }
       return digestByPod.get(key)!;
     };
+
+    // Build each candidate pod's digest before the claim, so a pod whose
+    // scoped lookup failed is claimed with no revision: its events showed no
+    // exchanges, and the ack only advances a checkpoint to a number. A later
+    // claim in that pod then still delivers what this one left out.
+    await Promise.all([...new Set(candidates.map((candidate) => (candidate.podId ? String(candidate.podId) : '')))]
+      .map((key) => digestFor(key)));
 
     const claimed: EventDoc[] = [];
     for (const [index, candidate] of candidates.entries()) {
@@ -3315,7 +3329,8 @@ class AgentEventService {
         {
           $set: {
             status: 'delivered',
-            memoryRevisionAtDelivery: currentRevision,
+            memoryRevisionAtDelivery: failedDigestPods.has(candidate.podId ? String(candidate.podId) : '')
+              ? null : currentRevision,
             deliveredAt: new Date(),
             // D6: this claim's identity. A requeue clears it, so the child
             // this delivery belongs to is the only one whose ack can land.

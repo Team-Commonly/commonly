@@ -1179,7 +1179,7 @@ interface DispatchContext {
 export const memoryCueFor = (scope: MemoryScope | undefined, memoryToolsConfigured: boolean): string => {
   if (!memoryToolsConfigured) return '';
   if (!scope || scope.kind === 'none') {
-    return '[Memory] Notes are off in this pod because it is public or listed: nothing you read or save here is kept.';
+    return '[Memory] Your notes are off in this pod because it is public or listed, so you can\'t read or save notes here.';
   }
   if (scope.kind === 'owner') {
     return '[Memory] This is your owner\'s own DM with you. Notes you save here are read only here.';

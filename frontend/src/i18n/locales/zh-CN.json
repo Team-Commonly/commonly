@@ -2938,6 +2938,11 @@
         "delete": "删除",
         "deleteAll": "全部删除",
         "deleteEverything": "删除全部已保存内容",
+        "deleteEverythingAction": "删除全部已保存内容",
+        "confirmEverything": "删除 {{name}} 在「{{pod}}」里保存的全部内容？包括它在这个 Pod 里的笔记，以及它对这个 Pod 的记忆。此操作无法撤销。",
+        "confirmEverythingElsewhere": "删除 {{name}} 在你不在的 Pod 里保存的全部内容？包括它在该 Pod 里的笔记，以及它对该 Pod 的记忆。此操作无法撤销。",
+        "confirmAll": "删除 {{name}} 在「{{pod}}」里的全部笔记？此操作无法撤销。",
+        "confirmAllElsewhere": "删除 {{name}} 在你不在的 Pod 里的全部笔记？此操作无法撤销。",
         "deleteFailed": "删除失败，请重试。"
       }
     },

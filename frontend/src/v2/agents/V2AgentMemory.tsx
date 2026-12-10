@@ -8,6 +8,7 @@ import { AGENT_MEMORY_EDITOR_ID } from './V2AgentPolicy';
 import { useTalkToAgent } from './useTalkToAgent';
 import { localizeRelativeTime } from '../utils/localizeRelativeTime';
 import { AgentConnection, connectionLabel, fetchOwnedConnection } from '../utils/agentConnection';
+import { useV2Confirm } from '../hooks/useV2Confirm';
 import '../primitives/primitives.css';
 import './V2AgentMemory.css';
 
@@ -389,6 +390,22 @@ const V2AgentMemory: React.FC = () => {
     ? t('agentProfile.memory.private', { name: agentLabel })
     : t('agentProfile.memory.loadFailed');
 
+  // Deleting a pod's notes, or everything the agent saved there, asks first:
+  // it can't be undone, and the list may show only a count, or only the notes
+  // a search matched, while the delete takes all of them.
+  const { confirm, dialog: confirmDialog } = useV2Confirm(`${agentName}:${instanceId}`);
+  const askDeletePodNotes = async (row: PodNotesRow) => {
+    const everything = Boolean(row.sections);
+    const key = everything
+      ? (row.name ? 'confirmEverything' : 'confirmEverythingElsewhere')
+      : (row.name ? 'confirmAll' : 'confirmAllElsewhere');
+    const confirmed = await confirm({
+      message: t(`agentProfile.memory.pods.${key}`, { name: agentLabel, pod: row.name || '' }),
+      confirmLabel: t(everything ? 'agentProfile.memory.pods.deleteEverythingAction' : 'agentProfile.memory.pods.deleteAll'),
+    });
+    if (confirmed) deletePodNotes(row);
+  };
+
   const tabs = (
     <nav className="v2p-seg" aria-label={t('agentSettings.tabs')}>
       <button type="button" onClick={() => navigate(profileHref)}>{t('agentSettings.profile')}</button>
@@ -561,7 +578,7 @@ const V2AgentMemory: React.FC = () => {
                   </details>
                 );
               })}
-              <PodMemory index={podIndex} onDeleteNote={deleteNote} onDeletePod={deletePodNotes} />
+              <PodMemory index={podIndex} onDeleteNote={deleteNote} onDeletePod={askDeletePodNotes} />
               {deleteFailed && (
                 <p className="v2m-state" role="alert">{t('agentProfile.memory.pods.deleteFailed')}</p>
               )}
@@ -570,6 +587,7 @@ const V2AgentMemory: React.FC = () => {
         );
       })()}
       </div>
+      {confirmDialog}
     </main>
   );
 };

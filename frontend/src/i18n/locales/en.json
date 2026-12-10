@@ -2963,6 +2963,11 @@
         "delete": "Delete",
         "deleteAll": "Delete all",
         "deleteEverything": "Delete everything it saved here",
+        "deleteEverythingAction": "Delete everything",
+        "confirmEverything": "Delete everything {{name}} saved in \"{{pod}}\"? That's its notes there and what it remembers about the pod. This cannot be undone.",
+        "confirmEverythingElsewhere": "Delete everything {{name}} saved in a pod you're not in? That's its notes there and what it remembers about the pod. This cannot be undone.",
+        "confirmAll": "Delete all of {{name}}'s notes in \"{{pod}}\"? This cannot be undone.",
+        "confirmAllElsewhere": "Delete all of {{name}}'s notes in a pod you're not in? This cannot be undone.",
         "deleteFailed": "Couldn't delete that. Try again."
       }
     },

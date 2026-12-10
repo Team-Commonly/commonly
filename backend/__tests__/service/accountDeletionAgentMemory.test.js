@@ -561,6 +561,41 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       await expectOwnerPrivateGone();
     });
 
+    test('go with the account when their last pod was deleted before they asked, from the installer ledger', async () => {
+      const { ada, workspace } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // The pod goes first, and its install rows with it, so the receipt finds nothing they own.
+      await Pod.deleteOne({ _id: workspace._id });
+      await AgentInstallation.deleteMany({ podId: workspace._id });
+
+      await deleteAccount(ada);
+
+      expect((await AccountDeletion.findById(ada._id).lean()).ownedIdentities).toEqual([]);
+      await expectOwnerPrivateGone();
+    });
+
+    test('a sole owner by install rows loses them though the ledger names someone else, as a DM opener would be', async () => {
+      const ada = await person();
+      const ben = await person();
+      const agent = await bot('scout');
+      // A pod Ben works in too, so it outlives Ada's deletion with her (paused) row in it.
+      const team = await pod(ada, [ada, ben, agent]);
+      await say(team, ben, 'ben was here');
+      await install('scout', team, ada);
+      await memory('scout', cycleIn(team));
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // A DM room names whoever opened it as installer, so the ledger names Bob; the room and its row are gone.
+      const bob = await person();
+      await recordInstaller('scout', 'default', bob._id, team._id);
+
+      await deleteAccount(ada);
+
+      expect(await Pod.findById(team._id)).not.toBeNull();
+      await expectOwnerPrivateGone();
+    });
+
     test('an identity someone else has since installed keeps them', async () => {
       const { ada } = await alone();
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);

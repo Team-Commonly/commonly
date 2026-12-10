@@ -2,9 +2,10 @@
 // F775 (ADR-003 amendment): the owner's Memory page groups notes by where they
 // live, shows a pod the viewer isn't in only as a count, and only the owner deletes.
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import V2AgentMemory, { filterIndex } from '../agents/V2AgentMemory';
+import i18n from '../../i18n';
 
 jest.mock('axios', () => {
   const mock = {
@@ -83,6 +84,51 @@ describe('notes by pod', () => {
     fireEvent.click(within(note).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith('/api/agent-memory/maya/default/notes/n1'));
     fireEvent.click(screen.getByRole('button', { name: 'Delete all' }));
+    // A pod's notes go only after the owner confirms, in the app's own dialog.
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Delete all of maya\'s notes in "Old project"? This cannot be undone.');
+    expect(axios.delete).not.toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_OUT}/notes`);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete all' }));
+    await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_OUT}/notes`));
+  });
+
+  it('in Chinese, the confirm names the pod and says it cannot be undone', async () => {
+    const memory = index('owner');
+    memory.podNotes[1] = { ...memory.podNotes[1], sections: true };
+    respond(memory);
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: '删除全部已保存内容' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent('删除 maya 在「Old project」里保存的全部内容？包括它在这个 Pod 里的笔记，以及它对这个 Pod 的记忆。此操作无法撤销。');
+      expect(within(dialog).getByRole('button', { name: '删除全部已保存内容' })).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
+  it('cancelling the confirm deletes nothing', async () => {
+    respond(index('owner'));
+    axios.delete.mockResolvedValue({ data: { ok: true } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete all' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(axios.delete).not.toHaveBeenCalled();
+  });
+
+  it('for a pod the owner is not in, the confirm says so instead of naming it', async () => {
+    const memory = index('owner');
+    memory.podNotes[1] = { ...memory.podNotes[1], name: null, sections: true };
+    respond(memory);
+    axios.delete.mockResolvedValue({ data: { ok: true } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete everything it saved here' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent("Delete everything maya saved in a pod you're not in? That's its notes there and what it remembers about the pod. This cannot be undone.");
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete everything' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_OUT}/notes`));
   });
 
@@ -115,6 +161,9 @@ describe('notes by pod', () => {
     expect(screen.getByText('2026-12-01')).toBeInTheDocument();
     expect(screen.queryByText('No memory recorded yet.')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Delete everything it saved here' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Delete everything maya saved in "Driver room"? That\'s its notes there and what it remembers about the pod. This cannot be undone.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete everything' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${SECTIONS_POD}/notes`));
   });
 

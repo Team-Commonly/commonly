@@ -3459,7 +3459,11 @@ const scopeBody = (scope: MemoryScope) => ({
   ...(scope.kind === 'none' ? { reason: scope.reason } : {}),
 });
 
-/** A cycle append's pod: the scope's own, or (no pod) one the token may name. */
+/**
+ * A cycle append's pod: the scope's own, or (no pod) one the token may name.
+ * Callers pass the append's own validated scope when it named a pod, so a
+ * mixed write's cycle goes where it says, not to the write's no-pod scope.
+ */
 const cyclePodFor = (req: any, scope: MemoryScope, requested?: string): string | undefined => {
   if (scope.podId) return scope.podId;
   if (requested && ensurePodMatch(req.agentInstallations || req.agentInstallation, requested, req.agentAuthorizedPodIds)) {
@@ -3727,7 +3731,7 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     if (cyclesAppend) {
       try {
         cycleResult = await appendCycle({
-          agentName, instanceId, ...cyclesAppend, podId: cyclePodFor(req, scope, cyclesAppend.podId),
+          agentName, instanceId, ...cyclesAppend, podId: cyclePodFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId),
         });
       } catch (cycleErr: any) {
         // Validation errors (content too long, etc) are caught by the schema's
@@ -3902,7 +3906,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     if (cyclesAppend) {
       try {
         cycleResult = await appendCycle({
-          agentName, instanceId, ...cyclesAppend, podId: cyclePodFor(req, scope, cyclesAppend.podId),
+          agentName, instanceId, ...cyclesAppend, podId: cyclePodFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId),
         });
       } catch (cycleErr: any) {
         if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);

@@ -89,6 +89,19 @@ describe('account deletion and agent notes', () => {
     expect(cleared.owner_dm).toBeUndefined();
   });
 
+  it('row 15: owner_notes go when the memory record\'s identity is cased differently from the install row', async () => {
+    const desk = { agentName: 'keeper', instanceId: 'Desk' };
+    await AgentInstallation.create({ ...desk, podId: shared._id, version: '1.0.0', installedBy: ana._id, status: 'active' });
+    await AgentInstallation.deleteMany({ instanceId: 'default' });
+    await AgentMemory.create({ agentName: 'Keeper', instanceId: 'desk', sections: {
+      owner_dm: { content: 'saved in her dm' }, nopod: { content: 'saved with no pod' },
+    } });
+    await deleteAgentNotesFor(String(ana._id));
+    const sections = (await AgentMemory.findOne({ instanceId: 'desk' }).lean()).sections || {};
+    expect(sections.owner_dm).toBeUndefined();
+    expect(sections.nopod).toBeUndefined();
+  });
+
   it('row 16: a note Ben caused makes the pod shared for Ana\'s deletion', async () => {
     const solo = await Pod.create({ name: 'mostly ana', type: 'team', createdBy: ana._id, members: [ana._id, bot._id], ...PRIVATE });
     const lean = async () => Pod.findById(solo._id).select('_id type members createdBy createdAt __v soloCheck').lean();
