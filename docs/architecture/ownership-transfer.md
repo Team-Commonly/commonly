@@ -856,4 +856,7 @@ still its own, and lifts the hold when it ends.
   people in those DMs aren't told. The confirm tells the giver that its
   memory goes with it, including what it saved before pods had memory, and
   that what it has saved since then in their DM with it, or outside any pod,
-  is deleted.
+  is deleted. The clear goes a little further than that sentence: notes
+  placement put in the giver's DM and the cycles and exchanges tagged with it
+  go whatever their age. Older memory with no pod tag can't be told apart by
+  where it was saved, so it moves.

@@ -345,6 +345,25 @@ describe('place-legacy-memory', () => {
       expect(after.slice(-2)).toEqual(['held-1', 'own-new']);
     });
 
+    it('the first owner note for an agent with no memory yet starts its record as a plain write would', async () => {
+      await appendOwnerNote({
+        identity: { agentName: 'fresh', instanceId: 'default' }, content: 'first', cause: { kind: 'owner', userId: null }, runtime: 'native', via: 'native-tool',
+      });
+      const fresh = await db.collection('agentmemories').findOne({ agentName: 'fresh' });
+      expect(fresh).toMatchObject({ content: '', revision: 0, lastSeenRevision: 0 });
+      expect(fresh.createdAt).toBeInstanceOf(Date);
+      expect(fresh.updatedAt).toBeInstanceOf(Date);
+      expect(fresh.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['first']);
+      // A record that already exists keeps its own values.
+      await db.collection('agentmemories').updateOne({ agentName: 'fresh' }, { $set: { revision: 7, content: 'kept' } });
+      await appendOwnerNote({
+        identity: { agentName: 'fresh', instanceId: 'default' }, content: 'second', cause: { kind: 'owner', userId: null }, runtime: 'native', via: 'native-tool',
+      });
+      const again = await db.collection('agentmemories').findOne({ agentName: 'fresh' });
+      expect(again).toMatchObject({ content: 'kept', revision: 7 });
+      expect(again.createdAt).toEqual(fresh.createdAt);
+    });
+
     it('apply prints aggregates only', async () => {
       const { out, sha } = await exportTo();
       const printed = await run(db, ['apply', '--export', out, '--export-sha', sha]);

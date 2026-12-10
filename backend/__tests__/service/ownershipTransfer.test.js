@@ -2434,7 +2434,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('a handover removes the cycles and exchanges the agent logged in the old owner\'s DM, and keeps a shared pod\'s (F775)', async () => {
-      const { ana, ben, seat, podA, dm } = await scene();
+      const { ana, ben, seat, podA, dm, benDm } = await scene();
       await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
         $set: {
           'sections.cycles': {
@@ -2442,6 +2442,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
             entries: [
               { ts: new Date(), content: 'ANA-DM-cycle', podId: String(dm._id) },
               { ts: new Date(), content: 'POD-A-cycle', podId: String(podA._id) },
+              // The recipient's own room with the agent is not the giver's DM.
+              { ts: new Date(), content: 'BEN-DM-cycle', podId: String(benDm._id) },
             ],
           },
           'sections.system_exchanges': {
@@ -2456,7 +2458,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       const offered = await offerTo(ana, seat, ben);
       expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
       const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
-      expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle']);
+      expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle', 'BEN-DM-cycle']);
       expect(envelope.sections.system_exchanges.entries.map((entry) => entry.takeaway)).toEqual(['POD-A-exchange']);
     });
 

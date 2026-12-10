@@ -290,6 +290,14 @@ export const appendOwnerNote = async ({
         },
         'sections.owner_notes.visibility': 'private',
         'sections.owner_notes.updatedAt': { $literal: now },
+        // A pipeline upsert gets no schema defaults, so a record this creates
+        // is seeded as a plain write would be (a fresh agent's first digest
+        // reads revision 0); an existing record keeps its own values.
+        content: { $ifNull: ['$content', ''] },
+        revision: { $ifNull: ['$revision', 0] },
+        lastSeenRevision: { $ifNull: ['$lastSeenRevision', 0] },
+        createdAt: { $ifNull: ['$createdAt', { $literal: now }] },
+        updatedAt: { $literal: now },
       },
     }],
     { upsert: true },
