@@ -366,6 +366,8 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
 
     const sections: Array<{ key: string; label: string; kind: string; updatedAt: string | null; notes: unknown[] }> = [];
     let totalEntries = 0;
+    // F775: cycles saved with no pod are owner-private, shown with what was saved with no pod below.
+    let noPodCycleNotes: Array<{ header: string; snippet: string }> = [];
     const raw = ((record as Record<string, unknown>)?.sections || {}) as Record<string, unknown>;
 
     for (const [key, value] of Object.entries(raw)) {
@@ -384,10 +386,12 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         const entries = Array.isArray((value as Record<string, unknown>).entries)
           ? ((value as Record<string, unknown>).entries as Array<Record<string, unknown>>)
           : [];
-        const notes = entries.slice(0, 8).map((e) => ({
+        const asNote = (e: Record<string, unknown>) => ({
           header: e.ts ? String(e.ts).slice(0, 10) : 'cycle',
           snippet: snip(e.content),
-        }));
+        });
+        noPodCycleNotes = entries.filter((e) => e?.noPod === true).slice(0, 8).map(asNote);
+        const notes = entries.filter((e) => e?.noPod !== true).slice(0, 8).map(asNote);
         if (notes.length) { sections.push({ key, label: 'Heartbeat cycles', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
       } else if (value && typeof value === 'object' && 'content' in (value as Record<string, unknown>)) {
         // long_term (and any future doc-shaped section) → index its headers.
@@ -468,7 +472,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     const placedHeld = ownerEntries.filter((entry) => entry.via === 'placement').map(asOwnerNote);
     const nopod = (raw.nopod || {}) as Record<string, any>;
     if (role === 'owner') {
-      const notes = ownerPrivateEntriesOf(nopod);
+      const notes = [...ownerPrivateEntriesOf(nopod), ...noPodCycleNotes];
       if (notes.length) {
         sections.push({ key: 'nopod', label: 'Saved with no pod', kind: 'doc', updatedAt: isoOrNull(nopod.long_term?.updatedAt), notes });
         totalEntries += notes.length;
@@ -501,7 +505,8 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       podNotes,
       ownerNotes,
       fromBefore: {
-        sections: visibleSections.filter((section) => !AGENT_WIDE_VIEW_SECTIONS.has(section.key) && section.key !== 'owner_dm'),
+        // Owner-private memory saved since pods had memory isn't from before them.
+        sections: visibleSections.filter((section) => !AGENT_WIDE_VIEW_SECTIONS.has(section.key) && section.key !== 'owner_dm' && section.key !== 'nopod'),
         notes: placedHeld,
       },
       memoryOffPods,

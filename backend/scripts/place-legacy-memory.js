@@ -26,7 +26,10 @@
  *   one in no pod places none. A stamp counts only where the kernel's native
  *   append wrote it: a client's write is stored verbatim, so a `[ISO]` in
  *   text a client wrote is not a time (the section's `source` and `history`
- *   say which blocks the kernel appended).
+ *   say which text the kernel appended). Each native append is one note,
+ *   timed only by its leading stamp, and only when that stamp is the time the
+ *   kernel recorded for the write; a `[ISO]` inside an append's own text is
+ *   the model's text, not a time.
  * - A v1 `content` that differs from `long_term` (a v1 write after a v2 one)
  *   is kept as one more untimed note, never cleared unread. The report counts
  *   these first.
@@ -143,47 +146,58 @@ const HISTORY_CAP = 10;
 const splitBlocks = (text) => text.split(/\n\n(?=\[\d{4}-\d{2}-\d{2}T[^\]]+\] )/);
 
 /**
- * How many of long_term's leading blocks a client wrote. Only the kernel's own
- * native append writes `[ISO] text` with a time it fixed; a CAP write stores
- * client text verbatim, stamps included, so a stamp there isn't provenance.
- * Each write records its source and pushes the version it replaced, with that
- * version's source, into `history`. Walking back through native appends
- * reaches the last version something else wrote: no stamp in that text is
- * trusted. Returns Infinity (every block untimed) when that prefix can't be
- * established: a version with no source, a history capped out, or text that
- * doesn't start with the prefix.
+ * long_term split by who wrote what. Only the kernel's own native append
+ * writes `[ISO] text` with a time it fixed; a CAP write stores client text
+ * verbatim, stamps included, so a stamp there isn't provenance. Each write
+ * records its source and pushes the version it replaced, with that version's
+ * source, into `history`. A native append's text is exactly its version minus
+ * the version before it (`content.slice(prior.length + 2)`), so each append is
+ * rebuilt from the history as one note. Walking back through native appends
+ * reaches the last version something else wrote: the client's `prefix`.
+ *
+ * Returns `{ prefix, appends }`, appends oldest first, each `{ text, times }`
+ * where `times` are the moments the kernel recorded for that write (its
+ * `source.writtenAt`, and the replaced entry's `replacedAt`), or null when
+ * the split can't be established: a version that isn't text, a history capped
+ * out, or a version that doesn't extend the one before it.
  */
-const clientWrittenBlockCount = (longTerm) => {
+const longTermPieces = (longTerm) => {
   const versions = [
     { content: longTerm.content, source: longTerm.source },
     ...(Array.isArray(longTerm.history) ? longTerm.history : []),
   ];
-  let prefix = null;
+  const appends = [];
   for (let k = 0; k < versions.length; k += 1) {
     const version = versions[k];
-    if (typeof version?.content !== 'string') return Infinity;
-    if (version.source?.via !== NATIVE_APPEND_VIA) {
-      prefix = version.content;
-      break;
+    if (typeof version?.content !== 'string') return null;
+    if (version.source?.via !== NATIVE_APPEND_VIA) return { prefix: version.content, appends: appends.reverse() };
+    const older = versions[k + 1];
+    let prior;
+    if (older) {
+      if (typeof older.content !== 'string') return null;
+      prior = older.content;
+    } else {
+      // The oldest recorded version is a native append. Its prior was empty (a
+      // non-empty prior is always pushed) unless the history is full.
+      if (versions.length - 1 >= HISTORY_CAP) return null;
+      prior = '';
     }
+    const joiner = prior ? '\n\n' : '';
+    if (!version.content.startsWith(prior + joiner)) return null;
+    appends.push({
+      text: version.content.slice(prior.length + joiner.length),
+      times: [toTime(version.source?.writtenAt), toTime(older?.replacedAt)].filter((time) => time !== null),
+    });
   }
-  if (prefix === null) {
-    // Every recorded version is a native append. The oldest one's prior was
-    // empty (a non-empty prior is always pushed) unless the history is full.
-    if (versions.length - 1 >= HISTORY_CAP) return Infinity;
-    prefix = '';
-  }
-  if (!prefix) return 0;
-  const text = longTerm.content;
-  if (text !== prefix && !(text.startsWith(prefix) && text.slice(prefix.length).startsWith('\n\n['))) return Infinity;
-  return splitBlocks(prefix).filter((block) => block.trim()).length;
+  return { prefix: '', appends: appends.reverse() };
 };
 
 /**
  * The legacy notes of one envelope, each with the time span it was written in
- * (`null` when nothing says when). Native notes in long_term are `[ISO] text`
- * blocks the kernel appended after the last client write; any other long_term
- * text, stamped or not, has no time. A v1 `content`
+ * (`null` when nothing says when). Native notes in long_term are the appends
+ * the kernel made after the last client write, one note each, timed by their
+ * leading stamp only when it is the time the kernel recorded; any other
+ * long_term text, stamped or not, has no time. A v1 `content`
  * that differs from `long_term` is one more untimed note (`v1: true`), last,
  * so the keys of the notes before it don't move.
  */
@@ -193,18 +207,30 @@ const legacyNotesOf = (envelope) => {
   const envelopeText = typeof envelope?.content === 'string' ? envelope.content : '';
   const longTermIsText = typeof sections.long_term?.content === 'string';
   const longTerm = longTermIsText ? sections.long_term.content : envelopeText;
+  const untimed = (text) => splitBlocks(text).forEach((block) => {
+    if (!block.trim()) return;
+    const match = NOTE_START.exec(block);
+    notes.push({
+      section: 'long_term', from: null, to: null, content: match ? block.slice(match[0].length) : block,
+    });
+  });
   // Blocks a client wrote keep no time, whatever their text says. A v1
   // `content` has no provenance at all, so none of its blocks are timed.
-  const untimedBlocks = longTermIsText ? clientWrittenBlockCount(sections.long_term) : Infinity;
-  if (longTerm.trim()) {
-    let blockIndex = 0;
-    splitBlocks(longTerm).forEach((block) => {
-      if (!block.trim()) return;
-      const match = NOTE_START.exec(block);
-      const at = match && blockIndex >= untimedBlocks ? toTime(match[1]) : null;
-      blockIndex += 1;
+  const pieces = longTermIsText ? longTermPieces(sections.long_term) : null;
+  if (!pieces) {
+    if (longTerm.trim()) untimed(longTerm);
+  } else {
+    untimed(pieces.prefix);
+    // Each native append is one note. Only its leading stamp can time it, and
+    // only when the kernel recorded that same moment for the write; any other
+    // stamp in it is the model's text (a quoted earlier note, say).
+    pieces.appends.forEach(({ text, times }) => {
+      if (!text.trim()) return;
+      const match = NOTE_START.exec(text);
+      const stamp = match ? toTime(match[1]) : null;
+      const at = stamp !== null && times.includes(stamp) ? stamp : null;
       notes.push({
-        section: 'long_term', from: at, to: at, content: match ? block.slice(match[0].length) : block,
+        section: 'long_term', from: at, to: at, content: match ? text.slice(match[0].length) : text,
       });
     });
   }

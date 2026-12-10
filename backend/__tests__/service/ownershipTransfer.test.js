@@ -2237,7 +2237,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('after a handover the new owner\'s DM reads none of the old owner\'s private notes, and the agent\'s soul is still there (F775)', async () => {
-      const { ana, ben, seat, podA, dm, benDm } = await scene();
+      const { ana, ben, cy, seat, podA, dm, benDm } = await scene();
       const PodAsset = require('../../models/PodAsset');
       const { composeScopedMemory, loadPodForMemory, scopeForPod } = require('../../services/agentMemoryScope');
       await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
@@ -2268,6 +2268,14 @@ describe('handing an agent or a pod to another person (F659)', () => {
         createdByType: 'agent', status: 'active',
         note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' },
       });
+      // A note in a third person's own room with the agent names that person, not the old owner: it stays theirs.
+      const cyDm = await dmPod(cy, seat.bot);
+      await PodAsset.create({
+        podId: cyDm._id, type: 'agent-note', title: 'note', content: 'CY-room-note',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: seat.instanceId },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: cy._id, causedByKind: 'person' },
+      });
       const offered = await offerTo(ana, seat, ben);
       const accepted = await post(ben, `/${offered.id}/accept`);
       expect(accepted.status).toBe(200);
@@ -2280,6 +2288,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle']);
       expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ANA-room-note' })).toBe(0);
       expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'POD-A-note' })).toBe(1);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'CY-room-note', 'note.dmPersonId': cy._id })).toBe(1);
 
       // Ben is the sole owner now: his room with it is the owner's DM, which reads owner-private memory.
       const identity = { agentName: seat.name, instanceId: seat.instanceId };
