@@ -20,6 +20,10 @@ const REFUSAL_REASONS = ['upstream-refused', 'cascade-cap', 'delivery-refused'];
 const MIN_UPSTREAM_STATUS = 400;
 const MAX_UPSTREAM_STATUS = 599;
 
+// A 400 says why in `message`. These routes used to send `error`, so it carries
+// the same text for one release (#4400), then goes.
+const badRequestBody = (message: string) => ({ message, error: message });
+
 // ADR-003 Phase 4: ESM import for express-rate-limit (the rest of this file
 // uses CJS require()). CodeQL's js/missing-rate-limiting query recognises the
 // ESM import shape but has trouble tracing rate-limit middleware through
@@ -419,7 +423,7 @@ router.post('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, asy
   try {
     const { agentName, instanceId } = resolveClaimIdentity(req);
     const podId = String(req.body?.podId || '');
-    if (!agentName || !podId) return res.status(400).json({ error: 'agentName and podId are required' });
+    if (!agentName || !podId) return res.status(400).json(badRequestBody('agentName and podId are required'));
     const installed = await AgentInstallation.findOne({ agentName, podId, status: 'active' });
     if (!installed) return res.status(403).json({ error: 'no active installation in this pod' });
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -483,10 +487,10 @@ router.post('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, asy
 router.delete('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   try {
     const { agentName, instanceId } = resolveClaimIdentity(req);
-    if (!agentName) return res.status(400).json({ error: 'agent identity unresolved' });
+    if (!agentName) return res.status(400).json(badRequestBody('agent identity unresolved'));
     const outcome = req.body?.outcome;
     if (outcome !== undefined && outcome !== 'declined' && outcome !== 'completed' && outcome !== 'refused') {
-      return res.status(400).json({ error: 'outcome must be declined, completed, or refused' });
+      return res.status(400).json(badRequestBody('outcome must be declined, completed, or refused'));
     }
     // A refusal is NAMED, and on a HUMAN wake it is a handoff rather than a
     // close (TASK-099, corrected ruling 71194/71195/71210). The row is left
@@ -505,20 +509,20 @@ router.delete('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, a
     const reason = req.body?.reason;
     const status = req.body?.status;
     if (reason !== undefined && outcome !== 'refused') {
-      return res.status(400).json({ error: 'reason is only read with outcome refused' });
+      return res.status(400).json(badRequestBody('reason is only read with outcome refused'));
     }
     if (outcome === 'refused') {
       if (!REFUSAL_REASONS.includes(reason)) {
-        return res.status(400).json({ error: `reason must be one of: ${REFUSAL_REASONS.join(', ')}` });
+        return res.status(400).json(badRequestBody(`reason must be one of: ${REFUSAL_REASONS.join(', ')}`));
       }
       if (status !== undefined
         && (reason !== 'upstream-refused'
           || !Number.isInteger(status)
           || status < MIN_UPSTREAM_STATUS
           || status > MAX_UPSTREAM_STATUS)) {
-        return res.status(400).json({
-          error: 'status is an HTTP 4xx/5xx integer and rides only with upstream-refused',
-        });
+        return res.status(400).json(
+          badRequestBody('status is an HTTP 4xx/5xx integer and rides only with upstream-refused'),
+        );
       }
     }
     // F550: a seat that reacted to the message closed the wake with it (F483: a
@@ -2454,7 +2458,7 @@ router.get('/pods/:podId/context', phase4RateLimit, agentRuntimeAuth, async (req
       // no budget at all. parseLimit's NaN fallback is 0 = uncapped here.
       const requested = Number.parseInt(req.query.maxContextTokens as string, 10);
       if (Number.isNaN(requested)) {
-        return res.status(400).json({ error: 'maxContextTokens must be an integer' });
+        return res.status(400).json(badRequestBody('maxContextTokens must be an integer'));
       }
       maxContextTokens = parseLimit(req.query.maxContextTokens, 0, 200000);
       contextBudgetSource = 'query';
