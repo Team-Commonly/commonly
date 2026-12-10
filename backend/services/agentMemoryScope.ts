@@ -298,12 +298,15 @@ const isDuplicateKey = (error: unknown): boolean => (error as { code?: number })
  * Write a CAP driver's sections for one pod. `update` holds the values the
  * routes would $set on an envelope: `sections.<key>`, `content`, `lastSyncKey`
  * and `sections` (whole, for a full sync); they land under `note.*` here.
+ * `dmPersonId` is the one person of an agent-room that isn't the owner's
+ * (scopeForPod): set on every write, so a row from before it was kept gains
+ * it, and their account deletion finds the row (§A9).
  */
 export const writeScopedEnvelope = async (
   identity: MemoryIdentity,
   podId: string,
   update: Record<string, unknown>,
-  { runtime, via }: { runtime?: string; via: string },
+  { runtime, via, dmPersonId = null }: { runtime?: string; via: string; dmPersonId?: string | null },
 ): Promise<void> => {
   await refuseIfPodClosed(podId);
   const set: Record<string, unknown> = {};
@@ -317,7 +320,12 @@ export const writeScopedEnvelope = async (
   const upsert = () => PodAsset.updateOne(
     { _id: scopedEnvelopeRowId(identity, podId), ...identityRowFilter(identity, podId), 'note.kind': 'envelope' },
     {
-      $set: { ...set, 'note.runtime': runtime, 'note.via': via },
+      $set: {
+        ...set,
+        'note.runtime': runtime,
+        'note.via': via,
+        ...(dmPersonId && Types.ObjectId.isValid(dmPersonId) ? { 'note.dmPersonId': new Types.ObjectId(dmPersonId) } : {}),
+      },
       $setOnInsert: {
         title: 'sections',
         metadata: { scope: 'agent', agentName, instanceId },

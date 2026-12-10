@@ -203,7 +203,7 @@ describe('V2AgentMemory', () => {
     expect(screen.getByRole('button', { name: 'Profile' })).toBeInTheDocument();
     expect(document.querySelector('.v2m-mnav')).not.toBeNull();
     expect(document.querySelector('.v2m-body [role="status"]')).not.toBeNull();
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("Only Maya's owner and admins can read its memory."));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("Only Maya's owner and admins can open this page. Members of a pod can read what it saved in that pod."));
     expect(screen.queryByText('No memory recorded yet.')).toBeNull();
   });
 
@@ -218,7 +218,7 @@ describe('V2AgentMemory', () => {
         </Routes>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("Only aria's owner and admins can read its memory."));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("Only aria's owner and admins can open this page. Members of a pod can read what it saved in that pod."));
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('aria');
   });
 

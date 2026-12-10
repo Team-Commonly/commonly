@@ -1,5 +1,7 @@
 import crypto from 'crypto';
 
+import { refuseIfPodClosed } from './podWriteFence';
+
 import AgentMemory, {
   AGENT_WRITABLE_SECTIONS,
   SYSTEM_EXCHANGE_ENTRY_CAP,
@@ -949,6 +951,11 @@ export async function appendCycle(
   if (!agentName || !instanceId) return null;
   const trimmedContent = typeof content === 'string' ? content.trim() : '';
   if (!trimmedContent) return null;
+
+  // F775: a cycle tagged with a pod is that pod's memory, so a pod being
+  // deleted refuses it, as every other write into a pod does. One that passed
+  // this check is taken by the delete cascade's next pass.
+  if (podId && typeof podId === 'string') await refuseIfPodClosed(podId);
 
   const storedContent = truncateCycleContent(trimmedContent);
   const entry: ICycleEntry = {

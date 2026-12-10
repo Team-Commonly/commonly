@@ -2299,15 +2299,56 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(read).not.toMatch(/ANA-/);
     });
 
+    test('a handover keeps the held notes placement saved and drops the old owner\'s own DM notes (F775)', async () => {
+      const { ana, ben, seat } = await scene();
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.owner_notes': {
+            visibility: 'private',
+            entries: [
+              { id: 'n1', ts: new Date(), content: 'ANA-owner-note', status: 'current' },
+              { id: 'p1', ts: new Date(), content: 'HELD-from-before-pods', status: 'pending', causedByKind: 'unknown', via: 'placement' },
+            ],
+          },
+        },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+      expect(envelope.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['HELD-from-before-pods']);
+    });
+
+    test('a handover removes the old owner\'s DM note for an instance id stored in another case (F775)', async () => {
+      const PodAsset = require('../../models/PodAsset');
+      const { ana, ben, seat, dm } = await scene();
+      // Placement and a native append keep the instance id as they found it.
+      await PodAsset.create({
+        podId: dm._id, type: 'agent-note', title: 'note', content: 'ANA-room-note-cased',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: 'Default' },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: ana._id, causedByKind: 'owner' },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ANA-room-note-cased' })).toBe(0);
+    });
+
     test('a rerun of an accept that already cleared the old owner\'s private notes clears nothing else (F775)', async () => {
       const { clearOwnerPrivateMemory } = require('../../services/agentMemoryAccountDeletion');
       const ana = await person('ana');
       const seat = await agent(ana);
       await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
-        $set: { 'sections.soul': { content: 'SOUL-stays' }, 'sections.owner_notes': { entries: [{ id: 'n1', content: 'x' }] } },
+        $set: {
+          'sections.soul': { content: 'SOUL-stays' },
+          'sections.owner_notes': { entries: [{ id: 'n1', content: 'x' }, { id: 'p1', content: 'held', via: 'placement' }] },
+          'sections.nopod': { long_term: { content: 'ANA-nopod' } },
+        },
       });
       await clearOwnerPrivateMemory({ agentName: seat.name, instanceId: seat.instanceId });
       const once = await AgentMemory.findOne({ agentName: seat.name }).lean();
+      // The first clear did clear: only what placement held is left.
+      expect(once.sections.owner_notes.entries.map((entry) => entry.id)).toEqual(['p1']);
+      expect(once.sections.nopod).toBeUndefined();
       await clearOwnerPrivateMemory({ agentName: seat.name, instanceId: seat.instanceId });
       const twice = await AgentMemory.findOne({ agentName: seat.name }).lean();
       expect(twice.sections).toEqual(once.sections);

@@ -25,12 +25,12 @@ export type CapTarget =
   | { kind: 'envelope' }
   | { kind: 'nopod' }
   | { kind: 'ownerdm' }
-  | { kind: 'pod'; podId: string }
+  | { kind: 'pod'; podId: string; dmPersonId?: string | null }
   | { kind: 'none' };
 
 export const capTargetFor = (scope: MemoryScope): CapTarget => {
   if (scope.kind === 'none') return { kind: 'none' };
-  if (scope.kind === 'pod') return { kind: 'pod', podId: scope.podId };
+  if (scope.kind === 'pod') return { kind: 'pod', podId: scope.podId, dmPersonId: scope.dmPersonId };
   if (scope.noPodOnly) return { kind: 'nopod' };
   // The owner's own DM. Never the held sections: §A10 reads those as the
   // identity's only pod's, so a note kept there would reach that pod once the
@@ -87,7 +87,7 @@ export const writeTarget = async (
 ): Promise<void> => {
   if (!Object.keys(set).length || target.kind === 'none') return;
   if (target.kind === 'pod') {
-    await writeScopedEnvelope(identity, target.podId, set, meta);
+    await writeScopedEnvelope(identity, target.podId, set, { ...meta, dmPersonId: target.dmPersonId ?? null });
     return;
   }
   const { agentName, instanceId } = normalize(identity);

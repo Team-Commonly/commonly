@@ -169,7 +169,7 @@ describe('place-legacy-memory', () => {
         shared: { placeable: 0, leftOver: 1 },
       },
       held: {
-        podPublicOrListed: 0, podGone: 0, ranInAnotherPod: 0, dmPersonUnknown: 0, notTimedAtWrite: 3,
+        podPublicOrListed: 0, podGone: 0, ranInAnotherPod: 0, dmPersonUnknown: 0, notTimedAtWrite: 4,
       },
     });
   });
@@ -272,8 +272,9 @@ describe('place-legacy-memory', () => {
       const placed = await rows();
       const where = Object.fromEntries(placed.map((row) => [row.content, String(row.podId)]));
       expect(where).toEqual({
-        'SECRET-SOLO-ONE': String(P1),
-        'SECRET-SOLO-TWO': String(P1),
+        // A client's text, kept whole: its stamps are its words, not proven times.
+        '[2026-09-01T00:00:00.000Z] SECRET-SOLO-ONE': String(P1),
+        '[2026-09-02T00:00:00.000Z] SECRET-SOLO-TWO': String(P1),
         'SECRET-in P1 run': String(P1),
         'SECRET-allin': String(P3),
       });
@@ -312,16 +313,60 @@ describe('place-legacy-memory', () => {
       expect(printed).toMatch(/envelopes placed: 5/);
     });
 
-    it('daily and shared are held for an identity in 2+ pods, whatever their time says, and counted', async () => {
+    it('daily, shared and cycles are held for an identity in 2+ pods, whatever their time says, and counted', async () => {
       const report = await buildReport(readOnlyDb(db));
-      expect(formatReport(report)).toMatch(/held, its time is its last edit, not when it was written: 3/);
+      expect(formatReport(report)).toMatch(/held, its time is its last edit or its writer's own, not one fixed when it was written: 4/);
       const { out, sha } = await exportTo();
       const result = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
-      expect(result.held.notTimedAtWrite).toBe(3);
-      expect(formatApply(result)).toMatch(/held, its time is its last edit, not when it was written: 3/);
+      expect(result.held.notTimedAtWrite).toBe(4);
+      expect(formatApply(result)).toMatch(/held, its time is its last edit or its writer's own, not one fixed when it was written: 4/);
       const texts = (await rows()).map((row) => row.content);
       expect(texts.filter((text) => /daily|shared/.test(text))).toEqual([]);
       expect(await db.collection('podassets').countDocuments({ podId: P2 })).toBe(0);
+    });
+
+    it('an untagged cycle whose ts falls in a run in pod B is held for a multi-pod identity, not placed in B', async () => {
+      // A cycle's ts can be the client's: nothing says the kernel stamped it.
+      await db.collection('agentmemories').updateOne({ agentName: 'multi' }, {
+        $push: { 'sections.cycles.entries': { ts: iso('2026-10-03T09:00:30Z'), content: 'SECRET-cycle in a P2 run' } },
+      });
+      const { out, sha } = await exportTo();
+      const result = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(await db.collection('podassets').countDocuments({ podId: P2 })).toBe(0);
+      expect((await rows()).map((row) => row.content)).not.toContain('SECRET-cycle in a P2 run');
+      expect((await multi()).sections.owner_notes.entries.map((entry) => entry.content)).toContain('SECRET-cycle in a P2 run');
+      // Held for its time, beside daily and shared, and the left-over cycle with it.
+      expect(result.held.notTimedAtWrite).toBe(5);
+    });
+
+    it('a client-written block keeps its leading date text in the placed note', async () => {
+      const notes = legacyNotesOf({
+        _id: 'e1', sections: { long_term: { content: '[2026-09-01T00:00:00.000Z] a client wrote this date\n\n[2026-09-02T00:00:00.000Z] and this one' } },
+      });
+      expect(notes.map((note) => note.content))
+        .toEqual(['[2026-09-01T00:00:00.000Z] a client wrote this date', '[2026-09-02T00:00:00.000Z] and this one']);
+      expect(notes.every((note) => note.from === null)).toBe(true);
+    });
+
+    it('export fails and leaves no file when the write comes up short', async () => {
+      const out = path.join(dir, 'short.json');
+      const realWrite = fs.writeSync;
+      // A partial write that goes on: the rest is written, and the file is the whole export.
+      const partial = jest.spyOn(fs, 'writeSync').mockImplementationOnce((fd, buffer) => realWrite(fd, buffer, 0, 5));
+      let printed;
+      try { printed = await run(db, ['export', '--out', out]); } finally { partial.mockRestore(); }
+      const sha = /export sha256: ([0-9a-f]{64})/.exec(printed)[1];
+      expect(crypto.createHash('sha256').update(fs.readFileSync(out)).digest('hex')).toBe(sha);
+
+      // A write that stops short: no export is reported, and no file blocks the retry.
+      const stuck = path.join(dir, 'stuck.json');
+      const short = jest.spyOn(fs, 'writeSync')
+        .mockImplementationOnce((fd, buffer) => realWrite(fd, buffer, 0, 5))
+        .mockImplementationOnce(() => 0);
+      try {
+        await expect(run(db, ['export', '--out', stuck])).rejects.toThrow(/short/);
+      } finally { short.mockRestore(); }
+      expect(fs.existsSync(stuck)).toBe(false);
     });
 
     it('an identity in one pod still places its daily and shared there', async () => {
@@ -444,7 +489,7 @@ describe('place-legacy-memory', () => {
         await setMulti({ content: '[2026-10-01T10:00:30.000Z] SECRET-client stamped', source: CLIENT_SOURCE });
         await applyNow();
         expect(await rowsWith('SECRET-client stamped')).toHaveLength(0);
-        expect(await ownerNotes('multi')).toContain('SECRET-client stamped');
+        expect(await ownerNotes('multi')).toContain('[2026-10-01T10:00:30.000Z] SECRET-client stamped');
       });
 
       it('a native block appended after the client\'s write is still placed by its run', async () => {
@@ -452,7 +497,7 @@ describe('place-legacy-memory', () => {
         await applyNow();
         expect(await rowsWith('SECRET-client stamped')).toHaveLength(0);
         expect((await rowsWith('SECRET-native after')).map((row) => String(row.podId))).toEqual([String(P1)]);
-        expect(await ownerNotes('multi')).toContain('SECRET-client stamped');
+        expect(await ownerNotes('multi')).toContain('[2026-10-01T10:00:30.000Z] SECRET-client stamped');
       });
 
       it('a stamp quoted inside a native append is text: the append is one note, timed by its own stamp (D2)', async () => {
@@ -571,7 +616,7 @@ describe('place-legacy-memory', () => {
 
       const second = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
       expect(second.held.podGone).toBeGreaterThan(0);
-      expect(await ownerNotes('solo')).toEqual(['SECRET-SOLO-ONE', 'SECRET-SOLO-TWO']);
+      expect(await ownerNotes('solo')).toEqual(['[2026-09-01T00:00:00.000Z] SECRET-SOLO-ONE', '[2026-09-02T00:00:00.000Z] SECRET-SOLO-TWO']);
       expect(await db.collection('podassets').countDocuments({ podId: P1 })).toBe(0);
     });
 

@@ -72,8 +72,10 @@ describe('owner memory editor', () => {
       // The legacy fallback (envelope content with no long_term section) is held too.
       await AgentMemory.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' },
         { $set: { content: 'Legacy held note' }, $unset: { 'sections.long_term': 1 } });
-      expect(JSON.stringify((await request(app).get(base).set('Authorization', `Bearer ${token(admin)}`)).body))
-        .not.toContain('Legacy held note');
+      const legacyRead = await request(app).get(base).set('Authorization', `Bearer ${token(admin)}`);
+      expect(legacyRead.status).toBe(200);
+      expect(Object.keys(legacyRead.body.sections)).toEqual(['soul']);
+      expect(JSON.stringify(legacyRead.body)).not.toContain('Legacy held note');
 
       const ownerRead = await request(app).get(base).set('Authorization', `Bearer ${token(owner)}`);
       expect(ownerRead.body.sections.long_term.content).toBe('Legacy held note');

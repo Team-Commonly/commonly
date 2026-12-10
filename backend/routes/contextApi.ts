@@ -214,11 +214,12 @@ router.get('/pods/:podId/assets/:assetId', auth, async (req: AuthReq, res: Res) 
     if (!findMembership(pod, userId)) return res.status(403).json({ error: 'Access denied' });
     // F775 §A8, as the excerpt route reads an asset by id: a bot reads only its
     // own agent-scoped assets, and an agent's notes are hidden from everyone
-    // while the pod is public or listed (§A1).
+    // while the pod is public or listed (§A1). The bot is named by its agent
+    // name only, as pod memory search names it: one without reads none.
     const user = userId ? await User.findById(userId).lean() as AuthReq['user'] | null : null;
     const query = hideNotesUnlessAllowed(PodAssetService.applyVisibilityFilter(
       { _id: assetId, podId },
-      memberOrAgentFilter(resolveAgentContext(user)),
+      memberOrAgentFilter(null, user?.isBot ? user : null),
     ), pod);
     const asset = await PodAsset.findOne(query).lean() as Record<string, unknown> & { _id: { toString: () => string } } | null;
     if (!asset) return res.status(404).json({ error: 'Asset not found' });

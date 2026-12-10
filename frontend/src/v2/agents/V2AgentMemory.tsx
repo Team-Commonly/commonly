@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import axios from '../../utils/axiosConfig';
@@ -168,9 +168,10 @@ const MemoryShell: React.FC<{ loading: boolean; message: string; loadingLabel: s
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-const noteSource = (note: PodNote, t: Translate) => {
+// An admin reading a pod's notes didn't cause the owner's: the label names the owner.
+const noteSource = (note: PodNote, t: Translate, asAdmin: boolean) => {
   switch (note.fromKind) {
-    case 'owner': return t('agentProfile.memory.pods.fromOwner');
+    case 'owner': return t(asAdmin ? 'agentProfile.memory.pods.fromTheOwner' : 'agentProfile.memory.pods.fromOwner');
     case 'person': return note.fromName
       ? t('agentProfile.memory.pods.fromPerson', { name: note.fromName })
       : t('agentProfile.memory.pods.fromMember');
@@ -180,10 +181,10 @@ const noteSource = (note: PodNote, t: Translate) => {
   }
 };
 
-const NoteList: React.FC<{ notes: PodNote[]; t: Translate; onDelete?: (note: PodNote) => void }> = ({ notes, t, onDelete }) => (
+const NoteList: React.FC<{ notes: PodNote[]; t: Translate; asAdmin?: boolean; onDelete?: (note: PodNote) => void }> = ({ notes, t, asAdmin = false, onDelete }) => (
   <ul className="v2p-list v2m-list">
     {notes.map((note) => {
-      const source = noteSource(note, t);
+      const source = noteSource(note, t, asAdmin);
       return (
         <li key={note.id} className="v2m-mnote v2m-pnote">
           <MemIcon name="brain" />
@@ -279,7 +280,7 @@ export const PodMemory: React.FC<{
                 </ul>
               )}
               {row.notes && row.notes.length > 0 && (
-                <NoteList notes={row.notes} t={t} onDelete={owner && row.canDelete ? onDeleteNote : undefined} />
+                <NoteList notes={row.notes} t={t} asAdmin={!owner} onDelete={owner && row.canDelete ? onDeleteNote : undefined} />
               )}
             </div>
           ))}
@@ -338,8 +339,16 @@ const V2AgentMemory: React.FC = () => {
     return () => { cancelled = true; };
   }, [agentName, instanceId]);
 
+  // Which agent the page shows now, and the newest reload. A reload or a
+  // delete that answers after the page moved to another agent, or after a
+  // newer reload started, changes nothing.
+  const shownAgent = useRef('');
+  const latestReload = useRef(0);
+  const agentKey = `${agentName}:${instanceId || 'default'}`;
+
   useEffect(() => {
     let cancelled = false;
+    shownAgent.current = agentKey;
     setState('loading');
     axios
       .get<MemoryIndex>(`/api/agent-memory/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId || 'default')}`)
@@ -352,19 +361,26 @@ const V2AgentMemory: React.FC = () => {
         if (!cancelled) setState(err?.response?.status === 403 ? 'private' : 'failed');
       });
     return () => { cancelled = true; };
-  }, [agentName, instanceId]);
+  }, [agentName, instanceId, agentKey]);
 
   const memoryBase = `/api/agent-memory/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId || 'default')}`;
   const [deleteFailed, setDeleteFailed] = useState(false);
-  const reload = () => axios.get<MemoryIndex>(memoryBase).then((res) => setIndex(res.data));
-  const deleteNote = (note: PodNote) => {
+  const deleteThenReload = (url: string) => {
+    const forAgent = agentKey;
+    const stillHere = () => shownAgent.current === forAgent;
     setDeleteFailed(false);
-    axios.delete(`${memoryBase}/notes/${encodeURIComponent(note.id)}`).then(reload).catch(() => setDeleteFailed(true));
+    axios.delete(url)
+      .then(() => {
+        latestReload.current += 1;
+        const reload = latestReload.current;
+        return axios.get<MemoryIndex>(memoryBase).then((res) => {
+          if (stillHere() && reload === latestReload.current) setIndex(res.data);
+        });
+      })
+      .catch(() => { if (stillHere()) setDeleteFailed(true); });
   };
-  const deletePodNotes = (row: PodNotesRow) => {
-    setDeleteFailed(false);
-    axios.delete(`${memoryBase}/pods/${encodeURIComponent(row.podId)}/notes`).then(reload).catch(() => setDeleteFailed(true));
-  };
+  const deleteNote = (note: PodNote) => deleteThenReload(`${memoryBase}/notes/${encodeURIComponent(note.id)}`);
+  const deletePodNotes = (row: PodNotesRow) => deleteThenReload(`${memoryBase}/pods/${encodeURIComponent(row.podId)}/notes`);
 
   // The head's status dot (d215 frame: "connected · 4 pods"). Only an owner or
   // admin reads Memory, and the same roster read the profile uses gives the state.

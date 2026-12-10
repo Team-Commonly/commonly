@@ -3413,15 +3413,23 @@ async function resolveCapMemoryScope(
   identity: { agentName: string; instanceId: string },
   podIdRaw: unknown,
 ): Promise<{ scope: MemoryScope } | { status: number; body: Record<string, unknown> }> {
+  const notAuthorized = { status: 403, body: { code: 'pod_not_authorized', message: 'This token is not installed in that pod.' } };
   if (podIdRaw === undefined || podIdRaw === null || podIdRaw === '') {
-    return { scope: await scopeForNoPod(identity) };
+    const scope = await scopeForNoPod(identity);
+    // The census counts rows of any status, and a pod delete can take the
+    // token's own rows between auth and here: a pod it resolves to is held to
+    // the rule a named pod is, never answered from.
+    if (scope.podId && !ensurePodMatch(req.agentInstallations || req.agentInstallation, scope.podId, req.agentAuthorizedPodIds)) {
+      return notAuthorized;
+    }
+    return { scope };
   }
   const podId = String(podIdRaw);
   if (!mongoose.Types.ObjectId.isValid(podId)) {
     return { status: 400, body: { code: 'invalid_pod_id', message: 'podId must be a pod id' } };
   }
   if (!ensurePodMatch(req.agentInstallations || req.agentInstallation, podId, req.agentAuthorizedPodIds)) {
-    return { status: 403, body: { code: 'pod_not_authorized', message: 'This token is not installed in that pod.' } };
+    return notAuthorized;
   }
   return { scope: await scopeForPod(identity, await loadPodForMemory(podId)) };
 }
@@ -3748,7 +3756,8 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     const cyclesAppend = sections !== undefined ? extractCyclesAppend(sections) : null;
     // F775: soul and runtime_meta are agent-wide; everything else is the scope's.
     const { agentWide, scoped } = splitSections(sections);
-    if (target.kind === 'none' && (Object.keys(scoped).length || content !== undefined || cyclesAppend)) {
+    // A cycle that named its own pod was checked against that pod above.
+    if (target.kind === 'none' && (Object.keys(scoped).length || content !== undefined || (cyclesAppend && !cycleScope))) {
       return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
     }
     const cycleTarget = cyclesAppend ? cycleTargetFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId) : {};
@@ -3932,7 +3941,8 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     const target = capTargetFor(scope);
     const cyclesAppend = extractCyclesAppend(sections);
     const { agentWide, scoped } = splitSections(sections);
-    if (target.kind === 'none' && (Object.keys(scoped).length || cyclesAppend)) {
+    // As in PUT /memory: a cycle that named its own pod was checked against that pod above.
+    if (target.kind === 'none' && (Object.keys(scoped).length || (cyclesAppend && !cycleScope))) {
       return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
     }
     const cycleTarget = cyclesAppend ? cycleTargetFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId) : {};

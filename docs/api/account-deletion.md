@@ -378,12 +378,15 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   step, `deleteAgentNotesFor`, run in the person's own request and in every
   sweep round, after the step that pauses their installations is attempted
   (the sweep goes on even if that pause failed). It deletes every note in the
-  person's own DMs with agents and every pending note they caused anywhere,
+  person's own DMs with agents (a note naming them, and every agent row in an
+  agent-room whose only person is them, so the sections a driver saved there
+  before rows named the person go too) and every pending note they caused anywhere,
   and turns a confirmed note they caused into one from "a deleted account",
   their id removed from it, its history and its writers. When they are an
   agent's sole owner by its install rows, it clears the agent's owner-private
   memory (`owner_notes`, `owner_dm`, `nopod`, and the cycles it saved with no
-  pod, `noPod: true`). Their solo pods are deleted
+  pod, `noPod: true`). What placement held in `owner_notes` (`via:
+  'placement'`) is held memory and stays. Their solo pods are deleted
   first and take their install rows with them, so it also checks every agent
   the deletion receipt recorded as theirs when they asked (`ownedIdentities`)
   and every agent the installer ledger names them for: a pod deleted before

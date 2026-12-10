@@ -1039,12 +1039,14 @@ const acceptAgent = async (transfer: Transfer) => {
         // Never query `dmPersonId: null`: Mongo matches a missing field to null,
         // which is every pod note this agent has.
         if (from && Types.ObjectId.isValid(String(from))) {
+          // Matched as install rows match an identity: placement and a
+          // native append keep the instance id's case as they found it.
           await PodAsset.deleteMany({
             type: 'agent-note',
             'metadata.agentName': String(name).toLowerCase(),
             'metadata.instanceId': instance || 'default',
             'note.dmPersonId': new Types.ObjectId(String(from)),
-          });
+          }).collation(IDENTITY_COLLATION);
         }
         return true;
       }],

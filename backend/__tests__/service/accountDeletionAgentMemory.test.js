@@ -536,6 +536,8 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       const { ada, workspace } = await alone();
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
       await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // Only the receipt can name scout: the ledger names no identity of hers.
+      await mockPg.query('DELETE FROM agent_installers WHERE user_id = $1', [String(ada._id)]);
 
       await deleteAccount(ada);
 
@@ -553,6 +555,8 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       // eslint-disable-next-line global-require
       const notes = require('../../services/agentMemoryAccountDeletion');
       jest.spyOn(notes, 'deleteAgentNotesFor').mockRejectedValueOnce(new Error('first try fails'));
+      // Only the receipt can name scout: the ledger names no identity of hers.
+      await mockPg.query('DELETE FROM agent_installers WHERE user_id = $1', [String(ada._id)]);
 
       await deleteOwnAccount(String(ada._id), '', password);
       expect((await memoryOf('scout'))[0].sections.owner_dm).toBeTruthy();

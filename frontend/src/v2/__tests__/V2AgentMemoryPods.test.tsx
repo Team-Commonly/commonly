@@ -76,6 +76,14 @@ describe('notes by pod', () => {
     expect(screen.getByText('Old memory line')).toBeInTheDocument();
   });
 
+  it("an admin reads the owner's note as from its owner, not from you", async () => {
+    respond(index('admin'));
+    renderPage();
+    expect(await screen.findByText('Ship on Friday')).toBeInTheDocument();
+    expect(screen.getByText('From its owner')).toBeInTheDocument();
+    expect(screen.queryByText('From you')).toBeNull();
+  });
+
   it('lets the owner delete one note, and every note in a pod shown only as a count', async () => {
     respond(index('owner'));
     axios.delete.mockResolvedValue({ data: { ok: true } });
@@ -220,6 +228,49 @@ describe('notes by pod', () => {
     fireEvent.change(box, { target: { value: 'zzz' } });
     expect(screen.getByText('No notes match “zzz”.')).toBeInTheDocument();
     expect(screen.queryByText('Ship on Friday')).toBeNull();
+  });
+
+  it('a reload from the previous agent that finishes after the next agent loads doesn\'t replace its rows', async () => {
+    const { useNavigate } = jest.requireActual('react-router-dom');
+    const GoToNova = () => {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/v2/agents/nova/default/memory')}>go to nova</button>;
+    };
+    const nova = { ...index('owner'), podNotes: [{ ...index('owner').podNotes[0], notes: [{ id: 'v1', text: 'Nova only note', date: null, status: 'confirmed', fromKind: 'owner' }] }], ownerNotes: [], fromBefore: { notes: [] } };
+    let mayaReads = 0;
+    let finishMayaReload;
+    let failMayaDelete;
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/agent-memory/maya/default') {
+        mayaReads += 1;
+        if (mayaReads === 1) return Promise.resolve({ data: index('owner') });
+        return new Promise((resolve) => { finishMayaReload = () => resolve({ data: index('owner') }); });
+      }
+      if (url === '/api/agent-memory/nova/default') return Promise.resolve({ data: nova });
+      return Promise.resolve({ data: {} });
+    });
+    axios.delete.mockImplementationOnce(() => Promise.resolve({ data: { ok: true } }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failMayaDelete = () => reject(new Error('late')); }));
+    render(
+      <MemoryRouter initialEntries={['/v2/agents/maya/default/memory']}>
+        <Routes>
+          <Route path="/v2/agents/:agentName/:instanceId/memory" element={<><V2AgentMemory /><GoToNova /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    // Two deletes on maya's page: one whose reload is still out, one still in flight.
+    fireEvent.click(within((await screen.findByText('Ship on Friday')).closest('li')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(finishMayaReload).toBeDefined());
+    fireEvent.click(within(screen.getByText('Use the blue logo').closest('li')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(failMayaDelete).toBeDefined());
+
+    fireEvent.click(screen.getByRole('button', { name: 'go to nova' }));
+    expect(await screen.findByText('Nova only note')).toBeInTheDocument();
+    await act(async () => { finishMayaReload(); failMayaDelete(); });
+    expect(screen.getByText('Nova only note')).toBeInTheDocument();
+    expect(screen.queryByText('Ship on Friday')).toBeNull();
+    expect(screen.queryByText('Use the blue logo')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('says so when a delete fails', async () => {

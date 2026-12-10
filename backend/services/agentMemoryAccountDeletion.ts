@@ -3,7 +3,8 @@
  * sweep step stays one line beside F722's memory step.
  *
  * - Every note kept in the person's own DM with an agent goes (the solo test
- *   usually deletes that pod already; this catches the ones it keeps).
+ *   usually deletes that pod already; this catches the ones it keeps), found
+ *   by the person the note names, or by the room when it is theirs alone.
  * - Every pending note they caused, in any pod, goes.
  * - A confirmed note they caused stays with the pod, its source now "a
  *   deleted account": their id leaves the note, its history and its writers.
@@ -35,6 +36,10 @@ const PodAsset = require('../models/PodAsset');
 const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Pod = require('../models/Pod');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const User = require('../models/User');
 
 const NOTE = { type: 'agent-note' };
 
@@ -65,19 +70,28 @@ export const soleOwnedIdentitiesOf = async (userId: string): Promise<Identity[]>
  * Clear an identity's owner-private memory (ADR-003 §A1): the owner's DM
  * notes, what a CAP driver saved in the owner's DM, what a client in several
  * pods saved with no pod, and the cycles it saved with no pod. Agent-wide
- * memory (soul, runtime_meta), held legacy sections and pod notes stay.
+ * memory (soul, runtime_meta), held legacy memory and pod notes stay. Held
+ * legacy memory includes what placement couldn't place: it keeps it in
+ * owner_notes (`via: 'placement'`), and those entries stay too.
  * Matched as install rows match an identity (IDENTITY_COLLATION), so a record
  * cased differently isn't missed. Idempotent. Used when a sole owner's account
  * goes and when the agent is handed to someone else.
  */
 export const clearOwnerPrivateMemory = async (identity: Identity): Promise<void> => {
-  await AgentMemory.updateMany(
-    { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId || 'default' },
-    {
-      $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' },
-      $pull: { 'sections.cycles.entries': { noPod: true } },
+  const record = { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId || 'default' };
+  await AgentMemory.updateMany(record, {
+    $unset: { 'sections.owner_dm': '', 'sections.nopod': '' },
+    $pull: {
+      'sections.owner_notes.entries': { via: { $ne: 'placement' } },
+      'sections.cycles.entries': { noPod: true },
     },
-  ).collation(IDENTITY_COLLATION);
+  }).collation(IDENTITY_COLLATION);
+  // With nothing held left in it, owner_notes goes whole, as it did before.
+  await AgentMemory.updateMany({
+    ...record,
+    'sections.owner_notes': { $exists: true },
+    $or: [{ 'sections.owner_notes.entries': { $size: 0 } }, { 'sections.owner_notes.entries': { $exists: false } }],
+  }, { $unset: { 'sections.owner_notes': '' } }).collation(IDENTITY_COLLATION);
 };
 
 /** Anyone but this person on an install row (any status, or none recorded) or in the ledger. */
@@ -93,11 +107,32 @@ const someoneElseInstalled = async (identity: Identity, userId: string): Promise
   return Boolean(ledger?.installers.some((installer) => installer !== userId));
 };
 
+/**
+ * The agent-rooms whose only person is this one (DM membership is kept as
+ * history when an account goes, so the rooms still list them). A room with
+ * anyone else who isn't a bot isn't theirs alone, and keeps its rows.
+ */
+const theirOwnAgentRooms = async (person: Types.ObjectId): Promise<Types.ObjectId[]> => {
+  const rooms = await Pod.find({ type: 'agent-room', members: person }).select('_id members').lean() as
+    Array<{ _id: Types.ObjectId; members?: unknown[] }>;
+  const others = [...new Set(rooms.flatMap((room) => (room.members || []).map(String)))]
+    .filter((id) => id !== String(person) && Types.ObjectId.isValid(id));
+  const people = new Set((await User.find({ _id: { $in: others }, isBot: { $ne: true } }).select('_id').lean() as
+    Array<{ _id: unknown }>).map((user) => String(user._id)));
+  return rooms
+    .filter((room) => !(room.members || []).some((member) => people.has(String(member))))
+    .map((room) => room._id);
+};
+
 export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
   if (!Types.ObjectId.isValid(userId)) return;
   const person = new Types.ObjectId(userId);
 
   await PodAsset.deleteMany({ ...NOTE, 'note.dmPersonId': person });
+  // A row saved in their agent-room before rows named the person (a CAP
+  // driver's sections did not): every agent row in a room that is theirs alone.
+  const rooms = await theirOwnAgentRooms(person);
+  if (rooms.length) await PodAsset.deleteMany({ ...NOTE, podId: { $in: rooms } });
   await PodAsset.deleteMany({ ...NOTE, 'note.causedBy': person, 'note.status': { $ne: 'current' } });
   await PodAsset.updateMany(
     { ...NOTE, 'note.history.by': person },

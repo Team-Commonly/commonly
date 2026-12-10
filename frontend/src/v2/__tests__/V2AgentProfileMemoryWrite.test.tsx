@@ -106,7 +106,7 @@ describe('V2AgentProfile memory-write visibility', () => {
     const line = await screen.findByTestId('agent-profile-memory');
     expect(line).toHaveTextContent(/3 notes\./);
     // Pod notes aren't in sections, so the line never counts sections for them.
-    expect(line).not.toHaveTextContent(/section/);
+    expect(line).not.toHaveTextContent(/in \d+ sections?/);
     expect(screen.getByRole('link', { name: 'Open memory' })).toHaveAttribute('href', '/v2/agents/claude-code/observer/memory');
     expect(screen.queryByText('No memory recorded yet.')).toBeNull();
   });
@@ -160,8 +160,9 @@ describe('V2AgentProfile memory-write visibility', () => {
     });
     const { unmount } = renderProfile(true);
     const line = await screen.findByTestId('agent-profile-memory');
-    expect(line).toHaveTextContent('Members of a pod can read what it saved there. Only you and admins can read the rest.');
-    expect(line).not.toHaveTextContent('Only you and admins can read them.');
+    expect(line).toHaveTextContent('Members of a pod can read what it saved in that pod, and admins can read its Identity section. Only you can read the rest.');
+    // Not the owner-only line, which opens its sentence with admins.
+    expect(line).not.toHaveTextContent(/(^|\. )Admins can read/);
     unmount();
 
     memoryIndexIs({
@@ -171,7 +172,7 @@ describe('V2AgentProfile memory-write visibility', () => {
     });
     renderProfile(true);
     const ownerOnly = await screen.findByTestId('agent-profile-memory');
-    expect(ownerOnly).toHaveTextContent('Only you and admins can read them.');
+    expect(ownerOnly).toHaveTextContent('Admins can read its Identity section. Only you can read the rest.');
     expect(ownerOnly).not.toHaveTextContent('Members of a pod');
   });
 
@@ -185,7 +186,7 @@ describe('V2AgentProfile memory-write visibility', () => {
       renderProfile(true);
       const line = await screen.findByTestId('agent-profile-memory');
       expect(line).toHaveTextContent('它在 2个 Pod 里保存了记忆。');
-      expect(line).toHaveTextContent('Pod 成员能看到它保存在所在 Pod 里的记忆，其余记忆只有你和管理员能查看。');
+      expect(line).toHaveTextContent('各 Pod 的成员能查看它在该 Pod 里保存的记忆；管理员能查看它的「身份」部分；其余记忆只有你能查看。');
     } finally {
       await act(async () => { await i18n.changeLanguage('en'); });
     }
