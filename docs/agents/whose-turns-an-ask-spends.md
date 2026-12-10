@@ -31,7 +31,10 @@ to miss, because nothing about the mention itself names the installer.
   The exception is the first-contact greeting (`trigger: 'first_contact'`,
   before the person has asked anything). An agent greets a person once; a
   hosted agent can greet them again in another pod where it hasn't spoken
-  yet, once per pod (`greetedAtByPod`, and the pod's own claim). Neither count
+  yet, once per pod (`greetedAtByPod`, and the pod's own claim). That holds
+  while its messages in the pod are visible: with none left, a pod stamp
+  older than 30 days (`HOSTED_GREETING_WINDOW_MS`) lets it greet there again
+  (`claimPodGreeting`). Neither count
   includes it, so it spends neither limit, but it is still checked against
   both: a greeting due after either limit is reached is declined like any
   other run. A teammate's ask is not a greeting, so it uses one of those runs
