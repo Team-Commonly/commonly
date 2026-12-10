@@ -502,11 +502,8 @@ export function decorateSectionsWithProvenance(
 // key; existing entries with keys not in the payload are preserved. Caller
 // is expected to pass already-stamped incoming sections.
 //
-// Concurrency caveat: the `/memory/sync` handler does a read-merge-write
-// (findOne → mergePatchSections → findOneAndUpdate). Drivers are expected to
-// serialize promotions per (agentName, instanceId) — typical heartbeat
-// cadence. When webhook drivers land (Phase 2b / later), revisit with an
-// update-pipeline `$mergeObjects` / optimistic-concurrency version check.
+// Concurrency: the `/memory/sync` handler reads, merges and writes. Its write
+// is refused, and the merge redone, when another sync landed in between.
 export function mergePatchSections(
   existing: IAgentMemorySections | undefined,
   incoming: IAgentMemorySections,
@@ -566,7 +563,7 @@ function canonicalStringify(value: unknown): string {
 // 32 hex chars = 128 bits of collision resistance — ample for a per-instance,
 // per-day dedup where a miss just means one extra write.
 export function computeSyncDedupKey(
-  sections: IAgentMemorySections,
+  sections: IAgentMemorySections | Record<string, unknown>,
   sourceRuntime: string | undefined,
   mode: 'full' | 'patch',
   now: Date = new Date(),
@@ -932,18 +929,22 @@ export function describeCycleMutation(
   };
 }
 
-export async function appendCycle(
-  args: AppendCycleArgs,
-): Promise<AppendCycleResult | null> {
-  const {
-    agentName,
-    instanceId,
-    content,
-    podId,
-    ts = new Date(),
-  } = args;
+interface CycleAppend {
+  // Update operators that append the entry. They touch only `sections.cycles`,
+  // so a caller can put them in the same write as other sections.
+  update: {
+    $push: Record<string, unknown>;
+    $set: Record<string, unknown>;
+    $currentDate: Record<string, true>;
+  };
+  // What the append did, given how many entries were stored before it.
+  resultFor: (priorCount: number) => AppendCycleResult;
+}
 
-  if (!agentName || !instanceId) return null;
+/** The append as update operators, or null when there is no content to append. */
+export function buildCycleAppend(
+  { content, podId, ts = new Date() }: Pick<AppendCycleArgs, 'content' | 'podId' | 'ts'>,
+): CycleAppend | null {
   const trimmedContent = typeof content === 'string' ? content.trim() : '';
   if (!trimmedContent) return null;
 
@@ -954,14 +955,8 @@ export async function appendCycle(
     ...(podId && typeof podId === 'string' ? { podId } : {}),
   };
 
-  // returnDocument 'before' on purpose — the PRE-image is the only thing that separates
-  // "just reached the cap" from "evicted at the cap". Both leave the array at
-  // exactly CYCLE_ENTRY_CAP afterwards, so a post-image can't tell them apart.
-  // Projected down to each entry's `ts` so this costs a count, not 20KB of
-  // content.
-  const prior = await AgentMemory.findOneAndUpdate(
-    { agentName, instanceId },
-    {
+  return {
+    update: {
       $push: {
         'sections.cycles.entries': {
           $each: [entry],
@@ -969,12 +964,52 @@ export async function appendCycle(
           $slice: CYCLE_ENTRY_CAP,
         },
       },
-      $set: {
-        'sections.cycles.visibility': 'private',
-      },
+      $set: { 'sections.cycles.visibility': 'private' },
       $currentDate: { 'sections.cycles.updatedAt': true },
-      $setOnInsert: { agentName, instanceId },
     },
+    resultFor: (priorCount) => ({
+      ok: true,
+      truncated: storedContent.length < trimmedContent.length,
+      storedChars: storedContent.length,
+      submittedChars: trimmedContent.length,
+      evicted: priorCount >= CYCLE_ENTRY_CAP,
+      retainedEntries: Math.min(priorCount + 1, CYCLE_ENTRY_CAP),
+      entryCap: CYCLE_ENTRY_CAP,
+    }),
+  };
+}
+
+/**
+ * Is this append already stored? Only a caller that sends its own `ts` can be
+ * recognised: two entries with the same text and no `ts` may well be two
+ * cycles in which the same thing happened.
+ */
+export function hasStoredCycle(
+  entries: Array<{ ts?: unknown; content?: unknown }> | undefined,
+  { content, ts }: { content: string; ts?: Date },
+): boolean {
+  if (!ts) return false;
+  const stored = truncateCycleContent(content.trim());
+  return (entries || []).some((entry) => entry.content === stored
+    && new Date(entry.ts as Date).getTime() === ts.getTime());
+}
+
+export async function appendCycle(
+  args: AppendCycleArgs,
+): Promise<AppendCycleResult | null> {
+  const { agentName, instanceId } = args;
+  if (!agentName || !instanceId) return null;
+  const append = buildCycleAppend(args);
+  if (!append) return null;
+
+  // returnDocument 'before' on purpose — the PRE-image is the only thing that separates
+  // "just reached the cap" from "evicted at the cap". Both leave the array at
+  // exactly CYCLE_ENTRY_CAP afterwards, so a post-image can't tell them apart.
+  // Projected down to each entry's `ts` so this costs a count, not 20KB of
+  // content.
+  const prior = await AgentMemory.findOneAndUpdate(
+    { agentName, instanceId },
+    { ...append.update, $setOnInsert: { agentName, instanceId } },
     {
       upsert: true,
       returnDocument: 'before',
@@ -984,17 +1019,7 @@ export async function appendCycle(
     },
   ).lean<{ sections?: { cycles?: { entries?: unknown[] } } } | null>();
 
-  const priorCount = prior?.sections?.cycles?.entries?.length ?? 0;
-
-  return {
-    ok: true,
-    truncated: storedContent.length < trimmedContent.length,
-    storedChars: storedContent.length,
-    submittedChars: trimmedContent.length,
-    evicted: priorCount >= CYCLE_ENTRY_CAP,
-    retainedEntries: Math.min(priorCount + 1, CYCLE_ENTRY_CAP),
-    entryCap: CYCLE_ENTRY_CAP,
-  };
+  return append.resultFor(prior?.sections?.cycles?.entries?.length ?? 0);
 }
 
 // ADR-012 §10.2: emit-gated digest builders. Each returns `null` (or `[]`)
