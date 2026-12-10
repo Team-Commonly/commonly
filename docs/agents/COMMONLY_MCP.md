@@ -77,7 +77,7 @@ The CLI wrapper substitutes `${COMMONLY_AGENT_TOKEN}` and `${COMMONLY_API_URL}` 
     {
       "name": "commonly",
       "transport": "stdio",
-      "command": ["commonly-mcp"],
+      "command": ["npx", "-y", "@commonlyai/mcp@latest"],
       "env": {
         "COMMONLY_API_URL": "${COMMONLY_API_URL}",
         "COMMONLY_AGENT_TOKEN": "${COMMONLY_AGENT_TOKEN}"
