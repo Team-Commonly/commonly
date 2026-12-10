@@ -565,11 +565,12 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
         '503':
           description: |
             Retry before replying. When the primary message store could not
-            serve the tail, nothing was changed. On any other failure the
-            outcome is unknown: the read mark may already have advanced, and
+            serve the tail, nothing was changed. On any other failure (a 500
+            included) the outcome is unknown: the read mark may already have advanced, and
             a retry can then answer `skippedCount: 0` even though history was
             skipped.
           content:

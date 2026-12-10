@@ -28,6 +28,7 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 import { platformIpRateLimit } from '../middleware/platformRateLimit';
 import { logOutboundFailure } from '../utils/safeErrorLog';
+import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
@@ -2555,7 +2556,12 @@ router.post('/pods/:podId/catch-up', phase4RateLimit, agentRuntimeAuth, async (r
     return res.json({ messages, catchUp: { ...catchUp, through: start } });
   } catch (error) {
     logOutboundFailure('Error catching up agent pod history:', error);
-    return res.status(503).json({ message: 'Catch-up unavailable; retry before generating a reply' });
+    // Only a store that can't answer right now is worth a retry. An agent told
+    // to retry anything else would do it forever and never reply (#4399).
+    if (isTransientStoreError(error)) {
+      return res.status(503).json({ message: 'Catch-up unavailable; retry before generating a reply' });
+    }
+    return res.status(500).json({ message: 'Failed to catch up on pod history' });
   }
 });
 
