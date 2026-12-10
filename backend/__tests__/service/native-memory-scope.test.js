@@ -26,6 +26,8 @@ jest.mock('../../services/messageClaimService', () => ({
 }));
 jest.mock('../../services/nativeOutsiderGrantPolicy', () => ({
   podHasOutsiderWritableGrant: jest.fn().mockResolvedValue(false),
+  // The CAP route's auth reads the same policy: no grant narrows the token.
+  podsWithOutsiderWritableGrants: jest.fn().mockResolvedValue(new Set()),
 }));
 jest.mock('../../services/agentComputerBroker', () => ({ agentComputerBroker: {}, agentComputerEnabled: false }));
 
@@ -160,6 +162,34 @@ describe('native memory is scoped to the pod', () => {
     });
   });
 
+  describe('a CAP write, then a native read in the same pod', () => {
+    it('a content-only (v1) write through the route, with no long_term, is what commonly_read_memory returns there', async () => {
+      // eslint-disable-next-line global-require
+      const express = require('express');
+      // eslint-disable-next-line global-require
+      const request = require('supertest');
+      // eslint-disable-next-line global-require
+      const { hash } = require('../../utils/secret');
+      const app = express();
+      app.use(express.json());
+      // eslint-disable-next-line global-require
+      app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+      const RAW = 'cm_agent_native_read_after_cap_write';
+      // A username the token's identity reads as (scoped, default), as a provisioned bot's is.
+      await User.updateOne({ _id: bot._id }, { $set: {
+        username: AGENT, agentRuntimeTokens: [{ tokenHash: hash(RAW), label: 'cap', createdAt: new Date() }],
+      } });
+
+      const saved = await request(app).put('/api/agents/runtime/memory')
+        .set('Authorization', `Bearer ${RAW}`).send({ podId: String(podA._id), content: 'CAP v1 plan for A' });
+      expect(saved.status).toBe(200);
+      expect(saved.body.scope).toMatchObject({ kind: 'pod', podId: String(podA._id) });
+
+      expect((await read(podA)).content).toMatch(/CAP v1 plan for A/);
+      expect(JSON.stringify(await read(podB))).not.toMatch(/CAP v1 plan for A/);
+    });
+  });
+
   describe('row 4: no notes where strangers are', () => {
     it.each([
       ['public-read', { publicRead: true, communityListed: false }],
@@ -173,7 +203,10 @@ describe('native memory is scoped to the pod', () => {
       const offered = (body.tools || []).map((tool) => tool.function.name);
       expect(offered.length).toBeGreaterThan(0);
       MEMORY_TOOLS.forEach((name) => expect(offered).not.toContain(name));
-      expect(JSON.stringify(body.messages)).toMatch(/Notes are off in this pod because it is public or listed/);
+      expect(JSON.stringify(body.messages)).toMatch(/Your notes are off in this pod because it is public or listed/);
+      // Only its notes in this pod: the cue never says none of its memory is kept.
+      expect(JSON.stringify(body.messages)).toMatch(/you can't read or save notes here/);
+      expect(JSON.stringify(body.messages)).not.toMatch(/nothing you read or save here is kept/);
 
       const forced = await write(open, 'should not land', { computerRequesterId: String(ana._id) });
       expect(forced.error).toBe('memory_off_in_pod');

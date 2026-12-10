@@ -10,12 +10,18 @@
  * - When they are an agent's sole owner, its owner-private notes go. A shared
  *   identity's are untouched. Their own pods are deleted first, and that
  *   removes the installation rows, so an agent that lived only in their pods
- *   is found through the list the deletion receipt saved when they asked
- *   (or, on a receipt from before that list, the installer ledger), and its
- *   notes go unless someone else has installed it.
+ *   is found through the list the deletion receipt saved when they asked and
+ *   through the installer ledger (a pod deleted before they asked had already
+ *   taken its rows, so the receipt's list can miss it), and its notes go
+ *   unless someone else has installed it.
+ * - A sole owner by install rows is judged on those rows alone: they already
+ *   leave out other people's DM rooms, and the ledger can't tell a DM room's
+ *   opener from an installer, so checking it would keep their notes.
  *
- * Idempotent: every sweep round runs it again. Runs after revokeOwnedAccess,
- * which pauses their installations; paused rows still count as theirs.
+ * Idempotent: every sweep round runs it again. Runs after revokeOwnedAccess is
+ * attempted (the sweep goes on even if pausing their installations failed);
+ * paused rows still count as theirs. A note a still-active runtime adds
+ * meanwhile goes in the next round.
  */
 import { Types } from 'mongoose';
 import { ownsIdentityCountingPaused } from './runtimeIdentityOwnership';
@@ -33,7 +39,9 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const NOTE = { type: 'agent-note' };
 
 type Identity = { agentName: string; instanceId: string };
-const keyOf = (identity: Identity) => `${String(identity.agentName).toLowerCase()}:${identity.instanceId || 'default'}`;
+const keyOf = (identity: Identity) => (
+  `${String(identity.agentName)}:${String(identity.instanceId || 'default')}`.toLowerCase()
+);
 
 /** The identities this person is now the sole owner of (paused rows count as theirs). */
 export const soleOwnedIdentitiesOf = async (userId: string): Promise<Identity[]> => {
@@ -85,10 +93,11 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
   const goes = new Map<string, Identity>();
   (await soleOwnedIdentitiesOf(userId)).forEach((identity) => goes.set(keyOf(identity), identity));
   // What they owned when they asked, saved before their pods (and those pods'
-  // install rows) went; a receipt from before that list has the ledger.
+  // install rows) went, and everything the ledger says they installed: a pod
+  // deleted before they asked took its rows, so the receipt's list misses it.
+  // Each still goes only if nobody else is on record.
   const receipt = await AccountDeletion.findById(userId).select('ownedIdentities').lean();
-  const recorded: Identity[] = receipt
-    ? (receipt.ownedIdentities ?? await identitiesInstalledBy(userId)) : [];
+  const recorded: Identity[] = [...(receipt?.ownedIdentities ?? []), ...await identitiesInstalledBy(userId)];
   // eslint-disable-next-line no-restricted-syntax
   for (const identity of recorded) {
     // eslint-disable-next-line no-await-in-loop
@@ -98,13 +107,15 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
   }
   // eslint-disable-next-line no-restricted-syntax
   for (const identity of goes.values()) {
+    // Matched as install rows match an identity (IDENTITY_COLLATION), so a
+    // record cased differently from the row or the ledger isn't missed.
     // eslint-disable-next-line no-await-in-loop
-    await AgentMemory.updateOne(
+    await AgentMemory.updateMany(
       { agentName: identity.agentName, instanceId: identity.instanceId },
       // All three are owner-private (ADR-003 §A1): the owner's DM notes, what
       // a CAP driver saved in the owner's DM, and what a client in several
       // pods saved with no pod.
       { $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' } },
-    );
+    ).collation(IDENTITY_COLLATION);
   }
 };

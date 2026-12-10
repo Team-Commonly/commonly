@@ -639,6 +639,28 @@ describe('CAP memory is scoped to the pod', () => {
         .toEqual([['cycle-in-A', String(podA._id)]]);
     });
 
+    it.each([
+      ['PUT', (body) => put(body)],
+      ['a patch sync', (body) => sync({ mode: 'patch', ...body })],
+    ])('%s: a mixed write naming its cycle\'s pod only inside the append stores the cycle in that pod, not the one install pod', async (_label, write) => {
+      await installIn(podA);
+      token = await mintToken(podA);
+      const bot = await User.findOne({ 'botMetadata.agentName': AGENT }).lean();
+      expect(bot).toBeTruthy();
+      // An agent-admin pod: authorized by membership, with no installation, so a no-pod write still resolves to A.
+      const adminPod = await Pod.create({ name: 'admin room', type: 'agent-admin', createdBy: ana._id, members: [ana._id, bot._id], ...PRIVATE });
+      const res = await write({ sections: {
+        soul: { content: 'who I am' },
+        long_term: { content: 'plan for A' },
+        cycles: { append: { content: 'cycle-for-admin-pod', podId: String(adminPod._id) } },
+      } });
+      expect(res.status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: AGENT, instanceId: 'default' }).lean();
+      expect(envelope.sections.cycles.entries.map((entry) => [entry.content, String(entry.podId)]))
+        .toEqual([['cycle-for-admin-pod', String(adminPod._id)]]);
+      expect(JSON.stringify((await get(String(podA._id))).body)).not.toContain('cycle-for-admin-pod');
+    });
+
     it('a same-day replay of a mixed sync writes soul again after a PUT changed it; an untouched replay is deduped', async () => {
       await inTwoPods();
       const body = { mode: 'patch', podId: String(podA._id), sections: { soul: { content: 'S1' }, long_term: { content: 'L' } } };
@@ -745,6 +767,34 @@ describe('CAP memory is scoped to the pod', () => {
       const [later] = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
       expect(later.payload.memoryDigest).toBeUndefined();
       expect((await AgentMemory.findOne({ agentName: AGENT }).lean()).lastSeenRevision).toBe(2);
+    });
+
+    it('a claim whose scoped digest lookup failed doesn\'t advance the pod\'s checkpoint on ack; a later claim delivers the exchanges', async () => {
+      await inTwoPods();
+      await AgentMemory.create({
+        agentName: AGENT, instanceId: 'default', revision: 2, lastSeenRevision: 0,
+        sections: { system_exchanges: { visibility: 'private', entries: [{
+          ts: new Date(), kind: 'task-completed', surfacePodId: String(podA._id), surfaceLabel: 'team', peers: [], takeaway: 'exchange-A-undelivered',
+        }] } },
+      });
+      // eslint-disable-next-line global-require
+      const scopeModule = require('../../services/agentMemoryScope');
+      const failing = jest.spyOn(scopeModule, 'digestSnapshotFor').mockRejectedValueOnce(new Error('lookup down'));
+      try {
+        await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
+        const [failed] = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
+        expect(failing).toHaveBeenCalled();
+        expect(JSON.stringify(failed.payload.memoryDigest || [])).not.toContain('exchange-A-undelivered');
+        expect(await AgentEventService.acknowledge(failed._id, AGENT, 'default')).toBeTruthy();
+      } finally {
+        failing.mockRestore();
+      }
+      const afterAck = await AgentMemory.findOne({ agentName: AGENT }).lean();
+      expect(afterAck.lastSeenRevisionByPod?.[String(podA._id)]).toBeUndefined();
+
+      await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
+      const [later] = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
+      expect(JSON.stringify(later.payload.memoryDigest || [])).toContain('exchange-A-undelivered');
     });
   });
 });
