@@ -782,10 +782,13 @@ still its own, and lifts the hold when it ends.
     installer, so a settings write that landed in between stands; the rest of
     that request's write stands too, and it answers 409. When the question
     can't be answered after saving, the request puts back every row it resumed
-    before the error goes out, and a retry asks again. A put-back that itself
-    fails (the store down, say) is logged and the lookup's error goes back: that
-    row stays as the save left it, active, until it is written again, as with
-    the settings-save undo above. "Every row the request resumed" is literal:
+    before the error goes out: it waits for every put-back to settle, a failed
+    one included, and a retry asks again. A put-back that itself fails (the
+    store down, say) is logged and the lookup's error goes back. If its write
+    didn't apply, that row stays as the save left it, active, until it is
+    written again, as with the settings-save undo above. If its write applied
+    and only its answer was lost, it is still logged as failed, though the row
+    is already paused. "Every row the request resumed" is literal:
     each resume write stamps the row with that request's own id (`resumeOp`)
     in the same update as its status, and each put-back, in the route and in
     the older-row and DM helpers, matches that id. So a write that failed
@@ -806,11 +809,18 @@ still its own, and lifts the hold when it ends.
     a pod their own request has just created, but a resume can still reach
     it first: the pod's creator can install the agent there under the same
     instance id, pause it and resume it before the write lands (signup sends
-    its answer before the scout install runs). When an install, the seed, a
-    hire or the revive script takes its write back because the token check
-    after it failed or found a token, the undo puts back the stamp the write
-    dropped, only while the row carries none. A later resume's stamp stands,
-    and the earlier resume's put-back still finds the row.
+    its answer before the scout install runs). The seed and the revive
+    script take their write back when the token check after it found a token
+    or failed. The install route and a hire take it back only when the check
+    found a token; a check that fails throws, and the row stays as written.
+    The undo puts back the stamp the write dropped, and only while the row
+    carries none, so this restores a stamp only when the writer read one. In
+    the race above (the install read the row unstamped, then a resume stamped
+    it), there is no stamp to put back. That is harmless: the undo still
+    restores the paused status it read. The earlier resume's put-back finds
+    the row only when its stamp was put back. When a later resume has stamped
+    the row since, that stamp stands, and the earlier put-back no longer
+    matches it.
     Between that save and the check after it, the row is active, and a key
     the owner minted while it didn't count reaches that pod for that time.
     Closing it would take the installer's state inside the save (it lives in

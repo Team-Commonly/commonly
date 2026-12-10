@@ -798,6 +798,68 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(routeError?.[1]?.message).toBe('lookup failed');
     });
 
+    test('when the late check can\'t be read and one put-back fails, the error waits for every other put-back', async () => {
+      const { ben, seat, podA, podB } = await scene();
+      // Ben installed both team pods' rows, so his resume reaches both.
+      await AgentInstallation.updateMany({ agentName: seat.name, podId: { $in: [podA._id, podB._id] } }, {
+        $set: { installedBy: ben._id, status: 'paused' },
+      });
+      const AccountDeletion = require('../../models/AccountDeletion');
+      const { save } = AgentInstallation.prototype;
+      let saved = false;
+      const saves = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function saveMark(...args) {
+        const out = await save.apply(this, args);
+        saved = true;
+        return out;
+      });
+      const realFind = AccountDeletion.find;
+      const finds = jest.spyOn(AccountDeletion, 'find').mockImplementation((...args) => (saved
+        ? { select: () => ({ lean: () => Promise.reject(new Error('lookup failed')) }) }
+        : realFind.apply(AccountDeletion, args)));
+      // The first put-back fails at once; the second is held until released.
+      const realUpdateOne = AgentInstallation.updateOne;
+      const putBacks = [];
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      let heldSettled = false;
+      const isPutBack = (filter) => filter && Object.prototype.hasOwnProperty.call(filter, 'resumeOp');
+      const updates = jest.spyOn(AgentInstallation, 'updateOne').mockImplementation(function updateOrHold(filter, ...rest) {
+        if (!isPutBack(filter)) return realUpdateOne.call(this, filter, ...rest);
+        putBacks.push(filter);
+        if (putBacks.length === 1) return Promise.reject(new Error('put-back failed'));
+        return held.then(() => realUpdateOne.call(AgentInstallation, filter, ...rest))
+          .finally(() => { heldSettled = true; });
+      });
+      const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+      let responded = false;
+      let res;
+      try {
+        const pending = request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ben))
+          .send({ instanceId: seat.instanceId, status: 'active' })
+          .then((out) => { responded = true; return out; });
+        for (let i = 0; i < 200 && putBacks.length < 2; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((resolve) => { setTimeout(resolve, 5); });
+        }
+        expect(putBacks).toHaveLength(2);
+        // Time enough for the error to go out had it not waited.
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        expect(responded).toBe(false);
+        release();
+        res = await pending;
+      } finally {
+        release();
+        finds.mockRestore();
+        saves.mockRestore();
+        updates.mockRestore();
+        logged.mockRestore();
+      }
+      expect(heldSettled).toBe(true);
+      expect(res.status).toBe(500);
+      const heldRow = await AgentInstallation.findById(putBacks[1]._id.$eq).lean();
+      expect(heldRow.status).toBe('paused');
+    });
+
     const withAnasEndpoint = (seat, pod) => AgentInstallation.updateOne({ podId: pod._id, agentName: seat.name }, {
       $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' } } },
     });
