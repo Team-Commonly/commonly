@@ -88,6 +88,22 @@ describe('admin users routes', () => {
     jest.clearAllMocks();
   });
 
+  it('searches users for the literal text, whatever it holds, up to 200 characters', async () => {
+    const handler = getRouteHandler('/', 'get');
+    User.find.mockReturnValue({ select: () => ({ sort: () => ({ lean: async () => [] }) }) });
+    const searched = async (q) => {
+      User.find.mockClear();
+      await handler({ query: { q } }, createRes());
+      return User.find.mock.calls[0][0].$or.map((arm) => Object.values(arm)[0].$regex);
+    };
+
+    const [username, email] = await searched('a.b+(');
+    expect(email).toBe(username);
+    expect(new RegExp(username, 'i').test('xA.B+(x')).toBe(true);
+    expect(new RegExp(username, 'i').test('axb+(')).toBe(false);
+    expect((await searched('a'.repeat(500)))[0]).toHaveLength(200);
+  });
+
   it('lists users for admin', async () => {
     const handler = getRouteHandler('/', 'get');
     const req = { query: {} };

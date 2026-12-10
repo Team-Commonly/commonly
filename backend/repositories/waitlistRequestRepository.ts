@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import WaitlistRequest, { type WaitlistStatus } from '../models/WaitlistRequest';
 import InvitationCode from '../models/InvitationCode';
 import User from '../models/User';
+import { escapeRegExp } from '../utils/escape';
 import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
 
 const NAME = 'WaitlistRequest';
@@ -177,16 +178,17 @@ export async function createWaitlistRequest(fields: WaitlistRequestInsert): Prom
 
 /**
  * The admin list's filter: a case-insensitive search of email, name and
- * organization, and a status. `q` goes into `$regex` as given (unescaped), as
- * it did before this move; only admins reach it.
+ * organization, and a status. `q` is matched literally: it is escaped before it
+ * reaches `$regex`, and cut to 200 characters.
  */
 const listFilter = (q: string, status: string): Doc => {
   const query: Doc = {};
   if (q) {
+    const term = escapeRegExp(q.slice(0, 200));
     query.$or = [
-      { email: { $regex: q, $options: 'i' } },
-      { name: { $regex: q, $options: 'i' } },
-      { organization: { $regex: q, $options: 'i' } },
+      { email: { $regex: term, $options: 'i' } },
+      { name: { $regex: term, $options: 'i' } },
+      { organization: { $regex: term, $options: 'i' } },
     ];
   }
   if (['pending', 'invited', 'closed'].includes(status)) {

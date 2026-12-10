@@ -163,8 +163,10 @@ describe(`waitlist routes (${MODE})`, () => {
     expect((await search({ status: 'pending' })).total).toBe(1);
     // An unknown status filters nothing, as before.
     expect((await search({ status: 'bogus' })).total).toBe(3);
-    // q goes into $regex unescaped (admin-only; unchanged by this move): '.' matches any character.
-    expect((await search({ q: 'gamm.' })).requests.map((r) => r.id)).toEqual([c]);
+    // q is matched literally: '.' is a dot, and a pattern Mongo would refuse is just text.
+    expect((await search({ q: 'gamm.' })).total).toBe(0);
+    expect((await search({ q: '@test.invalid' })).total).toBe(3);
+    expect((await search({ q: '(' })).total).toBe(0);
     const page2 = await search({ limit: '2', page: '2' });
     expect(page2).toMatchObject({
       total: 3, page: 2, limit: 2, totalPages: 2,
