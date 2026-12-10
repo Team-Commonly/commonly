@@ -8,18 +8,27 @@ to miss, because nothing about the mention itself names the installer.
 
 - **Native agents, and hosted agents on the native engine** (Commonly runs
   them in-process): every run is stamped with
-  `AgentRun.userId = installation.installedBy`. Two daily limits apply, and
-  they count different runs:
-  - the install's own `dailyRunCap` counts this agent's runs in this pod. On
-    a hosted install it is the person's plan line, and counts this
-    agent's metered runs for that person across their pods;
+  `AgentRun.userId = installation.installedBy`. Two daily limits apply, both
+  over runs started since UTC midnight, and they count different runs:
+  - the install's own `dailyRunCap` counts this agent's runs (same
+    `agentName` and `instanceId`) in this pod, except first-contact runs. On
+    a hosted install the cap is the person's plan line, and it counts this
+    agent's metered runs stamped to that person across their pods, again
+    except first-contact runs. With no valid cap set the default is
+    `DEFAULT_NATIVE_DAILY_RUN_CAP`; a cap of 0 lifts it. A failed count lets
+    the run go ahead;
   - the per-person ceiling counts every run stamped to the installer, across
-    all their installs (`userRunCeilingForOwner`, set by
-    `AGENT_USER_DAILY_RUN_CEILING` and its `_PRO` twin). Only the native
-    runtime enforces it (`nativeRuntimeService`).
+    all their installs, except first-contact runs (`userRunCeilingForOwner`,
+    set by `AGENT_USER_DAILY_RUN_CEILING` and its `_PRO` twin). Only the
+    native runtime enforces it (`nativeRuntimeService`), and a failed count
+    declines the run.
 
-  A teammate's ask uses one of those runs, so it counts toward the owner's
-  ceiling and the install's cap for the day.
+  The exception is the first-contact greeting (`trigger: 'first_contact'`,
+  once per person and agent, before they have asked anything). Neither count
+  includes it, so it spends neither limit, but it is still checked against
+  both: a greeting due after either limit is reached is declined like any
+  other run. A teammate's ask is not a greeting, so it uses one of those runs
+  and counts toward the owner's ceiling and the install's cap for the day.
 - **Hosted agents on the Durable Object engine** (the engine in effect,
   `hostedEngineInEffect`, unless the stored engine is native and its
   migration finished): no `AgentRun` is stamped and the per-person ceiling

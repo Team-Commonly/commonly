@@ -162,9 +162,11 @@ export const useV2ThreadMentions = ({
   }, [agentStateByHandle, agents, members, selfUsername, t]);
 
   // A typed handle's state. `@default` reaches whichever install the server
-  // routes it to, so it reads that install's row and no other.
+  // routes it to, so it reads that install's row and no other, and nothing
+  // when there is none. Never the handle map's `default` entry: an agent whose
+  // own name is `default` would put another install's row there.
   const typedHandleState = useCallback((handle: string) => (
-    agentStateByHandle.get(handle) || (handle === 'default' ? routedDefaultState || undefined : undefined)
+    handle === 'default' ? routedDefaultState || undefined : agentStateByHandle.get(handle)
   ), [agentStateByHandle, routedDefaultState]);
 
   const warnings = useMemo<V2ComposerWarning[]>(() => {

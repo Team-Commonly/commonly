@@ -1009,8 +1009,13 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       // degrade to no-dots, never to an error boundary.
       const agentName = typeof s?.agentName === 'string' ? s.agentName : '';
       if (!agentName) return;
-      map.set(agentName.toLowerCase(), s);
-      if (typeof s.instanceId === 'string' && s.instanceId && s.instanceId !== 'default') {
+      // `default` is never a key here, whichever pass would set it: a typed
+      // `@default` reads only routedDefaultState below. An agent whose own
+      // name is `default` is reached by its explicit and routed keys.
+      if (agentName.toLowerCase() !== 'default') map.set(agentName.toLowerCase(), s);
+      // The server lowercases an instanceId before claiming its key, so
+      // `Default` is the default install too.
+      if (typeof s.instanceId === 'string' && s.instanceId && s.instanceId.toLowerCase() !== 'default') {
         map.set(s.instanceId.toLowerCase(), s);
       } else {
         // F607: the default install's explicit handle, the backend's
@@ -1029,7 +1034,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       if (!agentName) return;
       const agent = installOf(agentName, String(s.instanceId || 'default').toLowerCase());
       const { value } = agent ? agentMentionValues(agent, podAgents) : { value: '' };
-      if (value && !map.has(value)) map.set(value, s);
+      if (value && value !== 'default' && !map.has(value)) map.set(value, s);
     });
     // The keys the server routes to an install are its own, whatever the
     // guesses above say: with two `claude` installs, `@claude` reaches the one
@@ -1140,7 +1145,10 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       || agent?.agentName
       || username);
     const rawInstance = agent?.instanceId || '';
-    const state = agentStateByHandle.get(rawInstance.toLowerCase())
+    // The install's own row first: the handle map holds no `default` key, so
+    // an agent named `default` is found only this way.
+    const state = (agent ? installStateOf(agent) : undefined)
+      || agentStateByHandle.get(rawInstance.toLowerCase())
       || agentStateByHandle.get(rawName.toLowerCase())
       || null;
     return {
@@ -1148,7 +1156,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       displayName: agent?.displayName || agent?.profile?.displayName || state?.displayName || member.username || t('common.agent'),
       state,
     };
-  }, [pod?.type, members, agents, agentStateByHandle, t]);
+  }, [pod?.type, members, agents, agentStateByHandle, installStateOf, t]);
 
   // The direct-room wait ends only on the agent's actual reply (not when the
   // POST succeeds) or after a bounded timeout. Clearing it on a pod change

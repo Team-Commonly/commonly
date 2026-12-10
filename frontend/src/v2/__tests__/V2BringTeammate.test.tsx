@@ -33,9 +33,10 @@ beforeEach(() => {
   mockWrite.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: mockWrite } });
 });
-test('the list read names the card\'s placement, so only links it could reuse take a re-check', async () => {
+test('the list read names the card\'s placement and its highlight, so only links it could reuse take a re-check', async () => {
+  // A card that names no work says so: none of its highlighted links is one it reuses.
   render(<V2BringTeammate {...props} />);
-  await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod/invites?source=solo-pod'));
+  await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod/invites?source=solo-pod&highlight=none'));
 });
 test('render only reads; a press creates one seven-day link and copies it', async () => {
   render(<V2BringTeammate {...props} />);
@@ -118,7 +119,7 @@ test('changing pods cannot carry a prior invite or late clipboard result into th
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   expect(screen.queryByText('teammate.live')).not.toBeInTheDocument();
   expect(mockPost).toHaveBeenCalledTimes(1);
-  expect(mockGet).toHaveBeenCalledWith('/api/pods/different/invites?source=solo-pod');
+  expect(mockGet).toHaveBeenCalledWith('/api/pods/different/invites?source=solo-pod&highlight=none');
 });
 
 test('a retry shares its read across visibility changes and retains the new link', async () => {
@@ -202,7 +203,7 @@ describe('from the workspace: a new pod with the agent in it', () => {
     mockPost.mockClear();
     mockGet.mockResolvedValue([]);
     renderCard();
-    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(`/api/pods/${newPodId}/invites?source=workspace-own-agent`));
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(`/api/pods/${newPodId}/invites?source=workspace-own-agent&highlight=none`));
     press();
     await screen.findByText('teammate.live');
     expect(mockPost.mock.calls.map(([url]) => url)).toEqual([`/api/pods/${newPodId}/invites`]);
@@ -314,6 +315,12 @@ describe('from the workspace: a new pod with the agent in it', () => {
 describe('a work moment on the card and its invite', () => {
   const taskMoment = { kind: 'task-done' as const, refId: 'TASK-7', title: 'Draft the pricing page' };
   const momentProps = { ...props, source: 'first-agent-post' as const, agentName: 'Helper', moment: taskMoment };
+  test('the list read sends the work the card names, so its own link is the one re-checked', async () => {
+    render(<V2BringTeammate {...momentProps} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(
+      `/api/pods/pod/invites?source=first-agent-post&highlight=${encodeURIComponent('task-done:TASK-7')}`,
+    ));
+  });
   test('names the work, sends it with the invite, and counts the moment kind', async () => {
     render(<V2BringTeammate {...momentProps} />);
     expect(screen.getByText('teammate.moment.taskDone')).toBeInTheDocument();
