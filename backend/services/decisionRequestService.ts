@@ -663,6 +663,25 @@ const broadcastRulingReply = (podId: string, message: any): void => {
   }
 };
 
+/**
+ * Takes back a reply nothing has announced yet. True once it is gone. The
+ * delete can fail after its row went (what it raised is resolved next), so a
+ * failure is settled by looking.
+ */
+const takeBackRulingReply = async (messageId: string): Promise<boolean> => {
+  try {
+    await PGMessage.delete(messageId);
+    return true;
+  } catch (error) {
+    console.warn('[decision-request] taking back a ruling reply failed:', (error as Error).message);
+  }
+  try {
+    return !(await PGMessage.findById(messageId));
+  } catch {
+    return false;
+  }
+};
+
 const postRulingReply = async (
   row: any,
   callerUserId: string,
@@ -700,10 +719,15 @@ const postRulingReply = async (
     null,
     resolvedThreadRootId,
   );
-  const message = created?.id ? await PGMessage.findById(String(created.id)) : null;
-  if (!message) throw new Error('Ruling reply could not be read after write');
-
-  broadcastRulingReply(String(row.podId), message);
+  let message: any = null;
+  try {
+    message = created?.id ? await PGMessage.findById(String(created.id)) : null;
+    if (!message) throw new Error('Ruling reply could not be read after write');
+  } catch (error) {
+    // The card reopens for another ruling, so remove this reply right after.
+    if (created?.id) await takeBackRulingReply(String(created.id));
+    throw error;
+  }
   return { messageId: String(message.id || message._id || created.id), message };
 };
 
@@ -888,17 +912,8 @@ export const chooseDecision = async (
   };
   if (!(await subjectStageHolds(row))) return stageMismatch;
 
-  const lockToken = crypto.randomUUID();
-  const claimed = await DecisionRequest.findOneAndUpdate(
-    claimableFilter(row._id, new Date()),
-    { $set: { rulingLock: { token: lockToken, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
-    { returnDocument: 'after' },
-  );
-  if (!claimed) {
-    // A withdraw holds this same lock while it moves its record (ADR-037 §3),
-    // so a ruling that races one is answered here, and on retry the card is
-    // closed and answers decision_closed below. Known residual: a ruling whose
-    // lease expires mid-post (issue #4394).
+  // What a ruling hears when someone else has the card.
+  const answerForTakenCard = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
     const current = await DecisionRequest.findById(decisionId);
     if (current?.status === 'ruled') {
       return { status: 409, body: { error: 'Decision already ruled', decision: await standingPayload(current) } };
@@ -910,6 +925,19 @@ export const chooseDecision = async (
       };
     }
     return { status: 409, body: { error: 'Decision is being ruled; retry shortly' } };
+  };
+
+  const lockToken = crypto.randomUUID();
+  const claimed = await DecisionRequest.findOneAndUpdate(
+    claimableFilter(row._id, new Date()),
+    { $set: { rulingLock: { token: lockToken, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
+    { returnDocument: 'after' },
+  );
+  if (!claimed) {
+    // A withdraw holds this same lock while it moves its record (ADR-037 §3),
+    // so a ruling that races one is answered here, and on retry the card is
+    // closed and answers decision_closed.
+    return answerForTakenCard();
   }
 
   // Checked again under the lock, right before the reply is posted: a
@@ -955,6 +983,12 @@ export const chooseDecision = async (
     { returnDocument: 'after' },
   );
   if (!ruled) {
+    // The write outlived its lease and someone else took the card, so their
+    // answer stands. Remove this reply right after (not broadcast; a thread
+    // read in the brief gap before the delete can still see it) (#4394).
+    if (await takeBackRulingReply(rulingReply.messageId)) return answerForTakenCard();
+    // It couldn't be, so it stays.
+    broadcastRulingReply(String(claimed.podId), rulingReply.message);
     // The human reply is durable, but there is no final decision row to turn
     // into a typed event. Preserve the ordinary reply-edge wake instead of
     // leaving the asking agent unable to see a visible human response.
@@ -969,14 +1003,14 @@ export const chooseDecision = async (
     } catch (error) {
       console.warn('[decision-request] finalize-conflict reply delivery failed:', (error as Error).message);
     }
-    // Do not manufacture a second reply trying to recover a rare lock-expiry
-    // race.
     throw new DecisionRequestError(
       'Ruling posted but could not be finalized; refresh this decision',
       409,
       'ruling_finalize_conflict',
     );
   }
+  // Announced only now: a reply that lost the card is taken back above.
+  broadcastRulingReply(String(ruled.podId), rulingReply.message);
   // The row is settled. Fan-out is one best-effort projection immediately
   // after that confirmation, before attention/event delivery can fail. A
   // channel-originated ruling excludes its own integration because the

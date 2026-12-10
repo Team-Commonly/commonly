@@ -25,7 +25,7 @@ jest.mock('../../../models/User', () => mockUser);
 const mockPostMessage = jest.fn();
 jest.mock('../../../services/agentMessageService', () => ({ postMessage: (...args) => mockPostMessage(...args) }));
 
-const mockPGMessage = { create: jest.fn(), findById: jest.fn() };
+const mockPGMessage = { create: jest.fn(), findById: jest.fn(), delete: jest.fn() };
 jest.mock('../../../models/pg/Message', () => mockPGMessage);
 
 const mockPGPod = { findById: jest.fn() };
@@ -334,7 +334,7 @@ describe('DecisionRequestService', () => {
     warn.mockRestore();
   });
 
-  test('keeps the ordinary reply wake when finalization races after the visible reply', async () => {
+  test('keeps the ordinary reply wake when a reply that lost the card cannot be taken back', async () => {
     const row = pending();
     mockDecision.findById.mockResolvedValue(row);
     mockUser.findById.mockReturnValue(userChain({ _id: 'human-1', username: 'Sam', isBot: false }));
@@ -342,6 +342,7 @@ describe('DecisionRequestService', () => {
     mockDecision.findOneAndUpdate
       .mockResolvedValueOnce({ ...row, rulingLock: { token: 'lock' } })
       .mockResolvedValueOnce(null);
+    mockPGMessage.delete.mockRejectedValue(new Error('pg unavailable'));
 
     await expect(chooseDecision({ decisionId: 'decision-1', callerUserId: 'human-1', value: 'Canary' }))
       .rejects.toMatchObject({ status: 409, code: 'ruling_finalize_conflict' });

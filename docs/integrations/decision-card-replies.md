@@ -12,7 +12,7 @@ TASK-011 PR 2. The decision service remains the only DecisionRequest writer.
 | 409, already ruled | One ordinary threaded follow-up under the ask, not under the winning reply | Mark closed | Unchanged |
 | 409, lock held | None | Unchanged | Unchanged |
 | 503 `ruling_not_posted` | None | Unchanged | Unchanged |
-| Thrown `ruling_finalize_conflict` | None; the verb already posted one reply | Unchanged | Unchanged |
+| Thrown `ruling_finalize_conflict` | None; the verb already posted one reply, lost the card, and couldn't take the reply back | Unchanged | Unchanged |
 
 An unexpected verb error gets a “check the thread before retrying” response:
 it cannot safely be described as “nothing saved.” Confirmation transport and
