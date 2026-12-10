@@ -34,12 +34,15 @@ jest.mock('../../../models/AgentCredential', () => ({
   updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
   updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }),
   create: jest.fn().mockResolvedValue({}),
+  // F782: the "existing" answer asks whether the key's ledger row was ended;
+  // in these tests it wasn't, unless a test says otherwise.
+  exists: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('../../../models/User', () => ({
   findOne: jest.fn(),
-  // F782: the "existing" answer re-checks that the key read is still stored;
-  // in these tests it is, unless a test says otherwise.
-  exists: jest.fn().mockResolvedValue({ _id: 'stored' }),
+  // F782: the "existing" answer re-checks that the key read is still stored.
+  // Set per test in beforeEach (storedOn): it answers by the field asked.
+  exists: jest.fn(),
   updateOne: jest.fn().mockResolvedValue({ matchedCount: 1, modifiedCount: 1 }),
   updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
   // Non-forced issuance mints only into a token-less row, in one conditional
@@ -87,9 +90,31 @@ let server;
 beforeAll(() => new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); }));
 afterAll(() => new Promise((resolve) => { server.close(resolve); }));
 
+// Where a key's copy is stored, as the "existing" answer reads it now: the
+// User and installation lookups answer only for their own field and hashes,
+// so a fixture whose key is only on an installation reaches that lookup, and
+// the in-process check (which asks by status) never matches.
+const storedOn = ({ user = null, installation = [] } = {}) => {
+  User.exists.mockImplementation(async (filter) => {
+    const asked = filter?.['agentRuntimeTokens.tokenHash'];
+    if (asked === undefined) return null;
+    return user === null || user.includes(asked) ? { _id: 'stored' } : null;
+  });
+  AgentInstallation.exists.mockImplementation(async (filter) => {
+    const asked = filter?.['runtimeTokens.tokenHash'];
+    return asked !== undefined && installation.includes(asked) ? { _id: 'inst-stored' } : null;
+  });
+};
+
 describe('agent runtime tokens', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Any key on the User row is stored; none on an installation.
+    storedOn();
+    AgentCredential.exists.mockResolvedValue(null);
+    Pod.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({ _id: '6a00000000000000000000a1', createdBy: 'user-1', members: ['user-1'] }),
+    });
     AgentInstallation.find.mockImplementation(() => ({
       collation: jest.fn(function collation() { return this; }),
       select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue([]) })),
@@ -306,28 +331,68 @@ describe('agent runtime tokens', () => {
     expect(res.body.token).toBeUndefined();
   });
 
-  it('answers 409 agent_moving, not existing, when the key it read is no longer stored anywhere', async () => {
+  const askAgain = async (hashRead) => {
     const installation = {
       agentName: 'commonly-bot', instanceId: 'default', podId: '6a00000000000000000000a1',
       status: 'active', runtimeTokens: [], save: jest.fn().mockResolvedValue(true),
     };
     const agentUser = {
-      agentRuntimeTokens: [{ tokenHash: 'ended', label: 'old', createdAt: new Date() }],
+      _id: 'bot-ended',
+      agentRuntimeTokens: [{ tokenHash: hashRead, label: 'old', createdAt: new Date() }],
       save: jest.fn().mockResolvedValue(true),
     };
     AgentInstallation.findOne.mockResolvedValue(installation);
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
-    // A move ended it after the documents above were loaded.
-    User.exists.mockResolvedValueOnce(null);
-    AgentInstallation.exists.mockResolvedValueOnce(null);
-
-    const res = await request(server)
+    return request(server)
       .post('/api/registry/pods/6a00000000000000000000a1/agents/commonly-bot/runtime-tokens')
       .send({ label: 'Re-attach' });
+  };
+  it('answers 409 token_changed, not existing, when the key it read is no longer stored anywhere', async () => {
+    // Something ended it after the documents above were loaded.
+    storedOn({ user: [] });
+
+    const res = await askAgain('ended');
 
     expect(res.status).toBe(409);
-    expect(res.body.code || res.body.error).toBe('agent_moving');
+    expect(res.body.code).toBe('token_changed');
+    expect(res.body.existing).toBeUndefined();
+  });
+
+  it('answers 409 agent_moving when the key it read is gone while a move holds the agent', async () => {
+    storedOn({ user: [] });
+    // The move check reads the agent's hold by id (other reads get a role).
+    // Its first look, before the key is read, sees no hold; the move claims
+    // after it.
+    const readRow = User.findById.getMockImplementation();
+    const restore = () => User.findById.mockImplementation(readRow);
+    let looks = 0;
+    User.findById.mockImplementation((id) => {
+      if (id !== 'bot-ended') return readRow(id);
+      looks += 1;
+      const agentMove = looks === 1 ? null : { seq: 3, until: new Date(Date.now() + 60_000) };
+      return { select: () => ({ lean: () => Promise.resolve({ _id: id, agentMove }) }) };
+    });
+    try {
+      const res = await askAgain('ended');
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('agent_moving');
+      expect(res.body.existing).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+
+  it('answers 409, not existing, when the key is still stored but its ledger row was revoked', async () => {
+    // A revoke ends the ledger row before it pulls the stored copies.
+    AgentCredential.exists.mockImplementation(async (filter) => (
+      filter?.tokenHash === 'half-revoked' && filter?.status?.$ne === 'active' ? { _id: 'row' } : null
+    ));
+
+    const res = await askAgain('half-revoked');
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('token_changed');
     expect(res.body.existing).toBeUndefined();
   });
 
@@ -356,6 +421,8 @@ describe('agent runtime tokens', () => {
     });
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
+    // Only the sibling installation holds a copy.
+    storedOn({ user: [], installation: ['legacy-hash'] });
 
     const res = await request(server)
       .post('/api/registry/pods/6a00000000000000000000a1/agents/sam-claude/runtime-tokens')
@@ -477,6 +544,8 @@ describe('agent runtime tokens', () => {
     }));
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue(agentUser);
     AgentIdentityService.ensureAgentInPod.mockResolvedValue(true);
+    // Only the installation holds a copy, and only until the revoke pulls it.
+    storedOn({ user: [], installation: ['legacy-installation'] });
 
     const existing = await request(server)
       .post('/api/registry/pods/6a00000000000000000000a1/agents/commonly-bot/runtime-tokens')

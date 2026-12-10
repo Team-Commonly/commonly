@@ -121,9 +121,13 @@ const boundAgent = async (owner, from, pods) => {
 
 const pod = (owner, name) => Pod.create({ name, type: 'chat', createdBy: owner._id, members: [owner._id] });
 
+// The fixtures below sit at, one short of, and two short of the requeue cap,
+// so the cap is pinned here rather than read from the developer's env.
+const requeueCapBefore = process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS;
 beforeAll(async () => {
   process.env.JWT_SECRET = 'agent-move-test-secret';
   process.env.BYO_CONNECT_CODE = '1';
+  process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS = '3';
   await setupMongoDb();
   await pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0015_agent_connect_codes.sql'), 'utf8'));
 });
@@ -137,7 +141,11 @@ afterEach(async () => {
   await pool.query('DELETE FROM agent_connect_codes');
   await clearMongoDb();
 });
-afterAll(async () => closeMongoDb());
+afterAll(async () => {
+  if (requeueCapBefore === undefined) delete process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS;
+  else process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS = requeueCapBefore;
+  await closeMongoDb();
+});
 
 describe('moving an agent to another seat (F782)', () => {
   it('to another computer: the old key is refused as moved, and the new computer adopts and mints without a rotate', async () => {
@@ -713,7 +721,8 @@ describe('moving an agent to another seat (F782)', () => {
 
     // A key request that loaded the agent (and its key) just before a move
     // ran to the end: the move's hold is over by the time it looks, and the
-    // key it loaded is gone. It is told to try again, not to reuse that key.
+    // key it loaded is gone. It is told to try again, not to reuse that key;
+    // with no move holding the agent now, as `token_changed`.
     it('a key request that loaded the agent before a move ended its key is told to try again, not to reuse it', async () => {
       const owner = await person();
       const a = await computer(owner, 'machine-a');
@@ -726,7 +735,7 @@ describe('moving an agent to another seat (F782)', () => {
       await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
 
       await expect(issueRuntimeTokenForAgent(loaded, 'seat', null, { ownerUserId: owner._id }))
-        .rejects.toMatchObject({ code: 'agent_moving', status: 409 });
+        .rejects.toMatchObject({ code: 'token_changed', status: 409 });
       expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(0);
     });
 
@@ -1164,7 +1173,7 @@ describe('moving an agent to another seat (F782)', () => {
         $set: { status: 'delivered', deliveryNonce: 'late', deliveredAt: new Date(Date.now() - 30 * 60_000) },
         $inc: { attempts: 1 },
       });
-      await AgentEventService.garbageCollect();
+      await AgentEventService.garbageCollect({ requeueDeliveredMinutes: 10 });
       const requeued = await AgentEvent.findById(held._id).lean();
       expect(requeued.status).toBe('pending');
       const claimed = await AgentEventService.list({ agentName: NAME, instanceId: 'default' });
@@ -1369,6 +1378,32 @@ describe('moving an agent to another seat (F782)', () => {
       expect(await redeemConnectCode(made.code)).toEqual(expect.objectContaining({ outcome: 'unknown' }));
     });
 
+    // The same, and ending the key fails too: the answer stays the refusal,
+    // not a 500, and the failure is logged.
+    it('a move whose agent changed hands after its code was made still answers mint_authority_lost when ending its key fails', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Late handover blip pod');
+      await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      const realMint = codeService.mintConnectCode;
+      let made = null;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async (...args) => {
+        made = await realMint(...args);
+        jest.spyOn(AgentCredential, 'updateMany').mockRejectedValue(new Error('ledger write blip'));
+        return made;
+      });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const stillOwner = async () => made === null;
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'new', stillOwner,
+      })).rejects.toMatchObject({ status: 409, code: 'mint_authority_lost' });
+
+      expect(warn).toHaveBeenCalledWith('[agent-move] ending the new key failed:', 'ledger write blip');
+    });
+
     // The hold check after the key and its code are stored fails to answer:
     // the owner gets neither, so neither is left behind to answer "a key
     // exists" to their next request.
@@ -1408,6 +1443,42 @@ describe('moving an agent to another seat (F782)', () => {
         .send({ instanceId: 'default' });
       expect(next.body.existing).not.toBe(true);
       expect(next.body.token).toMatch(/^cm_agent_/);
+    });
+
+    // The hold moves on after the key and its code are stored (another move
+    // took over once this one's hold lapsed) and the one that took over didn't
+    // end this key: the last hold check finds no match, so this move ends its
+    // own key and code and leaves the other move's hold as it is.
+    it('a move to a new computer whose hold moved on after its code was made ends its key and code, and leaves the new hold', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Hold moved on pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      const realMint = codeService.mintConnectCode;
+      const successorUntil = new Date(Date.now() + 5 * 60_000);
+      let made = null;
+      let mintedKey = null;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async (...args) => {
+        mintedKey = args[0].rawToken;
+        made = await realMint(...args);
+        await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.seq': 99, 'agentMove.until': successorUntil } });
+        return made;
+      });
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'new',
+      })).rejects.toMatchObject({ status: 409, code: 'move_in_progress' });
+
+      expect(mintedKey).toMatch(/^cm_agent_/);
+      expect((await agentCall(mintedKey)).status).toBe(401);
+      expect(await AgentCredential.findOne({ tokenHash: hash(mintedKey) }).lean())
+        .toEqual(expect.objectContaining({ status: 'revoked' }));
+      expect(await redeemConnectCode(made.code)).toEqual(expect.objectContaining({ outcome: 'unknown' }));
+      const hold = (await User.findById(bot._id).select('+agentMove').lean()).agentMove;
+      expect(hold.seq).toBe(99);
+      expect(new Date(hold.until).getTime()).toBe(successorUntil.getTime());
     });
 
     // A newer code is already there (a page mint that stored its code after
@@ -1509,11 +1580,93 @@ describe('moving an agent to another seat (F782)', () => {
         .send({ instanceId: 'default', force: true, connectCode: true });
 
       expect(move.status).toBe(200);
-      expect(page.status).toBe(200);
+      // The move ended the page's key: the page is told to try again, and is
+      // never handed that key.
+      expect(page.status).toBe(409);
+      expect(page.body.code).toBe('agent_moving');
+      expect(page.body.token).toBeUndefined();
       expect(page.body.connectCode).toBeUndefined();
       const redeemed = await redeemConnectCode(move.body.connectCode);
       expect(redeemed).toEqual(expect.objectContaining({ outcome: 'redeemed' }));
       expect((await agentCall(redeemed.token)).status).toBe(204);
+    });
+
+    // A revoke ends the ledger row before it pulls the stored copies. In
+    // between, the key is dead at auth, so the page must not be told to use it.
+    const pageAsk = (owner, room) => request(app)
+      .post(`/api/registry/pods/${room._id}/agents/${NAME}/runtime-tokens`)
+      .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+      .send({ instanceId: 'default' });
+
+    it('a key whose ledger row is revoked but whose copy is still stored is never answered as existing', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Half revoked pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.updateOne({ tokenHash: hash(token) }, { $set: { status: 'revoked', revokedAt: new Date() } });
+
+      const res = await pageAsk(owner, room);
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('token_changed');
+      expect(res.body.existing).toBeUndefined();
+      expect(res.body.token).toBeUndefined();
+
+      // While a move holds the agent, the same refusal says so.
+      await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.seq': 5, 'agentMove.until': new Date(Date.now() + 60_000) } });
+      const moving = await pageAsk(owner, room);
+      expect(moving.status).toBe(409);
+      expect(moving.body.code).toBe('agent_moving');
+    });
+
+    it('a legacy key with no ledger row is still answered as existing', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Legacy existing pod');
+      const { token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.deleteOne({ tokenHash: hash(token) });
+      // The existing-key answer backfills a ledger row for a legacy key; held
+      // off here so the liveness read sees a key with no row at all.
+      jest.spyOn(AgentCredential, 'updateOne').mockResolvedValue({ upsertedCount: 0 });
+
+      const res = await pageAsk(owner, room);
+
+      expect(res.status).toBe(200);
+      expect(res.body.existing).toBe(true);
+      expect(res.body.token).toBeUndefined();
+    });
+
+    // A step after the key is stored fails (here the second in-process look):
+    // the caller never gets the key, so the issuer ends it before the error
+    // goes on, and the owner's next request mints instead of "a key exists".
+    it('a mint whose step after the save fails ends the key it stored', async () => {
+      const owner = await person();
+      const bot = await User.create({
+        username: NAME, email: `${NAME}@agents.commonly.local`, password: 'Password123!', isBot: true,
+        botMetadata: { agentName: NAME, instanceId: 'default', ownerUserId: String(owner._id) },
+      });
+      const realExists = AgentInstallation.exists.bind(AgentInstallation);
+      let looks = 0;
+      jest.spyOn(AgentInstallation, 'exists').mockImplementation((filter, ...rest) => {
+        if (filter?.status) {
+          looks += 1;
+          if (looks === 2) return Promise.reject(new Error('in-process read blip'));
+        }
+        return realExists(filter, ...rest);
+      });
+
+      await expect(issueRuntimeTokenForAgent(await User.findById(bot._id), 'blip', null, { ownerUserId: owner._id }))
+        .rejects.toThrow('in-process read blip');
+      AgentInstallation.exists.mockRestore();
+
+      expect(looks).toBe(2);
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, kind: 'runtime', status: 'active' })).toBe(0);
+      expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
+      const next = await issueRuntimeTokenForAgent(await User.findById(bot._id), 'again', null, { ownerUserId: owner._id });
+      expect(next.existing).toBe(false);
+      expect(next.token).toMatch(/^cm_agent_/);
+      expect(await AgentCredential.find({ agentUserId: bot._id, kind: 'runtime', status: 'active' }).lean())
+        .toEqual([expect.objectContaining({ tokenHash: hash(next.token) })]);
     });
   });
 });

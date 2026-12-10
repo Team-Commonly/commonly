@@ -352,8 +352,10 @@ export const moveAgentSeat = async ({
         await retireRead();
         minted = await mint();
       }
-      // A key already there was made by whatever took the agent after this
-      // move's hold lapsed (another move to a new computer): not this move's.
+      // A key already there after that was made by whatever reached the
+      // agent once this move's hold lapsed: another move to a new computer, or
+      // the owner's own page key minted with nothing else claiming the agent.
+      // Not this move's, so it is left alone.
       if (minted?.existing) throw lostHold();
       if (!minted?.token) throw new Error('The new key was not minted');
       const code = await connectCodeFor(agentUser._id, minted.token, claimedAt);
@@ -374,15 +376,20 @@ export const moveAgentSeat = async ({
         await revokeRuntimeTokenEverywhere(hash(minted.token));
         if (code) await removeConnectCode(code.code);
       };
+      // On a refusal, a cleanup that fails is logged, so the answer stays the
+      // refusal (409), not a 500. What it left behind is ended by the next
+      // move or a forced rotation.
+      const endOwnSeatOrWarn = () => endOwnSeat()
+        .catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
       let held: boolean;
       try {
         held = await stillMine();
       } catch (error) {
-        await endOwnSeat().catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
+        await endOwnSeatOrWarn();
         throw error;
       }
       if (!held) {
-        await endOwnSeat();
+        await endOwnSeatOrWarn();
         throw lostHold();
       }
       // A handover doesn't touch the hold, and can land after the mint's own
@@ -393,11 +400,11 @@ export const moveAgentSeat = async ({
       try {
         owns = !stillOwner || await stillOwner();
       } catch (error) {
-        await endOwnSeat().catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
+        await endOwnSeatOrWarn();
         throw error;
       }
       if (!owns) {
-        await endOwnSeat();
+        await endOwnSeatOrWarn();
         throw ownerChanged();
       }
       result.token = minted.token;

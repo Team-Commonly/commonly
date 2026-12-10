@@ -85,6 +85,8 @@ jest.mock('../../../routes/registry/tokens', () => ({
   readRuntimeTokens: jest.fn().mockResolvedValue({ hashes: [], ledgerIds: [] }),
   // F782: no move holds the agent in these cases.
   refuseWhileMoving: jest.fn().mockResolvedValue(undefined),
+  // The key a failed code mint falls back to still works here.
+  runtimeKeyLive: jest.fn().mockResolvedValue(true),
   // The force paths revoke what they read, and go on with the documents it
   // loads again.
   revokeRuntimeTokensRead: async (owner, ...rest) => {
@@ -350,5 +352,16 @@ describe('a connect code beside a freshly issued key', () => {
     expect(res.status).toBe(200);
     expect(res.body.token).toBe('cm_agent_new');
     expect(res.body.connectCode).toBeUndefined();
+  });
+
+  test('a code superseded by a move whose key is gone answers 409 agent_moving, without the key', async () => {
+    // eslint-disable-next-line global-require
+    const tokens = require('../../../routes/registry/tokens');
+    tokens.runtimeKeyLive.mockResolvedValueOnce(false);
+    mockMintCode.mockRejectedValueOnce(Object.assign(new Error('newer'), { code: 'connect_code_superseded' }));
+    const res = await mint({ force: true, connectCode: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(res.body.token).toBeUndefined();
   });
 });

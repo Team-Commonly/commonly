@@ -624,6 +624,43 @@ const runtimeKeyStillStored = async (tokenHash: string): Promise<boolean> => {
   return Boolean(await AgentInstallation.exists({ 'runtimeTokens.tokenHash': tokenHash }));
 };
 
+/**
+ * F782: a key that still authenticates, as read now. A revoke ends the
+ * ledger row before it pulls the stored copies, so a copy alone isn't enough:
+ * a ledger row for the hash that is no longer active means the key is dead.
+ * A legacy key with no ledger row is judged by its copy alone.
+ */
+const runtimeKeyLive = async (tokenHash: string): Promise<boolean> => {
+  if (!await runtimeKeyStillStored(tokenHash)) return false;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  return !(await AgentCredential.exists({ tokenHash, status: { $ne: 'active' } }));
+};
+
+/**
+ * F782: a key the caller read ended before it was answered, by something
+ * other than a move holding the agent (a rotation, a revoke). Nothing was
+ * written; a retry reads the agent as it is now.
+ */
+class RuntimeKeyEndedRefused extends Error {
+  code = 'token_changed';
+
+  status = 409;
+
+  constructor() {
+    super('The agent\'s key was ended while this request read it, so nothing was changed. Try again.');
+    this.name = 'RuntimeKeyEndedRefused';
+  }
+}
+
+/** The refusal for a key that ended under a caller: a move's, while one holds the agent. */
+const keyEndedRefusal = async (agentUserId: unknown, issuer: any = null): Promise<Error> => {
+  // A move's or a daemon's own mint (it names its hold) keeps the move answer.
+  if (issuer?.moveSeq != null) return new AgentMovingTokenRefused();
+  const move = await readAgentMove(agentUserId).catch(() => null);
+  return moveHoldsAgent(move, null) ? new AgentMovingTokenRefused() : new RuntimeKeyEndedRefused();
+};
+
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
   const ownerId = issuer?.ownerUserId || installation?.installedBy;
   const refuseDeletingOwner = async (tokenHash?: string, mintedHere = false) => {
@@ -706,8 +743,10 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     // F782: the key was read from documents loaded before the fence above. A
     // move that ran to the end in between (its hold over, so the fence passed)
     // has ended it, and a caller told to reuse it would hold a dead key. Ask
-    // again of current storage; gone, the caller retries, as during a move.
-    if (!await runtimeKeyStillStored(existingToken.tokenHash)) throw new AgentMovingTokenRefused();
+    // again of current storage, and of the ledger: a revoke ends the ledger
+    // row before it pulls the copies. Ended, the caller retries: `agent_moving`
+    // while a move holds the agent, otherwise `token_changed`.
+    if (!await runtimeKeyLive(existingToken.tokenHash)) throw await keyEndedRefusal(agentUser?._id, issuer);
     return {
       existing: true,
       label: existingToken.label,
@@ -744,47 +783,52 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     });
   }
 
-  // Store on User model (primary - shared across pods)
-  agentUser.agentRuntimeTokens = agentUser.agentRuntimeTokens || [];
-  agentUser.agentRuntimeTokens.push(tokenRecord);
-  await agentUser.save();
-
-  // Also store on installation for backward compatibility
-  if (installation) {
-    installation.runtimeTokens = installation.runtimeTokens || [];
-    installation.runtimeTokens.push(tokenRecord);
-    await installation.save();
-  }
-
-  // The check above runs before the token exists. A migration can mark the
-  // identity in-process while this mint is still saving, and its revoke may
-  // run before the save lands. Re-check now the token is
-  // stored: if the identity went in-process meanwhile, take the token back
-  // and refuse. A save that landed before the migration's revoke is caught
-  // by that revoke, so no ordering leaves a live token.
-  if (await runsInProcess(agentUser, installation)) {
-    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
-    throw new InProcessAgentTokenRefused();
-  }
-  // The same for the caller's own rule for who may hold a key (an installer,
-  // the bound computer's owner), read again now the key is stored. A handover
-  // can move the agent between the caller's check and this write; its last
-  // step revokes the old owner's keys, so a key stored before that step is
-  // caught there and one stored after it is caught here.
-  if (issuer?.stillAuthorized
-    && !(await recheck(issuer.stillAuthorized, () => revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)))) {
-    throw new MintAuthorityLost();
-  }
-
-  // F782, the same shape: a move that started while this mint was saving
-  // (its seq moved on, and it isn't this issuer's own) may have revoked
-  // before the save landed, so take the token back. A save that landed
-  // before the move's revoke is caught by that revoke.
-  // A read that fails here undoes the key, as the owner re-check above does:
-  // a key is never left standing on a check that didn't answer.
-  let moveAfter: AgentMoveFence;
+  // From the ledger row on, a step that fails ends this key by its own hash
+  // before the error goes on: the caller never gets it, so a key left stored
+  // would answer "a key exists" to the owner's next request (F782). The
+  // refusals below end it themselves; ending it again is a no-op.
   try {
-    moveAfter = await readAgentMove(agentUser?._id);
+    // Store on User model (primary - shared across pods)
+    agentUser.agentRuntimeTokens = agentUser.agentRuntimeTokens || [];
+    agentUser.agentRuntimeTokens.push(tokenRecord);
+    await agentUser.save();
+
+    // Also store on installation for backward compatibility
+    if (installation) {
+      installation.runtimeTokens = installation.runtimeTokens || [];
+      installation.runtimeTokens.push(tokenRecord);
+      await installation.save();
+    }
+
+    // The check above runs before the token exists. A migration can mark the
+    // identity in-process while this mint is still saving, and its revoke may
+    // run before the save lands. Re-check now the token is
+    // stored: if the identity went in-process meanwhile, take the token back
+    // and refuse. A save that landed before the migration's revoke is caught
+    // by that revoke, so no ordering leaves a live token.
+    if (await runsInProcess(agentUser, installation)) {
+      await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
+      throw new InProcessAgentTokenRefused();
+    }
+    // The same for the caller's own rule for who may hold a key (an installer,
+    // the bound computer's owner), read again now the key is stored. A handover
+    // can move the agent between the caller's check and this write; its last
+    // step revokes the old owner's keys, so a key stored before that step is
+    // caught there and one stored after it is caught here.
+    if (issuer?.stillAuthorized
+      && !(await recheck(issuer.stillAuthorized, () => revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)))) {
+      throw new MintAuthorityLost();
+    }
+
+    // F782, the same shape: a move that started while this mint was saving
+    // (its seq moved on, and it isn't this issuer's own) may have revoked
+    // before the save landed, so take the token back. A save that landed
+    // before the move's revoke is caught by that revoke.
+    // A read that fails here undoes the key, as the owner re-check above does:
+    // a key is never left standing on a check that didn't answer.
+    let moveAfter: AgentMoveFence;
+    try {
+      moveAfter = await readAgentMove(agentUser?._id);
   } catch (error) {
     await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
     throw error;
@@ -796,6 +840,11 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   }
 
   await refuseDeletingOwner(tokenRecord.tokenHash, true);
+  } catch (error) {
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)
+      .catch((undo: Error) => console.warn('Ending an unreturned runtime key failed:', undo.message));
+    throw error;
+  }
   return {
     token: rawToken,
     label: label || 'Runtime token',
@@ -1017,7 +1066,9 @@ module.exports = {
   MintAuthorityLost,
   TokenChangedDuringWrite,
   AgentMovingTokenRefused,
+  RuntimeKeyEndedRefused,
   refuseWhileMoving,
+  runtimeKeyLive,
   runsInProcess,
   issueRuntimeTokenForInstallation,
   issueUserTokenForInstallation,

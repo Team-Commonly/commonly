@@ -60,6 +60,7 @@ const {
   revokeRuntimeTokenEverywhere,
   readRuntimeTokens,
   refuseWhileMoving,
+  runtimeKeyLive,
   revokeRuntimeTokensRead,
   ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
@@ -291,13 +292,27 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
         // F782: only a code made before this key. A move that claims after
         // this mint's last look ends this key and stores its own code, later
         // than the key; a page that stalled until then must not replace it.
-        // It falls to the catch below and shows its key lines.
+        // It falls to the catch below.
         const minted = await mintConnectCode({
           agentUserId: agentUser._id, rawToken: issued.token, replacesOnlyBefore: issued.createdAt,
         });
         return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       } catch (error) {
         console.warn('Connect code mint failed:', (error as { code?: string; message?: string }).code || (error as Error).message);
+      }
+      // F782: the page shows its key lines only for a key that still works. A
+      // superseded code means a move ended this key and stored its own code:
+      // the page is told to try again, never handed the dead key. A liveness
+      // read that fails to answer keeps the key lines, as a code service
+      // failure does; a dead key then fails its first call as moved.
+      const live = await runtimeKeyLive(createHash('sha256').update(issued.token).digest('hex')).catch((error: Error) => {
+        console.warn('Key liveness read failed:', error.message);
+        return true;
+      });
+      if (!live) {
+        return res.status(409).json({
+          code: 'agent_moving', error: 'This agent is being moved to another computer. Try again in a minute.',
+        });
       }
     }
     return res.json(issued);
@@ -312,6 +327,11 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // written; the page can ask again once the move is done.
     if ((error as { code?: string })?.code === 'agent_moving') {
       return res.status(409).json({ code: 'agent_moving', error: (error as Error).message });
+    }
+    // F782: the key read for the "existing" answer ended under this request,
+    // and no move holds the agent. Nothing was written; a retry reads anew.
+    if ((error as { code?: string })?.code === 'token_changed') {
+      return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
     }
     console.error('Error issuing agent runtime token:', error);
     return res.status(500).json({ error: 'Failed to issue runtime token' });
