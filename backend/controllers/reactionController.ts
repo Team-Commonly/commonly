@@ -31,14 +31,26 @@ interface AuthedRes {
   json: (d: unknown) => void;
 }
 
-// Accept a single emoji OR a full emoji sequence. `\p{Emoji}` alone rejects
-// the combining marks real emoji carry: U+FE0F (variation selector — makes
-// ❤️/☺️/⭐️ render as emoji), U+200D (ZWJ, for 👨‍👩‍👧 family/profession
-// sequences), and skin-tone modifiers (\p{Emoji_Modifier}). Before this, ❤️ —
-// which is in the client's reaction palette — 400'd ("emoji must be 1–8…") and
-// the frontend swallowed it, so users couldn't add it (2026-07-24). Widened to
-// 16 code points so ZWJ sequences fit.
-const SAFE_EMOJI_RE = /^[\p{Emoji}\u{200D}\u{FE0F}\p{Emoji_Modifier}]{1,16}$/u;
+// One emoji, which may be a sequence. It checks the sequence's structure, not
+// just which characters are in it: `\p{Emoji}` includes 0-9, # and *, and a
+// class can't say that a ZWJ must sit between two emoji, so `12#*45` and a lone
+// (invisible) ZWJ used to pass (#1329). What passes:
+//   - a pictograph, with or without U+FE0F (❤️ and ❤) or a skin tone (👍🏽),
+//     joined to more of them by ZWJ (👨‍👩‍👧)
+//   - a tag sequence (🏴󠁧󠁢󠁥󠁮󠁧󠁿), a flag (two regional indicators), a keycap (1️⃣)
+// Extended_Pictographic also reserves code points for emoji newer than this
+// Node's Unicode tables, so a new phone's emoji isn't refused.
+const SAFE_EMOJI_RE = new RegExp([
+  '^(?:',
+  // pictograph, its presentation or skin tone, then up to 7 more joined by ZWJ
+  '\\p{Extended_Pictographic}(?:\\u{FE0F}|\\p{Emoji_Modifier})?',
+  '(?:\\u{200D}\\p{Extended_Pictographic}(?:\\u{FE0F}|\\p{Emoji_Modifier})?){0,7}',
+  // ...or the tags that spell a subdivision flag
+  '(?:[\\u{E0030}-\\u{E0039}\\u{E0061}-\\u{E007A}]{3,6}\\u{E007F})?',
+  '|\\p{Regional_Indicator}{2}',
+  '|[0-9#*]\\u{FE0F}?\\u{20E3}',
+  ')$',
+].join(''), 'u');
 
 // Caller identity + pod write gate now live in one place, shared with thread
 // follows and any future dualAuth per-pod write endpoint. The logic that used
@@ -250,7 +262,7 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
       return;
     }
     if (!SAFE_EMOJI_RE.test(emoji)) {
-      res.status(400).json({ msg: 'emoji must be 1–8 emoji characters' });
+      res.status(400).json({ msg: 'emoji must be a single emoji' });
       return;
     }
     const message = await loadMessageContext(messageId);

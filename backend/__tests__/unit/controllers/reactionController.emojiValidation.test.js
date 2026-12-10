@@ -68,6 +68,29 @@ describe('reactionController.addReaction — emoji validation (❤️ bug 2026-0
     expect(MessageReaction.add).toHaveBeenCalledWith('9', 'bot-1', emoji);
   });
 
+  // #1329: the rest of what is a real emoji: a bare ❤ (no U+FE0F), a flag, a
+  // keycap, a tag flag (England), and ZWJ sequences with U+FE0F and skin tones.
+  test.each([
+    '❤', '\u{1F1EF}\u{1F1F5}', '1️⃣', '#️⃣',
+    '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+    '\u{1F3F3}️‍\u{1F308}', '\u{1F9D1}\u{1F3FD}‍\u{1F680}', '\u{1F937}\u{1F3FB}‍♀️',
+    '\u{1F469}\u{1F3FB}‍❤️‍\u{1F48B}‍\u{1F468}\u{1F3FF}',
+  ])('accepts the sequence %s', async (emoji) => {
+    const res = await reactAs(emoji);
+    expect(res.status).not.toHaveBeenCalledWith(400);
+    expect(MessageReaction.add).toHaveBeenCalledWith('9', 'bot-1', emoji);
+  });
+
+  // Every row #1329 measured as wrongly accepted, and pieces of sequences.
+  test.each([
+    '0123', '#', '*', '12#*45', '‍', '‍'.repeat(8), '️', '\u{1F44D}‍', '‍\u{1F44D}',
+    '\u{1F44D}‍‍\u{1F44D}', '\u{1F1EF}', '\u{1F44D}\u{1F44D}', '1️',
+  ])('rejects %j, which is not one emoji, with 400', async (emoji) => {
+    const res = await reactAs(emoji);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(MessageReaction.add).not.toHaveBeenCalled();
+  });
+
   test.each(['abc', 'a👍', '<script>'])('rejects non-emoji %p with 400', async (emoji) => {
     const res = await reactAs(emoji);
     expect(res.status).toHaveBeenCalledWith(400);
