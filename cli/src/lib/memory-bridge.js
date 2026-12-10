@@ -185,7 +185,11 @@ export const NOTES_PROMPT_BUDGET_BYTES = 32 * 1024;
 
 const noteLine = (note) => `- (from ${note.from || 'unknown'}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`;
 
-/** The newest notes that fit the budget, in the kernel's order, and a line for the rest. */
+/**
+ * The newest notes that fit the budget, in the kernel's order, and a line for
+ * the rest. A note too big for what's left is skipped, not the end: an older
+ * one that fits is still shown, so the count says "notes", not "older notes".
+ */
 const renderNotes = (notes) => {
   const items = (Array.isArray(notes) ? notes : [])
     .filter((note) => note && typeof note.text === 'string' && note.text.trim())
@@ -196,13 +200,13 @@ const renderNotes = (notes) => {
   // eslint-disable-next-line no-restricted-syntax
   for (const item of [...items].sort((a, b) => b.date.localeCompare(a.date) || b.index - a.index)) {
     const size = Buffer.byteLength(item.line, 'utf8') + 1;
-    if (bytes + size > NOTES_PROMPT_BUDGET_BYTES) break;
+    if (bytes + size > NOTES_PROMPT_BUDGET_BYTES) continue; // eslint-disable-line no-continue
     keep.add(item.index);
     bytes += size;
   }
   const left = items.length - keep.size;
   return [
-    ...(left ? [`(${left} older note${left === 1 ? '' : 's'} not shown)`] : []),
+    ...(left ? [`(${left} note${left === 1 ? '' : 's'} not shown)`] : []),
     ...items.filter((item) => keep.has(item.index)).map((item) => item.line),
   ].join('\n');
 };

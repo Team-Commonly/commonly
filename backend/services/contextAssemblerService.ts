@@ -361,6 +361,9 @@ class ContextAssemblerService {
       limit = 10, types = null, maxTokens = 4000, agentContext = null,
     } = options;
     const visibilityFilter = PodAssetService.buildAgentScopeFilter(agentContext);
+    // A filter naming only agent notes asks for nothing this search returns.
+    // Left empty, it would mean "every type" to vector search.
+    if (types && !notNotes(types).length) return [];
 
     const vs = getVectorSearch();
     if (vs) {

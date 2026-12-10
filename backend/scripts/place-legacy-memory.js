@@ -127,8 +127,10 @@ const RUN_GRACE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOTE_START = /^\[(\d{4}-\d{2}-\d{2}T[^\]]+)\] /;
 const SECTIONS = ['long_term', 'daily', 'cycles', 'shared'];
-// Sections whose stored time is the last write, not when (or where) the text was written.
-const RESTAMPED_SECTIONS = new Set(['daily', 'shared']);
+// Sections whose stored time isn't one the kernel fixed when the text was
+// written: daily and shared keep the last write's, and a cycle keeps whatever
+// `ts` its writer sent (a CAP client may send one), so it can't place by runs.
+const RESTAMPED_SECTIONS = new Set(['daily', 'shared', 'cycles']);
 // The envelope fields placement reads and changes. Compared whole to the export.
 const LEGACY_FIELDS = ['content', 'sections.long_term', 'sections.daily', 'sections.cycles', 'sections.shared'];
 
@@ -207,11 +209,12 @@ const legacyNotesOf = (envelope) => {
   const envelopeText = typeof envelope?.content === 'string' ? envelope.content : '';
   const longTermIsText = typeof sections.long_term?.content === 'string';
   const longTerm = longTermIsText ? sections.long_term.content : envelopeText;
+  // A block with no proof the kernel wrote it keeps its text whole: a leading
+  // stamp there is the writer's words, not a time placement may drop.
   const untimed = (text) => splitBlocks(text).forEach((block) => {
     if (!block.trim()) return;
-    const match = NOTE_START.exec(block);
     notes.push({
-      section: 'long_term', from: null, to: null, content: match ? block.slice(match[0].length) : block,
+      section: 'long_term', from: null, to: null, content: block,
     });
   });
   // Blocks a client wrote keep no time, whatever their text says. A v1
@@ -325,7 +328,7 @@ const HELD_LABELS = {
   podGone: 'the pod is gone',
   ranInAnotherPod: 'the agent ran in another pod',
   dmPersonUnknown: 'the DM has no one person to name',
-  notTimedAtWrite: 'its time is its last edit, not when it was written',
+  notTimedAtWrite: 'its time is its last edit or its writer\'s own, not one fixed when it was written',
 };
 const emptyHeld = () => Object.fromEntries(HELD_REASONS.map((reason) => [reason, 0]));
 
@@ -537,10 +540,21 @@ const exportEnvelopes = async (db, out) => {
   const body = Buffer.from(ejson().stringify({ kind: 'f775-legacy-memory-export', version: 1, envelopes: full }, { relaxed: false }));
   const fd = fs.openSync(out, 'wx', 0o600); // 'wx' fails if the file exists
   try {
-    fs.writeSync(fd, body);
-  } finally {
+    // A write can take fewer bytes than it was given: go on until all of it
+    // is written, and stop on one that takes none.
+    let offset = 0;
+    while (offset < body.length) {
+      const written = fs.writeSync(fd, body, offset);
+      if (!written) throw new Error(`export write came up short at ${offset} of ${body.length} bytes`);
+      offset += written;
+    }
+  } catch (error) {
+    // The file is this run's own ('wx'): a partial one would block the retry.
     fs.closeSync(fd);
+    fs.unlinkSync(out);
+    throw error;
   }
+  fs.closeSync(fd);
   return { sha256: sha256(body), envelopes: full.length };
 };
 

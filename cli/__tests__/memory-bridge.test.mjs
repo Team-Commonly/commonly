@@ -445,11 +445,19 @@ describe('F775 review round 4', () => {
     const shown = longTerm.match(/n\d{4}/g);
     const left = 100 - shown.length;
     expect(left).toBeGreaterThan(0);
-    expect(longTerm).toContain(`(${left} older notes not shown)`);
+    expect(longTerm).toContain(`(${left} notes not shown)`);
     // The newest are the ones kept, still in date order.
     expect(shown[shown.length - 1]).toBe('n0099');
     expect(shown).toEqual([...shown].sort());
     expect(longTerm).not.toContain('n0000 ');
+  });
+
+  test('an oversized newest note is skipped and an older one that fits is still shown', async () => {
+    const big = { ...note(9, NOTES_PROMPT_BUDGET_BYTES + 10) };
+    const notes = [note(1, 10), note(2, 10), big];
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(longTerm.match(/n\d{4}/g)).toEqual(['n0001', 'n0002']);
+    expect(longTerm).toContain('(1 note not shown)');
   });
 
   test('a pod whose notes fit shows them all with no omission line', async () => {

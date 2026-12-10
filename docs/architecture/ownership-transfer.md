@@ -730,8 +730,9 @@ still its own, and lifts the hold when it ends.
   recipient to accept; Take it back explains.
 - The checks before each step and each key write narrow a race to the time
   between a check and its write; they don't close it. A run that stalls longer
-  than its lease inside step 3 can still clear an endpoint on a pod row, or end
-  a DM, that the new owner set up in between. Its key revoke can't: it ends
+  than its lease inside step 3 can still clear an endpoint on a pod row, end
+  a DM, or clear owner-private memory (an owner note, say) that the new owner
+  set up or saved in between. Its key revoke can't: it ends
   only the keys it read before its last check. A rotation whose last look passed just before the whole
   handover ran ends only the keys it read before that look, which were the old
   owner's. Its issue decides from the agent row its revoke loaded again. When
@@ -843,6 +844,9 @@ still its own, and lifts the hold when it ends.
   DM with it, what a driver saved there, and what was saved with no pod are
   cleared in the accept, before the owner moves, the same set the old owner's
   account deletion would clear. Agent-wide memory (its soul), pod notes and
-  held memory move with it, including anything it kept from the DMs that
-  ended. The people in those DMs aren't told. The confirm tells the giver that
-  its memory goes with it.
+  held memory move with it, including what placement held in its owner notes
+  (`via: 'placement'`) and anything it kept from the DMs that ended. A DM
+  note is matched to the agent whatever the case of its instance id. The
+  people in those DMs aren't told. The confirm tells the giver that its
+  memory goes with it except what it saved in their DM with it or outside any
+  pod, which is deleted.

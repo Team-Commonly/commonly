@@ -47,6 +47,8 @@ const {
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { podLocalNotesAllowed, labelNotes } = require('../services/agentMemoryScope');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { IDENTITY_COLLATION } = require('../services/agentInstallationIdentity');
 
 // F775 (ADR-003 amendment §A8): what each viewer sees of the agent's notes.
 // Agent-wide memory (soul) for owner and admin. Held memory (written before
@@ -391,7 +393,10 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
           snippet: snip(e.content),
         });
         noPodCycleNotes = entries.filter((e) => e?.noPod === true).slice(0, 8).map(asNote);
-        const notes = entries.filter((e) => e?.noPod !== true).slice(0, 8).map(asNote);
+        // Held cycles are the untagged ones from before pods had memory. A
+        // cycle with a pod is that pod's memory (pickPodEntries), so it is
+        // never shown here, outside the membership and listed-pod gate.
+        const notes = entries.filter((e) => !e?.podId && e?.noPod !== true).slice(0, 8).map(asNote);
         if (notes.length) { sections.push({ key, label: 'Heartbeat cycles', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
       } else if (value && typeof value === 'object' && 'content' in (value as Record<string, unknown>)) {
         // long_term (and any future doc-shaped section) → index its headers.
@@ -559,8 +564,15 @@ router.delete('/:agentName/:instanceId/pods/:podId/notes', auth, async (req: Aut
       podId, type: 'agent-note', 'metadata.scope': 'agent', 'metadata.agentName': agentName, 'metadata.instanceId': instanceId,
     };
     const notes = (await PodAsset.deleteMany({ ...inPod, 'note.kind': { $ne: 'envelope' } })).deletedCount || 0;
-    const sections = (await PodAsset.deleteMany({ ...inPod, 'note.kind': 'envelope' })).deletedCount || 0;
-    res.json({ ok: true, deleted: notes + sections, notes, sections: sections > 0 });
+    const envelopeRows = (await PodAsset.deleteMany({ ...inPod, 'note.kind': 'envelope' })).deletedCount || 0;
+    // The cycles it logged there (and what it recorded of exchanges there) are
+    // that pod's memory too, kept on the agent's record.
+    const pulled = await AgentMemory.updateOne(
+      { agentName, instanceId },
+      { $pull: { 'sections.cycles.entries': { podId }, 'sections.system_exchanges.entries': { surfacePodId: podId } } },
+    ).collation(IDENTITY_COLLATION);
+    const sections = envelopeRows > 0 || (pulled.modifiedCount || 0) > 0;
+    res.json({ ok: true, deleted: notes + envelopeRows, notes, sections });
   } catch (error) {
     console.error('[agent-memory] pod notes delete failed:', (error as Error).name || 'Error');
     res.status(500).json({ error: 'Failed to delete notes' });

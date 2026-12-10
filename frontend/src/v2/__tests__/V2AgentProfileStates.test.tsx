@@ -205,7 +205,7 @@ describe('V2AgentProfile (d215 s-agent-profile)', () => {
     const memory = lane(/^Memory/);
     expect(within(memory).getByRole('heading', { level: 2 })).toHaveTextContent('Memoryowner view · private');
     expect(screen.getByTestId('agent-profile-memory')).toHaveTextContent(
-      '8 notes in 3 sections, last saved to Long-term memory 5d ago. Only you and admins can read them. Open memory',
+      '8 notes in 3 sections, last saved to Long-term memory 5d ago. Admins can read its Identity section. Only you can read the rest. Open memory',
     );
     expect(within(memory).getByRole('link', { name: 'Open memory' })).toHaveAttribute('href', '/v2/agents/claude-code/ux-lead/memory');
     // The big-number card is gone.
