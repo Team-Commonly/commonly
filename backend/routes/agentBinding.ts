@@ -370,12 +370,24 @@ router.post('/move', bindingRateLimit, auth, async (req: express.Request & { use
     const binding = fromMachineId === null
       ? { $or: [{ 'botMetadata.machineId': null }, { 'botMetadata.machineId': { $exists: false } }] }
       : { 'botMetadata.machineId': fromMachineId };
+    // F782: not while a move holds the agent, as /request. A move unbinds the
+    // agent before it writes its own placement, so a handoff from "no
+    // computer" would match that row and answer for a placement the move then
+    // writes over. In the write itself, so a move that claims after a check
+    // can't slip between the two.
+    const now = new Date();
+    const notMoving = {
+      $or: [{ 'agentMove.until': null }, { 'agentMove.until': { $exists: false } }, { 'agentMove.until': { $lte: now } }],
+    };
+    const identityOf = { isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId };
     const changed = await User.updateOne({
-      isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId, ...binding,
+      ...identityOf, $and: [binding, notMoving],
     }, { $set: { 'botMetadata.machineId': null, 'botMetadata.requestedMachineId': machineId, lastTurn: null } });
     if (!changed.matchedCount) {
-      const exists = await User.exists({ isBot: true, 'botMetadata.agentName': agentName,
-        'botMetadata.instanceId': instanceId });
+      if (await User.exists({ ...identityOf, 'agentMove.until': { $gt: now } })) {
+        return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
+      }
+      const exists = await User.exists(identityOf);
       return res.status(exists ? 409 : 404).json({
         code: exists ? 'binding_changed' : 'agent_missing',
         message: exists ? 'Agent binding changed; refresh before moving' : 'Agent identity not found',

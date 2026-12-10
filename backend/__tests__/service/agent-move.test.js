@@ -33,8 +33,8 @@ const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const systemLines = require('../../services/systemActionLineService');
 const agentMoveService = require('../../services/agentMoveService');
 const tokensModule = require('../../routes/registry/tokens');
-const AgentEventService = require('../../services/agentEventService').default
-  || require('../../services/agentEventService');
+const eventServiceModule = require('../../services/agentEventService');
+const AgentEventService = eventServiceModule.default || eventServiceModule;
 const agentWebSocketService = require('../../services/agentWebSocketService');
 
 const app = express();
@@ -134,6 +134,11 @@ beforeAll(async () => {
 let lines;
 beforeEach(() => {
   lines = jest.spyOn(systemLines, 'emitMovedLine').mockResolvedValue(undefined);
+  // The inbox route fires a typing signal per handed-out event without
+  // awaiting it, and the signal looks up or creates the agent's user. One
+  // that outlives its test recreates `mover` after the cleanup, and the next
+  // test's agent can't be created. Nothing here reads the signal.
+  jest.spyOn(eventServiceModule, 'signalAgentTyping').mockResolvedValue(undefined);
 });
 afterEach(async () => {
   jest.restoreAllMocks();
@@ -1456,6 +1461,47 @@ describe('moving an agent to another seat (F782)', () => {
         .send({ agentName: NAME, instanceId: 'default', machineId: 'machine-b' });
       expect(later.status).toBe(200);
       expect((await User.findById(bot._id).lean()).botMetadata.requestedMachineId).toBe('machine-b');
+    });
+
+    // F782: the failover handoff is a placement too. Sent after the move
+    // unbinds the agent, it matched the unbound row and answered 200 for
+    // a computer the move's own placement then wrote over.
+    it('a failover handoff is refused while a move holds the agent, and the move\'s placement stands', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      await computer(owner, 'machine-c');
+      const room = await pod(owner, 'Failover during move pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      let handoff;
+      let checks = 0;
+      const stillOwner = async () => {
+        checks += 1;
+        // The third check runs after the unbind and before the placement.
+        if (checks === 3) {
+          expect((await User.findById(bot._id).lean()).botMetadata.machineId || null).toBeNull();
+          handoff = await request(app)
+            .post('/api/agent-binding/move')
+            .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+            .send({ agentName: NAME, instanceId: 'default', fromMachineId: null, machineId: 'machine-c' });
+        }
+        return true;
+      };
+
+      await agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'machine', machineId: 'machine-b', stillOwner,
+      });
+
+      expect(handoff.status).toBe(409);
+      expect(handoff.body.code).toBe('agent_moving');
+      expect((await User.findById(bot._id).lean()).botMetadata.requestedMachineId).toBe('machine-b');
+      // Once the move is over, the same handoff goes through.
+      const later = await request(app)
+        .post('/api/agent-binding/move')
+        .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+        .send({ agentName: NAME, instanceId: 'default', fromMachineId: null, machineId: 'machine-c' });
+      expect(later.status).toBe(200);
+      expect((await User.findById(bot._id).lean()).botMetadata.requestedMachineId).toBe('machine-c');
     });
 
     it('a move that finds its agent changed hands after its placement takes back only its own placement', async () => {
