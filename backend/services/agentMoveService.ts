@@ -385,6 +385,9 @@ export const moveAgentSeat = async ({
         // claimed as step 4 does (each only while it is still that claim),
         // and mint once more.
         const heldAgain = await retireRead();
+        // As step 4: only while the hold is still this move's. One that took
+        // over while the read ran may have claimed a wake the read holds.
+        if (!(await stillMine())) throw lostHold();
         await AgentEventService.releaseHeldForMove(agentName, instanceId, heldAgain);
         minted = await mint();
       }
@@ -476,5 +479,11 @@ export const moveAgentSeat = async ({
     console.warn('[agent-move] telling the pods failed:', error.message);
     return 0;
   });
+  // A key and code go back only while this move is still the last one: a
+  // second move to a new computer that claimed once this hold ended, while the
+  // pods were told, ended this key and replaced this code. It answers with its
+  // own. (A move to a computer answers as it did: that computer's daemon may
+  // already have taken the agent, which moves the seq on too.)
+  if (result.token && !(await User.exists(mine))) throw tookOver();
   return result;
 };

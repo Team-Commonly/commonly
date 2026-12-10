@@ -111,6 +111,9 @@ describe('handing an agent or a pod to another person (F659)', () => {
     if (tierPgHost !== undefined) process.env.PG_HOST = tierPgHost;
   });
   afterEach(async () => {
+    // A test that failed mid-race can leave a one-shot spy queued; drop it
+    // before the cleanup, so it can't fire in the next test.
+    jest.restoreAllMocks();
     Object.assign(podDeletion.deleteClaimTiming, claimTiming);
     setDatabaseClockAhead(0);
     await clearMongoDb();
@@ -3402,6 +3405,9 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // The hold ended with the rotation: Ben's key is made now.
       const bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
       expect(bens.token).toMatch(/^cm_agent_/);
+      expect(await AgentCredential.findOne({ tokenHash: hash(bens.token) }).lean()).toEqual(expect.objectContaining({
+        status: 'active', agentUserId: seat.bot._id, ownerUserId: ben._id,
+      }));
     });
 
     describe('a move the handover overtakes (F782)', () => {
@@ -3435,6 +3441,9 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const tokens = require('../../routes/registry/tokens');
         const bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', null, { ownerUserId: ben._id });
         expect(bens.token).toMatch(/^cm_agent_/);
+        expect(await AgentCredential.findOne({ tokenHash: hash(bens.token) }).lean()).toEqual(expect.objectContaining({
+          status: 'active', agentUserId: seat.bot._id, ownerUserId: ben._id,
+        }));
       });
 
       test('a handover that lands while the move\'s new key is being stored takes that key back', async () => {

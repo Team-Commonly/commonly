@@ -642,6 +642,15 @@ router.post('/runtime-token', bindingRateLimit, daemonAuth('agents:adopt'), asyn
         if (minted.token) await revokeRuntimeTokenEverywhere(createHash('sha256').update(minted.token).digest('hex'));
         return res.status(401).json({ message: 'Machine access revoked during token mint' });
       }
+      // F782: the hold is still this mint's and the agent still bound here. A
+      // mint that ran past its hold while a move took the agent would answer
+      // with a key that move already ended. End this key (a no-op when the move
+      // did) and answer agent_moving.
+      if (!(await User.exists({ _id: agentUser._id, 'agentMove.seq': held, 'botMetadata.machineId': machine.machineId }))) {
+        await revokeRuntimeTokenEverywhere(createHash('sha256').update(minted.token).digest('hex'))
+          .catch((error: Error) => console.warn('[runtime-token] ending a key a move superseded failed:', error.message));
+        return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
+      }
       return res.status(201).json({
         agentName, instanceId, token: minted.token, rotated: hasToken,
       });
