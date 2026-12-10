@@ -75,6 +75,8 @@ describe('reactionController.addReaction — emoji validation (❤️ bug 2026-0
     '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
     '\u{1F3F3}️‍\u{1F308}', '\u{1F9D1}\u{1F3FD}‍\u{1F680}', '\u{1F937}\u{1F3FB}‍♀️',
     '\u{1F469}\u{1F3FB}‍❤️‍\u{1F48B}‍\u{1F468}\u{1F3FF}',
+    // Reserved for an emoji newer than any Unicode so far, bare and toned.
+    '\u{1FAFF}', '\u{1FAFF}\u{1F3FD}',
   ])('accepts the sequence %s', async (emoji) => {
     const res = await reactAs(emoji);
     expect(res.status).not.toHaveBeenCalledWith(400);
@@ -85,6 +87,8 @@ describe('reactionController.addReaction — emoji validation (❤️ bug 2026-0
   test.each([
     '0123', '#', '*', '12#*45', '‍', '‍'.repeat(8), '️', '\u{1F44D}‍', '‍\u{1F44D}',
     '\u{1F44D}‍‍\u{1F44D}', '\u{1F1EF}', '\u{1F44D}\u{1F44D}', '1️',
+    // A skin tone on an emoji that takes none, alone or inside a sequence.
+    '\u{1F600}\u{1F3FD}', '❤\u{1F3FD}', '\u{1F9D1}‍\u{1F680}\u{1F3FD}',
   ])('rejects %j, which is not one emoji, with 400', async (emoji) => {
     const res = await reactAs(emoji);
     expect(res.status).toHaveBeenCalledWith(400);
