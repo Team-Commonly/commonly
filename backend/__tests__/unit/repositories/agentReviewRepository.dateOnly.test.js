@@ -44,6 +44,8 @@ const inZone = (tz, cases) => JSON.parse(execFileSync(process.execPath, ['-r', '
   cwd: BACKEND,
   env: { ...process.env, TZ: tz, TS_NODE_TRANSPILE_ONLY: 'true' },
   encoding: 'utf8',
+  // A hung child fails this case fast, inside jest's own timeout.
+  timeout: 30_000,
 }));
 
 describe('agentReviewRepository: a DATE keeps its day in every server zone', () => {

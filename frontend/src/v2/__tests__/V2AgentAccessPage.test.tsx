@@ -2,7 +2,7 @@ import React from 'react';
 import fs from 'fs';
 import path from 'path';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import i18n, { i18nReady } from '../../i18n';
 import { setupFocusManagement } from '../../utils/focusUtils';
 import V2AgentAccessPage, { agentAccessPath } from '../agents/V2AgentAccessPage';
@@ -289,6 +289,136 @@ test('a 409 on save shows the save error and reloads the card, so the page shows
   expect(screen.getByRole('alert')).toHaveTextContent("The review date didn't save. Try again.");
 });
 
+// The recovery read after a 409 is a late answer: it holds the save until it
+// lands, and a newer save, another agent, or leaving the page drops it.
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const OLDER = '2027-02-01';
+const olderReview = { reviewBy: OLDER, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T09:00:00.000Z', due: false, dueReason: null };
+
+test('after a 409, the save stays busy until the recovery read has landed', async () => {
+  const reload = deferred<Card>();
+  let calls = 0;
+  wire(() => { calls += 1; return calls === 1 ? Promise.resolve(ownerCard()) : reload.promise; });
+  mockPut.mockRejectedValueOnce(httpError(409, 'review_changed'));
+  setup();
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent("The review date didn't save. Try again.");
+  await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  expect(screen.getByLabelText('Review date')).toBeDisabled();
+  await act(async () => { reload.resolve(ownerCard({ review: olderReview })); });
+  expect(await screen.findByRole('button', { name: 'Save' })).toBeEnabled();
+  expect(screen.getByLabelText('Review date')).toHaveValue(OLDER);
+});
+
+test('a recovery read that lands after a retry saved a newer date is dropped: the page keeps the newer date and draft', async () => {
+  const reload = deferred<Card>();
+  let calls = 0;
+  wire(() => { calls += 1; return calls === 1 ? Promise.resolve(ownerCard()) : reload.promise; });
+  mockPut
+    .mockRejectedValueOnce(httpError(409, 'review_changed'))
+    .mockResolvedValueOnce({ reviewBy: IN_RANGE, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T10:00:00.000Z', due: false, dueReason: null });
+  setup();
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent("The review date didn't save. Try again.");
+  await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(2));
+  // The retry goes out (the form submits) while the recovery read is still out, and saves.
+  const form = screen.getByLabelText('Review date').closest('form') as HTMLFormElement;
+  fireEvent.submit(form);
+  await waitFor(() => expect(mockPut).toHaveBeenCalledTimes(2));
+  const review = section('Review');
+  expect(await within(review).findByText(/Set by ana on/)).toBeInTheDocument();
+  // Now the older recovery read lands.
+  await act(async () => { reload.resolve(ownerCard({ review: olderReview })); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+  expect(screen.getByLabelText('Review date')).toHaveValue(IN_RANGE);
+  expect(within(review).queryByText(/Feb 1, 2027/)).toBeNull();
+});
+
+test('a recovery read that lands after the page moved to another agent is dropped', async () => {
+  const reload = deferred<Card>();
+  const ranger = card({ agent: { agentName: 'ranger', instanceId: 'ops', displayName: 'Ranger', avatarUrl: null, userId: 'u-ranger' } });
+  let scoutCalls = 0;
+  mockGet.mockImplementation((url: string) => {
+    if (url === CARD_URL) { scoutCalls += 1; return scoutCalls === 1 ? Promise.resolve(ownerCard()) : reload.promise; }
+    if (url === '/api/agent-card/ranger/ops') return Promise.resolve(ranger);
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  mockPut.mockRejectedValueOnce(httpError(409, 'review_changed'));
+  let go: (to: string) => void = () => {};
+  const Nav = () => { const navigate = useNavigate(); go = navigate; return null; };
+  render(
+    <MemoryRouter initialEntries={['/v2/agents/scout/ops/access']}>
+      <Nav />
+      <Routes><Route path="/v2/agents/:agentName/:instanceId/access" element={<V2AgentAccessPage />} /></Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(scoutCalls).toBe(2));
+  act(() => { go('/v2/agents/ranger/ops/access'); });
+  expect(await screen.findByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  await act(async () => { reload.resolve(ownerCard({ review: olderReview })); });
+  expect(screen.getByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { level: 1, name: 'Scout' })).toBeNull();
+});
+
+// The save's own answer is late in the same way: once the page has moved to
+// another agent, scout's PUT must not write onto ranger's card or date box.
+const RANGER_URL = '/api/agent-card/ranger/ops';
+const rangerOwnerCard = () => ownerCard({ agent: { agentName: 'ranger', instanceId: 'ops', displayName: 'Ranger', avatarUrl: null, userId: 'u-ranger' } });
+const saveThenSwitchToRanger = async () => {
+  mockGet.mockImplementation((url: string) => {
+    if (url === CARD_URL) return Promise.resolve(ownerCard());
+    if (url === RANGER_URL) return Promise.resolve(rangerOwnerCard());
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  let go: (to: string) => void = () => {};
+  const Nav = () => { const navigate = useNavigate(); go = navigate; return null; };
+  render(
+    <MemoryRouter initialEntries={['/v2/agents/scout/ops/access']}>
+      <Nav />
+      <Routes><Route path="/v2/agents/:agentName/:instanceId/access" element={<V2AgentAccessPage />} /></Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.change(await screen.findByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(mockPut).toHaveBeenCalledWith(REVIEW_URL, { reviewBy: IN_RANGE }));
+  act(() => { go('/v2/agents/ranger/ops/access'); });
+  expect(await screen.findByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toHaveValue('');
+};
+
+test('a save that succeeds after the page moved to another agent leaves that agent\'s card and date box alone', async () => {
+  const put = deferred<unknown>();
+  mockPut.mockReturnValueOnce(put.promise);
+  await saveThenSwitchToRanger();
+  await act(async () => {
+    put.resolve({ reviewBy: IN_RANGE, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T10:00:00.000Z', due: false, dueReason: null });
+  });
+  const review = section('Review');
+  expect(within(review).queryByText(/Set by ana on/)).toBeNull();
+  expect(within(review).getByText('No review date set.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toHaveValue('');
+  expect(screen.getByLabelText('Review date')).toBeEnabled();
+});
+
+test('a save that fails after the page moved to another agent shows no error on that agent\'s page', async () => {
+  let fail!: (error: unknown) => void;
+  mockPut.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  await saveThenSwitchToRanger();
+  await act(async () => { fail(httpError(400, 'invalid_review_date')); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('heading', { level: 1, name: 'Ranger' })).toBeInTheDocument();
+  expect(screen.getByLabelText('Review date')).toBeEnabled();
+});
+
 describe('download', () => {
   const created: Blob[] = [];
   // jsdom has neither; left in place after the block, since the page revokes
@@ -370,23 +500,48 @@ test('in Chinese, a grant without one connector leaves no connector slot', async
   }
 });
 
-// Last in the file: the app's handler stays on the document once installed.
+// The app's handler is taken off again at the end of the test.
 // App.tsx installs it in production, and its Escape listener blurs whatever
 // has focus unless the menu consumes the key.
 test('with the app\'s keyboard handler installed, Escape in the Download menu closes it and focus returns to Download', async () => {
-  setupFocusManagement();
-  wire(card());
-  setup();
-  const opener = await screen.findByRole('button', { name: 'Download' });
-  fireEvent.click(opener);
-  const item = screen.getByRole('menuitem', { name: 'Download as JSON' });
-  item.focus();
-  expect(item).toHaveFocus();
+  // Record the document listeners setupFocusManagement adds, so the test
+  // takes them off again and no later test runs with them installed.
+  const added: Array<[string, EventListenerOrEventListenerObject]> = [];
+  const realAdd = document.addEventListener.bind(document);
+  const spy = jest.spyOn(document, 'addEventListener').mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    added.push([type, listener]);
+    realAdd(type, listener, options);
+  }) as typeof document.addEventListener);
+  try {
+    try {
+      setupFocusManagement();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(added.map(([type]) => type)).toEqual(['keydown', 'mousedown']);
+    wire(card());
+    setup();
+    const opener = await screen.findByRole('button', { name: 'Download' });
+    fireEvent.click(opener);
+    const item = screen.getByRole('menuitem', { name: 'Download as JSON' });
+    item.focus();
+    expect(item).toHaveFocus();
 
-  fireEvent.keyDown(item, { key: 'Escape' });
+    fireEvent.keyDown(item, { key: 'Escape' });
 
-  expect(screen.queryByRole('menu')).toBeNull();
-  expect(opener).toHaveFocus();
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    added.forEach(([type, listener]) => document.removeEventListener(type, listener));
+  }
+
+  // Taken off: a document Escape no longer blurs what has focus.
+  const probe = document.createElement('input');
+  document.body.appendChild(probe);
+  probe.focus();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(probe).toHaveFocus();
+  probe.remove();
 });
 
 test('the route sits with the other agent pages, inside the app shell', () => {

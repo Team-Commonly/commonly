@@ -94,8 +94,11 @@ it survives an uninstall and a reinstall.
 `due` is true with `dueReason: "passed"` once the date is behind today (UTC),
 or with `"owner_changed"` when whoever set it is no longer the owner: after a
 handover, or after the setter deleted their account. Account deletion nulls
-`set_by` and keeps the date. A date with no setter always reads as
-`owner_changed`, even for an agent with no owner of record.
+`set_by` and keeps the date. A setter id with no User behind it reads the
+same as no setter (`setBy: null`): a first save that was still in flight when
+its person's account deletion cleared their rows lands naming someone gone. A
+date with no setter always reads as `owner_changed` (or `passed` once it is
+behind), even for an agent with no owner of record.
 
 The owner is read from Mongo and the date written to Postgres, so a save
 fences on the row instead. Every write moves the row's `revision` (account
@@ -104,7 +107,10 @@ and writes only over that revision, or inserts only where it read no row.
 When the row moved in between, for example because the agent changed hands
 and the new owner saved while this save waited, nothing is written and the
 answer is `409 review_changed`. The page then shows its save error and reads
-the card again. Reading the revision after the owner check would let a stalled
+the card again, and stays saving until that read lands. It drops the read's
+answer if a newer save went out, the page moved to another agent, or the page
+closed in the meantime, and it drops the save's own answer, success or
+error, once the page moved to another agent. Reading the revision after the owner check would let a stalled
 save pick up the new owner's row and overwrite it.
 
 Without Postgres the page reads no date, and a save answers

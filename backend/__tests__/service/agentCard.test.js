@@ -379,8 +379,8 @@ describe('agent card (F788)', () => {
   });
 
   describe('review date', () => {
-    it('the owner sets and clears it; a member and an admin who is not the owner are refused', async () => {
-      const { alice, bob, podA } = await world();
+    it('the owner sets and clears it; a member and an admin who is not the owner are refused, and the refusal changes nothing', async () => {
+      const { alice, bob, bot, podA } = await world();
       const date = daysFromToday(30);
       const set = await putReview(alice, date);
       expect(set.status).toBe(200);
@@ -390,14 +390,21 @@ describe('agent card (F788)', () => {
       expect(typeof set.body.setAt).toBe('string');
       expect((await read(bob)).body.review.reviewBy).toBe(date);
 
-      const member = await putReview(bob, date);
+      // A refusal writes nothing: a different valid date leaves the date,
+      // the setter and the revision as alice saved them.
+      const stored = await reviews.getReview(String(bot._id));
+      expect(stored).toMatchObject({ reviewBy: date, setBy: String(alice._id) });
+      const unchanged = { reviewBy: stored.reviewBy, setBy: stored.setBy, revision: stored.revision };
+      const member = await putReview(bob, daysFromToday(31));
       expect(member.status).toBe(403);
       expect(member.body.code).toBe('not_owner');
+      expect(await reviews.getReview(String(bot._id))).toMatchObject(unchanged);
       const admin = await person('admin', { role: 'admin' });
       await join(podA, admin);
-      const byAdmin = await putReview(admin, date);
+      const byAdmin = await putReview(admin, daysFromToday(32));
       expect(byAdmin.status).toBe(403);
       expect(byAdmin.body.code).toBe('not_owner');
+      expect(await reviews.getReview(String(bot._id))).toMatchObject(unchanged);
       const stranger = await person('stranger');
       expect((await putReview(stranger, date)).status).toBe(404);
 
@@ -462,6 +469,48 @@ describe('agent card (F788)', () => {
       expect(res.body.review).toMatchObject({ reviewBy: daysFromToday(5), setBy: null, due: true, dueReason: 'owner_changed' });
     });
 
+    it('a setter whose account was deleted while their first save was in flight reads as gone: no setter, due with owner_changed', async () => {
+      const { alice, bob, bot } = await world();
+      const realSet = reviews.setReview;
+      let deleted = false;
+      const spy = jest.spyOn(reviews, 'setReview').mockImplementation(async (...args) => {
+        if (!deleted) {
+          deleted = true;
+          // Alice's insert is delayed past her account deletion: clearSetBy
+          // runs (there is no row of hers yet) and her User row goes. Then
+          // the insert lands, naming her as setter.
+          expect(await reviews.clearSetBy(String(alice._id))).toBe(0);
+          await User.deleteOne({ _id: alice._id });
+        }
+        return realSet(...args);
+      });
+      try {
+        expect((await putReview(alice, daysFromToday(5))).status).toBe(200);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(deleted).toBe(true);
+      expect(await reviews.getReview(String(bot._id))).toMatchObject({ setBy: String(alice._id) });
+      const res = await read(bob);
+      expect(res.status).toBe(200);
+      expect(res.body.review).toMatchObject({ reviewBy: daysFromToday(5), setBy: null, due: true, dueReason: 'owner_changed' });
+    });
+
+    it('a setter who is gone and whose date is behind still reads as passed', async () => {
+      const { bob, bot } = await world();
+      const ghost = '0123456789abcdef01234567';
+      expect(await reviews.setReview(String(bot._id), daysFromToday(-2), ghost, null)).not.toBeNull();
+      expect((await read(bob)).body.review).toMatchObject({ setBy: null, due: true, dueReason: 'passed' });
+    });
+
+    it('control: a living setter who is the owner reads as set by them and not due', async () => {
+      const { alice, bob } = await world();
+      expect((await putReview(alice, daysFromToday(5))).status).toBe(200);
+      expect((await read(bob)).body.review).toMatchObject({
+        setBy: { userId: String(alice._id), username: alice.username }, due: false, dueReason: null,
+      });
+    });
+
     it('with no owner of record (two installers), a date whose setter is gone reads as owner_changed', async () => {
       const { alice, bob, bot } = await world();
       expect((await putReview(alice, daysFromToday(5))).status).toBe(200);
@@ -506,6 +555,42 @@ describe('agent card (F788)', () => {
       try {
         const byAlice = await putReview(alice, daysFromToday(7));
         expect(stalled).toBe(true);
+        expect(byAlice.status).toBe(409);
+        expect(byAlice.body.code).toBe('review_changed');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await reviews.getReview(String(bot._id))).toMatchObject({ reviewBy: daysFromToday(20), setBy: String(bob._id) });
+    });
+
+    // Pins the order inside setAgentReview: the revision is read before the
+    // owner check. Alice is paused after her ownership read (the agent's owner
+    // is already resolved) and before authorization completes; if the revision
+    // were read after the check, she would pick up bob's row and overwrite it.
+    it.each([
+      ['with a date already set', true],
+      ['with no date set yet', false],
+    ])('an owner paused between the ownership read and the owner check gets 409 review_changed, and the new owner\'s date is kept (%s)', async (_label, preset) => {
+      const { alice, bob, bot } = await world();
+      if (preset) expect((await putReview(alice, daysFromToday(3))).status).toBe(200);
+      const DMService = require('../../services/dmService');
+      const realList = DMService.listPodIdsForListing;
+      let paused = false;
+      // loadContext lists the viewer's pods after it has resolved the owner
+      // and computed the viewer's role from that owner read; setAgentReview
+      // only enforces that role after this seam.
+      const spy = jest.spyOn(DMService, 'listPodIdsForListing').mockImplementation(async (...args) => {
+        if (!paused) {
+          paused = true;
+          await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': bob._id } });
+          const byBob = await putReview(bob, daysFromToday(20));
+          expect(byBob.status).toBe(200);
+        }
+        return realList.apply(DMService, args);
+      });
+      try {
+        const byAlice = await putReview(alice, daysFromToday(7));
+        expect(paused).toBe(true);
         expect(byAlice.status).toBe(409);
         expect(byAlice.body.code).toBe('review_changed');
       } finally {

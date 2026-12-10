@@ -244,26 +244,50 @@ const V2AgentAccessPage: React.FC = () => {
     return () => document.removeEventListener('mousedown', away);
   }, [menuOpen]);
 
+  // A late answer (the save's own, or its recovery read) checks both before it
+  // shows anything: `page` moves when the page turns to another agent or
+  // closes, `latestSave` on every save. The newest save alone releases `saving`.
+  const page = useRef(0);
+  const latestSave = useRef(0);
+  useEffect(() => {
+    page.current += 1;
+    setSaving(false);
+    return () => { page.current += 1; };
+  }, [base]);
+
   const saveReview = useCallback(async (reviewBy: string | null) => {
+    latestSave.current += 1;
+    const mine = latestSave.current;
+    const onPage = page.current;
     setSaving(true);
     setSaveError(null);
     try {
       const review = await api.put<AgentCard['review']>(`${base}/review`, { reviewBy });
-      setCard((now) => (now ? { ...now, review } : now));
-      setDraft(review?.reviewBy || '');
+      if (page.current === onPage && latestSave.current === mine) {
+        setCard((now) => (now ? { ...now, review } : now));
+        setDraft(review?.reviewBy || '');
+      }
     } catch (error) {
+      if (page.current !== onPage) return;
       setSaveError(reviewError(error, t));
       // 409 review_changed: the date changed (or the agent changed hands) while
       // this saved. Read the card again, keeping the error, so the page shows
-      // the date as it now stands and who may set it.
+      // the date as it now stands and who may set it. The save stays busy until
+      // that read lands, and its answer is dropped if a newer save went out,
+      // the page moved to another agent, or the page closed meanwhile.
       if ((error as { response?: { status?: number } })?.response?.status === 409) {
-        api.get<AgentCard>(base).then((body) => {
-          setCard(body);
-          setDraft(body.review?.reviewBy || '');
-        }).catch(() => {});
+        try {
+          const body = await api.get<AgentCard>(base);
+          if (latestSave.current === mine && page.current === onPage) {
+            setCard(body);
+            setDraft(body.review?.reviewBy || '');
+          }
+        } catch {
+          // The error already shows; the page keeps what it had.
+        }
       }
     } finally {
-      setSaving(false);
+      if (latestSave.current === mine) setSaving(false);
     }
   }, [api, base, t]);
 
