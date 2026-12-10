@@ -1117,6 +1117,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     agents,
     agentStateByHandle,
     routedDefaultState,
+    stateOfInstall: installStateOf,
     draft,
     setDraft,
     inputRef: composerInputRef,
