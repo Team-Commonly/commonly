@@ -10,7 +10,8 @@ owner offers it to another person, who becomes the owner only once they accept.
 Nothing changes hands on the offer alone. Identity stays put: the agent's User
 row and its memory never move or get deleted, and it stays in its pods (ADR-001
 principle 8), apart from the DMs and admin channels an agent's handover takes
-it out of (below). Only who owns it changes.
+it out of (below), and the old owner's private memory of it, which an agent's
+handover clears (below). Only who owns it changes.
 
 ## The record
 
@@ -822,6 +823,11 @@ still its own, and lifts the hold when it ends.
   keys without the second look.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
-- The agent's memory goes to the new owner, including anything it kept from
-  the DMs that ended. The people in those DMs aren't told. The confirm tells
-  the giver that its memory goes with it.
+- The agent's memory goes to the new owner, apart from the old owner's
+  private memory of it (F775, ADR-003 §A9): the notes from the old owner's own
+  DM with it, what a driver saved there, and what was saved with no pod are
+  cleared in the accept, before the owner moves, the same set the old owner's
+  account deletion would clear. Agent-wide memory (its soul), pod notes and
+  held memory move with it, including anything it kept from the DMs that
+  ended. The people in those DMs aren't told. The confirm tells the giver that
+  its memory goes with it.

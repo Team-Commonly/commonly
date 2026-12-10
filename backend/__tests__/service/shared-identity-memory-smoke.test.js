@@ -181,6 +181,10 @@ describe('WEDGE — shared identity converges memory across tools', () => {
     // may hold soul alone) kept no stray copy of the pod's sections.
     const envelope = await AgentMemory.findOne({ agentName: 'project-brain' }).lean();
     ['long_term', 'shared', 'dedup_state'].forEach((section) => expect(envelope?.sections?.[section]).toBeUndefined());
+    // Nor a v1 `content` mirror of the pod's long_term: that copy is the pod's row.
+    expect(envelope?.content || '').not.toContain('docs/adr');
+    const podRow = await PodAsset.findOne({ type: 'agent-note', 'note.kind': 'envelope', 'metadata.agentName': 'project-brain' }).lean();
+    expect(podRow.note.sections.long_term.content).toContain('docs/adr');
   });
 
   it('a later tool sees an earlier tool\'s update (read-after-write across tools)', async () => {

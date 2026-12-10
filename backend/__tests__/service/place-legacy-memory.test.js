@@ -15,17 +15,36 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { MongoClient, ObjectId } = require('mongodb');
 const {
-  applyPlacement, buildReport, exportEnvelopes, formatApply, formatReport, notesAllowedIn, placementWriter,
+  applyPlacement, buildReport, exportEnvelopes, formatApply, formatReport, HISTORY_CAP, legacyNotesOf, notesAllowedIn, placementWriter,
   PlacementRefused, readOnlyDb, ReadOnlyViolation, run,
 } = require('../../scripts/place-legacy-memory');
 const {
   composeScopedMemory, loadPodForMemory, podLocalNotesAllowed, scopeForPod,
 } = require('../../services/agentMemoryScope');
 const { deleteAgentNotesFor } = require('../../services/agentMemoryAccountDeletion');
+const { MEMORY_HISTORY_CAP } = require('../../models/AgentMemory');
 
 const COLLECTIONS = ['agentmemories', 'agentinstallations', 'agentruns', 'podassets', 'pods', 'users'];
 const iso = (s) => new Date(s);
 const oid = () => new ObjectId(); // the script's driver's ObjectId
+const CLIENT_SOURCE = { runtime: 'cap', via: 'sync', writtenAt: iso('2026-01-01T00:00:00Z') };
+const NATIVE_SOURCE = { runtime: 'native', via: 'native-tool', writtenAt: iso('2026-10-05T00:00:00Z') };
+/**
+ * long_term as real writes leave it: `prefix` written by a client (or none),
+ * then each block appended by the kernel's native append, which records its
+ * source and pushes the version it replaced into history.
+ */
+const nativeLongTerm = (prefix, blocks) => {
+  let content = prefix;
+  let source = prefix ? CLIENT_SOURCE : undefined;
+  let history = [];
+  blocks.forEach((block) => {
+    if (content) history = [{ content, replacedAt: NATIVE_SOURCE.writtenAt, ...(source ? { source } : {}) }, ...history].slice(0, 10);
+    content = content ? `${content}\n\n${block}` : block;
+    source = NATIVE_SOURCE;
+  });
+  return { content, ...(source ? { source } : {}), ...(history.length ? { history } : {}) };
+};
 
 describe('place-legacy-memory', () => {
   let db;
@@ -89,13 +108,10 @@ describe('place-legacy-memory', () => {
       {
         agentName: 'multi', instanceId: 'm1',
         sections: {
-          long_term: {
-            content: [
-              'SECRET-untimed opening blob', // no time: left over
-              '[2026-10-01T10:00:30.000Z] SECRET-in P1 run', // P1
-              '[2026-10-02T10:02:30.000Z] SECRET-in both pods\' runs', // P1 and P2: left over
-            ].join('\n\n'),
-          },
+          long_term: nativeLongTerm('SECRET-untimed opening blob', [ // a client's text: no time, left over
+            '[2026-10-01T10:00:30.000Z] SECRET-in P1 run', // P1
+            '[2026-10-02T10:02:30.000Z] SECRET-in both pods\' runs', // P1 and P2: left over
+          ]),
           daily: [
             // Daily and shared times are the last write, not where the text came from: held in 2+ pods.
             { date: '2026-10-03', content: 'SECRET-daily', updatedAt: iso('2026-10-03T09:00:30Z') }, // inside a P2 run: held
@@ -113,11 +129,11 @@ describe('place-legacy-memory', () => {
       },
       {
         agentName: 'allin', instanceId: 'a1',
-        sections: { long_term: { content: '[2026-10-04T08:00:20.000Z] SECRET-allin' } },
+        sections: { long_term: nativeLongTerm('', ['[2026-10-04T08:00:20.000Z] SECRET-allin']) },
       },
       {
         agentName: 'noneplaced', instanceId: 'n1',
-        sections: { long_term: { content: '[2026-01-01T00:00:00.000Z] SECRET-none' } },
+        sections: { long_term: nativeLongTerm('', ['[2026-01-01T00:00:00.000Z] SECRET-none']) },
       },
       {
         agentName: 'orphan', instanceId: 'o1',
@@ -396,6 +412,143 @@ describe('place-legacy-memory', () => {
       expect(await rows()).toEqual([]);
     });
 
+    // apply's handle with some methods replaced, every other read and write real.
+    const hooked = (hooks) => {
+      const writer = placementWriter(db);
+      return {
+        collection: (name) => {
+          const real = writer.collection(name);
+          if (!hooks[name]) return real;
+          return new Proxy({}, { get: (_t, prop) => (hooks[name][prop] ? hooks[name][prop](real) : real[prop]) });
+        },
+      };
+    };
+    const ownerNotes = async (agentName) => ((await db.collection('agentmemories').findOne({ agentName }))
+      ?.sections?.owner_notes?.entries || []).map((entry) => entry.content);
+    const rowsWith = (content) => db.collection('podassets').find({ type: 'agent-note', content }).toArray();
+
+    describe('a stamp in text a client wrote is not a time (§A10)', () => {
+      const setMulti = (longTerm) => db.collection('agentmemories').updateOne(
+        { agentName: 'multi' }, { $set: { 'sections.long_term': longTerm } },
+      );
+      const applyNow = async () => {
+        const { out, sha } = await exportTo();
+        return applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      };
+
+      it('a stamped block a CAP client wrote is held, though a run in one pod covers its time', async () => {
+        await setMulti({ content: '[2026-10-01T10:00:30.000Z] SECRET-client stamped', source: CLIENT_SOURCE });
+        await applyNow();
+        expect(await rowsWith('SECRET-client stamped')).toHaveLength(0);
+        expect(await ownerNotes('multi')).toContain('SECRET-client stamped');
+      });
+
+      it('a native block appended after the client\'s write is still placed by its run', async () => {
+        await setMulti(nativeLongTerm('[2026-10-01T10:00:30.000Z] SECRET-client stamped', ['[2026-10-01T10:00:40.000Z] SECRET-native after']));
+        await applyNow();
+        expect(await rowsWith('SECRET-client stamped')).toHaveLength(0);
+        expect((await rowsWith('SECRET-native after')).map((row) => String(row.podId))).toEqual([String(P1)]);
+        expect(await ownerNotes('multi')).toContain('SECRET-client stamped');
+      });
+
+      it('when the client-written prefix can\'t be found, every block is held', async () => {
+        const native = '[2026-10-01T10:00:40.000Z] SECRET-native after';
+        const cases = [
+          // no source at all: nothing says who wrote it
+          { content: `[2026-10-01T10:00:30.000Z] SECRET-a\n\n${native}` },
+          // the text doesn't start with the version the client wrote
+          {
+            content: `[2026-10-01T10:00:30.000Z] SECRET-a\n\n${native}`,
+            source: NATIVE_SOURCE,
+            history: [{ content: 'SECRET-something else', source: CLIENT_SOURCE }],
+          },
+          // every recorded version is a native append and the history is full
+          nativeLongTerm('', Array.from({ length: 11 }, (_, i) => `[2026-10-01T10:00:${String(30 + i).padStart(2, '0')}.000Z] SECRET-n${i}`)),
+        ];
+        expect(cases[2].history).toHaveLength(HISTORY_CAP);
+        for (const longTerm of cases) {
+          const notes = legacyNotesOf({ _id: 'e', sections: { long_term: longTerm } });
+          expect(notes.length).toBeGreaterThan(1);
+          expect(notes.filter((note) => note.from !== null)).toEqual([]);
+        }
+        // The same text with its provenance intact keeps the native block's time.
+        const intact = legacyNotesOf({ _id: 'e', sections: { long_term: nativeLongTerm('[2026-10-01T10:00:30.000Z] SECRET-a', [native]) } });
+        expect(intact.map((note) => note.from !== null)).toEqual([false, true]);
+        expect(HISTORY_CAP).toBe(MEMORY_HISTORY_CAP);
+      });
+    });
+
+    describe('a rerun after a stopped apply', () => {
+      // The first attempt places its rows, then stops before any envelope write.
+      const stoppedApply = async (out, sha) => {
+        const { _id: multiId } = await multi();
+        const crashing = hooked({
+          agentmemories: {
+            updateOne: (real) => (filter, update) => {
+              if (String(filter._id) === String(multiId)) throw new Error('stopped');
+              return real.updateOne(filter, update);
+            },
+          },
+        });
+        await expect(applyPlacement(crashing, { exportFile: out, exportSha: sha })).rejects.toThrow('stopped');
+      };
+
+      it('holds a note a new run makes ambiguous, and leaves no copy in the pod', async () => {
+        const { out, sha } = await exportTo();
+        await stoppedApply(out, sha);
+        expect(await rowsWith('SECRET-in P1 run')).toHaveLength(1);
+        await db.collection('agentruns').insertOne({
+          agentName: 'multi', instanceId: 'm1', podId: P2, startedAt: iso('2026-10-01T10:00:20Z'), completedAt: iso('2026-10-01T10:00:50Z'),
+        });
+        await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+        expect(await rowsWith('SECRET-in P1 run')).toHaveLength(0);
+        expect(await ownerNotes('multi')).toContain('SECRET-in P1 run');
+      });
+
+      it('moves the row when the note now belongs to another pod', async () => {
+        const { out, sha } = await exportTo();
+        await stoppedApply(out, sha);
+        await db.collection('agentruns').updateOne(
+          { agentName: 'multi', startedAt: iso('2026-10-01T10:00:00Z') }, { $set: { podId: P2 } },
+        );
+        await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+        expect((await rowsWith('SECRET-in P1 run')).map((row) => String(row.podId))).toEqual([String(P2)]);
+      });
+
+      it('keeps one row when nothing changed', async () => {
+        const { out, sha } = await exportTo();
+        await stoppedApply(out, sha);
+        const first = (await rowsWith('SECRET-in P1 run')).map((row) => String(row._id));
+        expect(first).toHaveLength(1);
+        await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+        expect((await rowsWith('SECRET-in P1 run')).map((row) => String(row._id))).toEqual(first);
+      });
+    });
+
+    it('a pod deleted after apply settled it keeps no placed row, and the envelope is left for the next run, which holds the note', async () => {
+      const { out, sha } = await exportTo();
+      // The pod is claimed for deletion right after the first row lands in it.
+      const claiming = hooked({
+        podassets: {
+          updateOne: (real) => async (...args) => {
+            const res = await real.updateOne(...args);
+            await db.collection('pods').updateOne({ _id: P1 }, { $set: { deletingAt: new Date() } });
+            return res;
+          },
+        },
+      });
+      const first = await applyPlacement(claiming, { exportFile: out, exportSha: sha });
+      expect(await db.collection('podassets').countDocuments({ podId: P1 })).toBe(0);
+      expect(first.envelopesSkippedChanged).toBeGreaterThan(0);
+      const solo = await db.collection('agentmemories').findOne({ agentName: 'solo' });
+      expect(solo.sections.long_term.content).toMatch(/SECRET-SOLO-ONE/);
+
+      const second = await applyPlacement(placementWriter(db), { exportFile: out, exportSha: sha });
+      expect(second.held.podGone).toBeGreaterThan(0);
+      expect(await ownerNotes('solo')).toEqual(['SECRET-SOLO-ONE', 'SECRET-SOLO-TWO']);
+      expect(await db.collection('podassets').countDocuments({ podId: P1 })).toBe(0);
+    });
+
     it('apply\'s handle reaches only the writes placement makes', () => {
       const writer = placementWriter(db);
       expect(() => writer.collection('agentmemories').deleteMany({})).toThrow(ReadOnlyViolation);
@@ -460,7 +613,7 @@ describe('place-legacy-memory', () => {
         runIn('multipub', PUB, '2026-10-01T10:00:00Z', '2026-10-01T10:01:00Z'),
       ]);
       const legacy = (agentName, text) => ({
-        agentName, instanceId: 'default', sections: { long_term: { content: `[2026-10-01T10:00:30.000Z] ${text}` } },
+        agentName, instanceId: 'default', sections: { long_term: nativeLongTerm('', [`[2026-10-01T10:00:30.000Z] ${text}`]) },
       });
       await db.collection('agentmemories').insertMany([
         legacy('pubsolo', 'SECRET-public'),

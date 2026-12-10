@@ -609,7 +609,7 @@ export const TOOLS = [
     function: {
       name: 'commonly_read_memory',
       description:
-        'Read your notes for this pod: the ones saved here, your identity, and, in your owner\'s own DM '
+        'Read your notes for this pod: the ones saved here, your identity (`identity`, the same in every pod), and, in your owner\'s own DM '
         + 'with you, the notes kept only for them. Notes from other pods are never included. Each note '
         + 'says who it came from and whether your owner has confirmed it.',
       parameters: { type: 'object', properties: {} },
@@ -1565,9 +1565,12 @@ export async function dispatchTool(
         // Memory saved as content only (v1, or a CAP content-only write) has no
         // long_term: its text is the scope's content. An explicit long_term wins.
         const held = composed.sections.long_term !== undefined ? composed.sections.long_term?.content : composed.content;
+        // Agent-wide memory a turn reads in every pod (ADR-003 §A3): its soul.
+        const soul = composed.sections.soul?.content;
         return {
           content: {
             scope: scope.kind === 'owner' ? 'owner-private' : 'pod',
+            ...(typeof soul === 'string' && soul.trim() ? { identity: soul } : {}),
             // `content` keeps its old meaning, the text to read, now this pod's only.
             content: [typeof held === 'string' ? held : '', renderNotes(notes)]
               .filter((text) => text.trim()).join('\n\n'),

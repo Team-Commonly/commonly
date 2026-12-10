@@ -23,7 +23,10 @@
  *   from any pod, so for an identity in 2+ pods those are held. An identity
  *   installed in one pod places every note there, unless it has a run in any
  *   other pod (then its notes may have come from there, so none is placed);
- *   one in no pod places none.
+ *   one in no pod places none. A stamp counts only where the kernel's native
+ *   append wrote it: a client's write is stored verbatim, so a `[ISO]` in
+ *   text a client wrote is not a time (the section's `source` and `history`
+ *   say which blocks the kernel appended).
  * - A v1 `content` that differs from `long_term` (a v1 write after a v2 one)
  *   is kept as one more untimed note, never cleared unread. The report counts
  *   these first.
@@ -39,8 +42,10 @@
  *   before pods had memory". The report and apply count the notes held, by
  *   reason.
  * - `soul`, `runtime_meta`, `relationships` and `dedup_state` aren't touched.
- * - When the envelope changed between apply's check and its write, apply takes
- *   back only the rows its own attempt inserted, never rows another run placed.
+ * - When the envelope changed between apply's check and its write, or a pod it
+ *   placed into is being deleted, apply takes back only the rows its own
+ *   attempt inserted, never rows another run placed. A rerun after a stopped
+ *   attempt first removes that attempt's rows the placement no longer names.
  *
  * `report` and `export` hold only `readOnlyDb(...)`, which exposes find,
  * countDocuments, distinct and aggregate (without $out or $merge). `apply`
@@ -132,10 +137,53 @@ const toTime = (value) => {
 
 const getPath = (doc, dotted) => dotted.split('.').reduce((value, key) => (value == null ? undefined : value[key]), doc);
 
+const NATIVE_APPEND_VIA = 'native-tool';
+// models/AgentMemory MEMORY_HISTORY_CAP, restated (no build step; a test holds the two equal).
+const HISTORY_CAP = 10;
+const splitBlocks = (text) => text.split(/\n\n(?=\[\d{4}-\d{2}-\d{2}T[^\]]+\] )/);
+
+/**
+ * How many of long_term's leading blocks a client wrote. Only the kernel's own
+ * native append writes `[ISO] text` with a time it fixed; a CAP write stores
+ * client text verbatim, stamps included, so a stamp there isn't provenance.
+ * Each write records its source and pushes the version it replaced, with that
+ * version's source, into `history`. Walking back through native appends
+ * reaches the last version something else wrote: no stamp in that text is
+ * trusted. Returns Infinity (every block untimed) when that prefix can't be
+ * established: a version with no source, a history capped out, or text that
+ * doesn't start with the prefix.
+ */
+const clientWrittenBlockCount = (longTerm) => {
+  const versions = [
+    { content: longTerm.content, source: longTerm.source },
+    ...(Array.isArray(longTerm.history) ? longTerm.history : []),
+  ];
+  let prefix = null;
+  for (let k = 0; k < versions.length; k += 1) {
+    const version = versions[k];
+    if (typeof version?.content !== 'string') return Infinity;
+    if (version.source?.via !== NATIVE_APPEND_VIA) {
+      prefix = version.content;
+      break;
+    }
+  }
+  if (prefix === null) {
+    // Every recorded version is a native append. The oldest one's prior was
+    // empty (a non-empty prior is always pushed) unless the history is full.
+    if (versions.length - 1 >= HISTORY_CAP) return Infinity;
+    prefix = '';
+  }
+  if (!prefix) return 0;
+  const text = longTerm.content;
+  if (text !== prefix && !(text.startsWith(prefix) && text.slice(prefix.length).startsWith('\n\n['))) return Infinity;
+  return splitBlocks(prefix).filter((block) => block.trim()).length;
+};
+
 /**
  * The legacy notes of one envelope, each with the time span it was written in
  * (`null` when nothing says when). Native notes in long_term are `[ISO] text`
- * blocks; any other long_term text is one block with no time. A v1 `content`
+ * blocks the kernel appended after the last client write; any other long_term
+ * text, stamped or not, has no time. A v1 `content`
  * that differs from `long_term` is one more untimed note (`v1: true`), last,
  * so the keys of the notes before it don't move.
  */
@@ -143,12 +191,18 @@ const legacyNotesOf = (envelope) => {
   const sections = envelope?.sections || {};
   const notes = [];
   const envelopeText = typeof envelope?.content === 'string' ? envelope.content : '';
-  const longTerm = typeof sections.long_term?.content === 'string' ? sections.long_term.content : envelopeText;
+  const longTermIsText = typeof sections.long_term?.content === 'string';
+  const longTerm = longTermIsText ? sections.long_term.content : envelopeText;
+  // Blocks a client wrote keep no time, whatever their text says. A v1
+  // `content` has no provenance at all, so none of its blocks are timed.
+  const untimedBlocks = longTermIsText ? clientWrittenBlockCount(sections.long_term) : Infinity;
   if (longTerm.trim()) {
-    longTerm.split(/\n\n(?=\[\d{4}-\d{2}-\d{2}T[^\]]+\] )/).forEach((block) => {
+    let blockIndex = 0;
+    splitBlocks(longTerm).forEach((block) => {
       if (!block.trim()) return;
       const match = NOTE_START.exec(block);
-      const at = match ? toTime(match[1]) : null;
+      const at = match && blockIndex >= untimedBlocks ? toTime(match[1]) : null;
+      blockIndex += 1;
       notes.push({
         section: 'long_term', from: at, to: at, content: match ? block.slice(match[0].length) : block,
       });
@@ -170,7 +224,9 @@ const legacyNotesOf = (envelope) => {
     }
   });
   (sections.cycles?.entries || []).forEach((entry) => {
-    if (!entry || entry.podId) return; // a cycle with a pod is already placed
+    // A cycle with a pod is already placed; one saved with no pod (`noPod`) is
+    // owner-private, never legacy.
+    if (!entry || entry.podId || entry.noPod) return;
     const at = toTime(entry.ts);
     notes.push({
       section: 'cycles', from: at, to: at, content: String(entry.content || ''),
@@ -261,7 +317,7 @@ const settlePods = async (db, podIds) => {
   const pods = unique.length
     ? await db.collection('pods').find({ _id: { $in: unique } }, {
       projection: {
-        type: 1, members: 1, publicRead: 1, communityListed: 1,
+        type: 1, members: 1, publicRead: 1, communityListed: 1, deletingAt: 1,
       },
     }).toArray()
     : [];
@@ -270,7 +326,8 @@ const settlePods = async (db, podIds) => {
   // eslint-disable-next-line no-restricted-syntax
   for (const id of unique) {
     const pod = byId.get(String(id));
-    if (!pod) settled.set(String(id), { held: 'podGone' });
+    // A pod being deleted (a set claim) is as good as gone.
+    if (!pod || pod.deletingAt) settled.set(String(id), { held: 'podGone' });
     else if (!notesAllowedIn(pod)) settled.set(String(id), { held: 'podPublicOrListed' });
     else if (pod.type === 'agent-room') {
       // eslint-disable-next-line no-await-in-loop
@@ -559,20 +616,60 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
     const { notes } = await placeEnvelope(db, before);
     const placed = notes.filter((note) => note.podId);
     const leftOver = notes.filter((note) => !note.podId);
-    // Rows first, keyed per note, so a rerun after a crash upserts the same rows.
-    // Only the rows this attempt inserted are its own to take back.
+    // The envelope still matches the export, so no earlier attempt's envelope
+    // write committed: any row carrying one of its keys is a stopped attempt's.
+    // Keys hash the envelope's _id, so they belong to no other envelope. A row
+    // whose note is held now, or now goes to another pod, is taken back first,
+    // so a rerun after a crash leaves exactly the rows this placement names.
+    const placedIn = new Map(placed.map((note) => [note.key, String(note.podId)]));
+    // eslint-disable-next-line no-await-in-loop
+    const earlier = await assets.find(
+      { type: 'agent-note', 'note.placementKey': { $in: notes.map((note) => note.key) } },
+      { projection: { _id: 1, podId: 1, 'note.placementKey': 1 } },
+    ).toArray();
+    const stale = earlier.filter((row) => placedIn.get(row.note?.placementKey) !== String(row.podId));
+    if (stale.length) {
+      // eslint-disable-next-line no-await-in-loop
+      await assets.deleteMany({
+        _id: { $in: stale.map((row) => row._id) },
+        type: 'agent-note',
+        'note.placementKey': { $in: stale.map((row) => row.note.placementKey) },
+      });
+    }
+    // Rows next, keyed per note and pod, so a rerun after a crash upserts the
+    // same rows. Only the rows this attempt inserted are its own to take back.
     const inserted = [];
     // eslint-disable-next-line no-restricted-syntax
     for (const note of placed) {
       // eslint-disable-next-line no-await-in-loop
       const res = await assets.updateOne(
-        { type: 'agent-note', 'note.placementKey': note.key },
+        { type: 'agent-note', 'note.placementKey': note.key, podId: note.podId },
         { $setOnInsert: placedRow(before, note, now) },
         { upsert: true },
       );
       if (res?.upsertedId) inserted.push(res.upsertedId);
     }
-    const keptCycles = (before.sections?.cycles?.entries || []).filter((entry) => entry?.podId);
+    const takeBackInserted = async () => {
+      if (!inserted.length) return;
+      await assets.deleteMany({
+        _id: { $in: inserted }, type: 'agent-note', 'note.placementKey': { $in: placed.map((n) => n.key) },
+      });
+    };
+    // A pod deleted (or claimed for deletion) since it was settled would keep
+    // an orphan row while the source is cleared: leave the envelope for the
+    // next run, which holds those notes.
+    const destinations = [...new Map(placed.map((note) => [String(note.podId), note.podId])).values()];
+    const stillThere = destinations.length
+      // eslint-disable-next-line no-await-in-loop
+      ? await db.collection('pods').find({ _id: { $in: destinations } }, { projection: { _id: 1, deletingAt: 1 } }).toArray()
+      : [];
+    if (stillThere.filter((pod) => !pod.deletingAt).length !== destinations.length) {
+      // eslint-disable-next-line no-await-in-loop
+      await takeBackInserted();
+      result.envelopesSkippedChanged += 1;
+      continue; // eslint-disable-line no-continue
+    }
+    const keptCycles = (before.sections?.cycles?.entries || []).filter((entry) => entry?.podId || entry?.noPod);
     const update = {
       $set: {
         content: '',
@@ -590,12 +687,8 @@ const applyPlacement = async (db, { exportFile, exportSha, now = new Date() }) =
       // Changed between the check and the write: take back the rows this
       // attempt inserted. A row another run placed (it matched, so nothing was
       // inserted here) stays: that run's envelope write may have committed.
-      if (inserted.length) {
-        // eslint-disable-next-line no-await-in-loop
-        await assets.deleteMany({
-          _id: { $in: inserted }, type: 'agent-note', 'note.placementKey': { $in: placed.map((n) => n.key) },
-        });
-      }
+      // eslint-disable-next-line no-await-in-loop
+      await takeBackInserted();
       result.envelopesSkippedChanged += 1;
       continue; // eslint-disable-line no-continue
     }
@@ -671,6 +764,7 @@ module.exports = {
   exportEnvelopes,
   formatApply,
   formatReport,
+  HISTORY_CAP,
   legacyNotesOf,
   notesAllowedIn,
   placementWriter,

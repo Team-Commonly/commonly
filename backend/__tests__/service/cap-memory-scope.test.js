@@ -495,6 +495,14 @@ describe('CAP memory is scoped to the pod', () => {
         identity: { agentName: AGENT, instanceId: 'default' }, podId: String(podB._id), content: 'b1',
         cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'test',
       });
+      // Every note in a pod: refused to an admin and to a member who isn't the owner.
+      for (const by of [adminJwt, benJwt]) {
+        // eslint-disable-next-line no-await-in-loop
+        const refused = await request(app).delete(`/api/agent-memory/${AGENT}/default/pods/${podB._id}/notes`)
+          .set('Authorization', `Bearer ${by}`);
+        expect(refused.status).toBe(403);
+      }
+      expect(await PodAsset.countDocuments({ type: 'agent-note', podId: podB._id })).toBe(1);
       const all = await request(app).delete(`/api/agent-memory/${AGENT}/default/pods/${podB._id}/notes`)
         .set('Authorization', `Bearer ${anaJwt}`);
       expect(all.status).toBe(200);
@@ -795,6 +803,169 @@ describe('CAP memory is scoped to the pod', () => {
       await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
       const [later] = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
       expect(JSON.stringify(later.payload.memoryDigest || [])).toContain('exchange-A-undelivered');
+    });
+  });
+
+  describe('review round 4', () => {
+    const sync = (body, tok = token) => request(app).post('/api/agents/runtime/memory/sync')
+      .set('Authorization', `Bearer ${tok}`).send(body);
+    const closing = async (pod) => {
+      const fresh = await Pod.findById(pod._id).lean();
+      await Pod.collection.updateOne({ _id: pod._id }, { $set: { 'soloCheck.closing': new Date(), 'soloCheck.version': fresh.__v } });
+    };
+    const envelope = () => AgentMemory.findOne({ agentName: AGENT, instanceId: 'default' }).lean();
+
+    it('a mixed write to a closing pod is refused with 409 and stores neither its soul nor its cycle', async () => {
+      await inTwoPods();
+      await closing(podA);
+      const res = await put({
+        podId: String(podA._id),
+        sections: { soul: { content: 'soul-not-stored' }, long_term: { content: 'lt' }, cycles: { append: { content: 'cycle-not-stored' } } },
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('pod_closing');
+      expect(JSON.stringify(await envelope() || {})).not.toMatch(/soul-not-stored|cycle-not-stored/);
+    });
+
+    it('a mixed sync to a closing pod is refused with 409 and appends no cycle', async () => {
+      await inTwoPods();
+      await closing(podA);
+      const res = await sync({
+        podId: String(podA._id), mode: 'patch',
+        sections: { soul: { content: 'soul-not-stored' }, long_term: { content: 'lt' }, cycles: { append: { content: 'cycle-not-stored' } } },
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('pod_closing');
+      expect(JSON.stringify(await envelope() || {})).not.toMatch(/soul-not-stored|cycle-not-stored/);
+    });
+
+    it('a cycle saved with no pod by an agent in two pods comes back to a no-pod read, and is never read in a pod, even after the agent is left in one', async () => {
+      await inTwoPods();
+      const saved = await put({ sections: { cycles: { append: { content: 'nopod-cycle' } } } });
+      expect(saved.status).toBe(200);
+      expect(JSON.stringify((await get()).body)).toContain('nopod-cycle');
+      expect(JSON.stringify((await get(String(podA._id))).body)).not.toContain('nopod-cycle');
+      expect(JSON.stringify((await get(String(podB._id))).body)).not.toContain('nopod-cycle');
+      // Placement leaves it alone: it's owner-private, not legacy memory.
+      const { legacyNotesOf } = require('../../scripts/place-legacy-memory');
+      expect(legacyNotesOf(await envelope()).map((note) => note.content)).not.toContain('nopod-cycle');
+
+      // The agent leaves B: A is its only pod, and A's turns still don't read it.
+      await AgentInstallation.deleteMany({ agentName: AGENT, podId: podB._id });
+      expect(JSON.stringify((await get(String(podA._id))).body)).not.toContain('nopod-cycle');
+      await AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, { $set: { revision: 3 } });
+      await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
+      const events = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
+      expect(JSON.stringify(events.map((event) => event.payload))).not.toContain('nopod-cycle');
+
+      // The sole owner's account deletion clears it with the rest of the owner-private memory.
+      const { deleteAgentNotesFor } = require('../../services/agentMemoryAccountDeletion');
+      await deleteAgentNotesFor(String(ana._id));
+      expect(JSON.stringify(await envelope() || {})).not.toContain('nopod-cycle');
+    });
+
+    const exchange = (pod, takeaway) => ({
+      ts: new Date(), kind: 'task-completed', surfacePodId: String(pod._id), surfaceLabel: 'team', peers: [], takeaway,
+    });
+    // Newest first, as appendSystemExchange stores them; each one moves the revision.
+    const addExchange = (pod, takeaway) => AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, {
+      $push: { 'sections.system_exchanges.entries': { $each: [exchange(pod, takeaway)], $position: 0 } },
+      $inc: { revision: 1 },
+    });
+    const claimIn = async (pod) => {
+      await AgentEventService.enqueue({ agentName: AGENT, podId: pod._id, type: 'heartbeat', payload: {} });
+      const [event] = await AgentEventService.list({ agentName: AGENT, podIds: [pod._id], limit: 5 });
+      expect(await AgentEventService.acknowledge(event._id, AGENT, 'default')).toBeTruthy();
+      return JSON.stringify(event.payload.memoryDigest || []);
+    };
+
+    it('an exchange in another pod gives this pod\'s next claim no memory digest; a new one here is delivered once', async () => {
+      await inTwoPods();
+      await AgentMemory.create({
+        agentName: AGENT, instanceId: 'default', revision: 0, lastSeenRevision: 0,
+        sections: { system_exchanges: { visibility: 'private', entries: [] } },
+      });
+      await addExchange(podA, 'exchange-A1');
+      expect(await claimIn(podA)).toContain('exchange-A1');
+      await addExchange(podB, 'exchange-B2');
+      expect(await claimIn(podA)).toBe('[]');
+      await addExchange(podA, 'exchange-A3');
+      const next = await claimIn(podA);
+      expect(next).toContain('exchange-A3');
+      expect(next).not.toContain('exchange-A1');
+      expect(await claimIn(podA)).toBe('[]');
+    });
+
+    it('an event\'s long-term digest shows a note saved after the pod\'s long-term memory filled the digest', async () => {
+      await inTwoPods();
+      expect((await put({ podId: String(podA._id), sections: { long_term: { content: 'x'.repeat(900) } } })).status).toBe(200);
+      await appendPodNote({
+        identity: { agentName: AGENT, instanceId: 'default' }, podId: String(podA._id), content: 'fresh-note-after-fill',
+        cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'test',
+      });
+      await AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, { $set: { revision: 3 } });
+      await AgentEventService.enqueue({ agentName: AGENT, podId: podA._id, type: 'heartbeat', payload: {} });
+      const [event] = await AgentEventService.list({ agentName: AGENT, podIds: [podA._id], limit: 5 });
+      expect(event.payload.longTermDigest).toContain('fresh-note-after-fill');
+    });
+
+    it('the owner\'s memory page shows a daily entry saved in their DM and one saved with no pod', async () => {
+      await inTwoPods();
+      const anaRoom = await Pod.create({ name: 'ana dm', type: 'agent-room', createdBy: ana._id, members: [ana._id] });
+      await AgentInstallation.create({
+        agentName: AGENT, instanceId: 'default', podId: anaRoom._id, version: '1.0.0', installedBy: ana._id, status: 'active',
+      });
+      const inDm = await put({ podId: String(anaRoom._id), sections: { daily: [{ date: '2026-12-01', content: 'dm-daily-entry' }] } });
+      expect(inDm.status).toBe(200);
+      expect(inDm.body.scope.kind).toBe('owner');
+      const noPod = await put({ sections: { shared: { content: 'nopod-shared-entry', visibility: 'private' } } });
+      expect(noPod.status).toBe(200);
+      const view = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${anaJwt}`);
+      const group = (key) => JSON.stringify(view.body.sections.find((section) => section.key === key) || null);
+      expect(group('owner_dm')).toContain('dm-daily-entry');
+      expect(group('nopod')).toContain('nopod-shared-entry');
+      const byAdmin = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${adminJwt}`);
+      expect(JSON.stringify(byAdmin.body)).not.toMatch(/dm-daily-entry|nopod-shared-entry/);
+    });
+
+    it('the context API\'s memory-file read and search never return an agent note, and its asset-by-id read applies who reads notes', async () => {
+      await installIn(podA);
+      const v1 = express();
+      v1.use(express.json());
+      v1.use('/api/v1', require('../../routes/contextApi'));
+      const { hash } = require('../../utils/secret');
+      // A bot calls the context API with its cm_ user token (a session JWT is refused for a bot).
+      const botUser = (agentName) => User.create({
+        username: `${agentName}-bot`, email: `${agentName}-bot@test.com`, password: 'Password123!', isBot: true,
+        botMetadata: { agentName, instanceId: 'default' }, apiTokenHash: hash(`cm_test_${agentName}_token`),
+      });
+      const self = await botUser(AGENT);
+      const other = await botUser('other-bot');
+      await Pod.updateOne({ _id: podA._id }, { $push: { members: { $each: [self._id, other._id] } } });
+      const jwtOf = (user) => (user.isBot ? `cm_test_${user.botMetadata.agentName}_token` : jwt.sign({ id: String(user._id) }, JWT_SECRET));
+      const { id } = await appendPodNote({
+        identity: { agentName: AGENT, instanceId: 'default' }, podId: String(podA._id), content: 'zebra migration notes',
+        cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'test',
+      });
+      const call = (path, user) => request(v1).get(`/api/v1${path}`).set('Authorization', `Bearer ${jwtOf(user)}`);
+      const memoryFile = () => call(`/pods/${podA._id}/memory/note`, self);
+      const search = () => call(`/search/${podA._id}?q=zebra`, self);
+      const byId = (user) => call(`/pods/${podA._id}/assets/${id}`, user);
+
+      // The agent's own note never comes back through the old readers, private pod or listed.
+      expect((await memoryFile()).status).toBe(404);
+      expect(JSON.stringify((await search()).body)).not.toContain('zebra migration notes');
+      // By id: another agent never reads it; a person in the private pod does.
+      expect((await byId(other)).status).toBe(404);
+      const asBen = await byId(ben);
+      expect(asBen.status).toBe(200);
+      expect(asBen.body.content).toBe('zebra migration notes');
+
+      await Pod.updateOne({ _id: podA._id }, { $set: { publicRead: true, communityListed: true, joinPolicy: 'open' } });
+      expect((await memoryFile()).status).toBe(404);
+      expect(JSON.stringify((await search()).body)).not.toContain('zebra migration notes');
+      expect((await byId(ben)).status).toBe(404);
+      expect((await byId(self)).status).toBe(404);
     });
   });
 });

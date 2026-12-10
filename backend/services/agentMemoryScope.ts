@@ -382,8 +382,14 @@ const heldUnderOwn = (held: Sections, own: Sections): Sections => {
   return out;
 };
 
-/** Platform-written sections narrowed to one pod; podless cycles only where held memory is read. */
-const pickPodEntries = (sections: Sections | undefined, podId: string | null, withPodless: boolean): Sections => {
+/**
+ * Platform-written sections narrowed to one pod; untagged (legacy) cycles only
+ * where held memory is read; cycles saved with no pod (`noPod`, §A11) only
+ * where owner-private memory is read: a no-pod read and the owner's own DM.
+ */
+const pickPodEntries = (
+  sections: Sections | undefined, podId: string | null, withPodless: boolean, withNoPod: boolean,
+): Sections => {
   const out: Sections = {};
   const exchanges = sections?.system_exchanges;
   if (exchanges) {
@@ -396,9 +402,10 @@ const pickPodEntries = (sections: Sections | undefined, podId: string | null, wi
   if (cycles) {
     out.cycles = {
       ...cycles,
-      entries: (cycles.entries || []).filter((entry: any) => (entry?.podId
-        ? Boolean(podId) && String(entry.podId) === podId
-        : withPodless)),
+      entries: (cycles.entries || []).filter((entry: any) => {
+        if (entry?.podId) return Boolean(podId) && String(entry.podId) === podId;
+        return entry?.noPod === true ? withNoPod : withPodless;
+      }),
     };
   }
   return out;
@@ -436,7 +443,7 @@ export const composeScopedMemory = async (
   const nopod = (base?.nopod || {}) as Sections;
   if (scope.kind === 'owner' && scope.noPodOnly) {
     // §A11 as narrowed: agent-wide memory plus only what was itself written with no pod.
-    const sections = { ...pickAgentWide(base), ...pickHeld(nopod), ...pickPodEntries(base, null, false) };
+    const sections = { ...pickAgentWide(base), ...pickHeld(nopod), ...pickPodEntries(base, null, false, true) };
     return { scope: scopeOut, content: typeof nopod.content === 'string' ? nopod.content : '', sections, notes: [], ownerNotes: [] };
   }
   if (scope.kind === 'owner') {
@@ -445,7 +452,7 @@ export const composeScopedMemory = async (
     const ownerDm = (base?.owner_dm || {}) as Sections;
     const sections = {
       ...pickAgentWide(base), ...pickHeld(nopod), ...pickHeld(base), ...pickHeld(ownerDm),
-      ...pickPodEntries(base, scope.podId, true),
+      ...pickPodEntries(base, scope.podId, true, true),
     };
     const ownDmContent = ownerDm.long_term !== undefined || ownerDm.content
       ? String(ownerDm.content || ownerDm.long_term?.content || '') : null;
@@ -461,7 +468,7 @@ export const composeScopedMemory = async (
   const sections = {
     ...pickAgentWide(base),
     ...(legacyHere ? heldUnderOwn(pickHeld(base), pickHeld(scopedSections)) : pickHeld(scopedSections)),
-    ...pickPodEntries(base, scope.podId, legacyHere),
+    ...pickPodEntries(base, scope.podId, legacyHere, false),
   };
   // This pod's own content wins once written (a v1 content-only write leaves no
   // long_term); held legacy content shows only in the pod it was placed in.
@@ -531,20 +538,52 @@ export const renderNotes = (notes: LabelledNote[]): string => notes
   .map((note) => `[${note.date || 'undated'}] (from ${note.from}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`)
   .join('\n');
 
+/** How many of a pod's notes an event's digest carries, newest first. */
+export const DIGEST_NOTES_MAX = 5;
+
 /**
  * The envelope shape `buildMemoryDigestBundle` reads, narrowed to one event's
  * pod. A pod where notes aren't allowed gets no memory at all.
+ *
+ * `lastSeen` is the pod's own checkpoint. Exchanges carry no revision, so
+ * "new since the checkpoint" is the newest `revision - lastSeen` entries of
+ * the identity's whole list, taken BEFORE narrowing to the pod: windowing the
+ * pod's own list instead would re-serve this pod's old exchanges whenever
+ * another pod's traffic moved the revision. What's left is at most the window,
+ * so the digest's own cut keeps all of it.
+ *
+ * The newest notes lead the long-term digest, ahead of the pod's long-term
+ * text, so a note saved after that text filled the digest still shows.
  */
 export const digestSnapshotFor = async (
   identity: MemoryIdentity,
   podId: string,
   envelope: { revision?: number; lastSeenRevision?: number; sections?: Sections; content?: string } | null,
+  lastSeen?: number,
 ): Promise<{ revision?: number; lastSeenRevision?: number; sections: Sections }> => {
+  const exchanges = envelope?.sections?.system_exchanges;
+  const windowed = envelope && lastSeen !== undefined && Array.isArray(exchanges?.entries)
+    ? {
+      ...envelope,
+      sections: {
+        ...envelope.sections,
+        system_exchanges: {
+          ...exchanges,
+          entries: exchanges.entries.slice(0, Math.max(0, Number(envelope.revision ?? 0) - Number(lastSeen))),
+        },
+      },
+    }
+    : envelope;
   const scope = await scopeForPod(identity, await loadPodForMemory(podId));
-  const composed = await composeScopedMemory(identity, scope, envelope);
+  const composed = await composeScopedMemory(identity, scope, windowed);
   const sections = { ...composed.sections };
-  const noteText = renderNotes(await labelNotes(composed));
-  const longTerm = [sections.long_term?.content, noteText].filter((text) => typeof text === 'string' && text.trim()).join('\n\n');
+  const newest = (await labelNotes(composed))
+    .map((note, index) => ({ note, index }))
+    .sort((a, b) => String(b.note.date || '').localeCompare(String(a.note.date || '')) || b.index - a.index)
+    .slice(0, DIGEST_NOTES_MAX)
+    .map(({ note }) => note);
+  const noteText = renderNotes(newest);
+  const longTerm = [noteText, sections.long_term?.content].filter((text) => typeof text === 'string' && text.trim()).join('\n\n');
   if (longTerm) sections.long_term = { ...(sections.long_term || {}), content: longTerm };
   else delete sections.long_term;
   return { revision: envelope?.revision, lastSeenRevision: envelope?.lastSeenRevision, sections };

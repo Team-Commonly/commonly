@@ -609,6 +609,7 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       await sweepAccountDeletions();
 
       const [kept] = await memoryOf('scout');
+      expect(kept.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['ada private']);
       expect(kept.sections.owner_dm.content).toBe('saved in her dm');
       expect(kept.sections.nopod.content).toBe('saved with no pod');
     });

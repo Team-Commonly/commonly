@@ -176,10 +176,36 @@ const memoryRoute = (podId) => (podId
   ? `/api/agents/runtime/memory?podId=${encodeURIComponent(String(podId))}`
   : '/api/agents/runtime/memory');
 
-const renderNotes = (notes) => (Array.isArray(notes) ? notes : [])
-  .filter((note) => note && typeof note.text === 'string' && note.text.trim())
-  .map((note) => `- (from ${note.from || 'unknown'}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`)
-  .join('\n');
+/**
+ * How many bytes of notes go into a turn's prompt. Several adapters pass the
+ * whole prompt as one argument (claude's `-p`), which Linux caps at 128 KiB,
+ * and nothing bounds how many notes a pod holds. The stored notes are untouched.
+ */
+export const NOTES_PROMPT_BUDGET_BYTES = 32 * 1024;
+
+const noteLine = (note) => `- (from ${note.from || 'unknown'}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`;
+
+/** The newest notes that fit the budget, in the kernel's order, and a line for the rest. */
+const renderNotes = (notes) => {
+  const items = (Array.isArray(notes) ? notes : [])
+    .filter((note) => note && typeof note.text === 'string' && note.text.trim())
+    .map((note, index) => ({ index, date: String(note.date || ''), line: noteLine(note) }));
+  const keep = new Set();
+  let bytes = 0;
+  // Newest first by date (the kernel lists each group oldest first), until the budget is spent.
+  // eslint-disable-next-line no-restricted-syntax
+  for (const item of [...items].sort((a, b) => b.date.localeCompare(a.date) || b.index - a.index)) {
+    const size = Buffer.byteLength(item.line, 'utf8') + 1;
+    if (bytes + size > NOTES_PROMPT_BUDGET_BYTES) break;
+    keep.add(item.index);
+    bytes += size;
+  }
+  const left = items.length - keep.size;
+  return [
+    ...(left ? [`(${left} older note${left === 1 ? '' : 's'} not shown)`] : []),
+    ...items.filter((item) => keep.has(item.index)).map((item) => item.line),
+  ].join('\n');
+};
 
 /**
  * The turn's memory read: `longTerm` (text, '' when empty, null when the read

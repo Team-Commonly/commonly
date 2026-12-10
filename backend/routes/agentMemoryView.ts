@@ -134,6 +134,24 @@ const sectionSnippetsOf = (row: { content?: string; note?: { sections?: Record<s
   return [...lines, ...days].slice(0, SECTION_SNIPPETS);
 };
 
+/**
+ * Every entry of an owner-private group (`owner_dm`, `nopod`) as the screen
+ * lists it: long_term (or a v1 content) by its headers, then each daily
+ * entry, the shared section and each relationship. A CAP write there can hold
+ * any writable section, and each must show on the owner's screen.
+ */
+const ownerPrivateEntriesOf = (group: Record<string, any>): Array<{ header: string; snippet: string }> => {
+  const entries = indexMarkdown(String(group.long_term?.content ?? group.content ?? ''));
+  (Array.isArray(group.daily) ? group.daily : []).slice(-12).reverse().forEach((entry: Record<string, unknown>) => {
+    if (entry?.date || entry?.content) entries.push({ header: String(entry.date || ''), snippet: snip(entry.content) });
+  });
+  if (String(group.shared?.content || '').trim()) entries.push({ header: 'Shared', snippet: snip(group.shared.content) });
+  (Array.isArray(group.relationships) ? group.relationships : []).forEach((entry: Record<string, unknown>) => {
+    if (entry?.otherInstanceId || entry?.notes) entries.push({ header: String(entry.otherInstanceId || ''), snippet: snip(entry.notes) });
+  });
+  return entries;
+};
+
 // IP-keyed limiter, FIRST middleware on the router — blunts scraping/enumeration
 // even though the route is auth-gated. Skipped in tests. (CodeQL js/missing-rate-limiting.)
 const memoryRateLimit = rateLimit({
@@ -449,9 +467,8 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     const ownerNotes = ownerEntries.filter((entry) => entry.via !== 'placement').map(asOwnerNote);
     const placedHeld = ownerEntries.filter((entry) => entry.via === 'placement').map(asOwnerNote);
     const nopod = (raw.nopod || {}) as Record<string, any>;
-    const noPodText = String(nopod.long_term?.content ?? nopod.content ?? '');
-    if (role === 'owner' && noPodText.trim()) {
-      const notes = indexMarkdown(noPodText);
+    if (role === 'owner') {
+      const notes = ownerPrivateEntriesOf(nopod);
       if (notes.length) {
         sections.push({ key: 'nopod', label: 'Saved with no pod', kind: 'doc', updatedAt: isoOrNull(nopod.long_term?.updatedAt), notes });
         totalEntries += notes.length;
@@ -459,9 +476,8 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     }
     // What a CAP driver saved in the owner's own DM: owner-private, and not from before pods had memory.
     const ownerDm = (raw.owner_dm || {}) as Record<string, any>;
-    const ownerDmText = String(ownerDm.long_term?.content ?? ownerDm.content ?? '');
-    if (role === 'owner' && ownerDmText.trim()) {
-      const notes = indexMarkdown(ownerDmText);
+    if (role === 'owner') {
+      const notes = ownerPrivateEntriesOf(ownerDm);
       if (notes.length) {
         sections.push({ key: 'owner_dm', label: 'Saved in your DM', kind: 'doc', updatedAt: isoOrNull(ownerDm.long_term?.updatedAt), notes });
         totalEntries += notes.length;

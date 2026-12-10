@@ -106,7 +106,8 @@ describe('owner memory editor', () => {
         .set('Authorization', `Bearer ${token(admin)}`)
         .send({ copyFrom: { agentName: 'editor-agent', instanceId: 'machine-1' }, expectedUpdatedAt: null });
       expect(copy.status).toBe(403);
-      expect(JSON.stringify(await AgentMemory.findOne({ agentName: 'admin-agent' }).lean())).not.toContain('Old note');
+      // Refused before any write: the admin's agent has no memory row at all.
+      expect(await AgentMemory.findOne({ agentName: 'admin-agent', instanceId: 'a1' }).lean()).toBeNull();
 
       // An admin who owns an agent edits that agent's memory like any owner.
       const own = await request(app).patch('/api/agent-memory/admin-agent/a1/editable/long_term')

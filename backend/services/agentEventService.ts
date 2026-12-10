@@ -3280,7 +3280,7 @@ class AgentEventService {
       if (!digestByPod.has(key)) {
         const snapshot = key
           ? await agentMemoryScope.digestSnapshotFor(
-            { agentName: safeAgentName, instanceId: safeInstanceId }, key, memoryDoc as any,
+            { agentName: safeAgentName, instanceId: safeInstanceId }, key, memoryDoc as any, lastSeenIn(key),
           )
             .catch((err: Error) => {
               console.warn('[agent-event] scoped digest skipped:', err.name || 'Error');

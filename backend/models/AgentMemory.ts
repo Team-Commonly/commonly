@@ -91,6 +91,8 @@ export interface ISystemExchangesSection {
 export interface ICycleEntry {
   ts: Date;                          // when the cycle entry was written
   podId?: string;                    // surface where the cycle happened (heartbeats are pod-bound today)
+  // F775 §A11: saved with no pod by an identity in several pods; owner-private like `nopod`.
+  noPod?: boolean;
   content: string;                   // ≤ 500 chars; the agent's takeaway from this cycle
 }
 
@@ -303,6 +305,7 @@ const cycleEntrySchema = new Schema<ICycleEntry>(
   {
     ts: { type: Date, required: true },
     podId: { type: String, default: undefined },
+    noPod: { type: Boolean, default: undefined },
     content: {
       type: String,
       default: '',
