@@ -647,6 +647,65 @@ describe('moving an agent to another seat (F782)', () => {
       expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
     });
 
+    // The move fence is crossed after the key is stored, and the first try at
+    // ending that key throws. The caller still hears the move (409), not the
+    // revoke's error, and the second try ends the key.
+    it('a mint that crossed a move keeps its agent_moving answer when the first revoke throws', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Fence revoke blip pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.updateOne({ tokenHash: hash(token) }, { $set: { status: 'revoked' } });
+      await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [] } });
+      const agentUser = await User.findById(bot._id);
+      const realSave = agentUser.save.bind(agentUser);
+      agentUser.save = async (...args) => {
+        await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 3, until: new Date(Date.now() + 30_000) } } });
+        return realSave(...args);
+      };
+      const realUpdateMany = User.updateMany.bind(User);
+      let pulls = 0;
+      jest.spyOn(User, 'updateMany').mockImplementation((...args) => {
+        if (args[1]?.$pull?.agentRuntimeTokens) {
+          pulls += 1;
+          if (pulls === 1) return Promise.reject(new Error('pull blip'));
+        }
+        return realUpdateMany(...args);
+      });
+
+      await expect(issueRuntimeTokenForAgent(agentUser, 'seat', null, { ownerUserId: owner._id }))
+        .rejects.toMatchObject({ code: 'agent_moving', status: 409 });
+
+      expect(pulls).toBe(2);
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(0);
+      expect((await User.findById(bot._id).lean()).agentRuntimeTokens).toHaveLength(0);
+    });
+
+    // Both tries fail: the failure is logged, and the answer is still the move.
+    it('a mint that crossed a move answers agent_moving even when both revokes throw', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Fence revoke down pod');
+      const { bot, token } = await boundAgent(owner, a, [room]);
+      await AgentCredential.updateOne({ tokenHash: hash(token) }, { $set: { status: 'revoked' } });
+      await User.updateOne({ _id: bot._id }, { $set: { agentRuntimeTokens: [] } });
+      const agentUser = await User.findById(bot._id);
+      const realSave = agentUser.save.bind(agentUser);
+      agentUser.save = async (...args) => {
+        await User.updateOne({ _id: bot._id }, { $set: { agentMove: { seq: 3, until: new Date(Date.now() + 30_000) } } });
+        return realSave(...args);
+      };
+      const realUpdateMany = User.updateMany.bind(User);
+      jest.spyOn(User, 'updateMany').mockImplementation((...args) => (args[1]?.$pull?.agentRuntimeTokens
+        ? Promise.reject(new Error('pull down')) : realUpdateMany(...args)));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(issueRuntimeTokenForAgent(agentUser, 'seat', null, { ownerUserId: owner._id }))
+        .rejects.toMatchObject({ code: 'agent_moving', status: 409 });
+
+      expect(warn).toHaveBeenCalledWith('Ending an unreturned runtime key failed:', 'pull down');
+    });
+
     it('a mint whose second look for a move fails takes its stored key back, as a failed owner check does', async () => {
       const owner = await person();
       const a = await computer(owner, 'machine-a');
@@ -1323,10 +1382,80 @@ describe('moving an agent to another seat (F782)', () => {
       expect(checks).toBe(4);
       const after = await User.findById(bot._id).select('+agentMove').lean();
       expect(after.botMetadata.requestedMachineId || null).toBeNull();
+      // Its refresh directive goes with it: a later plain placement must not
+      // carry it and make that computer rotate a saved key.
+      expect(after.botMetadata.reconnectRequestedAt || null).toBeNull();
       expect(after.agentMove.until).toBeNull();
       const again = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
       expect(again.status).toBe(200);
       expect(again.body.machineId).toBe('machine-b');
+    });
+
+    it('a failed move takes back only its own refresh directive: a newer reconnect request stays', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Newer directive pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const newer = new Date(Date.now() + 1000);
+      let checks = 0;
+      const stillOwner = async () => {
+        checks += 1;
+        if (checks === 4) {
+          await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.reconnectRequestedAt': newer } });
+          throw new Error('mongo blip');
+        }
+        return true;
+      };
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'machine', machineId: 'machine-b', stillOwner,
+      })).rejects.toThrow('mongo blip');
+
+      const after = await User.findById(bot._id).lean();
+      expect(after.botMetadata.requestedMachineId || null).toBeNull();
+      expect(new Date(after.botMetadata.reconnectRequestedAt).getTime()).toBe(newer.getTime());
+    });
+
+    // F782: a placement asked for while a move holds the agent would share the
+    // move's target, and the move's take-back can't tell the two apart. So it
+    // is refused, and the failed move leaves nothing of its own behind.
+    it('an ordinary placement is refused while a move holds the agent, and a failed move then leaves nothing of its own', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Placement during move pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      let placement;
+      let checks = 0;
+      const stillOwner = async () => {
+        checks += 1;
+        if (checks === 4) {
+          placement = await request(app)
+            .post('/api/agent-binding/request')
+            .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+            .send({ agentName: NAME, instanceId: 'default', machineId: 'machine-b' });
+          throw new Error('mongo blip');
+        }
+        return true;
+      };
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'machine', machineId: 'machine-b', stillOwner,
+      })).rejects.toThrow('mongo blip');
+
+      expect(placement.status).toBe(409);
+      expect(placement.body.code).toBe('agent_moving');
+      const after = await User.findById(bot._id).lean();
+      expect(after.botMetadata.requestedMachineId || null).toBeNull();
+      expect(after.botMetadata.reconnectRequestedAt || null).toBeNull();
+      // Once the move is over, the same placement goes through.
+      const later = await request(app)
+        .post('/api/agent-binding/request')
+        .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+        .send({ agentName: NAME, instanceId: 'default', machineId: 'machine-b' });
+      expect(later.status).toBe(200);
+      expect((await User.findById(bot._id).lean()).botMetadata.requestedMachineId).toBe('machine-b');
     });
 
     it('a move that finds its agent changed hands after its placement takes back only its own placement', async () => {
@@ -1481,6 +1610,83 @@ describe('moving an agent to another seat (F782)', () => {
       expect(new Date(hold.until).getTime()).toBe(successorUntil.getTime());
     });
 
+    // The hold moves on during the last owner check, after every earlier hold
+    // check passed: another move took over. This move says so rather than
+    // reporting a success for a seat that is no longer the agent's, ends only
+    // its own key and code, and leaves the other move's hold alone.
+    it('a move to a new computer whose hold moved on during its last owner check answers agent_moving and ends its key and code', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Last check moved on pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      const realMint = codeService.mintConnectCode;
+      const successorUntil = new Date(Date.now() + 5 * 60_000);
+      let made = null;
+      let mintedKey = null;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async (...args) => {
+        mintedKey = args[0].rawToken;
+        made = await realMint(...args);
+        return made;
+      });
+      const stillOwner = async () => {
+        if (made) await User.updateOne({ _id: bot._id }, { $set: { 'agentMove.seq': 99, 'agentMove.until': successorUntil } });
+        return true;
+      };
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'new', stillOwner,
+      })).rejects.toMatchObject({ status: 409, code: 'agent_moving' });
+
+      expect((await agentCall(mintedKey)).status).toBe(401);
+      expect(await redeemConnectCode(made.code)).toEqual(expect.objectContaining({ outcome: 'unknown' }));
+      const hold = (await User.findById(bot._id).select('+agentMove').lean()).agentMove;
+      expect(hold.seq).toBe(99);
+      expect(new Date(hold.until).getTime()).toBe(successorUntil.getTime());
+      expect(lines).not.toHaveBeenCalled();
+    });
+
+    it('a move to a computer whose hold moved on during its last owner check answers agent_moving and leaves the other move\'s placement', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      await computer(owner, 'machine-c');
+      const room = await pod(owner, 'Placement moved on pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const successorUntil = new Date(Date.now() + 5 * 60_000);
+      const successorDirective = new Date(Date.now() + 1000);
+      let checks = 0;
+      const stillOwner = async () => {
+        checks += 1;
+        // The check after the placement is written: another move took over
+        // and placed the agent on its own computer.
+        if (checks === 4) {
+          await User.updateOne({ _id: bot._id }, {
+            $set: {
+              'agentMove.seq': 99,
+              'agentMove.until': successorUntil,
+              'botMetadata.requestedMachineId': 'machine-c',
+              'botMetadata.reconnectRequestedAt': successorDirective,
+            },
+          });
+        }
+        return true;
+      };
+
+      await expect(agentMoveService.moveAgentSeat({
+        ownerUserId: String(owner._id), agentName: NAME, instanceId: 'default', to: 'machine', machineId: 'machine-b', stillOwner,
+      })).rejects.toMatchObject({ status: 409, code: 'agent_moving' });
+
+      expect(checks).toBe(4);
+      const after = await User.findById(bot._id).select('+agentMove').lean();
+      expect(after.botMetadata.requestedMachineId).toBe('machine-c');
+      expect(new Date(after.botMetadata.reconnectRequestedAt).getTime()).toBe(successorDirective.getTime());
+      expect(after.agentMove.seq).toBe(99);
+      expect(new Date(after.agentMove.until).getTime()).toBe(successorUntil.getTime());
+      expect(lines).not.toHaveBeenCalled();
+    });
+
     // A newer code is already there (a page mint that stored its code after
     // this move claimed the agent): the move answers 409 and sets nothing up,
     // so the key it minted for the code is ended before it answers.
@@ -1532,6 +1738,73 @@ describe('moving an agent to another seat (F782)', () => {
       expect(snapshot).toEqual([expect.objectContaining({ deliveryNonce: 'old-seat' })]);
       expect(await AgentEvent.findById(held._id).lean())
         .toEqual(expect.objectContaining({ status: 'delivered', deliveryNonce: 'new-seat', attempts: 2 }));
+    });
+
+    // The old key still works between the move's read of what the seat holds
+    // and its revoke. A wake one short of the cap that it claims there would
+    // reach the cap, and the sweep would retire it unanswered. The move reads
+    // again after the revoke, so that claim goes back too, with its attempt.
+    it('a wake the old key claims between the move\'s read and its revoke comes back pending, its attempt refunded', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Window claim pod');
+      const { token } = await boundAgent(owner, a, [room]);
+      const wake = await AgentEvent.create({
+        agentName: NAME, instanceId: 'default', podId: room._id, type: 'heartbeat', status: 'pending', attempts: 2, payload: {},
+      });
+      // A wake already at the cap before the move stays for the sweep.
+      const spent = await AgentEvent.create({
+        agentName: NAME, instanceId: 'default', podId: room._id, type: 'heartbeat', status: 'delivered',
+        deliveredAt: new Date(), deliveryNonce: 'spent', attempts: 3, payload: {},
+      });
+      const realHeld = AgentEventService.heldForMove.bind(AgentEventService);
+      let claimedInWindow;
+      jest.spyOn(AgentEventService, 'heldForMove').mockImplementationOnce(async (...args) => {
+        const read = await realHeld(...args);
+        claimedInWindow = await inbox(token);
+        return read;
+      });
+
+      await ownerPost(owner, { to: 'machine', machineId: 'machine-b' }).expect(200);
+
+      expect(claimedInWindow.status).toBe(200);
+      expect(claimedInWindow.body.events.map((e) => String(e._id))).toEqual([String(wake._id)]);
+      expect(await AgentEvent.findById(wake._id).lean())
+        .toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, attempts: 2 }));
+      expect(await AgentEvent.findById(spent._id).lean())
+        .toEqual(expect.objectContaining({ status: 'delivered', deliveryNonce: 'spent', attempts: 3 }));
+    });
+
+    // A move to a new computer that finds a key stored after its first read
+    // retires it as the first read did, and what that key claimed goes back
+    // at once too, not after the sweep.
+    it('a wake claimed with a key stored mid-move goes back pending when the move ends that key', async () => {
+      process.env.BYO_CONNECT_CODE = '0';
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Stray claim pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const stray = `cm_agent_${'y'.repeat(40)}`;
+      let claimed;
+      const realRelease = AgentEventService.releaseHeldForMove.bind(AgentEventService);
+      jest.spyOn(AgentEventService, 'releaseHeldForMove').mockImplementationOnce(async (...args) => {
+        const released = await realRelease(...args);
+        await AgentCredential.create({ tokenHash: hash(stray), kind: 'runtime', ownerUserId: owner._id, agentUserId: bot._id });
+        await User.updateOne({ _id: bot._id }, { $push: { agentRuntimeTokens: { tokenHash: hash(stray), label: 'page', createdAt: new Date() } } });
+        claimed = await AgentEvent.create({
+          agentName: NAME, instanceId: 'default', podId: room._id, type: 'heartbeat', status: 'delivered',
+          deliveredAt: new Date(), deliveryNonce: 'stray-seat', attempts: 1, payload: {},
+        });
+        return released;
+      });
+
+      const res = await ownerPost(owner, { to: 'new' });
+
+      expect(res.status).toBe(200);
+      expect((await agentCall(stray)).status).toBe(401);
+      expect(await AgentEvent.findById(claimed._id).lean())
+        .toEqual(expect.objectContaining({ status: 'pending', deliveryNonce: null, attempts: 1 }));
     });
 
     // A digest was never a seat's claim to spend an attempt on: it goes back
@@ -1589,6 +1862,42 @@ describe('moving an agent to another seat (F782)', () => {
       const redeemed = await redeemConnectCode(move.body.connectCode);
       expect(redeemed).toEqual(expect.objectContaining({ outcome: 'redeemed' }));
       expect((await agentCall(redeemed.token)).status).toBe(204);
+    });
+
+    // The same pause, but the move goes to a computer the owner already has,
+    // so it stores no code and nothing blocks the page's. The page's code, for
+    // a key the move ended, is taken back, and the page is told to try again.
+    it('a page code stored for a key a move to a computer ended is removed, and the page gets neither', async () => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      await computer(owner, 'machine-b');
+      const room = await pod(owner, 'Page code no rival pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      // eslint-disable-next-line global-require
+      const codeService = require('../../services/agentConnectCodeService');
+      const realMint = codeService.mintConnectCode;
+      let move;
+      let stalled = false;
+      jest.spyOn(codeService, 'mintConnectCode').mockImplementation(async (...args) => {
+        if (!stalled) {
+          stalled = true;
+          move = await ownerPost(owner, { to: 'machine', machineId: 'machine-b' });
+        }
+        return realMint(...args);
+      });
+
+      const page = await request(app)
+        .post(`/api/registry/pods/${room._id}/agents/${NAME}/runtime-tokens`)
+        .set('Authorization', `Bearer ${generateTestToken(String(owner._id))}`)
+        .send({ instanceId: 'default', force: true, connectCode: true });
+
+      expect(move.status).toBe(200);
+      expect(page.status).toBe(409);
+      expect(page.body.code).toBe('agent_moving');
+      expect(page.body.token).toBeUndefined();
+      expect(page.body.connectCode).toBeUndefined();
+      const { rows } = await pool.query('SELECT 1 FROM agent_connect_codes WHERE agent_user_id = $1', [String(bot._id)]);
+      expect(rows).toHaveLength(0);
     });
 
     // A revoke ends the ledger row before it pulls the stored copies. In

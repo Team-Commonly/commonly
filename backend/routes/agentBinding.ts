@@ -316,10 +316,22 @@ router.post('/request', logAgentInstallRefusal('/api/agent-binding/request', 'wr
       }
     }
 
-    await User.updateOne(
-      { _id: identity._id },
+    // F782: not while a move holds the agent. The move writes its own
+    // placement, and a failed move takes back a placement by its hold and its
+    // target, so one asked for here for the same computer would be erased
+    // with it. In the write itself, so a move that claims after a check can't
+    // slip between the two.
+    const now = new Date();
+    const placed = await User.updateOne(
+      {
+        _id: identity._id,
+        $or: [{ 'agentMove.until': null }, { 'agentMove.until': { $exists: false } }, { 'agentMove.until': { $lte: now } }],
+      },
       { $set: { 'botMetadata.requestedMachineId': requestedMachineId } },
     );
+    if (placed.matchedCount !== 1) {
+      return res.status(409).json({ code: 'agent_moving', message: AGENT_MOVING_MESSAGE });
+    }
     return res.json({
       requested: Boolean(requestedMachineId), agentName, instanceId, machineId: requestedMachineId,
     });

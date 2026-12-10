@@ -835,8 +835,12 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   }
   if (moveHoldsAgent(moveAfter, issuer)
       || (moveSeqOf(moveAfter) !== moveSeqOf(moveBefore) && issuer?.moveSeq !== moveSeqOf(moveAfter))) {
-    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
-    throw new AgentMovingTokenRefused();
+    // The refusal first: a first revoke that throws doesn't replace it. The
+    // catch below tries the revoke again and logs a second failure, and the
+    // caller hears the move either way.
+    const refusal = new AgentMovingTokenRefused();
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash).catch(() => {});
+    throw refusal;
   }
 
   await refuseDeletingOwner(tokenRecord.tokenHash, true);

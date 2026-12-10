@@ -453,9 +453,12 @@ about the owner rather than "you" (F788).
    and `issueUserTokenForInstallation` read the caller's rule again once the
    key is stored (`stillAuthorized`) and refuse with `mint_authority_lost`,
    taking back only the token that request stored. A move to another
-   computer (F782) does the same with its new key and clears its placement,
+   computer (F782) tries to do the same with its new key and its placement,
    and it also reads the rule after taking its hold and before it sets up the
-   new seat (`docs/agents/moving-an-agent.md`). A rotation or scope
+   new seat. That rollback is best effort: a failed revoke of its key is
+   logged and the refusal still returns, and if the owner read and the
+   placement clear both fail the placement stays. The move guide gives the
+   recovery for each (`docs/agents/moving-an-agent.md`). A rotation or scope
    rewrite reads the rule once more before it writes anything (the daemon's
    rotation just before it revokes), and a scope rewrite names the token it
    read and puts the scopes back if the caller is refused once it has
@@ -466,11 +469,17 @@ about the owner rather than "you" (F788).
    rotation whose look after that write can't be answered ends both: the
    caller asked for the old token to end, and keeping it alive on a check that
    didn't answer would keep a key they meant to retire. The request fails, and
-   a retry mints a fresh token. One exception: when the first of those looks
+   a retry mints a fresh token. One exception, for user tokens
+   (`issueUserTokenForInstallation`) only: when the first of those looks
    (whether the agent now runs in process) itself fails, the request fails
    before that clean-up and the new token stays stored. Its plaintext was
    never returned, so nobody holds it, but a retry without `force` finds a
-   token stored and mints none; a forced rotation replaces it. A scope rewrite whose token is revoked before
+   token stored and mints none; a forced rotation replaces it. A runtime
+   key's issuer (`issueRuntimeTokenForAgent`) does clean up when a look after
+   the save fails: it ends the key it stored, by its own hash, before the
+   error goes on, so a retry without `force` mints a new key. That cleanup is
+   best effort. If both of its tries fail, the key stays stored and the
+   request answers 500; a forced rotation, or the next move, ends it. A scope rewrite whose token is revoked before
    it reads the row answers `409 token_changed` too, and a retry mints. Scope rewrites
    run one at a time per token: each leaves a marker
    (`User.apiTokenScopesPending`, hidden) naming its revision, its token and

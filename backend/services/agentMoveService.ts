@@ -123,6 +123,9 @@ export const endSeatHold = async (agentUserId: unknown, seq: number): Promise<vo
 };
 
 const lostHold = () => new AgentMoveRefused(409, 'move_in_progress', 'This agent is already being moved. Try again in a minute.');
+// The last hold check before a move answers: another move took the agent over
+// once this one's hold lapsed, so this one set nothing up the owner can use.
+const tookOver = () => new AgentMoveRefused(409, 'agent_moving', 'Another move took this agent over, so it wasn\'t moved here. Try again in a minute.');
 // F659: a handover finished while this move ran. Nothing is set up for the
 // person who started it, on either kind of move.
 const ownerChanged = () => new AgentMoveRefused(409, 'mint_authority_lost', 'This agent changed hands while it was moving, so it wasn\'t moved.');
@@ -258,13 +261,17 @@ export const moveAgentSeat = async ({
     // every delivery here was claimed before any move that takes over could
     // claim, so handing back exactly these (by their nonces) never hands
     // back a delivery the next seat claimed.
-    const held = await AgentEventService.heldForMove(agentName, instanceId);
+    const held = await AgentEventService.heldForMove(agentName, instanceId, { atCapToo: true });
     if (!(await stillMine())) throw lostHold();
     // F659: a handover that landed since the first owner check may have given
     // the new owner a key before the read. The read then has it; stop first.
     if (stillOwner && !(await stillOwner())) throw ownerChanged();
     await revokeIdentityTokensRead(read, { reason: AGENT_MOVED.code, tombstoneOwner: ownerUserId });
-    return held;
+    // Read again now the keys are ended: the old key could still claim
+    // between the read above and the revoke, and a wake it claimed there is
+    // handed back too (heldAcrossRevoke), never left to reach the cap.
+    const heldAfter = await AgentEventService.heldForMove(agentName, instanceId, { atCapToo: true });
+    return AgentEventService.heldAcrossRevoke(held, heldAfter);
   };
 
   const result: MoveResult = { moved: true, to, podsTold: 0 };
@@ -307,18 +314,29 @@ export const moveAgentSeat = async ({
       // adopt needs only an unbound agent and a lapsed hold, and doesn't take
       // the hold's seq). A placement then would name a computer that can't
       // adopt it. (`null` also matches a missing field.)
+      const directive = new Date();
       const requested = await User.updateOne({ ...mine, 'botMetadata.machineId': null }, {
-        $set: { 'botMetadata.requestedMachineId': target, 'botMetadata.reconnectRequestedAt': new Date() },
+        $set: { 'botMetadata.requestedMachineId': target, 'botMetadata.reconnectRequestedAt': directive },
       });
       if (requested.matchedCount !== 1) throw lostHold();
       // A handover landed after the check above, or the check didn't answer:
       // take the placement back, only while it is still this move's (its hold
-      // and its target). Their computer's adopt checks the owner too, so a
-      // placement left behind binds nothing.
-      const takeBack = () => User.updateOne(
-        { ...mine, 'botMetadata.requestedMachineId': target },
-        { $set: { 'botMetadata.requestedMachineId': null } },
-      );
+      // and its target; an ordinary placement is refused while the hold
+      // stands, routes/agentBinding.ts /request). Their computer's adopt
+      // checks the owner too, so a placement left behind binds nothing. Its
+      // refresh directive goes too, only while it is still exactly the one
+      // this move wrote: left behind, a later plain placement would carry it
+      // and make that computer rotate a saved key. A newer one stays.
+      const takeBack = async () => {
+        await User.updateOne(
+          { ...mine, 'botMetadata.requestedMachineId': target },
+          { $set: { 'botMetadata.requestedMachineId': null } },
+        );
+        await User.updateOne(
+          { _id: agentUser._id, 'botMetadata.reconnectRequestedAt': directive },
+          { $set: { 'botMetadata.reconnectRequestedAt': null } },
+        );
+      };
       let owns: boolean;
       try {
         owns = !stillOwner || await stillOwner();
@@ -329,6 +347,21 @@ export const moveAgentSeat = async ({
       if (!owns) {
         await takeBack();
         throw ownerChanged();
+      }
+      // Last, the hold: another move that took over once this one's hold
+      // lapsed owns the agent's seat now, so this one doesn't answer success.
+      // The take-back is this move's own (its seq), so the other move's
+      // placement and directive stay.
+      let stillHeld: boolean;
+      try {
+        stillHeld = await stillMine();
+      } catch (error) {
+        await takeBack().catch((undo: Error) => console.warn('[agent-move] taking the placement back failed:', undo.message));
+        throw error;
+      }
+      if (!stillHeld) {
+        await takeBack().catch((undo: Error) => console.warn('[agent-move] taking the placement back failed:', undo.message));
+        throw tookOver();
       }
       result.machineId = target;
     } else {
@@ -348,8 +381,11 @@ export const moveAgentSeat = async ({
         // stored one: a mint that read the agent before the move claimed it
         // (that mint's own second look takes it back too), or the owner's own
         // page key, minted once this move's deadline passed with nothing else
-        // claiming the agent. End it as step 3 does, and mint once more.
-        await retireRead();
+        // claiming the agent. End it as step 3 does, hand back what that key
+        // claimed as step 4 does (each only while it is still that claim),
+        // and mint once more.
+        const heldAgain = await retireRead();
+        await AgentEventService.releaseHeldForMove(agentName, instanceId, heldAgain);
         minted = await mint();
       }
       // A key already there after that was made by whatever reached the
@@ -406,6 +442,20 @@ export const moveAgentSeat = async ({
       if (!owns) {
         await endOwnSeatOrWarn();
         throw ownerChanged();
+      }
+      // Last, the hold again: one that moved on during the owner check is
+      // another move's now, so this move's key and code are ended (only its
+      // own) and it doesn't answer success.
+      let stillHeld: boolean;
+      try {
+        stillHeld = await stillMine();
+      } catch (error) {
+        await endOwnSeatOrWarn();
+        throw error;
+      }
+      if (!stillHeld) {
+        await endOwnSeatOrWarn();
+        throw tookOver();
       }
       result.token = minted.token;
       if (code) {

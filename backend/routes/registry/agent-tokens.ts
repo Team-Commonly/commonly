@@ -286,6 +286,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // `--connect` is published, the published CLI would refuse the line, so
     // the page must keep its key lines (F525).
     if (connectCode === true && issued?.token && process.env.BYO_CONNECT_CODE === '1') {
+      let minted: { code: string; expiresAt: Date } | null = null;
       try {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { mintConnectCode } = require('../../services/agentConnectCodeService');
@@ -293,26 +294,43 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
         // this mint's last look ends this key and stores its own code, later
         // than the key; a page that stalled until then must not replace it.
         // It falls to the catch below.
-        const minted = await mintConnectCode({
+        minted = await mintConnectCode({
           agentUserId: agentUser._id, rawToken: issued.token, replacesOnlyBefore: issued.createdAt,
         });
-        return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       } catch (error) {
         console.warn('Connect code mint failed:', (error as { code?: string; message?: string }).code || (error as Error).message);
       }
-      // F782: the page shows its key lines only for a key that still works. A
-      // superseded code means a move ended this key and stored its own code:
-      // the page is told to try again, never handed the dead key. A liveness
-      // read that fails to answer keeps the key lines, as a code service
-      // failure does; a dead key then fails its first call as moved.
-      const live = await runtimeKeyLive(createHash('sha256').update(issued.token).digest('hex')).catch((error: Error) => {
+      // F782: the page gets the key, or its code, only for a key that still
+      // works, read after the code write whether it stored or not. A move can
+      // end the key before the write (a superseded code), or after the mint
+      // with no code of its own to block the write. A read that fails to
+      // answer confirms nothing. Either way the page is told to try again and
+      // gets neither: the code this request stored is removed by its own
+      // hash, and a key the read couldn't judge is ended, so the retry mints
+      // rather than finding "a key exists". A failed code store for a key
+      // confirmed live still gets the key lines.
+      const keyHash = createHash('sha256').update(issued.token).digest('hex');
+      const live = await runtimeKeyLive(keyHash).catch((error: Error) => {
         console.warn('Key liveness read failed:', error.message);
-        return true;
+        return null;
       });
-      if (!live) {
+      if (live !== true) {
+        if (minted) {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const codes = require('../../repositories/agentConnectCodeRepository');
+          await Promise.resolve(codes.remove(createHash('sha256').update(minted.code).digest('hex')))
+            .catch((undo: Error) => console.warn('Removing an unreturned connect code failed:', undo.message));
+        }
+        if (live === null) {
+          await Promise.resolve(revokeRuntimeTokenEverywhere(keyHash))
+            .catch((undo: Error) => console.warn('Ending an unreturned runtime key failed:', undo.message));
+        }
         return res.status(409).json({
           code: 'agent_moving', error: 'This agent is being moved to another computer. Try again in a minute.',
         });
+      }
+      if (minted) {
+        return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       }
     }
     return res.json(issued);

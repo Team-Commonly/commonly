@@ -347,6 +347,8 @@ export interface HeldForMove {
   deliveryNonce: string | null;
   attempts: number;
   deliveryMode?: 'wake' | 'digest';
+  /** Read with `atCapToo`: the row had reached the requeue cap when read. */
+  atCap?: boolean;
 }
 
 interface ListOptions {
@@ -3395,7 +3397,15 @@ class AgentEventService {
   // own, and releases exactly those, each only while it is still the same
   // claim (its nonce). A delivery a later seat claimed, after another move
   // took over, has its own nonce and is left alone.
-  static async heldForMove(agentName: string, instanceId: string): Promise<HeldForMove[]> {
+  //
+  // `atCapToo` also reads the rows at the cap, marked `atCap`, so a move can
+  // tell a claim made between its two reads (around its revoke) from one
+  // that was already at the cap before it: see heldAcrossRevoke.
+  static async heldForMove(
+    agentName: string,
+    instanceId: string,
+    { atCapToo = false }: { atCapToo?: boolean } = {},
+  ): Promise<HeldForMove[]> {
     const name = String(agentName || '').toLowerCase();
     if (!name) return [];
     const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
@@ -3404,7 +3414,7 @@ class AgentEventService {
       instanceId: String(instanceId || 'default'),
       status: 'delivered',
       inProcessQueued: { $ne: true },
-      $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }],
+      ...(atCapToo ? {} : { $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }] }),
     }).select('_id deliveryNonce attempts deliveryMode').lean() as Array<{
       _id: unknown; deliveryNonce?: string | null; attempts?: number; deliveryMode?: 'wake' | 'digest';
     }>;
@@ -3413,7 +3423,29 @@ class AgentEventService {
       deliveryNonce: row.deliveryNonce ?? null,
       attempts: Number(row.attempts) || 0,
       ...(row.deliveryMode ? { deliveryMode: row.deliveryMode } : {}),
+      ...(atCapToo ? { atCap: (Number(row.attempts) || 0) >= attemptCap } : {}),
     }));
+  }
+
+  // F782: what a move hands back, from its read before the revoke and its
+  // read after it. Between the two the old key could still claim, and a wake
+  // one short of the cap that it claimed there reached the cap with it: left
+  // `delivered`, the sweep would retire it unanswered and the new seat, which
+  // polls pending rows only, would never see it. After the revoke the old key
+  // can't claim, and the new seat doesn't exist yet, so every claim that is
+  // new in the second read (a row, or a nonce, the first didn't have) is the
+  // old seat's, and goes back whatever its attempts. A claim both reads have
+  // is judged as before: a row already at the cap stays for the sweep. By
+  // row id, the second read's claim wins, so the release matches the nonce
+  // the row holds now.
+  static heldAcrossRevoke(before: HeldForMove[], after: HeldForMove[]): HeldForMove[] {
+    const claimOf = (row: HeldForMove) => `${String(row._id)}:${row.deliveryNonce ?? ''}`;
+    const seen = new Set(before.map(claimOf));
+    const strip = ({ atCap: _atCap, ...row }: HeldForMove): HeldForMove => row;
+    const byId = new Map<string, HeldForMove>();
+    before.filter((row) => !row.atCap).forEach((row) => byId.set(String(row._id), strip(row)));
+    after.filter((row) => !seen.has(claimOf(row))).forEach((row) => byId.set(String(row._id), strip(row)));
+    return Array.from(byId.values());
   }
 
   // The attempt the old seat's claim spent is given back too, as a turn handed
