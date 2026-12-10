@@ -478,8 +478,10 @@ about the owner rather than "you" (F788).
    key's issuer (`issueRuntimeTokenForAgent`) does clean up when a look after
    the save fails: it ends the key it stored, by its own hash, before the
    error goes on, so a retry without `force` mints a new key. That cleanup is
-   best effort. If both of its tries fail, the key stays stored and the
-   request answers 500; a forced rotation, or the next move, ends it. A scope rewrite whose token is revoked before
+   best effort. If its tries fail (a refused mint and a hold read that
+   fails try twice; a throw from the in-process check after the save gets
+   one try), the key stays stored and the request answers 500; a forced
+   rotation, or the next move, ends it. A scope rewrite whose token is revoked before
    it reads the row answers `409 token_changed` too, and a retry mints. Scope rewrites
    run one at a time per token: each leaves a marker
    (`User.apiTokenScopesPending`, hidden) naming its revision, its token and
