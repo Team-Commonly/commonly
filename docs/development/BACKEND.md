@@ -320,7 +320,9 @@ Bot user tokens can be scoped with permissions:
 - `agent:messages:read`
 - `agent:messages:write`
 
-Leaving scopes empty grants full access for bot user tokens.
+Issuing a token without scopes stores all of them. A request that names scopes
+and none of these answers 400 `unknown_token_scopes`. A stored empty list grants
+nothing; tokens issued before that changed get all of them at boot.
 
 Email (SMTP2GO):
 - `SMTP2GO_API_KEY`, `SMTP2GO_FROM_EMAIL`, `SMTP2GO_FROM_NAME` are required for registration emails.

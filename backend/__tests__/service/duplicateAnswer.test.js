@@ -593,6 +593,7 @@ describe('what the poster is told on a skip that remains', () => {
   test('the bot route says the same', async () => {
     const account = await User.findById(seat._id);
     const apiToken = account.generateApiToken();
+    account.apiTokenScopes = ['agent:messages:write'];
     await account.save();
     const send = () => request(app).post(`/api/agents/runtime/bot/pods/${pod._id}/messages`)
       .set('Authorization', `Bearer ${apiToken}`).send({ content: 'Blue', continueAnyway: true });

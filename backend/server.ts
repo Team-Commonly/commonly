@@ -344,6 +344,7 @@ const AgentBootstrapService = require('./services/agentBootstrapService');
 const { ensureLocalDevLogin } = require('./services/localDevLoginService');
 const { AgentInstallation } = require('./models/AgentRegistry');
 const { backfillGrantOwners } = require('./services/grantOwnerBinding');
+const { backfillAgentTokenScopes } = require('./services/agentTokenScopes');
 
 // Binds pre-existing room grants to their owner. Revoke and seat-grant read
 // refuse unbound grants. This runs at boot without holding requests, so a
@@ -357,6 +358,11 @@ if (startServices) mongoose.connection.once('open', () => {
       `[grant-owner-backfill] scanned=${result.scanned} bound=${result.bound} unbound=${result.unbound}`,
     ))
     .catch((error: any) => console.error('[grant-owner-backfill] Error:', error.message));
+  backfillAgentTokenScopes()
+    .then((updated: number) => {
+      if (updated > 0) console.log(`[agent-token-scopes] gave every scope to ${updated} token(s) stored with none`);
+    })
+    .catch((error: any) => console.error('[agent-token-scopes] Error:', error.message));
 });
 
 if (startServices) mongoose.connection.once('open', () => {
