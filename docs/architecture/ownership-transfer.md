@@ -718,6 +718,11 @@ still its own, and lifts the hold when it ends.
   still does.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
+- The old owner's private memory is cleared before the owner moves, so a
+  native turn already in flight in the old owner's DM can still write an owner
+  note between the clear and the move, which the new owner then reads. The
+  window is small, since the DM has ended and the keys are revoked by then,
+  but nothing closes it.
 - An accept that fails on every run keeps its record accepting: it holds the
   agent, Decline and Take it back answer `accept_in_progress`, and the hourly
   job retries it. There is no expiry or admin path to end a stuck accept yet.

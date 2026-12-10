@@ -15,6 +15,9 @@ const User = require('../models/User');
 // hold's backlog against it (CONTEXT_READ_MESSAGES), and a test keeps the two
 // equal: past it, a context read can't mark the backlog read (F536).
 export const RECENT_MESSAGES_READ = 12;
+
+// Agent notes and a pod's sections row; see the asset page below.
+const AGENT_NOTE_TYPE = 'agent-note';
 // eslint-disable-next-line global-require
 const File = require('../models/File');
 // eslint-disable-next-line global-require
@@ -539,9 +542,13 @@ class PodContextService {
       recentMessages = [];
     }
 
+    // Agent notes (and a pod's sections row, which is also an `agent-note`)
+    // never come back here: they reach a turn only through the memory read,
+    // which applies who reads them and the notes-off rule for a public or
+    // listed pod (ADR-003 §A1, §A8). The calling agent's own notes included.
     const visibilityFilter = PodAssetService.buildAgentScopeFilter(agentContext);
     const assetQuery = PodAssetService.applyVisibilityFilter(
-      { podId, status: 'active', type: { $ne: 'skill' } },
+      { podId, status: 'active', type: { $nin: ['skill', AGENT_NOTE_TYPE] } },
       visibilityFilter,
     );
 

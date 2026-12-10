@@ -549,8 +549,9 @@ export const DIGEST_NOTES_MAX = 5;
  * "new since the checkpoint" is the newest `revision - lastSeen` entries of
  * the identity's whole list, taken BEFORE narrowing to the pod: windowing the
  * pod's own list instead would re-serve this pod's old exchanges whenever
- * another pod's traffic moved the revision. What's left is at most the window,
- * so the digest's own cut keeps all of it.
+ * another pod's traffic moved the revision. What's left is at most the window.
+ * The digest still caps what it shows at 10 (`buildMemoryDigest`'s `max`), the
+ * existing behaviour, so a window wider than that shows its newest 10.
  *
  * The newest notes lead the long-term digest, ahead of the pod's long-term
  * text, so a note saved after that text filled the digest still shows.

@@ -21,6 +21,7 @@ const AgentEventService = require('../../services/agentEventService');
 const PodMemorySearchService = require('../../services/podMemorySearchService');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const { appendPodNote, scopedEnvelopeRowId, writeScopedEnvelope } = require('../../services/agentMemoryScope');
+const { hash } = require('../../utils/secret');
 
 const JWT_SECRET = 'test-jwt-secret-for-cap-memory-scope';
 const PRIVATE = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
@@ -299,6 +300,43 @@ describe('CAP memory is scoped to the pod', () => {
       expect(read.body.scope.kind).toBe('none');
       expect(Object.keys(read.body.sections || {})).toEqual(['soul']);
       expect(await PodAsset.countDocuments({ type: 'agent-note' })).toBe(0);
+    });
+
+    it('the runtime context read in a public pod returns none of the agent\'s notes', async () => {
+      await installIn(podA);
+      token = await mintToken(podA);
+      // Saved while the pod was private: a note and the pod's sections row.
+      await appendPodNote({
+        identity: { agentName: AGENT, instanceId: 'default' },
+        podId: String(podA._id),
+        content: 'SECRET-context-note',
+        cause: { kind: 'owner', userId: String(ana._id) },
+        runtime: 'native',
+        via: 'test',
+      });
+      const saved = await put({ podId: String(podA._id), sections: { long_term: { content: 'SECRET-context-sections' } } });
+      expect(saved.status).toBe(200);
+      expect(await PodAsset.countDocuments({ podId: podA._id, type: 'agent-note' })).toBeGreaterThanOrEqual(2);
+
+      await Pod.updateOne({ _id: podA._id }, { $set: { publicRead: true, communityListed: true, joinPolicy: 'open' } });
+      const botUser = await User.findOne({ 'botMetadata.agentName': AGENT }).lean();
+      expect(botUser).toBeTruthy();
+      // The /bot route takes the agent's cm_ user API token.
+      const bearer = 'cm_context_read_test_bearer_0001';
+      await User.updateOne({ _id: botUser._id }, { $set: { apiTokenHash: hash(bearer) } });
+
+      const reads = [
+        await request(app).get(`/api/agents/runtime/pods/${podA._id}/context?skillMode=none`)
+          .set('Authorization', `Bearer ${token}`),
+        await request(app).get(`/api/agents/runtime/bot/pods/${podA._id}/context?skillMode=none&agentName=${AGENT}`)
+          .set('Authorization', `Bearer ${bearer}`),
+      ];
+      expect(reads.map((res) => res.status)).toEqual([200, 200]);
+      // Both routes, side by side, so a leak names which one.
+      expect(reads.map((res) => ({
+        notes: (res.body.assets || []).filter((asset) => asset.type === 'agent-note').length,
+        leaked: /SECRET-context-(note|sections)/.test(JSON.stringify(res.body)),
+      }))).toEqual([{ notes: 0, leaked: false }, { notes: 0, leaked: false }]);
     });
   });
 
@@ -839,6 +877,37 @@ describe('CAP memory is scoped to the pod', () => {
       expect(JSON.stringify(await envelope() || {})).not.toMatch(/soul-not-stored|cycle-not-stored/);
     });
 
+    it('a mixed sync whose cycle fails validation after its sections landed says the sections were saved', async () => {
+      await inTwoPods();
+      const realUpdate = AgentMemory.findOneAndUpdate.bind(AgentMemory);
+      // The cycle append is the one write that pushes a cycle entry; fail only that one.
+      const failing = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
+        if (update?.$push?.['sections.cycles.entries']) {
+          const err = new mongoose.Error.ValidationError();
+          err.addError('content', new mongoose.Error.ValidatorError({ message: 'cycle refused', path: 'content' }));
+          throw err;
+        }
+        return realUpdate(filter, update, ...rest);
+      });
+      let res;
+      try {
+        res = await sync({
+          podId: String(podA._id), mode: 'patch',
+          sections: { soul: { content: 'soul-kept' }, long_term: { content: 'lt-kept' }, cycles: { append: { content: 'cycle-refused' } } },
+        });
+      } finally {
+        failing.mockRestore();
+      }
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ cycleSaved: false });
+      expect([...res.body.sectionsSaved].sort()).toEqual(['long_term', 'soul']);
+      expect(res.body.message).toMatch(/other sections were/);
+      // What it says matches what landed.
+      expect(JSON.stringify(await envelope())).toContain('soul-kept');
+      expect(JSON.stringify((await get(String(podA._id))).body)).toContain('lt-kept');
+      expect(JSON.stringify(await envelope())).not.toContain('cycle-refused');
+    });
+
     it('a cycle saved with no pod by an agent in two pods comes back to a no-pod read, and is never read in a pod, even after the agent is left in one', async () => {
       await inTwoPods();
       const saved = await put({ sections: { cycles: { append: { content: 'nopod-cycle' } } } });
@@ -920,12 +989,22 @@ describe('CAP memory is scoped to the pod', () => {
       expect(inDm.body.scope.kind).toBe('owner');
       const noPod = await put({ sections: { shared: { content: 'nopod-shared-entry', visibility: 'private' } } });
       expect(noPod.status).toBe(200);
+      // A cycle saved with no pod is owner-private too, not memory from before pods had memory.
+      expect((await put({ sections: { cycles: { append: { content: 'nopod-cycle-entry' } } } })).status).toBe(200);
+      await AgentMemory.updateOne({ agentName: AGENT, instanceId: 'default' }, {
+        $push: { 'sections.cycles.entries': { ts: new Date(), content: 'legacy-cycle-entry' } },
+      });
       const view = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${anaJwt}`);
       const group = (key) => JSON.stringify(view.body.sections.find((section) => section.key === key) || null);
       expect(group('owner_dm')).toContain('dm-daily-entry');
       expect(group('nopod')).toContain('nopod-shared-entry');
+      expect(group('nopod')).toContain('nopod-cycle-entry');
+      expect(group('cycles')).not.toContain('nopod-cycle-entry');
+      expect(group('cycles')).toContain('legacy-cycle-entry');
+      expect(JSON.stringify(view.body.fromBefore)).not.toMatch(/nopod-cycle-entry|nopod-shared-entry/);
+      expect(JSON.stringify(view.body.fromBefore)).toContain('legacy-cycle-entry');
       const byAdmin = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${adminJwt}`);
-      expect(JSON.stringify(byAdmin.body)).not.toMatch(/dm-daily-entry|nopod-shared-entry/);
+      expect(JSON.stringify(byAdmin.body)).not.toMatch(/dm-daily-entry|nopod-shared-entry|nopod-cycle-entry/);
     });
 
     it('the context API\'s memory-file read and search never return an agent note, and its asset-by-id read applies who reads notes', async () => {
@@ -933,7 +1012,6 @@ describe('CAP memory is scoped to the pod', () => {
       const v1 = express();
       v1.use(express.json());
       v1.use('/api/v1', require('../../routes/contextApi'));
-      const { hash } = require('../../utils/secret');
       // A bot calls the context API with its cm_ user token (a session JWT is refused for a bot).
       const botUser = (agentName) => User.create({
         username: `${agentName}-bot`, email: `${agentName}-bot@test.com`, password: 'Password123!', isBot: true,

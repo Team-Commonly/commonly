@@ -4002,6 +4002,8 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       return res.json({ ok: true, deduped: true, scope: scopeOut, ...describeCycleMutation(cycle.result) });
     }
 
+    // The parts this sync saved, named in a refusal of its cycle (which comes last).
+    const saved: string[] = [];
     // The scope's write first: a pod's is fenced and can still refuse.
     if (scopedWrite && prior && !(scopedSeen && !oneStore)) {
       // GH#632: stamp provenance + capped version history against the scope's sections.
@@ -4024,6 +4026,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       if (mode === 'full') scopedSet.content = mirrorContentFromSections(finalSections);
       else if ((stamped as any).long_term !== undefined) scopedSet.content = mirrorContentFromSections(stamped);
       await writeTarget({ agentName, instanceId }, target, scopedSet, { runtime: sourceRuntime, via: 'memory-sync' });
+      saved.push(...Object.keys(oneStore ? sections : scoped));
     }
 
     // Agent-wide sections (soul, runtime_meta) go to the envelope, merged per
@@ -4045,10 +4048,20 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         { $set: wideSet },
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
+      saved.push(...Object.keys(agentWide).filter((key) => !saved.includes(key)));
     }
 
     const cycle = await appendTheCycle();
-    if (!cycle.ok) return rejectAndLog(cycle.message);
+    if (!cycle.ok) {
+      // The sections above have landed; only the cycle was refused. Say so,
+      // so a caller doesn't resend the whole sync thinking nothing was kept.
+      console.log('[agent-memory SYNC reject]', { agentName, instanceId, msg: cycle.message, saved });
+      return res.status(400).json({
+        message: `${cycle.message} (the cycle was not saved; the other sections were)`,
+        cycleSaved: false,
+        sectionsSaved: saved,
+      });
+    }
 
     console.log('[agent-memory SYNC]', {
       agentName,

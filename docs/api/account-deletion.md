@@ -382,7 +382,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   and turns a confirmed note they caused into one from "a deleted account",
   their id removed from it, its history and its writers. When they are an
   agent's sole owner by its install rows, it clears the agent's owner-private
-  memory (`owner_notes`, `owner_dm`, `nopod`). Their solo pods are deleted
+  memory (`owner_notes`, `owner_dm`, `nopod`, and the cycles it saved with no
+  pod, `noPod: true`). Their solo pods are deleted
   first and take their install rows with them, so it also checks every agent
   the deletion receipt recorded as theirs when they asked (`ownedIdentities`)
   and every agent the installer ledger names them for: a pod deleted before

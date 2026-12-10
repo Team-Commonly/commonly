@@ -32,16 +32,20 @@ const NATIVE_SOURCE = { runtime: 'native', via: 'native-tool', writtenAt: iso('2
 /**
  * long_term as real writes leave it: `prefix` written by a client (or none),
  * then each block appended by the kernel's native append, which records its
- * source and pushes the version it replaced into history.
+ * source and pushes the version it replaced into history. The append stamps
+ * its block, its `source.writtenAt` and the replaced entry's `replacedAt` with
+ * one `now`, so a block's leading stamp is that time (`at` overrides it).
  */
-const nativeLongTerm = (prefix, blocks) => {
+const nativeLongTerm = (prefix, blocks, { at } = {}) => {
   let content = prefix;
   let source = prefix ? CLIENT_SOURCE : undefined;
   let history = [];
   blocks.forEach((block) => {
-    if (content) history = [{ content, replacedAt: NATIVE_SOURCE.writtenAt, ...(source ? { source } : {}) }, ...history].slice(0, 10);
+    const stamp = /^\[([^\]]+)\] /.exec(block);
+    const now = at || (stamp ? iso(stamp[1]) : NATIVE_SOURCE.writtenAt);
+    if (content) history = [{ content, replacedAt: now, ...(source ? { source } : {}) }, ...history].slice(0, 10);
     content = content ? `${content}\n\n${block}` : block;
-    source = NATIVE_SOURCE;
+    source = { ...NATIVE_SOURCE, writtenAt: now };
   });
   return { content, ...(source ? { source } : {}), ...(history.length ? { history } : {}) };
 };
@@ -449,6 +453,28 @@ describe('place-legacy-memory', () => {
         expect(await rowsWith('SECRET-client stamped')).toHaveLength(0);
         expect((await rowsWith('SECRET-native after')).map((row) => String(row.podId))).toEqual([String(P1)]);
         expect(await ownerNotes('multi')).toContain('SECRET-client stamped');
+      });
+
+      it('a stamp quoted inside a native append is text: the append is one note, timed by its own stamp (D2)', async () => {
+        // The kernel wrote this at 10-03, in a P2 run; the model's text quotes an older stamp from a P1 run.
+        await setMulti(nativeLongTerm('', ['[2026-10-03T09:00:30.000Z] note from owner DM\n\n[2026-10-01T10:00:30.000Z] SECRET-quoted']));
+        const notes = legacyNotesOf({ _id: 'e', sections: { long_term: (await multi()).sections.long_term } });
+        expect(notes.filter((note) => note.section === 'long_term').map((note) => [note.from, note.content])).toEqual([
+          [iso('2026-10-03T09:00:30.000Z').getTime(), 'note from owner DM\n\n[2026-10-01T10:00:30.000Z] SECRET-quoted'],
+        ]);
+        await applyNow();
+        const placed = await db.collection('podassets').find({ type: 'agent-note', content: /SECRET-quoted/ }).toArray();
+        expect(placed.map((row) => String(row.podId))).toEqual([String(P2)]);
+      });
+
+      it('a native append whose leading stamp isn\'t the time the kernel recorded is held (D2)', async () => {
+        // Same text as a placeable P1 note, but the version says it was written at 10-03.
+        await setMulti(nativeLongTerm('', ['[2026-10-01T10:00:30.000Z] SECRET-restamped'], { at: iso('2026-10-03T09:00:30.000Z') }));
+        const notes = legacyNotesOf({ _id: 'e', sections: { long_term: (await multi()).sections.long_term } });
+        expect(notes.filter((note) => note.section === 'long_term').map((note) => note.from)).toEqual([null]);
+        await applyNow();
+        expect(await rowsWith('SECRET-restamped')).toHaveLength(0);
+        expect(await ownerNotes('multi')).toContain('SECRET-restamped');
       });
 
       it('when the client-written prefix can\'t be found, every block is held', async () => {
