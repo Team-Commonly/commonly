@@ -210,8 +210,9 @@ rule that lets them start it (`ownerAwayFrom`: the owner is gone, or the agent
 is in at least one pod and the owner is in none of them); anyone else, an admin
 while the owner is still in one, and an admin for an agent in no pod whose owner
 is still here, gets `not_owner`. The owner's every-pod check always passes for an
-admin, who can view every pod, at their start and here, and the answer carries `asAdmin: true`, which the settings page shows as
-Reassign its owner, in wording about the owner rather than "you" (F788).
+admin, who can view every pod, at their start and here, and the answer carries
+`asAdmin: true`, which the settings page shows as Reassign its owner, in wording
+about the owner rather than "you" (F788).
 
 ## What accepting does
 
