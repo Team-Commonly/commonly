@@ -2727,7 +2727,12 @@ router.get('/pods/:podId/files', phase4RateLimit, agentRuntimeAuth, async (req: 
  * Text-like files come back as UTF-8 in `content`; binary/oversized files
  * return metadata + a note (no bytes). The file must belong to THIS pod —
  * this prevents cross-pod reads via a guessed fileName.
+ *
+ * `:fileName` is the stored name the listings give, or the name the file was
+ * uploaded under, which is the one chat shows. Of several uploads under one
+ * name the newest is read, and `olderFiles` lists the others.
  */
+const AGENT_FILE_OLDER_MAX = 10;
 const AGENT_FILE_TEXT_MAX = 256 * 1024; // 256 KB cap on inlined text
 
 // Textual subtypes, matched as WHOLE TOKENS against the parsed subtype —
@@ -2767,21 +2772,35 @@ const isTextualContentType = (raw: string): boolean => {
 router.get('/pods/:podId/files/:fileName/content', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   try {
     const { podId } = req.params;
-    // Reject any fileName that isn't a plain stored name — no path separators
-    // or traversal reaches the object store (defense in depth beyond the
-    // pod-scoped File.findOne gate below).
-    const fileName = String(req.params.fileName || '');
-    if (!/^[A-Za-z0-9._-]+$/.test(fileName)) {
-      return res.status(400).json({ message: 'Invalid file name' });
-    }
+    const asked = String(req.params.fileName || '');
     if (!ensurePodMatch(req.agentInstallations || req.agentInstallation, podId, req.agentAuthorizedPodIds)) {
       return res.status(403).json({ message: 'Agent token not authorized for this pod' });
     }
-    const file = await File.findOne({ fileName, podId })
+    let file = await File.findOne({ fileName: asked, podId })
       .select('fileName originalName contentType size')
       .lean() as any;
+    let olderFiles: Array<{ fileName: string; uploadedAt: Date }> = [];
     if (!file) {
-      return res.status(404).json({ message: 'File not found in this pod' });
+      const named = await File.find({ podId, originalName: asked })
+        .sort({ createdAt: -1 })
+        .limit(1 + AGENT_FILE_OLDER_MAX)
+        .select('fileName originalName contentType size createdAt')
+        .lean() as any[];
+      [file] = named;
+      olderFiles = named.slice(1).map((f) => ({ fileName: f.fileName, uploadedAt: f.createdAt }));
+    }
+    if (!file) {
+      return res.status(404).json({
+        message: 'File not found in this pod: no file here is stored or was uploaded under that name. '
+          + 'commonly_list_artifacts with this podId lists every file in it, and `q` searches their names.',
+        code: 'file_not_found',
+      });
+    }
+    // What was asked for never reaches the object store, only a stored name
+    // read from this pod's rows, and only a plain one (defense in depth).
+    const { fileName } = file;
+    if (!/^[A-Za-z0-9._-]+$/.test(fileName)) {
+      return res.status(400).json({ message: 'Invalid file name' });
     }
 
     // Fetch bytes: object store first, legacy inline data as fallback.
@@ -2814,6 +2833,7 @@ router.get('/pods/:podId/files/:fileName/content', phase4RateLimit, agentRuntime
         contentType: file.contentType,
         size: file.size,
         content: buffer.toString('utf8'),
+        ...(olderFiles.length > 0 ? { olderFiles } : {}),
       });
     }
     return res.json({
@@ -2825,6 +2845,7 @@ router.get('/pods/:podId/files/:fileName/content', phase4RateLimit, agentRuntime
       note: isText
         ? `File is ${buffer.length} bytes, over the ${AGENT_FILE_TEXT_MAX}-byte inline text limit.`
         : 'Binary file — content is not returned as text.',
+      ...(olderFiles.length > 0 ? { olderFiles } : {}),
     });
   } catch (error: any) {
     logOutboundFailure('Error reading pod file:', error);
