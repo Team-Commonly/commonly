@@ -167,7 +167,7 @@ describe('claim routes', () => {
     expect(res.status).toBe(400);
   });
 
-  // #4400: a client reads `message` to explain a 400. `error` repeats it for one release.
+  // #4400: a client reads `message` to explain a 400. `error`, which it used to send, repeats it.
   test.each([
     ['a claim with no pod', 'post', {}, 'agentName and podId are required'],
     ['an unknown outcome', 'delete', { outcome: 'retry' }, 'outcome must be declined, completed, or refused'],

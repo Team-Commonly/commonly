@@ -20,8 +20,9 @@ const REFUSAL_REASONS = ['upstream-refused', 'cascade-cap', 'delivery-refused'];
 const MIN_UPSTREAM_STATUS = 400;
 const MAX_UPSTREAM_STATUS = 599;
 
-// A 400 says why in `message`. These routes used to send `error`, so it carries
-// the same text for one release (#4400), then goes.
+// A 400 says why in `message`. These routes used to send only `error`, so it
+// carries the same text for a client that reads it (#4400); CAP 1.x doesn't
+// remove a response field.
 const badRequestBody = (message: string) => ({ message, error: message });
 
 // ADR-003 Phase 4: ESM import for express-rate-limit (the rest of this file

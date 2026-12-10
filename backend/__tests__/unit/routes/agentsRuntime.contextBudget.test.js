@@ -76,7 +76,7 @@ describe('GET /pods/:podId/context — the context budget (TASK-099 site 9)', ()
     const res = await get('?maxContextTokens=abc');
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/maxContextTokens/);
-    expect(res.body.error).toBe(res.body.message); // for one release (#4400)
+    expect(res.body.error).toBe(res.body.message); // what it used to send (#4400)
     expect(PodContextService.getPodContext).not.toHaveBeenCalled();
   });
 
