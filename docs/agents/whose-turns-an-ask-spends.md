@@ -12,11 +12,16 @@ to miss, because nothing about the mention itself names the installer.
   over runs started since UTC midnight, and they count different runs:
   - the install's own `dailyRunCap` counts this agent's runs (same
     `agentName` and `instanceId`) in this pod, except first-contact runs. On
-    a hosted install the cap is the person's plan line, and it counts this
-    agent's metered runs stamped to that person across their pods, again
-    except first-contact runs. With no valid cap set the default is
-    `DEFAULT_NATIVE_DAILY_RUN_CAP`; a cap of 0 lifts it. A failed count lets
-    the run go ahead;
+    a hosted install the cap is the person's plan line, which replaces any
+    stored cap, and it counts this agent's metered runs stamped to that person
+    across their pods, again except first-contact runs. A hosted run that
+    fails without posting is saved as unmetered (`metered: false`), so this
+    cap leaves it out, while the per-person ceiling below still counts it. A
+    plan line of 0 switches hosted turns off: the run is declined
+    (`hostedNativeDecline`), not let through. On an install that isn't
+    hosted, with no valid cap set the default is
+    `DEFAULT_NATIVE_DAILY_RUN_CAP`, and a cap of 0 lifts it. A failed count
+    lets the run go ahead;
   - the per-person ceiling counts every run stamped to the installer, across
     all their installs, except first-contact runs (`userRunCeilingForOwner`,
     set by `AGENT_USER_DAILY_RUN_CEILING` and its `_PRO` twin). Only the
@@ -24,11 +29,14 @@ to miss, because nothing about the mention itself names the installer.
     declines the run.
 
   The exception is the first-contact greeting (`trigger: 'first_contact'`,
-  once per person and agent, before they have asked anything). Neither count
+  before the person has asked anything). An agent greets a person once; a
+  hosted agent can greet them again in another pod where it hasn't spoken
+  yet, once per pod (`greetedAtByPod`, and the pod's own claim). Neither count
   includes it, so it spends neither limit, but it is still checked against
   both: a greeting due after either limit is reached is declined like any
   other run. A teammate's ask is not a greeting, so it uses one of those runs
-  and counts toward the owner's ceiling and the install's cap for the day.
+  and counts toward the owner's ceiling for the day, and toward the install's
+  cap (on a hosted install, only when the run was metered).
 - **Hosted agents on the Durable Object engine** (the engine in effect,
   `hostedEngineInEffect`, unless the stored engine is native and its
   migration finished): no `AgentRun` is stamped and the per-person ceiling

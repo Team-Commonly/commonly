@@ -41,6 +41,12 @@ interface UseV2ThreadMentionsArgs {
    * key of agentStateByHandle; only a typed `@default` reads this.
    */
   routedDefaultState?: MentionAgentState | null;
+  /**
+   * The state of one install, read by its own agentName and instanceId. The
+   * picker reads this first: a handle key can be missing (`default` never is
+   * one), and the install's own row is the one it describes.
+   */
+  stateOfInstall?: (agent: V2Agent) => MentionAgentState | undefined;
   draft: string;
   setDraft: (value: string | ((current: string) => string)) => void;
   inputRef: RefObject<HTMLTextAreaElement>;
@@ -63,6 +69,7 @@ export const useV2ThreadMentions = ({
   agents,
   agentStateByHandle,
   routedDefaultState = null,
+  stateOfInstall,
   draft,
   setDraft,
   inputRef,
@@ -94,7 +101,9 @@ export const useV2ThreadMentions = ({
       // F645: the row reads as the name people know (never the runtime
       // agentName); the handle it inserts is in the subtitle.
       const label = agentDisplayLabel(agent, member, value);
-      const row = agentStateByHandle.get(value) || agentStateByHandle.get(usualValue)
+      // F781: the install's own row first. An agent whose runtime name is
+      // `default` has no handle key at all, and would lose its reach line.
+      const row = stateOfInstall?.(agent) || agentStateByHandle.get(value) || agentStateByHandle.get(usualValue)
         || agentStateByHandle.get(name.toLowerCase());
       const reach = row?.state;
       const webhookFailed = Boolean(row?.deliveryError);
@@ -159,7 +168,7 @@ export const useV2ThreadMentions = ({
       if (item) items.push(item);
     });
     return items;
-  }, [agentStateByHandle, agents, members, selfUsername, t]);
+  }, [agentStateByHandle, agents, members, selfUsername, stateOfInstall, t]);
 
   // A typed handle's state. `@default` reaches whichever install the server
   // routes it to, so it reads that install's row and no other, and nothing
