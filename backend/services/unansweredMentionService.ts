@@ -51,6 +51,15 @@ interface RetiredEvent {
   attempts?: number;
   createdAt?: Date | string;
   payload?: Record<string, unknown> | null;
+  unansweredToldMessages?: string[];
+}
+
+/** The line threw; `told` names the row's messages that already have theirs. */
+export class UnansweredLineError extends Error {
+  constructor(cause: unknown, readonly told: string[]) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'UnansweredLineError';
+  }
 }
 
 interface PgPool {
@@ -219,6 +228,7 @@ export async function rowsPostedSince(
   return marked;
 }
 
+/** Throws when a lookup or the write fails, and returns false when no line is owed. */
 export async function noteUnansweredMention(
   event: RetiredEvent,
   { stillPending = false }: { stillPending?: boolean } = {},
@@ -246,14 +256,13 @@ export async function noteUnansweredMention(
   const { pool } = require('../config/db-pg') as { pool: PgPool | null };
   if (!pool) return false;
   const podId = String(event.podId || '');
-  let posted = false;
+  const told = new Set(event.unansweredToldMessages || []);
   const answering = answeringIds(event);
-  for (const { messageId, since } of waiting) {
-    // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
-    if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) continue;
-    // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
+  const tell = async ({ messageId, since }: (typeof waiting)[number]): Promise<void> => {
+    const key = String(messageId ?? since.toISOString());
+    if (told.has(key)) return;
+    if (comment && await agentCommentedOnPostSince(comment.postId, agent._id, since, comment.commentId)) return;
     if (!await agentPostedSince(pool, agent._id, podId, since, { answering })) {
-      // eslint-disable-next-line no-await-in-loop
       await emitUnansweredMentionLine({
         podId,
         actorUserId: String(agent._id),
@@ -266,8 +275,16 @@ export async function noteUnansweredMention(
         messageId: (messageId as string | number | null | undefined) ?? null,
         threadRootId: (payload.threadRootId as string | number | null | undefined) ?? null,
       });
-      posted = true;
+      told.add(key);
+    }
+  };
+  for (const message of waiting) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
+      await tell(message);
+    } catch (err) {
+      throw new UnansweredLineError(err, [...told]);
     }
   }
-  return posted;
+  return told.size > 0;
 }

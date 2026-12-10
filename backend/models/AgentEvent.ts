@@ -127,6 +127,12 @@ export interface IAgentEvent extends Document {
   // answered yet. One marker for every unanswered line, so a row never gets a
   // second one, whichever pass reaches it next.
   unansweredNoticeAt?: Date | null;
+  // When posting that line threw after the row was retired (#4393). Absent when
+  // no line is due; agentEventService.retryUnansweredLines tries again.
+  unansweredLineFailedAt?: Date;
+  // A row can carry several people's messages: the ones already told when a
+  // later one's line threw, so a retry doesn't tell them twice.
+  unansweredToldMessages?: string[];
   // F189/F452: set when a stopping runner hands the delivery back to pending
   // (POST /events/release); cleared by the requeue sweep. Only a released row
   // reaches the unclaimed-release passes.
@@ -170,6 +176,8 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     status: { type: String, enum: ['pending', 'folding', 'delivered', 'acked', 'failed', 'expired'], default: 'pending' },
     expiredAt: Date,
     unansweredNoticeAt: { type: Date, default: null },
+    unansweredLineFailedAt: Date,
+    unansweredToldMessages: { type: [String], default: undefined },
     releasedAt: { type: Date, default: null },
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
     attempts: { type: Number, default: 0 },
@@ -211,6 +219,12 @@ AgentEventSchema.index({ agentName: 1, instanceId: 1, status: 1, podId: 1, creat
 AgentEventSchema.index(
   { agentName: 1, instanceId: 1, status: 1, createdAt: -1 },
   { partialFilterExpression: { type: 'heartbeat' }, name: 'heartbeat_newest_per_install' },
+);
+
+// The lines left to retry: holds only the few rows whose line threw.
+AgentEventSchema.index(
+  { unansweredLineFailedAt: 1 },
+  { partialFilterExpression: { unansweredLineFailedAt: { $exists: true } }, name: 'unanswered_line_retry' },
 );
 
 // The worker's queue read, twice a second. Partial on the handed turns still
