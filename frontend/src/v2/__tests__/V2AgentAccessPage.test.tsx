@@ -419,6 +419,37 @@ test('a save that fails after the page moved to another agent shows no error on 
   expect(screen.getByLabelText('Review date')).toBeEnabled();
 });
 
+// The busy state belongs to the agent the page is on: moving to another agent
+// frees its date box at once, and only that agent's newest save releases it.
+test('a save still out for the last agent neither keeps the next agent busy nor frees that agent\'s own save early', async () => {
+  const scoutPut = deferred<unknown>();
+  const rangerPut = deferred<unknown>();
+  mockPut.mockReturnValueOnce(scoutPut.promise).mockReturnValueOnce(rangerPut.promise);
+  await saveThenSwitchToRanger();
+  // Scout's PUT is still out, and Ranger's page is free.
+  expect(screen.getByLabelText('Review date')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText('Review date'), { target: { value: IN_RANGE } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(mockPut).toHaveBeenCalledWith('/api/agent-card/ranger/ops/review', { reviewBy: IN_RANGE }));
+  expect(screen.getByLabelText('Review date')).toBeDisabled();
+
+  // Scout's answer lands: Ranger's save is still out, so the box stays busy.
+  await act(async () => {
+    scoutPut.resolve({ reviewBy: IN_RANGE, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T10:00:00.000Z', due: false, dueReason: null });
+  });
+  expect(screen.getByLabelText('Review date')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+
+  // Ranger's own answer frees it.
+  await act(async () => {
+    rangerPut.resolve({ reviewBy: IN_RANGE, setBy: { userId: 'u-ana', username: 'ana' }, setAt: '2026-12-09T10:01:00.000Z', due: false, dueReason: null });
+  });
+  await waitFor(() => expect(screen.getByLabelText('Review date')).toBeEnabled());
+  expect(within(section('Review')).getByText(/Set by ana on/)).toBeInTheDocument();
+});
+
 describe('download', () => {
   const created: Blob[] = [];
   // jsdom has neither; left in place after the block, since the page revokes

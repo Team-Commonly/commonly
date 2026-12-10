@@ -2273,10 +2273,14 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const start = await post(admin, '', { kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(ben._id) });
         expect(start.status).toBe(403);
         expect(start.body.error).toBe('not_owner');
-        // The owner keeps their own answer: the agent isn't in a pod.
+        // The refusal wrote nothing: no handover record and no audit row.
+        expect(await transferRecords()).toEqual([]);
+        expect(await AuditLog.countDocuments({ action: /^ownership\.transfer\./ })).toBe(0);
+        // The owner keeps their own answer: the agent isn't in a pod, and nothing is pending.
         const own = await optionsAs(ana);
         expect(own.status).toBe(200);
         expect(own.body.blocked).toBe('agent_in_no_pod');
+        expect(own.body.pending).toBeNull();
       });
 
       test('an admin is refused for an agent with no owner on record', async () => {
