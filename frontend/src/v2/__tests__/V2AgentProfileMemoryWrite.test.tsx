@@ -128,6 +128,69 @@ describe('V2AgentProfile memory-write visibility', () => {
     expect(line).not.toHaveTextContent(/in 1 section/);
   });
 
+  const memoryIndexIs = (index: Record<string, unknown>) => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: index });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+  };
+
+  // F775: a driver can save memory sections for a pod with no notes there.
+  // The profile used to say "No memory recorded yet." while the Memory page showed them.
+  it('shows memory and its open link for an agent whose only memory is what a driver saved in one pod', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      podNotes: [{ podId: 'p1', total: 0, sections: true }],
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent('It saved memory in 1 pod.');
+    expect(screen.getByRole('link', { name: 'Open memory' })).toBeInTheDocument();
+    expect(screen.queryByText('No memory recorded yet.')).toBeNull();
+  });
+
+  // F775: pod members read what the agent saved in their pod, so "only you and
+  // admins" would overstate how private it is.
+  it('says pod members can read what it saved in their pod, and keeps the owner-only line otherwise', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 3, sections: [],
+      podNotes: [{ podId: 'p1', total: 3, sections: false }],
+    });
+    const { unmount } = renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent('Members of a pod can read what it saved there. Only you and admins can read the rest.');
+    expect(line).not.toHaveTextContent('Only you and admins can read them.');
+    unmount();
+
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 2, noteCount: 0,
+      sections: [{ key: 'long_term', label: 'Long-term', kind: 'long_term', notes: [] }],
+      podNotes: [],
+    });
+    renderProfile(true);
+    const ownerOnly = await screen.findByTestId('agent-profile-memory');
+    expect(ownerOnly).toHaveTextContent('Only you and admins can read them.');
+    expect(ownerOnly).not.toHaveTextContent('Members of a pod');
+  });
+
+  it('in Chinese, the pod-sections line and the pod privacy line read in Chinese', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      podNotes: [{ podId: 'p1', total: 0, sections: true }, { podId: 'p2', total: 0, sections: true }],
+    });
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    try {
+      renderProfile(true);
+      const line = await screen.findByTestId('agent-profile-memory');
+      expect(line).toHaveTextContent('它在 2个 Pod 里保存了记忆。');
+      expect(line).toHaveTextContent('Pod 成员能看到它保存在所在 Pod 里的记忆，其余记忆只有你和管理员能查看。');
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
   it('still says none when the index holds no sections and no notes', async () => {
     window.localStorage.setItem('token', 'owner-token');
     profileClient.get.mockImplementation((url: string) => {

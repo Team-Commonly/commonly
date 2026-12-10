@@ -260,7 +260,7 @@ export const PodMemory: React.FC<{
                 {row.pending > 0 && (
                   <span className="v2m-mu">{t('agentProfile.memory.pods.pendingCount', { count: row.pending })}</span>
                 )}
-                {owner && row.canDelete && (row.sections || !row.notes) && (
+                {owner && row.canDelete && (
                   <button type="button" className="v2p-b v2p-b-g v2m-del" onClick={() => onDeletePod(row)}>
                     {row.sections
                       ? t('agentProfile.memory.pods.deleteEverything')

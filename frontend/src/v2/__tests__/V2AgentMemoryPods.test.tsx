@@ -81,9 +81,16 @@ describe('notes by pod', () => {
     axios.delete.mockResolvedValue({ data: { ok: true } });
     renderPage();
     const note = (await screen.findByText('Ship on Friday')).closest('li');
+    // After a delete, the page reads the index again and shows what's left.
+    const after = index('owner');
+    after.podNotes[0] = { ...after.podNotes[0], total: 1, notes: after.podNotes[0].notes.filter((n) => n.id !== 'n1') };
+    respond(after);
+    const reads = axios.get.mock.calls.length;
     fireEvent.click(within(note).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith('/api/agent-memory/maya/default/notes/n1'));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete all' }));
+    await waitFor(() => expect(screen.queryByText('Ship on Friday')).toBeNull());
+    expect(axios.get.mock.calls.length).toBeGreaterThan(reads);
+    fireEvent.click(within(screen.getByText('Old project').closest('.v2m-pod')).getByRole('button', { name: 'Delete all' }));
     // A pod's notes go only after the owner confirms, in the app's own dialog.
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Delete all of maya\'s notes in "Old project"? This cannot be undone.');
@@ -108,11 +115,23 @@ describe('notes by pod', () => {
     }
   });
 
+  it('the owner can delete every note in a member pod that holds only notes, after confirming', async () => {
+    respond(index('owner'));
+    axios.delete.mockResolvedValue({ data: { ok: true } });
+    renderPage();
+    const row = (await screen.findByText('Launch room')).closest('.v2m-pod');
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete all' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Delete all of maya\'s notes in "Launch room"? This cannot be undone.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete all' }));
+    await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(`/api/agent-memory/maya/default/pods/${POD_IN}/notes`));
+  });
+
   it('cancelling the confirm deletes nothing', async () => {
     respond(index('owner'));
     axios.delete.mockResolvedValue({ data: { ok: true } });
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete all' }));
+    fireEvent.click(within((await screen.findByText('Old project')).closest('.v2m-pod')).getByRole('button', { name: 'Delete all' }));
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());

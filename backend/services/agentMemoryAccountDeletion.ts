@@ -61,6 +61,25 @@ export const soleOwnedIdentitiesOf = async (userId: string): Promise<Identity[]>
   return owned;
 };
 
+/**
+ * Clear an identity's owner-private memory (ADR-003 §A1): the owner's DM
+ * notes, what a CAP driver saved in the owner's DM, what a client in several
+ * pods saved with no pod, and the cycles it saved with no pod. Agent-wide
+ * memory (soul, runtime_meta), held legacy sections and pod notes stay.
+ * Matched as install rows match an identity (IDENTITY_COLLATION), so a record
+ * cased differently isn't missed. Idempotent. Used when a sole owner's account
+ * goes and when the agent is handed to someone else.
+ */
+export const clearOwnerPrivateMemory = async (identity: Identity): Promise<void> => {
+  await AgentMemory.updateMany(
+    { agentName: String(identity.agentName).toLowerCase(), instanceId: identity.instanceId || 'default' },
+    {
+      $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' },
+      $pull: { 'sections.cycles.entries': { noPod: true } },
+    },
+  ).collation(IDENTITY_COLLATION);
+};
+
 /** Anyone but this person on an install row (any status, or none recorded) or in the ledger. */
 const someoneElseInstalled = async (identity: Identity, userId: string): Promise<boolean> => {
   const agentName = String(identity.agentName).toLowerCase();
@@ -107,15 +126,7 @@ export const deleteAgentNotesFor = async (userId: string): Promise<void> => {
   }
   // eslint-disable-next-line no-restricted-syntax
   for (const identity of goes.values()) {
-    // Matched as install rows match an identity (IDENTITY_COLLATION), so a
-    // record cased differently from the row or the ledger isn't missed.
     // eslint-disable-next-line no-await-in-loop
-    await AgentMemory.updateMany(
-      { agentName: identity.agentName, instanceId: identity.instanceId },
-      // All three are owner-private (ADR-003 §A1): the owner's DM notes, what
-      // a CAP driver saved in the owner's DM, and what a client in several
-      // pods saved with no pod.
-      { $unset: { 'sections.owner_notes': '', 'sections.owner_dm': '', 'sections.nopod': '' } },
-    ).collation(IDENTITY_COLLATION);
+    await clearOwnerPrivateMemory(identity);
   }
 };

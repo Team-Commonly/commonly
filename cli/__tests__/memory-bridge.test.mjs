@@ -9,7 +9,7 @@
 import { jest } from '@jest/globals';
 import {
   readLongTerm, readTurnMemory, syncBack, SOURCE_RUNTIME, buildMemoryPreamble, memoryCueOptions,
-  ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE,
+  ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE, NOTES_PROMPT_BUDGET_BYTES,
 } from '../src/lib/memory-bridge.js';
 
 const makeClient = ({ memoryPayload = null, getThrows = false, postThrows = false } = {}) => {
@@ -429,5 +429,85 @@ describe('buildMemoryPreamble', () => {
 
   it('names the exact setting that keeps a background process past the turn', () => {
     expect(BACKGROUND_PROCESS_CUE).toContain('COMMONLY_KEEP_PROCESS=1');
+  });
+});
+
+describe('F775 review round 4', () => {
+  const note = (i, size = 1000) => ({
+    text: `n${String(i).padStart(4, '0')} ${'x'.repeat(size)}`, from: 'your owner', status: 'confirmed',
+    date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+  });
+
+  test('a pod with more notes than fit shows the newest and says how many it left out', async () => {
+    const notes = Array.from({ length: 100 }, (_, i) => note(i));
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(Buffer.byteLength(longTerm, 'utf8')).toBeLessThan(NOTES_PROMPT_BUDGET_BYTES + 200);
+    const shown = longTerm.match(/n\d{4}/g);
+    const left = 100 - shown.length;
+    expect(left).toBeGreaterThan(0);
+    expect(longTerm).toContain(`(${left} older notes not shown)`);
+    // The newest are the ones kept, still in date order.
+    expect(shown[shown.length - 1]).toBe('n0099');
+    expect(shown).toEqual([...shown].sort());
+    expect(longTerm).not.toContain('n0000 ');
+  });
+
+  test('a pod whose notes fit shows them all with no omission line', async () => {
+    const notes = Array.from({ length: 5 }, (_, i) => note(i, 10));
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(longTerm.match(/n\d{4}/g)).toEqual(['n0000', 'n0001', 'n0002', 'n0003', 'n0004']);
+    expect(longTerm).not.toMatch(/not shown/);
+  });
+
+  describe('a fresh Hermes turn\'s memory cue', () => {
+    const hermesPrompt = async (ctx) => {
+      const { default: hermes } = await import('../src/lib/adapters/hermes.js');
+      const { mkdtemp, readFile, rm } = await import('fs/promises');
+      const { tmpdir } = await import('os');
+      const { join } = await import('path');
+      const { EventEmitter } = await import('events');
+      const { PassThrough } = await import('stream');
+      const recording = await readFile(new URL('./fixtures/hermes-0.22.5/first-turn.jsonl', import.meta.url), 'utf8');
+      const home = await mkdtemp(join(tmpdir(), 'commonly-hermes-cue-'));
+      let written = '';
+      try {
+        await hermes.spawn('Reply PONG', {
+          environment: { model: 'test-model' }, cwd: home, agentName: 'cue-test', env: { OPENROUTER_API_KEY: 'fixture-only' },
+          _hermesHome: home,
+          _spawnSyncImpl: jest.fn(() => ({ status: 0, stdout: 'Hermes Agent v0.22.5 (local build)\n' })),
+          _spawnImpl: () => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            child.stdin.on('data', (chunk) => { written += chunk.toString('utf8'); });
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            child.kill = jest.fn();
+            queueMicrotask(() => {
+              child.stdout.end(recording);
+              child.stderr.end();
+              setTimeout(() => child.emit('close', 0), 0);
+            });
+            return child;
+          },
+          memoryLongTerm: '',
+          ...ctx,
+        });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+      return written;
+    };
+
+    test('names the turn\'s pod in its save call', async () => {
+      const prompt = await hermesPrompt({ memoryPodId: '507f1f77bcf86cd799439011' });
+      expect(prompt).toContain('commonly_save_my_memory');
+      expect(prompt).toContain('507f1f77bcf86cd799439011');
+    });
+
+    test('says memory is off in a public pod, and offers no save', async () => {
+      const prompt = await hermesPrompt({ memoryPodId: '507f1f77bcf86cd799439011', memoryOff: true });
+      expect(prompt).toMatch(/memory is off in this pod/i);
+      expect(prompt).not.toContain('nothing has ever been saved');
+    });
   });
 });

@@ -191,7 +191,7 @@ function computeFallbackScore(asset: AssetDoc, tokens: string[]): number {
  * with no agent name reads none. Null means no extra filter: a person whose
  * membership was checked.
  */
-const memberOrAgentFilter = (agentContext: unknown, botCaller?: BotCaller | null): Record<string, unknown> | null => {
+export const memberOrAgentFilter = (agentContext: unknown, botCaller?: BotCaller | null): Record<string, unknown> | null => {
   if (agentContext) return PodAssetService.buildAgentScopeFilter(agentContext as never);
   if (!botCaller) return null;
   const agentName = botCaller.botMetadata?.agentName;
@@ -206,7 +206,7 @@ const memberOrAgentFilter = (agentContext: unknown, botCaller?: BotCaller | null
  * ask for them back.
  */
 const NOTES_HIDDEN = { type: { $ne: NOTE_TYPE } };
-const hideNotesUnlessAllowed = (query: Record<string, unknown>, pod: unknown): Record<string, unknown> => (
+export const hideNotesUnlessAllowed = (query: Record<string, unknown>, pod: unknown): Record<string, unknown> => (
   podLocalNotesAllowed(pod as never) ? query : PodAssetService.applyVisibilityFilter(query, NOTES_HIDDEN)
 );
 

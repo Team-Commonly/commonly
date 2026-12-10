@@ -341,4 +341,15 @@ describe('native memory is scoped to the pod', () => {
       expect((await read(podA)).notes).toHaveLength(20);
     });
   });
+
+  describe('review round 4: agent-wide memory in a read', () => {
+    it('a native memory read in a private pod returns the agent\'s soul when nothing else is saved', async () => {
+      await AgentMemory.create({ agentName: AGENT, instanceId: INSTANCE, sections: { soul: { content: 'SOUL: careful reviewer', visibility: 'private' } } });
+      const inA = await read(podA);
+      expect(inA.identity).toBe('SOUL: careful reviewer');
+      expect(inA.content).toBe('');
+      const { TOOLS } = require('../../services/nativeRuntimeService');
+      expect(TOOLS.find((tool) => tool.function.name === 'commonly_read_memory').function.description).toMatch(/`identity`/);
+    });
+  });
 });

@@ -100,6 +100,8 @@ describe('Agent profile memory activity', () => {
       row({ note: { kind: 'note', status: 'superseded', label: 'stays', causedByKind: 'agent' } }),
       row({ note: { kind: 'envelope', status: 'pending', label: 'stays', causedByKind: 'agent' } }),
       row({ metadata: { scope: 'agent', agentName: 'other', instanceId: 'default' }, note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' } }),
+      // Nor another instance of the same agent name.
+      row({ metadata: { scope: 'agent', agentName: 'keeper', instanceId: 'other-instance' }, note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' } }),
     ]);
 
     const res = await request(app).get('/api/agent-profile/keeper/default');

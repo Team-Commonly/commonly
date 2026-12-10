@@ -16,6 +16,12 @@ const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
 const { refuseIfPodClosed } = require('./podWriteFence');
 
+// F775: an agent's notes (agentMemoryScope NOTE_TYPE) reach a reader only
+// through the memory API and pod search, which apply who-reads-them and the
+// notes-off rule for public or listed pods. These older readers never return them.
+const AGENT_NOTE_TYPE = 'agent-note';
+const notNotes = (types: string[]): string[] => types.filter((type) => type !== AGENT_NOTE_TYPE);
+
 // Lazy load vector search (optional dependency)
 let vectorSearchService: Record<string, unknown> | null = null;
 try {
@@ -359,7 +365,7 @@ class ContextAssemblerService {
     const vs = getVectorSearch();
     if (vs) {
       try {
-        const searchTypes = types || ['summary', 'integration-summary', 'doc', 'file', 'link', 'thread', 'daily-log'];
+        const searchTypes = notNotes(types || ['summary', 'integration-summary', 'doc', 'file', 'link', 'thread', 'daily-log']);
         const results = await (vs as Record<string, Function>).search(podId, query, {
           limit: limit * 2,
           types: searchTypes,
@@ -369,7 +375,7 @@ class ContextAssemblerService {
         if (results && results.length > 0) {
           const assetIds = [...new Set(results.map((r) => r.asset_id))];
           const assetsQuery = PodAssetService.applyVisibilityFilter(
-            { _id: { $in: assetIds } },
+            { _id: { $in: assetIds }, type: { $ne: AGENT_NOTE_TYPE } },
             visibilityFilter,
           );
           const assets: AssetDoc[] = await PodAsset.find(assetsQuery).lean();
@@ -410,13 +416,13 @@ class ContextAssemblerService {
     const searchQuery: Record<string, unknown> = PodAssetService.applyVisibilityFilter(
       {
         podId,
-        type: { $nin: ['skill', 'memory'] },
+        type: { $nin: ['skill', 'memory', AGENT_NOTE_TYPE] },
       },
       visibilityFilter,
     );
 
     if (types) {
-      searchQuery.type = { $in: types };
+      searchQuery.type = { $in: notNotes(types) };
     }
 
     const keywords = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
@@ -534,7 +540,7 @@ class ContextAssemblerService {
     }
 
     const assetQuery = PodAssetService.applyVisibilityFilter(
-      { podId, title: filePath },
+      { podId, title: filePath, type: { $ne: AGENT_NOTE_TYPE } },
       PodAssetService.buildAgentScopeFilter(agentContext),
     );
     const asset: AssetDoc | null = await PodAsset.findOne(assetQuery).lean();

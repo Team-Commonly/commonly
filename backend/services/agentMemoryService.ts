@@ -861,6 +861,8 @@ interface AppendCycleArgs {
   instanceId: string;
   content: string;
   podId?: string;
+  /** F775: saved with no pod by an identity in several pods (owner-private). Ignored with a podId. */
+  noPod?: boolean;
   ts?: Date;
 }
 
@@ -940,6 +942,7 @@ export async function appendCycle(
     instanceId,
     content,
     podId,
+    noPod,
     ts = new Date(),
   } = args;
 
@@ -952,6 +955,7 @@ export async function appendCycle(
     ts,
     content: storedContent,
     ...(podId && typeof podId === 'string' ? { podId } : {}),
+    ...(!(podId && typeof podId === 'string') && noPod === true ? { noPod: true } : {}),
   };
 
   // `new: false` on purpose — the PRE-image is the only thing that separates
