@@ -273,6 +273,24 @@ describe('handing an agent or a pod to someone (F659)', () => {
       <V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} />
     );
 
+    test('the admin row hides again when a reread is refused, as when the owner is back', async () => {
+      client.get
+        .mockResolvedValueOnce({ data: { candidates: [BEN], pending: null, asAdmin: true } })
+        .mockRejectedValueOnce(refusal(403, 'not_owner'));
+      const rowAt = (refreshKey: number) => (
+        <V2AgentHandOverRow agentName="claude" instanceId="default" label="Scout" icon={null} chev={null} refreshKey={refreshKey} />
+      );
+      const { rerender } = render(rowAt(0));
+      await waitFor(() => expect(screen.getByTestId('agent-hand-over')).not.toHaveAttribute('hidden'));
+      expect(screen.getByText('Reassign its owner')).toBeInTheDocument();
+      // The page rereads, and the server no longer lets this admin reassign it.
+      rerender(rowAt(1));
+      await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByTestId('agent-hand-over')).toHaveAttribute('hidden'));
+      expect(screen.queryByText('Reassign its owner')).toBeNull();
+      expect(screen.queryByTestId('hand-over')).toBeNull();
+    });
+
     test('the row, its intro and its confirm speak to the admin, and the offer goes through the same call', async () => {
       client.get.mockResolvedValue({ data: { candidates: [BEN, CY], pending: null, asAdmin: true } });
       client.post.mockResolvedValue({ data: {} });
