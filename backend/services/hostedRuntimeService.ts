@@ -119,7 +119,7 @@ export const isHostedInstallation = (installation: any): boolean => (
 
 const hostedInstallationFilter = (userId: any) => ({
   installedBy: userId,
-  status: 'active',
+  status: 'active' as const,
   'config.runtime.runtimeType': HOSTED_RUNTIME_TYPE,
 });
 
@@ -483,7 +483,7 @@ export const nextProvisionSeq = async (agentUserId: unknown): Promise<number> =>
   const row = await User.findOneAndUpdate(
     { _id: agentUserId },
     { $inc: { hostedProvisionSeq: 1 } },
-    { new: true, projection: { hostedProvisionSeq: 1 } },
+    { returnDocument: 'after', projection: { hostedProvisionSeq: 1 } },
   ).lean() as { hostedProvisionSeq?: number } | null;
   if (!row?.hostedProvisionSeq) throw new Error('the agent\'s provision order could not be taken');
   return row.hostedProvisionSeq;

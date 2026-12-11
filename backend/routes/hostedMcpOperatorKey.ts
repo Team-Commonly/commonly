@@ -105,7 +105,7 @@ export const submitOperatorKey = async (req: OperatorKeyRequest, res: Response) 
         'config.agentId': agentId,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
   const generation = row.config?.authGeneration ?? 0;
   if (generation > 1) {

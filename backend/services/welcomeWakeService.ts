@@ -188,7 +188,7 @@ export async function maybeFireWelcomeWake({
       },
       {
         upsert: true,
-        new: false,
+        returnDocument: 'before',
         // Mongoose 7 replacement for the deprecated rawResult. The driver's
         // updatedExisting flag is the only way to tell the winning insert
         // from a no-op update, which is the whole decision here.

@@ -226,7 +226,7 @@ router.post('/slack/authorize-url', writeIntegrationsRateLimit, auth, async (req
             'config.oauthStateClaimId': 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       );
       if (!reminted) {
         return slackError(res, 409, 'slack_authorization_unavailable', 'Slack authorization is no longer available.');
@@ -259,7 +259,7 @@ router.post('/slack/authorize-url', writeIntegrationsRateLimit, auth, async (req
         },
         $unset: { 'config.oauthStateClaimId': 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!claimed) {
       return slackError(res, 409, 'slack_authorization_unavailable', 'Slack authorization is no longer available.');
@@ -332,7 +332,7 @@ const slackOAuthCallback = async (req: AuthReq, res: Res) => {
         'config.pendingBind': { $exists: false },
       },
       { $set: { 'config.oauthStateClaimId': claimId } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!integration) {
       return slackCallbackRedirect(res, 'error', 'invalid_state');
@@ -377,7 +377,7 @@ const slackOAuthCallback = async (req: AuthReq, res: Res) => {
           'config.oauthStateClaimId': 1,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!committed) {
       await connectorSecrets.revoke(botTokenRef);
@@ -427,7 +427,7 @@ router.post('/slack/confirm', writeIntegrationsRateLimit, auth, async (req: Auth
         $set: { status: 'pending', errorMessage: null },
         $unset: { 'config.pendingBind': 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (cleared) await connectorSecrets.revoke(pending.botTokenRef);
     return slackError(res, 409, 'slack_bind_expired', 'Slack authorization expired. Start again.');
@@ -505,7 +505,7 @@ router.post('/slack/confirm', writeIntegrationsRateLimit, auth, async (req: Auth
         },
         $unset: { 'config.pendingBind': 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
   } catch (error) {
     // The unique index closes the gap between the lookup and the write when
@@ -560,7 +560,7 @@ router.post('/slack/reject', writeIntegrationsRateLimit, auth, async (req: AuthR
   const rejected = await Integration.findOneAndUpdate(
     { _id: owned.integration._id, 'config.pendingBind.botTokenRef': pending.botTokenRef },
     { $unset: { 'config.pendingBind': 1 } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!rejected) return slackError(res, 409, 'slack_bind_missing', 'Slack authorization is no longer available.');
   await connectorSecrets.revoke(pending.botTokenRef);

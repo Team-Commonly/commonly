@@ -111,11 +111,11 @@ export type WaitlistRequestRow = {
 const POPULATED_REFS: Array<{ path: 'invitationCode' | 'invitedBy'; load: (ids: string[]) => Promise<Doc[]> }> = [
   {
     path: 'invitationCode',
-    load: (ids) => InvitationCode.find({ _id: { $in: ids } }).select('code').lean() as Promise<Doc[]>,
+    load: (ids) => InvitationCode.find({ _id: { $in: ids } }).select('code').lean<Doc[]>(),
   },
   {
     path: 'invitedBy',
-    load: (ids) => User.find({ _id: { $in: ids } }).select('username email').lean() as Promise<Doc[]>,
+    load: (ids) => User.find({ _id: { $in: ids } }).select('username email').lean<Doc[]>(),
   },
 ];
 
@@ -151,7 +151,7 @@ export async function populateWaitlistRefs(docs: Doc[]): Promise<Doc[]> {
  * pg reads Postgres.
  */
 export async function findPendingWaitlistRequest(email: string): Promise<WaitlistRequestRow | null> {
-  const filter = { email, status: 'pending' };
+  const filter = { email, status: 'pending' as const };
   const mode = storeMode(NAME);
   if (mode === 'mongo') return WaitlistRequest.findOne(filter) as unknown as Promise<WaitlistRequestRow | null>;
   if (mode === 'pg') {
@@ -233,7 +233,7 @@ export async function listWaitlistRequests(
 /**
  * Sets a request's status (and, on a close, nulls its invitation fields),
  * returning it populated, or null when there is none. mongo makes the
- * pre-step-2 `findByIdAndUpdate(id, { $set }, { new: true })` with the two
+ * pre-step-2 `findByIdAndUpdate(id, { $set }, { returnDocument: 'after' })` with the two
  * populates (hydrated). dual and pg-read make the helper's `update`, decided
  * on Mongo, which stores each null in both stores as mongo mode does, then
  * populate by hand. pg refuses until step 4, before any write.
@@ -241,7 +241,7 @@ export async function listWaitlistRequests(
 export async function setWaitlistRequestStatus(id: unknown, update: Doc): Promise<Doc | null> {
   assertWaitlistWritable('setWaitlistRequestStatus');
   if (storeMode(NAME) === 'mongo') {
-    return WaitlistRequest.findByIdAndUpdate(id, { $set: update }, { new: true })
+    return WaitlistRequest.findByIdAndUpdate(id, { $set: update }, { returnDocument: 'after' })
       .populate('invitationCode', 'code')
       .populate('invitedBy', 'username email') as unknown as Promise<Doc | null>;
   }

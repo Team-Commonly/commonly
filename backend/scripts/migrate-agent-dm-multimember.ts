@@ -54,7 +54,7 @@
 import mongoose from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
-import { AgentInstallation } from '../models/AgentRegistry';
+import { AgentInstallation, type AgentInstallationStatus } from '../models/AgentRegistry';
 
 let PGPod: { removeMember?: (podId: string, userId: string) => Promise<unknown> } | null = null;
 try {
@@ -206,7 +206,10 @@ export async function migrateAgentDmMultimember(
             const instanceId = bot.botMetadata?.instanceId || 'default';
             if (!agentName) continue;
             const updateRes = await AgentInstallation.updateMany(
-              { agentName, podId: pod._id, instanceId, status: { $ne: 'removed' } },
+              // mongoose 9 types: 'removed' is not in the status enum (this updateMany skips validators)
+              {
+                agentName, podId: pod._id, instanceId, status: { $ne: 'removed' as string as AgentInstallationStatus },
+              },
               { $set: { status: 'removed' } },
             );
             result.installationsDeactivated += (updateRes as { modifiedCount?: number }).modifiedCount || 0;

@@ -27,7 +27,7 @@ describe('DecisionRequest cardMessageId', () => {
 
   test('two concurrent first-click upserts leave one row', async () => {
     const upsert = () => DecisionRequest.findOneAndUpdate(
-      { cardMessageId: '701' }, { $setOnInsert: row({ messageId: '701' }) }, { upsert: true, new: true },
+      { cardMessageId: '701' }, { $setOnInsert: row({ messageId: '701' }) }, { upsert: true, returnDocument: 'after' },
     ).catch((error) => { if (error.code !== 11000) throw error; });
     await Promise.all([upsert(), upsert(), upsert()]);
     expect(await DecisionRequest.countDocuments({ cardMessageId: '701' })).toBe(1);

@@ -100,7 +100,7 @@ router.post(
         },
         $push: { pauseAudit: auditEntry('pause', existing, adminId, reason, at) },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!installation) return res.status(404).json({ error: 'Active installation not found' });
 
@@ -157,7 +157,7 @@ router.post(
         $unset: { adminPause: 1 },
         $push: { pauseAudit: auditEntry('resume', existing, adminId, reason, at) },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!installation) {
       return res.status(202).json({ status: 'paused', projected: false, installation: existing });

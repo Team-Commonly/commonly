@@ -340,6 +340,7 @@ const teardownMongoDb = async (server) => {
 };
 
 module.exports = {
+  createMongoServer,
   setupMongoDb,
   closeMongoDb,
   clearMongoDb,

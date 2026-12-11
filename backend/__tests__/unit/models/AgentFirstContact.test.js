@@ -51,7 +51,7 @@ describe('AgentFirstContact hosted greeting claim', () => {
         ],
       },
       { $set: { [key]: now } },
-      { new: false, includeResultMetadata: true },
+      { returnDocument: 'before', includeResultMetadata: true },
     );
 
     const now = new Date('2026-10-23T00:00:00Z');

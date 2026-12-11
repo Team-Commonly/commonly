@@ -497,7 +497,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         const claimed = await AgentRegistry.findOneAndUpdate({
           _id: agent._id,
           ...(handoffRegistryClaim ? { __v: handoffRegistryClaim.version } : {}),
-        }, { $inc: { __v: 1 } }, { new: true }).select('__v').lean();
+        }, { $inc: { __v: 1 } }, { returnDocument: 'after' }).select('__v').lean();
         if (!claimed) {
           throw Object.assign(new Error('Agent name claim changed; retry attach'), { status: 409, code: 'memory_handoff_retry' });
         }
@@ -1137,7 +1137,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           handoverBirthLock: true,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
     // A handover that marked the agent's profiles before this one existed
     // marks it here, so the last owner's save can't write it after the

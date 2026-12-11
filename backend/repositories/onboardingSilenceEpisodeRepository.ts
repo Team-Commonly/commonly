@@ -172,7 +172,7 @@ export async function isCoveredByResolvedEpisode(
   const filter = {
     userId,
     podId,
-    status: 'resolved',
+    status: 'resolved' as const,
     firstTypedAt: { $lte: typedAt },
     resolvedAt: { $gte: typedAt },
   };
@@ -184,7 +184,7 @@ export async function isCoveredByResolvedEpisode(
 
 /** The open episode for this (user, pod), or null. mongo makes the pre-step-2 `findOne(filter)`. */
 export async function findOpenEpisode({ userId, podId }: { userId: string; podId: string }): Promise<Doc | null> {
-  const filter = { userId, podId, status: 'open' };
+  const filter = { userId, podId, status: 'open' as const };
   const mode = storeMode(NAME);
   if (mode === 'mongo') return OnboardingSilenceEpisode.findOne(unmarked(filter));
   if (mode === 'pg') throw notYetInPg('findOpenEpisode');
@@ -207,8 +207,8 @@ export async function absorbIntoOpenEpisode(
   { episodeId, messageId, typedAt }: { episodeId: unknown; messageId: string; typedAt: Date },
 ): Promise<boolean> {
   const filter = {
-    _id: episodeId,
-    status: 'open',
+    _id: episodeId as MongoId,
+    status: 'open' as const,
     firstMessageId: { $ne: messageId },
     $or: [
       { lastAbsorbedAt: { $exists: false } },
@@ -251,7 +251,7 @@ export async function openEpisode(fields: Doc): Promise<Doc> {
  * Mongo's natural order.
  */
 export async function listOpenEpisodesForResolution(since: Date): Promise<Doc[]> {
-  const filter = { status: 'open', firstTypedAt: { $gte: since } };
+  const filter = { status: 'open' as const, firstTypedAt: { $gte: since } };
   const mode = storeMode(NAME);
   if (mode === 'mongo') return OnboardingSilenceEpisode.find(unmarked(filter)).limit(200).lean();
   if (mode === 'pg') throw notYetInPg('listOpenEpisodesForResolution');
@@ -269,7 +269,7 @@ export async function resolveEpisode(
   { outcome, resolvedAt, resolutionLagSeconds }:
   { outcome: 'answered' | 'human-rescued'; resolvedAt: Date; resolutionLagSeconds: number },
 ): Promise<void> {
-  const filter = { _id: episodeId, status: 'open' };
+  const filter = { _id: episodeId as MongoId, status: 'open' as const };
   const fields = {
     status: 'resolved', outcome, resolvedAt, resolutionLagSeconds,
   };
@@ -352,6 +352,10 @@ export async function listEpisodesDetectedSince(since: Date): Promise<Doc[]> {
 }
 
 type PurgeFilter = { podId: string } | { userId: unknown };
+/** An id as callers pass it to Mongo: an ObjectId or its string. */
+type MongoId = Types.ObjectId | string;
+/** A purge filter as Mongo takes it: callers pass a userId as an ObjectId or its string. */
+type MongoPurgeFilter = { podId: string } | { userId: MongoId };
 
 /**
  * The synthetic-account purge's dry-run count. mongo makes the pre-step-2
@@ -361,7 +365,7 @@ type PurgeFilter = { podId: string } | { userId: unknown };
  */
 export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number> {
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(unmarked(filter));
+  if (mode === 'mongo') return OnboardingSilenceEpisode.countDocuments(unmarked(filter as MongoPurgeFilter));
   if (mode === 'pg') throw notYetInPg('countEpisodesForPurge');
   return onboardingSilenceEpisodeStore().countMongo(filter);
 }
@@ -377,7 +381,9 @@ export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number
  */
 export async function removeEpisodesForPurge(filter: PurgeFilter): Promise<number> {
   const mode = storeMode(NAME);
-  if (mode === 'mongo') return (await OnboardingSilenceEpisode.deleteMany(unmarked(filter))).deletedCount;
+  if (mode === 'mongo') {
+    return (await OnboardingSilenceEpisode.deleteMany(unmarked(filter as MongoPurgeFilter))).deletedCount;
+  }
   if (mode === 'pg') throw notYetInPg('removeEpisodesForPurge');
   return onboardingSilenceEpisodeStore().removeManyWhere(filter);
 }

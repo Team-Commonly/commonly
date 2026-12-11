@@ -1,6 +1,14 @@
 import mongoose from 'mongoose';
 import publicPages from '../config/publicPages.json';
 
+// Mongoose types the handle as unset until the connection opens. These
+// writes only run on an open one; before it, this names why they fail.
+const mongoDb = (): NonNullable<typeof mongoose.connection.db> => {
+  const { db } = mongoose.connection;
+  if (!db) throw new Error('usageEvents: MongoDB is not connected');
+  return db;
+};
+
 // First-party usage events (spec draft 2). Every rule is
 // the server's: a name, screen, page, ref or prop value outside these lists is
 // dropped and never stored, and a 400 never echoes what was sent. No typed
@@ -151,7 +159,7 @@ const cleanProps = (schema: PropSchema, props: unknown): Record<string, string> 
 let indexes: Promise<unknown> | null = null;
 const ensureIndexes = (): Promise<unknown> => {
   if (!indexes) {
-    const db = mongoose.connection.db;
+    const db = mongoDb();
     indexes = Promise.all([
       db.collection('ui_events').createIndex({ at: 1 }, { expireAfterSeconds: EVENT_TTL_SECONDS }),
       db.collection('ui_events').createIndex({ userId: 1, at: 1 }),
@@ -216,7 +224,7 @@ export async function recordUiEvents(
   if (!rows.length) return { valid: 0, stored: 0 };
 
   await ensureIndexes();
-  const collection = mongoose.connection.db.collection('ui_events');
+  const collection = mongoDb().collection('ui_events');
   const today = await collection.countDocuments({ userId: user._id, at: { $gte: utcDayStart(now) } });
   const room = Math.max(0, DAILY_CAP - today);
   const kept = rows.slice(0, room);
@@ -249,7 +257,7 @@ export async function countPublicHit(input: Record<string, unknown>): Promise<bo
   const dayStart = utcDayStart(new Date());
   const day = dayStart.toISOString().slice(0, 10);
   await ensureIndexes();
-  await mongoose.connection.db.collection('ui_daily_counts').updateOne(
+  await mongoDb().collection('ui_daily_counts').updateOne(
     { _id: `${day}|${name}|${page}|${refTag}|${value || ''}` } as any,
     { $setOnInsert: { day, dayStart, name, page, refTag, ...(value ? { value } : {}) }, $inc: { n: 1 } },
     { upsert: true },
@@ -271,7 +279,7 @@ export async function countUsageState(state: UsageState): Promise<void> {
   const dayStart = utcDayStart(new Date());
   const day = dayStart.toISOString().slice(0, 10);
   await ensureIndexes();
-  await mongoose.connection.db.collection('ui_daily_counts').updateOne(
+  await mongoDb().collection('ui_daily_counts').updateOne(
     { _id: `${day}|${USAGE_DROP}|${state}` } as any,
     { $setOnInsert: { day, dayStart, name: USAGE_DROP, page: '', refTag: '', value: state }, $inc: { n: 1 } },
     { upsert: true },
@@ -282,5 +290,5 @@ export async function countUsageState(state: UsageState): Promise<void> {
 export async function deleteUiEventsFor(userId: string): Promise<void> {
   const ids: unknown[] = [userId];
   if (mongoose.Types.ObjectId.isValid(userId)) ids.push(new mongoose.Types.ObjectId(userId));
-  await mongoose.connection.db.collection('ui_events').deleteMany({ userId: { $in: ids } });
+  await mongoDb().collection('ui_events').deleteMany({ userId: { $in: ids } });
 }

@@ -46,8 +46,8 @@ export const sweepStaleDigest = async ({
   // `delivered` too: a companion claimed beside a wake that never consumed
   // waits there for the requeue, and is just as stale.
   const filter = {
-    deliveryMode: 'digest',
-    status: { $in: ['pending', 'delivered'] },
+    deliveryMode: 'digest' as const,
+    status: { $in: ['pending', 'delivered'] as const },
     createdAt: { $lt: cutoff },
   };
   const grouped = await AgentEvent.aggregate<{ _id: { agentName: string; instanceId: string }; count: number }>([

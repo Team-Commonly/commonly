@@ -127,7 +127,7 @@ const seatGrantRefusals = async (grants: GrantRow[]): Promise<Map<string, GrantB
     .select('botMetadata.agentName botMetadata.instanceId botMetadata.machineId botMetadata.hostUnconfined')
     .lean();
   const seatsById = new Map(seats.map((seat: any) => [String(seat._id), seat]));
-  const machineIds = Array.from(new Set(seats
+  const machineIds = Array.from(new Set<string>(seats
     .map((seat: any) => seat?.botMetadata?.machineId)
     .filter((id: unknown): id is string => typeof id === 'string' && Boolean(id))));
   const machines = machineIds.length
@@ -608,7 +608,7 @@ router.delete('/:grantId/byo-agents/:agentId', grantRateLimit, auth, async (
     // Only what changed: the raw row carries connectionId and brokerId, which
     // no grant read returns.
     const updated = await RoomGrant.findOne({ grantId: grant.grantId }).select('grantId byoAgents byoConsent').lean();
-    const target = grant.target as { kind?: string; id?: unknown } | undefined;
+    const target = grant.target as { kind?: string; id?: string } | undefined;
     const stillInPod = target?.kind === 'pod'
       && Boolean(await Pod.exists({ _id: target.id, members: agentId }));
     return res.json({ grantId: grant.grantId, byoAgents: namedByoAgentIds(updated), pausedWhileInPod: stillInPod });
@@ -791,8 +791,8 @@ podGrantsRouter.get('/:podId/grants', grantRateLimit, auth, async (req: Authenti
     const members = memberIdsOf(pod);
     const grants = await RoomGrant.find({
       $or: [
-        { 'target.kind': 'pod', 'target.id': podId },
-        ...(members.length ? [{ 'target.kind': 'seat', 'target.id': { $in: members } }] : []),
+        { 'target.kind': 'pod' as const, 'target.id': podId },
+        ...(members.length ? [{ 'target.kind': 'seat' as const, 'target.id': { $in: members } }] : []),
       ],
     }).sort({ createdAt: -1 }).lean();
     const confinements = await seatGrantRefusals(grants);

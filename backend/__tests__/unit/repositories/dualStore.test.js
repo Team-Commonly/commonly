@@ -604,7 +604,7 @@ describe('dual-store helper (ADR-034 D3)', () => {
       const spy = jest.spyOn(Widget, 'findOneAndUpdate');
       spy.mockImplementationOnce(() => ({ lean: () => Promise.reject(Object.assign(new Error('dup'), { code: 11000 })) }));
       expect(await s.upsert(key, raise(4))).toMatchObject({ count: 4 });
-      expect(spy.mock.calls[1][2]).toEqual({ new: true });
+      expect(spy.mock.calls[1][2]).toEqual({ returnDocument: 'after', updatePipeline: true });
       spy.mockImplementationOnce(() => ({ lean: () => Promise.reject(new Error('down')) }));
       await expect(s.upsert(key, raise(9))).rejects.toThrow('down');
       spy.mockRestore();
@@ -1135,7 +1135,7 @@ describe('dual-store helper (ADR-034 D3)', () => {
         expect((await Stamped.findById('k2').lean()).createdAt).not.toEqual(at(1));
         delete process.env.STORE_MODE_DUAL_STORE_TEST_STAMPED;
         const mongoSide = await Stamped.findOneAndUpdate(
-          { _id: 'k3' }, { $setOnInsert: { createdAt: at(1) } }, { upsert: true, new: true },
+          { _id: 'k3' }, { $setOnInsert: { createdAt: at(1) } }, { upsert: true, returnDocument: 'after' },
         ).lean();
         expect(mongoSide.createdAt).not.toEqual(at(1));
       } finally {

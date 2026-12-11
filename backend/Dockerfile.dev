@@ -1,4 +1,5 @@
-FROM node:18
+# The production image's Node line: mongoose 9 needs Node 20.19 or newer.
+FROM node:22-bookworm
 
 WORKDIR /app
 

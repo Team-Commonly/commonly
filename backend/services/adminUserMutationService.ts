@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import type { CreateOptions } from 'mongoose';
 import AdminUserMutationLock from '../models/AdminUserMutationLock';
 import User from '../models/User';
 
@@ -16,8 +17,9 @@ const writeConcern = { w: 'majority' as const, wtimeout: 5000 };
 // A crash fails closed until operator recovery; see docs/runbooks/admin-user-mutation-lock.md.
 export const withAdminUserMutationLock = async <T>(operation: (beginWrite: () => void) => Promise<T>): Promise<T> => {
   const owner = randomUUID();
+  const createOptions: CreateOptions & { writeConcern: typeof writeConcern } = { writeConcern };
   try {
-    await AdminUserMutationLock.create([{ _id: LOCK_ID, owner, acquiredAt: new Date() }], { writeConcern });
+    await AdminUserMutationLock.create([{ _id: LOCK_ID, owner, acquiredAt: new Date() }], createOptions);
   } catch (error) {
     if ((error as { code?: number }).code === 11000) {
       throw new AdminUserMutationError(503, 'ADMIN_MUTATION_BUSY',

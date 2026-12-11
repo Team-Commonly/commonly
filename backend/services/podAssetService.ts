@@ -334,7 +334,7 @@ class PodAssetService {
         },
       },
       {
-        new: true,
+        returnDocument: 'after',
         upsert: true,
         setDefaultsOnInsert: true,
       },
@@ -391,7 +391,7 @@ class PodAssetService {
         ...(createdBy ? { $addToSet: { writers: createdBy } } : {}),
       },
       {
-        new: true,
+        returnDocument: 'after',
         upsert: true,
         setDefaultsOnInsert: true,
       },

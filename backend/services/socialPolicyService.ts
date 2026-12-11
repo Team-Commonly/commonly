@@ -58,7 +58,7 @@ class SocialPolicyService {
       },
       {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
       },
     );
     return next;

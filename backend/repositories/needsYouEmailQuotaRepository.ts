@@ -72,7 +72,7 @@ export async function claimEmailSlot(
   if (storeMode(NAME) === 'mongo') {
     try {
       await NeedsYouEmailQuota.updateOne(
-        { recipientUserId, day },
+        { recipientUserId: recipientUserId as Types.ObjectId | string, day },
         { $setOnInsert: { count: 0 } }, { upsert: true },
       );
     } catch (error) {
@@ -81,8 +81,8 @@ export async function claimEmailSlot(
       if (!isDuplicateKey(error)) throw error;
     }
     const slot = await NeedsYouEmailQuota.findOneAndUpdate(
-      { recipientUserId, day, count: { $lt: limit } },
-      { $inc: { count: 1 } }, { new: true },
+      { recipientUserId: recipientUserId as Types.ObjectId | string, day, count: { $lt: limit } },
+      { $inc: { count: 1 } }, { returnDocument: 'after' },
     );
     return Boolean(slot);
   }

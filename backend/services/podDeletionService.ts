@@ -116,7 +116,7 @@ export const claimPodForDelete = async (
         deleteClaimId: id,
       },
     }],
-    { new: false, projection: { _id: 1 } },
+    { returnDocument: 'before', projection: { _id: 1 }, updatePipeline: true },
   ).lean() as { _id: unknown } | null;
   if (!before) return null;
   const ours = { deleteClaimId: id };
@@ -213,7 +213,7 @@ export const claimPodForDelete = async (
             ],
           },
         },
-      }]);
+      }], { updatePipeline: true });
     },
     whileHeld: (write) => write({ ...ours, deletingAt: claimWithHeadroom() }),
   };

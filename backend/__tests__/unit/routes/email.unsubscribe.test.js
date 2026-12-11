@@ -31,7 +31,7 @@ describe('GET /api/email/unsubscribe/:token', () => {
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
       { digestUnsubscribeToken: token },
       { $set: { 'emailPreferences.dailyDigest': false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
   });
 

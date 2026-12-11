@@ -1,8 +1,9 @@
 // What POST /api/registry/agents/:name/pods/:podId copies, and from which row.
 // The route then runs the install path, so this file holds only what an install
 // body would otherwise have had to guess for a running agent.
+import { Types } from 'mongoose';
 import { AgentInstallation, AgentRegistry } from '../models/AgentRegistry';
-import Pod from '../models/Pod';
+import Pod, { PodType } from '../models/Pod';
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 import { PROJECTION_OWN_KEYS } from './dmService';
@@ -22,7 +23,7 @@ export const inheritablePodConfig = (config?: Record<string, unknown> | null): R
 );
 
 type SourceRow = {
-  podId: unknown;
+  podId: Types.ObjectId;
   status: string;
   version?: string;
   scopes?: string[];
@@ -54,7 +55,7 @@ export const resolveAdditionSource = async (
   agentName: string, instanceId: string, userId: unknown,
 ): Promise<AdditionSource> => {
   const rows = await AgentInstallation.find({
-    ...installationIdentityFilter(agentName, instanceId), installedBy: userId, status: { $ne: 'uninstalled' },
+    ...installationIdentityFilter(agentName, instanceId), installedBy: userId as Types.ObjectId | string, status: { $ne: 'uninstalled' },
   }).collation(IDENTITY_COLLATION).sort({ createdAt: 1, _id: 1 }).lean() as unknown as SourceRow[];
   const pods = await Pod.find({ _id: { $in: rows.map((row) => row.podId) } }).select('type').lean();
   const podType = new Map(pods.map((pod: { _id: unknown; type?: string }) => [String(pod._id), String(pod.type)]));
@@ -112,13 +113,13 @@ export const hasForeignOwner = async (
 ): Promise<boolean> => {
   const rows = await AgentInstallation.find({
     ...installationIdentityFilter(agentName, instanceId),
-    installedBy: { $ne: userId },
+    installedBy: { $ne: userId as Types.ObjectId | string },
     ...(liveOnly ? { status: { $ne: 'uninstalled' } } : {}),
   }).collation(IDENTITY_COLLATION).select('podId config.autoJoinSource').lean() as unknown as SourceRow[];
   const candidates = rows.filter((row) => !row.config?.autoJoinSource);
   if (!candidates.length) return false;
   const dmPods = await Pod.find({
-    _id: { $in: candidates.map((row) => row.podId) }, type: { $in: [...DM_POD_TYPES_GUARD] },
+    _id: { $in: candidates.map((row) => row.podId) }, type: { $in: [...DM_POD_TYPES_GUARD] as PodType[] },
   }).select('_id').lean();
   const inDm = new Set(dmPods.map((pod: { _id: unknown }) => String(pod._id)));
   return candidates.some((row) => !inDm.has(String(row.podId)));

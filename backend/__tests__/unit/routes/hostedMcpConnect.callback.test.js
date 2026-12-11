@@ -274,7 +274,7 @@ describe('hosted-mcp connect: callback', () => {
           $unset: { 'config.providerRevokedAt': '' },
         },
         // The row before the write, so the lease it displaced can be handed back.
-        { new: false },
+        { returnDocument: 'before' },
       ]);
       // It stopped writing, so it releases its own lease, and only its own.
       const lease = Integration.findOneAndUpdate.mock.calls[1][1].$set['config.refreshingUntil'];
@@ -909,7 +909,7 @@ describe('hosted-mcp connect: callback', () => {
     const [filter, update, options] = Integration.findOneAndUpdate.mock.calls[0];
     expect(filter).toMatchObject({ 'config.pendingAuth.state': 'st-1' });
     expect(update.$unset).toEqual({ 'config.pendingAuth': 1 });
-    expect(options.new).toBe(false);
+    expect(options.returnDocument).toBe('before');
     expect(global.fetch).not.toHaveBeenCalled();
   });
 

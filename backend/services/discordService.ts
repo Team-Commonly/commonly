@@ -427,12 +427,13 @@ class DiscordService {
       }
 
       const now = Date.now();
-      const recentMessages = await Integration.find({
+      // countDocuments: Query.prototype.count() was removed in mongoose 8.
+      const recentMessages = await Integration.countDocuments({
         _id: this.integrationId,
         'messageHistory.timestamp': {
           $gt: now - config.messageRateLimit.timeWindow,
         },
-      }).count();
+      });
 
       if (recentMessages >= config.messageRateLimit.maxMessages) {
         throw new Error(config.errors.RATE_LIMITED);

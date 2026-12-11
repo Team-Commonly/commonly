@@ -411,7 +411,7 @@ router.get('/x/oauth/callback', xOauthCallbackLimit, async (req: any, res: any) 
       {
         $set: { usedAt: new Date() },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
 
     if (!oauthState) {

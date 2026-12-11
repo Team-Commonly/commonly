@@ -268,7 +268,9 @@ export const decidingKey = (row: IdentityRow, podId: unknown = row.podId): strin
  * the pod's read of work records all follow it, so a mode left on a newer
  * duplicate never counts.
  */
-export const decidingRows = async (rows: IdentityRow[], podIds: unknown[]): Promise<Map<string, DecidingRow>> => {
+export const decidingRows = async (
+  rows: IdentityRow[], podIds: Array<mongoose.Types.ObjectId | string>,
+): Promise<Map<string, DecidingRow>> => {
   const decides = new Map<string, DecidingRow>();
   if (!rows.length || !podIds.length) return decides;
   (await AgentInstallation.find({
@@ -334,7 +336,7 @@ const shownWorkRecords = async <C extends WorkCandidate>({
   )));
   const sharing = consenting.filter((_candidate, index) => owned[index]);
   if (!sharing.length) return [];
-  const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id) } })
+  const observations = await AgentRuntimeObservation.find({ agentUserId: { $in: sharing.map(({ bot }) => bot!._id as mongoose.Types.ObjectId) } })
     .select('agentUserId machineId work').lean() as Array<{ agentUserId: unknown; machineId?: string; work?: any }>;
   const byAgent = new Map(observations.map((observation) => [String(observation.agentUserId), observation]));
   const decidesNow = await decidingRows(sharing.map(({ installation }) => installation), [String(podId)]);
@@ -854,12 +856,12 @@ export const workCuePayloads = async (
  * no git at all.
  */
 export const projectWorkSharing = async (
-  ownerUserId: unknown,
+  ownerUserId: mongoose.Types.ObjectId | string,
 ): Promise<Map<string, Record<string, 'branch' | 'files'>>> => {
   const installations = await AgentInstallation.find({
-    installedBy: ownerUserId, status: 'active', 'workSharing.mode': { $in: SHARING_MODES },
+    installedBy: ownerUserId, status: 'active', 'workSharing.mode': { $in: SHARING_MODES as Array<'branch' | 'files'> },
   }).select('agentName instanceId podId workSharing').lean() as Array<{
-    _id: unknown; agentName: string; instanceId?: string; podId: unknown;
+    _id: unknown; agentName: string; instanceId?: string; podId: mongoose.Types.ObjectId;
     workSharing?: { mode?: string; setBy?: unknown };
   }>;
   const projected = new Map<string, Record<string, 'branch' | 'files'>>();

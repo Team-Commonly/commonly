@@ -280,7 +280,9 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       const claim = Pod.findOneAndUpdate.bind(Pod);
       jest.spyOn(Pod, 'findOneAndUpdate').mockImplementationOnce(async () => {
         await Pod.collection.updateOne({ _id: room._id }, { $set: { agentDmPairKey: DMService.agentDmPairKey(String(a._id), String(b._id)) } });
-        return claim({ _id: room._id, agentDmPairKey: { $exists: false } }, { $set: { name: 'unused' } }, { new: true });
+        return claim(
+          { _id: room._id, agentDmPairKey: { $exists: false } }, { $set: { name: 'unused' } }, { returnDocument: 'after' },
+        );
       });
 
       const reopened = await open(a, b);

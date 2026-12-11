@@ -401,7 +401,7 @@ router.put('/me/usage-events', usageSettingLimit, profileWriteIngressLimit, auth
     const updated = await User.findOneAndUpdate(
       { _id: req.userId, isBot: { $ne: true } },
       { $set: { 'preferences.usageEvents': value } },
-      { new: true, projection: { preferences: 1 } },
+      { returnDocument: 'after', projection: { preferences: 1 } },
     ).lean();
     if (!updated) return res.status(404).json({ msg: 'Not found' });
     return res.json(usageEventsState(req, updated.preferences?.usageEvents));

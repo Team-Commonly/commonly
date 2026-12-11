@@ -219,7 +219,7 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
     if (section === 'long_term') update.content = content;
     const saved = await AgentMemory.findOneAndUpdate(query, {
       $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 },
-    }, { new: true, upsert: expectedUpdatedAt === null, runValidators: true });
+    }, { returnDocument: 'after', upsert: expectedUpdatedAt === null, runValidators: true });
     if (!saved) { res.status(409).json({ error: 'Memory changed since you opened it' }); return; }
     const current = saved.sections?.[section];
     res.json({ section, content: current?.content || '', updatedAt: current?.updatedAt || null,

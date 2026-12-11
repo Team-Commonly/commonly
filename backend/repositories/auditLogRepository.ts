@@ -107,7 +107,7 @@ export async function recordAudit(fields: AuditFields): Promise<void> {
       + ' until step 4 (docs/runbooks/adr-034-model-move.md)');
   }
   if (mode === 'mongo') {
-    await AuditLog.create(fields);
+    await AuditLog.create(fields as Parameters<typeof AuditLog.create>[0]);
     return;
   }
   await auditLogStore().create(fields as unknown as Record<string, unknown>);
