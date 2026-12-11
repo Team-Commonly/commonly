@@ -163,13 +163,24 @@ describe(`waitlist routes (${MODE})`, () => {
     expect((await search({ status: 'pending' })).total).toBe(1);
     // An unknown status filters nothing, as before.
     expect((await search({ status: 'bogus' })).total).toBe(3);
-    // q goes into $regex unescaped (admin-only; unchanged by this move): '.' matches any character.
-    expect((await search({ q: 'gamm.' })).requests.map((r) => r.id)).toEqual([c]);
+    // q is matched literally: '.' is a dot, and a pattern Mongo would refuse is just text.
+    expect((await search({ q: 'gamm.' })).total).toBe(0);
+    expect((await search({ q: '@test.invalid' })).total).toBe(3);
+    expect((await search({ q: '(' })).total).toBe(0);
     const page2 = await search({ limit: '2', page: '2' });
     expect(page2).toMatchObject({
       total: 3, page: 2, limit: 2, totalPages: 2,
     });
     expect(page2.requests.map((r) => r.id)).toEqual([a]);
+  });
+
+  it('a search is cut to 200 characters', async () => {
+    const id = await seed({ email: 'long@test.invalid', name: 'a'.repeat(200) });
+    const find = async (q) => (await request(app).get('/admin/users/waitlist').query({ q })).body.requests;
+    // The 201st character is dropped, so a mismatch there no longer matters...
+    expect((await find(`${'a'.repeat(200)}b`)).map((r) => r.id)).toEqual([id]);
+    // ...while one inside the first 200 still does.
+    expect(await find(`${'a'.repeat(199)}b`)).toEqual([]);
   });
 
   it('a status change answers 400, 404 and 200, and a close nulls the invitation in both stores', async () => {

@@ -1,5 +1,6 @@
 import { isValidObjectId } from 'mongoose';
 import { AdminUserMutationError, withAdminUserMutation } from '../../services/adminUserMutationService';
+import { escapeRegExp } from '../../utils/escape';
 import { publicAppUrl } from '../../utils/publicAppUrl';
 export {};
 const express = require('express');
@@ -120,9 +121,11 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
     const query: any = {};
 
     if (q) {
+      // A literal, bounded search: raw input here made `q=(` a 500 and `.` a wildcard.
+      const term = escapeRegExp(q.slice(0, 200));
       query.$or = [
-        { username: { $regex: q, $options: 'i' } },
-        { email: { $regex: q, $options: 'i' } },
+        { username: { $regex: term, $options: 'i' } },
+        { email: { $regex: term, $options: 'i' } },
       ];
     }
     if (role === 'admin' || role === 'user') {
