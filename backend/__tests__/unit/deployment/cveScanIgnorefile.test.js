@@ -54,13 +54,14 @@ describe('cve-scan.yml images job reads .trivyignore', () => {
 describe('.trivyignore', () => {
   const active = ignoreLines.map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
 
-  it('has at least one active entry (otherwise the wiring above is untested in practice)', () => {
-    expect(active.length).toBeGreaterThan(0);
-  });
-
-  it.each(active)('dates every active entry: %s', (line) => {
-    const [id, ...rest] = line.split(/\s+/);
-    expect(id).toMatch(/^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+)$/);
-    expect(rest.some((field) => /^exp:\d{4}-\d{2}-\d{2}$/.test(field))).toBe(true);
+  // A comment-only file is valid: removing the last exception when its fix
+  // ships must not fail this suite. Each active line, if any, must be dated.
+  it('dates every active entry, if there are any', () => {
+    const fields = active.map((line) => line.split(/\s+/));
+    expect(fields.filter(([id]) => !/^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+)$/.test(id)).map(([id]) => id)).toEqual([]);
+    const undated = fields
+      .filter(([, ...rest]) => !rest.some((field) => /^exp:\d{4}-\d{2}-\d{2}$/.test(field)))
+      .map(([id]) => id);
+    expect(undated).toEqual([]);
   });
 });
