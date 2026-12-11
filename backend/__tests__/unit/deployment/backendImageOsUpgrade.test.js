@@ -26,7 +26,7 @@ test('the runtime stage upgrades the installed Debian packages after refreshing 
   const apt = runtimeRuns.find((line) => line.includes('apt-get update'));
   expect(apt).toBeDefined();
   const update = apt.indexOf('apt-get update');
-  const upgrade = apt.search(/apt-get (-y )?upgrade -y|apt-get upgrade (-y|--yes)/);
+  const upgrade = apt.search(/apt-get upgrade (-y|--yes)\b/);
   expect(upgrade).toBeGreaterThan(update);
   // The package lists are still removed afterwards, in the same layer.
   expect(apt.lastIndexOf('rm -rf /var/lib/apt/lists/*')).toBeGreaterThan(upgrade);
