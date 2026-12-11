@@ -1,8 +1,23 @@
-# Accepted / deferred CVEs for the CVE Scan gate (D95). Review before 11-02.
-# The gate runs with --ignore-unfixed, so upstream-unfixed CVEs already do not
-# fire; these lines document the notable ones found in the 2026-10-26 baseline
-# so a future fix (a new base image) is a conscious removal, not a surprise.
+# Accepted / deferred CVEs for the CVE Scan workflow (D95).
 #
+# Only the nightly live-image scan (the `images` job) reads this file, through
+# --ignorefile. The PR gate and the nightly SARIF dependency scan do not, so an
+# entry here never hides a CVE from the Security tab.
+#
+# Every entry that silences a fixable CVE carries an `exp:YYYY-MM-DD` date.
+# Trivy stops honouring the line on that date, so if the fix slips the nightly
+# goes red again on its own instead of staying silenced.
+#
+# Notes only, deliberately commented out: the scan runs with --ignore-unfixed,
+# so these never fire while unfixed, and an active undated line would silence
+# them for good once a fix ships. Kept so a new base image is a conscious check.
 # backend image, no upstream fix as of 2026-10-26:
-CVE-2026-58016   # libglib2.0 — no fixed version published
-CVE-2023-6879    # libaom3 — no fixed version published
+#   CVE-2026-58016   libglib2.0 — no fixed version published
+#   CVE-2023-6879    libaom3 — no fixed version published
+
+# backend image, deferred 2026-12-11 (Cofounder ruling). MongoDB Node.js driver
+# SRV validation (GHSA-qmhq-mh7j-xr7c): only exploitable by someone who controls
+# the DNS SRV answer for the database host. The only fix is driver >= 7.8.0,
+# which needs the mongoose 7 -> 9 upgrade that is in progress. Remove this line
+# when that upgrade ships.
+CVE-2026-126837 exp:2027-01-10
