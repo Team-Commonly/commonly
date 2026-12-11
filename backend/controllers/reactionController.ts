@@ -41,14 +41,15 @@ interface AuthedRes {
 // Extended_Pictographic also reserves code points for emoji newer than this
 // Node's Unicode tables, so a new phone's emoji isn't refused.
 const PICTOGRAPH = '(?:\\p{Extended_Pictographic}\\u{FE0F}?'
-  // A skin tone goes only on an emoji that takes one, or on one not known yet.
-  + '|(?:\\p{Emoji_Modifier_Base}|(?!\\p{Emoji})\\p{Extended_Pictographic})\\p{Emoji_Modifier})';
+  // A skin tone goes only on an emoji that takes one, or on one not known yet
+  // (some keyboards keep U+FE0F between the base and the tone, e.g. ☝️🏽).
+  + '|(?:\\p{Emoji_Modifier_Base}|(?!\\p{Emoji})\\p{Extended_Pictographic})\\u{FE0F}?\\p{Emoji_Modifier})';
 const SAFE_EMOJI_RE = new RegExp([
   '^(?:',
   // a pictograph, then up to 7 more joined by ZWJ
   `${PICTOGRAPH}(?:\\u{200D}${PICTOGRAPH}){0,7}`,
-  // ...or the tags that spell a subdivision flag
-  '(?:[\\u{E0030}-\\u{E0039}\\u{E0061}-\\u{E007A}]{3,6}\\u{E007F})?',
+  // a subdivision flag (only U+1F3F4 takes tag characters)
+  '|\\u{1F3F4}[\\u{E0030}-\\u{E0039}\\u{E0061}-\\u{E007A}]{3,6}\\u{E007F}',
   '|\\p{Regional_Indicator}{2}',
   '|[0-9#*]\\u{FE0F}?\\u{20E3}',
   ')$',
