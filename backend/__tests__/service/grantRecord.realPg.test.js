@@ -23,8 +23,10 @@ jest.mock('../../services/outsiderGrantPodEligibility', () => ({
   outsiderGrantPodRefusal: jest.fn(async () => null),
   outsiderGrantRefusalMessage: jest.fn(() => 'refused'),
 }));
+// A real ObjectId's shape: the card update casts it, and bson 7 refuses a
+// 12-character string such as 'card-message' where bson 5 took its bytes.
 jest.mock('../../services/agentMessageService', () => ({
-  postMessage: jest.fn(async () => ({ success: true, message: { _id: 'card-message' } })),
+  postMessage: jest.fn(async () => ({ success: true, message: { _id: '65a0000000000000000c0de1' } })),
 }));
 jest.mock('../../config/socket', () => ({ getIO: jest.fn(() => null) }));
 jest.mock('../../services/agentEventService', () => ({ enqueue: jest.fn(async () => ({})) }));

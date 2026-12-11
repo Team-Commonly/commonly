@@ -909,7 +909,7 @@ describe('hosted-mcp connect: callback', () => {
     const [filter, update, options] = Integration.findOneAndUpdate.mock.calls[0];
     expect(filter).toMatchObject({ 'config.pendingAuth.state': 'st-1' });
     expect(update.$unset).toEqual({ 'config.pendingAuth': 1 });
-    expect(options.new).toBe(false);
+    expect(options.returnDocument).toBe('before');
     expect(global.fetch).not.toHaveBeenCalled();
   });
 

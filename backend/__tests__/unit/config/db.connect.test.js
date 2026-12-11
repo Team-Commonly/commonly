@@ -3,9 +3,8 @@
 // MongoParseError for options it no longer knows (useNewUrlParser,
 // useUnifiedTopology), and connectDB answers any connect error with
 // process.exit(1), so the server would exit on boot while every mocked test passed.
-const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
-const { MONGO_BINARY_VERSION, MONGOMS_DOWNLOAD_DIR } = require('../../utils/mongoBinaryConfig');
+const { createMongoServer } = require('../../utils/testUtils');
 const connectDB = require('../../../config/db');
 
 describe('connectDB with a real connection', () => {
@@ -13,17 +12,16 @@ describe('connectDB with a real connection', () => {
   let savedUri;
 
   beforeAll(async () => {
-    mongod = await MongoMemoryServer.create({
-      binary: { version: MONGO_BINARY_VERSION, downloadDir: MONGOMS_DOWNLOAD_DIR, skipMD5: true },
-      instance: { dbName: 'connect-db-test' },
-    });
+    // The shared helper retries a mongod that misses its launch window on a busy runner.
+    mongod = await createMongoServer();
     savedUri = process.env.MONGO_URI;
     process.env.MONGO_URI = mongod.getUri();
   });
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongod.stop();
+    // A mongod that never started leaves nothing to stop, and the launch error is the one to read.
+    if (mongod) await mongod.stop();
     if (savedUri === undefined) delete process.env.MONGO_URI;
     else process.env.MONGO_URI = savedUri;
   });
