@@ -88,6 +88,33 @@ describe('Message.deleteOlderThan retention exemption', () => {
     }
   });
 
+  describe('what the repair logs', () => {
+    let log;
+    let warn;
+    let repair;
+    beforeEach(() => {
+      log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      repair = jest.spyOn(Message, 'reRootOrphanedChains');
+    });
+    afterEach(() => { [log, warn, repair].forEach((spy) => spy.mockRestore()); });
+
+    it('a repair that found nothing is still logged', async () => {
+      repair.mockResolvedValue({ reRooted: 0, passes: 1, converged: true });
+      await Message.deleteOlderThan(30);
+      expect(log).toHaveBeenCalledWith(
+        '[pg-retention] re-rooted 0 orphaned reply row(s) in 1 pass(es) after deleting 3',
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('a repair that hit its pass limit is a warning', async () => {
+      repair.mockResolvedValue({ reRooted: 32, passes: 32, converged: false });
+      await Message.deleteOlderThan(30);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('orphaned reply rows left'));
+    });
+  });
+
   /*
    * The Pro tier sells "Unlimited message history — nothing expires at 30
    * days". These pin the mechanism that makes that sentence true.
