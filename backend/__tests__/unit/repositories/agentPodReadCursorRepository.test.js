@@ -72,7 +72,7 @@ describe('read cursor repository (Mongo implementation)', () => {
       .mockImplementationOnce(rejecting(Object.assign(new Error('duplicate'), { code: 11000 })));
     await advanceReadWatermark(agent, pod, { readAt: at(2), readRevision: 0 });
     expect(update.mock.calls[1][0]).toMatchObject({ _id: `${agent}:${pod}` });
-    expect(update.mock.calls[1][2]).toEqual({ new: true });
+    expect(update.mock.calls[1][2]).toEqual({ returnDocument: 'after' });
     expect(await getReadWatermark(agent, pod)).toEqual({ readAt: at(2), readRevision: 0 });
     update.mockImplementationOnce(rejecting(new Error('down')));
     await expect(advanceReadWatermark(agent, pod, { readAt: at(3) })).rejects.toThrow('down');

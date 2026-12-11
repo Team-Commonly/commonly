@@ -120,7 +120,7 @@ describe('attempts is a delivery counter with exactly one writer', () => {
     expect(update.$set).toEqual(expect.objectContaining({ status: 'delivered' }));
     // `new: true` is what makes the incremented value the one the driver is
     // handed. Without it the payload would still report the pre-claim count.
-    expect(options).toEqual({ new: true });
+    expect(options).toEqual({ returnDocument: 'after' });
   });
 
   test('acknowledge() does NOT increment — an ack is not a delivery', async () => {

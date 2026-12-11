@@ -178,7 +178,7 @@ router.patch('/:userId/role', adminWriteLimiter, auth, adminAuth, async (req: an
       const updated = await User.findOneAndUpdate(
         { _id: userId, accountDeletionRequestedAt: { $exists: false } },
         { $set: { role: nextRole } },
-        { new: true },
+        { returnDocument: 'after' },
       );
       if (!updated) {
         return mutationResponse(409, { error: 'This account is being deleted; its role cannot change.' });
@@ -554,7 +554,7 @@ router.post('/invitations/:invitationId/revoke', auth, adminAuth, async (req: an
     const invitation = await InvitationCode.findByIdAndUpdate(
       req.params.invitationId,
       { $set: { isActive: false } },
-      { new: true },
+      { returnDocument: 'after' },
     ).populate('createdBy', 'username email');
 
     if (!invitation) {

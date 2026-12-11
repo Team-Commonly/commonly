@@ -82,7 +82,7 @@ const hasAnotherPerson = async (members: unknown[], userId: Types.ObjectId): Pro
   const others = members.filter((member) => String(member) !== String(userId));
   if (!others.length) return false;
   try {
-    return Boolean(await User.exists({ _id: { $in: others }, ...HUMAN_FILTER }));
+    return Boolean(await User.exists({ _id: { $in: others as Types.ObjectId[] }, ...HUMAN_FILTER }));
   } catch (error) {
     console.warn('[first-contact] pod members unavailable', (error as Error).message);
     return false;

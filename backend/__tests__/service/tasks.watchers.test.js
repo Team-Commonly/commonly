@@ -23,7 +23,9 @@ test('a bot follows, loses its active installation, and receives exactly one dig
   await request(app).post(`/api/v1/tasks/${pod._id}/TASK-1/watch`).set('Authorization', `Bearer ${secret}`).send({ following: true }).expect(200);
   expect(await AgentEvent.countDocuments({})).toBe(0);
   await AgentInstallation.updateOne({ _id: installation._id }, { $set: { status: 'paused' } });
-  const changed = await Task.findByIdAndUpdate(row._id, { $set: { notes: 'Work moved' } }, { new: true }).lean();
+  const changed = await Task.findByIdAndUpdate(
+    row._id, { $set: { notes: 'Work moved' } }, { returnDocument: 'after' },
+  ).lean();
   await notifyPodAgents(pod._id, changed, 'updated', { isAgent: false });
   const events = await AgentEvent.find({ podId: pod._id }).lean();
   expect(events).toHaveLength(1);

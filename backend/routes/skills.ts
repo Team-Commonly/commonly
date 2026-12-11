@@ -308,7 +308,9 @@ router.delete('/pods/:podId/imported', importedSkillsWriteLimit, auth, async (re
     await refuseIfPodClosed(podId);
     // F724: archiving is a write too, so the caller joins the asset's writers.
     const archived = { $set: { status: 'archived' }, ...(userId ? { $addToSet: { writers: userId } } : {}) };
-    const asset = await PodAsset.findOneAndUpdate({ podId, type: 'skill', status: 'active', 'metadata.skillKey': skillKey }, archived, { new: true }) as { _id: unknown } | null;
+    const asset = await PodAsset.findOneAndUpdate(
+      { podId, type: 'skill', status: 'active', 'metadata.skillKey': skillKey }, archived, { returnDocument: 'after' },
+    ) as { _id: unknown } | null;
     if (!asset) return res.status(404).json({ error: 'Skill not found' });
     return res.json({ success: true, assetId: asset._id });
   } catch (error) {
@@ -391,7 +393,7 @@ router.post('/:skillId/rating', auth, async (req: AuthReq, res: Res) => {
     const doc = await SkillRating.findOneAndUpdate(
       { skillId, userId },
       { $set: { rating, comment } },
-      { new: true, upsert: true, setDefaultsOnInsert: true },
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
     );
     return res.status(200).json({ rating: doc });
   } catch (error) {

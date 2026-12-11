@@ -199,7 +199,7 @@ exports.updateProfile = async (req: any, res: any) => {
     const user = await User.findByIdAndUpdate(
       req.user.id,
       { $set: userFields },
-      { new: true },
+      { returnDocument: 'after' },
     ).select('-password');
     if (!user) return res.status(404).json({ msg: 'User not found' });
     const synced = await AgentIdentityService.syncUserToPostgreSQL(user);
@@ -263,7 +263,7 @@ exports.updateUsername = async (req: any, res: any) => {
           $set: { username: requestedUsername },
           $addToSet: { previousUsernames: currentUsername.toLowerCase() },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).select('-password');
     } catch (error: any) {
       if (error?.code === 11000) {

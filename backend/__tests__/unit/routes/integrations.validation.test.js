@@ -201,7 +201,7 @@ describe('integration manifest validation', () => {
     const [selector, update, options] = Integration.findByIdAndUpdate.mock.calls[0];
     expect(selector.toHexString()).toBe(INTEGRATION_ID);
     expect(update).toEqual(expect.objectContaining({ status: 'connected' }));
-    expect(options).toEqual({ new: true });
+    expect(options).toEqual({ returnDocument: 'after' });
   });
 
   it('rejects discord creation when required fields are missing', async () => {

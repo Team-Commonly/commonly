@@ -97,7 +97,7 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
       .select('-tokenHash')
       .sort({ createdAt: -1 })
       .lean();
-    const machineIds = [...new Set(rows.map((row) => row.machineId).filter(Boolean))];
+    const machineIds = [...new Set(rows.map((row) => row.machineId).filter((id): id is string => Boolean(id)))];
     const machines = machineIds.length
       ? await Machine.find({ machineId: { $in: machineIds } }).select('machineId name').lean()
       : [];

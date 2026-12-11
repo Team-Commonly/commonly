@@ -364,7 +364,9 @@ router.put('/:agentName/:instanceId?/avatar', authMiddleware, async (req: any, r
       }
     }
 
-    const user = await User.findOneAndUpdate(identity, { $set: { profilePicture: avatar } }, { new: true });
+    const user = await User.findOneAndUpdate(
+      identity, { $set: { profilePicture: avatar } }, { returnDocument: 'after' },
+    );
     if (!user) {
       res.status(404).json({ error: 'Not found' });
       return;

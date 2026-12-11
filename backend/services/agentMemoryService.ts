@@ -286,7 +286,7 @@ export async function appendLongTermMemory(
         },
       },
     ] as any,
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after', updatePipeline: true },
   );
 
   return true;
@@ -835,7 +835,7 @@ export async function appendSystemExchange(
         instanceId,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true },
   ).select({ revision: 1 }).lean<{ revision?: number } | null>();
 
   return { revision: updated?.revision ?? 1 };
@@ -954,7 +954,7 @@ export async function appendCycle(
     ...(podId && typeof podId === 'string' ? { podId } : {}),
   };
 
-  // `new: false` on purpose — the PRE-image is the only thing that separates
+  // returnDocument 'before' on purpose — the PRE-image is the only thing that separates
   // "just reached the cap" from "evicted at the cap". Both leave the array at
   // exactly CYCLE_ENTRY_CAP afterwards, so a post-image can't tell them apart.
   // Projected down to each entry's `ts` so this costs a count, not 20KB of
@@ -977,7 +977,7 @@ export async function appendCycle(
     },
     {
       upsert: true,
-      new: false,
+      returnDocument: 'before',
       setDefaultsOnInsert: true,
       runValidators: true,
       projection: { 'sections.cycles.entries.ts': 1 },

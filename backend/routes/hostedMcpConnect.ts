@@ -377,7 +377,7 @@ const startConnect = async (req: AuthedRequest, res: Response) => {
         'config.entryId': entry.id,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
 
   // Scoped to THIS entry's callback, so it is not sent to any other route, and
@@ -600,7 +600,7 @@ const finishCallback = async (req: Request, res: Response, flow: CallbackFlow) =
       'config.pendingAuth.expiresAt': { $gt: now },
     },
     { $unset: { 'config.pendingAuth': 1 } },
-    { new: false },
+    { returnDocument: 'before' },
   );
   if (!consumed || !codeVerifier) {
     // A second delivery of the same state, or two tabs finishing at once.
@@ -800,7 +800,7 @@ const finishCallback = async (req: Request, res: Response, flow: CallbackFlow) =
     // The row BEFORE this write: the lease it replaced may belong to a refresh
     // of the previous pair that is still calling the vendor, and its puts are
     // upserts no row write fences. That lease is handed back, not dropped.
-    { new: false },
+    { returnDocument: 'before' },
   );
   if (!retired) {
     // The vendor has already issued this grant, and nothing will store it. When
@@ -883,7 +883,7 @@ const finishCallback = async (req: Request, res: Response, flow: CallbackFlow) =
         errorMessage: null,
       },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!published) {
     // A removal moved the generation while the pair was being stored. Only
@@ -981,7 +981,7 @@ router.get('/:entryId/callback', callbackRateLimit, async (req: Request, res: Re
             },
             $unset: { 'config.pendingAuth': 1 },
           },
-          { new: true },
+          { returnDocument: 'after' },
         );
       } catch {
         // A failed recovery write still must not strand the browser or reject

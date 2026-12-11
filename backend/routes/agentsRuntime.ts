@@ -3682,7 +3682,7 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
       await AgentMemory.findOneAndUpdate(
         { agentName, instanceId },
         { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
     }
     console.log('[agent-memory PUT]', {
@@ -3852,7 +3852,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     await AgentMemory.findOneAndUpdate(
       { agentName, instanceId },
       { $set: update },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     console.log('[agent-memory SYNC]', {

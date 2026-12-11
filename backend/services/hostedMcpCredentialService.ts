@@ -46,6 +46,7 @@
  * returning late can no longer overwrite its successor.
  */
 
+import { Types } from 'mongoose';
 import Integration from '../models/Integration';
 import { HOSTED_MCP_ENTRIES, findHostedMcpEntry } from '../integrations/hostedMcp/entries';
 import type { HostedMcpEntry, HostedMcpOAuthEntry } from './hostedMcpEntryService';
@@ -185,7 +186,7 @@ export const defaultRowDeps = (): CredentialDeps['row'] => ({
   findById: (id) => Integration.findById(id).lean() as unknown as Promise<HostedMcpRow | null>,
   bumpGeneration: (id, from, now, authority, publishedAuthority) => Integration.findOneAndUpdate(
     {
-      _id: id,
+      _id: id as Types.ObjectId,
       status: 'connected',
       'config.refreshGeneration': from,
       // /start advances authGeneration before the new callback has published
@@ -213,19 +214,19 @@ export const defaultRowDeps = (): CredentialDeps['row'] => ({
       $inc: { 'config.refreshGeneration': 1 },
       $set: { 'config.refreshingUntil': new Date(now.getTime() + REFRESH_LEASE_MS) },
     },
-    { new: false },
+    { returnDocument: 'before' },
   ).lean() as unknown as Promise<HostedMcpRow | null>,
   commit: async (id, generation, fields, authority, publishedAuthority) => {
     const updated = await Integration.findOneAndUpdate(
-      { _id: id, 'config.refreshGeneration': generation, ...refreshAuthorityFilter(authority, publishedAuthority) },
+      { _id: id as Types.ObjectId, 'config.refreshGeneration': generation, ...refreshAuthorityFilter(authority, publishedAuthority) },
       { $set: fields },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return updated !== null;
   },
   markError: async (id, generation, message, authority, publishedAuthority) => {
     await Integration.findOneAndUpdate(
-      { _id: id, 'config.refreshGeneration': generation, ...refreshAuthorityFilter(authority, publishedAuthority) },
+      { _id: id as Types.ObjectId, 'config.refreshGeneration': generation, ...refreshAuthorityFilter(authority, publishedAuthority) },
       {
         $set: {
           status: 'error',
@@ -237,7 +238,7 @@ export const defaultRowDeps = (): CredentialDeps['row'] => ({
           'config.refreshingUntil': null,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
   },
 });
@@ -338,9 +339,9 @@ const defaultDeps = (): CredentialDeps => ({
       ? { 'config.clientId': recordedClientId }
       : { 'config.clientId': { $in: [null, ''] } };
     await Integration.findOneAndUpdate(
-      { _id: id, status: 'connected', ...clientIdFilter },
+      { _id: id as Types.ObjectId, status: 'connected', ...clientIdFilter },
       { $set: { status: 'error', errorMessage: message, errorMessageUserFacing: true } },
-      { new: true },
+      { returnDocument: 'after' },
     );
   },
   refreshAtVendor: (input) => refreshTokenAtVendor(input),

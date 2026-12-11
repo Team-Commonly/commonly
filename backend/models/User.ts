@@ -696,11 +696,10 @@ userSchema.index(
   },
 );
 
-userSchema.pre<IUser>('save', async function (next) {
-  if (!this.isModified('password') || !this.password) return next();
+userSchema.pre<IUser>('save', async function () {
+  if (!this.isModified('password') || !this.password) return;
   if (!this.isNew) this.tokenVersion = (this.tokenVersion || 0) + 1;
   this.password = await bcrypt.hash(this.password, 10);
-  next();
 });
 
 userSchema.methods.comparePassword = async function (password: string): Promise<boolean> {
@@ -754,7 +753,7 @@ userSchema.statics.mintApiTokenIfAbsent = async function (
   const { token, fields } = freshApiToken();
   const { apiTokenIssuedBy, ...rest } = extra;
   const result = await this.updateOne(
-    { _id: userId, apiTokenHash: { $not: { $type: 'string' } }, apiToken: { $not: { $type: 'string' } } },
+    { _id: userId as Types.ObjectId, apiTokenHash: { $not: { $type: 'string' } }, apiToken: { $not: { $type: 'string' } } },
     {
       $set: { ...rest, ...fields, ...(apiTokenIssuedBy ? { apiTokenIssuedBy } : {}) },
       $unset: { apiToken: 1, ...(apiTokenIssuedBy ? {} : { apiTokenIssuedBy: 1 }) },
@@ -774,7 +773,7 @@ userSchema.statics.rotateApiTokenIfUnchanged = async function (
   const { token, fields } = freshApiToken();
   const { apiTokenIssuedBy, ...rest } = extra;
   const result = await this.updateOne(
-    { _id: userId, apiTokenHash: expectedHash ? { $eq: expectedHash } : { $not: { $type: 'string' } } },
+    { _id: userId as Types.ObjectId, apiTokenHash: expectedHash ? { $eq: expectedHash } : { $not: { $type: 'string' } } },
     {
       $set: { ...rest, ...fields, ...(apiTokenIssuedBy ? { apiTokenIssuedBy } : {}) },
       // A scope edit's marker names the old token, so it goes with it.

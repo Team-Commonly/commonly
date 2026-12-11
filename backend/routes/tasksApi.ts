@@ -174,7 +174,7 @@ const updateTaskWithRevisionSnapshot = async (
         ...('claimedBy' in filter ? {} : { claimedBy: current.claimedBy ?? null }),
       },
       { ...update, $set: { ...(update.$set as Record<string, unknown> || {}), updatedAt: writeTime } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     );
     // The revision and ownership predicates bind this snapshot to the write.
     if (task) return { task, previous: current };
@@ -691,7 +691,7 @@ router.post('/:podId', rateLimit({
               },
               $push: { updates: { $each: history } },
             },
-            { new: true, timestamps: false },
+            { returnDocument: 'after', timestamps: false },
           );
           if (!reopened) return res.status(409).json({ error: 'Task changed concurrently; retry' });
           const reopenedObj = reopened.toObject();
@@ -1315,7 +1315,7 @@ router.post('/:podId/:taskId/watch', taskWriteRateLimit(60), auth, async (req: A
     const task = await Task.findOneAndUpdate(
       { podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId },
       following ? { $addToSet: { watchers: userId } } : { $pull: { watchers: userId } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     ).lean();
     if (!task) return res.status(404).json({ error: 'Task not found' });
     // Socket readers see the new follower count. No AgentEvent, attention item,
@@ -1691,7 +1691,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
         ? await Task.findOneAndUpdate(
           { ...taskFilter, updatedAt: { $lt: writeTime } },
           update,
-          { new: false, timestamps: false },
+          { returnDocument: 'before', timestamps: false },
         )
         // eslint-disable-next-line no-await-in-loop
         : await updateTaskWithRevision(taskFilter, update);

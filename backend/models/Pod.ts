@@ -269,11 +269,10 @@ const PodSchema = new Schema<IPod>(
   { timestamps: true },
 );
 
-PodSchema.pre<IPod>('save', function (next) {
+PodSchema.pre<IPod>('save', function () {
   if (this.isNew && !this.members.includes(this.createdBy)) {
     this.members.push(this.createdBy);
   }
-  next();
 });
 
 // `members` is a multikey array, so it cannot express uniqueness of an

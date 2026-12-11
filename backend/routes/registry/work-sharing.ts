@@ -36,7 +36,7 @@ const limiter = rateLimit({
   keyGenerator: (req) => cloudflareIpRateLimitKeyGenerator(req as never),
 });
 
-type PodRow = { _id: unknown; name?: string; type?: string; members?: unknown[] };
+type PodRow = { _id: mongoose.Types.ObjectId; name?: string; type?: string; members?: unknown[] };
 
 const identityOf = (req: express.Request) => {
   const agentName = String(req.params.name || '').trim().toLowerCase();
@@ -179,7 +179,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     }).collation(IDENTITY_COLLATION).sort(OLDEST_FIRST)
       .select('_id installGeneration workSharing workSharingRevision')
       .lean() as {
-        _id: unknown; installGeneration?: number; workSharingRevision?: number;
+        _id: mongoose.Types.ObjectId; installGeneration?: number; workSharingRevision?: number;
         workSharing?: { mode?: string; grantId?: unknown; toAgents?: boolean };
       } | null;
     const pod: (PodRow & Record<string, unknown>) | null = await Pod.findById(podId)
@@ -262,7 +262,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     // the grant as well, so a failure here never shows a withdrawn record.
     const generation = installation.installGeneration;
     const atGeneration = {
-      _id: installation._id, status: 'active', installGeneration: generation ? generation : { $in: [null, 0] },
+      _id: installation._id, status: 'active' as const, installGeneration: generation ? generation : { $in: [null, 0] },
     };
     const current = installation.workSharing;
     // After the consent write, so nothing that can fail runs before it: a
@@ -293,7 +293,7 @@ router.put('/agents/:name/work-sharing/pods/:podId', limiter, auth, async (
     }, {
       $set: { workSharing: { mode, setBy: (req as any).user.id, setAt: new Date(), grantId, toAgents } },
       $inc: { workSharingRevision: 1 },
-    }, { new: false, projection: { workSharing: 1, workSharingRevision: 1 } }).lean() as Promise<Before>;
+    }, { returnDocument: 'before', projection: { workSharing: 1, workSharingRevision: 1 } }).lean() as Promise<Before>;
     let read: { mode?: string; grantId?: unknown; toAgents?: boolean } | undefined = current;
     let grant: unknown = null;
     let before: Before = null;

@@ -112,7 +112,7 @@ const writeRoomRow = async ({
   });
   if (paused) {
     await AgentInstallation.updateOne(
-      { agentName: agentName.toLowerCase(), podId, instanceId },
+      { agentName: agentName.toLowerCase(), podId: podId as Types.ObjectId, instanceId },
       { $set: { status: 'paused' } },
     );
   }
@@ -303,7 +303,7 @@ class DMService {
   static async resolveAgentOwner(agentName: string, podId: unknown, instanceId = 'default'): Promise<unknown | null> {
     const installation = await AgentInstallation.findOne({
       agentName: agentName.toLowerCase(),
-      podId,
+      podId: podId as Types.ObjectId,
       instanceId,
       status: { $in: ['active', 'paused'] },
     }).select('installedBy').lean();
@@ -760,7 +760,7 @@ class DMService {
         const claimed = await Pod.findOneAndUpdate(
           { _id: legacy._id, agentDmPairKey: { $exists: false } },
           { $set: { agentDmPairKey: pairKey } },
-          { new: true },
+          { returnDocument: 'after' },
         );
         if (claimed) return finished(claimed);
       } catch (error) {
@@ -806,7 +806,7 @@ class DMService {
         },
         {
           upsert: true,
-          new: true,
+          returnDocument: 'after',
           includeResultMetadata: true,
           setDefaultsOnInsert: true,
         },

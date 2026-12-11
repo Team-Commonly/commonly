@@ -28,12 +28,11 @@ describe('connectDB', () => {
     else process.env.MONGO_POOL_STATS = saved;
   });
 
-  it('connects using mongoose with provided URI', async () => {
+  it('connects using mongoose with the URI alone', async () => {
     await connectDB();
-    expect(mongoose.connect).toHaveBeenCalledWith(process.env.MONGO_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
-    });
+    // No options: driver 7 refuses the old useNewUrlParser/useUnifiedTopology,
+    // and db.connect.test.js proves the connect against a real server.
+    expect(mongoose.connect.mock.calls).toEqual([[process.env.MONGO_URI]]);
   });
 
   it('exits process when connection fails', async () => {

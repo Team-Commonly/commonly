@@ -59,7 +59,7 @@ const acquireInstallableClaim = async (installableId: string): Promise<string | 
     await SchedulerHeartbeatLease.findOneAndUpdate(
       { _id: installableClaimId(installableId), expiresAt: { $lte: now } },
       { $set: { ownerId, expiresAt: new Date(now.getTime() + INSTALLABLE_CLAIM_MS) } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
     return ownerId;
   } catch (error) {
@@ -77,7 +77,7 @@ const confirmInstallableClaim = async (installableId: string, ownerId: string): 
   const claim = await SchedulerHeartbeatLease.findOneAndUpdate(
     { _id: installableClaimId(installableId), ownerId, expiresAt: { $gt: now } },
     { $set: { expiresAt: new Date(now.getTime() + INSTALLABLE_CLAIM_MS) } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   return Boolean(claim);
 };
@@ -146,7 +146,7 @@ const nextClaimFence = async (): Promise<number> => {
     { key: CLAIM_FENCE_KEY },
     { $inc: { 'value.seq': 1 } },
     // The schema default for `value` would conflict with the $inc on insert.
-    { upsert: true, new: true, setDefaultsOnInsert: false },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: false },
   ).lean();
   let row;
   try {
@@ -535,7 +535,7 @@ const syncToAgentRegistry = async (
   };
 
   if (fence === undefined) {
-    await AgentRegistry.findOneAndUpdate({ agentName }, { $set: arPayload }, { upsert: true, new: true });
+    await AgentRegistry.findOneAndUpdate({ agentName }, { $set: arPayload }, { upsert: true, returnDocument: 'after' });
     return;
   }
   arPayload.claimFence = fence;
@@ -545,7 +545,7 @@ const syncToAgentRegistry = async (
       await AgentRegistry.findOneAndUpdate(
         { agentName, ...notNewerThan(fence) },
         { $set: arPayload },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       return;
     } catch (error) {

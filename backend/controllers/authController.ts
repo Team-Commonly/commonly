@@ -128,7 +128,7 @@ const consumeDbInvitationCode = async (code: any) => {
       $inc: { useCount: 1 },
       $set: { lastUsedAt: now },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
 };
 

@@ -262,7 +262,7 @@ const sweepExpiredSlackBinds = async (now: Date): Promise<number> => {
         $set: { status: 'pending', errorMessage: null },
         $unset: { 'config.pendingBind': 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!claimed) continue;
     await connectorSecrets.revoke(ref);

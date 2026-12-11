@@ -59,7 +59,7 @@ const close = async () => {
   const task = await Task.findOneAndUpdate(
     { podId: POD, taskId: 'TASK-1' },
     { $inc: { grantEpoch: 1 }, $set: { status: 'done' } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   await service.onTaskClosed(task);
 };

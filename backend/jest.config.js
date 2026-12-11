@@ -32,12 +32,21 @@ module.exports = {
   // parallel workers never race the download lock (the CI flake root cause).
   globalSetup: '<rootDir>/__tests__/utils/globalSetup.js',
   transform: {
+    // The MongoDB driver loads `os` with a dynamic import() that Jest's vm context
+    // refuses, so every connection would send a handshake the server rejects.
+    // The transformer rewrites that one line for Jest only; see its header.
+    '/node_modules/mongodb/lib/runtime_adapters\\.js$': '<rootDir>/__tests__/utils/mongodbOsImportTransform.js',
     // The vendored record-v1 closure is ESM (byte-identical to
     // packages/seats/src); ts-jest down-levels it to CommonJS like tsc does.
     '/vendor/seats/.+\\.js$': ['ts-jest', { tsconfig: { allowJs: true, checkJs: false } }],
     '^.+\\.tsx?$': ['ts-jest', { tsconfig: { allowJs: true, checkJs: false } }],
     '^.+\\.jsx?$': 'babel-jest',
   },
+  // Jest's default, with one exception: the driver file the transform above rewrites.
+  transformIgnorePatterns: [
+    '/node_modules/(?!mongodb/lib/runtime_adapters\\.js$)',
+    '\\.pnp\\.[^\\/]+$',
+  ],
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
   collectCoverageFrom: [
     '**/*.{js,ts}',

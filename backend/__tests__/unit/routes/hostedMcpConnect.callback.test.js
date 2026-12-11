@@ -274,7 +274,7 @@ describe('hosted-mcp connect: callback', () => {
           $unset: { 'config.providerRevokedAt': '' },
         },
         // The row before the write, so the lease it displaced can be handed back.
-        { new: false },
+        { returnDocument: 'before' },
       ]);
       // It stopped writing, so it releases its own lease, and only its own.
       const lease = Integration.findOneAndUpdate.mock.calls[1][1].$set['config.refreshingUntil'];

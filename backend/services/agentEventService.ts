@@ -813,7 +813,7 @@ class AgentEventService {
       const held = await SchedulerHeartbeatLease.findOneAndUpdate(
         { _id: NATIVE_RUNNER_LEASE_ID, $or: [{ expiresAt: { $lte: new Date(now) } }, { ownerId: this.runnerId }] },
         { $set: { ownerId: this.runnerId, expiresAt: new Date(now + this.runnerLeaseMs) } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       if (held) this.runnerLeaseUntil = now + window;
     } catch (err) {
@@ -1273,7 +1273,7 @@ class AgentEventService {
       const retired = await AgentEvent.findOneAndUpdate(
         { _id: event._id, status: 'delivered', deliveryNonce: event.deliveryNonce ?? null },
         { $set: { status: 'failed', deliveryNonce: null, error } },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       if (retired) {
         retiredCount += 1;
@@ -1311,7 +1311,7 @@ class AgentEventService {
       const expired = await AgentEvent.findOneAndUpdate(
         { _id: event._id, status: 'pending', updatedAt: event.updatedAt },
         { $set: { status: 'expired', expiredAt: new Date() } },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       if (!expired) continue;
       expiredCount += 1;
@@ -1493,7 +1493,7 @@ class AgentEventService {
       const retired = await AgentEvent.findOneAndUpdate(
         { _id: event._id, status: 'pending', updatedAt: event.updatedAt },
         { $set: { status: 'failed', deliveryNonce: null, error } },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       if (retired) {
         retiredCount += 1;
@@ -1570,7 +1570,7 @@ class AgentEventService {
           _id: event._id, status: 'pending', updatedAt: event.updatedAt, unansweredNoticeAt: null,
         },
         { $set: { unansweredNoticeAt: new Date() } },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       // Marked before the line is tried, so two replicas can't both post. A
       // false return (the agent posted since, or no one waiting) is the line
@@ -1681,7 +1681,7 @@ class AgentEventService {
           deliveredAt: stale.deliveredAt,
         },
         { $set: { deliveredAt: new Date(), deliveryNonce }, $inc: { attempts: 1 } },
-        { new: true },
+        { returnDocument: 'after' },
       ) as EventDoc | null;
       if (!claimed) continue;
       // eslint-disable-next-line no-await-in-loop
@@ -1806,7 +1806,7 @@ class AgentEventService {
     for (const mention of mentions) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
       const retired = await AgentEvent.findOneAndUpdate(
-        { _id: mention._id, status: 'pending' }, closing, { new: true },
+        { _id: mention._id, status: 'pending' }, closing, { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       if (retired) {
         closed += 1;
@@ -1880,7 +1880,7 @@ class AgentEventService {
     const claimed = await AgentEvent.findOneAndUpdate(
       { _id: event._id, status: 'pending' },
       { $set: { status: 'delivered', deliveredAt: new Date(), deliveryNonce }, $inc: { attempts: 1 } },
-      { new: true },
+      { returnDocument: 'after' },
     ) as EventDoc | null;
     if (!claimed) return false;
     // Delivered before (a timed-out drain or a sweep put it back): its turn
@@ -2806,7 +2806,7 @@ class AgentEventService {
               [`payload.coalesced.${MAX_COALESCED - 1}`]: { $exists: false },
             },
             { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },
-            { new: true },
+            { returnDocument: 'after' },
           ).lean() as EventDoc | null;
           if (joined) {
             this.logEventLifecycle('coalesced', {
@@ -3279,7 +3279,7 @@ class AgentEventService {
       // a variable nothing wrote — structurally unable to fire.
       //
       // `attempts` therefore counts DELIVERIES, not lifecycle transitions:
-      // first claim is 1, a requeued redelivery is 2. `{new: true}` means the
+      // first claim is 1, a requeued redelivery is 2. returnDocument 'after' means the
       // value the driver receives in the payload is the post-increment one.
       const updated = await AgentEvent.findOneAndUpdate(
         // Queued for the runner lease holder since the read above: not ours.
@@ -3298,7 +3298,7 @@ class AgentEventService {
           // attachments against the poison-event attempt cap would lose it.
           ...(index < wakeCandidates.length ? { $inc: { attempts: 1 } } : {}),
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean() as EventDoc | null;
       if (updated) claimed.push(updated);
     }
@@ -3499,7 +3499,7 @@ class AgentEventService {
         // meaning "deliveries plus terminal transitions" — a number no driver
         // can use for the ADR-004 dedup it is obliged to perform.
       },
-      { new: true },
+      { returnDocument: 'after' },
     ) as EventDoc | null;
 
     const consumedDigest = !normalizedDelivery
@@ -3643,7 +3643,7 @@ class AgentEventService {
           },
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ) as Promise<EventDoc | null>;
   }
 
@@ -3673,7 +3673,7 @@ class AgentEventService {
       // No $inc — see acknowledge(). `attempts` is a delivery counter owned by
       // the claim in list(); a terminal transition must not inflate it.
       { $set: { status: 'failed', error: errorMessage, deliveryNonce: null } },
-      { new: true },
+      { returnDocument: 'after' },
     ) as EventDoc | null;
 
     this.logEventLifecycle('failed', {

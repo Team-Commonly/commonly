@@ -289,7 +289,7 @@ describe('admin users routes', () => {
 
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: '000000000000000000000002', accountDeletionRequestedAt: { $exists: false } },
-      { $set: { role: 'admin' } }, { new: true },
+      { $set: { role: 'admin' } }, { returnDocument: 'after' },
     );
     expect(target.save).not.toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith(
@@ -357,7 +357,7 @@ describe('admin users routes', () => {
     expect(InvitationCode.findByIdAndUpdate).toHaveBeenCalledWith(
       'inv-1',
       { $set: { isActive: false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({

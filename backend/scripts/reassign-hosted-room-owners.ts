@@ -40,7 +40,7 @@ export interface HostedRoomOwnerReport {
 // The one person in a room. An agent-room is 1:1, so anything else can't say whose
 // DM this is. Null then, and when the person's account is gone.
 const roomPerson = async (podId: unknown): Promise<unknown> => {
-  const room = await Pod.findById(podId).select('members').lean<{ members?: unknown[] } | null>();
+  const room = await Pod.findById(podId).select('members').lean<{ members?: mongoose.Types.ObjectId[] } | null>();
   const people = await User.find({ _id: { $in: room?.members || [] }, isBot: { $ne: true } })
     .select('_id').limit(2).lean();
   return people.length === 1 ? people[0]._id : null;

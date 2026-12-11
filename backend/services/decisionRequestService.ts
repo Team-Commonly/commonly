@@ -733,7 +733,7 @@ export const claimRulingLock = async (
   const claimed = await DecisionRequest.findOneAndUpdate(
     claimableFilter(String(decisionId), new Date()),
     { $set: { rulingLock: { token, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (claimed) return { token };
   const current = await DecisionRequest.findById(String(decisionId)).select('status').lean();
@@ -892,7 +892,7 @@ export const chooseDecision = async (
   const claimed = await DecisionRequest.findOneAndUpdate(
     claimableFilter(row._id, new Date()),
     { $set: { rulingLock: { token: lockToken, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!claimed) {
     // A withdraw holds this same lock while it moves its record (ADR-037 §3),
@@ -952,7 +952,7 @@ export const chooseDecision = async (
       },
       $unset: { rulingLock: 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!ruled) {
     // The human reply is durable, but there is no final decision row to turn
@@ -1134,7 +1134,7 @@ export const chooseCardButton = async (
         ...(message.thread_root_id ? { threadRootId: String(message.thread_root_id) } : {}),
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after' },
   ).catch((error: { code?: number }) => {
     // The other first click inserted the row between our read and our insert.
     if (error?.code !== 11000) throw error;
@@ -1169,7 +1169,7 @@ export const closeDecision = async (
       $set: { status: 'closed', closedAt: now, ...(opts.closedBy ? { closedBy: opts.closedBy } : {}) },
       $unset: { rulingLock: 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!closed) return false;
   // eslint-disable-next-line global-require

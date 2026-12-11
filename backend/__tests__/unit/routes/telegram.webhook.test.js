@@ -105,7 +105,7 @@ describe('Telegram webhook routes', () => {
       // `new: true` is read back by the confirmation's classification: without
       // it the doc in hand still carries the PRE-bind chat id, and a permanent
       // failure of that confirmation could never undo the bind it just wrote.
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(telegramService.sendMessage).toHaveBeenCalledWith(
       'bot-token',

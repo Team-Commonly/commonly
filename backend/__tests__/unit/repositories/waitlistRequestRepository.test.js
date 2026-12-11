@@ -157,8 +157,8 @@ describe('waitlist request repository (ADR-034 step 2)', () => {
     expect(sql).not.toMatch(/UNIQUE/);
     const indexes = Model.schema.indexes().filter(([keys]) => !('pgPending' in keys));
     expect(indexes).toEqual([
-      [{ email: 1 }, expect.objectContaining({ background: true })],
-      [{ status: 1 }, expect.objectContaining({ background: true })],
+      [{ email: 1 }, expect.anything()],
+      [{ status: 1 }, expect.anything()],
       [{ createdAt: -1 }, expect.anything()],
     ]);
     indexes.forEach(([, options]) => {
@@ -190,7 +190,7 @@ describe('waitlist request repository (ADR-034 step 2)', () => {
       });
       expect(count).toHaveBeenCalledWith(expect.objectContaining({ status: 'invited' }));
       expect(findById).toHaveBeenCalledWith(id);
-      expect(findByIdAndUpdate).toHaveBeenCalledWith(id, { $set: CLOSE }, { new: true });
+      expect(findByIdAndUpdate).toHaveBeenCalledWith(id, { $set: CLOSE }, { returnDocument: 'after' });
       expect(save).toHaveBeenCalled();
       expect((await raw(id)).pgVersion).toBeUndefined();
       expect(mockPg.current.calls).toEqual([]);

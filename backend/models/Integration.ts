@@ -579,7 +579,8 @@ IntegrationSchema.virtual('platformIntegration', {
 // fields.
 IntegrationSchema.set('toJSON', {
   virtuals: true,
-  transform: (_doc: unknown, returned: Record<string, unknown>) => {
+  transform: (_doc: unknown, ret: object) => {
+    const returned = ret as Record<string, unknown>;
     toPublicIntegration(returned);
     return returned;
   },

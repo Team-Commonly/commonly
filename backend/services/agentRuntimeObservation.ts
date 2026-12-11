@@ -95,7 +95,7 @@ export const recordRuntimeObservation = async (req: Request, res: Response): Pro
  * refused.
  */
 const recordWorkReport = async (
-  res: Response, agentUserId: unknown, machineId: unknown, body: Record<string, any>, now: Date,
+  res: Response, agentUserId: mongoose.Types.ObjectId, machineId: unknown, body: Record<string, any>, now: Date,
 ): Promise<Response> => {
   const instanceId = typeof body.instanceId === 'string' && body.instanceId ? body.instanceId : 'default';
   const consent = await workSharingForReport(body.agentName, instanceId, body.podId);
@@ -107,7 +107,8 @@ const recordWorkReport = async (
   const installationId = new mongoose.Types.ObjectId(consent.installationId);
   const { revision } = consent;
   type Work = {
-    podId?: unknown; installationId?: unknown; grantId?: unknown; revision?: unknown; writeId?: unknown;
+    podId?: unknown; installationId?: mongoose.Types.ObjectId; grantId?: mongoose.Types.ObjectId | null; revision?: unknown;
+    writeId?: unknown;
   };
   type Stored = { work?: Work } | null;
   // The stored record is from this installation (so this pod), under another
@@ -153,7 +154,9 @@ const recordWorkReport = async (
         }, '$work', work],
       },
     },
-  }], { upsert: true, new: false, projection: { work: 1 } }).lean() as Promise<Stored>;
+  }], {
+    upsert: true, returnDocument: 'before', projection: { work: 1 }, updatePipeline: true,
+  }).lean() as Promise<Stored>;
   // True when the write landed. A record of another row in this pod that
   // landed after the look below is looked at again.
   const land = async (work: unknown): Promise<boolean> => {

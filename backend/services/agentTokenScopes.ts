@@ -37,7 +37,7 @@ export const tokenScopeMode = (scopes: string[]): 'all' | 'scoped' | 'none' => {
   return Array.from(AGENT_USER_TOKEN_SCOPES).every((scope) => scopes.includes(scope)) ? 'all' : 'scoped';
 };
 
-const HAS_TOKEN = { isBot: true, apiTokenHash: { $type: 'string' } };
+const HAS_TOKEN = { isBot: true, apiTokenHash: { $type: 'string' as const } };
 
 /**
  * Agent user tokens used to be stored with no scopes to mean every scope. No

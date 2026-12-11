@@ -45,7 +45,7 @@ import { STALENESS_EXEMPT_RUNTIME_TYPES } from '../services/agentInstallationCle
 import { identityHoldsRuntimeToken, takeBackInstallation } from '../services/runtimeIdentityOwnership';
 
 type StaleRow = Record<string, unknown> & {
-  _id: unknown;
+  _id: mongoose.Types.ObjectId;
   agentName: string;
   instanceId?: string;
   staleSince?: Date | null;
@@ -73,12 +73,12 @@ export type ReviveNativeInstallationsResult = {
 };
 
 const staleFilter = () => ({
-  status: 'stale',
+  status: 'stale' as const,
   'config.runtime.runtimeType': { $in: STALENESS_EXEMPT_RUNTIME_TYPES },
 });
 
 const preRuntimeFilter = () => ({
-  status: 'stale',
+  status: 'stale' as const,
   'config.runtime.runtimeType': { $exists: false },
 });
 
@@ -143,8 +143,8 @@ export const reviveNativeInstallations = async (
 ): Promise<ReviveNativeInstallationsResult> => {
   const apply = options.apply === true;
   // Whole rows: the take-back below restores them as they stood.
-  const staleTypedRows = await AgentInstallation.find(staleFilter()).lean() as StaleRow[];
-  const preRuntimeRows = await AgentInstallation.find(preRuntimeFilter()).lean() as StaleRow[];
+  const staleTypedRows = await AgentInstallation.find(staleFilter()).lean<StaleRow[]>();
+  const preRuntimeRows = await AgentInstallation.find(preRuntimeFilter()).lean<StaleRow[]>();
 
   // Resolve each pre-runtime agent against its registry declaration once.
   const agentNames = Array.from(new Set(preRuntimeRows.map((row) => String(row.agentName || '').toLowerCase())));
@@ -192,7 +192,7 @@ export const reviveNativeInstallations = async (
   if (apply && eligibleRows.length) {
     // One update per declared runtime, so a future second exempt runtime
     // backfills its own name rather than the first one in the list.
-    const byRuntime = new Map<string, unknown[]>();
+    const byRuntime = new Map<string, mongoose.Types.ObjectId[]>();
     for (const row of eligibleRows) {
       const runtime = declaredByAgent.get(String(row.agentName || '').toLowerCase()) as string;
       byRuntime.set(runtime, [...(byRuntime.get(runtime) || []), row._id]);

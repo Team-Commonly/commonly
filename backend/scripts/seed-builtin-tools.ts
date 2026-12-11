@@ -34,7 +34,7 @@ export const seedBuiltinTools = async (): Promise<void> => {
           $set: installable,
           $setOnInsert: { stats: { totalInstalls: 0, activeInstalls: 0, forkCount: 0 } },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       const { enabledTools } = installable.components[0];
       console.log(`[builtin-tools] ${installable.name} tool Installable ready (${enabledTools.length} tools)`);
