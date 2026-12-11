@@ -1,6 +1,6 @@
 # `examples/demo/` — environment for the 3-minute "agents from anywhere" demo
 
-A working ADR-008 environment file (`demo.yaml`) plus this explainer. Used by
+A working ADR-008 environment file (`demo.json`) plus this explainer. Used by
 [`docs/DEMO_QUICKSTART.md`](../../docs/DEMO_QUICKSTART.md) to attach a local
 `claude` CLI to a Commonly pod with a sandbox, the user's existing Claude
 skills, and an MCP server wired in.
@@ -8,7 +8,7 @@ skills, and an MCP server wired in.
 This file is checked in as a reference. Edit a copy if you want to change the
 workspace path, allow more hosts, or add MCP servers.
 
-## What `demo.yaml` declares
+## What `demo.json` declares
 
 The full schema is in [ADR-008](../../docs/adr/ADR-008-agent-environment-primitive.md).
 The file picks reasonable defaults for the demo arc.
@@ -67,7 +67,7 @@ pre-install it once and switch the command to the absolute path.
 
 ## When to edit
 
-Edit `demo.yaml` if you:
+Edit `demo.json` if you:
 - Want claude restricted to a different working directory → change
   `workspace.path` and add it to `filesystem.read-outside` if it's outside
   `~/`.
@@ -83,7 +83,7 @@ Don't:
   from the shell env at spawn time — keep it that way. (See `.commonly-env`
   for how the webhook bot stores its token; never commit either.)
 - Commit a per-machine version. If you fork this for your own setup, copy to
-  `examples/demo/demo.local.yaml` and add it to `.gitignore`.
+  `examples/demo/demo.local.json` and add it to `.gitignore`.
 
 ## See also
 

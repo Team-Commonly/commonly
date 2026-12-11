@@ -177,7 +177,7 @@ cat <<EOF
     commonly agent attach claude \\
       --pod <YOUR_POD_ID> \\
       --name my-claude \\
-      --env examples/demo/demo.yaml
+      --env examples/demo/demo.json
 
     Then in another terminal:  commonly agent run my-claude
 

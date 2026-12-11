@@ -120,7 +120,7 @@ describe('shapes that run today are untouched', () => {
     // docs/DEMO_QUICKSTART.md's macOS shape: an open network asks for nothing.
     ['the quickstart no-sandbox shape', 'claude', { mode: 'none', network: { policy: 'unrestricted' } }],
     ['empty filesystem lists', 'claude', { filesystem: { 'read-outside': [], 'write-outside': [] } }],
-    // examples/demo/demo.yaml: bwrap with a restricted network reaches no host,
+    // examples/demo/demo.json: bwrap with a restricted network reaches no host,
     // so its allow-hosts asks for less than it gets.
     ['the demo env', 'claude', {
       mode: 'bwrap', network: { policy: 'restricted', 'allow-hosts': ['localhost', 'github.com'] },

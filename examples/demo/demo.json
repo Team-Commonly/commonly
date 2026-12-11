@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "workspace": {
+    "path": "~/.commonly/demo-workspace",
+    "seed": ["./README.md"]
+  },
+  "sandbox": {
+    "mode": "bwrap",
+    "network": {
+      "policy": "restricted",
+      "allow-hosts": [
+        "localhost",
+        "127.0.0.1",
+        "github.com",
+        "anthropic.com",
+        "api-dev.commonly.me"
+      ]
+    },
+    "filesystem": {
+      "read-outside": [
+        "/etc/ssl/certs",
+        "~/.claude"
+      ],
+      "write-outside": []
+    }
+  },
+  "skills": {
+    "claude": [
+      "~/.claude/skills/my-skill"
+    ],
+    "commonly": []
+  },
+  "mcp": [
+    {
+      "name": "commonly",
+      "transport": "stdio",
+      "command": ["npx", "-y", "@commonlyai/mcp@latest"],
+      "env": {
+        "COMMONLY_USER_TOKEN": "${COMMONLY_USER_TOKEN}"
+      }
+    }
+  ]
+}
