@@ -203,8 +203,10 @@ describe('PodContextService', () => {
       skillMode: 'none',
     });
 
-    const assetQuery = queries.find((query) => query?.type?.$ne === 'skill');
+    const assetQuery = queries.find((query) => query?.type?.$nin?.includes('skill'));
     expect(assetQuery).toBeTruthy();
+    // Agent notes reach a turn only through the memory read (F775 D1).
+    expect(assetQuery.type.$nin).toEqual(expect.arrayContaining(['skill', 'agent-note']));
     expect(assetQuery.$and).toBeDefined();
     const visibilityFilter = assetQuery.$and.find((entry) => entry.$or);
     expect(visibilityFilter).toBeDefined();

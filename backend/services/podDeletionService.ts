@@ -17,6 +17,7 @@ const AgentEvent = require('../models/AgentEvent');
 const AgentRun = require('../models/AgentRun');
 const ApprovalAction = require('../models/ApprovalAction');
 const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
+const AgentMemory = require('../models/AgentMemory');
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
@@ -534,6 +535,45 @@ const keyedToPod = (part: string, model: any, filter = byPodId): Part => ({
   part, run: (podId, copy) => removeRows(part, model, filter(podId), copy),
 });
 
+/**
+ * F775: what agents kept about this pod on their own memory record: the
+ * cycles they logged in it and the exchanges recorded there. Entries, not
+ * rows: pulled from each agent's record. With a copy, each record's matching
+ * entries are handed over first, and only those exact entries are pulled, so
+ * one added meanwhile waits for the next pass.
+ */
+const AGENT_MEMORY_IN_POD: Part = {
+  part: 'AgentMemory',
+  run: async (podId, copy) => {
+    const id = String(podId);
+    const inPod = { 'sections.cycles.entries': { podId: id }, 'sections.system_exchanges.entries': { surfacePodId: id } };
+    const filter = { $or: [{ 'sections.cycles.entries.podId': id }, { 'sections.system_exchanges.entries.surfacePodId': id }] };
+    if (!copy) return (await AgentMemory.updateMany(filter, { $pull: inPod }))?.modifiedCount ?? 0;
+    const docs = await AgentMemory.collection.find(filter, {
+      projection: { agentName: 1, instanceId: 1, 'sections.cycles.entries': 1, 'sections.system_exchanges.entries': 1 },
+    }).toArray() as Array<Record<string, any>>;
+    let pulled = 0;
+    for (const doc of docs) {
+      const cycles = (doc.sections?.cycles?.entries || []).filter((entry: any) => entry?.podId === id);
+      const exchanges = (doc.sections?.system_exchanges?.entries || []).filter((entry: any) => entry?.surfacePodId === id);
+      if (!cycles.length && !exchanges.length) continue; // eslint-disable-line no-continue
+      // eslint-disable-next-line no-await-in-loop
+      await copy('AgentMemory', [{
+        _id: doc._id, agentName: doc.agentName, instanceId: doc.instanceId, cycles, systemExchanges: exchanges,
+      }]);
+      // eslint-disable-next-line no-await-in-loop
+      const result = await AgentMemory.collection.updateOne({ _id: doc._id }, {
+        $pull: {
+          'sections.cycles.entries': { $in: cycles },
+          'sections.system_exchanges.entries': { $in: exchanges },
+        },
+      });
+      pulled += result.modifiedCount ? cycles.length + exchanges.length : 0;
+    }
+    return pulled;
+  },
+};
+
 // The pod's other rows, removed side by side: one failing doesn't stop the rest.
 const CASCADE_PARTS: Part[] = [
   keyedToPod('Post', Post),
@@ -571,6 +611,7 @@ const CASCADE_PARTS: Part[] = [
     },
   },
   { part: 'File', run: removeUploads },
+  AGENT_MEMORY_IN_POD,
 ];
 
 // `withLeftovers` (account deletion's solo pods): the rows keyed to a pod that a

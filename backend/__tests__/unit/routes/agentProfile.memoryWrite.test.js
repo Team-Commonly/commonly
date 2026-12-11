@@ -14,7 +14,8 @@ jest.mock('../../../models/AgentMemory', () => ({
   findOne: jest.fn(),
 }));
 jest.mock('../../../models/AgentRun', () => ({ find: jest.fn() }));
-jest.mock('../../../models/PodAsset', () => ({ find: jest.fn() }));
+// F775: the public count adds the agent's pod notes.
+jest.mock('../../../models/PodAsset', () => ({ find: jest.fn(), countDocuments: async () => 0 }));
 jest.mock('../../../models/pg/Message', () => ({}));
 // #1336 added AgentProfile + a .sort() on the installation chain; this
 // suite's mocks predate both (main went red on merge — the author updated

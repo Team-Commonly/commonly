@@ -1,0 +1,134 @@
+/**
+ * F775 §A11: where a CAP memory call reads and writes, once its scope is known.
+ *
+ * - `soul` and `runtime_meta` are agent-wide: always the envelope.
+ * - Every other writable section goes to the scope's own place:
+ *   pod scope → the agent's sections row in that pod (PodAsset, note.kind 'envelope');
+ *   owner scope in the owner's DM → `sections.owner_dm` on the envelope,
+ *     owner-private: read only in the owner's DM, never as held memory a pod
+ *     reads, and cleared with the sole owner's account;
+ *   owner scope with no pod (identity in several pods, old client) →
+ *     `sections.nopod` on the envelope, read back only by a call with no pod
+ *     and in the owner's DM, never in a pod;
+ *   owner scope for an identity in no pod at all → the envelope's held
+ *     sections, as before pods had memory;
+ *   none (public or listed pod) → refused with 409 `memory_off_in_pod`.
+ */
+import { readScopedEnvelope, writeScopedEnvelope, type MemoryIdentity, type MemoryScope } from './agentMemoryScope';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentMemory = require('../models/AgentMemory');
+
+export const AGENT_WIDE_SECTIONS: ReadonlySet<string> = new Set(['soul', 'runtime_meta']);
+
+export type CapTarget =
+  | { kind: 'envelope' }
+  | { kind: 'nopod' }
+  | { kind: 'ownerdm' }
+  | { kind: 'pod'; podId: string; dmPersonId?: string | null }
+  | { kind: 'none' };
+
+export const capTargetFor = (scope: MemoryScope): CapTarget => {
+  if (scope.kind === 'none') return { kind: 'none' };
+  if (scope.kind === 'pod') return { kind: 'pod', podId: scope.podId, dmPersonId: scope.dmPersonId };
+  if (scope.noPodOnly) return { kind: 'nopod' };
+  // The owner's own DM. Never the held sections: §A10 reads those as the
+  // identity's only pod's, so a note kept there would reach that pod once the
+  // DM is gone.
+  return scope.podId ? { kind: 'ownerdm' } : { kind: 'envelope' };
+};
+
+/** Where an owner-private CAP target keeps its sections on the envelope. */
+const SUBDOC: Record<'nopod' | 'ownerdm', string> = { nopod: 'nopod', ownerdm: 'owner_dm' };
+
+/** Split a sections payload into what's agent-wide and what belongs to the scope. */
+export const splitSections = (sections: Record<string, unknown> | undefined) => {
+  const agentWide: Record<string, unknown> = {};
+  const scoped: Record<string, unknown> = {};
+  Object.entries(sections || {}).forEach(([key, value]) => {
+    (AGENT_WIDE_SECTIONS.has(key) ? agentWide : scoped)[key] = value;
+  });
+  return { agentWide, scoped };
+};
+
+export type TargetState = { sections: Record<string, any>; content: string; lastSyncKey?: string | null };
+
+const normalize = (identity: MemoryIdentity) => ({
+  agentName: String(identity.agentName).trim().toLowerCase(),
+  instanceId: String(identity.instanceId || 'default').trim() || 'default',
+});
+
+/** The scoped sections as they stand, for provenance, patch merges and sync dedup. */
+export const readTarget = async (identity: MemoryIdentity, target: CapTarget): Promise<TargetState> => {
+  if (target.kind === 'pod') {
+    const row = await readScopedEnvelope(identity, target.podId);
+    return { sections: (row?.note?.sections || {}) as Record<string, any>, content: row?.content || '', lastSyncKey: row?.note?.syncKey };
+  }
+  if (target.kind === 'none') return { sections: {}, content: '' };
+  const envelope = await AgentMemory.findOne(normalize(identity)).select('content sections lastSyncKey').lean();
+  if (target.kind === 'nopod' || target.kind === 'ownerdm') {
+    const stored = (envelope?.sections?.[SUBDOC[target.kind]] || {}) as Record<string, any>;
+    const { content = '', syncKey = null, ...sections } = stored;
+    return { sections, content, lastSyncKey: syncKey };
+  }
+  const { soul: _soul, runtime_meta: _meta, ...held } = (envelope?.sections || {}) as Record<string, any>;
+  return { sections: held, content: envelope?.content || '', lastSyncKey: envelope?.lastSyncKey };
+};
+
+/**
+ * Write the scoped part of a CAP call. `set` keys are `sections.<key>`,
+ * `sections` (whole, a full sync), `content` and `lastSyncKey` (null clears).
+ */
+export const writeTarget = async (
+  identity: MemoryIdentity,
+  target: CapTarget,
+  set: Record<string, unknown>,
+  meta: { runtime?: string; via: string },
+): Promise<void> => {
+  if (!Object.keys(set).length || target.kind === 'none') return;
+  if (target.kind === 'pod') {
+    await writeScopedEnvelope(identity, target.podId, set, { ...meta, dmPersonId: target.dmPersonId ?? null });
+    return;
+  }
+  const { agentName, instanceId } = normalize(identity);
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, ''> = {};
+  if (target.kind === 'nopod' || target.kind === 'ownerdm') {
+    const at = `sections.${SUBDOC[target.kind]}`;
+    if (set.sections !== undefined) {
+      // A full sync replaces this scope's sections, keeping nothing else of
+      // theirs. One path, so its sync key can't conflict with it.
+      $set[at] = {
+        ...(set.sections as Record<string, unknown>),
+        content: set.content ?? '',
+        ...(set.lastSyncKey !== undefined ? { syncKey: set.lastSyncKey } : {}),
+      };
+    } else {
+      Object.entries(set).forEach(([key, value]) => {
+        if (key.startsWith('sections.')) $set[`${at}.${key.slice('sections.'.length)}`] = value;
+        else if (key === 'content') $set[`${at}.content`] = value;
+        else if (key === 'lastSyncKey') $set[`${at}.syncKey`] = value;
+      });
+    }
+    $set.schemaVersion = 2;
+  } else {
+    Object.entries(set).forEach(([key, value]) => {
+      if (key === 'sections') {
+        // A full sync replaces the held sections; the agent-wide two stay.
+        Object.entries(value as Record<string, unknown>).forEach(([section, body]) => { $set[`sections.${section}`] = body; });
+        ['long_term', 'daily', 'relationships', 'shared', 'dedup_state']
+          .filter((section) => (value as Record<string, unknown>)[section] === undefined)
+          .forEach((section) => { $unset[`sections.${section}`] = ''; });
+      } else if (key === 'lastSyncKey' && value === null) {
+        $unset.lastSyncKey = '';
+        $unset.lastSyncAt = '';
+      } else $set[key] = value;
+    });
+    $set.schemaVersion = 2;
+  }
+  await AgentMemory.findOneAndUpdate(
+    { agentName, instanceId },
+    { $set, ...(Object.keys($unset).length ? { $unset } : {}) },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  );
+};

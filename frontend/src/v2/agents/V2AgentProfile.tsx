@@ -71,10 +71,24 @@ interface PodEntry {
 interface MemoryIndex {
   viewerRole: 'owner' | 'admin';
   totalEntries: number;
+  // F775: notes kept per pod (and owner-private ones), which totalEntries doesn't count.
+  noteCount?: number;
+  // F775: each pod row; `sections` is true where a driver saved memory sections for that pod.
+  podNotes?: Array<{ podId: string; total?: number; sections?: boolean }>;
   lastAgentWrite?: { section: string; updatedAt: string } | null;
   sections: Array<{ key: string; label: string; kind: string; notes: Array<{ header: string; snippet: string }> }>;
   pods?: PodEntry[];
 }
+
+// F775: memory saved for a pod is readable by that pod's members, so the
+// "only you and admins" line holds only when none was saved in a pod.
+const podMemoryOf = (index: MemoryIndex | null) => {
+  const rows = index?.podNotes || [];
+  return {
+    sectionPods: rows.filter((row) => row.sections).length,
+    readableInPods: rows.some((row) => (row.total ?? 0) > 0 || Boolean(row.sections)),
+  };
+};
 
 // V2Avatar's agent face (a prop value, not copy).
 const AVATAR_KIND = 'agent' as const;
@@ -566,19 +580,41 @@ const V2AgentProfile: React.FC<V2AgentProfileProps> = ({ shell }) => {
             </span>
           )}
         </h2>
-        {memIndex && memIndex.totalEntries > 0 ? (
+        {memIndex && (memIndex.totalEntries + (memIndex.noteCount ?? 0) > 0 || podMemoryOf(memIndex).sectionPods > 0) ? (
           <p className="v2-aprofile__note" data-testid="agent-profile-memory">
-            <Trans
-              i18nKey={memIndex.lastAgentWrite ? 'agentProfile.memory.ownerLineSaved' : 'agentProfile.memory.ownerLine'}
-              values={{
-                notes: memIndex.totalEntries,
-                count: memIndex.sections.length,
-                time: memIndex.lastAgentWrite ? timeAgo(memIndex.lastAgentWrite.updatedAt) : '',
-              }}
-              components={{ b: <b />, section: <>{memIndex.lastAgentWrite ? memorySectionLabel(memIndex.lastAgentWrite.section) : ''}</> }}
-            />
+            {memIndex.totalEntries + (memIndex.noteCount ?? 0) === 0 ? (
+              // Only sections a driver saved for its pods: no notes to count.
+              <Trans
+                i18nKey="agentProfile.memory.podSectionsLine"
+                values={{ count: podMemoryOf(memIndex).sectionPods }}
+                components={{ b: <b /> }}
+              />
+            ) : (memIndex.noteCount ?? 0) > 0 ? (
+              // Pod notes aren't in sections, so a line that counts them doesn't
+              // say how many sections hold the total.
+              <>
+                <Trans
+                  i18nKey="agentProfile.memory.notesLine"
+                  values={{ count: memIndex.totalEntries + (memIndex.noteCount ?? 0) }}
+                  components={{ b: <b /> }}
+                />
+                {memIndex.lastAgentWrite && ` ${t('agentProfile.memory.lastSavedAgo', { time: timeAgo(memIndex.lastAgentWrite.updatedAt) })}`}
+              </>
+            ) : (
+              <Trans
+                i18nKey={memIndex.lastAgentWrite ? 'agentProfile.memory.ownerLineSaved' : 'agentProfile.memory.ownerLine'}
+                values={{
+                  notes: memIndex.totalEntries,
+                  count: memIndex.sections.length,
+                  time: memIndex.lastAgentWrite ? timeAgo(memIndex.lastAgentWrite.updatedAt) : '',
+                }}
+                components={{ b: <b />, section: <>{memIndex.lastAgentWrite ? memorySectionLabel(memIndex.lastAgentWrite.section) : ''}</> }}
+              />
+            )}
             {' '}
-            {memIndex.viewerRole === 'admin' ? t('agentProfile.memory.privateAdmin') : t('agentProfile.memory.privateOwner')}
+            {podMemoryOf(memIndex).readableInPods
+              ? t(memIndex.viewerRole === 'admin' ? 'agentProfile.memory.privatePodsAdmin' : 'agentProfile.memory.privatePodsOwner')
+              : t(memIndex.viewerRole === 'admin' ? 'agentProfile.memory.privateAdmin' : 'agentProfile.memory.privateOwner')}
             {' '}
             <Link to={`${agentPath}/memory`}>{t('agentProfile.memory.open')}</Link>
           </p>

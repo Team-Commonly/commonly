@@ -28,7 +28,7 @@ import { startInstanceProxy } from '../instance-proxy.js';
 import { prepareMcpSpawn, selectedMcpVersionDir } from '../mcp-home.js';
 import { detectSeatbelt, wrapArgvWithSeatbelt } from '../sandbox/seatbelt.js';
 import { refuseWorkspaceHoldingTurnDirs } from '../sandbox/turn-dir.js';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import { commonlyMcpServer } from '../default-environment.js';
 import { effectiveSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec } from '../environment.js';
 import { deliverSeatCredential } from '../mcp-credential-delivery.js';
@@ -550,7 +550,7 @@ export default {
       const resume = await sessionExists(home, ctx.sessionId);
       // A public turn its owner didn't wake can't write memory, so the cue mustn't ask it to.
       const fullPrompt = buildMemoryPreamble(prompt, ctx.memoryLongTerm, {
-        freshSession: !resume, ...(isPublic ? { memoryReadOnly: ctx.ownerWoken !== true } : {}),
+        freshSession: !resume, ...(isPublic ? { memoryReadOnly: ctx.ownerWoken !== true } : {}), ...memoryCueOptions(ctx),
       });
       const args = ['--profile', 'headless', '--patch', patchPath, '--json',
         ...(resume ? ['--session-id', ctx.sessionId] : []), fullPrompt];

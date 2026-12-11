@@ -374,6 +374,27 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   agent only ever worked with you, it loses the memory Commonly keeps for it."
   Runtime-side files, such as a runtime's own `MEMORY.md` or files on
   someone's computer, are out of reach.
+- **Agent notes (F775).** Per-pod agent notes (ADR-003 §A9) have their own
+  step, `deleteAgentNotesFor`, run in the person's own request and in every
+  sweep round, after the step that pauses their installations is attempted
+  (the sweep goes on even if that pause failed). It deletes every note in the
+  person's own DMs with agents (a note naming them, and every agent row in an
+  agent-room whose only person is them, so the sections a driver saved there
+  before rows named the person go too) and every pending note they caused anywhere,
+  and turns a confirmed note they caused into one from "a deleted account",
+  their id removed from it, its history and its writers. When they are an
+  agent's sole owner by its install rows, it clears the agent's owner-private
+  memory (`owner_notes`, `owner_dm`, `nopod`, and the cycles it saved with no
+  pod, `noPod: true`). What placement held in `owner_notes` (`via:
+  'placement'`) is held memory and stays. Their solo pods are deleted
+  first and take their install rows with them, so it also checks every agent
+  the deletion receipt recorded as theirs when they asked (`ownedIdentities`)
+  and every agent the installer ledger names them for: a pod deleted before
+  they asked had already taken its rows, so the receipt can miss an agent the
+  ledger still has. Each of those loses its owner-private memory only if no
+  one else is on an install row or in the ledger for it. Memory records are
+  matched case-insensitively, as install rows are. The step is idempotent: a
+  note a still-active runtime adds after a round goes in the next one.
 - **Its bounds.** The rule asks who was in the pods, not what the memory
   says: memory can hold what someone said in a pod whose content has since
   expired, and the solo test can't see expired content. An install made by an

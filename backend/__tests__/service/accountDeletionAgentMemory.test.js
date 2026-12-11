@@ -516,4 +516,106 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       .toBe('kept');
     expect(await memoryOf('scout')).toHaveLength(1);
   });
+
+  describe('F775: owner-private notes of an agent that lived only in their own pods', () => {
+    const ownerPrivate = {
+      'sections.owner_notes': { visibility: 'private', entries: [{ id: 'o1', ts: new Date(), content: 'ada private', status: 'current' }] },
+      'sections.owner_dm': { content: 'saved in her dm' },
+      'sections.nopod': { content: 'saved with no pod' },
+    };
+    const expectOwnerPrivateGone = async () => {
+      const [kept] = await memoryOf('scout');
+      // Before the ledger, F722 keeps the record itself; its owner-private notes go anyway.
+      expect(kept).toBeTruthy();
+      expect(kept.sections.owner_notes).toBeUndefined();
+      expect(kept.sections.owner_dm).toBeUndefined();
+      expect(kept.sections.nopod).toBeUndefined();
+    };
+
+    test('go with the account, though deleting the pods removed every install row first', async () => {
+      const { ada, workspace } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // Only the receipt can name scout: the ledger names no identity of hers.
+      await mockPg.query('DELETE FROM agent_installers WHERE user_id = $1', [String(ada._id)]);
+
+      await deleteAccount(ada);
+
+      expect(await Pod.findById(workspace._id)).toBeNull();
+      expect(await AgentInstallation.countDocuments({ agentName: 'scout' })).toBe(0);
+      expect((await AccountDeletion.findById(ada._id).lean()).ownedIdentities)
+        .toEqual([expect.objectContaining({ agentName: 'scout', instanceId: 'default' })]);
+      await expectOwnerPrivateGone();
+    });
+
+    test('a notes step that fails in the request is done by a later sweep round', async () => {
+      const { ada } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // eslint-disable-next-line global-require
+      const notes = require('../../services/agentMemoryAccountDeletion');
+      jest.spyOn(notes, 'deleteAgentNotesFor').mockRejectedValueOnce(new Error('first try fails'));
+      // Only the receipt can name scout: the ledger names no identity of hers.
+      await mockPg.query('DELETE FROM agent_installers WHERE user_id = $1', [String(ada._id)]);
+
+      await deleteOwnAccount(String(ada._id), '', password);
+      expect((await memoryOf('scout'))[0].sections.owner_dm).toBeTruthy();
+      await sweepAccountDeletions();
+
+      await expectOwnerPrivateGone();
+    });
+
+    test('go with the account when their last pod was deleted before they asked, from the installer ledger', async () => {
+      const { ada, workspace } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // The pod goes first, and its install rows with it, so the receipt finds nothing they own.
+      await Pod.deleteOne({ _id: workspace._id });
+      await AgentInstallation.deleteMany({ podId: workspace._id });
+
+      await deleteAccount(ada);
+
+      expect((await AccountDeletion.findById(ada._id).lean()).ownedIdentities).toEqual([]);
+      await expectOwnerPrivateGone();
+    });
+
+    test('a sole owner by install rows loses them though the ledger names someone else, as a DM opener would be', async () => {
+      const ada = await person();
+      const ben = await person();
+      const agent = await bot('scout');
+      // A pod Ben works in too, so it outlives Ada's deletion with her (paused) row in it.
+      const team = await pod(ada, [ada, ben, agent]);
+      await say(team, ben, 'ben was here');
+      await install('scout', team, ada);
+      await memory('scout', cycleIn(team));
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      // A DM room names whoever opened it as installer, so the ledger names Bob; the room and its row are gone.
+      const bob = await person();
+      await recordInstaller('scout', 'default', bob._id, team._id);
+
+      await deleteAccount(ada);
+
+      expect(await Pod.findById(team._id)).not.toBeNull();
+      await expectOwnerPrivateGone();
+    });
+
+    test('an identity someone else has since installed keeps them', async () => {
+      const { ada } = await alone();
+      await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+      await deleteOwnAccount(String(ada._id), '', password);
+      const bob = await person();
+      const bobs = await pod(bob, [bob]);
+      await install('scout', bobs, bob);
+      await AgentMemory.updateOne({ agentName: 'scout' }, { $set: ownerPrivate });
+
+      await sweepAccountDeletions();
+
+      const [kept] = await memoryOf('scout');
+      expect(kept.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['ada private']);
+      expect(kept.sections.owner_dm.content).toBe('saved in her dm');
+      expect(kept.sections.nopod.content).toBe('saved with no pod');
+    });
+  });
 });

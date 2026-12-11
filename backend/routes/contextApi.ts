@@ -15,6 +15,10 @@ const VectorSearchService = require('../services/vectorSearchService');
 // eslint-disable-next-line global-require
 const User = require('../models/User');
 // eslint-disable-next-line global-require
+const PodAssetService = require('../services/podAssetService');
+// eslint-disable-next-line global-require
+const { memberOrAgentFilter, hideNotesUnlessAllowed } = require('../services/podMemorySearchService');
+// eslint-disable-next-line global-require
 const { acquirePod, acquireUserAll, IN_PROGRESS_CODE } = require('../services/indexRebuildGuard');
 
 interface AuthReq {
@@ -208,7 +212,16 @@ router.get('/pods/:podId/assets/:assetId', auth, async (req: AuthReq, res: Res) 
     const pod = await Pod.findById(podId).lean() as { members?: Array<unknown> } | null;
     if (!pod) return res.status(404).json({ error: 'Pod not found' });
     if (!findMembership(pod, userId)) return res.status(403).json({ error: 'Access denied' });
-    const asset = await PodAsset.findOne({ _id: assetId, podId }).lean() as Record<string, unknown> & { _id: { toString: () => string } } | null;
+    // F775 §A8, as the excerpt route reads an asset by id: a bot reads only its
+    // own agent-scoped assets, and an agent's notes are hidden from everyone
+    // while the pod is public or listed (§A1). The bot is named by its agent
+    // name only, as pod memory search names it: one without reads none.
+    const user = userId ? await User.findById(userId).lean() as AuthReq['user'] | null : null;
+    const query = hideNotesUnlessAllowed(PodAssetService.applyVisibilityFilter(
+      { _id: assetId, podId },
+      memberOrAgentFilter(null, user?.isBot ? user : null),
+    ), pod);
+    const asset = await PodAsset.findOne(query).lean() as Record<string, unknown> & { _id: { toString: () => string } } | null;
     if (!asset) return res.status(404).json({ error: 'Asset not found' });
     res.json({ id: asset._id.toString(), title: asset.title, type: asset.type, content: asset.content, tags: asset.tags || [], source: asset.sourceRef, createdAt: asset.createdAt, updatedAt: asset.updatedAt });
   } catch (error) {

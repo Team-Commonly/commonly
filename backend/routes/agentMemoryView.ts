@@ -5,8 +5,9 @@
  * an owner or admin can see what their agent actually remembers.
  *
  * Access:
- *   - admin (role === 'admin') → any agent
  *   - owner (every retained installation belongs to the viewer) → their agent
+ *   - admin (role === 'admin') who isn't its owner → any agent, agent-wide
+ *     memory and counts only, read-only beyond soul
  *   - everyone else → 403
  *
  * Returns snippets, never full raw content — "a fraction of memory". Internal
@@ -42,6 +43,28 @@ const {
   getLastAgentMemoryWrite, BOOKKEEPING_SECTIONS,
   stampSectionsForWrite, decorateSectionsWithProvenance,
 } = require('../services/agentMemoryService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const PodAsset = require('../models/PodAsset');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { podLocalNotesAllowed, labelNotes } = require('../services/agentMemoryScope');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { IDENTITY_COLLATION } = require('../services/agentInstallationIdentity');
+
+// F775 (ADR-003 amendment §A8): what each viewer sees of the agent's notes.
+// Agent-wide memory (soul) for owner and admin. Held memory (written before
+// pods had memory, or with no pod) and owner-private notes for the owner only.
+// A pod's notes for a viewer who is a member of that pod now; counts for every
+// other pod. Only the owner deletes.
+const AGENT_WIDE_VIEW_SECTIONS: ReadonlySet<string> = new Set(['soul']);
+const NOTE_ROW = (agentName: string, instanceId: string) => ({
+  type: 'agent-note',
+  'metadata.scope': 'agent',
+  'metadata.agentName': agentName,
+  'metadata.instanceId': instanceId,
+  'note.status': { $in: ['current', 'pending'] },
+});
+const isMemberOf = (pod: { members?: unknown[] } | undefined, userId: string | undefined): boolean => Boolean(userId)
+  && (pod?.members || []).some((member) => String((member as { _id?: unknown })?._id ?? member) === userId);
 
 interface AuthReq {
   user?: { id?: string };
@@ -99,6 +122,38 @@ const indexMarkdown = (content: string): Array<{ header: string; snippet: string
   return notes.slice(0, 20);
 };
 
+/**
+ * Short excerpts of the sections a CAP driver saved in a pod (F775): the
+ * long-term index lines, then the daily dates, newest first. At most 10.
+ */
+const SECTION_SNIPPETS = 10;
+const sectionSnippetsOf = (row: { content?: string; note?: { sections?: Record<string, any> } } | null): string[] => {
+  const sections = row?.note?.sections || {};
+  const longTerm = typeof sections.long_term?.content === 'string' ? sections.long_term.content : row?.content || '';
+  const lines = indexMarkdown(longTerm).map((note) => (note.snippet ? `${note.header}: ${note.snippet}` : note.header));
+  const days = (Array.isArray(sections.daily) ? sections.daily : [])
+    .map((entry: { date?: unknown }) => String(entry?.date || '')).filter(Boolean).sort().reverse();
+  return [...lines, ...days].slice(0, SECTION_SNIPPETS);
+};
+
+/**
+ * Every entry of an owner-private group (`owner_dm`, `nopod`) as the screen
+ * lists it: long_term (or a v1 content) by its headers, then each daily
+ * entry, the shared section and each relationship. A CAP write there can hold
+ * any writable section, and each must show on the owner's screen.
+ */
+const ownerPrivateEntriesOf = (group: Record<string, any>): Array<{ header: string; snippet: string }> => {
+  const entries = indexMarkdown(String(group.long_term?.content ?? group.content ?? ''));
+  (Array.isArray(group.daily) ? group.daily : []).slice(-12).reverse().forEach((entry: Record<string, unknown>) => {
+    if (entry?.date || entry?.content) entries.push({ header: String(entry.date || ''), snippet: snip(entry.content) });
+  });
+  if (String(group.shared?.content || '').trim()) entries.push({ header: 'Shared', snippet: snip(group.shared.content) });
+  (Array.isArray(group.relationships) ? group.relationships : []).forEach((entry: Record<string, unknown>) => {
+    if (entry?.otherInstanceId || entry?.notes) entries.push({ header: String(entry.otherInstanceId || ''), snippet: snip(entry.notes) });
+  });
+  return entries;
+};
+
 // IP-keyed limiter, FIRST middleware on the router — blunts scraping/enumeration
 // even though the route is auth-gated. Skipped in tests. (CodeQL js/missing-rate-limiting.)
 const memoryRateLimit = rateLimit({
@@ -125,28 +180,32 @@ const memoryOwnerAccess = async (req: AuthReq, res: Res) => {
   const agentName = String(req.params?.agentName || '').trim().toLowerCase();
   const instanceId = String(req.params?.instanceId || 'default').trim() || 'default';
   if (!agentName) { res.status(404).json({ error: 'Not found' }); return null; }
-  const isAdmin = (await User.findById(userId).select('role').lean())?.role === 'admin';
-  if (!isAdmin) {
-    // Memory is one envelope per identity, not per pod installation. A paused
-    // install must not grant access to another installer's active agent memory.
-    const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
-    if (!ownership.owned) {
-      res.status(403).json({ error: 'Forbidden' }); return null;
-    }
+  // Memory is one envelope per identity, not per pod installation. A paused
+  // install must not grant access to another installer's active agent memory.
+  // An admin who owns the agent reads it as its owner; any other admin gets
+  // the admin view (agent-wide memory only).
+  const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
+  if (ownership.owned) return { agentName, instanceId, role: 'owner' } as const;
+  if ((await User.findById(userId).select('role').lean())?.role === 'admin') {
+    return { agentName, instanceId, role: 'admin' } as const;
   }
-  return { agentName, instanceId, role: isAdmin ? 'admin' : 'owner' } as const;
+  res.status(403).json({ error: 'Forbidden' }); return null;
 };
 
 // Full text is limited to the owner's durable document sections. Runtime and
-// dedup bookkeeping stay out of the human editor even for an admin.
+// dedup bookkeeping stay out of the human editor even for an admin. An admin
+// who doesn't own the agent gets agent-wide memory (soul) only: held memory
+// (long_term, shared and the envelope's content) may hold any pod's
+// conversation, and there is no admin bypass (ADR-003 §A8).
 router.get('/:agentName/:instanceId/editable', auth, async (req: AuthReq, res: Res) => {
   try {
     const access = await memoryOwnerAccess(req, res);
     if (!access) return;
-    const { agentName, instanceId } = access;
+    const { agentName, instanceId, role } = access;
+    const visible = EDITABLE_SECTIONS.filter((key) => role === 'owner' || AGENT_WIDE_VIEW_SECTIONS.has(key));
     const record = await AgentMemory.findOne({ agentName, instanceId })
-      .select('content sections.soul sections.long_term sections.shared').lean();
-    const sections = Object.fromEntries(EDITABLE_SECTIONS.map((key) => {
+      .select(role === 'owner' ? 'content sections.soul sections.long_term sections.shared' : 'sections.soul').lean();
+    const sections = Object.fromEntries(visible.map((key) => {
       const section = record?.sections?.[key];
       return [key, { content: section?.content ?? (key === 'long_term' ? record?.content || '' : ''),
         updatedAt: section?.updatedAt || null,
@@ -163,10 +222,13 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
   try {
     const access = await memoryOwnerAccess(req, res);
     if (!access) return;
-    const { agentName, instanceId } = access;
+    const { agentName, instanceId, role } = access;
     const identity = { agentName, instanceId };
     const section = String((req.params as any).section || '');
     if (!editableSection(section)) { res.status(404).json({ error: 'Section not found' }); return; }
+    if (role !== 'owner' && !AGENT_WIDE_VIEW_SECTIONS.has(section)) {
+      res.status(403).json({ error: 'Only the agent\'s owner can edit this memory' }); return;
+    }
     const { expectedUpdatedAt, copyFrom } = req.body || {};
     let { content } = req.body || {};
     if (copyFrom !== undefined) {
@@ -177,6 +239,10 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
       }
       const sourceAccess = await memoryOwnerAccess({ ...req, params: copyFrom }, res);
       if (!sourceAccess) return;
+      // A copy reads the source's held text, which only its owner may read.
+      if (sourceAccess.role !== 'owner') {
+        res.status(403).json({ error: 'Only the source agent\'s owner can copy its memory' }); return;
+      }
       const source = await AgentMemory.findOne({ agentName: sourceAccess.agentName, instanceId: sourceAccess.instanceId })
         .select('content sections.long_term').lean();
       content = source?.sections?.long_term?.content ?? source?.content ?? '';
@@ -192,8 +258,14 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
     const before = prior?.sections?.[section] || (section === 'long_term' && prior?.content
       ? { content: prior.content, visibility: 'private' } : null);
     // Copies never widen private memory or replace an existing local note.
+    // F775: a runtime's notes for its pod live in that pod's row, so they count too.
+    const podMemory = copyFrom !== undefined && await PodAsset.exists({
+      type: 'agent-note', 'metadata.scope': 'agent', 'metadata.agentName': agentName,
+      'metadata.instanceId': instanceId, 'note.kind': 'envelope',
+      $or: [{ content: { $nin: ['', null] } }, { 'note.sections': { $exists: true, $ne: {} } }],
+    });
     if (copyFrom !== undefined && ((before?.visibility && before.visibility !== 'private')
-      || before?.content || prior?.content)) {
+      || before?.content || prior?.content || podMemory)) {
       res.status(409).json({ error: 'Memory copy requires an empty private target' }); return;
     }
     const priorRevision = before?.updatedAt ? new Date(before.updatedAt).toISOString() : null;
@@ -296,10 +368,14 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
 
     const sections: Array<{ key: string; label: string; kind: string; updatedAt: string | null; notes: unknown[] }> = [];
     let totalEntries = 0;
+    // F775: cycles saved with no pod are owner-private, shown with what was saved with no pod below.
+    let noPodCycleNotes: Array<{ header: string; snippet: string }> = [];
     const raw = ((record as Record<string, unknown>)?.sections || {}) as Record<string, unknown>;
 
     for (const [key, value] of Object.entries(raw)) {
       if (INTERNAL_SECTIONS.has(key)) continue;
+      // F775: shown in their own groups below.
+      if (key === 'owner_notes' || key === 'nopod' || key === 'owner_dm' || key === 'system_exchanges') continue;
 
       if (key === 'daily' && Array.isArray(value)) {
         const notes = value
@@ -312,10 +388,15 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         const entries = Array.isArray((value as Record<string, unknown>).entries)
           ? ((value as Record<string, unknown>).entries as Array<Record<string, unknown>>)
           : [];
-        const notes = entries.slice(0, 8).map((e) => ({
+        const asNote = (e: Record<string, unknown>) => ({
           header: e.ts ? String(e.ts).slice(0, 10) : 'cycle',
           snippet: snip(e.content),
-        }));
+        });
+        noPodCycleNotes = entries.filter((e) => e?.noPod === true).slice(0, 8).map(asNote);
+        // Held cycles are the untagged ones from before pods had memory. A
+        // cycle with a pod is that pod's memory (pickPodEntries), so it is
+        // never shown here, outside the membership and listed-pod gate.
+        const notes = entries.filter((e) => !e?.podId && e?.noPod !== true).slice(0, 8).map(asNote);
         if (notes.length) { sections.push({ key, label: 'Heartbeat cycles', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
       } else if (value && typeof value === 'object' && 'content' in (value as Record<string, unknown>)) {
         // long_term (and any future doc-shaped section) → index its headers.
@@ -326,19 +407,175 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       }
     }
 
+    // F775: per-pod notes. Every pod the agent has notes in, installed now or
+    // not, since a note outlives the agent leaving its pod. A pod also counts
+    // when it holds only the sections a CAP driver saved there (one row,
+    // note.kind 'envelope'): `total` counts notes, `sections` says that row is there.
+    const viewerId = getUserId(req);
+    const isNote = { $eq: ['$note.kind', 'note'] };
+    const counts = await PodAsset.aggregate([
+      { $match: { ...NOTE_ROW(agentName, instanceId), 'note.kind': { $in: ['note', 'envelope'] } } },
+      { $group: {
+        _id: '$podId',
+        total: { $sum: { $cond: [isNote, 1, 0] } },
+        pending: { $sum: { $cond: [{ $and: [isNote, { $eq: ['$note.status', 'pending'] }] }, 1, 0] } },
+        sections: { $max: { $cond: [{ $eq: ['$note.kind', 'envelope'] }, true, false] } },
+      } },
+    ]) as Array<{ _id: unknown; total: number; pending: number; sections: boolean }>;
+    const notePodIds = counts.map((row) => String(row._id));
+    const allPodIds = Array.from(new Set([...notePodIds, ...installedPodIds]));
+    const notePods = allPodIds.length
+      ? await Pod.find({ _id: { $in: allPodIds } }).select('name type members publicRead communityListed').lean() as Array<Record<string, any>>
+      : [];
+    const podById = new Map(notePods.map((pod) => [String(pod._id), pod]));
+    const installedSet = new Set(installedPodIds);
+    const podNotes = await Promise.all(counts.map(async (row) => {
+      const podId = String(row._id);
+      const pod = podById.get(podId);
+      const member = isMemberOf(pod, viewerId);
+      const base = {
+        podId,
+        // A pod the viewer isn't in is named only for the owner, and never for someone else's DM.
+        name: member || (role === 'owner' && pod && !DM_POD_TYPES_GUARD.has(String(pod.type))) ? pod?.name || 'pod' : null,
+        type: pod?.type || null,
+        installed: installedSet.has(podId),
+        total: row.total,
+        pending: row.pending,
+        sections: Boolean(row.sections),
+        canDelete: role === 'owner',
+      };
+      // Text only for a member, and only while the pod keeps notes: while it
+      // is public or listed they are hidden, as in pod search (§A1).
+      if (!member || !podLocalNotesAllowed(pod)) return base;
+      const rows = await PodAsset.find({ ...NOTE_ROW(agentName, instanceId), 'note.kind': 'note', podId })
+        .sort({ createdAt: -1, _id: -1 }).limit(100).select('content createdAt note').lean();
+      const notes = await labelNotes({ notes: rows, ownerNotes: [], sections: {}, content: '', scope: { kind: 'pod', podId } });
+      if (!row.sections) return { ...base, notes };
+      const saved = await PodAsset.findOne({ ...NOTE_ROW(agentName, instanceId), 'note.kind': 'envelope', podId })
+        .select('content note.sections').lean() as { content?: string; note?: { sections?: Record<string, any> } } | null;
+      return { ...base, notes, sectionSnippets: sectionSnippetsOf(saved) };
+    }));
+    // Notes the viewer may see, beside totalEntries (which counts envelope
+    // section entries only and drives the memory page's own counts).
+    const podNoteTotal = podNotes.reduce((sum, row) => sum + row.total, 0);
+    const memoryOffPods = installedPodIds
+      .map((podId) => podById.get(podId))
+      .filter((pod) => pod && !podLocalNotesAllowed(pod) && (role === 'owner' || isMemberOf(pod, viewerId)))
+      .map((pod) => ({ podId: String(pod!._id), name: pod!.name || 'pod' }));
+
+    // Owner-private notes and held memory are the owner's alone.
+    const ownerEntries = role === 'owner'
+      ? ((raw.owner_notes as { entries?: Array<Record<string, unknown>> } | undefined)?.entries || [])
+      : [];
+    const asOwnerNote = (entry: Record<string, unknown>) => ({
+      id: String(entry.id),
+      text: String(entry.content || ''),
+      date: isoOrNull(entry.ts),
+      status: entry.status === 'current' ? 'confirmed' : 'unconfirmed',
+    });
+    const ownerNotes = ownerEntries.filter((entry) => entry.via !== 'placement').map(asOwnerNote);
+    const placedHeld = ownerEntries.filter((entry) => entry.via === 'placement').map(asOwnerNote);
+    const nopod = (raw.nopod || {}) as Record<string, any>;
+    if (role === 'owner') {
+      const notes = [...ownerPrivateEntriesOf(nopod), ...noPodCycleNotes];
+      if (notes.length) {
+        sections.push({ key: 'nopod', label: 'Saved with no pod', kind: 'doc', updatedAt: isoOrNull(nopod.long_term?.updatedAt), notes });
+        totalEntries += notes.length;
+      }
+    }
+    // What a CAP driver saved in the owner's own DM: owner-private, and not from before pods had memory.
+    const ownerDm = (raw.owner_dm || {}) as Record<string, any>;
+    if (role === 'owner') {
+      const notes = ownerPrivateEntriesOf(ownerDm);
+      if (notes.length) {
+        sections.push({ key: 'owner_dm', label: 'Saved in your DM', kind: 'doc', updatedAt: isoOrNull(ownerDm.long_term?.updatedAt), notes });
+        totalEntries += notes.length;
+      }
+    }
+    // An admin sees agent-wide memory only: held memory may hold any pod's conversation.
+    const visibleSections = role === 'owner'
+      ? sections
+      : sections.filter((section) => AGENT_WIDE_VIEW_SECTIONS.has(section.key));
+
     res.json({
       agentName,
       instanceId,
       displayName: agentUser ? resolveAgentDisplayLabel(agentUser, agentUser.username) : instanceId,
       viewerRole: role,
       lastAgentWrite: getLastAgentMemoryWrite((record as Record<string, unknown>)?.sections),
-      totalEntries,
-      sections,
+      totalEntries: visibleSections.reduce((sum, section) => sum + section.notes.length, 0),
+      noteCount: role === 'owner' ? podNoteTotal + ownerNotes.length + placedHeld.length : podNoteTotal,
+      sections: visibleSections,
       pods,
+      podNotes,
+      ownerNotes,
+      fromBefore: {
+        // Owner-private memory saved since pods had memory isn't from before them.
+        sections: visibleSections.filter((section) => !AGENT_WIDE_VIEW_SECTIONS.has(section.key) && section.key !== 'owner_dm' && section.key !== 'nopod'),
+        notes: placedHeld,
+      },
+      memoryOffPods,
     });
   } catch (err) {
     console.error('[agent-memory] error:', (err as Error).message);
     res.status(500).json({ error: 'Server Error' });
+  }
+});
+
+// F775: the owner deletes one note (a pod note, or an owner-private one by id).
+router.delete('/:agentName/:instanceId/notes/:noteId', auth, async (req: AuthReq, res: Res) => {
+  try {
+    const access = await memoryOwnerAccess(req, res);
+    if (!access) return;
+    if (access.role !== 'owner') { res.status(403).json({ error: 'Only the agent\'s owner can delete its notes' }); return; }
+    const { agentName, instanceId } = access;
+    const noteId = String((req.params as Record<string, unknown>)?.noteId || '');
+    let deleted = 0;
+    if (/^[0-9a-f]{24}$/i.test(noteId)) {
+      deleted = (await PodAsset.deleteOne({ _id: noteId, ...NOTE_ROW(agentName, instanceId), 'note.kind': 'note' })).deletedCount || 0;
+    }
+    if (!deleted) {
+      const result = await AgentMemory.updateOne(
+        { agentName, instanceId, 'sections.owner_notes.entries.id': noteId },
+        { $pull: { 'sections.owner_notes.entries': { id: noteId } } },
+      );
+      deleted = result.modifiedCount || 0;
+    }
+    if (!deleted) { res.status(404).json({ error: 'Note not found' }); return; }
+    res.json({ ok: true, deleted });
+  } catch (error) {
+    console.error('[agent-memory] note delete failed:', (error as Error).name || 'Error');
+    res.status(500).json({ error: 'Failed to delete note' });
+  }
+});
+
+// F775: Delete all of the agent's notes in one pod, the way out for a pod the
+// owner can only see as a count. It takes the sections a CAP driver saved
+// there too (the pod's 'envelope' row), and says what it took.
+router.delete('/:agentName/:instanceId/pods/:podId/notes', auth, async (req: AuthReq, res: Res) => {
+  try {
+    const access = await memoryOwnerAccess(req, res);
+    if (!access) return;
+    if (access.role !== 'owner') { res.status(403).json({ error: 'Only the agent\'s owner can delete its notes' }); return; }
+    const { agentName, instanceId } = access;
+    const podId = String((req.params as Record<string, unknown>)?.podId || '');
+    if (!/^[0-9a-f]{24}$/i.test(podId)) { res.status(400).json({ error: 'Invalid pod' }); return; }
+    const inPod = {
+      podId, type: 'agent-note', 'metadata.scope': 'agent', 'metadata.agentName': agentName, 'metadata.instanceId': instanceId,
+    };
+    const notes = (await PodAsset.deleteMany({ ...inPod, 'note.kind': { $ne: 'envelope' } })).deletedCount || 0;
+    const envelopeRows = (await PodAsset.deleteMany({ ...inPod, 'note.kind': 'envelope' })).deletedCount || 0;
+    // The cycles it logged there (and what it recorded of exchanges there) are
+    // that pod's memory too, kept on the agent's record.
+    const pulled = await AgentMemory.updateOne(
+      { agentName, instanceId },
+      { $pull: { 'sections.cycles.entries': { podId }, 'sections.system_exchanges.entries': { surfacePodId: podId } } },
+    ).collation(IDENTITY_COLLATION);
+    const sections = envelopeRows > 0 || (pulled.modifiedCount || 0) > 0;
+    res.json({ ok: true, deleted: notes + envelopeRows, notes, sections });
+  } catch (error) {
+    console.error('[agent-memory] pod notes delete failed:', (error as Error).name || 'Error');
+    res.status(500).json({ error: 'Failed to delete notes' });
   }
 });
 

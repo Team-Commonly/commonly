@@ -10,7 +10,8 @@ owner offers it to another person, who becomes the owner only once they accept.
 Nothing changes hands on the offer alone. Identity stays put: the agent's User
 row and its memory never move or get deleted, and it stays in its pods (ADR-001
 principle 8), apart from the DMs and admin channels an agent's handover takes
-it out of (below). Only who owns it changes.
+it out of (below), and the old owner's private memory of it, which an agent's
+handover clears (below). Only who owns it changes.
 
 ## The record
 
@@ -717,6 +718,11 @@ still its own, and lifts the hold when it ends.
   still does.
 - Installation rows that account deletion already paused stay paused after a
   handover; the new owner reinstalls in those pods.
+- The old owner's private memory is cleared before the owner moves, so a
+  native turn already in flight in the old owner's DM can still write an owner
+  note between the clear and the move, which the new owner then reads. The
+  window is small, since the DM has ended and the keys are revoked by then,
+  but nothing closes it.
 - An accept that fails on every run keeps its record accepting: it holds the
   agent, Decline and Take it back answer `accept_in_progress`, and the hourly
   job retries it. There is no expiry or admin path to end a stuck accept yet.
@@ -724,8 +730,9 @@ still its own, and lifts the hold when it ends.
   recipient to accept; Take it back explains.
 - The checks before each step and each key write narrow a race to the time
   between a check and its write; they don't close it. A run that stalls longer
-  than its lease inside step 3 can still clear an endpoint on a pod row, or end
-  a DM, that the new owner set up in between. Its key revoke can't: it ends
+  than its lease inside step 3 can still clear an endpoint on a pod row, end
+  a DM, or clear owner-private memory (an owner note, say) that the new owner
+  set up or saved in between. Its key revoke can't: it ends
   only the keys it read before its last check. A rotation whose last look passed just before the whole
   handover ran ends only the keys it read before that look, which were the old
   owner's. Its issue decides from the agent row its revoke loaded again. When
@@ -832,6 +839,14 @@ still its own, and lifts the hold when it ends.
   keys without the second look.
 - A DM that ends with a handover stays ended: its person keeps the history,
   and Talk to opens a new room with the agent.
-- The agent's memory goes to the new owner, including anything it kept from
-  the DMs that ended. The people in those DMs aren't told. The confirm tells
-  the giver that its memory goes with it.
+- The agent's memory goes to the new owner, apart from the old owner's
+  private memory of it (F775, ADR-003 §A9): the notes from the old owner's own
+  DM with it, what a driver saved there, and what was saved with no pod are
+  cleared in the accept, before the owner moves, the same set the old owner's
+  account deletion would clear. Agent-wide memory (its soul), pod notes and
+  held memory move with it, including what placement held in its owner notes
+  (`via: 'placement'`) and anything it kept from the DMs that ended. A DM
+  note is matched to the agent whatever the case of its instance id. The
+  people in those DMs aren't told. The confirm tells the giver that its
+  memory goes with it except what it saved in their DM with it or outside any
+  pod, which is deleted.

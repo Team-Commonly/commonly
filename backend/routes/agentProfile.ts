@@ -223,6 +223,19 @@ router.get('/:agentName/:instanceId?', async (req: Req, res: Res) => {
         ownerPodIds,
       );
     }
+    // F775: most notes now live in the pod they were written in, one row each.
+    // Counted like the sections above: a size, never which pod or what text.
+    const podNoteCount = await PodAsset.countDocuments({
+      type: 'agent-note',
+      'metadata.scope': 'agent',
+      'metadata.agentName': agentName,
+      'metadata.instanceId': instanceId,
+      'note.kind': 'note',
+      'note.status': { $in: ['current', 'pending'] },
+    });
+    memoryEntryCount += podNoteCount;
+    // An agent that has only pod notes still has memory.
+    if (podNoteCount > 0) hasMemory = true;
 
     // ── Recent activity (outcome-level, no message content) ─────────────────
     const runs = await AgentRun.find({ agentName, instanceId })

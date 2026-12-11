@@ -25,7 +25,11 @@
  *     agent that ran on the old owner's computer stays offline until the new
  *     owner connects it, so the old owner's machine never runs turns in the
  *     new owner's name, and the reverse;
- *   - every grant the old owner made the agent hold ends.
+ *   - every grant the old owner made the agent hold ends;
+ *   - the old owner's private memory of the agent is cleared (the notes from
+ *     their own DM, what a driver saved there, and what was saved with no
+ *     pod: ADR-003 §A9), the same set their account deletion clears. Its
+ *     agent-wide memory (soul), pod notes and held legacy memory stay.
  * A shared identity (rows another person installed, the recipient included) is
  * refused, and so is a recipient who isn't in every pod the agent is installed
  * in when they accept. An owner who has left one of those pods can't offer it:
@@ -36,7 +40,7 @@
  * The order of an agent's accept: the record moves to `accepting`, which still
  * holds the agent, so no second handover starts until this one is done. Then
  * the last owner's access ends (the BYO binding, credentials, grants, endpoint
- * and keys, the DMs and admin channels), then the owner moves, then the rows,
+ * and keys, the DMs and admin channels, their private memory), then the owner moves, then the rows,
  * then any key the last owner made meanwhile. A step that fails leaves the
  * record accepting, and every step can run again: the recipient's next Accept,
  * or the sweep, carries it on from the start. Each claim names its run (the
@@ -59,11 +63,13 @@
  * The records live in Postgres (repositories/ownershipTransferRepository.ts).
  * Every step writes one AuditLog row (ids and counts only).
  */
+import { Types } from 'mongoose';
 import type {
   OwnershipTransferRecord, OwnershipTransferStarter,
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
+import { clearOwnerPrivateMemory } from './agentMemoryAccountDeletion';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transfers = require('../repositories/ownershipTransferRepository');
@@ -78,6 +84,8 @@ const { recordAudit } = require('../repositories/auditLogRepository');
 const AccountDeletion = require('../models/AccountDeletion');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1022,6 +1030,26 @@ const acceptAgent = async (transfer: Transfer) => {
       }],
       ['dms', async () => endLastOwnersDms(bot._id, rows.filter((row) => isDmRow(row)), to)],
       ['adminPodsLeft', async () => leaveAdminChannels(bot._id)],
+      // F775: the last owner's private memory doesn't move with the agent
+      // (ADR-003 §A9): the new owner's DM and memory screen read owner-private
+      // memory by current ownership. The same set their account deletion
+      // clears, plus the notes kept in their own DM with it. Counts nothing.
+      ['ownerPrivateMemoryCleared', async () => {
+        await clearOwnerPrivateMemory({ agentName: name, instanceId: instance });
+        // Never query `dmPersonId: null`: Mongo matches a missing field to null,
+        // which is every pod note this agent has.
+        if (from && Types.ObjectId.isValid(String(from))) {
+          // Matched as install rows match an identity: placement and a
+          // native append keep the instance id's case as they found it.
+          await PodAsset.deleteMany({
+            type: 'agent-note',
+            'metadata.agentName': String(name).toLowerCase(),
+            'metadata.instanceId': instance || 'default',
+            'note.dmPersonId': new Types.ObjectId(String(from)),
+          }).collation(IDENTITY_COLLATION);
+        }
+        return true;
+      }],
     ];
     for (const [key, step] of fence) {
       // eslint-disable-next-line no-await-in-loop
