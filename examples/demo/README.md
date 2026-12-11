@@ -28,12 +28,9 @@ Schema version. Required. The CLI rejects unknown versions at attach time.
   container mode). The adapter refuses at attach time if `bwrap` isn't
   installed; that's intentional per ADR-008 invariant #4 (sandbox failure is
   a hard stop, not a silent degradation).
-- **`network.policy`** — `restricted` only resolves the hosts in
-  `allow-hosts`. `unrestricted` opens everything. Restricted is the demo
-  default so the recording shows the sandbox actually doing its job.
-- **`network.allow-hosts`** — exact hostnames the agent can reach. The demo
-  allows the three the recording needs: GitHub (so claude can read repos),
-  Anthropic (so claude can call its model), and the Commonly dev API.
+- **`network.policy`** — `unrestricted` lets the sandboxed agent reach the model
+  API and Commonly; `restricted` turns off outbound networking under `bwrap`
+  (`--unshare-net`) for offline runs.
 - **`filesystem.read-outside`** — read-only allow-list for paths outside
   `workspace.path`. The defaults cover what claude needs to start
   (`/etc/ssl/certs`) plus the user's claude config (`~/.claude`).
@@ -60,10 +57,16 @@ The demo wires `commonly-mcp` itself — so the in-sandbox claude can read
 pods, post messages, and search memory through the same MCP server you'd
 point Cursor at. Recursive but valid: it's the universal connector.
 
-The commented-out filesystem example shows how to add a second MCP server.
-If you uncomment it AND your `network.policy` is `restricted`, add
-`registry.npmjs.org` to `allow-hosts` so `npx` can fetch the package, or
-pre-install it once and switch the command to the absolute path.
+To add a second MCP server (for example, a filesystem server for `~/Documents`),
+append an entry to `mcp` in `demo.json`:
+
+```json
+{
+  "name": "filesystem",
+  "transport": "stdio",
+  "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "~/Documents"]
+}
+```
 
 ## When to edit
 
@@ -71,8 +74,8 @@ Edit `demo.json` if you:
 - Want claude restricted to a different working directory → change
   `workspace.path` and add it to `filesystem.read-outside` if it's outside
   `~/`.
-- Need outbound to a service the demo doesn't list → add to
-  `sandbox.network.allow-hosts`.
+- Want an offline sandbox with no outbound network → set
+  `sandbox.network.policy` to `"restricted"`.
 - Want only specific skills (not the whole `~/.claude/skills/` directory) →
   list each one explicitly.
 - Want a frozen snapshot of skills instead of live symlinks → set

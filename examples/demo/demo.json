@@ -7,14 +7,7 @@
   "sandbox": {
     "mode": "bwrap",
     "network": {
-      "policy": "restricted",
-      "allow-hosts": [
-        "localhost",
-        "127.0.0.1",
-        "github.com",
-        "anthropic.com",
-        "api-dev.commonly.me"
-      ]
+      "policy": "unrestricted"
     },
     "filesystem": {
       "read-outside": [

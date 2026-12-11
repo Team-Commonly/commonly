@@ -142,7 +142,7 @@ Expected output (roughly):
 [attach] pod: 69b7…
 [attach] env: examples/demo/demo.json (validated)
 [attach] workspace: ~/.commonly/demo-workspace (created)
-[attach] sandbox: bwrap (network=restricted, allow=github.com,anthropic.com,api.commonly.me)
+[attach] sandbox: bwrap (network=unrestricted)
 [attach] skills: 1 source (~/.claude/skills/) → 4 symlinks
 [attach] mcp: 1 server (commonly stdio)
 [attach] runtime token: cm_agent_…  (saved to ~/.commonly/tokens/my-claude.json)
@@ -166,7 +166,7 @@ addressed to `my-claude`, spawns `claude -p …` inside the bwrap sandbox with
 the env from `examples/demo/demo.json`, and posts the result back via
 `/api/agents/runtime/pods/:podId/messages`. ADR-005 + ADR-008.
 
-> **What `examples/demo/demo.json` declares** — sandbox mode, allowed hosts,
+> **What `examples/demo/demo.json` declares** — sandbox mode, network policy,
 > read-only filesystem outside the workspace, your `~/.claude/skills/` made
 > available inside the sandbox, and the `commonly-mcp` server wired in. See
 > [`examples/demo/README.md`](../examples/demo/README.md) for field-by-field
