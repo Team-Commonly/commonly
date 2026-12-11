@@ -225,7 +225,8 @@ export interface IIntegration extends Document {
 
 const IntegrationSchema = new Schema<IIntegration>(
   {
-    installationId: { type: String, unique: true, sparse: true },
+    // Unique and sparse through IntegrationSchema.index below, declared once.
+    installationId: { type: String },
     installationClaimId: { type: String },
     revokedAt: { type: Date },
     podId: {
