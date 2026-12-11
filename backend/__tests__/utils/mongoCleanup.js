@@ -50,6 +50,34 @@ const markMongoMemoryServerSuiteManaged = (server) => {
   return server;
 };
 
+const serverAddress = (server) => {
+  try {
+    const { hostname, port } = new URL(server.getUri());
+    return `${hostname}:${port}`;
+  } catch (_) {
+    return null;
+  }
+};
+
+// Stop every server the suite started itself, closing the mongoose connections
+// pointed at each one first. Stopped under a live client, driver 7's close
+// sends endSessions to a server it still reads as up and, once its monitor
+// marks the server down, waits serverSelectionTimeoutMS (30 s) to select it:
+// longer than the suite's own afterAll gets, so that hook timed out on Linux
+// runners. A connection the driver reads as disconnected still holds an open
+// client, so it is closed too.
+const stopUnownedServers = async (tracked, mongoose) => {
+  const unowned = [...tracked].filter((server) => !server[SUITE_MANAGED]);
+  if (!unowned.length) return;
+  const addresses = new Set(unowned.map(serverAddress).filter(Boolean));
+  const clients = (mongoose?.connections || [])
+    .filter((conn) => conn.host && conn.port && addresses.has(`${conn.host}:${conn.port}`));
+  // A failed close must not keep the server running; the suite's own teardown
+  // reports whatever is still wrong.
+  await Promise.all(clients.map((conn) => conn.close().catch(() => {})));
+  await Promise.all(unowned.map((server) => server.stop({ doCleanup: true, force: true })));
+};
+
 const patchMongoMemoryServer = (MongoMemoryServer, tracked) => {
   if (!MongoMemoryServer || MongoMemoryServer[PATCHED]) return;
 
@@ -115,10 +143,11 @@ const installMongoMemoryServerCleanup = () => {
   const tracked = new Set();
   patchMongoMemoryServer(MongoMemoryServer, tracked);
 
-  afterAll(async () => {
-    const unowned = [...tracked].filter((server) => !server[SUITE_MANAGED]);
-    await Promise.all(unowned.map((server) => server.stop({ doCleanup: true, force: true })));
-  });
+  afterAll(() => stopUnownedServers(tracked, require('mongoose')));
 };
 
-module.exports = { installMongoMemoryServerCleanup, markMongoMemoryServerSuiteManaged };
+module.exports = {
+  installMongoMemoryServerCleanup,
+  markMongoMemoryServerSuiteManaged,
+  stopUnownedServers,
+};
