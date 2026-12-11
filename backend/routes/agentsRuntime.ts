@@ -3799,20 +3799,24 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
 
     if (!hasOtherSections) {
       // Cycles-only sync (what `commonly_log_cycle` posts). It leaves the sync
-      // key alone: the syncable sections didn't change.
-      const stored = cyclesAppend?.ts
-        ? await AgentMemory.findOne({ agentName, instanceId }).select('sections.cycles.entries').lean()
-        : null;
-      const repeated = !!cyclesAppend && hasStoredCycle(stored?.sections?.cycles?.entries, cyclesAppend);
+      // key alone: the syncable sections didn't change. When `ts` is supplied,
+      // duplicate exclusion is enforced atomically in the write filter.
       let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
-      if (cyclesAppend && !repeated) {
+      if (cyclesAppend) {
         try {
-          cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend });
+          cycleResult = await appendCycle({
+            agentName,
+            instanceId,
+            ...cyclesAppend,
+            dedupeByTs: !!cyclesAppend.ts,
+          });
         } catch (cycleErr: any) {
           if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);
           throw cycleErr;
         }
       }
+      const repeated = !!cycleResult?.deduped;
+      const appendedResult = repeated ? null : cycleResult;
       console.log('[agent-memory SYNC cycles-only]', { agentName, instanceId, sourceRuntime, repeated });
       return res.json({
         // NEVER hardcode true: `appendCycle` returns null on empty/whitespace
@@ -3824,8 +3828,8 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         ok: true,
         schemaVersion: 2,
         ...(repeated ? { deduped: true } : {}),
-        cyclesAppended: !!cycleResult,
-        ...describeCycleMutation(cycleResult),
+        cyclesAppended: !!appendedResult,
+        ...describeCycleMutation(appendedResult),
       });
     }
 
@@ -3855,10 +3859,12 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         ? stamped
         : mergePatchSections(existing?.sections, stamped);
 
+      const priorSyncVersion = typeof existing?.syncVersion === 'number' ? existing.syncVersion : 0;
       const set: Record<string, unknown> = {
         schemaVersion: 2,
         lastSyncKey: dedupKey,
         lastSyncAt: now,
+        syncVersion: priorSyncVersion + 1,
       };
       const unset: Record<string, ''> = {};
       if (sourceRuntime !== undefined) set.sourceRuntime = sourceRuntime;
@@ -3895,10 +3901,17 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       try {
         // eslint-disable-next-line no-await-in-loop
         prior = await AgentMemory.findOneAndUpdate(
-          // Every sync writes a new key, so an unchanged key catches another
-          // overlapping sync that landed first (a PUT /memory that clears an
-          // already-unset key is not fenced, same as before).
-          { agentName, instanceId, lastSyncKey: existing?.lastSyncKey ?? null },
+          // Every sync bumps `syncVersion` monotonically, so an unchanged
+          // version catches any overlapping sync even if `lastSyncKey` returns
+          // to an earlier value (a concurrent PUT /memory is not fenced, same
+          // as before). `append.absentFilter` also fences a concurrent
+          // cycles-only append carrying the same `(ts, content)`.
+          {
+            agentName,
+            instanceId,
+            syncVersion: existing?.syncVersion ?? null,
+            ...(append?.absentFilter ?? {}),
+          },
           {
             ...append?.update,
             $set: { ...append?.update.$set, ...set },
@@ -3907,7 +3920,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
           { upsert: true, returnDocument: 'before', setDefaultsOnInsert: true },
         ).lean();
       } catch (writeErr: any) {
-        // The key moved, so the filter missed and the upsert hit the unique
+        // The version or cycle predicate missed and the upsert hit the unique
         // (agentName, instanceId) index: another sync landed first.
         if (writeErr?.code === 11000) continue;
         throw writeErr;

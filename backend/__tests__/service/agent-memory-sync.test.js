@@ -171,7 +171,7 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     let busy = false;
     let done = false;
     return jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
-      if (busy || (done && !every) || !('lastSyncKey' in filter)) return real(filter, ...rest);
+      if (busy || (done && !every) || !('syncVersion' in filter)) return real(filter, ...rest);
       done = true;
       return {
         lean: async () => {
@@ -208,13 +208,92 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     expect(await cycles()).toEqual(['once']);
   });
 
+  it('an overlapping patch survives A -> B -> A even when lastSyncKey returns to A', async () => {
+    const patchA = { mode: 'patch', sections: { daily: [{ date: '2026-08-01', content: 'a' }] } };
+    const patchB = { mode: 'patch', sections: { daily: [{ date: '2026-08-02', content: 'b' }] } };
+    const patchX = { mode: 'patch', sections: { daily: [{ date: '2026-08-03', content: 'x' }] } };
+    await sync(patchA);
+    const spy = betweenReadAndWrite(async () => {
+      await sync(patchB);
+      // Resending A restores lastSyncKey to A's key, while syncVersion advances.
+      await sync(patchA);
+    });
+    let res;
+    try {
+      res = await sync(patchX);
+    } finally { spy.mockRestore(); }
+    expect(res.status).toBe(200);
+    const { daily } = (await read()).sections;
+    expect(daily.map((d) => d.date).sort()).toEqual(['2026-08-01', '2026-08-02', '2026-08-03']);
+  });
+
+  it('two concurrent identical timestamped cycles-only syncs store once and evict nothing extra', async () => {
+    // Seed 39 entries so one append reaches capacity (40) and a second would evict seed-0.
+    const seed = Array.from({ length: 39 }, (_, i) => ({
+      ts: new Date(Date.parse('2026-08-01T00:00:00Z') + i * 1000),
+      content: `seed-${i}`,
+    }));
+    await AgentMemory.create({
+      agentName: 'mem-agent',
+      instanceId: 'default',
+      schemaVersion: 2,
+      sections: { cycles: { entries: seed, visibility: 'private', updatedAt: new Date() } },
+    });
+
+    // Hold both concurrent requests at AgentMemory.findOneAndUpdate before releasing them.
+    const real = AgentMemory.findOneAndUpdate.bind(AgentMemory);
+    let arrived = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const spy = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, ...rest) => ({
+      lean: async () => {
+        arrived += 1;
+        if (arrived === 2) release();
+        await gate;
+        return real(filter, ...rest).lean();
+      },
+    }));
+
+    const req = { mode: 'patch', sections: { cycles: { append: { content: 'concurrent', ts: TS } } } };
+    let responses;
+    try {
+      responses = await Promise.all([sync(req), sync(req)]);
+    } finally { spy.mockRestore(); }
+
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    expect(responses.filter((r) => r.body.cyclesAppended)).toHaveLength(1);
+    expect(responses.filter((r) => r.body.deduped && !r.body.cyclesAppended)).toHaveLength(1);
+    const stored = await cycles();
+    expect(stored).toHaveLength(40);
+    expect(stored.filter((c) => c === 'concurrent')).toHaveLength(1);
+    expect(stored).toContain('seed-38');
+  });
+
+  it('a mixed sync racing a cycles-only sync with the same ts does not duplicate the cycle', async () => {
+    const spy = betweenReadAndWrite(() => sync({
+      mode: 'patch', sections: { cycles: { append: { content: 'shared', ts: TS } } },
+    }));
+    let res;
+    try {
+      res = await sync({
+        mode: 'patch',
+        sections: {
+          long_term: { content: 'kept' },
+          cycles: { append: { content: 'shared', ts: TS } },
+        },
+      });
+    } finally { spy.mockRestore(); }
+    expect(res.status).toBe(200);
+    expect((await read()).sections.long_term.content).toBe('kept');
+    expect(await cycles()).toEqual(['shared']);
+  });
+
   it('a sync that keeps losing answers 409 and writes nothing', async () => {
-    let n = 0;
     await sync({ mode: 'patch', sections: { soul: { content: 'start' } } });
-    const spy = betweenReadAndWrite(() => {
-      n += 1;
-      return AgentMemory.updateOne({ agentName: 'mem-agent' }, { $set: { lastSyncKey: `other-${n}` } });
-    }, { every: true });
+    const spy = betweenReadAndWrite(
+      () => AgentMemory.updateOne({ agentName: 'mem-agent' }, { $inc: { syncVersion: 1 } }),
+      { every: true },
+    );
     let res;
     try {
       res = await sync({

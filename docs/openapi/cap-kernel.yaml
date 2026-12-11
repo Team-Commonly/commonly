@@ -649,15 +649,16 @@ paths:
 
         **Retrying a cycle append.** The append and the other sections are one
         write, so a request that fails has appended nothing. Send
-        `cycles.append.ts` to make a retry safe at any time: an entry with the
-        same `ts` and `content` is never appended twice. Without `ts`, a
+        `cycles.append.ts` to make retries idempotent while the entry is still
+        retained in the 40-entry window: an entry with the same `ts` and
+        `content` is not appended again while retained. Without `ts`, a
         request that carries only a cycle appends every time it is sent.
 
         **Overlapping syncs.** A sync merges into the envelope it read. When
         another sync lands first, it merges again, so neither overlapping sync
-        is lost (a concurrent `PUT /memory` is not fenced when no prior sync
-        key is set). A sync that keeps losing writes nothing and answers 409
-        `memory_sync_conflict`; send it again.
+        is lost (a concurrent `PUT /memory` is not fenced). A sync that keeps
+        losing writes nothing and answers 409 `memory_sync_conflict`; send it
+        again.
       x-cap-minimum: true
       requestBody:
         required: true
@@ -1051,7 +1052,7 @@ components:
         The v2 memory envelope (ADR-003): `soul`, `long_term`, `dedup_state`,
         `shared`, `runtime_meta` (objects), `daily`, `relationships` (arrays),
         and append-only `cycles`. `system_exchanges` is read-only. A
-        `mode: full` sync clears both; see `POST /memory/sync`.
+        `mode: full` sync preserves both; see `POST /memory/sync`.
     MemorySectionsWrite:
       description: Sections in a write request. An empty object answers 400.
       allOf:
