@@ -16,6 +16,18 @@ describe('isTransientStoreError', () => {
     ['a Mongo failover', new mongoose.mongo.MongoServerError({
       message: 'not primary', code: 10107, errorLabels: ['RetryableWriteError'],
     })],
+    ['an unlabelled Mongo failover read (10107)', new mongoose.mongo.MongoServerError({
+      message: 'not primary', code: 10107,
+    })],
+    ['an unlabelled Mongo shutdown read (91)', new mongoose.mongo.MongoServerError({
+      message: 'shutdown in progress', code: 91,
+    })],
+    ['an unlabelled Mongo step-down read (11602)', new mongoose.mongo.MongoServerError({
+      message: 'interrupted due to repl state change', code: 11602,
+    })],
+    ['an unlabelled Mongo secondary read (13435)', new mongoose.mongo.MongoServerError({
+      message: 'not primary and secondaryOk=false', code: 13435,
+    })],
     ['a pool that gave no connection', new Error('timeout exceeded when trying to connect')],
     ['a mongoose buffer timeout', new Error('Operation `pods.findOne()` buffering timed out after 10000ms')],
     ['a wrapped network error', Object.assign(new Error('read failed'), { cause: coded('ECONNRESET') })],

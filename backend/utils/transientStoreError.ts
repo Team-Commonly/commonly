@@ -19,8 +19,16 @@ const MONGO_NAMES = new Set([
   'MongoPoolClearedError', 'MongoWaitQueueTimeoutError', 'MongoNotConnectedError', 'MongoTopologyClosedError',
   'MongoOperationTimeoutError',
 ]);
-// 50 MaxTimeMSExpired. A failover is recognised by its label, below.
-const MONGO_CODES = new Set([50]);
+// 50 MaxTimeMSExpired plus the driver's retryable read/failover codes, which
+// come back on reads without a RetryableWriteError label:
+// 6 HostUnreachable, 7 HostNotFound, 89 NetworkTimeout, 91 ShutdownInProgress,
+// 134 ReadConcernMajorityNotAvailableYet, 189 PrimarySteppedDown,
+// 262 ExceededTimeLimit, 9001 SocketException, 10107 NotWritablePrimary,
+// 11600 InterruptedAtShutdown, 11602 InterruptedDueToReplStateChange,
+// 13435 NotPrimaryNoSecondaryOk, 13436 NotPrimaryOrSecondary.
+const MONGO_CODES = new Set([
+  6, 7, 50, 89, 91, 134, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436,
+]);
 const MONGO_LABELS = ['RetryableReadError', 'RetryableWriteError', 'TransientTransactionError'];
 
 // SQLSTATE: class 08 (connection), 53300 (too many connections), 57014 (query
