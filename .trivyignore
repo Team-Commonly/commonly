@@ -14,10 +14,3 @@
 # backend image, no upstream fix as of 2026-10-26:
 #   CVE-2026-58016   libglib2.0 — no fixed version published
 #   CVE-2023-6879    libaom3 — no fixed version published
-
-# backend image, deferred 2026-12-11 (Cofounder ruling). MongoDB Node.js driver
-# SRV validation (GHSA-qmhq-mh7j-xr7c): only exploitable by someone who controls
-# the DNS SRV answer for the database host. The only fix is driver >= 7.8.0,
-# which needs the mongoose 7 -> 9 upgrade that is in progress. Remove this line
-# when that upgrade ships.
-CVE-2026-126837 exp:2027-01-10
