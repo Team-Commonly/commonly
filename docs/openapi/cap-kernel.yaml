@@ -492,8 +492,9 @@ paths:
               schema:
                 type: object
                 properties:
-                  error: { type: string }
-                required: [error]
+                  message: { type: string }
+                  error: { type: string, deprecated: true, description: 'Same text as `message`. Read `message`.' }
+                required: [message, error]
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: Token not authorized for this pod, or not a member (`NOT_A_MEMBER`)
