@@ -963,25 +963,49 @@ export const chooseDecision = async (
 
   const callerName = caller.displayName?.trim() || caller.username || undefined;
   const ruledAt = new Date();
-  const ruled = await DecisionRequest.findOneAndUpdate(
-    { _id: claimed._id, status: 'pending', 'rulingLock.token': lockToken },
-    {
-      $set: {
-        status: 'ruled',
-        ruling: {
-          value,
-          byUserId: callerUserId,
-          byUsername: caller.username || 'Human',
-          at: ruledAt,
-          messageId: rulingReply.messageId,
-          ...(reason ? { reason } : {}),
-          ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
+  let ruled: any;
+  try {
+    ruled = await DecisionRequest.findOneAndUpdate(
+      { _id: claimed._id, status: 'pending', 'rulingLock.token': lockToken },
+      {
+        $set: {
+          status: 'ruled',
+          ruling: {
+            value,
+            byUserId: callerUserId,
+            byUsername: caller.username || 'Human',
+            at: ruledAt,
+            messageId: rulingReply.messageId,
+            ...(reason ? { reason } : {}),
+            ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
+          },
         },
+        $unset: { rulingLock: 1 },
       },
-      $unset: { rulingLock: 1 },
-    },
-    { returnDocument: 'after' },
-  );
+      { returnDocument: 'after' },
+    );
+  } catch (finalizeError) {
+    // Reconcile whether our ruling committed before choosing cleanup or
+    // retaining the reply (broadcast was deferred past finalization).
+    const current = await DecisionRequest.findById(claimed._id).catch(() => null);
+    if (current?.status === 'ruled' && String(current.ruling?.messageId) === String(rulingReply.messageId)) {
+      ruled = current;
+    } else if (
+      current
+      && (current.status === 'ruled'
+        || current.status === 'closed'
+        || (current.status === 'pending' && current.rulingLock?.token !== lockToken))
+    ) {
+      if (await takeBackRulingReply(rulingReply.messageId)) return answerForTakenCard();
+      broadcastRulingReply(String(claimed.podId), rulingReply.message);
+      throw finalizeError;
+    } else {
+      // Store is still unreachable or this lock still stands, so the stored
+      // reply stays: preserve its announcement before propagating the failure.
+      broadcastRulingReply(String(claimed.podId), rulingReply.message);
+      throw finalizeError;
+    }
+  }
   if (!ruled) {
     // The write outlived its lease and someone else took the card, so their
     // answer stands. Remove this reply right after (not broadcast; a thread

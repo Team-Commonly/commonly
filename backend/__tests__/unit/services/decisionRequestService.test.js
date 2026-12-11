@@ -354,6 +354,50 @@ describe('DecisionRequestService', () => {
     expect(mockDeliver.mock.calls[0][0]).not.toHaveProperty('suppressImplicitReply');
   });
 
+  test('announces the stored reply if finalization rejects and store state is unreadable', async () => {
+    const row = pending();
+    mockDecision.findById
+      .mockResolvedValueOnce(row)
+      .mockRejectedValueOnce(new Error('mongo down'));
+    mockUser.findById.mockReturnValue(userChain({ _id: 'human-1', username: 'Sam', isBot: false }));
+    mockPod.findById.mockImplementation(() => podChain({ createdBy: 'human-1', members: ['human-1'], type: 'team' }));
+    mockDecision.findOneAndUpdate
+      .mockResolvedValueOnce({ ...row, rulingLock: { token: 'lock' } })
+      .mockRejectedValueOnce(new Error('mongo write timeout'));
+
+    await expect(chooseDecision({ decisionId: 'decision-1', callerUserId: 'human-1', value: 'Canary' }))
+      .rejects.toThrow('mongo write timeout');
+
+    expect(mockPGMessage.delete).not.toHaveBeenCalled();
+    expect(mockEmit).toHaveBeenCalledWith('newMessage', expect.objectContaining({ id: '901' }));
+  });
+
+  test('completes cleanly if finalization rejects after the ruling already committed', async () => {
+    const row = pending();
+    const committed = pending({
+      status: 'ruled',
+      ruling: {
+        value: 'Canary', byUserId: 'human-1', byUsername: 'Sam',
+        at: new Date('2026-09-06T08:00:00.000Z'), messageId: '901',
+      },
+    });
+    mockDecision.findById
+      .mockResolvedValueOnce(row)
+      .mockResolvedValueOnce(committed);
+    mockUser.findById.mockReturnValue(userChain({ _id: 'human-1', username: 'Sam', isBot: false }));
+    mockPod.findById.mockImplementation(() => podChain({ createdBy: 'human-1', members: ['human-1'], type: 'team' }));
+    mockDecision.findOneAndUpdate
+      .mockResolvedValueOnce({ ...row, rulingLock: { token: 'lock' } })
+      .mockRejectedValueOnce(new Error('connection reset after write'));
+
+    await expect(chooseDecision({ decisionId: 'decision-1', callerUserId: 'human-1', value: 'Canary' }))
+      .resolves.toMatchObject({ status: 200, body: { ok: true } });
+
+    expect(mockPGMessage.delete).not.toHaveBeenCalled();
+    expect(mockEmit).toHaveBeenCalledWith('newMessage', expect.objectContaining({ id: '901' }));
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+  });
+
   test('a second tab sees the standing ruling and cannot create another wake', async () => {
     const ruled = pending({ status: 'ruled', ruling: { value: 'Canary', byUsername: 'Sam', at: new Date(), messageId: '901' } });
     mockDecision.findById.mockResolvedValue(ruled);
