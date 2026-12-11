@@ -325,7 +325,9 @@ describe.each(['telegram', 'slack'])('%s decision reply', (provider) => {
     await assertOpen();
     expect(messages).toHaveLength(0);
     expect(confirmation()).toContain('Someone is ruling');
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    // Only the clock moves. The Mongo driver schedules its connection checkouts
+    // with queueMicrotask, so faking that would leave every query waiting.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
     jest.setSystemTime(now + 120001);
     try { await receive(); } finally { jest.useRealTimers(); }
     expect(messages).toHaveLength(1);
