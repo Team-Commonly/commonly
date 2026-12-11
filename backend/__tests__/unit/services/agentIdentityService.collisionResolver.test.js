@@ -95,9 +95,13 @@ jest.mock('../../../models/User', () => {
       lean: async () => {
         const dn = query['botMetadata.displayName'];
         return mockPeers
-          .filter((p) => (dn instanceof RegExp
-            ? dn.test(p.botMetadata?.displayName || '')
-            : p.botMetadata?.displayName === dn))
+          .filter((p) => {
+            const label = p.botMetadata?.displayName || '';
+            if (dn instanceof RegExp) return dn.test(label);
+            // The resolver reads same-named peers as a string range (F752).
+            if (dn && typeof dn === 'object') return label >= dn.$gte && label < dn.$lt;
+            return label === dn;
+          })
           .filter((p) => !query.$or || p.isBot || p.botType === 'agent')
           .filter((p) => {
             if (!query._id || !query._id.$ne) return true;
@@ -660,6 +664,69 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Helper (Lab)');
+  });
+
+  // F752: the second and later agents on one instanceId each get their own
+  // label, not the suffix a peer beside them already shows.
+  test('a third same-named agent on one instanceId takes the next number, not the suffix a peer shows', async () => {
+    mockPeers = [
+      { _id: 'cc-a', botMetadata: { displayName: 'Claude Code', instanceId: 'default', agentName: 'alpha' } },
+      { _id: 'cc-b', botMetadata: { displayName: 'Claude Code (Default)', instanceId: 'default', agentName: 'beta' } },
+    ];
+    await AgentIdentityService.getOrCreateAgentUser('gamma', {
+      instanceId: 'default',
+      displayName: 'Claude Code',
+      ...inPod(),
+    });
+    expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Claude Code (Default 2)');
+  });
+
+  test('a suffixed peer in another pod does not move the number', async () => {
+    mockPeers = [
+      { _id: 'cc-a', botMetadata: { displayName: 'Claude Code', instanceId: 'default', agentName: 'alpha' } },
+      {
+        _id: 'cc-far',
+        botMetadata: { displayName: 'Claude Code (Default)', instanceId: 'default', agentName: 'beta' },
+      },
+    ];
+    mockPods = [{ _id: SHARED_POD, members: ['cc-a'] }, { _id: 'b'.repeat(24), members: ['cc-far'] }];
+    await AgentIdentityService.getOrCreateAgentUser('gamma', {
+      instanceId: 'default',
+      displayName: 'Claude Code',
+      podId: SHARED_POD,
+    });
+    expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Claude Code (Default)');
+  });
+
+  test('a peer wearing only a suffix leaves the bare label free', async () => {
+    mockPeers = [
+      { _id: 'helper-lab', botMetadata: { displayName: 'Helper (Lab)', instanceId: 'lab', agentName: 'bot' } },
+    ];
+    await AgentIdentityService.getOrCreateAgentUser('helper', {
+      instanceId: 'workshop',
+      displayName: 'Helper',
+      ...inPod(),
+    });
+    expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Helper');
+  });
+
+  // F753: a per-user agent neither takes a suffix nor forces one, as the
+  // dedupe script has it. Its 11-character token would otherwise beat any
+  // shared agent with a longer instanceId to the bare label.
+  test('a per-user agent beside a shared one of the same name does not suffix it', async () => {
+    mockPeers = [
+      { _id: 'users-guide', botMetadata: { displayName: 'Guide', instanceId: 'u11aa22bb33', agentName: 'guide' } },
+    ];
+    await AgentIdentityService.getOrCreateAgentUser('guide', {
+      instanceId: 'community-guide',
+      displayName: 'Guide',
+      ...inPod(),
+    });
+    expect(mockSaved.length).toBe(1);
+    expect(mockSaved[0].botMetadata.displayName).toBe('Guide');
   });
 
   test('a first-party agent with no displayName is stored under its curated label, not its agentName', async () => {
