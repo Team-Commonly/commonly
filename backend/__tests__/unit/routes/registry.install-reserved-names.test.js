@@ -108,14 +108,19 @@ const officialRow = (agentName) => ({
   manifest: { context: { required: [] }, runtime: { type: 'standalone' } },
 });
 
-const installAs = async ({ role = 'user', agentName, runtimeType, recordRefusal = false }) => {
+const installAs = async ({
+  role = 'user', agentName, runtimeType, host, recordRefusal = false,
+}) => {
   User.findById.mockReturnValue(buildSelectLeanChain({ username: 'installer', role, entitlements: { cloudAgents: true } }));
+  const runtime = {};
+  if (runtimeType) runtime.runtimeType = runtimeType;
+  if (host) runtime.host = host;
   const req = {
     body: {
       agentName,
       podId: 'a0000000000000000000000a',
       version: '1.0.0',
-      config: runtimeType ? { runtime: { runtimeType } } : {},
+      config: Object.keys(runtime).length > 0 ? { runtime } : {},
       scopes: [],
     },
     user: { id: 'user-1', username: 'installer' },
@@ -158,12 +163,16 @@ describe('registry install — built-in names are reserved for self-serve instal
   });
 
   test.each([
-    ['webhook', 'claude-code'],
-    ['hosted', 'scout'],
-    ['wrapper', 'openclaw'],
-  ])('a %s install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, agentName) => {
+    ['webhook', undefined, 'claude-code'],
+    ['hosted', undefined, 'scout'],
+    ['wrapper', undefined, 'openclaw'],
+    ['claude-code', 'byo', 'claude-code'],
+    ['codex', 'byo', 'codex'],
+    ['opencode', 'byo', 'claude-code'],
+    ['qwen', 'byo', 'scout'],
+  ])('a %s (host=%s) install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, host, agentName) => {
     AgentRegistry.getByName.mockResolvedValue(officialRow(agentName));
-    const res = await installAs({ agentName, runtimeType });
+    const res = await installAs({ agentName, runtimeType, host });
     expect(res.status).toHaveBeenCalledWith(409);
     expect(reservedCalls(res)).toHaveLength(1);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
