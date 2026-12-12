@@ -104,6 +104,8 @@ beforeEach(async () => {
   ]);
   AgentEventService.inProcessLanes?.clear();
   AgentEventService.inProcessLaneHolders?.clear();
+  // Nor its in-flight slots: a fresh pool, so a stale turn's release is inert.
+  if (AgentEventService.inProcessInflight) AgentEventService.inProcessInflight = { active: 0, waiters: [] };
   await Promise.all([
     seedUser(ALICE, 'alice'),
     seedUser(BOB, 'bob'),

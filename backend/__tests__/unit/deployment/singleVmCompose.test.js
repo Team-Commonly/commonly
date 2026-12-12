@@ -72,6 +72,7 @@ const INTENTIONAL_DIFFERENCES = {
     COMMONLY_BOT_CONFIG_PATH: "not set by the chart (Kubernetes writes a ConfigMap); the image's default path, stated",
     REDIS_HOST: 'the redis service on the compose network',
     REDIS_PASSWORD: "the VM's redis password, from .env",
+    NODE_OPTIONS: 'caps the V8 heap under the container mem_limit, which the chart expresses as pod resources',
   },
   litellm: {
     DATABASE_URL: "LiteLLM's role on the VM's Postgres, from .env",
@@ -490,6 +491,38 @@ describe('single-VM compose: two backend workers', () => {
     expect(serviceEnv('backend-2').REQUIRE_SHARED_REDIS).toBe('1');
     expect(compose.services.backend.depends_on.redis).toEqual({ condition: 'service_healthy', required: false });
     expect(compose.services['backend-2'].depends_on.redis).toEqual({ condition: 'service_healthy' });
+  });
+
+  describe('memory limits (P3, 12-08)', () => {
+    const MiB = (v) => {
+      const m = /^(\d+)m$/.exec(String(v));
+      return m ? Number(m[1]) : NaN;
+    };
+    const heapMiB = (service) => {
+      const opt = (compose.services[service].environment || []).find((e) => e.startsWith('NODE_OPTIONS='));
+      const m = /--max-old-space-size=(\d+)\b/.exec(opt || '');
+      return m ? Number(m[1]) : NaN;
+    };
+
+    it.each(['postgres', 'backend', 'backend-2', 'litellm'])('%s has a whole-MiB mem_limit', (service) => {
+      expect(MiB(compose.services[service].mem_limit)).toBeGreaterThan(0);
+    });
+
+    // Measured peaks on prod, 12-08: backend 505M, litellm 941M, postgres 358M.
+    // A limit below 1.5x its peak would OOM-kill on an ordinary busy hour.
+    it.each([['backend', 505], ['backend-2', 505], ['litellm', 941], ['postgres', 358]])(
+      '%s keeps at least 1.5x headroom over its measured peak',
+      (service, peak) => {
+        expect(MiB(compose.services[service].mem_limit)).toBeGreaterThanOrEqual(Math.ceil(peak * 1.5));
+      },
+    );
+
+    it.each(['backend', 'backend-2'])('%s caps its V8 heap below its mem_limit, with room for native memory', (service) => {
+      const heap = heapMiB(service);
+      const limit = MiB(compose.services[service].mem_limit);
+      expect(heap).toBeGreaterThan(0);
+      expect(heap).toBeLessThanOrEqual(limit * 0.75);
+    });
   });
 
   describe('redis', () => {

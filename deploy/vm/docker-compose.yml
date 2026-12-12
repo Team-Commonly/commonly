@@ -59,6 +59,8 @@ services:
     logging: *default-logging
     image: postgres:16.15-alpine3.24
     restart: unless-stopped
+    # P3 (12-08): peak 358M over the measured window, so 2.8x headroom.
+    mem_limit: 1024m
     environment:
       # The admin role: owns the database, used only by backups and restores.
       - POSTGRES_USER=${PG_ADMIN_USER:?set PG_ADMIN_USER in .env}
@@ -86,6 +88,10 @@ services:
     restart: unless-stopped
     # Matches the chart's terminationGracePeriodSeconds: in-flight turns finish.
     stop_grace_period: 180s
+    # P3 (12-08): whole-lifetime memory.peak 505M and 344M over two rolls, so
+    # ~2.5x headroom. NODE_OPTIONS below keeps the V8 heap under it, so the
+    # process collects garbage before the cgroup would OOM-kill it.
+    mem_limit: 1280m
     depends_on:
       postgres:
         condition: service_healthy
@@ -133,6 +139,8 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      # Under mem_limit (1280m), leaving room for buffers and native memory.
+      - NODE_OPTIONS=--max-old-space-size=896
     volumes:
       - ../../k8s/helm/commonly/configs/marketplace.json:/app/packages/commonly-marketplace/marketplace.json:ro
       # The one writable mount: commonly-bot's accounts file, shared with the bot.
@@ -188,6 +196,8 @@ services:
     image: ${COMMONLY_IMAGE_REGISTRY:?set COMMONLY_IMAGE_REGISTRY in .env}/commonly-backend:${COMMONLY_IMAGE_TAG:?set COMMONLY_IMAGE_TAG in .env}
     restart: unless-stopped
     stop_grace_period: 180s
+    # As backend.
+    mem_limit: 1280m
     depends_on:
       postgres:
         condition: service_healthy
@@ -228,6 +238,8 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      # Under mem_limit (1280m), leaving room for buffers and native memory.
+      - NODE_OPTIONS=--max-old-space-size=896
       # Web only: the scheduler, the Discord gateway and the other singleton
       # jobs run on backend alone (native turns run on both, under a lease).
       - RUN_WORKER=0
@@ -324,6 +336,8 @@ services:
     logging: *default-logging
     image: ghcr.io/berriai/litellm:v1.106.2@sha256:7294b90f868c5c38c99b83021c7ba46f9b439e95f8e32964c925c7d2563a03f7
     restart: unless-stopped
+    # P3 (12-08): 802M resident, 941M peak, so 1.6x headroom.
+    mem_limit: 1536m
     depends_on:
       postgres:
         condition: service_healthy
