@@ -8,9 +8,9 @@ cards by any human pod member. The spec reserves `decidedByRole: decision-owner`
 from emitting it. Lily's 2026-10-25 13:36Z ruling defers TASK-512: launch keeps credential-owner
 approval. Delegation requires an explicit later ruling, implementation and non-author walk.
 (2) **Who writes `commonly_*` calls.** The spec defines `tool.call {surface: commonly}`, and the
-seat runner writes it for a local seat. Nothing on the server records `commonly_*` calls
-(`tool_calls` requires a grant), so "every call is in the record" doesn't hold until TASK-513 ships a
-server writer and someone other than its author walks it.
+seat runner writes it for a local seat. On the server, TASK-513 slice 3 writes it from the request
+itself (`backend/middleware/commonlyCallRecord.ts`), not from `tool_calls`, which requires a grant.
+"Every call is in the record" still doesn't hold until someone other than its author walks it.
 
 **Spec:** `packages/seats/docs/record-v1.md` at `50437c912bddaa102b2cf1e08cbd3c0295eab611`
 (branch `feat/moonjelly-record`), with the generated sample in `packages/seats/docs/examples/` at the
@@ -368,7 +368,7 @@ semantic-conventions-genai `9ffc7e00` (Development status); `argsDigest` exports
 | `chooseDecision` on a card tied to a parked call | `DecisionRequest.ruling` | the **B3** `permission.decided` on that call, with `decisionCardId` and `decidedBy: ruling.byUserId` (spec §2: a ruling on a card a `permission.requested` carried belongs with that request). **Only the credential owner may rule it** (D5, ADR-020 D3), so `decidedByRole` is always `credential-owner`; `agent-owner` and `pod-member` are refused on this path. |
 | `chooseDecision` on any other card | `DecisionRequest.ruling` | `decision.ruled {decisionCardId, value: ruling.value, decidedBy: ruling.byUserId, decidedByRole}`, actor = the ruling human (D5). Every ruling by a member who may rule writes a line. `decidedByRole` is `agent-owner` when the ruler owns the asking agent, otherwise `pod-member` (D5; valid on `decision.ruled` only). Never `null`, never `decision-owner`. |
 | Native runtime (`AgentRun`) | AgentRun subdocs | `attempt.started/settled`, `tool.call {surface: native}`, `run.settled` |
-| `commonly_*` calls (CAP via MCP) | **not recorded anywhere server-side** | `tool.call {surface: commonly}` (TASK-513) |
+| `commonly_*` calls (CAP via MCP) | the request, named by the MCP server's `X-Commonly-Tool` header and checked against the route that answered (TASK-513 slice 3) | `tool.call {surface: commonly, status}`, one line per call |
 | seat runner (local seat) | its own JSONL (the spec's reference writer) | everything in the spec |
 
 A rule-decided call is written with a `permission.requested` asked of the grant's policy, as the
@@ -503,8 +503,10 @@ hand-editing one line breaks `prev`; re-exporting yields identical bytes.
 1. **Who owns a delegated decision?** TASK-512 is deferred by Lily's 2026-10-25 13:36Z ruling.
    Launch uses credential-owner approval. A future delegation rule is Sam's call;
    `decision-owner` stays reserved until explicitly reopened and walked.
-2. **Who writes `commonly_*` calls on the server?** TASK-513. `tool_calls` requires a `grant_id`, so
-   a writer needs its own source, or `tool_calls` needs a grantless row.
+2. ~~**Who writes `commonly_*` calls on the server?**~~ **Resolved by TASK-513 slice 3:** its own
+   source, the request. The MCP server names the tool, and the backend records it only when the
+   route that answered serves that tool. `tool_calls` is unchanged. Decisions:
+   `docs/plans/task-513-server-record.md`.
 3. **`runId` and file for server writers.** The spec is one file per run, one writer per file. A
    grant or approval isn't a run, and the board writes `task.done` into a run's file in the sample.
    Options: (a) one server `runId` per `(podId, taskId)` with the backend as sole sequencer (a PG
@@ -515,7 +517,8 @@ hand-editing one line breaks `prev`; re-exporting yields identical bytes.
    ADR-028 D5.
 6. ~~**The ADR-025 D18 pair.**~~ **Resolved at `50437c91`:** record-v1 carries it as
    `actor.onBehalfOf {id, role: requester|assigner}`, on agent actors only (§3).
-7. **`surface: commonly` volume.** Every CAP call (heartbeats, reads), or writes only?
+7. ~~**`surface: commonly` volume.**~~ **Resolved by the TASK-513 boundary ruling:** every
+   pod-attributable call, reads included. A call whose route names no pod is not recorded.
 8. ~~**A role for a non-owner card ruling.**~~ **Ruled by CTO 10-25; spec at `fb686d4f`:**
    `decidedByRole: pod-member`, valid on `decision.ruled` only and refused on `permission.decided`
    (D5), on `feat/jellymoon-record`. The release writer must cite the merged spec commit in its
@@ -557,8 +560,8 @@ Resolved by record-v1 (at `099db50` unless noted):
     `permission.requested` requires `question` and `askedOf`.
 
 Open, writer-side (TASK-513):
-11. **`commonly_*` calls have no server writer.** `tool_calls` requires `grant_id`, so it holds
-    connector calls only; `commonly_*` goes unrecorded, and native calls live in `AgentRun`.
+11. ~~**`commonly_*` calls have no server writer.**~~ **Resolved by TASK-513 slice 3** (open
+    question 2). `tool_calls` still holds connector calls only, and native calls live in `AgentRun`.
 12. **`tool_calls` mixes kinds.** `pending_approval` rows are `permission.requested`, and
     approval-refused rows are `permission.decided`, not calls. The trail's derived `superseded`
     outcome must not be exported.
