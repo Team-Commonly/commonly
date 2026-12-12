@@ -4255,6 +4255,8 @@ export const performRun = ({
     const inTurn = entries.filter((entry) => !entry.pastCap);
     const heartbeatOnly = inTurn.length > 0 && inTurn.every((entry) => entry.event.type === 'heartbeat');
     const answersPerson = shownEntries.some(answersAPerson);
+    const hasAddressedEvent = answersPerson
+      || shownEntries.some((entry) => ADDRESSED_EVENT_TYPES.has(entry.event?.type) && !entry.readOnly);
     const bodies = shownEntries.map((entry, index) => {
       const messageId = entry.event.payload?.messageId;
       const prefix = [
@@ -4267,6 +4269,13 @@ export const performRun = ({
         : (entry.peerFrame ? `${entry.peerFrame}\n` : '');
       const body = entry.prompt || '[No usable prompt was delivered for this item.]';
       const personLine = answersAPerson(entry) ? `\n${PERSON_ADDRESSED}` : '';
+      // #3742: when a person's mention shares a batch with a carried first_contact
+      // event, answering the person IS the first contact — tell the model not to
+      // post a separate unprompted welcome message.
+      const firstContactSupersededLine = hasAddressedEvent && entry.event.type === 'first_contact'
+        ? '\n[A person already addressed you in this batch — your answer to them is your first contact. '
+          + 'Do not post a separate welcome or introduction message.]'
+        : '';
       // A peer's item is read-only, and a comment is answered in its thread, not
       // by a pod post: neither is told to stop at what the attempt posted.
       const earlierPart = entry.readOnly || isCommentWake(entry.event)
@@ -4280,7 +4289,7 @@ export const performRun = ({
           eventId: String(entry.event._id), deliveryId,
         })}). Checkpoint metadata is private runtime data; never post it in chat.]`
         : '';
-      return `${prefix}\n${claimContext}${body}${personLine}${earlierLine}${checkpoint}`;
+      return `${prefix}\n${claimContext}${body}${personLine}${firstContactSupersededLine}${earlierLine}${checkpoint}`;
     });
     const rollup = wakeEntries.find((entry) => entry.event.payload?.digestRollup)?.event.payload?.digestRollup;
     const digestEvents = digestEntries.map((entry) => entry.event);
