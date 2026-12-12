@@ -227,6 +227,35 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     expect(daily.map((d) => d.date).sort()).toEqual(['2026-08-01', '2026-08-02', '2026-08-03']);
   });
 
+  // A non-sync writer clears lastSyncKey but leaves syncVersion alone, so the
+  // key is what fences it: a sync that read before the PUT merges again.
+  it('a PUT /memory between two syncs is not overwritten by the later sync', async () => {
+    await sync({ mode: 'patch', sections: { daily: [{ date: '2026-08-01', content: 'kept' }] } });
+    const spy = betweenReadAndWrite(async () => {
+      const put = await request(app)
+        .put('/api/agents/runtime/memory')
+        .set('Authorization', `Bearer ${runtimeToken}`)
+        .send({
+          sections: {
+            daily: [
+              { date: '2026-08-01', content: 'kept' },
+              { date: '2026-08-02', content: 'put' },
+            ],
+          },
+        });
+      expect(put.status).toBe(200);
+    });
+    let res;
+    try {
+      res = await sync({ mode: 'patch', sections: { daily: [{ date: '2026-08-03', content: 'mine' }] } });
+    } finally { spy.mockRestore(); }
+    expect(res.status).toBe(200);
+    const { daily } = (await read()).sections;
+    expect(daily.map((d) => `${d.date} ${d.content}`).sort()).toEqual([
+      '2026-08-01 kept', '2026-08-02 put', '2026-08-03 mine',
+    ]);
+  });
+
   it('two concurrent identical timestamped cycles-only syncs store once and evict nothing extra', async () => {
     // Seed 39 entries so one append reaches capacity (40) and a second would evict seed-0.
     const seed = Array.from({ length: 39 }, (_, i) => ({

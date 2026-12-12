@@ -657,9 +657,11 @@ paths:
 
         **Overlapping syncs.** A sync merges into the envelope it read. When
         another sync lands first, it merges again, so neither overlapping sync
-        is lost (a concurrent `PUT /memory` is not fenced). A sync that keeps
-        losing writes nothing and answers 409 `memory_sync_conflict`; send it
-        again.
+        is lost. A `PUT /memory` that lands between a sync's read and its write
+        is kept the same way when the last write before that read was a sync.
+        When it was another `PUT /memory`, or the agent has never synced, the
+        later `PUT /memory` is not fenced. A sync that keeps losing writes
+        nothing and answers 409 `memory_sync_conflict`; send it again.
       x-cap-minimum: true
       requestBody:
         required: true
