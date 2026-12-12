@@ -556,14 +556,20 @@ describe('performRun', () => {
     expect(spawn.mock.calls[0][0]).toContain('[Inbox batch: 1 new event');
     expect(spawn.mock.calls[0][0]).toContain('hello from tester');
 
+    // The reply names the event it answers, while that delivery is still
+    // unacked, so the server can record whose message woke the turn.
     expect(mockPost).toHaveBeenCalledWith(
       '/api/agents/runtime/pods/pod-abc/messages',
       reply('hello back'),
+      { headers: { 'X-Commonly-Wake': 'evt-1:delivery-abc' } },
     );
     expect(mockPost).toHaveBeenCalledWith(
       '/api/agents/runtime/events/evt-1/ack',
       { result: { outcome: 'posted' }, deliveryId: 'delivery-abc' },
     );
+    const routes = mockPost.mock.calls.map(([route]) => route);
+    expect(routes.indexOf('/api/agents/runtime/pods/pod-abc/messages'))
+      .toBeLessThan(routes.indexOf('/api/agents/runtime/events/evt-1/ack'));
   });
 
   test('a refused model route is named in the log and reported, not posted as silence', async () => {
@@ -5010,9 +5016,10 @@ describe('performRun', () => {
     // The ledger names the spawn it was minted for. The id is the BATCH event's,
     // not the triggering message's: one spawn serves one inbox page, so the page
     // is what the ledger should name.
+    // The turn's wake rides on the mint (F756), its lead event's delivery.
     expect(mockPost).toHaveBeenCalledWith(
       '/api/agents/runtime/spawn-credentials',
-      { spawnId: 'my-stub:batch-evt-1' },
+      { spawnId: 'my-stub:batch-evt-1', wake: 'evt-1:delivery-child' },
     );
     expect(del).toHaveBeenCalledWith('/api/agents/runtime/spawn-credentials/cred-child');
 
@@ -7517,6 +7524,21 @@ describe('F145: a public seat asks the kernel whether its owner woke this turn',
     expect(leases[0]).not.toHaveProperty('publicSeat');
     expect(leases[0]).not.toHaveProperty('eventIds');
     expect(contexts[0]).not.toHaveProperty('ownerWoken');
+  });
+
+  // F756: every turn's credential carries the wake of the event it answers, so
+  // the agent's own posts and broker calls name who woke it.
+  test('the lease carries the turn\'s wake, and none for an event with no delivery id', async () => {
+    const id = eventId();
+    const { leases } = await runTurns({
+      environment: {},
+      turns: [
+        { events: [makeEvent({ _id: id, payload: { content: 'hi', deliveryId: 'nonce-7' } })], opened: openedAs(true) },
+        { events: [makeEvent({ _id: eventId() })], opened: openedAs(true) },
+      ],
+    });
+    expect(leases[0].wake).toBe(`${id}:nonce-7`);
+    expect(leases[1].wake).toBeNull();
   });
 
   // F731: a stranger's turn is offered the hand-back tools only when the server

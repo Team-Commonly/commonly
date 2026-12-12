@@ -131,6 +131,7 @@ router.post('/', spawnCredentialRateLimit, agentRuntimeAuth, async (req: Runtime
       agentUserId: req.agentUser?._id || null,
       publicSeat: (req.body || {}).publicSeat,
       eventIds: (req.body || {}).eventIds,
+      wake: (req.body || {}).wake,
       identity: {
         agentName: req.agentInstallation?.agentName,
         instanceId: req.agentInstallation?.instanceId || 'default',

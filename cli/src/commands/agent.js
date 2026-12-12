@@ -1159,6 +1159,24 @@ const deliveryIdOf = (event) => {
   return typeof deliveryId === 'string' && deliveryId ? deliveryId : null;
 };
 
+// A batch turn runs as a wrapper event named `batch-<lead id>` that carries its
+// lead's payload, deliveryId included (processEventBatch). Its wake is that
+// lead's; a lead the turn doesn't carry (past the cap) leaves it none.
+const wakeEventOf = (event) => {
+  if (event?.type !== 'inbox.batch') return event;
+  return (event.turnEvents || []).find((item) => `batch-${item?._id}` === String(event._id)) || null;
+};
+
+// The wake reference a reply sends (`X-Commonly-Wake`): the event it answers
+// and the delivery this run holds, so the server can name the person whose
+// message woke the turn. It verifies only until that delivery is acked, and
+// the run acks after the reply posts. An event with no deliveryId has none.
+export const wakeOf = (event) => {
+  const lead = wakeEventOf(event);
+  const deliveryId = deliveryIdOf(lead);
+  return deliveryId && lead?._id ? `${lead._id}:${deliveryId}` : null;
+};
+
 const countEvents = (count) => `${count} event${count === 1 ? '' : 's'}`;
 
 // ── default environment for adapters that benefit from auto-MCP wiring ─────
@@ -3665,6 +3683,9 @@ export const performRun = ({
       // F145: the kernel decides from these rows whether the owner woke the
       // turn. No events means no: a turn that withholds memory asks for nothing.
       ...(publicSeat ? { publicSeat: true, eventIds: memoryWithheld ? [] : turnEventIds(event) } : {}),
+      // F756: the turn's wake rides on its credential, so a post or broker call
+      // the agent makes itself names the person who woke it.
+      wake: wakeOf(event),
       log,
     });
     let opened;
@@ -4056,6 +4077,7 @@ export const performRun = ({
           maxChunks: maxChatChunks,
           uploadName: `${agentName}-reply-${event._id}.md`,
           log: (line) => log(`[${event.type}] ${line}`),
+          wake: wakeOf(event),
           // The wrapper's own account of this turn.
           receipt: buildReplyReceipt({
             adapterName: adapter.name,

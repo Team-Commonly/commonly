@@ -241,6 +241,33 @@ describe('mintSpawnCredential', () => {
     expect(row.agentUserId).toBe('agent-from-caller');
     expect(row.machineId).toBeNull();
   });
+
+  // F756: the turn's wake rides on its credential, so the turn's own tool
+  // calls name it with nothing passed through the adapter. Only a well-formed
+  // reference is kept; it's verified on every use, not here.
+  test('the child keeps the turn\'s wake reference, in its string form', async () => {
+    AgentCredential.create.mockResolvedValue(createdChild());
+    await mintSpawnCredential({
+      seat: seatRow(), spawnId: 'spawn-1', wake: '507f1f77bcf86cd799439033:nonce-1',
+    });
+    expect(AgentCredential.create.mock.calls[0][0].turnWake).toBe('507f1f77bcf86cd799439033:nonce-1');
+
+    AgentCredential.create.mockClear();
+    await mintSpawnCredential({
+      seat: seatRow(), spawnId: 'spawn-2', wake: { eventId: '507f1f77bcf86cd799439044', deliveryId: 'nonce-2' },
+    });
+    expect(AgentCredential.create.mock.calls[0][0].turnWake).toBe('507f1f77bcf86cd799439044:nonce-2');
+  });
+
+  test('no wake, or one that isn\'t a reference, leaves the child without one', async () => {
+    AgentCredential.create.mockResolvedValue(createdChild());
+    for (const wake of [undefined, null, '', 'not-a-reference', 'e1:nonce', { eventId: 'x' }, ['a', 'b']]) {
+      AgentCredential.create.mockClear();
+      // eslint-disable-next-line no-await-in-loop
+      await mintSpawnCredential({ seat: seatRow(), spawnId: 'spawn-1', wake });
+      expect('turnWake' in AgentCredential.create.mock.calls[0][0]).toBe(false);
+    }
+  });
 });
 
 describe('resolveSeatCredential', () => {
