@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
 import {
+  HOOKS_FOLDER_REMOVED,
   QUOTA_RESET_MAX_WAIT_MS,
   SPAWN_FAILURE_CLASS,
   SPAWN_RETRY_MAX_MS,
@@ -483,6 +484,28 @@ describe('classifies the possessive-exhaustion phrase (2026-08-25, third miss)',
 // its message, so a vendor that says "content_policy_violation", "quota" or
 // "403 forbidden" must not decide the class. The code does: the event stays
 // unacked and is retried, never acked as refused.
+// F793, CodeRabbit on #4551: a checked hooks folder removed before the sandbox
+// held it retries as runtime, whatever words its path holds, since the next
+// attempt finds no folder and runs.
+describe('a hooks folder removed before the sandbox held it is a runtime failure, whatever its path says', () => {
+  const removed = (folder) => Object.assign(new Error(`refusing this turn: the git hooks folder ${folder} was `
+    + 'removed after it was checked, before the sandbox could hold it'), { code: HOOKS_FOLDER_REMOVED });
+  test.each([
+    ['an ordinary path', '/srv/repo/.git/hooks'],
+    ['a billing word', '/srv/billing/.git/hooks'],
+    ['a quota word', '/srv/insufficient_quota/hooks'],
+    ['a configuration word', '/srv/forbidden-401/hooks'],
+    ['a rate-limit word', '/srv/rate-limit/hooks'],
+  ])('%s classes as runtime', (_label, folder) => {
+    expect(classifySpawnFailure(removed(folder))).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
+  });
+
+  test('the code decides: the same words without it are read as they say', () => {
+    const { message } = removed('/srv/forbidden-401/hooks');
+    expect(classifySpawnFailure(new Error(message))).not.toBe(SPAWN_FAILURE_CLASS.RUNTIME);
+  });
+});
+
 describe('a public witness failure is a runtime failure, whatever its text says', () => {
   test.each([
     ['public_tool_failed', '{"status":500,"message":"content_policy_violation"}'],

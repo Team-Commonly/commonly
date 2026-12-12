@@ -40,9 +40,10 @@ await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
 
 const { performRun, saveAgentToken, registerAgent } = await import('../src/commands/agent.js');
 const {
-  applySeatKeyFile, attachKeyFile, confinedClaudeReads, keyFileArgument, keyFileRefusal, keyInsideTurnHooks,
-  resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
+  applySeatKeyFile, attachKeyFile, checkTurnHooks, confinedClaudeReads, keyFileArgument, keyFileRefusal,
+  keyInsideTurnHooks, KEY_IN_HOOKS_REASON, resolveSeatKeyFile, seatKeyFileLine, withKeyFileChoice, SEAT_KEY_ENV,
 } = await import('../src/lib/seat-key-file.js');
+const { KEY_IN_HOOKS_ASK_RESPONSE, KEY_IN_HOOKS_NOTICE } = await import('../src/lib/turn-failure-notice.js');
 const { resolveOriginalHooksPath } = await import('../src/lib/commit-attribution.js');
 const { bwrapClaudeStatePath, claudeJailBinaryFolders, claudeTurnCredential } = await import('../src/lib/adapters/claude.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
@@ -421,21 +422,58 @@ describe('the hooks folder each confined turn binds', () => {
     }
   });
 
-  test('a turn whose hooks folder holds the key is refused before the agent starts', async () => {
-    const PRIVATE_POD_FLAGS = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
+  // F793: the adapter mounts the folder this check compared, so it needs the
+  // folder whether or not a key file is loaded.
+  test('the check names the folder it compared, with or without a key, and nothing where no jail binds one', () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(homeTmpDir, 'hooks-checked-')));
+    try {
+      const hooks = path.join(base, 'hooks');
+      fs.mkdirSync(hooks);
+      const link = path.join(base, 'hooks-link');
+      fs.symlinkSync(hooks, link);
+      const keyFile = path.join(base, 'keys', 'seat.key');
+      const check = (over = {}) => checkTurnHooks({
+        keyFile, adapterName: 'claude', environment: spec('public'), hooksPath: link, platform: 'linux', ...over,
+      });
+      expect(check()).toEqual({ folder: hooks, holdsKey: false });
+      expect(check({ keyFile: null })).toEqual({ folder: hooks, holdsKey: false });
+      expect(check({ keyFile: path.join(hooks, 'seat.key') })).toEqual({ folder: hooks, holdsKey: true });
+      expect(check({ platform: 'darwin' })).toEqual({ folder: null, holdsKey: false });
+      expect(check({ adapterName: 'codex' })).toEqual({ folder: null, holdsKey: false });
+      expect(check({ hooksPath: 'relative/hooks' })).toEqual({ folder: null, holdsKey: false });
+      // keyInsideTurnHooks is the same check, as the folder or null.
+      expect(keyInsideTurnHooks({
+        keyFile: path.join(hooks, 'seat.key'), adapterName: 'claude', environment: spec('public'),
+        hooksPath: link, platform: 'linux',
+      })).toBe(hooks);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  const PRIVATE_POD_FLAGS = { publicRead: false, communityListed: false, joinPolicy: 'invite-only' };
+  // One turn of `agent run` through performRun, with the given check and spawn.
+  // Returns what the turn posted, logged and spawned.
+  const runOneTurn = async ({ id, spawn, event = {}, respondError = null, ...options }) => {
     const events = [{
-      _id: 'evt-hooks-1', type: 'chat.mention', podId: 'pod-abc', agentName: 'my-seat', instanceId: 'default',
+      _id: id, type: 'chat.mention', podId: 'pod-abc', agentName: 'my-seat', instanceId: 'default',
       payload: { content: 'hello' },
+      ...event,
     }];
-    const get = jest.fn(async (url) => (url === '/api/agents/runtime/installations'
-      ? { installations: [{ podId: 'pod-abc', ...PRIVATE_POD_FLAGS }] }
-      : { events }));
-    createClientMock.mockReturnValue({ get, post: jest.fn().mockResolvedValue({}), del: jest.fn().mockResolvedValue({}) });
-    const spawn = jest.fn(async () => ({ text: 'done' }));
-    const checks = [];
+    let served = false;
+    const get = jest.fn(async (url) => {
+      if (url === '/api/agents/runtime/installations') return { installations: [{ podId: 'pod-abc', ...PRIVATE_POD_FLAGS }] };
+      if (served) return { events: [] };
+      served = true;
+      return { events };
+    });
+    const post = jest.fn(async (url) => {
+      if (respondError && url.endsWith('/respond')) throw respondError;
+      return {};
+    });
+    createClientMock.mockReturnValue({ get, post, del: jest.fn().mockResolvedValue({}) });
     const errors = [];
     const lines = [];
-    const keyFile = path.join(keysDir, 'loaded.key');
     const { stop } = performRun({
       instanceUrl: 'http://localhost:5000',
       token: 'cm_agent_test',
@@ -443,26 +481,174 @@ describe('the hooks folder each confined turn binds', () => {
       agentName: 'my-seat',
       instanceId: 'default',
       setTimeoutImpl: () => 0,
-      seatKeyFile: keyFile,
-      keyInsideTurnHooksImpl: (args) => {
-        checks.push(args);
-        return '/hooks/that/hold/the/key';
-      },
       onError: (error) => errors.push(error.message),
       log: (line) => lines.push(line),
+      ...options,
     });
-    for (let i = 0; i < 24; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       // eslint-disable-next-line no-await-in-loop
       await new Promise((r) => { setImmediate(r); });
     }
     stop();
     createClientMock.mockReset();
+    const acks = post.mock.calls.filter(([url]) => url === `/api/agents/runtime/events/${id}/ack`);
+    return { acks, errors, lines, posts: post.mock.calls };
+  };
+
+  // The gate's nit on #4539: retrying can't move the key, so a turn whose
+  // hooks folder holds it is acked as a setup fault, not held for a retry.
+  test('a turn whose hooks folder holds the key is refused before the agent starts, and not retried', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const checks = [];
+    const keyFile = path.join(keysDir, 'loaded.key');
+    const { acks, errors, lines } = await runOneTurn({
+      id: 'evt-hooks-1',
+      spawn,
+      seatKeyFile: keyFile,
+      checkTurnHooksImpl: (args) => {
+        checks.push(args);
+        return { folder: '/hooks/that/hold/the/key', holdsKey: true };
+      },
+    });
     expect(spawn).not.toHaveBeenCalled();
     expect(checks.length).toBeGreaterThan(0);
     expect(checks[0]).toMatchObject({ keyFile, adapterName: 'claude' });
     expect(checks[0]).toHaveProperty('hooksPath');
     expect(checks[0]).toHaveProperty('environment');
-    expect([...errors, ...lines].join('\n')).toMatch(/the key file is inside \/hooks\/that\/hold\/the\/key, the git hooks folder/);
+    expect(lines.join('\n')).toMatch(/the key file is inside \/hooks\/that\/hold\/the\/key, the git hooks folder/);
+    expect(acks).toHaveLength(1);
+    expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
+    expect(errors.join('\n')).not.toMatch(/retry/i);
+  });
+
+  // F793 follow-up: the person who asked hears why, as with a signed-out
+  // Claude (F436), in a line that names no file, folder or key.
+  test('the pod waiting on a refused turn is told once, without the folder', async () => {
+    // Its own seat: the line is told once an hour per pod, saved per seat, and
+    // the test above has told pod-abc already.
+    const { posts, lines } = await runOneTurn({
+      id: 'evt-hooks-notice',
+      agentName: 'notice-seat',
+      spawn: jest.fn(async () => ({ text: 'done' })),
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+    });
+    const told = posts.filter(([url]) => url === '/api/agents/runtime/pods/pod-abc/messages');
+    expect(told).toHaveLength(1);
+    expect(told[0][1].content).toBe(KEY_IN_HOOKS_NOTICE);
+    expect(JSON.stringify(told[0][1])).not.toContain('/hooks/');
+    expect(lines.join('\n')).toContain(`told pod pod-abc why this agent can't answer (${KEY_IN_HOOKS_REASON})`);
+  });
+
+  // CodeRabbit on #4551: nobody else can take a private ask, so the asker is
+  // answered privately, as the placement and connector refusals answer it.
+  test('a private ask refused this way is answered privately, and nothing starts', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const { acks, posts } = await runOneTurn({
+      id: 'evt-hooks-ask',
+      agentName: 'ask-seat',
+      spawn,
+      event: { type: 'agent.ask', payload: { requestId: 'req-1', question: 'what changed?', fromAgent: 'peer' } },
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    const answered = posts.filter(([url]) => url === '/api/agents/runtime/asks/req-1/respond');
+    expect(answered).toHaveLength(1);
+    expect(answered[0][1]).toEqual({ content: KEY_IN_HOOKS_ASK_RESPONSE });
+    expect(JSON.stringify(answered[0][1])).not.toContain('/hooks/');
+    // The ask is private: no line goes into the pod.
+    expect(posts.filter(([url]) => url.endsWith('/messages'))).toHaveLength(0);
+    expect(acks).toHaveLength(1);
+    expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
+  });
+
+  test('a refused ask already answered is still acked as the setup fault', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const { acks, posts } = await runOneTurn({
+      id: 'evt-hooks-ask-dup',
+      agentName: 'ask-seat-dup',
+      spawn,
+      event: { type: 'agent.ask', payload: { requestId: 'req-2', question: 'again?', fromAgent: 'peer' } },
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+      respondError: Object.assign(new Error('already responded'), { status: 409, body: { code: 'already_responded' } }),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(posts.filter(([url]) => url === '/api/agents/runtime/asks/req-2/respond')).toHaveLength(1);
+    expect(acks).toHaveLength(1);
+    expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
+  });
+
+  // CodeRabbit on #4539 (Minor): the wiring from `agent run` to the check, run
+  // for real. A repository whose core.hooksPath is the key's folder, the real
+  // commit attribution reading it, and the real check (as Linux) comparing it.
+  describe('wired end to end, with the real hooks folder and the real check', () => {
+    let base;
+    let repo;
+    let keyHome;
+    let safeHooks;
+    let keyFile;
+    const git = (...args) => expect(spawnSync('git', ['-C', repo, ...args]).status).toBe(0);
+    const asLinux = (args) => checkTurnHooks({ ...args, platform: 'linux' });
+    beforeEach(() => {
+      base = fs.realpathSync(fs.mkdtempSync(path.join(homeTmpDir, 'hooks-wired-')));
+      repo = path.join(base, 'repo');
+      keyHome = path.join(base, 'key-home');
+      safeHooks = path.join(base, 'safe-hooks');
+      for (const dir of [repo, keyHome, safeHooks]) fs.mkdirSync(dir);
+      keyFile = fs.realpathSync(writeKey('wired.key', undefined, 0o600, keyHome));
+      git('init', '-q');
+    });
+    afterEach(() => fs.rmSync(base, { recursive: true, force: true }));
+    const wired = (id, spawn) => runOneTurn({
+      id,
+      spawn,
+      seatKeyFile: keyFile,
+      workspacePath: repo,
+      environment: { model: 'test-model', sandbox: { mode: 'bwrap', trust: 'public' } },
+      checkTurnHooksImpl: asLinux,
+    });
+
+    test('a repository whose hooks folder is the key\'s, through a link, is refused before the agent starts', async () => {
+      const link = path.join(base, 'hooks-link');
+      fs.symlinkSync(keyHome, link);
+      git('config', 'core.hooksPath', link);
+      const spawn = jest.fn(async () => ({ text: 'done' }));
+      const { acks, lines } = await wired('evt-wired-key', spawn);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(lines.join('\n')).toContain(`the key file is inside ${keyHome}, the git hooks folder`);
+      expect(acks).toHaveLength(1);
+      expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
+    });
+
+    test('a hooks folder without the key reaches the agent, which is handed the folder the check compared', async () => {
+      const link = path.join(base, 'hooks-link');
+      fs.symlinkSync(safeHooks, link);
+      git('config', 'core.hooksPath', link);
+      const spawn = jest.fn(async () => ({ text: 'done' }));
+      const { lines } = await wired('evt-wired-safe', spawn);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const ctx = spawn.mock.calls[0][1];
+      expect(fs.realpathSync(ctx.commitAttributionEnv.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH)).toBe(safeHooks);
+      expect(ctx.originalHooksSource).toBe(safeHooks);
+      expect(lines.join('\n')).not.toContain('the key file is inside');
+    });
+
+    test('on a host where no jail binds the folder, the agent is handed none', async () => {
+      git('config', 'core.hooksPath', safeHooks);
+      const spawn = jest.fn(async () => ({ text: 'done' }));
+      await runOneTurn({
+        id: 'evt-wired-mac',
+        spawn,
+        seatKeyFile: keyFile,
+        workspacePath: repo,
+        environment: { model: 'test-model', sandbox: { mode: 'bwrap', trust: 'public' } },
+        checkTurnHooksImpl: (args) => checkTurnHooks({ ...args, platform: 'darwin' }),
+      });
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0][1]).not.toHaveProperty('originalHooksSource');
+    });
   });
 });
 

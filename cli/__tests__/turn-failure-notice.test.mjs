@@ -13,6 +13,9 @@ import {
   CLAUDE_TERMS_FIX,
   CLAUDE_TERMS_NOTICE,
   CODEX_TOOLS_NOTICE,
+  KEY_IN_HOOKS_NOTICE,
+  KEY_IN_HOOKS_REASON,
+  keyInHooksError,
   LOGIN_NOTICE,
   OUT_OF_ALLOWANCE_NOTICE,
   TOOLS_UNAVAILABLE_NOTICE,
@@ -419,6 +422,27 @@ describe('cantAnswerNotice', () => {
     });
   });
 
+  // F793: a key file in the hooks folder its sandbox would read.
+  describe('a key file the turn\'s sandbox could read through the git hooks folder', () => {
+    test('tells the pod someone has to fix the computer, by the code', () => {
+      const notice = cantAnswerNotice(keyInHooksError('/srv/repo/.githooks'));
+      expect(notice).toEqual({ cause: KEY_IN_HOOKS_REASON, text: KEY_IN_HOOKS_NOTICE });
+      expect(cantAnswerNotice(new Error('the key file is inside /srv/repo/.githooks, the git hooks folder'))).toBeNull();
+    });
+
+    test('the pod line names no file, folder or key, and the log line names the folder', () => {
+      const refusal = keyInHooksError('/srv/repo/.githooks');
+      expect(refusal.message).toContain('/srv/repo/.githooks');
+      expect(KEY_IN_HOOKS_NOTICE).not.toMatch(/key|hooks|folder|file|\//i);
+    });
+
+    test('is not a Claude sign-in fault, and reports no spawn failure the server would refuse', () => {
+      expect(claudeSetupFault(keyInHooksError('/x'))).toBeNull();
+      expect(isClaudeSignedOut(keyInHooksError('/x'))).toBe(false);
+      expect(spawnFailureReason(keyInHooksError('/x'))).toBeNull();
+    });
+  });
+
   // F769: a Codex that offers a public seat a tool nobody measured.
   describe('a public seat refused for a tool its Codex offers', () => {
     test('the pod hears what whoever runs it should do, and not which tool or version', () => {
@@ -437,7 +461,7 @@ describe('cantAnswerNotice', () => {
   });
 
   test('every line fits one chat message and says what to do', () => {
-    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE].forEach((line) => {
+    [CLAUDE_SIGNED_OUT_NOTICE, CLAUDE_TERMS_NOTICE, LOGIN_NOTICE, WONT_START_NOTICE, OUT_OF_ALLOWANCE_NOTICE, TOOLS_UNAVAILABLE_NOTICE, UNRECOGNISED_FAILURE_NOTICE, KEY_IN_HOOKS_NOTICE, codexVersionNotice('0.159.3'), CODEX_TOOLS_NOTICE].forEach((line) => {
       expect(line.length).toBeLessThanOrEqual(400);
       expect(line).toMatch(/^I can’t answer right now: /);
       expect(line).toContain('your message again');

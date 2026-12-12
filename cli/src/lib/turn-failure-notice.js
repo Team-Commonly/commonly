@@ -195,6 +195,22 @@ export const CLAUDE_TERMS_NOTICE = 'I can’t answer right now: Claude Code on t
 export const CLAUDE_TERMS_FIX = 'Claude Code is waiting for its updated Consumer Terms to be accepted on this computer: '
   + 'run `claude` here once and accept them, or accept them at https://claude.ai/settings/data-privacy-controls. '
   + 'The waiting message was acked, not held, so the next message starts a turn at once.';
+// F793: a confined Claude seat whose API key file sits in the git hooks folder
+// its sandbox would read. Retrying can't move the file, so the turn is refused
+// before the agent starts. The pod line names no file, folder or key: a pod can
+// be public, and a hooks folder can be one the repository tracks. The seat's
+// log names the folder.
+export const KEY_IN_HOOKS_REASON = 'key-file-in-hooks-folder';
+export const KEY_IN_HOOKS_NOTICE = 'I can’t answer right now: there’s a setup problem on the computer I run on, and '
+  + `I won’t start until it’s fixed. Whoever runs me can see what it is in my log there. ${AGAIN}`;
+// The private answer to an agent's ask refused this way: nobody else can take
+// a private ask, and the asker would otherwise wait out its 24-hour expiry.
+export const KEY_IN_HOOKS_ASK_RESPONSE = 'I can’t take this ask: there’s a setup problem on the computer I run on, '
+  + 'and I won’t start until it’s fixed.';
+/** The refusal a turn whose hooks folder holds the key file reports, naming the folder for the seat's log. */
+export const keyInHooksError = (folder) => Object.assign(new Error(`the key file is inside ${folder}, the git hooks `
+  + 'folder this turn\'s sandbox would read, so the turn was not started. Move the key file, or point core.hooksPath '
+  + 'somewhere else'), { code: KEY_IN_HOOKS_REASON });
 export const WONT_START_NOTICE = 'I can’t answer right now: the tool I run on wouldn’t start on my computer. '
   + `Whoever runs me needs to fix that and start me again. ${AGAIN}`;
 export const OUT_OF_ALLOWANCE_NOTICE = 'I can’t answer right now: the AI account I run on has used up its allowance. '
@@ -245,6 +261,7 @@ export const cantAnswerNotice = (error) => {
   if (error?.code === PUBLIC_CODEX_VERSION_CODE) {
     return { cause: 'codex-version', text: codexVersionNotice(error.requiredVersion) };
   }
+  if (error?.code === KEY_IN_HOOKS_REASON) return { cause: KEY_IN_HOOKS_REASON, text: KEY_IN_HOOKS_NOTICE };
   // A check that couldn't read the tools runs again on the next turn; it gets
   // the line that names no cause if it keeps failing.
   if (error?.code === PUBLIC_CODEX_TOOLS_CODE) {

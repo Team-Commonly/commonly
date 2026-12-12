@@ -53,6 +53,7 @@ import { describeTurnReap, markTurn, turnReapEnabled } from '@commonlyai/seats/t
  */
 
 import { requireSeatModel, seatModelRequired } from './seat-model.js';
+import { HOOKS_FOLDER_REMOVED } from '../spawn-retry.js';
 import { buildReplyReceipt, claudeRunStats, REPLY_RECEIPT_ENV } from '../reply-receipt.js';
 import { spawn as childSpawn, spawnSync } from 'child_process';
 import {
@@ -1673,6 +1674,49 @@ const holdBindSources = (realpath, { write, fdPath }) => {
   return { passFds, bindFds };
 };
 
+// F793: the repository's git hooks folder is bound read-only so its hooks run
+// in the jail. It is mounted from the folder `agent run`'s key check compared
+// (ctx.originalHooksSource, seat-key-file.js checkTurnHooks), never from the
+// hooks path again: that path can be a link retargeted after the check, onto
+// the key file's folder. Where bwrap takes descriptors the folder is held open
+// and checked as F211 holds the workspace, so a swap in the startup window
+// moves nothing; elsewhere the checked folder is the bind source. A caller with
+// no check behind it gets the folder's real path now.
+export { HOOKS_FOLDER_REMOVED };
+const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
+  if (!hooksPath) return [];
+  let source = ctx.originalHooksSource || hooksPath;
+  if (!ctx.originalHooksSource) {
+    try {
+      source = realpathSync(hooksPath);
+    } catch {
+      // Bound as given; bwrap refuses a source that isn't there.
+    }
+  }
+  if (!bindFd) return [{ path: hooksPath, source }];
+  try {
+    held.passFds.push(openHeldPath(source, { directory: true, ...(ctx._fdPath ? { fdPath: ctx._fdPath } : {}) }));
+  } catch (error) {
+    closeHeldPaths(held.passFds);
+    // The check only passes a folder that was there, so a missing one was
+    // removed in between, and the next attempt finds no folder and runs. Its
+    // own code makes it a runtime retry before any text is read (spawn-retry.js
+    // classifySpawnFailure), and it leaves out ENOENT, which a missing binary
+    // carries and which holds a retry behind the 15-minute configuration circuit.
+    const removed = error?.code === 'ENOENT';
+    throw Object.assign(
+      new Error(removed
+        ? `refusing this turn: the git hooks folder ${source} was removed after it was checked, `
+          + 'before the sandbox could hold it'
+        : `refusing this turn: the git hooks folder ${source} changed after it was checked, `
+          + `before the sandbox could hold it (${error?.code || 'unreadable'})`, { cause: error }),
+      { code: removed ? HOOKS_FOLDER_REMOVED : error?.code },
+    );
+  }
+  // stdio is 0-2, so the Nth held descriptor is the child's fd N + 2.
+  return [{ path: hooksPath, source, fd: held.passFds.length + 2 }];
+};
+
 const prepareArgv = async (innerArgv, ctx) => {
   const env = ctx.environment;
   const claudeEnv = withClaudePath(ctx.claudeEnv);
@@ -1940,6 +1984,7 @@ const prepareArgv = async (innerArgv, ctx) => {
     const held = bwrap?.bindFd && ctx.workspaceRealpath
       ? holdBindSources(ctx.workspaceRealpath, { write: grants.includes('write'), fdPath: ctx._fdPath })
       : { passFds: [], bindFds: {} };
+    const hooksBinds = holdHooksFolder(held, ctx, originalHooksPath, { bindFd: Boolean(bwrap?.bindFd) });
     let wrapped;
     try {
       wrapped = wrapArgvWithBwrap([claudeBin, ...innerArgv], env, {
@@ -1961,11 +2006,12 @@ const prepareArgv = async (innerArgv, ctx) => {
         // login there. The state preparation made both real directories.
         writablePaths: [statePath, join(statePath, '.claude'), join(statePath, 'tmp')],
         readOnlyPaths: [
-          ctx.mcpConfigDir, commitHooksPath, originalHooksPath,
+          ctx.mcpConfigDir, commitHooksPath,
           ...(ctx.mcpReadDirectories || []),
           ...(ctx.workspaceGit?.readDirectories || []),
           ...(ctx.workspaceGit?.readPaths || []),
         ].filter(Boolean),
+        readOnlyBinds: hooksBinds,
         // The binaries the jail runs: claude (a user-local install is outside
         // the default binds, and its link points into a versions folder), the
         // node that runs the stdio MCP servers, and the git the history tool runs.
