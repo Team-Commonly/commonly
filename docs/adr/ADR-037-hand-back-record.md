@@ -236,8 +236,9 @@ plan_sent ──Accept──▶ plan_accepted ──hand-back──▶ handed_ba
   - So a withdraw can't commit between a ruling's stage check and its card update. A ruling that
     arrives during the withdraw hears that the card is being ruled, and on retry `409 decision_closed`.
   - If the close fails, the lock expires and the sweep closes the card.
-  - **Known residual:** a ruling whose lock lease expires while its reply is still posting (issue
-    #4394).
+  - A ruling whose lock lease expires while its reply is still posting, and whose card someone else
+    then took, removes its reply right after (a thread read in the brief gap before the delete can
+    still see it) and answers as if it had arrived second.
 - **One message for the plan card.** The plan is posted once, as the decision card's own source
   message: `handBackService` calls `requestDecision`, which posts as the agent. `requestDecision` gains
   an internal metadata pass-through, so that message carries `metadata: { source: 'decision-request',

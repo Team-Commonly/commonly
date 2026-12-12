@@ -53,7 +53,7 @@ Rules: the title and question are never trimmed; each description is trimmed to 
 |---|---|---|---|
 | `403` *Only human pod members can rule* — the owner left the pod after the card was sent | nothing | `You're no longer in {pod}, so this ruling can't be recorded. Open it in Commonly:` + link | nothing |
 | `503 ruling_not_posted` — the threaded reply could not be written; the lock is released, the card stays open | nothing | `Couldn't record that — nothing was saved. Try again in a moment.` | nothing; the same reply retried rules normally |
-| `409 ruling_finalize_conflict` — the reply **is** posted, but the row did not flip to `ruled` and no `decision.ruled` event is sent | one threaded reply | `Your ruling reached the workspace, but the card didn't close. Open it in Commonly to confirm:` + link | **nothing** — a second post here is the double-post |
+| `409 ruling_finalize_conflict` — the reply **is** posted and couldn't be taken back, but the row did not flip to `ruled` and no `decision.ruled` event is sent | one threaded reply | `Your ruling reached the workspace, but the card didn't close. Open it in Commonly to confirm:` + link | **nothing** — a second post here is the double-post |
 | unclassified throw, including a failure after the verb's durable write | a ruling may already be recorded; its outcome is not confirmed to the bridge | `Couldn't confirm the ruling. Check the thread in Commonly before trying again:` + link | nothing; never retry the verb automatically or claim nothing was saved |
 
 The third row is the one the table exists for: the human's words are already in the thread, so the only honest channel line is *it reached, confirm there*, and the workspace card (still `pending`) is where the row gets closed — by the same verb, which will post a second reply only if a human rules again, which is today's behaviour and not this note's to change.
@@ -125,7 +125,7 @@ Pending + `closedAt` is unreachable by construction: PR 2 marks only a ruled row
 | a reply while another tab holds the lock | — | nothing | `Someone is ruling this right now — try again in a moment.` |
 | a reply after the owner left the pod | — | nothing (`403`) | `You're no longer in {pod}, so this ruling can't be recorded. …` + link |
 | a reply when the threaded write fails | — | nothing (`503 ruling_not_posted`, lock released) | `Couldn't record that — nothing was saved. Try again in a moment.` |
-| a reply when the reply posts but the row does not flip | the ruling reply is in the thread and woke the asker (`409 ruling_finalize_conflict`) | `Your ruling reached the workspace, but the card didn't close. …` + link — and **no** further post |
+| a reply that posts, loses the card, and can't be taken back | the ruling reply is in the thread and woke the asker (`409 ruling_finalize_conflict`) | `Your ruling reached the workspace, but the card didn't close. …` + link — and **no** further post |
 | `/mute` then a card is asked | — | card not sent; the ask is in the workspace | nothing until `/unmute` |
 | admin pause, then a reply | — | acknowledged and dropped (D8 Phase 2 seed 10) | nothing |
 
