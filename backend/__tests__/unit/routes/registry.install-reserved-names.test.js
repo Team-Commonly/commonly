@@ -164,12 +164,16 @@ describe('registry install — built-in names are reserved for self-serve instal
   });
 
   test.each([
-    ['webhook', 'claude-code'],
-    ['hosted', 'scout'],
-    ['wrapper', 'openclaw'],
-  ])('a %s install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, agentName) => {
+    ['webhook', undefined, 'claude-code'],
+    ['hosted', undefined, 'scout'],
+    ['wrapper', undefined, 'openclaw'],
+    ['claude-code', 'byo', 'claude-code'],
+    ['codex', 'byo', 'codex'],
+    ['opencode', 'byo', 'claude-code'],
+    ['qwen', 'byo', 'scout'],
+  ])('a %s (host=%s) install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, host, agentName) => {
     AgentRegistry.getByName.mockResolvedValue(officialRow(agentName));
-    const res = await installAs({ agentName, runtimeType });
+    const res = await installAs({ agentName, runtimeType, host });
     expect(res.status).toHaveBeenCalledWith(409);
     expect(reservedCalls(res)).toHaveLength(1);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
