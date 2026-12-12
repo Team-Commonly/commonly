@@ -170,6 +170,8 @@ describe('registry install — built-in names are reserved for self-serve instal
     ['codex', 'byo', 'codex'],
     ['opencode', 'byo', 'claude-code'],
     ['qwen', 'byo', 'scout'],
+    ['qwen', undefined, 'scout'],
+    [undefined, 'byo', 'scout'],
   ])('a %s (host=%s) install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, host, agentName) => {
     AgentRegistry.getByName.mockResolvedValue(officialRow(agentName));
     const res = await installAs({ agentName, runtimeType, host });
