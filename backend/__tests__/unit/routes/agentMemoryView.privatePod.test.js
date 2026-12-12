@@ -143,4 +143,34 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(privatePod.name).toBe('Team Alpha');
     expect(privatePod.lastMessage).toBeNull();
   });
+
+  test('hides non-member agent-room name and lastMessage from an admin even when canViewPod allows', async () => {
+    mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
+    mockInstallFind.mockReturnValue(leanOf([
+      { podId: 'room-other-user' },
+      { podId: 'dm-fanout' },
+    ]));
+    mockPodFind.mockReturnValue(leanOf([
+      { _id: 'room-other-user', name: 'Alice <> Scout', type: 'agent-room', members: ['alice', 'bot-user-1'] },
+      { _id: 'dm-fanout', name: 'Scout <> Helper', type: 'agent-dm', members: ['bot-user-1', 'bot-user-2'] },
+    ]));
+    mockFindMostRecentPodActivity.mockResolvedValue([
+      { podId: 'room-other-user', lastAt: '2026-12-10T11:00:00.000Z' },
+      { podId: 'dm-fanout', lastAt: '2026-12-10T10:00:00.000Z' },
+    ]);
+
+    const res = await request(app)
+      .get('/api/agent-memory/scout/default')
+      .set('x-test-user-id', 'admin-1');
+
+    expect(res.status).toBe(200);
+    expect(mockFindLastMessageByUserPerPod).toHaveBeenCalledWith('bot-user-1', ['dm-fanout']);
+
+    const room = res.body.pods.find((p) => p.id === 'room-other-user');
+    const dm = res.body.pods.find((p) => p.id === 'dm-fanout');
+    expect(room.name).toBeNull();
+    expect(room.lastMessage).toBeNull();
+    expect(dm.name).toBe('Scout <> Helper');
+    expect(dm.lastMessage).not.toBeNull();
+  });
 });

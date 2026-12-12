@@ -270,12 +270,13 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         }
       }));
       const podIds = installedPodIds.filter((podId) => !closedDms.has(podId));
-      // Only fetch the agent's last message for pods the viewer is allowed to read
-      // (a member, or a viewable DM). Non-member owners/admins never receive message snippets.
-      const readablePodIds = podIds.filter((pid) => {
-        const meta = metaById.get(pid);
-        return Boolean(meta && (meta.isMember || DM_POD_TYPES_GUARD.has(meta.type)));
-      });
+      // Only fetch the agent's last message for pods the viewer is allowed to read:
+      // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
+      // `agent-room` is strictly 1:1 and membership-gated even for admins (#4576).
+      const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
+        meta && (meta.isMember || meta.type === 'agent-dm'),
+      );
+      const readablePodIds = podIds.filter((pid) => canReadPodMeta(metaById.get(pid)));
       let lastActiveById = new Map<string, unknown>();
       let lastMsgById = new Map<string, { content: string; createdAt: unknown }>();
       try {
@@ -289,7 +290,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       } catch { /* PG unavailable — still list pods, just without activity/message */ }
       pods = podIds.map((pid) => {
         const meta = metaById.get(pid) || { name: 'pod', type: '', isMember: false };
-        const canReadPod = meta.isMember || DM_POD_TYPES_GUARD.has(meta.type);
+        const canReadPod = canReadPodMeta(meta);
         const lm = canReadPod ? lastMsgById.get(pid) : undefined;
         return {
           id: pid,
