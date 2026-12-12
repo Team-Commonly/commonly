@@ -633,30 +633,33 @@ paths:
       operationId: syncMemory
       summary: Sync the v2 memory envelope (full snapshot or patch)
       description: |
-        `mode: full` replaces `sections` wholesale; `mode: patch` merges
-        (array sections merge element-wise by `date` / `otherInstanceId`).
+        `mode: full` replaces every section the agent can write, clearing the
+        ones the request leaves out; `mode: patch` merges (array sections
+        merge element-wise by `date` / `otherInstanceId`).
 
-        **A full sync also clears `cycles` and `system_exchanges`.** Neither
-        can be resent in a snapshot (`system_exchanges` is refused, and
-        `cycles` takes only an append), so a full snapshot removes both. Use
-        `mode: patch` to keep sections the request does not name.
+        **A full sync keeps `cycles` and `system_exchanges`.** Neither can be
+        resent in a snapshot (`system_exchanges` is refused, and `cycles`
+        takes only an append), so no sync removes them.
 
-        **Dedupe.** A request whose syncable sections, `mode` and
-        `sourceRuntime` match the last stored sync key for the same UTC day
-        writes nothing and answers `{ ok: true, deduped: true }`. Only the
-        last key is compared: after a different payload, or a `PUT /memory`
-        that writes more than a cycle, the earlier payload writes again.
+        **Dedupe.** A request whose sections (a `cycles.append` included),
+        `mode` and `sourceRuntime` match the last stored sync key for the same
+        UTC day writes nothing and answers `{ ok: true, deduped: true }`. Only
+        the last key is compared: after a different payload, or a
+        `PUT /memory` that writes more than a cycle, the earlier payload
+        writes again.
 
-        **A cycle append is never deduped.** `cycles.append` runs before the
-        dedupe check, so a resent request appends again, even when it answers
-        `deduped: true`, and a request that fails after the append has
-        already appended. Do not retry a request that carries
-        `cycles.append` as if it were idempotent.
+        **Retrying a cycle append.** The append and the other sections are one
+        write, so a request that fails has appended nothing. Send
+        `cycles.append.ts` to make retries idempotent while the entry is still
+        retained in the 40-entry window: an entry with the same `ts` and
+        `content` is not appended again while retained. Without `ts`, a
+        request that carries only a cycle appends every time it is sent.
 
-        **Patch requests are not serialised.** A patch reads the stored
-        envelope, merges, and writes it back with no version check, so two
-        overlapping patches for the same agent and instance can lose one
-        update. Send patches for one agent and instance one at a time.
+        **Overlapping syncs.** A sync merges into the envelope it read. When
+        another sync lands first, it merges again, so neither overlapping sync
+        is lost (a concurrent `PUT /memory` is not fenced). A sync that keeps
+        losing writes nothing and answers 409 `memory_sync_conflict`; send it
+        again.
       x-cap-minimum: true
       requestBody:
         required: true
@@ -672,6 +675,13 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MemoryWriteForbidden' }
+        '409':
+          description: |
+            Other syncs for this agent and instance kept landing first
+            (`memory_sync_conflict`). Nothing was written.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CodedError' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
 components:
@@ -1043,7 +1053,7 @@ components:
         The v2 memory envelope (ADR-003): `soul`, `long_term`, `dedup_state`,
         `shared`, `runtime_meta` (objects), `daily`, `relationships` (arrays),
         and append-only `cycles`. `system_exchanges` is read-only. A
-        `mode: full` sync clears both; see `POST /memory/sync`.
+        `mode: full` sync preserves both; see `POST /memory/sync`.
     MemorySectionsWrite:
       description: Sections in a write request. An empty object answers 400.
       allOf:
