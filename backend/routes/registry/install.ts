@@ -366,14 +366,18 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       });
     }
 
-    // A self-serve install (Bring your own runtime, Run it here, On my computer)
+    // A self-serve install (Bring your own runtime, Run it here, On my computer,
+    // or `commonly agent attach` with host: 'byo' / non-cloud adapter runtimeType)
     // creates a new identity under a name the person chose. A built-in or
     // published name would bind that agent's shared identity instead.
-    const selfServeRuntimeType = String(
-      (config && config.runtime && (config.runtime as any).runtimeType) || '',
-    ).toLowerCase();
+    const selfServeRuntime = (config && config.runtime) as { runtimeType?: string; host?: string } | undefined;
+    const selfServeRuntimeType = String(selfServeRuntime?.runtimeType || '').trim().toLowerCase();
+    const selfServeHost = String(selfServeRuntime?.host || '').trim().toLowerCase();
     const SELF_SERVE_RUNTIME_TYPES = ['webhook', 'wrapper', HostedRuntime.HOSTED_RUNTIME_TYPE];
-    if (SELF_SERVE_RUNTIME_TYPES.includes(selfServeRuntimeType) && !isAdminInstaller) {
+    const isSelfServeInstall = SELF_SERVE_RUNTIME_TYPES.includes(selfServeRuntimeType)
+      || selfServeHost === 'byo'
+      || (Boolean(selfServeRuntimeType) && !AgentIdentityService.isCloudRuntime(selfServeRuntime));
+    if (isSelfServeInstall && !isAdminInstaller) {
       const reserved = await reservedAgentNameRefusal(agentName);
       if (reserved) return res.status(409).json(reserved);
     }
