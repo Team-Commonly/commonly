@@ -192,6 +192,10 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
     const [mentionItem, greetingItem] = prompt.split('Event 2/2');
     expect(mentionItem).not.toContain('post your answer top-level');
     expect(greetingItem).not.toContain('post your answer top-level');
+    // #3742: when a mention and first_contact share a turn, tell the model not
+    // to post a separate unprompted welcome after answering the person.
+    expect(greetingItem).toContain('Do not post a separate welcome or introduction message.');
+    expect(mentionItem).not.toContain('Do not post a separate welcome or introduction message.');
     // Both are acked by that turn, including the one carried in memory.
     expect(acked.sort()).toEqual(['evt-join', 'evt-mention']);
   });
