@@ -2072,6 +2072,16 @@ class AgentMessageService {
         podId: String(podId), agentName, instanceId, replyToMessageId, answeringMessageId,
         agentLabel: displayName || agentName, content: sanitizedContent,
       });
+      // A new person's hosted agent answering recurring work: Scout offers it
+      // as one daily job (firstJobService). Same terms: never awaited, never throws.
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { NON_ANSWER_KINDS } = require('./agentAnswerService');
+      if (!NON_ANSWER_KINDS.has(String(contract.kind || ''))) {
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        void require('./firstJobService').offerFirstJobOnAnswer({
+          podId: String(podId), agentName, instanceId, replyToMessageId, answeringMessageId, content: sanitizedContent,
+        });
+      }
     }
 
     const allWarnings = [
