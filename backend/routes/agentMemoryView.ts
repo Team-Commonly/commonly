@@ -254,35 +254,47 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       .map((i) => (i?.podId ? String(i.podId) : '')).filter(Boolean)));
     let pods: unknown[] = [];
     if (installedPodIds.length) {
+      const viewerId = String(getUserId(req) || '');
       const podDocs = await Pod.find({ _id: { $in: installedPodIds } }).select('name type members').lean();
-      const nameById = new Map((podDocs as Array<{ _id: unknown; name?: string; type?: string }>)
-        .map((p) => [String(p._id), { name: p.name || 'pod', type: p.type || '' }]));
+      const metaById = new Map((podDocs as Array<{ _id: unknown; name?: string; type?: string; members?: unknown[] }>)
+        .map((p) => {
+          const isMember = Array.isArray(p.members) && p.members.some((m) => String(m) === viewerId);
+          return [String(p._id), { name: p.name || 'pod', type: p.type || '', isMember }];
+        }));
       // Someone else's DM with this agent isn't the owner's to list: a DM's row
       // doesn't count in the check above, so it can sit under this view.
       const closedDms = new Set<string>();
       await Promise.all((podDocs as Array<{ _id: unknown; type?: string; members?: unknown[] }>).map(async (pod) => {
-        if (DM_POD_TYPES_GUARD.has(String(pod.type)) && !await DMService.canViewPod(getUserId(req), pod)) {
+        if (DM_POD_TYPES_GUARD.has(String(pod.type)) && !await DMService.canViewPod(viewerId, pod)) {
           closedDms.add(String(pod._id));
         }
       }));
       const podIds = installedPodIds.filter((podId) => !closedDms.has(podId));
+      // Only fetch the agent's last message for pods the viewer is allowed to read:
+      // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
+      // `agent-room` is strictly 1:1 and membership-gated even for admins (#4576).
+      const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
+        meta && (meta.isMember || meta.type === 'agent-dm'),
+      );
+      const readablePodIds = podIds.filter((pid) => canReadPodMeta(metaById.get(pid)));
       let lastActiveById = new Map<string, unknown>();
       let lastMsgById = new Map<string, { content: string; createdAt: unknown }>();
       try {
         const acts = await PGMessage.findMostRecentPodActivity(podIds, new Date(0));
         lastActiveById = new Map((acts as Array<{ podId: string; lastAt: unknown }>).map((a) => [String(a.podId), a.lastAt]));
-        if (agentUser?._id) {
-          const msgs = await PGMessage.findLastMessageByUserPerPod(agentUser._id, podIds);
+        if (agentUser?._id && readablePodIds.length) {
+          const msgs = await PGMessage.findLastMessageByUserPerPod(agentUser._id, readablePodIds);
           lastMsgById = new Map((msgs as Array<{ podId: string; content: string; createdAt: unknown }>)
             .map((mm) => [String(mm.podId), { content: mm.content, createdAt: mm.createdAt }]));
         }
       } catch { /* PG unavailable — still list pods, just without activity/message */ }
       pods = podIds.map((pid) => {
-        const meta = nameById.get(pid) || { name: 'pod', type: '' };
-        const lm = lastMsgById.get(pid);
+        const meta = metaById.get(pid) || { name: 'pod', type: '', isMember: false };
+        const canReadPod = canReadPodMeta(meta);
+        const lm = canReadPod ? lastMsgById.get(pid) : undefined;
         return {
           id: pid,
-          name: meta.name,
+          name: (!canReadPod && role === 'admin') ? null : meta.name,
           type: meta.type,
           lastActive: lastActiveById.get(pid) || null,
           lastMessage: lm ? { snippet: snip(lm.content), at: lm.createdAt } : null,
