@@ -12,6 +12,10 @@ import V2PageHead from './V2PageHead';
 
 interface V2FeaturePageProps {
   title: string;
+  /** The page's name for assistive tech when the visible title is blank or
+   *  still settling (BYO's pending head). It names the landmark, and the h1
+   *  carries it as visually hidden text. Defaults to the title. */
+  label?: string;
   hint?: React.ReactNode;
   /** Drawn before the title in the head bar (BYO's phone back key). */
   lead?: React.ReactNode;
@@ -336,6 +340,7 @@ const v2DarkFeatureTheme = buildV2FeatureTheme(V2_DARK_COLORS, 'dark');
 
 const V2FeaturePage: React.FC<V2FeaturePageProps> = ({
   title,
+  label,
   hint,
   lead,
   children,
@@ -376,8 +381,19 @@ const V2FeaturePage: React.FC<V2FeaturePageProps> = ({
     <div className={`v2-shell${showPodsSidebar ? ' v2-shell--feature' : ' v2-shell--feature-wide'}`}>
       <V2NavRail needsYouCount={attention.count} />
       {showPodsSidebar && <V2PodsSidebar selectedPodId={null} />}
-      <main className={`v2-pane v2-pane--main v2-feature${className ? ` ${className}` : ''}`} onClickCapture={handleClickCapture} aria-label={title}>
-        {showHeader && <V2PageHead className="v2-feature__header" titleClassName="v2-feature__title" title={title} hint={hint} lead={lead} hintLabel={t('common.aboutPage', { title })} />}
+      <main className={`v2-pane v2-pane--main v2-feature${className ? ` ${className}` : ''}`} onClickCapture={handleClickCapture} aria-label={label || title}>
+        {showHeader && (
+          <V2PageHead
+            className="v2-feature__header"
+            titleClassName="v2-feature__title"
+            title={label && label !== title
+              ? <><span aria-hidden="true">{title}</span><span className="v2-sr-only">{label}</span></>
+              : title}
+            hint={hint}
+            lead={lead}
+            hintLabel={t('common.aboutPage', { title: label || title })}
+          />
+        )}
         <section className="v2-feature__body">
           <ThemeProvider theme={dark ? v2DarkFeatureTheme : v2FeatureTheme}>
             <V2EmbeddedProvider>

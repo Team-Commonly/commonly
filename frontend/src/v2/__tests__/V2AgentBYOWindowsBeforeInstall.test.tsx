@@ -11,6 +11,7 @@ import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import i18n, { i18nReady } from '../../i18n';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 // Keep setup request assertions independent of funnel telemetry.
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
@@ -103,6 +104,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(MAC.replace('Macintosh; Intel Mac OS X 10_15_7', 'X'));
     arrange();
     renderPage();
+    await toOtherWays();
     await issue();
     expect(screen.getByTestId('byo-setup-os-windows')).toHaveAttribute('aria-pressed', 'true');
   });
@@ -111,6 +113,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(MAC);
     setNav('platform', 'MacIntel');
     renderPage();
+    await toOtherWays();
     await issue();
     expect(screen.getByTestId('byo-setup-os-mac')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('byo-listen-windows')).toBeNull();
@@ -119,6 +122,7 @@ describe('V2AgentBYO on Windows', () => {
   test('before install there is no "won’t answer" notice, and the connect command leads', async () => {
     setUserAgent(WINDOWS);
     renderPage();
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     const install = await screen.findByRole('button', { name: /^Get my connect command/ });
     expect(install).toHaveClass('v2-byo__submit');
@@ -133,6 +137,7 @@ describe('V2AgentBYO on Windows', () => {
   test('the PowerShell quick-try line comes before the connectors caveat, which says connectors are optional', async () => {
     setUserAgent(WINDOWS);
     renderPage();
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     const quickTry = await screen.findByTestId('byo-quick-try');
     const caveat = screen.getByTestId('byo-no-connectors');
@@ -144,6 +149,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(WINDOWS);
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     const quickTry = await screen.findByTestId('byo-quick-try');
     const caveat = screen.getByTestId('byo-no-connectors');
@@ -155,6 +161,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(WINDOWS);
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
+    await toOtherWays();
     const listen = await issue();
     expect(listen).toHaveTextContent(/^在 PowerShell 里运行这段命令/);
     expect(screen.getByTestId('byo-listen-needs')).toHaveTextContent('三行都要在同一个 PowerShell 窗口里运行，换了窗口 $env 设置就失效。');
@@ -181,6 +188,7 @@ describe('V2AgentBYO on Windows', () => {
     setUserAgent(WINDOWS);
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     renderPage();
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     expect(await screen.findByTestId('byo-quick-try')).toHaveTextContent(/^快速试用：你要在 PowerShell 里运行一条命令，关闭那个窗口后它就会停止。/);
     expect(screen.getByTestId('byo-prereq-tool')).toHaveTextContent('这台电脑上已登录的 Claude Code。');
@@ -348,6 +356,7 @@ describe('V2AgentBYO on Windows', () => {
   test('Claude Code on Windows gets no Codex ways', async () => {
     setUserAgent(WINDOWS);
     renderPage();
+    await toOtherWays();
     await issue();
     expect(screen.queryByTestId('byo-listen-windows-codex-ways')).toBeNull();
   });

@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
+import { pastHostedDefault, toOtherWays } from '../__testkit__/byoHostedDefault';
 
 // Keep setup request assertions independent of funnel telemetry.
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
@@ -71,6 +72,7 @@ describe('V2AgentBYO footnote', () => {
   test('names the runtime mode leading to the listener, even from Run it here', async () => {
     setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)');
     renderPage();
+    await toOtherWays();
     const footnote = await screen.findByText(/Prefer the CLI\?/);
     await screen.findByTestId('byo-mode-byo');
     expect(footnote).toHaveTextContent(`Choose “${modeTitle('byo-mode-byo')}”; after install`);
@@ -92,6 +94,8 @@ describe('V2AgentBYO footnote', () => {
     setUserAgent(userAgent);
     window.history.replaceState({}, '', `/${query}`);
     renderPage();
+    // A plain visit opens on "Run it here"; an ?adapter= link starts on Bring your own.
+    await pastHostedDefault();
     const footnote = await screen.findByText(/Prefer the CLI\?/);
     await screen.findByTestId('byo-mode-byo');
     expect(footnote).toHaveTextContent(`Choose “${modeTitle('byo-mode-byo')}”; after install`);

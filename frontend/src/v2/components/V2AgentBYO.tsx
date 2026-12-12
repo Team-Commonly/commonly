@@ -15,7 +15,7 @@
 // expected to paste into their MCP host config immediately. If lost, they
 // can explicitly replace the old key without changing the agent identity.
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import {
@@ -210,6 +210,10 @@ const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
 };
 const HOSTED_STATUS_POLL_MS = 4000;
 const HOSTED_STATUS_MAX_TICKS = 15;
+
+// How long a plain visit waits on the pod list and availability (read one after
+// the other) before opening on the cards.
+const HOSTED_DEFAULT_WAIT_MS = 5000;
 
 type HostedAvailability = {
   configured: boolean;
@@ -462,6 +466,21 @@ const V2AgentBYO: React.FC = () => {
   // machine-first entry. The page names the agent after the selected persona
   // and records that choice on the installation; no param says so plainly.
   const personaCard = PERSONA_CARDS.find((c) => c.key === prefill.persona) || null;
+  // F630 (ruled 2026-12-07, superseding frame 04 below for the first screen):
+  // a plain visit, with no link that already picked a path, opens on the
+  // compact "Run it here" form, the one a ?mode=hosted link opens, once the
+  // instance says it can host. Until it answers, a pending block stands in, so
+  // neither the cards nor the form paint and then swap. An instance that can't
+  // host (none configured, the slot held, the beta full) gets the page as
+  // before: the cards, nothing picked.
+  const [hostedDefault, setHostedDefault] = useState<'pending' | 'on' | 'off'>(() => (
+    !prefill.hosted && !prefill.machine && !prefill.own && !prefill.fromCard && !prefill.reconnect
+      && !prefill.name && !prefill.persona && !prefill.memoryFrom && !prefill.adapter && !prefill.os
+      ? 'pending' : 'off'));
+  // Which "Run it here" button sent the hosted install, so the server's record
+  // of the press can say: the compact form, the full form, or the offer after
+  // a key was issued. Set at the press, so a narrowing confirm keeps it.
+  const hostedRunFrom = useRef<'compact' | 'form' | 'instead'>('form');
   const [pods, setPods] = useState<V2Pod[]>([]);
   const [podId, setPodId] = useState<string>(prefill.pod);
   // Whether the person picked a pod other than the link's (the picker), as
@@ -627,11 +646,13 @@ const V2AgentBYO: React.FC = () => {
   // the token and hands it to the runtime server-side; nothing secret is
   // ever rendered on this screen.
   const [hosting, setHosting] = useState<HostedAvailability | null>(null);
-  // Where the agent runs is the person's choice, so nothing is preselected
-  // when there is a choice to make (UX Lead's first-session artboards, frame
-  // 04; ruled 2026-10-14). Preselecting "Run it here" answered a question this
-  // page's own title never asks, and made every bare visit read as a choice of
-  // hosting. A ?name= deep link comes from Scout's connect_local_agent card:
+  // Where the agent runs was the person's choice, so nothing was preselected
+  // when there was a choice to make (UX Lead's first-session artboards, frame
+  // 04; ruled 2026-10-14). F630 (2026-12-07) replaces that for a plain visit
+  // (hostedDefault above): two equal choices left people on the first screen,
+  // and one picked hosting twice without getting an agent, so the plain visit
+  // now opens on the one act. "Other ways to connect" goes back to the cards
+  // with nothing picked. A ?name= deep link comes from Scout's connect_local_agent card:
   // the person asked to connect THEIR OWN agent (e.g. Claude Code), so it
   // starts on "Bring your own runtime" (Growth's walk, 2026-10-14: one click
   // gave a hosted agent named after their Claude Code). A ?mode=hosted link
@@ -829,6 +850,32 @@ const V2AgentBYO: React.FC = () => {
   // host, and an instance that cannot falls back to the full page.
   const showCompactHosted = compactHosted && !personaCard
     && (mode === 'hosted' || !choicesKnown || Boolean(hostedHeld));
+  // Before paint, so the pending block gives way to the form or the cards
+  // without either showing first. Whether hosting is offered is known once
+  // availability answers, and the page reads it right after the pod list, so
+  // the default waits on those two. The reads after it (computers, the harness
+  // list, your agents) don't change it, so the form doesn't wait for them. The
+  // cards do, as they did before.
+  useLayoutEffect(() => {
+    if (hostedDefault !== 'pending') return;
+    if (hosting && hostedOffered && !personaCard) {
+      setMode('hosted');
+      setCompactHosted(true);
+      setHostedDefault('on');
+    } else if (choicesKnown) {
+      setHostedDefault('off');
+    }
+  }, [choicesKnown, hosting, hostedDefault, hostedOffered, personaCard]);
+  // A read that hangs rather than fails must not hold a plain visit on the
+  // pending line: after this long it opens on the cards, the page as before.
+  useEffect(() => {
+    if (hostedDefault !== 'pending') return undefined;
+    const timer = setTimeout(() => {
+      setHostedDefault((current) => (current === 'pending' ? 'off' : current));
+    }, HOSTED_DEFAULT_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [hostedDefault]);
+  const awaitingDefault = hostedDefault === 'pending';
   // Compact only where the command exists (#2289): "One command in Terminal"
   // must not open onto a page that shows no command. Elsewhere the full page
   // says why and what works instead.
@@ -1497,6 +1544,7 @@ const V2AgentBYO: React.FC = () => {
           podId,
           scopes: DEFAULT_INSTALL_SCOPES,
           config: { runtime: { runtimeType: 'hosted' }, ...(personaCard ? { persona: personaCard.key } : {}) },
+          hostedRunFrom: hostedRunFrom.current,
           displayName: personaCard?.name || cleanName,
           // #1649: the seat carries the persona's own sentence, so Your Team never shows a placeholder.
           ...(personaCard ? { description: personaCard.card } : {}),
@@ -1576,6 +1624,7 @@ const V2AgentBYO: React.FC = () => {
   const startHostedInstead = async () => {
     if (!issued || submitting || fallbackStarting.current) return;
     fallbackStarting.current = true;
+    hostedRunFrom.current = 'instead';
     recordByoStep(api, 'hosted-offer-clicked');
     setSubmitting(true);
     setError(null);
@@ -2768,9 +2817,12 @@ const V2AgentBYO: React.FC = () => {
   );
   // On the form the person is connecting something else, so the reason Run it
   // here is missing waits behind the (i), and the line is the way to their agent.
-  // Shown with the full form only, once the pod list names the pod.
-  const showYourAgents = yourAgentRows.length > 0 && !showCompactHosted && !showCompactByo && !personaCard
-    && !issued && !hosted && !placed && !reconnectRequest && pods.some((p) => p._id === podId);
+  // Shown with the full form, and below the compact Run it here form a plain
+  // visit opens on (F630), so coming back never reads as "it didn't work";
+  // there it sits under the act, so a late roster never pushes it down. Once
+  // the pod list names the pod.
+  const showYourAgents = yourAgentRows.length > 0 && !showCompactByo && !personaCard
+    && !awaitingDefault && !issued && !hosted && !placed && !reconnectRequest && pods.some((p) => p._id === podId);
   const hostedHeldLine = hostedHeld && (
     <p className="v2-byo__held" data-testid="byo-hosted-held">
       <button type="button" className="v2-byo__link" onClick={openHeld}>
@@ -2785,6 +2837,10 @@ const V2AgentBYO: React.FC = () => {
   return (
     <V2FeaturePage
       title={(() => {
+        // While the default is undecided the head stays blank (a no-break space
+        // keeps its height), so it fills once instead of naming one page and
+        // then the other.
+        if (awaitingDefault && !issued && !hosted && !placed) return '\u00a0';
         if (showCompactHosted && !hosted && !hostedHeld) return t('agentByo.compact.title');
         // The command page keeps the tool's name (QA BYO walk 3: it reverted to
         // "Bring your own agent" after the click). A persona hire keeps the
@@ -2796,9 +2852,11 @@ const V2AgentBYO: React.FC = () => {
         }
         return t('agentByo.title');
       })()}
+      // The blank head still names the page for a screen reader.
+      label={awaitingDefault && !issued && !hosted && !placed ? t('agentByo.title') : undefined}
       // d215 s-byo draws the page's lead as the head's "i" hint, at 1440 and 390.
       hint={(() => {
-        if (issued) return undefined;
+        if (issued || (awaitingDefault && !hosted && !placed)) return undefined;
         if (showCompactHosted && !hosted && hostedOffered) return t('agentByo.compact.lead',{ agents: hosting?.caps.agentsPerUser, turns: hosting?.caps.turnsPerDay });
         if (showCompactByo) return t(setupOs === 'windows' ? 'agentByo.compactByo.leadWindows' : 'agentByo.compactByo.lead');
         return t('agentByo.description');
@@ -2833,6 +2891,12 @@ const V2AgentBYO: React.FC = () => {
           </div>
         </div>
       )}
+      {awaitingDefault && !issued && !hosted && !placed && (
+        <div className="v2-byo__form v2-byo__pending" aria-busy="true" data-testid="byo-pending">
+          <p className="v2-byo__hint" role="status">{t('agentByo.pending')}</p>
+          <i className="v2-byo__pending-bar" aria-hidden="true" />
+        </div>
+      )}
       {showCompactHosted && !issued && !hosted && !placed && (
         <div className="v2-byo__form" data-testid="byo-hosted-compact">
           {hostedHeldNotice}
@@ -2855,6 +2919,7 @@ const V2AgentBYO: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                hostedRunFrom.current = 'compact';
                 recordByoStep(api, 'hosted-offer-clicked');
                 void submit();
               }}
@@ -2868,7 +2933,12 @@ const V2AgentBYO: React.FC = () => {
             type="button"
             className="v2-byo__link"
             data-testid="byo-other-ways"
-            onClick={() => setCompactHosted(false)}
+            onClick={() => {
+              setCompactHosted(false);
+              // The default picked hosting, not the person: the cards come back
+              // with nothing picked.
+              if (hostedDefault === 'on') setMode(null);
+            }}
           >
             {t('agentByo.compact.otherWays')}
           </button>
@@ -2972,7 +3042,7 @@ const V2AgentBYO: React.FC = () => {
           </ul>
         </section>
       )}
-      {!showCompactHosted && !showCompactByo && !issued && !hosted && !placed && !reconnectRequest && (
+      {!showCompactHosted && !showCompactByo && !awaitingDefault && !issued && !hosted && !placed && !reconnectRequest && (
         <div className="v2-byo__form">
           {showYourAgents && <h2 className="v2-byo__label v2-byo__yours-heading">{t('agentByo.yours.addAnother')}</h2>}
           {hostedHeldLine}
@@ -3245,7 +3315,7 @@ const V2AgentBYO: React.FC = () => {
               // Keep the focused field's hint visible through the press. If blur
               // hides it on mousedown, this button can move before mouseup.
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { void submit(); }}
+              onClick={() => { hostedRunFrom.current = 'form'; void submit(); }}
               disabled={submitting || ((mode === 'byo' || mode === 'machine' || mode === 'hosted') && !namesReady) || !podId || machineBlocked}
               className="v2-byo__submit"
             >

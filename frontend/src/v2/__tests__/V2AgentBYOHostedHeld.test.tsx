@@ -8,6 +8,7 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import { resetByoStepsForTest } from '../utils/byoTelemetry';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 jest.mock('axios', () => {
   const mock = {
@@ -258,6 +259,7 @@ describe('V2AgentBYO — the hosted slot is held', () => {
   test('a person with room sees no notice', async () => {
     mockGet({ held: null });
     renderAt('/v2/agents/byo?pod=p1');
+    await toOtherWays();
 
     expect(await screen.findByTestId('byo-mode-hosted')).toBeInTheDocument();
     expect(screen.queryByTestId('byo-hosted-held')).not.toBeInTheDocument();

@@ -10,6 +10,7 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import { resetByoStepsForTest } from '../utils/byoTelemetry';
+import { pastHostedDefault, toOtherWays } from '../__testkit__/byoHostedDefault';
 
 jest.mock('axios', () => {
   const mock = {
@@ -71,7 +72,7 @@ beforeEach(() => {
 });
 afterEach(() => { jest.useRealTimers(); jest.resetAllMocks(); });
 const issue = async () => {
-  const view = renderPage(); await screen.findByTestId('byo-mode-byo'); fireEvent.click(screen.getByTestId('byo-mode-byo'));
+  const view = renderPage(); await pastHostedDefault(); await screen.findByTestId('byo-mode-byo'); fireEvent.click(screen.getByTestId('byo-mode-byo'));
   await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: /get my connect command/i })); await screen.findByText(/your connect command for/i);
   return view;
@@ -81,7 +82,8 @@ const tick = async (ms) => act(async () => { jest.advanceTimersByTime(ms); });
 test('30s offer starts a distinct hosted identity in the same pod', async () => {
   await issue(); await tick(29999); expect(offer()).not.toBeInTheDocument(); await tick(1); fireEvent.click(offer());
   await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/hosted/provision', { agentName: 'sam-agent' }, expect.anything()));
-  expect(axios.post).toHaveBeenCalledWith('/api/registry/install', expect.objectContaining({ agentName: 'sam-agent', podId: 'p1', config: { runtime: { runtimeType: 'hosted' } } }), expect.anything());
+  // F630: the server's record of the press says it came from the offer.
+  expect(axios.post).toHaveBeenCalledWith('/api/registry/install', expect.objectContaining({ agentName: 'sam-agent', podId: 'p1', config: { runtime: { runtimeType: 'hosted' } }, hostedRunFrom: 'instead' }), expect.anything());
   await waitFor(() => expect(screen.queryByText(/your connect command for/i)).not.toBeInTheDocument());
 });
 test('exit intent offers immediately; manual copy dismisses permanently', async () => {
@@ -100,6 +102,7 @@ test('hosting errors preserve the command and a retryable offer', async () => {
 });
 test('page entry is recorded once under StrictMode; command rendering is separate and contains no key', async () => {
   render(<StrictMode><AuthContext.Provider value={authValue}><MemoryRouter><V2AgentBYO /></MemoryRouter></AuthContext.Provider></StrictMode>);
+  await toOtherWays();
   await screen.findByTestId('byo-mode-byo'); fireEvent.click(screen.getByTestId('byo-mode-byo'));
   await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled()); fireEvent.click(screen.getByRole('button', { name: /get my connect command/i })); await screen.findByText(/your connect command for/i);
   expect(axios.post.mock.calls.filter(([url]) => url === '/api/stats/byo-step').map(([, body]) => body)).toEqual([{ step: 'page-viewed' }, { step: 'hosted-offer-shown' }, { step: 'seat-created', setupOs: 'mac', listenerAvailable: true }]);
@@ -208,7 +211,11 @@ test('copy suppression emits neither hosted-offer event', async () => {
   expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
 });
 test('"Run it here" exposure is counted on first paint, once, and a pick counts as a click', async () => {
-  renderPage(); await screen.findByTestId('byo-mode-hosted');
+  // A plain visit opens on the compact form, which counts the exposure; the
+  // cards behind Other ways are the same page view, so they don't count again.
+  renderPage(); await screen.findByTestId('byo-hosted-compact');
+  await waitFor(() => expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]));
+  await toOtherWays(); await screen.findByTestId('byo-mode-hosted');
   expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
   fireEvent.click(screen.getByTestId('byo-mode-byo'));
   fireEvent.click(screen.getByTestId('byo-mode-hosted'));
