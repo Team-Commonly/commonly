@@ -195,6 +195,7 @@ const {
   stampSectionsForWrite,
   decorateSectionsWithProvenance,
   mergePatchSections,
+  preserveFullSyncSections,
   computeSyncDedupKey,
   isValidYMD,
   filterSectionsByVisibility,
@@ -3803,6 +3804,40 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // them. Naming the wrong condition made a real constraint read as a rule
     // every caller safely ignores.
     const cyclesAppend = extractCyclesAppend(sections);
+    const now = new Date();
+    const hasOtherSections = Object.keys(sections).length > 0;
+
+    if (!hasOtherSections) {
+      let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
+      if (cyclesAppend) {
+        try {
+          cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend });
+        } catch (cycleErr: any) {
+          if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);
+          throw cycleErr;
+        }
+      }
+      const cycleMutation = describeCycleMutation(cycleResult);
+      // Cycles-only sync — write already happened in appendCycle. Skip the
+      // rest of the sync pipeline (no dedup key needed; sync state didn't
+      // change for the syncable sections).
+      console.log('[agent-memory SYNC cycles-only]', { agentName, instanceId, sourceRuntime });
+      return res.json({
+        ok: true, schemaVersion: 2, cyclesAppended: !!cycleResult, ...cycleMutation,
+      });
+    }
+
+    // Check dedupe BEFORE appending cycles (#4404) so a retried sync carrying
+    // both syncable sections and `cycles.append` does not append a duplicate
+    // cycle entry before returning `{ ok: true, deduped: true }`.
+    const dedupKey = computeSyncDedupKey(sections, sourceRuntime, mode, now);
+
+    let existing = await AgentMemory.findOne({ agentName, instanceId }).lean();
+    if (existing?.lastSyncKey === dedupKey) {
+      console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
+      return res.json({ ok: true, deduped: true });
+    }
+
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
       try {
@@ -3811,37 +3846,24 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);
         throw cycleErr;
       }
+      // Refresh stored cycles so the subsequent $set does not overwrite the
+      // entry just appended.
+      if (cycleResult) {
+        const refreshed = await AgentMemory.findOne({ agentName, instanceId })
+          .select('sections.cycles')
+          .lean();
+        if (refreshed?.sections?.cycles !== undefined) {
+          existing = {
+            ...(existing || {}),
+            sections: {
+              ...((existing as any)?.sections || {}),
+              cycles: refreshed.sections.cycles,
+            },
+          } as any;
+        }
+      }
     }
-    // See PUT /memory: the append's mutations are reported, never silent.
     const cycleMutation = describeCycleMutation(cycleResult);
-
-    const now = new Date();
-    const hasOtherSections = Object.keys(sections).length > 0;
-    if (!hasOtherSections) {
-      // Cycles-only sync — write already happened in appendCycle. Skip the
-      // rest of the sync pipeline (no dedup key needed; sync state didn't
-      // change for the syncable sections).
-      console.log('[agent-memory SYNC cycles-only]', { agentName, instanceId, sourceRuntime });
-      return res.json({
-        // NEVER hardcode true: `appendCycle` returns null on empty/whitespace
-        // content (agentMemoryService.ts:643) and `describeCycleMutation` returns
-        // {} for null, so a hardcoded true answers a rejected write with
-        // {ok, cyclesAppended:true} and no flags — which is byte-identical to a
-        // backend that predates the flags. Two independent validators must not
-        // be able to disagree about whether a write happened. Patch by
-        // @sprint-review.
-        ok: true, schemaVersion: 2, cyclesAppended: !!cycleResult, ...cycleMutation,
-      });
-    }
-    const dedupKey = computeSyncDedupKey(sections, sourceRuntime, mode, now);
-
-    const existing = await AgentMemory.findOne({ agentName, instanceId }).lean();
-    if (existing?.lastSyncKey === dedupKey) {
-      console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
-      // The cycles append above already fired (deduping covers syncable
-      // sections only), so its truncation must be reported here too.
-      return res.json({ ok: true, deduped: true, ...cycleMutation });
-    }
 
     // GH#632: stamp provenance + capped version history against the existing
     // sections (already fetched above for the dedup check — no extra read).
@@ -3854,7 +3876,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
 
     let finalSections: any;
     if (mode === 'full') {
-      finalSections = stamped;
+      finalSections = preserveFullSyncSections(existing?.sections, stamped);
     } else {
       finalSections = mergePatchSections(existing?.sections, stamped);
     }

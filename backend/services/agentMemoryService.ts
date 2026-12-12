@@ -507,6 +507,28 @@ export function decorateSectionsWithProvenance(
 // serialize promotions per (agentName, instanceId) — typical heartbeat
 // cadence. When webhook drivers land (Phase 2b / later), revisit with an
 // update-pipeline `$mergeObjects` / optimistic-concurrency version check.
+/**
+ * Build the final sections object for a `mode: 'full'` memory sync (#4404).
+ *
+ * Full-mode snapshots replace caller-owned sections, but must carry over
+ * server-owned `system_exchanges` (rejected in caller payloads) and the
+ * append-only `cycles` journal (stripped by `extractCyclesAppend`) so a full
+ * sync never wipes them.
+ */
+export function preserveFullSyncSections(
+  existing: IAgentMemorySections | undefined,
+  incoming: IAgentMemorySections,
+): IAgentMemorySections {
+  const out: IAgentMemorySections = { ...incoming };
+  if (existing?.system_exchanges !== undefined) {
+    out.system_exchanges = existing.system_exchanges;
+  }
+  if (existing?.cycles !== undefined) {
+    out.cycles = existing.cycles;
+  }
+  return out;
+}
+
 export function mergePatchSections(
   existing: IAgentMemorySections | undefined,
   incoming: IAgentMemorySections,
