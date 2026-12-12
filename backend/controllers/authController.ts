@@ -294,7 +294,13 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
     // setup), wake-on-message so the user never has to learn @mentions to
     // get their first reply, hard daily run cap for cost. Best-effort like
     // everything else here: a guide hiccup must never fail signup.
-    try {
+    // #3512: skip seeding Scout when no native model (LiteLLM) is configured
+    // (e.g. self-host BYO-only profile), otherwise Scout posts static welcome
+    // text and then can never answer.
+    // eslint-disable-next-line global-require
+    const { isNativeRuntimeAvailable } = require('../services/nativeRuntimeService');
+    if (isNativeRuntimeAvailable()) {
+      try {
       // eslint-disable-next-line global-require
       const {
         scoutApp, SCOUT_HOSTED_START, SCOUT_STARTS, scoutWelcomeFor,
@@ -406,8 +412,9 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
           },
         });
       }
-    } catch (scoutError: any) {
-      console.warn('[register] guide agent install failed:', scoutError?.message);
+      } catch (scoutError: any) {
+        console.warn('[register] guide agent install failed:', scoutError?.message);
+      }
     }
   } catch (onboardingError: any) {
     console.warn('[register] workspace onboarding failed:', onboardingError?.message);
