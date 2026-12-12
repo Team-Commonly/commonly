@@ -3913,9 +3913,10 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
           //   caught even when `lastSyncKey` returns to an earlier value;
           // - a non-sync writer (PUT /memory, an operator edit, the install
           //   handoff, the native runtime) leaves `syncVersion` alone but
-          //   clears `lastSyncKey`, so the key catches it. One that lands
-          //   before the agent's first sync finds no key to clear and is not
-          //   fenced.
+          //   clears `lastSyncKey`, so the key catches it when the last write
+          //   before this read was a sync. When it was a non-sync write, or
+          //   the agent has never synced, the key is already gone, nothing
+          //   changes, and that write is not fenced.
           // `append.absentFilter` also fences a concurrent cycles-only append
           // carrying the same `(ts, content)`.
           {
