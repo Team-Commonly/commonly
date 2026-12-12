@@ -34,6 +34,8 @@ const User = require('../../models/User');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentEventService = require('../../services/agentEventService');
+const tokens = require('../../routes/registry/tokens');
+const { AGENT_MOVED } = require('../../services/runtimeRevokeReasons');
 
 const POD = new mongoose.Types.ObjectId();
 const minutesAgo = (n) => new Date(Date.now() - n * 60 * 1000);
@@ -429,6 +431,32 @@ describe('(3) a requeued row (claimed, never acked, put back by the timeout) bel
     expect(posted[0]).toMatchObject({ user_id: String(agent._id), thread_root_id: 40, reply_to_message_id: 41 });
     expect(posted[0].content).toContain("Otto hasn't answered this yet and may be offline");
     expect(posted[0].payload).toMatchObject({ action: 'mention-unanswered', stillPending: true });
+  });
+
+  // F782: a move hands the old seat's claim back to pending, through the real
+  // retirement: the old key is ended and its listen history goes with it, so
+  // the agent reads as never connected, not gone dark. Claimed once, the row
+  // keeps that attempt, so if the new seat never starts the person is still
+  // told, as for any row a stopped seat left behind.
+  test('a row a move handed back, whose new seat never listens: the person is told once', async () => {
+    await installAs();
+    await lastListened(40);
+    const event = await requeued({ status: 'delivered', deliveredAt: minutesAgo(31), deliveryNonce: 'old-seat' });
+    const held = await AgentEventService.heldForMove('otto', 'default');
+    // The steps moveAgentSeat runs, in its order: read the keys, end them as moved.
+    const read = await tokens.readIdentityTokens('otto', 'default', { agentUserId: agent._id });
+    await tokens.revokeIdentityTokensRead(read, { reason: AGENT_MOVED.code, tombstoneOwner: person._id });
+    expect((await User.findById(agent._id).lean()).agentRuntimeTokens).toHaveLength(0);
+    expect(await AgentEventService.releaseHeldForMove('otto', 'default', held)).toBe(1);
+    await AgentEvent.collection.updateOne({ _id: event._id }, { $set: { updatedAt: minutesAgo(30) } });
+
+    await collect();
+
+    const saved = await AgentEvent.findById(event._id).lean();
+    expect(saved).toEqual(expect.objectContaining({ status: 'pending', attempts: 1 }));
+    expect(saved.unansweredNoticeAt).toBeInstanceOf(Date);
+    const notices = (await lines()).filter((line) => line.payload?.action === 'mention-unanswered');
+    expect(notices).toHaveLength(1);
   });
 
   test('its agent is still listening: no line, and the row is not marked', async () => {

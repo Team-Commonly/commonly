@@ -19,6 +19,7 @@ export const AGENT_AUTH_REFUSAL_REASONS = [
   'credential_owner_deleting',
   'issuing_credential_revoked',
   'machine_access_revoked',
+  'agent_moved',
 ] as const;
 
 export type AgentAuthRefusalReason = typeof AGENT_AUTH_REFUSAL_REASONS[number];
@@ -32,6 +33,7 @@ const CREDENTIAL_REFUSAL_REASONS: Record<string, AgentAuthRefusalReason> = {
   'Session token expired': 'session_expired',
   'Issuing credential revoked': 'issuing_credential_revoked',
   'Machine access revoked': 'machine_access_revoked',
+  'Agent moved': 'agent_moved',
 };
 
 export const credentialRefusalReason = (message: string): AgentAuthRefusalReason => (

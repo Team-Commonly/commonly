@@ -38,6 +38,8 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'agent-offline': 'agentOffline',
   'agent-unsandboxed-pod': 'agentUnsandboxedPod',
   'agent-paused': 'agentPaused',
+  // F782: the owner moved the agent to another computer.
+  'agent-moved': 'agentMoved',
   'agent-not-connected': 'agentNotConnected',
   'mention-unanswered': 'mentionUnanswered',
   'run-request-refused': 'runRequestRefused',

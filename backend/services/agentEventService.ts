@@ -347,6 +347,16 @@ interface EnqueueOptions {
   deliveryMode?: 'wake' | 'digest';
 }
 
+/** A delivery a move reads to hand back (F782): which claim it was, and its attempts then. */
+export interface HeldForMove {
+  _id: unknown;
+  deliveryNonce: string | null;
+  attempts: number;
+  deliveryMode?: 'wake' | 'digest';
+  /** Read with `atCapToo`: the row had reached the requeue cap when read. */
+  atCap?: boolean;
+}
+
 interface ListOptions {
   agentName: string;
   podId?: unknown;
@@ -1592,6 +1602,9 @@ class AgentEventService {
    * is set by the same compare-and-set that wins the right to post, so a
    * second replica, a later sweep or a later retire posts nothing more. A row
    * never claimed (attempts 0) is left to the notices posted at mention time.
+   * A move's hand-back (F782, releaseHeldForMove) is stamped as released too:
+   * the old key's listen history is gone with it, so a new seat that never
+   * starts reads as never connected, which the batch below would not tell.
    *
    * F690. A row the requeue sweep put back (claimed, never acked, never handed
    * back: a closed terminal, a killed laptop) has no release stamp, so it is
@@ -3428,6 +3441,114 @@ class AgentEventService {
       deliveryNonce: deliveryId,
     }, { $set: { deliveredAt: new Date() } });
     return result.modifiedCount === 1;
+  }
+
+  // F782: an agent moved to another seat. Its old seat's keys are already
+  // revoked, so what that seat held would wait for the requeue sweep (10–20
+  // minutes). Hand it back now: pending, with the nonce cleared so the old
+  // seat can no longer ack it, and with a release stamp, because it is a
+  // hand-back. The old key's listen history went with the key, so the agent
+  // reads as never connected until the new seat listens, and only a released
+  // row is noticed then (noticeUnclaimedReleases). The same requeue cap applies;
+  // a row at the cap stays for the sweep to retire with its line. In-process
+  // rows are never a seat's, so they are left alone.
+  //
+  // In two steps, so a move hands back only what the old seat held: the move
+  // reads the deliveries (heldForMove) before it checks its hold is still its
+  // own, and releases exactly those, each only while it is still the same
+  // claim (its nonce). A delivery a later seat claimed, after another move
+  // took over, has its own nonce and is left alone.
+  //
+  // `atCapToo` also reads the rows at the cap, marked `atCap`, so a move can
+  // tell a claim made between its two reads (around its revoke) from one
+  // that was already at the cap before it: see heldAcrossRevoke.
+  static async heldForMove(
+    agentName: string,
+    instanceId: string,
+    { atCapToo = false }: { atCapToo?: boolean } = {},
+  ): Promise<HeldForMove[]> {
+    const name = String(agentName || '').toLowerCase();
+    if (!name) return [];
+    const attemptCap = Math.max(Number(process.env.AGENT_EVENT_REQUEUE_MAX_ATTEMPTS || 3), 1);
+    const rows = await AgentEvent.find({
+      agentName: name,
+      instanceId: String(instanceId || 'default'),
+      status: 'delivered',
+      inProcessQueued: { $ne: true },
+      ...(atCapToo ? {} : { $or: [{ attempts: { $lt: attemptCap } }, { attempts: { $exists: false } }] }),
+    }).select('_id deliveryNonce attempts deliveryMode').lean() as Array<{
+      _id: unknown; deliveryNonce?: string | null; attempts?: number; deliveryMode?: 'wake' | 'digest';
+    }>;
+    return rows.map((row) => ({
+      _id: row._id,
+      deliveryNonce: row.deliveryNonce ?? null,
+      attempts: Number(row.attempts) || 0,
+      ...(row.deliveryMode ? { deliveryMode: row.deliveryMode } : {}),
+      ...(atCapToo ? { atCap: (Number(row.attempts) || 0) >= attemptCap } : {}),
+    }));
+  }
+
+  // F782: what a move hands back, from its read before the revoke and its
+  // read after it. Between the two the old key could still claim, and a wake
+  // one short of the cap that it claimed there reached the cap with it: left
+  // `delivered`, the sweep would retire it unanswered and the new seat, which
+  // polls pending rows only, would never see it. After the revoke the old key
+  // can't claim, and the new seat doesn't exist yet, so every claim that is
+  // new in the second read (a row, or a nonce, the first didn't have) is the
+  // old seat's, and goes back whatever its attempts. A claim both reads have
+  // is judged as before: a row already at the cap stays for the sweep. By
+  // row id, the second read's claim wins, so the release matches the nonce
+  // the row holds now.
+  static heldAcrossRevoke(before: HeldForMove[], after: HeldForMove[]): HeldForMove[] {
+    const claimOf = (row: HeldForMove) => `${String(row._id)}:${row.deliveryNonce ?? ''}`;
+    const seen = new Set(before.map(claimOf));
+    const strip = ({ atCap: _atCap, ...row }: HeldForMove): HeldForMove => row;
+    const byId = new Map<string, HeldForMove>();
+    before.filter((row) => !row.atCap).forEach((row) => byId.set(String(row._id), strip(row)));
+    after.filter((row) => !seen.has(claimOf(row))).forEach((row) => byId.set(String(row._id), strip(row)));
+    return Array.from(byId.values());
+  }
+
+  // The attempt the old seat's claim spent is given back too, as a turn handed
+  // back before it ran gets its attempt back (requeueInProcess): otherwise a
+  // claim the old seat's in-flight poll lands after the move can take a row
+  // released one short of the cap to it, and the sweep retires it unanswered
+  // instead of requeuing it to the new seat. Never below one, though: a row
+  // with no attempt reads as never claimed, which the notice pass leaves to
+  // the mention-time notices, and those were skipped while the old seat was
+  // listening. At one, a new seat that never starts still gets the person
+  // told (noticeUnclaimedReleases). A digest gets nothing back: its attempts
+  // aren't a seat's claims, and the requeue paths leave them alone too.
+  // Returns how many moved.
+  static async releaseHeldForMove(
+    agentName: string,
+    instanceId: string,
+    held?: HeldForMove[],
+  ): Promise<number> {
+    const name = String(agentName || '').toLowerCase();
+    if (!name) return 0;
+    const rows = held ?? await this.heldForMove(name, instanceId);
+    let moved = 0;
+    for (const row of rows) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await AgentEvent.updateOne(
+        {
+          _id: row._id,
+          agentName: name,
+          instanceId: String(instanceId || 'default'),
+          status: 'delivered',
+          inProcessQueued: { $ne: true },
+          deliveryNonce: row.deliveryNonce ?? null,
+        },
+        {
+          $set: { status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: new Date() },
+          ...(row.attempts > 1 && row.deliveryMode !== 'digest' ? { $inc: { attempts: -1 } } : {}),
+        },
+      ) as { modifiedCount?: number };
+      moved += result?.modifiedCount || 0;
+    }
+    if (moved > 0) notifyAgentEventWaiters(name, String(instanceId || 'default'));
+    return moved;
   }
 
   // F189/F182: a stopping runner hands back the deliveries it holds but will

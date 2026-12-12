@@ -29,6 +29,7 @@ import { createHash } from 'crypto';
 import { requireSeatModel } from '../lib/adapters/seat-model.js';
 import { createClient } from '../lib/api.js';
 import { connectCodeRefusalLine, redeemConnectCode, savedKeyNote } from '../lib/connect-code.js';
+import { agentMovedError, isAgentMoved, movedCause } from '../lib/agent-moved.js';
 import {
   buildSpawnId,
   createSpawnCredentialLease,
@@ -5815,6 +5816,15 @@ export const performRun = ({
               commentTargetOf(group[0]) ? group.length : pageInboxCount,
             ));
           } catch (err) {
+            // F782: the agent was moved while this turn ran. Not a failed turn
+            // to retry: stop, and hand back what this tick claimed.
+            const moved = movedCause(err);
+            if (moved) {
+              onError?.(agentMovedError(moved));
+              running = false;
+              tickUnsettled.push(...group, ...claimedAfter(groupIndex));
+              break;
+            }
             await scheduleBatchRetry(err, group);
             break;
           }
@@ -5826,7 +5836,7 @@ export const performRun = ({
             // Idle polls and batches with no model turn keep their cadence.
             completedModelTurn = true;
           }
-          for (const entry of batch.entries) {
+          for (const [entryIndex, entry] of batch.entries.entries()) {
             const event = entry.event;
             // No result: an item a failure during refusal isolation never
             // reached. Unacked, the kernel redelivers it.
@@ -5845,10 +5855,27 @@ export const performRun = ({
               if (terminalError) {
                 running = false;
                 onError?.(terminalError);
+                // F782: moved while the batch ran. This event and the batch's
+                // later ones ran but are unacked: hand them back with the rest
+                // of what the stopped run holds, as a stop mid-turn does.
+                if (isAgentMoved(ackErr)) {
+                  tickUnsettled.push(...batch.entries.slice(entryIndex)
+                    .filter((later) => later.result).map((later) => later.event));
+                }
                 break;
               }
               onError?.(new Error(`Ack failed for ${event._id}: ${ackErr.message}`));
             }
+          }
+          if (batch.deferredError && movedCause(batch.deferredError)) {
+            // As in the catch above: a moved answer is a stop, not a retry.
+            if (running) onError?.(agentMovedError(movedCause(batch.deferredError)));
+            running = false;
+            tickUnsettled.push(
+              ...batch.entries.filter((entry) => !entry.result).map((entry) => entry.event),
+              ...claimedAfter(groupIndex),
+            );
+            break;
           }
           if (batch.deferredError) {
             await scheduleBatchRetry(
@@ -5899,6 +5926,13 @@ export const performRun = ({
               unrecognisedFailureStreak = 0;
               result = claudeSetupFaultResult(setupFault);
               log(`[${event.type}] ${setupFault.fix}`);
+            } else if (movedCause(err)) {
+              // F782: the agent was moved while this turn ran. Stop, unacked:
+              // the new copy answers it.
+              onError?.(agentMovedError(movedCause(err)));
+              running = false;
+              tickUnsettled.push(event, ...claimedAfter(groupIndex));
+              break;
             } else {
               // Do not record or ack: the kernel must retain the event for
               // at-least-once delivery. Stop this fetched batch immediately —
@@ -6019,6 +6053,13 @@ export const performRun = ({
         }
       }
     } catch (err) {
+      // F782: the owner moved this agent to another computer. This copy is
+      // retired on purpose: stop now, with the server's words.
+      if (isAgentMoved(err)) {
+        onError?.(agentMovedError(err));
+        running = false;
+        return;
+      }
       if (err?.status === 401 || err?.status === 403) {
         consecutiveAuthErrors += 1;
         if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {
@@ -6107,6 +6148,14 @@ export const performRun = ({
       if (fetched.length) keepHeldLeases(wait.remainingMs);
       if (fresh.length) await noticeCantAnswer(wait.error, fresh);
     } catch (error) {
+      // F782: moved during the wait. Stop at this check, not after the wait.
+      if (isAgentMoved(error)) {
+        onError?.(agentMovedError(error));
+        running = false;
+        circuitNotice = null;
+        pollLiveness.pause();
+        return;
+      }
       log(`[inbox.batch] inbox check during the circuit wait failed: ${error.message}`);
     }
     pollLiveness.pause();

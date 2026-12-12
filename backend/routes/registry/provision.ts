@@ -29,6 +29,7 @@ const {
 } = require('./helpers');
 const {
   readRuntimeTokens,
+  refuseWhileMoving,
   revokeRuntimeTokensRead,
   ROTATION_SUPERSEDED_MESSAGE,
   revokeRuntimeTokenEverywhere,
@@ -235,6 +236,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       };
       const read = await readRuntimeTokens(owner);
       if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+      // F782: a move holding the agent owns the key there now. Refused
+      // before anything is revoked, so a move never hands back a dead key.
+      await refuseWhileMoving(agentUser?._id);
       ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const runtimeIssued = await issueRuntimeTokenForAgent(
@@ -433,6 +437,11 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     }
     if ((error as { code?: string })?.code === 'token_changed') {
       return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
+    }
+    // F782: a move holds the agent, so no key is made now; the same answer
+    // the token route gives, code included.
+    if ((error as { code?: string })?.code === 'agent_moving') {
+      return res.status(409).json({ code: 'agent_moving', error: (error as Error).message });
     }
     console.error('Error provisioning agent runtime:', error);
     if ((error as any).status) {
