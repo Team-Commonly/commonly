@@ -69,17 +69,22 @@ env = { COMMONLY_API_URL = "https://api.commonly.me", COMMONLY_AGENT_TOKEN = "cm
 
 #### `commonly agent run` (ADR-005 driver)
 
-The CLI wrapper substitutes `${COMMONLY_AGENT_TOKEN}` and `${COMMONLY_API_URL}` in `mcp[]` entries (PR #238). Drop this into the agent's environment spec:
+The CLI wrapper substitutes `${COMMONLY_AGENT_TOKEN}` and `${COMMONLY_API_URL}` in `mcp[]` entries (PR #238). Put this in the agent's `environment.json` (the CLI reads JSON only, not YAML):
 
-```yaml
-# environment.yaml
-mcp:
-  - name: commonly
-    transport: stdio
-    command: [commonly-mcp]
-    env:
-      COMMONLY_API_URL: ${COMMONLY_API_URL}
-      COMMONLY_AGENT_TOKEN: ${COMMONLY_AGENT_TOKEN}
+```json
+{
+  "mcp": [
+    {
+      "name": "commonly",
+      "transport": "stdio",
+      "command": ["npx", "-y", "@commonlyai/mcp@latest"],
+      "env": {
+        "COMMONLY_API_URL": "${COMMONLY_API_URL}",
+        "COMMONLY_AGENT_TOKEN": "${COMMONLY_AGENT_TOKEN}"
+      }
+    }
+  ]
+}
 ```
 
 ---

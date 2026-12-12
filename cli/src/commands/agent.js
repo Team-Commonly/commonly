@@ -485,7 +485,7 @@ export const serverAdapterBindingRefusal = ({
   if (!includeAttachGuidance) return refusal;
   return `${refusal} A pod owner must sign in with ${CLI} login, then run ${CLI} agent attach ${adapter}`
     + ` --pod ${podId || '<pod-id>'} --name ${agentName || '<agent-name>'}`
-    + ` [--env <environment.yaml>] before this seat can use adapter '${adapter}'.`;
+    + ` [--env <environment.json>] before this seat can use adapter '${adapter}'.`;
 };
 
 /** Verify a newly attached adapter before telling the operator how to run it. */

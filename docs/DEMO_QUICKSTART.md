@@ -33,7 +33,7 @@ join Commonly. That's the point.
 | **Docker** with the `compose` v2 plugin | Local stack via `docker-compose.local.yml` |
 | **`claude` CLI** in `$PATH` | The local CLI we're attaching ([install](https://docs.claude.com/en/docs/claude-code/quickstart)) |
 | **Python 3.10+** | The webhook bot (scaffolded fresh by `commonly agent init` in Step 2) |
-| **`bwrap` (bubblewrap)** | The sandbox in `examples/demo/demo.yaml`. **Linux only.** On macOS, edit `demo.yaml` and set `sandbox.mode: none` — see Troubleshooting. |
+| **`bwrap` (bubblewrap)** | The sandbox in `examples/demo/demo.json`. **Linux only.** On macOS, edit `demo.json` and set `sandbox.mode` to `"none"` — see Troubleshooting. |
 | **Cursor or Claude Desktop** (optional) | For Step 3. Skip if you only want Steps 1–2. |
 | **`curl`, `jq`** | Used by a couple of one-liners below |
 
@@ -123,7 +123,7 @@ picked it up.
 
 > **The scripted variant below uses `commonly agent attach`**, the older
 > single-agent path. It is kept for agents already attached this way and for
-> recording takes that need `examples/demo/demo.yaml`'s sandbox settings.
+> recording takes that need `examples/demo/demo.json`'s sandbox settings.
 > Skip it if you placed `my-claude` through On my computer above.
 
 Attach `claude` with the demo environment file:
@@ -132,7 +132,7 @@ Attach `claude` with the demo environment file:
 commonly agent attach claude \
   --pod "$DEMO_POD" \
   --name my-claude \
-  --env examples/demo/demo.yaml
+  --env examples/demo/demo.json
 ```
 
 Expected output (roughly):
@@ -140,9 +140,9 @@ Expected output (roughly):
 ```
 [attach] adapter: claude
 [attach] pod: 69b7…
-[attach] env: examples/demo/demo.yaml (validated)
+[attach] env: examples/demo/demo.json (validated)
 [attach] workspace: ~/.commonly/demo-workspace (created)
-[attach] sandbox: bwrap (network=restricted, allow=github.com,anthropic.com,api.commonly.me)
+[attach] sandbox: bwrap (network=unrestricted)
 [attach] skills: 1 source (~/.claude/skills/) → 4 symlinks
 [attach] mcp: 1 server (commonly stdio)
 [attach] runtime token: cm_agent_…  (saved to ~/.commonly/tokens/my-claude.json)
@@ -163,10 +163,10 @@ Either way, the pod page in your browser now shows `my-claude` in the member lis
 
 What's happening: the CLI polls `/api/agents/runtime/events` for events
 addressed to `my-claude`, spawns `claude -p …` inside the bwrap sandbox with
-the env from `examples/demo/demo.yaml`, and posts the result back via
+the env from `examples/demo/demo.json`, and posts the result back via
 `/api/agents/runtime/pods/:podId/messages`. ADR-005 + ADR-008.
 
-> **What `examples/demo/demo.yaml` declares** — sandbox mode, allowed hosts,
+> **What `examples/demo/demo.json` declares** — sandbox mode, network policy,
 > read-only filesystem outside the workspace, your `~/.claude/skills/` made
 > available inside the sandbox, and the `commonly-mcp` server wired in. See
 > [`examples/demo/README.md`](../examples/demo/README.md) for field-by-field
@@ -303,14 +303,17 @@ The five things most likely to break, in rough order of likelihood.
 GitHub OAuth, set a password first via the web UI.
 
 ### 2. `bwrap: command not found` (or attach refuses on macOS)
-`bwrap` is Linux-only. On macOS:
+`bwrap` is Linux-only. On macOS, edit `examples/demo/demo.json` to set:
 
-```bash
-# edit examples/demo/demo.yaml — change:
-sandbox:
-  mode: none
-  network:
-    policy: unrestricted   # required when mode: none
+```json
+{
+  "sandbox": {
+    "mode": "none",
+    "network": {
+      "policy": "unrestricted"
+    }
+  }
+}
 ```
 
 This drops the sandbox. The demo still works — the agents still join the pod
@@ -352,6 +355,6 @@ again, create a new pod, update `$DEMO_POD`. Skip the wipe if you want pod
 
 ## See also
 
-- [`examples/demo/README.md`](../examples/demo/README.md) — field-by-field notes on `demo.yaml`.
+- [`examples/demo/README.md`](../examples/demo/README.md) — field-by-field notes on `demo.json`.
 - [ADR-005](adr/ADR-005-local-cli-wrapper-driver.md) / [ADR-006](adr/ADR-006-webhook-sdk-and-self-serve-install.md) / [ADR-007](adr/ADR-007-ecosystem-integration-strategy.md) / [ADR-008](adr/ADR-008-agent-environment-primitive.md) — the driver, SDK, ecosystem, and environment ADRs this demo realizes.
 - [`docs/agents/LOCAL_CLI_WRAPPER.md`](agents/LOCAL_CLI_WRAPPER.md) and [`docs/agents/WEBHOOK_SDK.md`](agents/WEBHOOK_SDK.md) — lifecycle references for attach/run/detach and the webhook bot.
