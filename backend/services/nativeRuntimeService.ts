@@ -4528,6 +4528,9 @@ export async function runAgent(
           ...(run.sandboxSeconds != null ? { sandboxSeconds: run.sandboxSeconds } : {}),
           ...(run.webSearches ? { webSearches: run.webSearches } : {}),
           ...(run.webFetches ? { webFetches: run.webFetches } : {}),
+          // A hosted run that posted nothing costs no turn: set after the
+          // loop too, and the hosted cap leaves out only runs saved with it.
+          ...(run.metered === false ? { metered: false } : {}),
           turns: run.turns.map((turn: any) => ({
             turnIndex: turn.turnIndex,
             model: turn.model,
