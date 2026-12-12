@@ -3907,15 +3907,22 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       try {
         // eslint-disable-next-line no-await-in-loop
         prior = await AgentMemory.findOneAndUpdate(
-          // Every sync bumps `syncVersion` monotonically, so an unchanged
-          // version catches any overlapping sync even if `lastSyncKey` returns
-          // to an earlier value (a concurrent PUT /memory is not fenced, same
-          // as before). `append.absentFilter` also fences a concurrent
-          // cycles-only append carrying the same `(ts, content)`.
+          // Two fences, because two kinds of writer can land between this
+          // sync's read and its write:
+          // - another sync bumps `syncVersion`, which only goes up, so it is
+          //   caught even when `lastSyncKey` returns to an earlier value;
+          // - a non-sync writer (PUT /memory, an operator edit, the install
+          //   handoff, the native runtime) leaves `syncVersion` alone but
+          //   clears `lastSyncKey`, so the key catches it. One that lands
+          //   before the agent's first sync finds no key to clear and is not
+          //   fenced.
+          // `append.absentFilter` also fences a concurrent cycles-only append
+          // carrying the same `(ts, content)`.
           {
             agentName,
             instanceId,
             syncVersion: existing?.syncVersion ?? null,
+            lastSyncKey: existing?.lastSyncKey ?? null,
             ...(append?.absentFilter ?? {}),
           },
           {
