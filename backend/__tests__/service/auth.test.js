@@ -16,10 +16,14 @@ const {
   clearMongoDb,
   generateTestToken,
   waitFor,
+  useNativeModelEnv,
 } = require('../utils/testUtils');
 
 describe('Auth Routes Integration Tests', () => {
   let app;
+
+  // The register test waits on Scout joining the new workspace.
+  useNativeModelEnv();
 
   // Setup and teardown for MongoDB and Express app
   beforeAll(async () => {

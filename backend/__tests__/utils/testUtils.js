@@ -283,6 +283,27 @@ const closePgDb = async () => {
   }
 };
 
+// Signup seeds Scout only where a native model (LiteLLM) is configured
+// (#3512). A suite that waits on Scout's welcome calls this at its top level
+// or in its describe, so the signup tail takes the configured path; the prior
+// values come back after the suite.
+const NATIVE_MODEL_ENV = { LITELLM_BASE_URL: 'http://litellm.local', LITELLM_API_KEY: 'test-key' };
+const useNativeModelEnv = () => {
+  const saved = {};
+  beforeAll(() => {
+    Object.entries(NATIVE_MODEL_ENV).forEach(([key, value]) => {
+      saved[key] = process.env[key];
+      process.env[key] = value;
+    });
+  });
+  afterAll(() => {
+    Object.keys(NATIVE_MODEL_ENV).forEach((key) => {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    });
+  });
+};
+
 // JWT utilities
 const generateTestToken = (userId) => jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: '1h' });
 
@@ -353,4 +374,5 @@ module.exports = {
   createTestPod,
   createTestMessage,
   waitFor,
+  useNativeModelEnv,
 };

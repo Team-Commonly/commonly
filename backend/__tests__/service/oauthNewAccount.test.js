@@ -12,11 +12,14 @@ const { SCOUT_WELCOME } = require('../../config/native-agents/scout');
 const OAuthLoginState = require('../../models/OAuthLoginState');
 const authRoutes = require('../../routes/auth');
 const podRoutes = require('../../routes/pods');
-const { setupMongoDb, closeMongoDb, setupPgDb, closePgDb, waitFor } = require('../utils/testUtils');
+const {
+  setupMongoDb, closeMongoDb, setupPgDb, closePgDb, waitFor, useNativeModelEnv,
+} = require('../utils/testUtils');
 
 const tier1 = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 tier1('new-account OAuth — Google and GitHub', () => {
   let app;
+  useNativeModelEnv();
   const envKeys = ['GITHUB_OAUTH_CLIENT_ID', 'GITHUB_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_CLIENT_ID',
     'GOOGLE_OAUTH_CLIENT_SECRET', 'FRONTEND_URL', 'REGISTRATION_INVITE_ONLY'];
   const prior = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));

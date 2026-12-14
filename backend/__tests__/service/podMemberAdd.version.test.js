@@ -25,7 +25,7 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const ApprovalAction = require('../../models/ApprovalAction');
 const { AgentRegistry } = require('../../models/AgentRegistry');
-const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const { setupMongoDb, closeMongoDb, useNativeModelEnv } = require('../utils/testUtils');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { addPodMemberByUsername } = require('../../services/podMemberAddService');
 const { ensureUserInCommunityPod } = require('../../services/communityPodService');
@@ -65,6 +65,8 @@ let pod;
 beforeAll(async () => {
   await setupMongoDb();
 });
+// The signup Scout case needs a native model configured to seed Scout.
+useNativeModelEnv();
 
 afterAll(closeMongoDb);
 
