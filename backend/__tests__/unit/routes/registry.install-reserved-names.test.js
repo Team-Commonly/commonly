@@ -77,6 +77,7 @@ const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const AgentProfile = require('../../../models/AgentProfile');
 const Activity = require('../../../models/Activity');
+const AgentIdentityService = require('../../../services/agentIdentityService');
 const installRouter = require('../../../routes/registry/install');
 
 const getInstallHandler = () => {
@@ -179,6 +180,18 @@ describe('registry install — built-in names are reserved for self-serve instal
     expect(res.status).toHaveBeenCalledWith(409);
     expect(reservedCalls(res)).toHaveLength(1);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
+    // Refused before any identity is bound or joined to the pod.
+    expect(AgentIdentityService.getOrCreateAgentUser).not.toHaveBeenCalled();
+    expect(AgentIdentityService.ensureAgentInPod).not.toHaveBeenCalled();
+  });
+
+  // codex with no host is a cloud install (isCloudRuntime), not a self-serve
+  // seat: if the gate ever widens to every runtimeType, this row fails.
+  test('a non-admin cloud codex install (no host) named after a built-in agent is not refused', async () => {
+    AgentRegistry.getByName.mockResolvedValue(officialRow('scout'));
+    const res = await installAs({ agentName: 'scout', runtimeType: 'codex' });
+    expect(reservedCalls(res)).toHaveLength(0);
+    expect(res.status).not.toHaveBeenCalledWith(409);
   });
 
   // The check reads the runtime the install runs on: the request's, else
