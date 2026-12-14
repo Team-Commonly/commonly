@@ -37,6 +37,8 @@ const { DM_POD_TYPES_GUARD, resolveAgentDisplayLabel } = require('../services/ag
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const DMService = require('../services/dmService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPersonalPodType } = require('../services/podTypePolicyService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ownsIdentityCountingPaused } = require('../services/runtimeIdentityOwnership');
 const {
   getLastAgentMemoryWrite, BOOKKEEPING_SECTIONS,
@@ -269,10 +271,17 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
           closedDms.add(String(pod._id));
         }
       }));
-      const podIds = installedPodIds.filter((podId) => !closedDms.has(podId));
+      // Someone else's agent-room or agent-admin pod is private to its members,
+      // admins included (adminRoleReachesPod): it stays out of the list, so a
+      // non-member sees neither its id nor its name (#4576).
+      const membersOnly = new Set<string>((podDocs as Array<{ _id: unknown; type?: string }>)
+        .filter((pod) => isPersonalPodType(pod.type) && pod.type !== 'agent-dm'
+          && !metaById.get(String(pod._id))?.isMember)
+        .map((pod) => String(pod._id)));
+      const podIds = installedPodIds
+        .filter((podId) => !closedDms.has(podId) && !membersOnly.has(podId));
       // Only fetch the agent's last message for pods the viewer is allowed to read:
       // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
-      // `agent-room` is strictly 1:1 and membership-gated even for admins (#4576).
       const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
         meta && (meta.isMember || meta.type === 'agent-dm'),
       );
@@ -294,7 +303,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
         const lm = canReadPod ? lastMsgById.get(pid) : undefined;
         return {
           id: pid,
-          name: (!canReadPod && role === 'admin') ? null : meta.name,
+          name: meta.name,
           type: meta.type,
           lastActive: lastActiveById.get(pid) || null,
           lastMessage: lm ? { snippet: snip(lm.content), at: lm.createdAt } : null,
