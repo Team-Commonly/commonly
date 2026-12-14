@@ -22,6 +22,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     findOne: jest.fn(),
     find: jest.fn(),
     install: jest.fn(),
+    rowInPod: jest.fn(),
   },
 }));
 
@@ -149,6 +150,7 @@ describe('registry install — built-in names are reserved for self-serve instal
     Pod.findById.mockReturnValue(buildLeanChain({ _id: 'a0000000000000000000000a', createdBy: 'user-1', members: ['user-1'], type: 'chat' }));
     AgentInstallation.findOne.mockResolvedValue(null);
     AgentInstallation.find.mockReturnValue(buildLeanChain([]));
+    AgentInstallation.rowInPod.mockResolvedValue(null);
     AgentInstallation.install.mockImplementation(async (_agentName, _podId, options) => ({
       _id: { toString: () => 'install-1' },
       agentName: _agentName,
@@ -191,7 +193,10 @@ describe('registry install — built-in names are reserved for self-serve instal
     AgentRegistry.getByName.mockResolvedValue(officialRow('scout'));
     const res = await installAs({ agentName: 'scout', runtimeType: 'codex' });
     expect(reservedCalls(res)).toHaveLength(0);
-    expect(res.status).not.toHaveBeenCalledWith(409);
+    // It installs: no error status at all, a success body, and the row written.
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(AgentInstallation.install).toHaveBeenCalledWith('scout', 'a0000000000000000000000a', expect.anything());
   });
 
   // The check reads the runtime the install runs on: the request's, else
