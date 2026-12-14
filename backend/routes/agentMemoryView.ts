@@ -251,7 +251,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     // ── Pods this agent is in — ALL pods (owner/admin view), each with last
     // activity + the agent's own last message there, sorted most-active first. ──
     const installs = await AgentInstallation.find({ agentName, instanceId, status: { $ne: 'uninstalled' } })
-      .select('podId').lean();
+      .select('podId installedBy').lean();
     const installedPodIds = Array.from(new Set((installs as Array<{ podId?: unknown }>)
       .map((i) => (i?.podId ? String(i.podId) : '')).filter(Boolean)));
     let pods: unknown[] = [];
@@ -273,10 +273,16 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       }));
       // Someone else's agent-room or agent-admin pod is private to its members,
       // admins included (adminRoleReachesPod): it stays out of the list, so a
-      // non-member sees neither its id nor its name (#4576).
+      // non-member sees neither its id nor its name (#4576). An agent-admin row
+      // the viewer installed stays theirs after they leave the pod, as in the
+      // settings listing; an agent-room is listed to members only, as there.
+      const installedByViewer = new Set<string>((installs as Array<{ podId?: unknown; installedBy?: unknown }>)
+        .filter((i) => viewerId && i?.podId && String(i.installedBy || '') === viewerId)
+        .map((i) => String(i.podId)));
       const membersOnly = new Set<string>((podDocs as Array<{ _id: unknown; type?: string }>)
         .filter((pod) => isPersonalPodType(pod.type) && pod.type !== 'agent-dm'
-          && !metaById.get(String(pod._id))?.isMember)
+          && !metaById.get(String(pod._id))?.isMember
+          && !(pod.type === 'agent-admin' && installedByViewer.has(String(pod._id))))
         .map((pod) => String(pod._id)));
       const podIds = installedPodIds
         .filter((podId) => !closedDms.has(podId) && !membersOnly.has(podId));

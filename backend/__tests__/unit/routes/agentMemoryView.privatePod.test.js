@@ -196,6 +196,34 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(res.body.pods[0].lastMessage).not.toBeNull();
   });
 
+  test('an owner keeps an agent-admin row they installed after leaving it, without its lastMessage', async () => {
+    mockUserFindById.mockReturnValue(leanOf({ role: 'user' }));
+    mockOwnsIdentity.mockResolvedValue({ owned: true });
+    mockInstallFind.mockReturnValue(leanOf([
+      { podId: oid(ADMIN_POD), installedBy: oid(OWNER_ID) },
+      { podId: oid(ROOM_POD), installedBy: oid(OWNER_ID) },
+      { podId: oid(PRIVATE_POD), installedBy: oid(ALICE_ID) },
+    ]));
+    mockPodFind.mockReturnValue(leanOf([
+      { _id: oid(ADMIN_POD), name: 'Admin: Scout', type: 'agent-admin', members: [oid(MEMBER_ID), BOT_ID] },
+      { _id: oid(ROOM_POD), name: 'Alice <> Scout', type: 'agent-room', members: [oid(ALICE_ID), BOT_ID] },
+      { _id: oid(PRIVATE_POD), name: 'Admin: Alice', type: 'agent-admin', members: [oid(ALICE_ID), BOT_ID] },
+    ]));
+    mockFindMostRecentPodActivity.mockResolvedValue([{ podId: ADMIN_POD, lastAt: '2026-12-10T11:00:00.000Z' }]);
+
+    const res = await request(app)
+      .get('/api/agent-memory/scout/default')
+      .set('x-test-user-id', OWNER_ID);
+
+    expect(res.status).toBe(200);
+    // Their own agent-admin row stays, named; someone else's agent-admin and
+    // any agent-room they aren't in stay out, even one they installed.
+    expect(res.body.pods.map((p) => p.id)).toEqual([ADMIN_POD]);
+    expect(res.body.pods[0].name).toBe('Admin: Scout');
+    expect(res.body.pods[0].lastMessage).toBeNull();
+    expect(mockFindLastMessageByUserPerPod).not.toHaveBeenCalled();
+  });
+
   test('lists an agent-room the admin is a member of', async () => {
     mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
     mockInstallFind.mockReturnValue(leanOf([{ podId: oid(ROOM_POD) }]));
