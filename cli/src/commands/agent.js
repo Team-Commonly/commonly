@@ -4255,8 +4255,13 @@ export const performRun = ({
     const inTurn = entries.filter((entry) => !entry.pastCap);
     const heartbeatOnly = inTurn.length > 0 && inTurn.every((entry) => entry.event.type === 'heartbeat');
     const answersPerson = shownEntries.some(answersAPerson);
-    const hasAddressedEvent = answersPerson
-      || shownEntries.some((entry) => ADDRESSED_EVENT_TYPES.has(entry.event?.type) && !entry.readOnly);
+    // #3742: the people this turn answers. Only an item still to act on that a
+    // person is waiting on counts (answersAPerson): an agent's @, a welcome or
+    // adjacent-reply wake, or a settled item shown as context does not.
+    const answeredPeople = new Set(shownEntries
+      .filter((entry) => answersAPerson(entry) && !entry.result)
+      .map((entry) => String(entry.event.payload?.userId || ''))
+      .filter(Boolean));
     const bodies = shownEntries.map((entry, index) => {
       const messageId = entry.event.payload?.messageId;
       const prefix = [
@@ -4269,11 +4274,13 @@ export const performRun = ({
         : (entry.peerFrame ? `${entry.peerFrame}\n` : '');
       const body = entry.prompt || '[No usable prompt was delivered for this item.]';
       const personLine = answersAPerson(entry) ? `\n${PERSON_ADDRESSED}` : '';
-      // #3742: when a person's mention shares a batch with a carried first_contact
-      // event, answering the person IS the first contact — tell the model not to
-      // post a separate unprompted welcome message.
-      const firstContactSupersededLine = hasAddressedEvent && entry.event.type === 'first_contact'
-        ? '\n[A person already addressed you in this batch — your answer to them is your first contact. '
+      // #3742: when the person a carried first_contact greets is answered in the
+      // same turn, that answer IS the first contact, so the model is told not to
+      // post a separate welcome. Anyone else's question keeps the greeting.
+      const greetedPerson = entry.event.type === 'first_contact' ? String(entry.event.payload?.userId || '') : '';
+      const firstContactSupersededLine = greetedPerson && answeredPeople.has(greetedPerson)
+        ? '\n[The person this greeting is for already addressed you in this batch — your answer to them is your '
+          + 'first contact. '
           + 'Do not post a separate welcome or introduction message.]'
         : '';
       // A peer's item is read-only, and a comment is answered in its thread, not

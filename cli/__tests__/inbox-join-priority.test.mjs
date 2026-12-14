@@ -65,7 +65,7 @@ const joinEvent = {
   podId: POD,
   agentName: 'my-stub',
   instanceId: 'default',
-  payload: { content: 'A human just added you to this workspace.' },
+  payload: { content: 'A human just added you to this workspace.', userId: '65a1b2c3d4e5f60718293a4b' },
 };
 
 const mentionEvent = {
@@ -74,8 +74,12 @@ const mentionEvent = {
   podId: POD,
   agentName: 'my-stub',
   instanceId: 'default',
-  payload: { content: 'can you summarise this repo?', messageId: 'msg-1', senderIsHuman: true },
+  payload: {
+    content: 'can you summarise this repo?', messageId: 'msg-1', senderIsHuman: true, userId: '65a1b2c3d4e5f60718293a4b',
+  },
 };
+
+const SUPERSEDED_CUE = 'Do not post a separate welcome or introduction message.';
 
 const DRAIN_DEPTH = 16;
 const drainMicrotasks = async () => {
@@ -116,6 +120,8 @@ const runTicks = async ({ arrivals, ticks = 2, spawn, runOptions = {} }) => {
   const mockPost = jest.fn(async (routePath) => {
     const ack = String(routePath).match(/events\/([^/]+)\/ack/);
     if (ack) acked.push(ack[1]);
+    // The seat wins its message claim, so a mention is its own to answer.
+    if (String(routePath).endsWith('/claim')) return { claimed: true, expiresAt: 'later' };
     return {};
   });
   createClient.mockReturnValue({ get: mockGet, post: mockPost });
@@ -194,10 +200,26 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
     expect(greetingItem).not.toContain('post your answer top-level');
     // #3742: when a mention and first_contact share a turn, tell the model not
     // to post a separate unprompted welcome after answering the person.
-    expect(greetingItem).toContain('Do not post a separate welcome or introduction message.');
-    expect(mentionItem).not.toContain('Do not post a separate welcome or introduction message.');
+    expect(greetingItem).toContain(SUPERSEDED_CUE);
+    expect(mentionItem).not.toContain(SUPERSEDED_CUE);
     // Both are acked by that turn, including the one carried in memory.
     expect(acked.sort()).toEqual(['evt-join', 'evt-mention']);
+  });
+
+  // #3742: only an answer to the person the greeting is for replaces it.
+  test.each([
+    ['someone else\'s question', { userId: '65a1b2c3d4e5f60718293a4c' }],
+    ['an agent\'s @', { senderIsHuman: false }],
+    ['a welcome wake', { welcomeWake: true }],
+  ])('%s in the same turn keeps the greeting', async (_label, payload) => {
+    const spawn = jest.fn(async () => ({ text: 'on it' }));
+    const mention = { ...mentionEvent, payload: { ...mentionEvent.payload, ...payload } };
+    await runTicks({ arrivals: [[joinEvent], [mention]], ticks: 2, spawn });
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const prompt = spawn.mock.calls[0][0];
+    expect(prompt).toContain('first_contact');
+    expect(prompt).not.toContain(SUPERSEDED_CUE);
   });
 
   // Answer first (2026-11-05, the 0.1.257 walk): a one-poll carry lost the
@@ -245,6 +267,8 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
 
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn.mock.calls[0][0]).toContain('first_contact');
+    // Alone, the greeting is the first contact: no cue holds it back.
+    expect(spawn.mock.calls[0][0]).not.toContain(SUPERSEDED_CUE);
     expect(acked).toEqual(['evt-join']);
   });
 
