@@ -4701,6 +4701,15 @@ describe('TASK-167 row A — the landing hero onto Signal', () => {
     expect(white).toContain('background: var(--v2-bg);');
     expect(white).not.toContain('backdrop-filter');
     expect(white).not.toContain('transparent');
+    // Positive control: the same read of the bar as it was finds both.
+    const frosted = selectorRuleBody(
+      '.v2-landing__bar,\n.v2-landing__hero { padding-left: 24px; }\n'
+        + '.v2-landing__bar {\n  background: color-mix(in srgb, var(--v2-bg) 86%, transparent);\n'
+        + '  backdrop-filter: saturate(180%) blur(12px);\n}\n',
+      '.v2-landing__bar {',
+    );
+    expect(frosted).toContain('backdrop-filter');
+    expect(frosted).toContain('transparent');
     // The state starts ON in the component, so first paint is the band state
     // and there is no white flash before the observer runs.
     expect(landingTsx).toContain('const [onBand, setOnBand] = useState(true)');

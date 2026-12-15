@@ -37,14 +37,15 @@ type Rule = { file: string; selector: string; body: string };
 
 // Flat rules, comments stripped. An at-rule's prelude never matches (the
 // pattern excludes '@'), so a rule inside @media is keyed to its own selector.
-const rulesOf = (file: string): Rule[] => {
-  const css = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const parseRules = (text: string, file: string): Rule[] => {
+  const css = text.replace(/\/\*[\s\S]*?\*\//g, '');
   return [...css.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)].map((m) => ({
-    file: rel(file),
+    file,
     selector: m[1].trim().replace(/\s+/g, ' '),
     body: m[2],
   }));
 };
+const rulesOf = (file: string): Rule[] => parseRules(fs.readFileSync(file, 'utf8'), rel(file));
 
 const RULES: Rule[] = SHEETS.flatMap(rulesOf);
 
@@ -122,14 +123,24 @@ describe('AI-slop tells (docs/design/ai-slop-tells.md)', () => {
   });
 
   test('tell 3: no frosted glass anywhere, the landing bar and the agent profile header included', () => {
+    const frostedRule = (rule: Rule) => /backdrop-filter:\s*(?!\s|none)/.test(rule.body);
+    const frostedSource = (code: string) => /backdropFilter|backdrop-filter/.test(code);
+    // Positive controls, through the same parse and the same matchers: the
+    // landing bar as it was is caught, its `none` band override is not, and
+    // neither is a comment that only mentions the property.
+    const was = parseRules([
+      '/* backdrop-filter: blur(4px) in a comment */',
+      '.v2-landing__bar { background: color-mix(in srgb, var(--v2-bg) 86%, transparent); backdrop-filter: saturate(180%) blur(12px); }',
+      '.v2-landing__bar--band { background: #1d3fd1; backdrop-filter: none; }',
+    ].join('\n'), 'landing/v2-landing.css');
+    expect(was.filter(frostedRule).map(key)).toEqual(['landing/v2-landing.css :: .v2-landing__bar']);
+    expect(frostedSource('<header style={{ backdropFilter: \'blur(12px)\' }} />')).toBe(true);
+    expect(frostedSource('<header className="v2-aprofile__bar" />')).toBe(false);
     // The landing bar was the last exception; it is solid now, so the list is empty.
-    exact(
-      RULES.filter((rule) => /backdrop-filter:\s*(?!\s|none)/.test(rule.body)).map(key),
-      [],
-    );
+    exact(RULES.filter(frostedRule).map(key), []);
     // An inline style frosts a surface just as well as a sheet does.
     const inline = SOURCES
-      .filter((file) => /backdropFilter|backdrop-filter/.test(fs.readFileSync(file, 'utf8')))
+      .filter((file) => frostedSource(fs.readFileSync(file, 'utf8')))
       .map(rel);
     expect(inline).toEqual([]);
   });
