@@ -22,6 +22,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     findOne: jest.fn(),
     find: jest.fn(),
     install: jest.fn(),
+    rowInPod: jest.fn(),
   },
 }));
 
@@ -77,6 +78,7 @@ const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const AgentProfile = require('../../../models/AgentProfile');
 const Activity = require('../../../models/Activity');
+const AgentIdentityService = require('../../../services/agentIdentityService');
 const installRouter = require('../../../routes/registry/install');
 
 const getInstallHandler = () => {
@@ -148,6 +150,7 @@ describe('registry install — built-in names are reserved for self-serve instal
     Pod.findById.mockReturnValue(buildLeanChain({ _id: 'a0000000000000000000000a', createdBy: 'user-1', members: ['user-1'], type: 'chat' }));
     AgentInstallation.findOne.mockResolvedValue(null);
     AgentInstallation.find.mockReturnValue(buildLeanChain([]));
+    AgentInstallation.rowInPod.mockResolvedValue(null);
     AgentInstallation.install.mockImplementation(async (_agentName, _podId, options) => ({
       _id: { toString: () => 'install-1' },
       agentName: _agentName,
@@ -164,15 +167,36 @@ describe('registry install — built-in names are reserved for self-serve instal
   });
 
   test.each([
-    ['webhook', 'claude-code'],
-    ['hosted', 'scout'],
-    ['wrapper', 'openclaw'],
-  ])('a %s install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, agentName) => {
+    ['webhook', undefined, 'claude-code'],
+    ['hosted', undefined, 'scout'],
+    ['wrapper', undefined, 'openclaw'],
+    ['claude-code', 'byo', 'claude-code'],
+    ['codex', 'byo', 'codex'],
+    ['opencode', 'byo', 'claude-code'],
+    ['qwen', 'byo', 'scout'],
+    ['qwen', undefined, 'scout'],
+    [undefined, 'byo', 'scout'],
+  ])('a %s (host=%s) install named after a built-in agent (%s) is refused, and nothing is installed', async (runtimeType, host, agentName) => {
     AgentRegistry.getByName.mockResolvedValue(officialRow(agentName));
-    const res = await installAs({ agentName, runtimeType });
+    const res = await installAs({ agentName, runtimeType, host });
     expect(res.status).toHaveBeenCalledWith(409);
     expect(reservedCalls(res)).toHaveLength(1);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
+    // Refused before any identity is bound or joined to the pod.
+    expect(AgentIdentityService.getOrCreateAgentUser).not.toHaveBeenCalled();
+    expect(AgentIdentityService.ensureAgentInPod).not.toHaveBeenCalled();
+  });
+
+  // codex with no host is a cloud install (isCloudRuntime), not a self-serve
+  // seat: if the gate ever widens to every runtimeType, this row fails.
+  test('a non-admin cloud codex install (no host) named after a built-in agent is not refused', async () => {
+    AgentRegistry.getByName.mockResolvedValue(officialRow('scout'));
+    const res = await installAs({ agentName: 'scout', runtimeType: 'codex' });
+    expect(reservedCalls(res)).toHaveLength(0);
+    // It installs: no error status at all, a success body, and the row written.
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(AgentInstallation.install).toHaveBeenCalledWith('scout', 'a0000000000000000000000a', expect.anything());
   });
 
   // The check reads the runtime the install runs on: the request's, else
