@@ -264,6 +264,8 @@ Why this matters for the product vision: **skills are the bridge between "agent-
 
 Initial design proposed N humans × 1 agent ("agent room / office"). Product review corrected this: the personal DM is always 1:1. Admin DMs (`type: 'agent-admin'`, multi-admin debug channel) are a separate legacy concept that will be deprecated as LiteLLM session observability matures.
 
+**An admin DM holds either the platform's admins or one person, never both (2026-12-15).** It carries the agent's routed errors and heartbeat diagnostics, private pods' included. When the installer is a person who isn't a platform admin, the channel is theirs: the agent and that person, found by its creator, and no admin is merged in (admin moderation is a separate opt-in). When the installer is a platform admin, the agent itself, or nobody, it is the shared channel: the agent and every admin, and no person is merged in. `DMService.getOrCreateAdminDMPod`; channels the earlier merge-everyone rule left are cleaned by `backend/scripts/cleanup-agent-admin-members.ts`.
+
 Two human↔agent interaction surfaces:
 
 | Surface | Shape | Agent role |

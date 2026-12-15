@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { isValidObjectId } from 'mongoose';
 import type { Types } from 'mongoose';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import Pod from '../models/Pod';
@@ -312,11 +313,21 @@ class DMService {
   }
 
   /**
-   * Find or create the single shared DM pod for a given agent instance.
-   * Members: agent + installer/owner + all admin users.
-   * All members are treated as a unified admin/owner group — the agent does not
-   * distinguish between individual admins. Idempotent: new admins or a changed
-   * installer are merged in on every call (e.g. reprovision).
+   * Find or create an agent's admin channel, "Admin: <agent>", where its routed
+   * errors and heartbeat diagnostics go. Whose channel it is depends on who it
+   * is for:
+   *
+   * - A person who isn't a platform admin (their own agent, or an agent they
+   *   installed): the agent and that person, nobody else. It is found by its
+   *   creator, so it is never a pod someone else made, and no platform admin is
+   *   ever added to it. Admin moderation is a separate opt-in (CLAUDE.md), and
+   *   this channel carries errors from the person's own pods, private ones too.
+   * - A platform admin, or no person at all (an agent the platform runs): the
+   *   shared multi-admin debug channel, the agent and every admin. It is never
+   *   a pod a non-admin person created, and a non-admin person is never merged
+   *   into it, because it carries errors from every pod the agent is in.
+   *
+   * Idempotent. The shared channel merges in admins added since it was made.
    */
   static async getOrCreateAdminDMPod(agentUserId: unknown, installerUserId: unknown, { agentName, instanceId }: DMOptions = {}): Promise<InstanceType<typeof Pod>> {
     const agentId = String(agentUserId);
@@ -324,21 +335,35 @@ class DMService {
     const instanceSuffix = instanceId && instanceId !== 'default' ? `:${instanceId}` : '';
     const podName = `Admin: ${label}${instanceSuffix}`;
 
+    const installerId = installerUserId ? String(installerUserId) : null;
+    const installer = installerId && isValidObjectId(installerId)
+      ? await User.findById(installerId).select('role isBot').lean<{ role?: string; isBot?: boolean } | null>()
+      : null;
+    if (installer && !installer.isBot && installer.role !== 'admin') {
+      return DMService.getOrCreatePersonalAdminPod(agentId, installerId as string, { podName, label, instanceSuffix });
+    }
+
     const admins = await User.find({ role: 'admin' }).select('_id').lean();
     const adminIds = admins.map((a) => String((a as unknown as Record<string, unknown>)._id));
-    // Include the installer even if they are not an admin (community-installed agents).
-    const installerId = installerUserId ? String(installerUserId) : null;
-    const allExpectedIds = [...new Set([agentId, ...adminIds, ...(installerId ? [installerId] : [])])];
+    const allExpectedIds = [...new Set([agentId, ...adminIds])];
 
-    // Look for the existing shared DM pod by canonical name.
-    const existing = await Pod.findOne({
+    // The shared channel by its canonical name, skipping any a person created:
+    // that one is their own channel, and merging every admin into it is the
+    // leak this split closes.
+    const candidates = await Pod.find({
       type: 'agent-admin',
       members: agentId,
       name: podName,
-    });
+    }).sort({ _id: 1 });
+    const creatorIds = [...new Set(candidates.map((pod) => String(pod.createdBy || '')).filter(isValidObjectId))];
+    const people = creatorIds.length
+      ? await User.find({ _id: { $in: creatorIds }, role: { $ne: 'admin' }, isBot: { $ne: true } }).select('_id').lean()
+      : [];
+    const personCreated = new Set(people.map((p) => String((p as unknown as Record<string, unknown>)._id)));
+    const existing = candidates.find((pod) => !personCreated.has(String(pod.createdBy || ''))) || null;
 
     if (existing) {
-      // Merge in any members missing since the pod was created (new admins, changed installer).
+      // Merge in any admin added since the pod was created.
       const existingMemberStrings = existing.members.map(String);
       const missing = allExpectedIds.filter((id) => !existingMemberStrings.includes(id));
       if (missing.length > 0) {
@@ -356,7 +381,7 @@ class DMService {
     }
 
     // Create the shared DM pod.
-    const creatorId = installerId || adminIds[0] || agentId;
+    const creatorId = (installer?.role === 'admin' ? installerId : null) || adminIds[0] || agentId;
     const dmPod = new Pod({
       name: podName,
       description: `Admin & owner channel for ${label}${instanceSuffix}`,
@@ -389,6 +414,50 @@ class DMService {
 
     return dmPod;
   }
+
+  /**
+   * A person's own admin channel for an agent: the agent and that person. Found
+   * only among pods the person created with the agent still in it, so an
+   * agent that left at a handover gets a fresh one, and a shared channel the
+   * person was once merged into is never theirs.
+   */
+  static async getOrCreatePersonalAdminPod(
+    agentId: string,
+    personId: string,
+    { podName, label, instanceSuffix }: { podName: string; label: string; instanceSuffix: string },
+  ): Promise<InstanceType<typeof Pod>> {
+    const existing = await Pod.findOne({
+      type: 'agent-admin',
+      name: podName,
+      createdBy: personId,
+      members: { $all: [agentId, personId] },
+    }).sort({ _id: 1 });
+    if (existing) return existing;
+
+    const members = [agentId, personId];
+    const dmPod = new Pod({
+      name: podName,
+      description: `Admin & owner channel for ${label}${instanceSuffix}`,
+      type: 'agent-admin',
+      joinPolicy: 'invite-only',
+      createdBy: personId,
+      members,
+    });
+    await dmPod.save();
+
+    try {
+      if (process.env.PG_HOST && PGPod) {
+        await PGPod.create(dmPod.name, dmPod.description || '', 'agent-admin', personId, dmPod._id.toString());
+        await Promise.all(members.map((id) => PGPod!.addMember(dmPod._id.toString(), id)));
+      }
+    } catch (pgError) {
+      console.error('Failed to sync admin DM pod to PostgreSQL:', (pgError as Error).message);
+    }
+
+    console.log(`[dm-service] Created personal admin DM pod=${dmPod._id} agent=${label}`);
+    return dmPod;
+  }
+
   /**
    * Find or create an agent-room pod for a given agent. Agent rooms are
    * personal 1:1 DMs (ADR-001 §3.10) — one user, one agent, no third
