@@ -132,6 +132,48 @@ describe('a built-in name is checked on the stored runtime', () => {
     expect(await AgentInstallation.countDocuments({ agentName: 'claude-code', podId: second._id })).toBe(1);
   });
 
+  // A built-in whose own runtime is one Commonly runs, published with no
+  // driver in its manifest, as codex and openclaw are.
+  const seedOfficial = (name) => AgentRegistry.create({
+    agentName: name, displayName: name, description: name,
+    manifest: { ...SHIPPED.manifest, name, context: { required: ['context:read'] } },
+    latestVersion: '1.0.0', registry: 'commonly-official', verified: true,
+    versions: [{ version: '1.0.0', manifest: { ...SHIPPED.manifest, name }, publishedAt: new Date() }],
+  });
+
+  // `runtimeType: false` read as absent in the check, so codex's cloud runtime
+  // skipped it, while the write stored the string "false", which no gate
+  // knows: the caller became the installer and could mint the key.
+  it.each([
+    ['codex', false], ['codex', 0], ['openclaw', false], ['openclaw', 0],
+    ['codex', { type: 'codex' }], ['claude-code', ['claude-code']],
+  ])('a non-admin %s install with runtimeType %j is refused before anything is written', async (name, runtimeType) => {
+    if (name !== 'claude-code') await seedOfficial(name);
+    const res = await install(alice, {
+      agentName: name,
+      instanceId: 'alice-own',
+      scopes: name === 'claude-code' ? CLAUDE_CODE_SCOPES : ['context:read'],
+      config: { runtime: { runtimeType } },
+    });
+    expect({ status: res.status, code: res.body.code }).toEqual({ status: 400, code: 'invalid_runtime_type' });
+    expect(await rowsFor(name)).toBe(0);
+    expect(await User.countDocuments({ isBot: true })).toBe(0);
+  });
+
+  it('a blank runtimeType is judged and stored as no runtime', async () => {
+    const refused = await install(alice, {
+      agentName: 'claude-code', scopes: CLAUDE_CODE_SCOPES, config: { runtime: { runtimeType: '   ' } },
+    });
+    expect({ status: refused.status, code: refused.body.code }).toEqual({ status: 409, code: 'agent_name_reserved' });
+
+    const placed = await install(admin, {
+      agentName: 'claude-code', scopes: CLAUDE_CODE_SCOPES, config: { runtime: { runtimeType: '   ' } },
+    });
+    expect(placed.status).toBe(200);
+    const row = await AgentInstallation.findOne({ agentName: 'claude-code' }).lean();
+    expect(row.config?.runtime?.runtimeType).toBeUndefined();
+  });
+
   it('a self-serve install under a name of the caller\'s own still goes through', async () => {
     const res = await install(alice, { agentName: 'alice-helper', config: { runtime: { runtimeType: 'webhook' } } });
     expect(res.status).toBe(200);

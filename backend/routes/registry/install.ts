@@ -203,8 +203,13 @@ const manifestDriverRuntime = (agent: any): string => {
   const value = String(agent?.manifest?.runtime?.runtimeType || '').trim().toLowerCase();
   return value && !DEPLOYMENT_SHAPES.includes(value) ? value : '';
 };
+// A declared runtimeType is a string or absent; the route refuses any other
+// type before the reserved-name check, so this and the write below agree.
+const declaredRuntimeType = (declared: unknown): string => (
+  typeof declared === 'string' ? declared.trim().toLowerCase() : ''
+);
 const storedRuntimeType = (declared: unknown, agent: any, agentName: string): string => (
-  String(declared || '').trim().toLowerCase()
+  declaredRuntimeType(declared)
   || manifestDriverRuntime(agent)
   || String(AgentIdentityService.getAgentTypeConfig(agentName)?.runtime || '').trim().toLowerCase()
 );
@@ -396,6 +401,17 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // row. An addition reuses an identity its caller already owns and creates
     // none, so it keeps the rule on what it sends.
     const requestedRuntime = (config && config.runtime) as { runtimeType?: unknown; host?: unknown } | undefined;
+    // `runtimeType: false` (or 0) read as absent here, so the agent type's
+    // cloud runtime skipped the check, while the write stored the string
+    // "false": a runtime nothing gates. Only a string or nothing is a runtime.
+    const declared = requestedRuntime && typeof requestedRuntime === 'object'
+      ? requestedRuntime.runtimeType : undefined;
+    if (declared !== undefined && declared !== null && typeof declared !== 'string') {
+      return res.status(400).json({
+        code: 'invalid_runtime_type',
+        error: 'config.runtime.runtimeType must be a string',
+      });
+    }
     const selfServeRuntimeType = String(requestedRuntime?.runtimeType || '').toLowerCase();
     const SELF_SERVE_RUNTIME_TYPES = ['webhook', 'wrapper', HostedRuntime.HOSTED_RUNTIME_TYPE];
     const requestedHost = String(requestedRuntime?.host || '').trim().toLowerCase();
@@ -678,6 +694,11 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the dedicated runtime identity field: `manifest.runtime.type` is
     // deployment-shape metadata (`standalone` / `commonly-hosted` / `hybrid`),
     // not the install row's canonical driver identity.
+    // Normalized first, so a blank value gets the same fallback as an absent
+    // one, and the row stores what the reserved-name check judged.
+    const declaredAtWrite = declaredRuntimeType(runtimeConfig.runtimeType);
+    if (declaredAtWrite) runtimeConfig.runtimeType = declaredAtWrite;
+    else delete runtimeConfig.runtimeType;
     if (!runtimeConfig.runtimeType) {
       const manifestRuntimeType = manifestDriverRuntime(agent);
       if (manifestRuntimeType) runtimeConfig.runtimeType = manifestRuntimeType;
@@ -707,17 +728,18 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the stored value was whatever the caller sent, so `runtimeType: "Hosted"`
     // passed the hosted gate, got metered as hosted, and was never counted by
     // countHostedAgentsForUser (exact 'hosted') — the per-user cap failed open.
-    // Query the field the code writes: write it normalized.
-    if (runtimeConfig.runtimeType !== undefined && runtimeConfig.runtimeType !== null) {
-      runtimeConfig.runtimeType = String(runtimeConfig.runtimeType).trim().toLowerCase();
-    }
+    // Query the field the code writes: write it normalized (done above).
     if (!runtimeConfig.host
       && runtimeConfig.runtimeType === 'webhook'
       && !runtimeConfig.webhookUrl) {
       runtimeConfig.host = 'byo';
     }
+    // Always replace the caller's copy, so a dropped blank runtimeType is not
+    // stored from it.
     if (Object.keys(runtimeConfig).length) {
       installConfig.runtime = runtimeConfig;
+    } else {
+      delete installConfig.runtime;
     }
 
     // Hosted-agent entitlement gate (open-registration prerequisite). A cloud
