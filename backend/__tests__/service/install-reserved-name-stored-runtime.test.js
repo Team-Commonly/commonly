@@ -1,6 +1,6 @@
 /**
  * A built-in agent's name is refused to a non-admin self-serve install on the
- * runtime the row will be STORED with, not only the runtime the caller writes.
+ * runtime the install will RUN on, not only the runtime the caller writes.
  *
  * The check used to read `config.runtime.runtimeType` as sent. An install that
  * sends none gets its runtime filled in later, from the registry manifest and

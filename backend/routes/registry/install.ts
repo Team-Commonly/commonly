@@ -194,7 +194,7 @@ installRouter.get('/install/memory-handoff', installRateLimit, auth, (_req: any,
   res.json({ installTimeMemoryHandoff: true });
 });
 
-// The runtime an install row is stored with. The caller's runtimeType when it
+// The runtime an install runs on. The caller's runtimeType when it
 // names one, else the registry manifest's driver identity, else the agent
 // type's own runtime. `manifest.runtime.type` and these deployment-shape values
 // describe how an agent is packaged, not which driver runs it.
@@ -390,12 +390,12 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // creates a new identity under a name the person chose. A built-in or
     // published name would bind that agent's shared identity instead.
     //
-    // Judged on the runtime the row will be stored with, which an install that
+    // Judged on the runtime the install will run on, which an install that
     // names none gets filled in below (storedRuntimeType). Read from the
     // request alone, `{ agentName: 'claude-code', config: {} }` skipped this
     // check and made the caller the installer of the built-in's identity: its
     // type runs on the caller's machine. So a fresh install is self-serve when
-    // its host is BYO, or its stored runtime is named and is not one Commonly
+    // its host is BYO, or the runtime it runs on is named and is not one Commonly
     // runs. A row with no runtime anywhere installs the published agent itself,
     // as before. Checked here, before the self-serve branch writes a registry
     // row. An addition reuses an identity its caller already owns and creates

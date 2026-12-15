@@ -175,7 +175,7 @@ describe('registry install — built-in names are reserved for self-serve instal
     expect(AgentInstallation.install).not.toHaveBeenCalled();
   });
 
-  // The check reads the runtime the row is stored with: the request's, else
+  // The check reads the runtime the install runs on: the request's, else
   // the registry manifest's, else the agent type's. A row that runs outside
   // Commonly under a built-in's name binds that agent's identity.
   test.each([

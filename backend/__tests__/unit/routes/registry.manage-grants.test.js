@@ -137,22 +137,40 @@ test('an unbound grant is shown without a granter and is revocable by an admin o
   expect(admin.body.grants[0]).toMatchObject({ grantedBy: null, canRevoke: true });
 });
 
-test('an admin who is not in the pod reads the grant without its pod name; a member admin and the installer see it', async () => {
-  const outsider = await request(app).get(URL).set('x-test-user', 'admin').set('x-test-role', 'admin');
-  expect(outsider.status).toBe(200);
-  expect(outsider.body.grants[0]).toMatchObject({ grantId: 'grant-1', podId: 'pod-1', podName: null, canRevoke: true });
-
-  Pod.find.mockReturnValue({ select: () => ({ lean: async () => [{
-    _id: 'pod-1', name: 'Work', members: ['agent-1', 'admin'],
+test('an admin outside the pod gets no pod name; a member admin and the installer see it', async () => {
+  // Production-shaped ids: the lean pod query returns ObjectIds, so the
+  // membership check has to compare them as strings.
+  const { Types } = jest.requireActual('mongoose');
+  const POD = '65a1b2c3d4e5f60718293a01';
+  const AGENT = '65a1b2c3d4e5f60718293a02';
+  const OWNER = '65a1b2c3d4e5f60718293a03';
+  const ADMIN = '65a1b2c3d4e5f60718293a04';
+  const oid = (id) => new Types.ObjectId(id);
+  AgentInstallation.find.mockReturnValue({ lean: async () => [{
+    agentName: 'nib', instanceId: 'default', installedBy: oid(OWNER), podId: oid(POD),
+  }] });
+  User.findOne.mockReturnValue({ select: () => ({ lean: async () => ({ _id: oid(AGENT) }) }) });
+  RoomGrant.find.mockReturnValue({ sort: () => ({ lean: async () => [{
+    grantId: 'grant-1', connectionId: 'connection-1', target: { kind: 'pod', id: POD },
+    audience: [AGENT], tools: ['linear.list_issues'], createdAt: new Date('2026-10-01'),
+    expiresAt: new Date('2026-11-01'), revokedAt: null, ownerId: OWNER, connectionRowId: 'conn-row-1',
   }] }) });
-  const member = await request(app).get(URL).set('x-test-user', 'admin').set('x-test-role', 'admin');
+  const podWithMembers = (...members) => Pod.find.mockReturnValue({ select: () => ({ lean: async () => [{
+    _id: oid(POD), name: 'Work', members: members.map(oid),
+  }] }) });
+
+  podWithMembers(AGENT);
+  const outsider = await request(app).get(URL).set('x-test-user', ADMIN).set('x-test-role', 'admin');
+  expect(outsider.status).toBe(200);
+  expect(outsider.body.grants[0]).toMatchObject({ grantId: 'grant-1', podId: POD, podName: null, canRevoke: true });
+
+  podWithMembers(AGENT, ADMIN);
+  const member = await request(app).get(URL).set('x-test-user', ADMIN).set('x-test-role', 'admin');
   expect(member.body.grants[0]).toMatchObject({ podName: 'Work' });
 
-  // The installer isn't a member of pod-1 here either: installing the agent is
-  // what lets them see the name.
-  Pod.find.mockReturnValue({ select: () => ({ lean: async () => [{
-    _id: 'pod-1', name: 'Work', members: ['agent-1'],
-  }] }) });
-  const owner = await request(app).get(URL).set('x-test-user', 'owner');
+  // The installer isn't a member of the pod here either: installing the agent
+  // is what lets them see the name.
+  podWithMembers(AGENT);
+  const owner = await request(app).get(URL).set('x-test-user', OWNER);
   expect(owner.body.grants[0]).toMatchObject({ podName: 'Work' });
 });
