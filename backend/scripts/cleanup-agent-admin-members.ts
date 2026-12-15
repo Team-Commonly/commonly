@@ -14,24 +14,31 @@
  *      that is gone) is the platform's shared channel, and the non-admin
  *      people in it come out. Their own errors now go to their own channel.
  *
- * Only "Admin: " channels are planned. Other agent-admin pods (the "DM: <agent>"
- * debug channels, and ones people created or joined by invite) are counted
- * and left alone. In a planned channel the creator and every bot (the agent)
- * stay, and so does a member whose account is gone. Messages are never touched.
+ * Only channels DMService made are planned: named "Admin: <label>" with the
+ * description "Admin & owner channel for <label>". Other agent-admin pods (the
+ * "DM: <agent>" debug channels, and ones people created or joined by invite)
+ * are counted and left alone. A person can create an agent-admin pod with any
+ * name and description, so the shape alone is not proof: the applied run acts
+ * only on the exact plan the operator reviewed (point 1). In a planned channel
+ * the creator and every bot (the agent) stay, and so does a member whose
+ * account is gone. Messages are never touched.
  *
  * Built for a write to production data:
  *
- *   1. Dry run by default, and it prints every pod it would change, with the
- *      kind of each member it would take out. `--apply` also needs
- *      `--export <file>` and `--expect A:<pods>:<removals>,B:<pods>:<removals>`
- *      matching the dry run; any other count refuses before anything is written.
+ *   1. Dry run by default. It prints every pod it would change, with the kind
+ *      of each member it would take out, and a fingerprint of that plan (the
+ *      pods and the members). `--apply` also needs `--export <file>`,
+ *      `--expect A:<pods>:<removals>,B:<pods>:<removals>` and `--plan <fingerprint>`
+ *      matching the reviewed dry run; anything else refuses before a write.
  *   2. The export is written before any write, mode 0600, and never over an
  *      existing file: every affected pod's Mongo members and Postgres
  *      `pod_members` rows, and what this run takes out.
  *   3. Everything is read before anything is written, so a failed read stops
- *      the run with nothing changed. After the writes it reads every affected
- *      pod back from both stores and checks that exactly the planned members
- *      are gone and nobody else is.
+ *      the run with nothing changed. Each pod's Postgres rows go before its
+ *      Mongo members, so a write that fails leaves that pod's Mongo members in
+ *      place and a later run plans it again. After the writes it reads every
+ *      affected pod back from both stores and checks that exactly the planned
+ *      members are gone and nobody else is.
  *
  * Mongo is the source of truth and the plan comes from it. A Postgres row in a
  * planned pod for a user Mongo doesn't list is mirror drift: it is counted, not
@@ -42,9 +49,11 @@
  * Usage:
  *   cd backend && node dist/scripts/cleanup-agent-admin-members.js            # dry run
  *   cd backend && node dist/scripts/cleanup-agent-admin-members.js --apply \
- *     --export /secure/agent-admin-members-<date>.json --expect A:<pods>:<removals>,B:<pods>:<removals>
+ *     --export /secure/agent-admin-members-<date>.json \
+ *     --expect A:<pods>:<removals>,B:<pods>:<removals> --plan <fingerprint from the dry run>
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import mongoose from 'mongoose';
 import Pod from '../models/Pod';
@@ -57,8 +66,14 @@ interface PgPool {
 export type Group = 'A' | 'B';
 type Kind = 'admin' | 'person' | 'bot' | 'missing';
 
-/** The name every admin channel DMService makes carries; nothing else is planned. */
-export const ADMIN_CHANNEL_NAME = /^Admin: /;
+const ADMIN_CHANNEL_PREFIX = 'Admin: ';
+
+/** The name and description DMService gives every admin channel it makes. */
+export const isGeneratedAdminChannel = (pod: { name?: string; description?: string }): boolean => {
+  const name = pod.name || '';
+  if (!name.startsWith(ADMIN_CHANNEL_PREFIX)) return false;
+  return pod.description === `Admin & owner channel for ${name.slice(ADMIN_CHANNEL_PREFIX.length)}`;
+};
 
 export interface PodPlan {
   podId: string;
@@ -84,8 +99,10 @@ interface GroupTally {
 export interface AdminMemberReport {
   dryRun: boolean;
   examined: number;
-  /** agent-admin pods not named "Admin: ", left alone. */
+  /** agent-admin pods DMService didn't make as admin channels, left alone. */
   outOfScope: number;
+  /** Fingerprint of the plan: every affected pod and the members it loses. */
+  fingerprint: string;
   untouched: number;
   groups: Record<Group, GroupTally>;
   plans: PodPlan[];
@@ -108,12 +125,12 @@ const loadPool = (): PgPool | null => {
 
 const memberId = (m: unknown): string => String((m as { userId?: unknown })?.userId || m);
 
-/** Reads every agent-admin pod and plans the "Admin: " channels. Writes nothing. */
+/** Reads every agent-admin pod and plans the admin channels. Writes nothing. */
 export async function planAgentAdminCleanup(pool: PgPool | null): Promise<{ plans: PodPlan[]; outOfScope: number }> {
-  const all = await Pod.find({ type: 'agent-admin' }).select('_id name members createdBy').sort({ _id: 1 }).lean() as Array<{
-    _id: unknown; name?: string; members?: unknown[]; createdBy?: unknown;
+  const all = await Pod.find({ type: 'agent-admin' }).select('_id name description members createdBy').sort({ _id: 1 }).lean() as Array<{
+    _id: unknown; name?: string; description?: string; members?: unknown[]; createdBy?: unknown;
   }>;
-  const pods = all.filter((p) => ADMIN_CHANNEL_NAME.test(p.name || ''));
+  const pods = all.filter(isGeneratedAdminChannel);
   const ids = [...new Set(pods.flatMap((p) => [
     ...(p.members || []).map(memberId),
     ...(p.createdBy ? [String(p.createdBy)] : []),
@@ -177,6 +194,14 @@ const tally = (plans: PodPlan[], group: Group): GroupTally => {
   return t;
 };
 
+/** The plan's identity: the affected pods and, for each, the members it loses. */
+export const planFingerprint = (plans: PodPlan[]): string => {
+  const lines = plans.filter((p) => p.remove.length)
+    .map((p) => `${p.podId}:${[...p.remove].sort().join(',')}`)
+    .sort();
+  return crypto.createHash('sha256').update(lines.join('\n')).digest('hex').slice(0, 16);
+};
+
 /** `A:7:7,B:5:5` → per group, the pods that lose someone and the members taken out. */
 export function parseExpect(value: string | undefined): Record<Group, Expectation> | null {
   if (!value) return null;
@@ -197,7 +222,7 @@ const writeExport = (filePath: string, plans: PodPlan[]): void => {
 };
 
 export async function cleanupAgentAdminMembers(options: {
-  dryRun?: boolean; exportPath?: string | null; expect?: Record<Group, Expectation> | null;
+  dryRun?: boolean; exportPath?: string | null; expect?: Record<Group, Expectation> | null; plan?: string | null;
 } = {}): Promise<AdminMemberReport> {
   const dryRun = options.dryRun !== false;
   const pool = loadPool();
@@ -207,6 +232,7 @@ export async function cleanupAgentAdminMembers(options: {
     dryRun,
     examined: plans.length,
     outOfScope,
+    fingerprint: planFingerprint(plans),
     untouched: plans.length - affected.length,
     groups: { A: tally(plans, 'A'), B: tally(plans, 'B') },
     plans: affected,
@@ -223,7 +249,10 @@ export async function cleanupAgentAdminMembers(options: {
     const expect = options.expect;
     if (!options.exportPath) report.refused = 'an applied run needs --export <file>';
     else if (!expect) report.refused = 'an applied run needs --expect A:<pods>:<removals>,B:<pods>:<removals>';
-    else {
+    else if (!options.plan) report.refused = 'an applied run needs --plan <fingerprint from the reviewed dry run>';
+    else if (options.plan !== report.fingerprint) {
+      report.refused = `the plan changed since it was reviewed: --plan ${options.plan}, now ${report.fingerprint}`;
+    } else {
       const off = (['A', 'B'] as Group[]).filter((g) => (
         report.groups[g].pods !== expect[g].pods || report.groups[g].removals !== expect[g].removals));
       if (off.length) {
@@ -246,10 +275,9 @@ export async function cleanupAgentAdminMembers(options: {
   if (dryRun) return report;
 
   for (const plan of affected) {
-    await Pod.updateOne(
-      { _id: plan.podId, type: 'agent-admin' },
-      { $pull: { members: { $in: plan.remove.map((id) => new mongoose.Types.ObjectId(id)) } } },
-    );
+    // Postgres first: if a delete fails, this pod's Mongo members are still
+    // there, so the next run plans the pod again. A delete that already
+    // landed then matches no row, and the read-back still checks it.
     if (pool) {
       for (const userId of plan.remove) {
         const { rows } = await pool.query(
@@ -258,6 +286,10 @@ export async function cleanupAgentAdminMembers(options: {
         report.removedPg += rows.length;
       }
     }
+    await Pod.updateOne(
+      { _id: plan.podId, type: 'agent-admin' },
+      { $pull: { members: { $in: plan.remove.map((id) => new mongoose.Types.ObjectId(id)) } } },
+    );
   }
 
   // Read every affected pod back: the planned members are gone from both
@@ -299,6 +331,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
   const dryRun = !argv.includes('--apply');
   const exportPath = flag(argv, '--export') || null;
   const expectRaw = flag(argv, '--expect');
+  const plan = flag(argv, '--plan') || null;
   const expect = parseExpect(expectRaw);
   if (expectRaw && !expect) {
     console.error(`[agent-admin] REFUSED: --expect must look like A:7:7,B:5:5 (got ${expectRaw})`);
@@ -307,14 +340,14 @@ export async function main(argv: string[] = process.argv): Promise<void> {
   }
   await mongoose.connect(process.env.MONGO_URI ?? '');
 
-  const r = await cleanupAgentAdminMembers({ dryRun, exportPath, expect });
+  const r = await cleanupAgentAdminMembers({ dryRun, exportPath, expect, plan });
   const line = (g: Group) => {
     const t = r.groups[g];
     return `${t.pods} pods, ${t.removals} removals; per pod ${JSON.stringify(t.removalsPerPod)};`
       + ` removed ${JSON.stringify(t.removedKinds)}; creator ${JSON.stringify(t.byCreator)}`;
   };
-  console.log(`[agent-admin] ${dryRun ? 'DRY RUN (pass --apply with --export and --expect to write)' : 'APPLIED'}`);
-  console.log(`[agent-admin] "Admin: " channels : ${r.examined} (other agent-admin pods, left alone: ${r.outOfScope})`);
+  console.log(`[agent-admin] ${dryRun ? 'DRY RUN (pass --apply with --export, --expect and --plan to write)' : 'APPLIED'}`);
+  console.log(`[agent-admin] admin channels     : ${r.examined} (other agent-admin pods, left alone: ${r.outOfScope})`);
   console.log(`[agent-admin] A (a person's)     : ${line('A')}`);
   console.log(`[agent-admin] B (the platform's) : ${line('B')}`);
   console.log(`[agent-admin] untouched          : ${r.untouched}`);
@@ -322,6 +355,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
   for (const p of r.plans) {
     console.log(`[agent-admin]   ${p.group} pod=${p.podId} "${p.name}" members=${p.mongoMembers.length} out=${p.removeKinds.join('+')}`);
   }
+  console.log(`[agent-admin] plan fingerprint   : ${r.fingerprint}`);
   console.log(`[agent-admin] export             : ${r.exportPath || '(none)'}`);
   if (!dryRun && !r.refused) {
     console.log(`[agent-admin] removed Mongo / PG : ${r.removedMongo} / ${r.removedPg}`);

@@ -1,8 +1,9 @@
 /**
  * The Postgres side of cleanup-agent-admin-members: the export carries each
  * affected pod's `pod_members` rows, the planned rows are deleted, a drift row
- * (a user Mongo doesn't list) is counted and kept, and the read-back catches a
- * delete that didn't land. Real Mongo; `pod_members` is an in-memory table the
+ * (a user Mongo doesn't list) is counted and kept, the read-back catches a
+ * delete that didn't land, and a delete that fails leaves that pod's Mongo
+ * members in place so the next run plans it again. Real Mongo; `pod_members` is an in-memory table the
  * pool mock answers by SQL, so adding a query to the script can't re-point a test.
  */
 const fs = require('fs');
@@ -33,14 +34,18 @@ const agent = () => {
   });
 };
 
-/** `pod_members` as rows; `stuck` is a set of `pod:user` deletes that report success but don't land. */
-const pgTable = (rows, stuck = new Set()) => {
+/**
+ * `pod_members` as rows. `stuck`: `pod:user` deletes that report success but
+ * don't land. `failing`: `pod:user` deletes that throw.
+ */
+const pgTable = (rows, stuck = new Set(), failing = new Set()) => {
   const table = rows.map(([podId, userId]) => ({ pod_id: String(podId), user_id: String(userId) }));
   pool.query.mockImplementation(async (sql, params) => {
     if (/^SELECT pod_id, user_id FROM pod_members WHERE pod_id = ANY/.test(sql)) {
       return { rows: table.filter((r) => params[0].includes(r.pod_id)) };
     }
     if (/^DELETE FROM pod_members WHERE pod_id = \$1 AND user_id = \$2/.test(sql)) {
+      if (failing.has(`${params[0]}:${params[1]}`)) throw new Error('connection terminated');
       const i = table.findIndex((r) => r.pod_id === params[0] && r.user_id === params[1]);
       if (i === -1) return { rows: [] };
       const [hit] = stuck.has(`${params[0]}:${params[1]}`) ? [table[i]] : table.splice(i, 1);
@@ -80,15 +85,22 @@ describe('cleanup-agent-admin-members against pod_members', () => {
     const ben = await person();
     const drift = await person('admin');
     const bot = await agent();
-    const a = await Pod.create({
-      name: `Admin: ${bot.username}`, type: 'agent-admin', createdBy: ana._id, members: [ana._id, admin._id, bot._id],
+    const channel = (createdBy, members) => Pod.create({
+      name: `Admin: ${bot.username}`,
+      description: `Admin & owner channel for ${bot.username}`,
+      type: 'agent-admin',
+      createdBy,
+      members,
     });
-    const b = await Pod.create({
-      name: `Admin: ${bot.username}`, type: 'agent-admin', createdBy: admin._id, members: [admin._id, ben._id, bot._id],
-    });
+    const a = await channel(ana._id, [ana._id, admin._id, bot._id]);
+    const b = await channel(admin._id, [admin._id, ben._id, bot._id]);
     return { admin, ana, ben, drift, bot, a, b };
   };
   const EXPECTED = { A: { pods: 1, removals: 1 }, B: { pods: 1, removals: 1 } };
+  const apply = async (exportPath) => {
+    const { fingerprint } = await cleanupAgentAdminMembers({ dryRun: true });
+    return cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: EXPECTED, plan: fingerprint });
+  };
 
   test('exports the pod_members rows, deletes the planned ones, and keeps a drift row it counts', async () => {
     const s = await seed();
@@ -103,7 +115,7 @@ describe('cleanup-agent-admin-members against pod_members', () => {
     expect(dry.pgOnlyRows).toBe(1);
     expect(pool.query.mock.calls.filter(([sql]) => /^DELETE/.test(sql))).toHaveLength(0);
 
-    const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: EXPECTED });
+    const r = await apply(exportPath);
 
     expect(r.refused).toBeNull();
     expect(r.removedPg).toBe(2);
@@ -125,10 +137,42 @@ describe('cleanup-agent-admin-members against pod_members', () => {
     ], new Set([`${s.b._id}:${s.ben._id}`]));
     process.env.PG_HOST = 'pg.test';
 
-    const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath: path.join(dir, `pg-${uniq()}.json`), expect: EXPECTED });
+    const r = await apply(path.join(dir, `pg-${uniq()}.json`));
 
     expect(r.reconciled).toBe(false);
     expect(r.mismatches).toEqual([`${s.b._id}: a removed member is still in pod_members`]);
     expect(exitCodeFor(r)).toBe(3);
+  });
+
+  test('a pod_members delete that fails stops the run before that pod\'s Mongo write, so the next run plans it again', async () => {
+    const s = await seed();
+    const rows = [
+      [s.a._id, s.ana._id], [s.a._id, s.admin._id], [s.a._id, s.bot._id],
+      [s.b._id, s.admin._id], [s.b._id, s.ben._id], [s.b._id, s.bot._id],
+    ];
+    pgTable(rows, new Set(), new Set([`${s.b._id}:${s.ben._id}`]));
+    process.env.PG_HOST = 'pg.test';
+
+    await expect(apply(path.join(dir, `pg-${uniq()}.json`))).rejects.toThrow('connection terminated');
+
+    // Pod a finished before b was reached; b's Mongo members are untouched.
+    const membersOf = async (pod) => (await Pod.findById(pod._id).lean()).members.map(String).sort();
+    expect(await membersOf(s.a)).toEqual([s.ana, s.bot].map((u) => String(u._id)).sort());
+    expect(await membersOf(s.b)).toEqual([s.admin, s.ben, s.bot].map((u) => String(u._id)).sort());
+
+    // Once Postgres answers again, the next dry run still plans b, and its apply finishes it.
+    const table = pgTable(rows.filter(([podId, userId]) => !(String(podId) === String(s.a._id) && String(userId) === String(s.admin._id))));
+    const next = await cleanupAgentAdminMembers({ dryRun: true });
+    expect(next.plans.map((p) => [p.podId, p.remove])).toEqual([[String(s.b._id), [String(s.ben._id)]]]);
+    const done = await cleanupAgentAdminMembers({
+      dryRun: false,
+      exportPath: path.join(dir, `pg-${uniq()}.json`),
+      expect: { A: { pods: 0, removals: 0 }, B: { pods: 1, removals: 1 } },
+      plan: next.fingerprint,
+    });
+    expect(done.reconciled).toBe(true);
+    expect(await membersOf(s.b)).toEqual([s.admin, s.bot].map((u) => String(u._id)).sort());
+    expect(table.filter((r) => r.pod_id === String(s.b._id)).map((r) => r.user_id).sort())
+      .toEqual([s.admin, s.bot].map((u) => String(u._id)).sort());
   });
 });
