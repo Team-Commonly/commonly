@@ -1,40 +1,48 @@
 #!/usr/bin/env node
 /*
- * Takes out of `agent-admin` pods the members who were only ever merged in.
+ * Takes out of agents' admin channels the members who were only ever merged in.
  *
- * An agent's admin channel ("Admin: <agent>") carries its routed errors and
- * heartbeat diagnostics, from private pods too. Until DMService split it, every
- * call merged in the agent's installer and every platform admin, so:
+ * An agent's admin channel ("Admin: <agent>", type `agent-admin`) carries its
+ * routed errors and heartbeat diagnostics, from private pods too. Until
+ * DMService split it, every call merged the agent's installer and every
+ * platform admin into one channel, so:
  *
- *   A. a pod a non-admin person created is that person's own channel, and the
- *      platform admins in it come out;
- *   B. a pod anyone else created (a platform admin, a bot, an account that is
- *      gone) is the platform's shared channel, and the non-admin people in it
- *      come out. Their own errors now go to their own channel.
+ *   A. a channel a non-admin person created is now that person's own, and
+ *      everyone else in it comes out: platform admins, and any other person
+ *      the old merge added (a second installer of a shared agent);
+ *   B. a channel anyone else created (a platform admin, a bot, an account
+ *      that is gone) is the platform's shared channel, and the non-admin
+ *      people in it come out. Their own errors now go to their own channel.
  *
- * The creator and every bot (the agent) always stay, and so does a member whose
- * account is gone. Messages are never touched: what was posted stays in the pod.
+ * Only "Admin: " channels are planned. Other agent-admin pods (the "DM: <agent>"
+ * debug channels, and ones people created or joined by invite) are counted
+ * and left alone. In a planned channel the creator and every bot (the agent)
+ * stay, and so does a member whose account is gone. Messages are never touched.
  *
  * Built for a write to production data:
  *
- *   1. Dry run by default. `--apply` also needs `--export <file>` and
- *      `--expect A:<pods>:<removals>,B:<pods>:<removals>` matching the dry run.
- *      Any other count refuses the run before it writes.
+ *   1. Dry run by default, and it prints every pod it would change, with the
+ *      kind of each member it would take out. `--apply` also needs
+ *      `--export <file>` and `--expect A:<pods>:<removals>,B:<pods>:<removals>`
+ *      matching the dry run; any other count refuses before anything is written.
  *   2. The export is written before any write, mode 0600, and never over an
  *      existing file: every affected pod's Mongo members and Postgres
  *      `pod_members` rows, and what this run takes out.
  *   3. Everything is read before anything is written, so a failed read stops
  *      the run with nothing changed. After the writes it reads every affected
- *      pod back and checks that exactly the planned members are gone from both
- *      stores and nobody else is.
+ *      pod back from both stores and checks that exactly the planned members
+ *      are gone and nobody else is.
+ *
+ * Mongo is the source of truth and the plan comes from it. A Postgres row in a
+ * planned pod for a user Mongo doesn't list is mirror drift: it is counted, not
+ * deleted, and the mirror repair owns it.
  *
  * Idempotent: a second run finds nothing to take out.
  *
  * Usage:
- *   cd backend && node dist/scripts/cleanup-agent-admin-members.js
- *   cd backend && node dist/scripts/cleanup-agent-admin-members.js --export /secure/agent-admin-members.json
+ *   cd backend && node dist/scripts/cleanup-agent-admin-members.js            # dry run
  *   cd backend && node dist/scripts/cleanup-agent-admin-members.js --apply \
- *     --export /secure/agent-admin-members.json --expect A:7:7,B:5:5
+ *     --export /secure/agent-admin-members-<date>.json --expect A:<pods>:<removals>,B:<pods>:<removals>
  */
 
 import fs from 'fs';
@@ -49,23 +57,40 @@ interface PgPool {
 export type Group = 'A' | 'B';
 type Kind = 'admin' | 'person' | 'bot' | 'missing';
 
+/** The name every admin channel DMService makes carries; nothing else is planned. */
+export const ADMIN_CHANNEL_NAME = /^Admin: /;
+
 export interface PodPlan {
   podId: string;
+  name: string;
   group: Group;
   creatorKind: Kind;
   mongoMembers: string[];
   pgMembers: string[] | null;
   remove: string[];
+  removeKinds: Kind[];
 }
 
 export interface Expectation { pods: number; removals: number }
 
+interface GroupTally {
+  pods: number;
+  removals: number;
+  removalsPerPod: Record<string, number>;
+  removedKinds: Record<string, number>;
+  byCreator: Record<string, number>;
+}
+
 export interface AdminMemberReport {
   dryRun: boolean;
   examined: number;
+  /** agent-admin pods not named "Admin: ", left alone. */
+  outOfScope: number;
   untouched: number;
-  groups: Record<Group, { pods: number; removals: number; removalsPerPod: Record<string, number>; byCreator: Record<string, number> }>;
+  groups: Record<Group, GroupTally>;
   plans: PodPlan[];
+  /** pod_members rows in planned pods whose user Mongo doesn't list. Counted, not deleted. */
+  pgOnlyRows: number;
   exportPath: string | null;
   refused: string | null;
   removedMongo: number;
@@ -83,11 +108,12 @@ const loadPool = (): PgPool | null => {
 
 const memberId = (m: unknown): string => String((m as { userId?: unknown })?.userId || m);
 
-/** Reads every agent-admin pod and classifies its members. Writes nothing. */
-export async function planAgentAdminCleanup(pool: PgPool | null): Promise<PodPlan[]> {
-  const pods = await Pod.find({ type: 'agent-admin' }).select('_id members createdBy').sort({ _id: 1 }).lean() as Array<{
-    _id: unknown; members?: unknown[]; createdBy?: unknown;
+/** Reads every agent-admin pod and plans the "Admin: " channels. Writes nothing. */
+export async function planAgentAdminCleanup(pool: PgPool | null): Promise<{ plans: PodPlan[]; outOfScope: number }> {
+  const all = await Pod.find({ type: 'agent-admin' }).select('_id name members createdBy').sort({ _id: 1 }).lean() as Array<{
+    _id: unknown; name?: string; members?: unknown[]; createdBy?: unknown;
   }>;
+  const pods = all.filter((p) => ADMIN_CHANNEL_NAME.test(p.name || ''));
   const ids = [...new Set(pods.flatMap((p) => [
     ...(p.members || []).map(memberId),
     ...(p.createdBy ? [String(p.createdBy)] : []),
@@ -106,9 +132,22 @@ export async function planAgentAdminCleanup(pool: PgPool | null): Promise<PodPla
     const creatorKind = kindOf(creator);
     const group: Group = creatorKind === 'person' ? 'A' : 'B';
     const members = [...new Set((pod.members || []).map(memberId))];
-    const leaves = group === 'A' ? 'admin' : 'person';
-    const remove = members.filter((id) => id !== creator && kindOf(id) === leaves);
-    plans.push({ podId: String(pod._id), group, creatorKind, mongoMembers: members, pgMembers: null, remove });
+    const leaves = (id: string): boolean => {
+      if (id === creator) return false;
+      const kind = kindOf(id);
+      return group === 'A' ? kind === 'admin' || kind === 'person' : kind === 'person';
+    };
+    const remove = members.filter(leaves);
+    plans.push({
+      podId: String(pod._id),
+      name: pod.name || '',
+      group,
+      creatorKind,
+      mongoMembers: members,
+      pgMembers: null,
+      remove,
+      removeKinds: remove.map(kindOf),
+    });
   }
 
   if (pool) {
@@ -123,18 +162,19 @@ export async function planAgentAdminCleanup(pool: PgPool | null): Promise<PodPla
       }
     }
   }
-  return plans;
+  return { plans, outOfScope: all.length - pods.length };
 }
 
-const tally = (plans: PodPlan[], group: Group) => {
+const tally = (plans: PodPlan[], group: Group): GroupTally => {
   const hit = plans.filter((p) => p.group === group && p.remove.length);
-  const removalsPerPod: Record<string, number> = {};
-  const byCreator: Record<string, number> = {};
+  const t: GroupTally = { pods: hit.length, removals: 0, removalsPerPod: {}, removedKinds: {}, byCreator: {} };
   for (const p of hit) {
-    removalsPerPod[p.remove.length] = (removalsPerPod[p.remove.length] || 0) + 1;
-    byCreator[p.creatorKind] = (byCreator[p.creatorKind] || 0) + 1;
+    t.removals += p.remove.length;
+    t.removalsPerPod[p.remove.length] = (t.removalsPerPod[p.remove.length] || 0) + 1;
+    t.byCreator[p.creatorKind] = (t.byCreator[p.creatorKind] || 0) + 1;
+    for (const kind of p.removeKinds) t.removedKinds[kind] = (t.removedKinds[kind] || 0) + 1;
   }
-  return { pods: hit.length, removals: hit.reduce((n, p) => n + p.remove.length, 0), removalsPerPod, byCreator };
+  return t;
 };
 
 /** `A:7:7,B:5:5` → per group, the pods that lose someone and the members taken out. */
@@ -150,8 +190,7 @@ export function parseExpect(value: string | undefined): Record<Group, Expectatio
 }
 
 const writeExport = (filePath: string, plans: PodPlan[]): void => {
-  const affected = plans.filter((p) => p.remove.length);
-  const body = JSON.stringify({ writtenAt: new Date().toISOString(), pods: affected }, null, 2);
+  const body = JSON.stringify({ writtenAt: new Date().toISOString(), pods: plans }, null, 2);
   // 'wx': never over an existing file, so an earlier export can't be lost.
   fs.writeFileSync(filePath, `${body}\n`, { mode: 0o600, flag: 'wx' });
   fs.chmodSync(filePath, 0o600);
@@ -162,13 +201,16 @@ export async function cleanupAgentAdminMembers(options: {
 } = {}): Promise<AdminMemberReport> {
   const dryRun = options.dryRun !== false;
   const pool = loadPool();
-  const plans = await planAgentAdminCleanup(pool);
+  const { plans, outOfScope } = await planAgentAdminCleanup(pool);
+  const affected = plans.filter((p) => p.remove.length);
   const report: AdminMemberReport = {
     dryRun,
     examined: plans.length,
-    untouched: plans.filter((p) => !p.remove.length).length,
+    outOfScope,
+    untouched: plans.length - affected.length,
     groups: { A: tally(plans, 'A'), B: tally(plans, 'B') },
-    plans: plans.filter((p) => p.remove.length),
+    plans: affected,
+    pgOnlyRows: affected.reduce((n, p) => n + (p.pgMembers || []).filter((id) => !p.mongoMembers.includes(id)).length, 0),
     exportPath: options.exportPath || null,
     refused: null,
     removedMongo: 0,
@@ -195,7 +237,7 @@ export async function cleanupAgentAdminMembers(options: {
 
   if (options.exportPath) {
     try {
-      writeExport(options.exportPath, plans);
+      writeExport(options.exportPath, affected);
     } catch (error) {
       report.refused = `export not written: ${(error as Error).message}`;
       return report;
@@ -203,12 +245,11 @@ export async function cleanupAgentAdminMembers(options: {
   }
   if (dryRun) return report;
 
-  for (const plan of report.plans) {
-    const result = await Pod.updateOne(
+  for (const plan of affected) {
+    await Pod.updateOne(
       { _id: plan.podId, type: 'agent-admin' },
       { $pull: { members: { $in: plan.remove.map((id) => new mongoose.Types.ObjectId(id)) } } },
     );
-    if (result.modifiedCount) report.removedMongo += plan.remove.length;
     if (pool) {
       for (const userId of plan.remove) {
         const { rows } = await pool.query(
@@ -221,10 +262,11 @@ export async function cleanupAgentAdminMembers(options: {
 
   // Read every affected pod back: the planned members are gone from both
   // stores, and every other member is still there.
-  for (const plan of report.plans) {
+  for (const plan of affected) {
     const after = await Pod.findById(plan.podId).select('members').lean() as { members?: unknown[] } | null;
     const now = new Set((after?.members || []).map(memberId));
     const kept = plan.mongoMembers.filter((id) => !plan.remove.includes(id));
+    report.removedMongo += plan.remove.filter((id) => !now.has(id)).length;
     if (plan.remove.some((id) => now.has(id))) report.mismatches.push(`${plan.podId}: a removed member is still in Mongo`);
     if (kept.some((id) => !now.has(id))) report.mismatches.push(`${plan.podId}: a kept member is gone from Mongo`);
     if (pool) {
@@ -258,31 +300,32 @@ export async function main(argv: string[] = process.argv): Promise<void> {
   const exportPath = flag(argv, '--export') || null;
   const expectRaw = flag(argv, '--expect');
   const expect = parseExpect(expectRaw);
-  await mongoose.connect(process.env.MONGO_URI ?? '');
-
-  const r = expectRaw && !expect
-    ? null
-    : await cleanupAgentAdminMembers({ dryRun, exportPath, expect });
-  if (!r) {
+  if (expectRaw && !expect) {
     console.error(`[agent-admin] REFUSED: --expect must look like A:7:7,B:5:5 (got ${expectRaw})`);
     process.exitCode = 2;
     return;
   }
+  await mongoose.connect(process.env.MONGO_URI ?? '');
 
+  const r = await cleanupAgentAdminMembers({ dryRun, exportPath, expect });
   const line = (g: Group) => {
     const t = r.groups[g];
-    return `${t.pods} pods, ${t.removals} removals, removals per pod ${JSON.stringify(t.removalsPerPod)},`
-      + ` by creator ${JSON.stringify(t.byCreator)}`;
+    return `${t.pods} pods, ${t.removals} removals; per pod ${JSON.stringify(t.removalsPerPod)};`
+      + ` removed ${JSON.stringify(t.removedKinds)}; creator ${JSON.stringify(t.byCreator)}`;
   };
   console.log(`[agent-admin] ${dryRun ? 'DRY RUN (pass --apply with --export and --expect to write)' : 'APPLIED'}`);
-  console.log(`[agent-admin] examined          : ${r.examined}`);
-  console.log(`[agent-admin] A (person's own)  : ${line('A')}  -> platform admins out`);
-  console.log(`[agent-admin] B (platform's)    : ${line('B')}  -> non-admin people out`);
-  console.log(`[agent-admin] untouched         : ${r.untouched}`);
-  console.log(`[agent-admin] export            : ${r.exportPath || '(none)'}`);
+  console.log(`[agent-admin] "Admin: " channels : ${r.examined} (other agent-admin pods, left alone: ${r.outOfScope})`);
+  console.log(`[agent-admin] A (a person's)     : ${line('A')}`);
+  console.log(`[agent-admin] B (the platform's) : ${line('B')}`);
+  console.log(`[agent-admin] untouched          : ${r.untouched}`);
+  console.log(`[agent-admin] pg drift (kept)    : ${r.pgOnlyRows}`);
+  for (const p of r.plans) {
+    console.log(`[agent-admin]   ${p.group} pod=${p.podId} "${p.name}" members=${p.mongoMembers.length} out=${p.removeKinds.join('+')}`);
+  }
+  console.log(`[agent-admin] export             : ${r.exportPath || '(none)'}`);
   if (!dryRun && !r.refused) {
-    console.log(`[agent-admin] removed (Mongo/PG): ${r.removedMongo} / ${r.removedPg}`);
-    console.log(`[agent-admin] read back matches : ${r.reconciled}`);
+    console.log(`[agent-admin] removed Mongo / PG : ${r.removedMongo} / ${r.removedPg}`);
+    console.log(`[agent-admin] read back matches  : ${r.reconciled}`);
     for (const m of r.mismatches) console.error(`[agent-admin] MISMATCH ${m}`);
   }
   if (r.refused) console.error(`[agent-admin] REFUSED, nothing written: ${r.refused}`);

@@ -216,38 +216,65 @@ describe('cleanup-agent-admin-members', () => {
     await User.deleteMany({ role: 'admin' });
   });
 
-  /** One pod of each shape: A (a person's, with the admin), B (the platform's, with a person), and two untouched. */
+  /**
+   * Admin channels of each shape the old merge left, plus two agent-admin pods
+   * that aren't admin channels and must be left alone:
+   *   a        Ana's channel with the admin in it            (A: the admin out)
+   *   a2       Ana's channel with the admin and Cara         (A: both out)
+   *   b        the platform's channel with Ben in it          (B: Ben out)
+   *   platformOnly, creatorGone                               (untouched)
+   *   debugDm  a "DM: <agent>" debug channel with people and the admin (out of scope)
+   *   invited  a pod someone made as agent-admin and invited people to  (out of scope)
+   */
   const seed = async () => {
     const admin = await person('admin');
     const ana = await person();
     const ben = await person();
+    const cara = await person();
     const bot = await agent();
+    const other = await agent();
     const gone = new mongoose.Types.ObjectId();
-    const make = (createdBy, members) => Pod.create({
-      name: `Admin: ${nameOf(bot)}`, type: 'agent-admin', joinPolicy: 'invite-only', createdBy, members,
+    const make = (name, createdBy, members) => Pod.create({
+      name, type: 'agent-admin', joinPolicy: 'invite-only', createdBy, members,
     });
-    const a = await make(ana._id, [ana._id, admin._id, bot._id]);
-    const b = await make(admin._id, [admin._id, ben._id, bot._id]);
-    const platformOnly = await make(admin._id, [admin._id, bot._id]);
-    const creatorGone = await make(gone, [gone, admin._id, bot._id]);
+    const channel = `Admin: ${nameOf(bot)}`;
+    const a = await make(channel, ana._id, [ana._id, admin._id, bot._id]);
+    const a2 = await make(`Admin: ${nameOf(other)}`, ana._id, [ana._id, admin._id, cara._id, other._id]);
+    const b = await make(channel, admin._id, [admin._id, ben._id, bot._id]);
+    const platformOnly = await make(`Admin: ${nameOf(other)}`, admin._id, [admin._id, other._id]);
+    const creatorGone = await make(channel, gone, [gone, admin._id, bot._id]);
+    const debugDm = await make(`DM: ${nameOf(bot)}`, ana._id, [ana._id, admin._id, ben._id, bot._id]);
+    const invited = await make('our debug room', admin._id, [admin._id, ben._id, cara._id]);
     await Message.create({ podId: b._id, userId: bot._id, content: `[Error in pod ${uniq()}]\n\nan error` });
-    return { admin, ana, ben, bot, gone, a, b, platformOnly, creatorGone };
+    return { admin, ana, ben, cara, bot, other, gone, a, a2, b, platformOnly, creatorGone, debugDm, invited };
+  };
+  const EXPECTED = { A: { pods: 2, removals: 3 }, B: { pods: 1, removals: 1 } };
+  const untouchedOutOfScope = async (s) => {
+    expect(ids(await Pod.findById(s.debugDm._id))).toEqual(sorted(s.ana, s.admin, s.ben, s.bot));
+    expect(ids(await Pod.findById(s.invited._id))).toEqual(sorted(s.admin, s.ben, s.cara));
   };
 
-  test('a dry run plans A and B and writes nothing', async () => {
+  test('a dry run plans only "Admin: " channels, names what each pod loses, and writes nothing', async () => {
     const s = await seed();
     const r = await cleanupAgentAdminMembers({ dryRun: true });
 
-    expect(r.examined).toBe(4);
+    expect(r.examined).toBe(5);
+    expect(r.outOfScope).toBe(2);
     expect(r.untouched).toBe(2);
-    expect(r.groups.A).toMatchObject({ pods: 1, removals: 1, removalsPerPod: { 1: 1 }, byCreator: { person: 1 } });
-    expect(r.groups.B).toMatchObject({ pods: 1, removals: 1, removalsPerPod: { 1: 1 }, byCreator: { admin: 1 } });
-    expect(r.plans.map((p) => [p.podId, p.group, p.remove])).toEqual(expect.arrayContaining([
-      [String(s.a._id), 'A', [String(s.admin._id)]],
-      [String(s.b._id), 'B', [String(s.ben._id)]],
-    ]));
+    expect(r.groups.A).toEqual({
+      pods: 2, removals: 3, removalsPerPod: { 1: 1, 2: 1 }, removedKinds: { admin: 2, person: 1 }, byCreator: { person: 2 },
+    });
+    expect(r.groups.B).toEqual({
+      pods: 1, removals: 1, removalsPerPod: { 1: 1 }, removedKinds: { person: 1 }, byCreator: { admin: 1 },
+    });
+    const plan = (pod) => r.plans.find((p) => p.podId === String(pod._id));
+    expect(plan(s.a)).toMatchObject({ group: 'A', remove: [String(s.admin._id)], removeKinds: ['admin'] });
+    expect(plan(s.a2)).toMatchObject({ group: 'A', remove: [String(s.admin._id), String(s.cara._id)], removeKinds: ['admin', 'person'] });
+    expect(plan(s.b)).toMatchObject({ group: 'B', remove: [String(s.ben._id)], removeKinds: ['person'] });
+    expect(r.plans.map((p) => p.podId).sort()).toEqual([s.a, s.a2, s.b].map((p) => String(p._id)).sort());
     expect(ids(await Pod.findById(s.a._id))).toEqual(sorted(s.ana, s.admin, s.bot));
     expect(ids(await Pod.findById(s.b._id))).toEqual(sorted(s.admin, s.ben, s.bot));
+    await untouchedOutOfScope(s);
     expect(exitCodeFor(r)).toBe(0);
   });
 
@@ -255,10 +282,10 @@ describe('cleanup-agent-admin-members', () => {
     const s = await seed();
     const exportPath = path.join(dir, `refused-${uniq()}.json`);
 
-    const noExport = await cleanupAgentAdminMembers({ dryRun: false, expect: { A: { pods: 1, removals: 1 }, B: { pods: 1, removals: 1 } } });
+    const noExport = await cleanupAgentAdminMembers({ dryRun: false, expect: EXPECTED });
     const noExpect = await cleanupAgentAdminMembers({ dryRun: false, exportPath });
     const offBy = await cleanupAgentAdminMembers({
-      dryRun: false, exportPath, expect: { A: { pods: 1, removals: 1 }, B: { pods: 2, removals: 2 } },
+      dryRun: false, exportPath, expect: { A: EXPECTED.A, B: { pods: 2, removals: 2 } },
     });
 
     for (const r of [noExport, noExpect, offBy]) {
@@ -274,31 +301,34 @@ describe('cleanup-agent-admin-members', () => {
   test('an applied run exports first at 0600, takes out exactly the planned members, keeps every message, and a rerun finds nothing', async () => {
     const s = await seed();
     const exportPath = path.join(dir, `members-${uniq()}.json`);
-    const expect1 = { A: { pods: 1, removals: 1 }, B: { pods: 1, removals: 1 } };
 
-    const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: expect1 });
+    const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: EXPECTED });
 
     expect(r.refused).toBeNull();
-    expect(r.removedMongo).toBe(2);
+    expect(r.removedMongo).toBe(4);
     expect(r.reconciled).toBe(true);
     expect(exitCodeFor(r)).toBe(0);
     expect(fs.statSync(exportPath).mode & 0o777).toBe(0o600);
     const exported = JSON.parse(fs.readFileSync(exportPath, 'utf8'));
-    expect(exported.pods.map((p) => [p.podId, p.mongoMembers.sort()])).toEqual(expect.arrayContaining([
+    expect(exported.pods.map((p) => [p.podId, [...p.mongoMembers].sort()])).toEqual(expect.arrayContaining([
       [String(s.a._id), sorted(s.ana, s.admin, s.bot)],
+      [String(s.a2._id), sorted(s.ana, s.admin, s.cara, s.other)],
       [String(s.b._id), sorted(s.admin, s.ben, s.bot)],
     ]));
+    expect(exported.pods).toHaveLength(3);
 
     expect(ids(await Pod.findById(s.a._id))).toEqual(sorted(s.ana, s.bot));
+    expect(ids(await Pod.findById(s.a2._id))).toEqual(sorted(s.ana, s.other));
     expect(ids(await Pod.findById(s.b._id))).toEqual(sorted(s.admin, s.bot));
-    expect(ids(await Pod.findById(s.platformOnly._id))).toEqual(sorted(s.admin, s.bot));
+    expect(ids(await Pod.findById(s.platformOnly._id))).toEqual(sorted(s.admin, s.other));
     expect((await Pod.findById(s.creatorGone._id)).members.map(String).sort())
       .toEqual([String(s.gone), String(s.admin._id), String(s.bot._id)].sort());
+    await untouchedOutOfScope(s);
     expect(await messagesIn(s.b)).toHaveLength(1);
 
     const rerun = await cleanupAgentAdminMembers({ dryRun: true });
     expect(rerun.groups.A.pods + rerun.groups.B.pods).toBe(0);
-    expect(rerun.untouched).toBe(4);
+    expect(rerun.untouched).toBe(5);
 
     // An export is never written over an earlier one.
     const again = await cleanupAgentAdminMembers({
