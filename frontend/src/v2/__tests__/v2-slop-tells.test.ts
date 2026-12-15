@@ -131,7 +131,7 @@ describe('AI-slop tells (docs/design/ai-slop-tells.md)', () => {
     const was = parseRules([
       '/* backdrop-filter: blur(4px) in a comment */',
       '.v2-landing__bar { background: color-mix(in srgb, var(--v2-bg) 86%, transparent); backdrop-filter: saturate(180%) blur(12px); }',
-      '.v2-landing__bar--band { background: #1d3fd1; backdrop-filter: none; }',
+      '.v2-landing__bar--band { backdrop-filter: none; }',
     ].join('\n'), 'landing/v2-landing.css');
     expect(was.filter(frostedRule).map(key)).toEqual(['landing/v2-landing.css :: .v2-landing__bar']);
     expect(frostedSource('<header style={{ backdropFilter: \'blur(12px)\' }} />')).toBe(true);
