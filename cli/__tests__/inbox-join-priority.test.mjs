@@ -101,7 +101,9 @@ const PRIVATE_INSTALLATIONS = { installations: [{
 // the inbox before tick i.
 // The seat wins its message claim unless a test says a peer holds it.
 const CLAIM_WON = { claimed: true, expiresAt: 'later' };
-const CLAIM_LOST = { claimed: false, holder: { agentName: 'peer', instanceId: 'default' } };
+// The claim endpoint's lost shape: the holder is top-level `claimedBy` and
+// `instanceId` (messageClaimService), which is what the turn's notice names.
+const CLAIM_LOST = { claimed: false, claimedBy: 'peer', instanceId: 'default' };
 
 const runTicks = async ({
   arrivals, ticks = 2, spawn, runOptions = {}, claim = CLAIM_WON,
@@ -232,7 +234,7 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
     expect(prompt).toContain('first_contact');
     expect(prompt).not.toContain(SUPERSEDED_CUE);
     // The lost claim really reached the turn as a peer's hold.
-    if (claim === CLAIM_LOST) expect(prompt).toContain('holds message msg-1');
+    if (claim === CLAIM_LOST) expect(prompt).toContain('@peer holds message msg-1');
   });
 
   // Answer first (2026-11-05, the 0.1.257 walk): a one-poll carry lost the
