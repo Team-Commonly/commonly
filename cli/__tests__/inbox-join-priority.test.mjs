@@ -65,7 +65,7 @@ const joinEvent = {
   podId: POD,
   agentName: 'my-stub',
   instanceId: 'default',
-  payload: { content: 'A human just added you to this workspace.' },
+  payload: { content: 'A human just added you to this workspace.', userId: '65a1b2c3d4e5f60718293a4b' },
 };
 
 const mentionEvent = {
@@ -74,8 +74,12 @@ const mentionEvent = {
   podId: POD,
   agentName: 'my-stub',
   instanceId: 'default',
-  payload: { content: 'can you summarise this repo?', messageId: 'msg-1', senderIsHuman: true },
+  payload: {
+    content: 'can you summarise this repo?', messageId: 'msg-1', senderIsHuman: true, userId: '65a1b2c3d4e5f60718293a4b',
+  },
 };
+
+const SUPERSEDED_CUE = 'Do not post a separate welcome or introduction message.';
 
 const DRAIN_DEPTH = 16;
 const drainMicrotasks = async () => {
@@ -95,7 +99,13 @@ const PRIVATE_INSTALLATIONS = { installations: [{
 // A claim-once inbox: each /events call returns everything currently pending
 // and marks it taken, exactly like claimPage. `arrivals[i]` is what lands in
 // the inbox before tick i.
-const runTicks = async ({ arrivals, ticks = 2, spawn, runOptions = {} }) => {
+// The seat wins its message claim unless a test says a peer holds it.
+const CLAIM_WON = { claimed: true, expiresAt: 'later' };
+const CLAIM_LOST = { claimed: false, holder: { agentName: 'peer', instanceId: 'default' } };
+
+const runTicks = async ({
+  arrivals, ticks = 2, spawn, runOptions = {}, claim = CLAIM_WON,
+}) => {
   const delays = [];
   const acked = [];
   let pending = [];
@@ -116,6 +126,7 @@ const runTicks = async ({ arrivals, ticks = 2, spawn, runOptions = {} }) => {
   const mockPost = jest.fn(async (routePath) => {
     const ack = String(routePath).match(/events\/([^/]+)\/ack/);
     if (ack) acked.push(ack[1]);
+    if (String(routePath).endsWith('/claim')) return claim;
     return {};
   });
   createClient.mockReturnValue({ get: mockGet, post: mockPost });
@@ -192,8 +203,36 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
     const [mentionItem, greetingItem] = prompt.split('Event 2/2');
     expect(mentionItem).not.toContain('post your answer top-level');
     expect(greetingItem).not.toContain('post your answer top-level');
+    // #3742: when a mention and first_contact share a turn, tell the model not
+    // to post a separate unprompted welcome after answering the person.
+    expect(greetingItem).toContain(SUPERSEDED_CUE);
+    expect(mentionItem).not.toContain(SUPERSEDED_CUE);
     // Both are acked by that turn, including the one carried in memory.
     expect(acked.sort()).toEqual(['evt-join', 'evt-mention']);
+  });
+
+  // #3742: only an answer to the person the greeting is for replaces it.
+  test.each([
+    ['someone else\'s question', { userId: '65a1b2c3d4e5f60718293a4c' }],
+    ['an agent\'s @', { senderIsHuman: false }],
+    ['a welcome wake', { welcomeWake: true }],
+    ['an adjacent-reply wake', { adjacentReply: true }],
+    // A peer won the claim (claimEntry sets peerFrame): the peer may be the one
+    // who answers, so this seat's greeting is not dropped on its behalf.
+    ['the same person\'s question a peer holds', {}, CLAIM_LOST],
+  ])('%s in the same turn keeps the greeting', async (_label, payload, claim = CLAIM_WON) => {
+    const spawn = jest.fn(async () => ({ text: 'on it' }));
+    const mention = { ...mentionEvent, payload: { ...mentionEvent.payload, ...payload } };
+    await runTicks({
+      arrivals: [[joinEvent], [mention]], ticks: 2, spawn, claim,
+    });
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const prompt = spawn.mock.calls[0][0];
+    expect(prompt).toContain('first_contact');
+    expect(prompt).not.toContain(SUPERSEDED_CUE);
+    // The lost claim really reached the turn as a peer's hold.
+    if (claim === CLAIM_LOST) expect(prompt).toContain('holds message msg-1');
   });
 
   // Answer first (2026-11-05, the 0.1.257 walk): a one-poll carry lost the
@@ -241,6 +280,8 @@ describe('a waiting person outranks the seat\'s own join turn', () => {
 
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn.mock.calls[0][0]).toContain('first_contact');
+    // Alone, the greeting is the first contact: no cue holds it back.
+    expect(spawn.mock.calls[0][0]).not.toContain(SUPERSEDED_CUE);
     expect(acked).toEqual(['evt-join']);
   });
 
