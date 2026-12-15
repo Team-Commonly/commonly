@@ -36,7 +36,9 @@
  *   3. Everything is read before anything is written, so a failed read stops
  *      the run with nothing changed. Each pod's Postgres rows go before its
  *      Mongo members, so a write that fails leaves that pod's Mongo members in
- *      place and a later run plans it again. After the writes it reads every
+ *      place and a later run plans it again; they go once more after the Mongo
+ *      write, since a member's message read can warm their row back in
+ *      between. After the writes it reads every
  *      affected pod back from both stores and checks that exactly the planned
  *      members are gone and nobody else is.
  *
@@ -112,6 +114,8 @@ export interface AdminMemberReport {
   refused: string | null;
   removedMongo: number;
   removedPg: number;
+  /** pod_members rows deleted a second time, after the Mongo write: re-added in between. */
+  reDeletedPg: number;
   reconciled: boolean | null;
   mismatches: string[];
 }
@@ -241,6 +245,7 @@ export async function cleanupAgentAdminMembers(options: {
     refused: null,
     removedMongo: 0,
     removedPg: 0,
+    reDeletedPg: 0,
     reconciled: null,
     mismatches: [],
   };
@@ -278,18 +283,26 @@ export async function cleanupAgentAdminMembers(options: {
     // Postgres first: if a delete fails, this pod's Mongo members are still
     // there, so the next run plans the pod again. A delete that already
     // landed then matches no row, and the read-back still checks it.
-    if (pool) {
+    const deletePg = async (): Promise<number> => {
+      let n = 0;
       for (const userId of plan.remove) {
-        const { rows } = await pool.query(
+        const { rows } = await pool!.query(
           'DELETE FROM pod_members WHERE pod_id = $1 AND user_id = $2 RETURNING user_id', [plan.podId, userId],
         );
-        report.removedPg += rows.length;
+        n += rows.length;
       }
-    }
+      return n;
+    };
+    if (pool) report.removedPg += await deletePg();
     await Pod.updateOne(
       { _id: plan.podId, type: 'agent-admin' },
       { $pull: { members: { $in: plan.remove.map((id) => new mongoose.Types.ObjectId(id)) } } },
     );
+    // Until the Mongo write, the member still passes the Mongo check, and a
+    // message read warms their pod_members row again (pgMessageController's
+    // isPodMemberInMongo). Delete once more now that Mongo no longer lists
+    // them; a read still in flight that lands later shows in the read-back.
+    if (pool) report.reDeletedPg += await deletePg();
   }
 
   // Read every affected pod back: the planned members are gone from both
@@ -358,7 +371,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
   console.log(`[agent-admin] plan fingerprint   : ${r.fingerprint}`);
   console.log(`[agent-admin] export             : ${r.exportPath || '(none)'}`);
   if (!dryRun && !r.refused) {
-    console.log(`[agent-admin] removed Mongo / PG : ${r.removedMongo} / ${r.removedPg}`);
+    console.log(`[agent-admin] removed Mongo / PG : ${r.removedMongo} / ${r.removedPg} (re-added and removed again: ${r.reDeletedPg})`);
     console.log(`[agent-admin] read back matches  : ${r.reconciled}`);
     for (const m of r.mismatches) console.error(`[agent-admin] MISMATCH ${m}`);
   }

@@ -240,6 +240,9 @@ describe('cleanup-agent-admin-members', () => {
     const { rows } = await pg().query('SELECT user_id FROM pod_members WHERE pod_id = $1', [String(pod._id)]);
     return rows.map((r) => r.user_id).sort();
   };
+  const pgSnapshot = async (s) => ({
+    a: await pgMembersOf(s.a), a2: await pgMembersOf(s.a2), b: await pgMembersOf(s.b),
+  });
 
   /**
    * Admin channels of each shape the old merge left, plus agent-admin pods
@@ -322,6 +325,7 @@ describe('cleanup-agent-admin-members', () => {
     const s = await seed();
     const exportPath = path.join(dir, `refused-${uniq()}.json`);
     const { fingerprint } = await cleanupAgentAdminMembers({ dryRun: true });
+    const pgBefore = pg() ? await pgSnapshot(s) : null;
 
     const noExport = await cleanupAgentAdminMembers({ dryRun: false, expect: EXPECTED, plan: fingerprint });
     const noExpect = await cleanupAgentAdminMembers({ dryRun: false, exportPath, plan: fingerprint });
@@ -345,6 +349,28 @@ describe('cleanup-agent-admin-members', () => {
     expect(fs.existsSync(exportPath)).toBe(false);
     expect(ids(await Pod.findById(s.a._id))).toEqual(sorted(s.ana, s.admin, s.bot));
     expect(ids(await Pod.findById(s.platformOnly._id))).toEqual(sorted(s.admin, s.other, s.cara));
+    if (pgBefore) expect(await pgSnapshot(s)).toEqual(pgBefore);
+  });
+
+  test('a plan with the same pods and counts but a different member is refused, and neither store changes', async () => {
+    const s = await seed();
+    const exportPath = path.join(dir, `swapped-${uniq()}.json`);
+    const { fingerprint } = await cleanupAgentAdminMembers({ dryRun: true });
+    // Ben leaves the platform's channel and Cara is merged in: b still loses
+    // one person, so the pods and counts match the review, the person doesn't.
+    await Pod.updateOne({ _id: s.b._id }, { $pull: { members: s.ben._id } });
+    await Pod.updateOne({ _id: s.b._id }, { $push: { members: s.cara._id } });
+    const pgBefore = pg() ? await pgSnapshot(s) : null;
+
+    const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: EXPECTED, plan: fingerprint });
+
+    expect(r.groups.B).toMatchObject({ pods: 1, removals: 1 });
+    expect(r.refused).toMatch(/the plan changed since it was reviewed/);
+    expect(exitCodeFor(r)).toBe(2);
+    expect(fs.existsSync(exportPath)).toBe(false);
+    expect(ids(await Pod.findById(s.b._id))).toEqual(sorted(s.admin, s.cara, s.bot));
+    expect(ids(await Pod.findById(s.a._id))).toEqual(sorted(s.ana, s.admin, s.bot));
+    if (pgBefore) expect(await pgSnapshot(s)).toEqual(pgBefore);
   });
 
   test('an applied run exports first at 0600, takes out exactly the planned members, keeps every message, and a rerun finds nothing', async () => {

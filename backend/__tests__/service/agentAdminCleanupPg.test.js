@@ -36,9 +36,10 @@ const agent = () => {
 
 /**
  * `pod_members` as rows. `stuck`: `pod:user` deletes that report success but
- * don't land. `failing`: `pod:user` deletes that throw.
+ * don't land. `failing`: `pod:user` deletes that throw. `warmedBack`: `pod:user`
+ * rows a message read puts back once, right after their first delete.
  */
-const pgTable = (rows, stuck = new Set(), failing = new Set()) => {
+const pgTable = (rows, stuck = new Set(), failing = new Set(), warmedBack = new Set()) => {
   const table = rows.map(([podId, userId]) => ({ pod_id: String(podId), user_id: String(userId) }));
   pool.query.mockImplementation(async (sql, params) => {
     if (/^SELECT pod_id, user_id FROM pod_members WHERE pod_id = ANY/.test(sql)) {
@@ -48,7 +49,9 @@ const pgTable = (rows, stuck = new Set(), failing = new Set()) => {
       if (failing.has(`${params[0]}:${params[1]}`)) throw new Error('connection terminated');
       const i = table.findIndex((r) => r.pod_id === params[0] && r.user_id === params[1]);
       if (i === -1) return { rows: [] };
-      const [hit] = stuck.has(`${params[0]}:${params[1]}`) ? [table[i]] : table.splice(i, 1);
+      const key = `${params[0]}:${params[1]}`;
+      const [hit] = stuck.has(key) ? [table[i]] : table.splice(i, 1);
+      if (warmedBack.delete(key)) table.push({ ...hit });
       return { rows: [{ user_id: hit.user_id }] };
     }
     if (/^SELECT user_id FROM pod_members WHERE pod_id = \$1$/.test(sql)) {
@@ -173,6 +176,22 @@ describe('cleanup-agent-admin-members against pod_members', () => {
     expect(done.reconciled).toBe(true);
     expect(await membersOf(s.b)).toEqual([s.admin, s.bot].map((u) => String(u._id)).sort());
     expect(table.filter((r) => r.pod_id === String(s.b._id)).map((r) => r.user_id).sort())
+      .toEqual([s.admin, s.bot].map((u) => String(u._id)).sort());
+  });
+
+  test('a row a message read warms back before the Mongo write is deleted again after it', async () => {
+    const s = await seed();
+    const table = pgTable([
+      [s.a._id, s.ana._id], [s.a._id, s.admin._id], [s.a._id, s.bot._id],
+      [s.b._id, s.admin._id], [s.b._id, s.ben._id], [s.b._id, s.bot._id],
+    ], new Set(), new Set(), new Set([`${s.b._id}:${s.ben._id}`]));
+    process.env.PG_HOST = 'pg.test';
+
+    const r = await apply(path.join(dir, `pg-${uniq()}.json`));
+
+    expect(r.reDeletedPg).toBe(1);
+    expect(r.reconciled).toBe(true);
+    expect(table.filter((row) => row.pod_id === String(s.b._id)).map((row) => row.user_id).sort())
       .toEqual([s.admin, s.bot].map((u) => String(u._id)).sort());
   });
 });
