@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, getConfig, render, screen } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import axios from 'axios';
 import { AuthContext } from '../../context/AuthContext';
@@ -753,12 +753,20 @@ describe('V2 routing', () => {
   test('logged-out Community visitors reach the public invite preview', async () => {
     const originalPodId = process.env.REACT_APP_COMMUNITY_POD_ID;
     const originalInviteToken = process.env.REACT_APP_COMMUNITY_INVITE_TOKEN;
+    // The pod check fails, the page navigates to the invite route, that route
+    // loads lazily and mounts, and only then is the preview read. A busy runner
+    // can take longer than findBy's one second over that chain, so the test
+    // waits for the preview read to answer before it looks for the heading.
+    let answerPreview;
+    const previewAnswered = new Promise((resolve) => { answerPreview = resolve; });
     (axios.get as jest.Mock).mockImplementation((url: string) => {
       if (url === '/api/pods/6a5fe677306155f677c26abf') {
         return Promise.reject({ response: { status: 401 } });
       }
       if (url === '/api/invites/7b91255f18ae3c0ae3721707a6613731/preview') {
-        return Promise.resolve({ data: { pod: { name: 'Commonly HQ', memberCount: 12 } } });
+        const answer = Promise.resolve({ data: { pod: { name: 'Commonly HQ', memberCount: 12 } } });
+        answerPreview(answer);
+        return answer;
       }
       return Promise.resolve({ data: {} });
     });
@@ -768,6 +776,9 @@ describe('V2 routing', () => {
     try {
       renderAt('/v2/community');
 
+      // Through asyncWrapper, the way findBy waits, so the renders the
+      // navigation sets off meanwhile are not reported as updates outside act.
+      await getConfig().asyncWrapper(() => previewAnswered);
       expect(await screen.findByRole('heading', { level: 1, name: 'Commonly HQ' })).toBeInTheDocument();
       expect(screen.getByText('You’re invited to')).toBeInTheDocument();
       expect(axios.get).toHaveBeenCalledWith('/api/pods/6a5fe677306155f677c26abf');
