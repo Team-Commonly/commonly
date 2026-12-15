@@ -21,6 +21,9 @@ interface AgentGrant {
   grantId: string;
   tools: string[];
   connector: string | null;
+  podId: string | null;
+  // Null for a seat grant, and for a pod the viewer isn't in and didn't
+  // install the agent into (an admin reaching the agent to revoke).
   podName: string | null;
   grantedBy: string | null;
   createdAt: string;
@@ -374,7 +377,7 @@ export const V2AgentConnectorsRow: React.FC<ConnectorsProps> = ({ name, instance
                   <span className="lg">{connector ? <ConnectorLogo type={connector} size={28} /> : null}</span>
                   <span className="v2-agent-settings-page__grantname">
                     <strong>{connector ? connectorName(connector) : t('agentManage.grants.tool', { defaultValue: 'Tool' })}</strong>
-                    <span className="mo">{grant.podName || t('agentManage.grants.direct', { defaultValue: 'Direct to this agent' })} · {t('agentManage.grants.by', { defaultValue: 'Granted by' })} {grant.grantedBy || t('agentManage.grants.unknown', { defaultValue: 'unknown' })} · {dateLabel(grant.createdAt)}</span>
+                    <span className="mo">{grant.podName || (grant.podId ? t('connectors.anotherPod', { defaultValue: 'another pod' }) : t('agentManage.grants.direct', { defaultValue: 'Direct to this agent' }))} · {t('agentManage.grants.by', { defaultValue: 'Granted by' })} {grant.grantedBy || t('agentManage.grants.unknown', { defaultValue: 'unknown' })} · {dateLabel(grant.createdAt)}</span>
                     <span className="mo v2-agent-settings-page__tools">{grant.tools.join(', ')}</span>
                   </span>
                   <span className="ac">

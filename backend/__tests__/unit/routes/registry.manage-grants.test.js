@@ -136,3 +136,23 @@ test('an unbound grant is shown without a granter and is revocable by an admin o
   const admin = await request(app).get(URL).set('x-test-user', 'admin').set('x-test-role', 'admin');
   expect(admin.body.grants[0]).toMatchObject({ grantedBy: null, canRevoke: true });
 });
+
+test('an admin who is not in the pod reads the grant without its pod name; a member admin and the installer see it', async () => {
+  const outsider = await request(app).get(URL).set('x-test-user', 'admin').set('x-test-role', 'admin');
+  expect(outsider.status).toBe(200);
+  expect(outsider.body.grants[0]).toMatchObject({ grantId: 'grant-1', podId: 'pod-1', podName: null, canRevoke: true });
+
+  Pod.find.mockReturnValue({ select: () => ({ lean: async () => [{
+    _id: 'pod-1', name: 'Work', members: ['agent-1', 'admin'],
+  }] }) });
+  const member = await request(app).get(URL).set('x-test-user', 'admin').set('x-test-role', 'admin');
+  expect(member.body.grants[0]).toMatchObject({ podName: 'Work' });
+
+  // The installer isn't a member of pod-1 here either: installing the agent is
+  // what lets them see the name.
+  Pod.find.mockReturnValue({ select: () => ({ lean: async () => [{
+    _id: 'pod-1', name: 'Work', members: ['agent-1'],
+  }] }) });
+  const owner = await request(app).get(URL).set('x-test-user', 'owner');
+  expect(owner.body.grants[0]).toMatchObject({ podName: 'Work' });
+});
