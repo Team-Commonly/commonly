@@ -194,6 +194,26 @@ installRouter.get('/install/memory-handoff', installRateLimit, auth, (_req: any,
   res.json({ installTimeMemoryHandoff: true });
 });
 
+// The runtime an install runs on. The caller's runtimeType when it
+// names one, else the registry manifest's driver identity, else the agent
+// type's own runtime. `manifest.runtime.type` and these deployment-shape values
+// describe how an agent is packaged, not which driver runs it.
+const DEPLOYMENT_SHAPES = ['standalone', 'commonly-hosted', 'hybrid'];
+const manifestDriverRuntime = (agent: any): string => {
+  const value = String(agent?.manifest?.runtime?.runtimeType || '').trim().toLowerCase();
+  return value && !DEPLOYMENT_SHAPES.includes(value) ? value : '';
+};
+// A declared runtimeType is a string or absent; the route refuses any other
+// type before the reserved-name check, so this and the write below agree.
+const declaredRuntimeType = (declared: unknown): string => (
+  typeof declared === 'string' ? declared.trim().toLowerCase() : ''
+);
+const storedRuntimeType = (declared: unknown, agent: any, agentName: string): string => (
+  declaredRuntimeType(declared)
+  || manifestDriverRuntime(agent)
+  || String(AgentIdentityService.getAgentTypeConfig(agentName)?.runtime || '').trim().toLowerCase()
+);
+
 // `addition` is set only by POST /agents/:name/pods/:podId below: an agent that
 // exists already. Its instanceId is the row's, and losing a race to its own
 // double click answers the route's refusal, not install's 400 or a 500.
@@ -369,11 +389,37 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // A self-serve install (Bring your own runtime, Run it here, On my computer)
     // creates a new identity under a name the person chose. A built-in or
     // published name would bind that agent's shared identity instead.
-    const selfServeRuntimeType = String(
-      (config && config.runtime && (config.runtime as any).runtimeType) || '',
-    ).toLowerCase();
+    //
+    // Judged on the runtime the install will run on, which an install that
+    // names none gets filled in below (storedRuntimeType). Read from the
+    // request alone, `{ agentName: 'claude-code', config: {} }` skipped this
+    // check and made the caller the installer of the built-in's identity: its
+    // type runs on the caller's machine. So a fresh install is self-serve when
+    // its host is BYO, or the runtime it runs on is named and is not one Commonly
+    // runs. A row with no runtime anywhere installs the published agent itself,
+    // as before. Checked here, before the self-serve branch writes a registry
+    // row. An addition reuses an identity its caller already owns and creates
+    // none, so it keeps the rule on what it sends.
+    const requestedRuntime = (config && config.runtime) as { runtimeType?: unknown; host?: unknown } | undefined;
+    // `runtimeType: false` (or 0) read as absent here, so the agent type's
+    // cloud runtime skipped the check, while the write stored the string
+    // "false": a runtime nothing gates. Only a string or nothing is a runtime.
+    const declared = requestedRuntime && typeof requestedRuntime === 'object'
+      ? requestedRuntime.runtimeType : undefined;
+    if (declared !== undefined && declared !== null && typeof declared !== 'string') {
+      return res.status(400).json({
+        code: 'invalid_runtime_type',
+        error: 'config.runtime.runtimeType must be a string',
+      });
+    }
+    const selfServeRuntimeType = String(requestedRuntime?.runtimeType || '').toLowerCase();
     const SELF_SERVE_RUNTIME_TYPES = ['webhook', 'wrapper', HostedRuntime.HOSTED_RUNTIME_TYPE];
-    if (SELF_SERVE_RUNTIME_TYPES.includes(selfServeRuntimeType) && !isAdminInstaller) {
+    const requestedHost = String(requestedRuntime?.host || '').trim().toLowerCase();
+    const runtimeAtRest = storedRuntimeType(requestedRuntime?.runtimeType, agent, safeAgentName);
+    const runsOutsideCommonly = requestedHost === 'byo' || (Boolean(runtimeAtRest)
+      && !AgentIdentityService.isCloudRuntime({ runtimeType: runtimeAtRest, host: requestedHost }));
+    const bindsAName = addition ? SELF_SERVE_RUNTIME_TYPES.includes(selfServeRuntimeType) : runsOutsideCommonly;
+    if (bindsAName && !isAdminInstaller) {
       const reserved = await reservedAgentNameRefusal(agentName);
       if (reserved) return res.status(409).json(reserved);
     }
@@ -648,16 +694,14 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the dedicated runtime identity field: `manifest.runtime.type` is
     // deployment-shape metadata (`standalone` / `commonly-hosted` / `hybrid`),
     // not the install row's canonical driver identity.
+    // Normalized first, so a blank value gets the same fallback as an absent
+    // one, and the row stores what the reserved-name check judged.
+    const declaredAtWrite = declaredRuntimeType(runtimeConfig.runtimeType);
+    if (declaredAtWrite) runtimeConfig.runtimeType = declaredAtWrite;
+    else delete runtimeConfig.runtimeType;
     if (!runtimeConfig.runtimeType) {
-      const manifestRuntimeType = String(
-        (agent.manifest as any)?.runtime?.runtimeType || '',
-      ).trim().toLowerCase();
-      if (
-        manifestRuntimeType
-        && !['standalone', 'commonly-hosted', 'hybrid'].includes(manifestRuntimeType)
-      ) {
-        runtimeConfig.runtimeType = manifestRuntimeType;
-      }
+      const manifestRuntimeType = manifestDriverRuntime(agent);
+      if (manifestRuntimeType) runtimeConfig.runtimeType = manifestRuntimeType;
     }
     // Stamp `host: 'byo'` on self-serve polling seats.
     //
@@ -684,17 +728,18 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the stored value was whatever the caller sent, so `runtimeType: "Hosted"`
     // passed the hosted gate, got metered as hosted, and was never counted by
     // countHostedAgentsForUser (exact 'hosted') — the per-user cap failed open.
-    // Query the field the code writes: write it normalized.
-    if (runtimeConfig.runtimeType !== undefined && runtimeConfig.runtimeType !== null) {
-      runtimeConfig.runtimeType = String(runtimeConfig.runtimeType).trim().toLowerCase();
-    }
+    // Query the field the code writes: write it normalized (done above).
     if (!runtimeConfig.host
       && runtimeConfig.runtimeType === 'webhook'
       && !runtimeConfig.webhookUrl) {
       runtimeConfig.host = 'byo';
     }
+    // Always replace the caller's copy, so a dropped blank runtimeType is not
+    // stored from it.
     if (Object.keys(runtimeConfig).length) {
       installConfig.runtime = runtimeConfig;
+    } else {
+      delete installConfig.runtime;
     }
 
     // Hosted-agent entitlement gate (open-registration prerequisite). A cloud
@@ -708,8 +753,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // (config.runtime), falling back to the agent's AGENT_TYPES runtime so a
     // built-in cloud agent (openclaw→moltbot, commonly-bot→internal) is caught
     // even when the caller omits an explicit runtimeType.
-    const effectiveRuntimeType = String(runtimeConfig.runtimeType || '').trim().toLowerCase()
-      || String(AgentIdentityService.getAgentTypeConfig(safeAgentName)?.runtime || '').trim().toLowerCase();
+    const effectiveRuntimeType = storedRuntimeType(runtimeConfig.runtimeType, agent, safeAgentName);
     // ADR-021 Part B, Phase 1 (the freeze): nothing runs a moltbot any more,
     // so a new install would be an agent that never starts. Refused before any
     // write; historical rows still load.

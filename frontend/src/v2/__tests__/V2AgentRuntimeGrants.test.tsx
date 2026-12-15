@@ -456,6 +456,17 @@ test('a successful revoke stays ended if the grant reload fails', async () => {
   expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull();
 });
 
+test('a pod grant whose name the server withholds reads as another pod, not as a grant to the agent', async () => {
+  axios.get.mockResolvedValue({ data: { grants: [
+    { ...response.grants[0], grantId: 'grant-1', podId: 'pod-1', podName: null },
+    { ...response.grants[0], grantId: 'grant-2', podId: null, podName: null },
+  ] } });
+  renderSection();
+  openGrants();
+  expect(await screen.findByText(/another pod · Granted by Owner/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Direct to this agent · Granted by Owner/)).toHaveLength(1);
+});
+
 test('does not offer revoke when the server says this viewer cannot revoke', async () => {
   axios.get.mockResolvedValue({ data: { ...response, grants: [{ ...response.grants[0], canRevoke: false }] } });
   renderSection();
