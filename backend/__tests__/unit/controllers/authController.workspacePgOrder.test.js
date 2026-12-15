@@ -9,7 +9,10 @@ const mockQuery = jest.fn();
 jest.mock('../../../config/db-pg', () => ({ pool: { query: (...args) => mockQuery(...args) } }));
 const mockPost = jest.fn();
 jest.mock('../../../services/agentMessageService', () => ({ postMessage: (...args) => mockPost(...args) }));
-jest.mock('../../../services/nativeRuntimeService', () => ({ hostedEngineAvailable: () => false }));
+jest.mock('../../../services/nativeRuntimeService', () => ({
+  isNativeRuntimeAvailable: () => true,
+  hostedEngineAvailable: () => false,
+}));
 jest.mock('../../../services/hostedRuntimeService', () => ({ hostedCapsForOwner: jest.fn() }));
 jest.mock('../../../services/welcomeHostedStart', () => ({ WELCOME_HOSTED_ACTION: 'start' }));
 const mockSyncUser = jest.fn();

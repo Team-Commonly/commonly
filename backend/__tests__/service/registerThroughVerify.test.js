@@ -8,7 +8,7 @@ const AgentMessageService = require('../../services/agentMessageService');
 const { sendEmail } = require('../../services/emailService');
 const { issueEmailVerificationToken } = require('../../services/emailVerificationTokenService');
 const {
-  setupMongoDb, closeMongoDb, clearMongoDb, waitFor,
+  setupMongoDb, closeMongoDb, clearMongoDb, waitFor, useNativeModelEnv,
 } = require('../utils/testUtils');
 
 jest.mock('../../services/emailService', () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
@@ -56,6 +56,7 @@ const click = (link) => request(app).get(`/api/auth/verify-email${link.search}`)
 const mark = async (id) => (await User.findById(id).lean()).onboarding?.verifiedAt;
 
 describe('register through verify', () => {
+  useNativeModelEnv();
   const saved = {};
   const MAIL_ENV = {
     SMTP2GO_API_KEY: 'test-key', SMTP2GO_FROM_EMAIL: 'hello@example.com', FRONTEND_URL: 'http://localhost:3000',

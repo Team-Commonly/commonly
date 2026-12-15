@@ -60,6 +60,11 @@ const mockRecordInstaller = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../repositories/agentInstallerRepository', () => ({
   recordInstaller: (...args) => mockRecordInstaller(...args),
 }));
+const mockNativeAvailable = jest.fn(() => true);
+jest.mock('../../../services/nativeRuntimeService', () => ({
+  ...jest.requireActual('../../../services/nativeRuntimeService'),
+  isNativeRuntimeAvailable: (...args) => mockNativeAvailable(...args),
+}));
 
 const { createHash } = require('crypto');
 const authController = require('../../../controllers/authController');
@@ -69,11 +74,24 @@ const authController = require('../../../controllers/authController');
 const conventionId = (userId) => `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
 describe('workspace onboarding guide identity fork (2026-08-13)', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockNativeAvailable.mockReturnValue(true);
+  });
 
   // Ids with the stored shape (24 hex), distinct for the pod and the person.
   const POD_ID = '64b7f0c2a1d3e4f5a6b7c8d9';
   const USER_ID = '65a1b2c3d4e5f60718293a4b';
+
+  test('skips seeding Scout when no native model (LiteLLM) is configured (#3512)', async () => {
+    mockNativeAvailable.mockReturnValue(false);
+    await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
+
+    expect(mockRecordInstaller).not.toHaveBeenCalled();
+    expect(mockInstallUpsert).not.toHaveBeenCalled();
+    expect(mockGetOrCreateAgentUser).not.toHaveBeenCalled();
+    expect(mockPostMessage).not.toHaveBeenCalled();
+  });
 
   test('records the new user as the guide\'s installer before installing it', async () => {
     await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);

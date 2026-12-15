@@ -11,7 +11,7 @@ const { PodInvite } = require('../../models/PodInvite');
 const AgentMessageService = require('../../services/agentMessageService');
 const { sendEmail } = require('../../services/emailService');
 const {
-  setupMongoDb, closeMongoDb, clearMongoDb, waitFor,
+  setupMongoDb, closeMongoDb, clearMongoDb, waitFor, useNativeModelEnv,
 } = require('../utils/testUtils');
 
 jest.mock('../../services/emailService', () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
@@ -53,6 +53,7 @@ const pending = async (userId) => (await User.findById(userId).select('+pendingP
 const uses = async () => (await PodInvite.findById(invite._id).lean()).useCount;
 
 describe('register from a pod invite on a team-gated instance', () => {
+  useNativeModelEnv();
   const saved = {};
 
   beforeAll(async () => {
