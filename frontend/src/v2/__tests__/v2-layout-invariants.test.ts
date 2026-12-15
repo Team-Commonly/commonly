@@ -4694,8 +4694,13 @@ describe('TASK-167 row A — the landing hero onto Signal', () => {
   test('the bar is cobalt on the band and white past it, wordmark only', () => {
     const band = selectorRuleBody(landing, '.v2-landing__bar--band {');
     expect(band).toContain('background: #1d3fd1');
-    expect(band).toContain('backdrop-filter: none');
     expect(band).toContain('border-bottom-color: rgba(255, 255, 255, 0.22)');
+    // Past the band the bar is the page's own ground, solid, with no frosted
+    // glass: what scrolls under it is hidden, not blurred through.
+    const white = selectorRuleBody(landing, '.v2-landing__bar {');
+    expect(white).toContain('background: var(--v2-bg);');
+    expect(white).not.toContain('backdrop-filter');
+    expect(white).not.toContain('transparent');
     // The state starts ON in the component, so first paint is the band state
     // and there is no white flash before the observer runs.
     expect(landingTsx).toContain('const [onBand, setOnBand] = useState(true)');

@@ -136,7 +136,8 @@ describe('dark-safe surfaces (TASK-681)', () => {
     [rd('../landing/v2-landing.css'), rd('../agents/v2-agent-profile.css')].forEach((css) => {
       expect(css).not.toMatch(/background:\s*rgba\(255,\s*255,\s*255,\s*0\.86\)/);
     });
-    expect(rd('../landing/v2-landing.css')).toMatch(/\.v2-landing__bar\s*\{[^}]*color-mix\(in srgb, var\(--v2-bg\) 86%/);
+    // Solid, not a translucent mix of it: the bar carries no frosted glass.
+    expect(rd('../landing/v2-landing.css')).toMatch(/\.v2-landing__bar\s*\{[^}]*background: var\(--v2-bg\);/);
     // d215 s-agent-profile draws the public bar on the surface token.
     expect(rd('../agents/v2-agent-profile.css')).toMatch(/\.v2-aprofile__bar\s*\{[^}]*background: var\(--v2-surface\)/);
   });

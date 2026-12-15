@@ -121,11 +121,17 @@ describe('AI-slop tells (docs/design/ai-slop-tells.md)', () => {
     expect(offenders).toEqual([]);
   });
 
-  test('tell 3: no frosted glass; backdrop blur lives only on the marketing header', () => {
+  test('tell 3: no frosted glass anywhere, the landing bar and the agent profile header included', () => {
+    // The landing bar was the last exception; it is solid now, so the list is empty.
     exact(
       RULES.filter((rule) => /backdrop-filter:\s*(?!\s|none)/.test(rule.body)).map(key),
-      ['landing/v2-landing.css :: .v2-landing__bar'],
+      [],
     );
+    // An inline style frosts a surface just as well as a sheet does.
+    const inline = SOURCES
+      .filter((file) => /backdropFilter|backdrop-filter/.test(fs.readFileSync(file, 'utf8')))
+      .map(rel);
+    expect(inline).toEqual([]);
   });
 
   test('tell 4: no decorative gradients — keys use their own a/b pair, and the rest are named', () => {
