@@ -302,6 +302,13 @@ describe('cleanup-agent-admin-members', () => {
     const s = await seed();
     const exportPath = path.join(dir, `members-${uniq()}.json`);
 
+    // The seed writes pod b's message to Mongo, so it is counted in Mongo:
+    // with PG_HOST set, messagesIn reads Postgres, which the seed never wrote.
+    // That no Postgres message is touched is held by agentAdminCleanupPg,
+    // whose pool throws on any statement it doesn't expect.
+    const messagesInB = () => Message.countDocuments({ podId: s.b._id });
+    expect(await messagesInB()).toBe(1);
+
     const r = await cleanupAgentAdminMembers({ dryRun: false, exportPath, expect: EXPECTED });
 
     expect(r.refused).toBeNull();
@@ -324,7 +331,7 @@ describe('cleanup-agent-admin-members', () => {
     expect((await Pod.findById(s.creatorGone._id)).members.map(String).sort())
       .toEqual([String(s.gone), String(s.admin._id), String(s.bot._id)].sort());
     await untouchedOutOfScope(s);
-    expect(await messagesIn(s.b)).toHaveLength(1);
+    expect(await messagesInB()).toBe(1);
 
     const rerun = await cleanupAgentAdminMembers({ dryRun: true });
     expect(rerun.groups.A.pods + rerun.groups.B.pods).toBe(0);
