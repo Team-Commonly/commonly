@@ -97,6 +97,39 @@ test('prints the device-login and mixed-profile expiry transcript', async () => 
   expect(exit.mock.invocationCallOrder[0]).toBeGreaterThan(saveInstance.mock.invocationCallOrder[0]);
 });
 
+test('a device login exits only after its output has flushed', async () => {
+  const { program, commands } = fakeProgram();
+  createClient.mockReturnValue({ post: jest.fn().mockResolvedValue({
+    deviceCode: 'private-device-code',
+    userCode: 'ABCD-EFGH',
+    verifyUrl: 'https://commonly.example/cli/authorize',
+    expiresIn: 600,
+    interval: 5,
+  }) });
+  waitForDeviceAuthorization.mockResolvedValue({ token: 'cm_once', username: 'lily', userId: 'u1' });
+  jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  // Hold the flush: the empty write's callback is what login waits on.
+  let flushed;
+  const write = jest.spyOn(process.stdout, 'write').mockImplementation((chunk, callback) => {
+    if (chunk === '' && typeof callback === 'function') flushed = callback;
+    return true;
+  });
+
+  try {
+    registerLogin(program);
+    const done = commands[0].handler({ instance: 'https://api.example.test', key: 'dev' });
+    for (let i = 0; i < 10 && !flushed; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
+    expect(typeof flushed).toBe('function');
+    expect(exit).not.toHaveBeenCalled();
+    flushed();
+    await done;
+    expect(exit).toHaveBeenCalledWith(0);
+  } finally {
+    write.mockRestore();
+  }
+});
+
 test('resolves a saved profile key before the device flow and config write', async () => {
   const { program, commands } = fakeProgram();
   const client = { post: jest.fn().mockResolvedValue({
