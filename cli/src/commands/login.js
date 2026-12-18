@@ -125,7 +125,10 @@ Tokens are stored in ~/.commonly/config.json. Other commands take
           console.log(`  Token saved to ~/.commonly/config.json · manage devices at ${devicesUrl}`);
           // Exit here rather than wait for the event loop to drain: anything
           // still holding stdin would keep a finished login open, and
-          // `daemon setup` waits for this process before it registers.
+          // `daemon setup` waits for this process before it registers. The
+          // empty write's callback runs once the lines above are flushed, so
+          // a piped stdout under backpressure still gets them.
+          await new Promise((resolve) => { process.stdout.write('', resolve); });
           return process.exit(0);
         }
 
