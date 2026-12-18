@@ -197,6 +197,38 @@ export async function readChain(
   };
 }
 
+/** A line found by its event key, with the chain it sits on. */
+export type KeyedLine = { podId: string; taskId: string; seq: number; line: string };
+
+/**
+ * The newest lines across the pods' chains whose event key starts with
+ * `keyPrefix`, newest first, at most `limit` (TASK-513 slice 3: one agent's
+ * `commonly_*` calls, keyed `commonly_call/<agentId>/…`). Lines only: a reader
+ * that shows them is reading what the pod's own record already serves.
+ */
+export async function readNewestLinesByKey(
+  podIds: string[],
+  keyPrefix: string,
+  limit: number,
+  db: PgPool | null = pool,
+): Promise<KeyedLine[]> {
+  const store = requirePool(db);
+  if (podIds.length === 0) return [];
+  const capped = Math.min(MAX_PAGE_LINES, Math.max(1, Math.trunc(Number(limit) || 1)));
+  // `_` and `%` are LIKE wildcards, and `commonly_call` has one.
+  const like = `${keyPrefix.replace(/[\\%_]/g, '\\$&')}%`;
+  const rows = (await store.query(
+    `SELECT c.pod_id, c.task_id, l.seq, l.line FROM record_lines l
+     JOIN record_chains c ON c.id = l.chain_id
+     WHERE c.pod_id = ANY($1) AND l.source_key LIKE $2
+     ORDER BY l.created_at DESC, l.chain_id DESC, l.seq DESC LIMIT $3`,
+    [podIds, like, capped],
+  )).rows as Array<{ pod_id: string; task_id: string; seq: number; line: string }>;
+  return rows.map((row) => ({
+    podId: row.pod_id, taskId: row.task_id, seq: Number(row.seq), line: row.line,
+  }));
+}
+
 /**
  * Forget a person: their ids go, and every line that committed to them stays
  * byte for byte, so each chain still verifies. Safe to repeat, and a store

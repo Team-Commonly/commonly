@@ -16,6 +16,7 @@ import { agentSettingsErrorText as errorLabel, NOTHING_MANAGEABLE, PODS_REFUSED,
 import { useTalkToAgent } from './useTalkToAgent';
 import V2AgentNameRow from './V2AgentNameRow';
 import V2AgentListingRow from './V2AgentListingRow';
+import V2AgentCommonlyCallsRow from './V2AgentCommonlyCallsRow';
 import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 import V2AgentHostedRun from './V2AgentHostedRun';
 import V2AgentWakePods from './V2AgentWakePods';
@@ -545,6 +546,7 @@ const V2AgentSettingsPage: React.FC = () => {
                 refreshNonce={connectionRefreshNonce} onConnectionState={onConnectionState} />
               <V2AgentListingRow key={`listing:${agentName}:${instanceId}`} agentName={installation?.name || agentName} instanceId={installation?.instanceId || instanceId} />
               <V2AgentConnectorsRow key={`grants:${agentName}:${instanceId}`} name={agentName} instanceId={instanceId} />
+              <V2AgentCommonlyCallsRow key={`calls:${agentName}:${instanceId}`} agentName={agentName} instanceId={instanceId} />
               <div className="lrow">
                 <span className="lb"><V2AgentSettingsIcon name="brain" />{t('agentSettings.memory', { defaultValue: 'Memory' })}</span>
                 <span className="vl">
