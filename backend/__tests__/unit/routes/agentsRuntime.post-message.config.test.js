@@ -72,7 +72,10 @@ const getRouteHandler = (path, method) => {
     && entry.route.methods[method]
   ));
   if (!layer) throw new Error(`Route not found: ${method.toUpperCase()} ${path}`);
-  return layer.route.stack[layer.route.stack.length - 1].handle;
+  const handle = layer.route.stack[layer.route.stack.length - 1].handle;
+  // These requests are built by hand, so they get the header reader Express
+  // gives every request (the route reads X-Commonly-Wake, F756). No headers.
+  return (req, res, next) => handle({ get: () => undefined, ...req }, res, next);
 };
 
 describe('agentsRuntime post message installation config forwarding', () => {

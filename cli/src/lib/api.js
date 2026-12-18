@@ -156,9 +156,10 @@ export const createClient = ({ instance = null, token = undefined, timeoutMs = u
     });
   };
 
-  const post = (path, body = {}) => timedFetch(`${baseUrl}${path}`, {
+  // `options.headers` adds request headers, such as a turn's X-Commonly-Wake.
+  const post = (path, body = {}, options = {}) => timedFetch(`${baseUrl}${path}`, {
     method: 'POST',
-    headers: headers(authToken),
+    headers: headers(authToken, options.headers),
     body: JSON.stringify(body),
   }, { method: 'POST', path, ms: limit('write'), session });
 

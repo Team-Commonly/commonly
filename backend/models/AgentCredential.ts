@@ -46,6 +46,11 @@ export interface IAgentCredential extends Document {
   // events that woke the turn, as the supervisor named them at the mint. A
   // hand-back plan on that turn may cite only a message among them.
   turnEventIds?: string[];
+  // F756: on a spawn child, the wake reference (`<eventId>:<deliveryId>`) of
+  // the event that started its turn, as the supervisor named it at the mint.
+  // A label to verify, never a grant: every use re-checks that the delivery is
+  // still outstanding (wakeReferenceService), so it ends with the turn's ack.
+  turnWake?: string;
 }
 
 const AgentCredentialSchema = new Schema<IAgentCredential>(
@@ -65,6 +70,7 @@ const AgentCredentialSchema = new Schema<IAgentCredential>(
     revokedAt: { type: Date, default: null },
     revokedReason: { type: String, enum: [...DAEMON_REVOKED_REASONS, null], default: null },
     turnEventIds: { type: [String], default: undefined },
+    turnWake: { type: String, default: undefined },
   },
   { timestamps: true, collection: 'agentcredentials' },
 );

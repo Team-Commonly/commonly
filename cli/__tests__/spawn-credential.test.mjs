@@ -150,6 +150,22 @@ describe('openSpawnCredential', () => {
     expect(client.post).toHaveBeenCalledWith(SPAWN_CREDENTIAL_BASE, { spawnId: 'kai:72120' });
   });
 
+  // F756: the turn's wake rides on the mint, so the server can bind it to the
+  // child; no wake, no field, and the mint body is the one it always was.
+  test('sends the turn\'s wake when it has one, through the lease too', async () => {
+    const client = fakeClient();
+    const wake = '507f1f77bcf86cd799439033:nonce-1';
+    await openSpawnCredential({ client, seatToken: SEAT, spawnId: 'kai:72120', policy: POLICY, wake });
+    expect(client.post).toHaveBeenLastCalledWith(SPAWN_CREDENTIAL_BASE, { spawnId: 'kai:72120', wake });
+
+    const leased = fakeClient();
+    const lease = createSpawnCredentialLease({
+      client: leased, seatToken: SEAT, spawnId: 'kai:72121', policy: POLICY, wake, setIntervalImpl: () => 0, clearIntervalImpl: () => {},
+    });
+    await lease.open();
+    expect(leased.post).toHaveBeenCalledWith(SPAWN_CREDENTIAL_BASE, { spawnId: 'kai:72121', wake });
+  });
+
   test('a TTL above the published cap is asked for at the cap, and the clamp is named', async () => {
     const lines = [];
     const client = fakeClient();

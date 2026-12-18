@@ -35,6 +35,7 @@
 import { Types } from 'mongoose';
 import AgentCredential from '../models/AgentCredential';
 import { turnWokenByOwner } from './ownerWokenTurn';
+import { parseWakeReference } from './wakeReferenceService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { hash, randomSecret } = require('../utils/secret') as {
@@ -91,6 +92,9 @@ interface MintSpawnCredentialInput {
   publicSeat?: unknown;
   eventIds?: unknown;
   identity?: { agentName?: unknown; instanceId?: unknown } | null;
+  // F756: the wake reference of the event that started this turn. Kept only
+  // if it parses, and verified on every use, never here.
+  wake?: unknown;
 }
 
 type MintSpawnCredentialResult =
@@ -235,6 +239,9 @@ export async function mintSpawnCredential(
   // F731: a stranger's turn keeps the events that woke it, and its plans may
   // cite only their messages (handBackService).
   const turnEventIds = publicSeat && !ownerWoken ? turnEventIdsFrom(input.eventIds) : null;
+  // F756: the turn's wake, so the calls its tools make with this credential
+  // name the person who woke it, through any adapter, with no header to pass.
+  const wake = parseWakeReference(input.wake);
 
   const token = `cm_agent_${randomSecret(32)}`;
   const now = Date.now();
@@ -255,6 +262,7 @@ export async function mintSpawnCredential(
       ...(ownerWoken ? [OWNER_WOKEN_SCOPE] : []),
     ],
     ...(turnEventIds ? { turnEventIds } : {}),
+    ...(wake ? { turnWake: `${wake.eventId}:${wake.deliveryId}` } : {}),
     expiresAt,
     maxExpiresAt,
   });

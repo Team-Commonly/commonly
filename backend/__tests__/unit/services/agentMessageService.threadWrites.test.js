@@ -170,6 +170,7 @@ describe('the message actor (F655)', () => {
       agentName: 'sprint-review',
       instanceId: 'default',
       answeringMessageId: undefined,
+      wakeMessageId: null,
       authorKind: null,
     });
     expect(PGMessage.create).toHaveBeenCalledWith(
@@ -491,6 +492,24 @@ describe('agent in-thread posts (threadRootId, no reply edge)', () => {
     expect(mockFirstTask).toHaveBeenCalledWith(expect.objectContaining({
       replyToMessageId: null, answeringMessageId: '78385',
     }));
+  });
+
+  // F756: an external runtime's verified wake names who the post acts for,
+  // and nothing else: it is not an answer, so neither answer reader gets it.
+  it('hands wakeMessageId to the actor only, never to the answer write or the first-task check', async () => {
+    await AgentMessageService.postMessage({
+      agentName: 'lee-agent',
+      instanceId: 'default',
+      podId: POD,
+      content: 'On it.',
+      wakeMessageId: '78390',
+    });
+    expect(mockResolveActor).toHaveBeenCalledWith(expect.objectContaining({
+      wakeMessageId: '78390', answeringMessageId: undefined,
+    }));
+    expect(PGMessage.create.mock.calls[0][7]).toBeUndefined();
+    expect(mockFirstTask).toHaveBeenCalledWith(expect.objectContaining({ answeringMessageId: undefined }));
+    expect(JSON.stringify(mockFirstTask.mock.calls[0][0])).not.toContain('78390');
   });
 
   it('a ThreadRootError propagates — never swallowed into the Mongo fallback', async () => {

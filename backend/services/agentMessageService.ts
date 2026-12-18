@@ -266,6 +266,11 @@ interface PostMessageOptions {
   // the native runtime's trigger. Read by the answer rule (agentAnswerService)
   // only. Never stored and never a reply edge, so an answer is not threaded.
   answeringMessageId?: string | null;
+  // Server-set, never model-set (F756): the message that woke an external
+  // runtime's turn, from the wake reference the route verified. It names the
+  // person the post acts for (messageActorService) and nothing else: it isn't
+  // an answer, a reply edge or a thread.
+  wakeMessageId?: string | null;
   // Server-set, never model-set (F578): the person a first-contact run's
   // greeting is for. Handed to the attention writer, never stored, so the
   // greeting's @address opens no needs-you row for them.
@@ -326,6 +331,7 @@ interface PostTargetOptions {
   skipSummaryPersistence?: boolean;
   noOutboundRelay?: boolean;
   answeringMessageId?: string | null;
+  wakeMessageId?: string | null;
   greetedUserId?: string | null;
   // The caller files this post in a thread itself, whatever the post answers:
   // a decision card goes where commonly_request_decision was told to put it.
@@ -1397,6 +1403,7 @@ class AgentMessageService {
       installationConfig = null,
       noOutboundRelay = false,
       answeringMessageId,
+      wakeMessageId = null,
       greetedUserId = null,
       authorKind = null,
       failureNotice = false,
@@ -2054,6 +2061,7 @@ class AgentMessageService {
       threadRootId,
       noOutboundRelay,
       answeringMessageId,
+      wakeMessageId,
       greetedUserId,
       threadIsDeliberate,
       inferAnswerThread,
@@ -2164,6 +2172,7 @@ class AgentMessageService {
       skipSummaryPersistence = false,
       noOutboundRelay = false,
       answeringMessageId,
+      wakeMessageId = null,
       greetedUserId = null,
       threadIsDeliberate = false,
       inferAnswerThread = false,
@@ -2264,12 +2273,13 @@ class AgentMessageService {
         };
         // F655: whose agent this is (by the installation key this post
         // declares) and, for a native run, the person whose claimed message
-        // it answers. The reply edge is the agent's choice, so it is not
+        // it answers; for an external runtime, the person whose message woke
+        // its turn (F756). The reply edge is the agent's choice, so it is not
         // passed. Stored on the row, never sent back out.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         const { resolveMessageActor } = require('./messageActorService');
         const actor = await resolveMessageActor({
-          podId: String(podId), agentUser, agentName, instanceId, answeringMessageId, authorKind,
+          podId: String(podId), agentUser, agentName, instanceId, answeringMessageId, wakeMessageId, authorKind,
         });
         // Only a greeting carries greetedUserId, and only a post with an actor
         // carries one, so every other post keeps the shorter calls below.

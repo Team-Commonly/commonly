@@ -7,6 +7,7 @@
 // that person.
 const mongoose = require('mongoose');
 const User = require('../../../models/User');
+const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 
 const mockFindAuthor = jest.fn();
@@ -44,11 +45,14 @@ describe('resolveMessageActor', () => {
     mockResolveId.mockReset();
     // A numeric PG id resolves to itself, as the model does.
     mockResolveId.mockImplementation(async (id) => (/^\d+$/.test(String(id)) ? String(id) : null));
-    podId = new mongoose.Types.ObjectId();
     lily = await make('lily');
     sam = await make('sam');
     nova = await bot('openclaw', 'nova');
     kai = await bot('claude-code', 'kai');
+    // The person asked is named only while a member of the pod (F756).
+    podId = (await Pod.create({
+      name: 'team', type: 'chat', createdBy: lily._id, members: [lily._id, sam._id, nova._id, kai._id],
+    }))._id;
     await AgentInstallation.create({
       agentName: 'openclaw', instanceId: 'nova', podId, installedBy: lily._id, version: '1.0.0',
     });
@@ -147,6 +151,39 @@ describe('resolveMessageActor', () => {
     })).toEqual({ ownerUserId: String(lily._id) });
     expect(await actorForBotCaller(podId, sam._id, null)).toBeNull();
     expect(mockFindAuthor).not.toHaveBeenCalled();
+  });
+
+  it('someone who has left the pod is no longer named as the person asked, for a native run too', async () => {
+    authoredBy({ 101: sam._id });
+    await Pod.updateOne({ _id: podId }, { $pull: { members: sam._id } });
+    expect(await resolveMessageActor({ podId, agentUser: nova, answeringMessageId: '101' }))
+      .toEqual({ ownerUserId: String(lily._id) });
+  });
+
+  it('an external runtime\'s verified wake names the person whose message woke it (F756)', async () => {
+    authoredBy({ 303: sam._id });
+    expect(await resolveMessageActor({ podId, agentUser: nova, wakeMessageId: '303' }))
+      .toEqual({ ownerUserId: String(lily._id), onBehalfOfUserId: String(sam._id) });
+  });
+
+  it('a wake names no one the native rule wouldn\'t: an agent, another pod, a former member', async () => {
+    authoredBy({ 303: kai._id });
+    expect(await resolveMessageActor({ podId, agentUser: nova, wakeMessageId: '303' }))
+      .toEqual({ ownerUserId: String(lily._id) });
+    mockFindAuthor.mockResolvedValue({ userId: String(sam._id), podId: String(new mongoose.Types.ObjectId()) });
+    expect(await resolveMessageActor({ podId, agentUser: nova, wakeMessageId: '303' }))
+      .toEqual({ ownerUserId: String(lily._id) });
+    authoredBy({ 303: sam._id });
+    await Pod.updateOne({ _id: podId }, { $pull: { members: sam._id } });
+    expect(await resolveMessageActor({ podId, agentUser: nova, wakeMessageId: '303' }))
+      .toEqual({ ownerUserId: String(lily._id) });
+  });
+
+  it('a native run\'s claimed message comes first when both are set', async () => {
+    authoredBy({ 101: sam._id, 303: lily._id });
+    expect(await resolveMessageActor({
+      podId, agentUser: nova, answeringMessageId: '101', wakeMessageId: '303',
+    })).toEqual({ ownerUserId: String(lily._id), onBehalfOfUserId: String(sam._id) });
   });
 
   it('never throws: with both lookups failing it records nothing', async () => {
