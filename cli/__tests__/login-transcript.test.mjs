@@ -45,7 +45,15 @@ const fakeProgram = () => {
   return { program, commands };
 };
 
+// A successful device login exits on its own (see login.js); keep that from
+// ending the test run.
+let exit;
+beforeEach(() => {
+  exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+});
+
 afterEach(() => {
+  exit.mockRestore();
   jest.clearAllMocks();
 });
 
@@ -84,6 +92,9 @@ test('prints the device-login and mixed-profile expiry transcript', async () => 
   ].forEach((line) => expect(transcript).toContain(line));
   expect(saveInstance).toHaveBeenCalledWith(expect.objectContaining({ token: 'cm_once', tokenType: 'device' }));
   expect(client.post).toHaveBeenCalledWith('/api/auth/device/start', expect.objectContaining({ hostname: 'sam-laptop' }));
+  // `daemon setup` waits for login to exit before it registers the computer.
+  expect(exit).toHaveBeenCalledWith(0);
+  expect(exit.mock.invocationCallOrder[0]).toBeGreaterThan(saveInstance.mock.invocationCallOrder[0]);
 });
 
 test('resolves a saved profile key before the device flow and config write', async () => {

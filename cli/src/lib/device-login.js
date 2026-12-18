@@ -89,6 +89,15 @@ export const waitForDeviceAuthorization = async ({
     if (value === 'o') void onOpen(authorizeUrl);
   };
 
+  // Listening for keys attaches a 'data' listener (emitKeypressEvents adds it
+  // with the first keypress listener) and sets stdin flowing. Left that way, a
+  // terminal's stdin keeps the process alive after approval, so `login` never
+  // exits and `daemon setup`, which waits on it, never reaches register. The
+  // finally block hands stdin back as it found it. (emitKeypressEvents marks
+  // the stream and won't attach again, so a second wait in the same process
+  // would get no keys; login waits once per process.)
+  const dataListenersBefore = typeof stdin?.listeners === 'function' ? stdin.listeners('data') : [];
+  const wasFlowing = stdin?.readableFlowing === true;
   if (stdin?.on) {
     emitKeypressEvents(stdin);
     if (isTty) stdin.setRawMode(true);
@@ -122,5 +131,11 @@ export const waitForDeviceAuthorization = async ({
   } finally {
     if (stdin?.removeListener) stdin.removeListener('keypress', onKeypress);
     if (isTty) stdin.setRawMode(false);
+    if (typeof stdin?.listeners === 'function' && stdin?.removeListener) {
+      for (const listener of stdin.listeners('data')) {
+        if (!dataListenersBefore.includes(listener)) stdin.removeListener('data', listener);
+      }
+    }
+    if (!wasFlowing && typeof stdin?.pause === 'function') stdin.pause();
   }
 };
