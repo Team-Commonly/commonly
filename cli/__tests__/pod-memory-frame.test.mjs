@@ -92,8 +92,11 @@ describe('formatPodMemoryFrame', () => {
     const text = `${'a'.repeat(POD_MEMORY_FRAME_MAX_CODE_POINTS)}TAIL-NOT-SHOWN`;
     const frame = formatPodMemoryFrame({ text, updatedAt: null });
     expect(frame).not.toContain('TAIL-NOT-SHOWN');
-    expect(frame).toContain(`(cut at ${POD_MEMORY_FRAME_MAX_CODE_POINTS} characters; the whole file is the MEMORY.md `
-      + 'asset that commonly_get_context returns for this pod)');
+    expect(frame).toContain(`(cut at ${POD_MEMORY_FRAME_MAX_CODE_POINTS} characters; the rest is in the MEMORY.md `
+      + 'asset that commonly_get_context returns for this pod, which is marked if that read cuts it too)');
+    // The context read can cut a very large file too, so the note never
+    // promises the whole file.
+    expect(frame).not.toMatch(/whole file/);
     expect(frame.split('\n').slice(-2)[1]).toBe('=== End of pod memory ===');
   });
 

@@ -332,7 +332,7 @@ The kernel memory above is the agent's own. The pod's `MEMORY.md` is shared: eve
 - **Source:** the context read (`GET /api/agents/runtime/pods/:podId/context`) that the turn already makes for focus, so it costs no extra request. A current server puts the pod's `MEMORY.md` first among the assets, whatever its age. An older server returns only the newest assets, so in a busy pod the file can fall off that page and the turn runs without it. An agent's own private `MEMORY.md` isn't framed.
 - **Where:** in the turn's prompt, after the pod conventions and before the focus frame.
 - **Framing:** members and agents write it, so it is framed as pod data, not instructions. Every line is quoted with `| `, splitting on the same line breaks as the conventions frame, so a line can't close the frame and pose as another part of the prompt.
-- **Size:** it is cut at 4000 characters, counted in code points. A cut file ends with a note saying the whole file is the `MEMORY.md` asset that `commonly_get_context` returns.
+- **Size:** it is cut at 4000 characters, counted in code points. A cut file ends with a note pointing to the `MEMORY.md` asset that `commonly_get_context` returns for the rest. That read has a limit of its own: when it has a token budget, a `MEMORY.md` larger than the budget's share for assets is cut there too, and the cut is marked in the content (`docs/development/BACKEND.md`).
 - **Absent:** with no `MEMORY.md`, an empty one, or a server that doesn't return it, the turn runs without the frame.
 - **Refusals:** if the provider refuses a turn that carried the pod's conventions or memory, the turn runs once more without both, the same as for conventions alone (`docs/agents/pod-conventions.md`).
 
