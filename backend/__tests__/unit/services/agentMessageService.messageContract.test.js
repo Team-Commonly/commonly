@@ -98,6 +98,10 @@ const mockFirstTask = jest.fn();
 jest.mock('../../../services/starterTaskService', () => ({
   completeFirstTaskOnAnswer: (...args) => mockFirstTask(...args),
 }));
+const mockFirstJob = jest.fn();
+jest.mock('../../../services/firstJobService', () => ({
+  offerFirstJobOnAnswer: (...args) => mockFirstJob(...args),
+}));
 
 const POD = '6a0da39bae757028b39f87a6';
 let emitted;
@@ -146,6 +150,21 @@ describe('message contract on an agent post', () => {
 
   // F730: an identity this post creates is labelled with the pod it posts
   // into in view, so a same-labelled agent already there tells them apart.
+  // F779: an answer may lead Scout to offer the person's first daily job; a
+  // post that says it isn't the answer can't.
+  it('offers a first daily job after an answer, not after progress or an FYI', async () => {
+    await post({ answeringMessageId: '57590' });
+    expect(mockFirstJob).toHaveBeenCalledWith(expect.objectContaining({
+      podId: POD, agentName: 'sprint-review', instanceId: 'default', answeringMessageId: '57590', content: 'Fixed the redirect.',
+    }));
+    mockFirstJob.mockClear();
+    await post({ answeringMessageId: '57590', kind: 'progress' });
+    await post({ answeringMessageId: '57590', kind: 'fyi' });
+    expect(mockFirstJob).not.toHaveBeenCalled();
+    await post({ answeringMessageId: '57590', kind: 'result' });
+    expect(mockFirstJob).toHaveBeenCalledTimes(1);
+  });
+
   it('names the pod it posts into when it looks up or creates the identity', async () => {
     await post();
     expect(AgentIdentityService.getOrCreateAgentUser).toHaveBeenCalledWith(

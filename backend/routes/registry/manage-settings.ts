@@ -362,12 +362,14 @@ router.put('/agents/:name/manage-settings/pods/:podId/schedule', settingsRateLim
     if (body.enabled && !(await Pod.exists({ _id: installation.podId, members: userId }))) {
       return res.status(403).json({ code: 'not_pod_member', error: 'Join this pod to schedule an agent in it' });
     }
-    if (!takesSchedule({ ...installation.toObject(), config })) {
+    // A stop only ever saves spend, so it is taken on any agent: a hosted
+    // agent's daily job (isHostedDailyJob) is stopped here, never started.
+    const stopping = onlyStopping || isBareStop(body);
+    if (!stopping && !takesSchedule({ ...installation.toObject(), config })) {
       return res.status(400).json({ code: 'schedule_byo_only', error: 'A schedule is for an agent you run yourself' });
     }
     // Field by field, so a save can't overwrite the dispatcher's claim on the day.
     const { enabled, time, timezone, prompt } = body;
-    const stopping = onlyStopping || isBareStop(body);
     const fields = stopping ? { enabled } : { enabled, time, timezone, prompt: prompt.trim() };
     const saved = await AgentInstallation.findOneAndUpdate(
       // A reinstall can clear the schedule after the read, and a stop on its own

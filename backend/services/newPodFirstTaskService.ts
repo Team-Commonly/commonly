@@ -28,7 +28,8 @@ const repoFromMessage = (content: string): ProjectRepo | null => {
   return { owner, repo };
 };
 
-const taskText = (value: string): string => value
+/** Outside or typed text made safe to quote in a post Scout writes: one line, no mentions, 150 characters. */
+export const proposalText = (value: string): string => value
   .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
   // Outside issue titles are data. Do not let them become mention or file
   // directives when Scout posts the proposal into a pod.
@@ -37,10 +38,11 @@ const taskText = (value: string): string => value
   .replace(/\s+/g, ' ')
   .trim()
   .slice(0, 150);
+const taskText = proposalText;
 
 // The first message can be a greeting, acknowledgement, or a message for a
 // different agent. Spend Scout's one-shot only on an answer to its question.
-const workflowFromMessage = (content: string): boolean => {
+export const workflowFromMessage = (content: string): boolean => {
   const words = content.toLowerCase().match(/[a-z]+/g) || [];
   const verb = /\b(review|triage|plan|track|ship|publish|write|draft|summarize|organize|manage|check|monitor|send|prepare|update|handle|process|prioritize|schedule|collect|respond|follow up|build|deploy|fix|test|report)\b/i;
   const frequency = /\b(daily|weekly|monthly|each|every|morning|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i;

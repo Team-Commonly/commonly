@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import V2DailySchedule, { formatScheduleTime, formatTimeZone } from '../components/V2DailySchedule';
+import V2DailySchedule, { formatScheduleTime, formatTimeZone, targetForStart } from '../components/V2DailySchedule';
 import { i18nReady } from '../../i18n';
 
 beforeAll(async () => { await i18nReady; });
@@ -86,4 +86,44 @@ test('the zone reads in words, and an unknown zone falls back to its name', () =
 test('the time reads in the viewer\'s clock style', () => {
   expect(formatScheduleTime('09:00', 'en')).toBe('9:00 AM');
   expect(formatScheduleTime('09:00', 'zh-CN')).toMatch(/9:00/);
+});
+
+// F779: Scout's offer of a hosted agent's daily job. Commonly pays for those
+// runs, so the owner can turn one off here but never start or replace one.
+const hostedTarget = { agentName: 'helper', instanceId: 'default', displayName: 'Helper', hosted: true };
+
+test("a hosted agent's daily job shows as on, and once turned off offers nothing to start", async () => {
+  const put = jest.fn(() => Promise.resolve({ settings: { schedule: { enabled: false, prompt: 'Triage' } } }));
+  const { container } = render(<V2DailySchedule
+    api={apiWith({ enabled: true, time: '22:05', timezone: 'UTC', prompt: 'Triage', nextRun: 'tomorrow' }, put)}
+    podId="pod-1" prompt="Triage" target={hostedTarget} />);
+  expect(await screen.findByTestId('daily-schedule-on')).toHaveTextContent(/^Helper runs this every day at 10:05 PM/);
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off the daily run' }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith(
+    '/api/registry/agents/helper/manage-settings/pods/pod-1/schedule?instanceId=default', { enabled: false },
+  ));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  expect(screen.queryByTestId('daily-schedule-start')).not.toBeInTheDocument();
+});
+
+test('a hosted agent with no job on, or another job, offers nothing', async () => {
+  const { container, rerender } = render(<V2DailySchedule api={apiWith(null)} podId="pod-1" prompt="Triage" target={hostedTarget} />);
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  rerender(<V2DailySchedule api={apiWith({ enabled: true, time: '09:00', timezone: 'UTC', prompt: 'Other' })}
+    podId="pod-1" prompt="Triage" target={{ ...hostedTarget, agentName: 'helper-2' }} />);
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
+
+test('a start names its agent: the owner\'s own row, hosted or not; with none, the default target', () => {
+  const agents = [
+    { agentName: 'helper', instanceId: 'default', displayName: 'Helper', isOwner: true, hosted: true },
+    { agentName: 'shared', instanceId: 'default', displayName: 'Shared', isOwner: false },
+  ];
+  expect(targetForStart({ agentName: 'helper', instanceId: 'default' }, agents, target)).toEqual(hostedTarget);
+  expect(targetForStart({ agentName: 'helper' }, agents, target)).toEqual(hostedTarget);
+  // Named, but not here or not theirs: nothing, never another agent.
+  expect(targetForStart({ agentName: 'gone' }, agents, target)).toBeUndefined();
+  expect(targetForStart({ agentName: 'shared' }, agents, target)).toBeUndefined();
+  expect(targetForStart({}, agents, target)).toBe(target);
+  expect(targetForStart({}, agents, null)).toBeNull();
 });

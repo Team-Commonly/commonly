@@ -13,6 +13,7 @@ const SystemSetting = require('../../../models/SystemSetting');
 const AttentionItem = require('../../../models/AttentionItem');
 const NeedsYouEmail = require('../../../models/NeedsYouEmail');
 const Pod = require('../../../models/Pod');
+const { AgentInstallation } = require('../../../models/AgentRegistry');
 const {
   setupMongoDb,
   closeMongoDb,
@@ -123,6 +124,37 @@ describe('digestEmailService', () => {
     expect(freshUser.emailPreferences.dailyDigest).toBe(true);
     expect(freshUser.digestUnsubscribeToken).toMatch(/^[a-f0-9]{48}$/);
     expect(freshUser.lastDigestSent).toBeInstanceOf(Date);
+  });
+
+  // F779: a person whose hosted agent runs a daily job for them can stop it
+  // from the email, in one click.
+  it('names the daily job and links its stop while the job is on, and not once it is off', async () => {
+    const user = await createUser();
+    const job = await AgentInstallation.create({
+      agentName: 'helper', instanceId: 'default', podId: user._id, version: '1', installedBy: user._id, status: 'active',
+      config: new Map([
+        ['runtime', { runtimeType: 'hosted' }],
+        ['hosted', { engine: 'native', provisionedAt: new Date() }],
+        ['schedule', {
+          enabled: true, time: '07:47', timezone: 'UTC', firstJob: true,
+          prompt: 'Every morning, summarize the new <b>issues</b>',
+        }],
+      ]),
+    });
+    await digestEmailService.sendDigestEmails([runEntry(await createDigest(user))]);
+    const { textBody, htmlBody } = mockSendEmail.mock.calls[0][0];
+    const token = (await User.findById(user._id).select('+digestUnsubscribeToken')).digestUnsubscribeToken;
+    const stopUrl = `https://api.commonly.me/api/email/daily-job/stop/${token}`;
+    expect(textBody).toContain('Your agent does one job for you each day: "Every morning, summarize the new <b>issues</b>".');
+    expect(textBody).toContain(`Stop it: ${stopUrl}`);
+    expect(htmlBody).toContain(`href="${stopUrl}"`);
+    expect(htmlBody).toContain('summarize the new &lt;b&gt;issues&lt;/b&gt;');
+
+    await AgentInstallation.updateOne({ _id: job._id }, { $set: { 'config.schedule.enabled': false } });
+    mockSendEmail.mockClear();
+    await digestEmailService.sendDigestEmails([runEntry(await createDigest(user))]);
+    expect(mockSendEmail.mock.calls[0][0].textBody).not.toContain('daily-job');
+    expect(mockSendEmail.mock.calls[0][0].htmlBody).not.toContain('daily-job');
   });
 
   // F519: the app link carries the digest's return tag, and the send is noted
