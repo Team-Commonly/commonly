@@ -634,6 +634,9 @@ export const createDaemonSupervisor = ({
       machineId: record.machineId,
       podId: row.podIds?.[0] || null,
       adapter,
+      // A fresh key answers any refresh directive the row carries (F782: a
+      // move sets one), so the next tick doesn't rotate it again.
+      ...(row.reconnectRequestedAt ? { reconnectRequestAppliedAt: row.reconnectRequestedAt } : {}),
       ...(recordEnvironment ? { environment: recordEnvironment } : {}),
       ...(recordEnvironment ? (() => {
         const workspacePath = workspacePathFor(recordEnvironment);

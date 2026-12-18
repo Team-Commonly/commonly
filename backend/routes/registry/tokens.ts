@@ -1,4 +1,5 @@
 import { isAccountDeleting } from '../../services/accountDeletionState';
+import type { RuntimeRevokedReason } from '../../services/runtimeRevokeReasons';
 // Token issuance + scope helpers — extracted from registry.js (GH#112)
 const AgentIdentityService = require('../../services/agentIdentityService');
 const {
@@ -41,6 +42,17 @@ type RuntimeTokenOwner = {
   installation?: any;
 };
 
+/**
+ * F782: why a whole-identity revoke happens, when it should say so. A reason
+ * is written on every runtime ledger row the revoke turns off. `tombstoneOwner`
+ * also gives each key that had no ledger row a revoked one carrying the
+ * reason, so a legacy key answers with the reason too instead of "invalid".
+ */
+type RuntimeRevokeOptions = {
+  reason?: RuntimeRevokedReason | null;
+  tombstoneOwner?: unknown;
+};
+
 const normalizeRuntimeIdentity = (agentName: any, instanceId: any) => ({
   agentName: String(agentName || '').trim().toLowerCase(),
   instanceId: String(instanceId || 'default').trim().toLowerCase() || 'default',
@@ -59,13 +71,14 @@ const RUNTIME_INSTALLATION_COLLATION = { locale: 'en', strength: 2 };
 export const revokeRuntimeCredentials = async (
   hashes: string[],
   extraFilter: Record<string, unknown> = {},
+  reason: RuntimeRevokedReason | null = null,
 ) => {
   if (!hashes.length) return { modifiedCount: 0 };
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AgentCredential = require('../../models/AgentCredential');
   return AgentCredential.updateMany(
     { tokenHash: { $in: hashes }, kind: 'runtime', status: 'active', ...extraFilter },
-    { $set: { status: 'revoked', revokedAt: new Date() } },
+    { $set: { status: 'revoked', revokedAt: new Date(), ...(reason ? { revokedReason: reason } : {}) } },
   );
 };
 
@@ -82,9 +95,14 @@ export const revokeRuntimeCredentials = async (
  * where a mismatch would leave a copy behind, and a hash names one token.
  * The caller decides who may revoke; this only makes the revoke total.
  */
-export const revokeRuntimeTokenEverywhere = async (tokenHash: string): Promise<void> => {
+export const revokeRuntimeTokenEverywhere = async (
+  tokenHash: string,
+  // The reason its ledger row records, when this write is the one that ends
+  // it (a row backfilled since the caller's own reason-bearing write).
+  reason: RuntimeRevokedReason | null = null,
+): Promise<void> => {
   if (!tokenHash) return;
-  await revokeRuntimeCredentials([tokenHash]);
+  await revokeRuntimeCredentials([tokenHash], {}, reason);
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -130,27 +148,70 @@ const getRuntimeTokenHashesForAgent = async ({
 };
 
 /**
+ * A key with no ledger row (minted before the ledger) would answer "invalid"
+ * once its embedded copies are cleared. A revoked row carrying the reason
+ * makes it answer with the reason instead. Upserted on the unique hash, so a
+ * row that appeared meanwhile is left as it is. Only with both a reason and
+ * an owner to record it under.
+ */
+const tombstoneUnledgeredKeys = async (
+  hashes: string[],
+  { reason = null, tombstoneOwner = null }: RuntimeRevokeOptions,
+  agentUserId: unknown,
+): Promise<void> => {
+  if (!reason || !tombstoneOwner || !hashes.length) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  const ledgered = new Set((await AgentCredential.find({ tokenHash: { $in: hashes } })
+    .select('tokenHash').lean()).map((row: { tokenHash: string }) => row.tokenHash));
+  const now = new Date();
+  await Promise.all(hashes.filter((tokenHash) => !ledgered.has(tokenHash)).map((tokenHash) => (
+    AgentCredential.updateOne(
+      { tokenHash },
+      {
+        $setOnInsert: {
+          kind: 'runtime',
+          ownerUserId: tombstoneOwner,
+          agentUserId: agentUserId || null,
+          label: 'Runtime token',
+          status: 'revoked',
+          revokedAt: now,
+          revokedReason: reason,
+        },
+      },
+      { upsert: true },
+    )
+  )));
+};
+
+/**
  * Revoke runtime credentials and clear both legacy token stores for one
  * identity. Call this immediately before minting a replacement token.
  */
-const revokeRuntimeTokensForAgent = async (owner: RuntimeTokenOwner): Promise<string[]> => {
+const revokeRuntimeTokensForAgent = async (
+  owner: RuntimeTokenOwner,
+  { reason = null, tombstoneOwner = null }: RuntimeRevokeOptions = {},
+): Promise<string[]> => {
   const identity = normalizeRuntimeIdentity(owner.agentName, owner.instanceId);
   const hashes = await getRuntimeTokenHashesForAgent(owner);
+  const reasonSet = reason ? { revokedReason: reason } : {};
 
   if (hashes.length) {
-    await revokeRuntimeCredentials(hashes);
+    await revokeRuntimeCredentials(hashes, {}, reason);
   }
 
   // Spawn children live only in the credential ledger, not in either embedded
   // token array. Revoke them with the identity's parent tokens as well.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
   if (owner.agentUser?._id) {
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const AgentCredential = require('../../models/AgentCredential');
     await AgentCredential.updateMany(
       { agentUserId: owner.agentUser._id, kind: 'runtime', status: 'active' },
-      { $set: { status: 'revoked', revokedAt: new Date() } },
+      { $set: { status: 'revoked', revokedAt: new Date(), ...reasonSet } },
     );
   }
+
+  await tombstoneUnledgeredKeys(hashes, { reason, tombstoneOwner }, owner.agentUser?._id || null);
 
   if (Array.isArray(owner.agentUser?.agentRuntimeTokens) && owner.agentUser.agentRuntimeTokens.length) {
     owner.agentUser.agentRuntimeTokens = [];
@@ -179,7 +240,7 @@ const revokeRuntimeTokensForAgent = async (owner: RuntimeTokenOwner): Promise<st
   return hashes;
 };
 
-type RuntimeTokensRead = { hashes: string[]; ledgerIds: unknown[] };
+type RuntimeTokensRead = { hashes: string[]; ledgerIds: unknown[]; agentUserId?: unknown };
 
 /**
  * What a rotation may end: the keys there are when it reads, before its
@@ -222,17 +283,25 @@ const readRuntimeTokens = async (owner: RuntimeTokenOwner): Promise<RuntimeToken
 const revokeRuntimeTokensRead = async (
   owner: RuntimeTokenOwner,
   read: RuntimeTokensRead,
+  { reason = null, tombstoneOwner = null }: RuntimeRevokeOptions = {},
 ): Promise<{ agentUser: any; installation: any }> => {
+  // With a reason, the ledger rows say why before the copies go, so a key's
+  // next request is answered with that reason, never as merely invalid.
+  if (reason) await revokeRuntimeCredentials(read.hashes, {}, reason);
+  await tombstoneUnledgeredKeys(read.hashes, { reason, tombstoneOwner }, owner.agentUser?._id || read.agentUserId);
+  // With the reason again: an existing-key request can backfill an active
+  // ledger row for a pre-ledger key after the writes above looked for one,
+  // and that row is ended here, so it must say why too.
   for (const tokenHash of read.hashes) {
     // eslint-disable-next-line no-await-in-loop
-    await revokeRuntimeTokenEverywhere(tokenHash);
+    await revokeRuntimeTokenEverywhere(tokenHash, reason);
   }
   if (read.ledgerIds.length) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const AgentCredential = require('../../models/AgentCredential');
     await AgentCredential.updateMany(
       { _id: { $in: read.ledgerIds }, status: 'active' },
-      { $set: { status: 'revoked', revokedAt: new Date() } },
+      { $set: { status: 'revoked', revokedAt: new Date(), ...(reason ? { revokedReason: reason } : {}) } },
     );
   }
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -296,12 +365,20 @@ type IdentityTokensRead = {
  * revoke waits after the check. A user token authenticates by its digest
  * alone, so the digest read is the one to end.
  */
-export const readIdentityTokens = async (agentName: string, instanceId: string): Promise<IdentityTokensRead> => {
+export const readIdentityTokens = async (
+  agentName: string,
+  instanceId: string,
+  // A caller that already holds the agent's User row names it, rather than
+  // have it found again by the username the identity would be given.
+  { agentUserId = null }: { agentUserId?: unknown } = {},
+): Promise<IdentityTokensRead> => {
   const resolvedType = AgentIdentityService.resolveAgentType(agentName);
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const User = require('../../models/User');
   const username = AgentIdentityService.buildAgentUsername(resolvedType, instanceId);
-  const agentUser = await User.findOne({ username, isBot: true }).select('+apiTokenHash');
+  const agentUser = agentUserId
+    ? await User.findById(agentUserId).select('+apiTokenHash')
+    : await User.findOne({ username, isBot: true }).select('+apiTokenHash');
   const hashes = new Set<string>();
   const ledgerIds = new Map<string, unknown>();
   for (const name of identityNames(agentName)) {
@@ -317,9 +394,20 @@ export const readIdentityTokens = async (agentName: string, instanceId: string):
   };
 };
 
-/** Ends exactly the keys readIdentityTokens saw, wherever they authenticate. */
-export const revokeIdentityTokensRead = async (read: IdentityTokensRead): Promise<void> => {
-  await revokeRuntimeTokensRead({ agentUser: null, agentName: '', instanceId: '' }, read.runtime);
+/**
+ * Ends exactly the keys readIdentityTokens saw, wherever they authenticate.
+ * With a reason (and an owner for keys the ledger never recorded), each of
+ * them is answered with that reason from then on.
+ */
+export const revokeIdentityTokensRead = async (
+  read: IdentityTokensRead,
+  options: RuntimeRevokeOptions = {},
+): Promise<void> => {
+  await revokeRuntimeTokensRead(
+    { agentUser: null, agentName: '', instanceId: '' },
+    { ...read.runtime, agentUserId: read.agentUserId },
+    options,
+  );
   if (read.agentUserId && read.userTokenHash) {
     await revokeAgentUserToken(read.agentUserId, { tokenHash: read.userTokenHash });
   }
@@ -461,6 +549,108 @@ const runsInProcess = async (agentUser: any, installation: any): Promise<boolean
   }, { collation: RUNTIME_INSTALLATION_COLLATION }));
 };
 
+/**
+ * F782: refused while a move holds the agent. A move retires the old seat
+ * before the new one may hold a key, so between its claim and its end only the
+ * move itself mints (`issuer.moveSeq`). Answered as 409 `agent_moving`.
+ */
+class AgentMovingTokenRefused extends Error {
+  code = 'agent_moving';
+
+  status = 409;
+
+  constructor() {
+    super('This agent is being moved to another computer. Try again in a minute.');
+    this.name = 'AgentMovingTokenRefused';
+  }
+}
+
+type AgentMoveFence = { seq?: number; until?: Date | string | null } | null | undefined;
+
+const readAgentMove = async (agentUserId: unknown): Promise<AgentMoveFence> => {
+  if (!agentUserId) return null;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  const row = await User.findById(agentUserId).select('+agentMove').lean();
+  return row?.agentMove || null;
+};
+
+const moveSeqOf = (move: AgentMoveFence): number => Number(move?.seq || 0);
+
+/**
+ * A move other than this issuer's own holds the agent right now. An issuer
+ * that names its own move (`moveSeq`) mints only while that move is still the
+ * stored one, whatever the deadline says: once its hold lapsed and another
+ * move came and went (whose ended hold has no deadline), the agent's seat is
+ * that move's, not this one's.
+ */
+const moveHoldsAgent = (move: AgentMoveFence, issuer: any): boolean => {
+  if (issuer?.moveSeq != null) return issuer.moveSeq !== moveSeqOf(move);
+  return Boolean(move?.until && new Date(move.until).getTime() > Date.now());
+};
+
+/**
+ * F782: a forced rotation (the page's runtime-tokens route, a provision)
+ * revokes before it mints. While a move holds the agent the key there is the
+ * move's, so the rotation is refused before it ends anything, not only at its
+ * mint. Called after the rotation reads the keys it would end. A move holding
+ * the agent here refuses it, and one that claims after the read mints a key
+ * the read doesn't have. A move whose hold ended between the read and this
+ * check isn't refused: the rotation then ends the key that move made, as a
+ * rotation started just after the move would, and returns its own.
+ */
+const refuseWhileMoving = async (agentUserId: unknown): Promise<void> => {
+  if (moveHoldsAgent(await readAgentMove(agentUserId), null)) throw new AgentMovingTokenRefused();
+};
+
+/** A key's copy is still on a bot User or an installation, as read now. */
+const runtimeKeyStillStored = async (tokenHash: string): Promise<boolean> => {
+  if (!tokenHash) return false;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const User = require('../../models/User');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { AgentInstallation } = require('../../models/AgentRegistry');
+  if (await User.exists({ 'agentRuntimeTokens.tokenHash': tokenHash })) return true;
+  return Boolean(await AgentInstallation.exists({ 'runtimeTokens.tokenHash': tokenHash }));
+};
+
+/**
+ * F782: a key that still authenticates, as read now. A revoke ends the
+ * ledger row before it pulls the stored copies, so a copy alone isn't enough:
+ * a ledger row for the hash that is no longer active means the key is dead.
+ * A legacy key with no ledger row is judged by its copy alone.
+ */
+const runtimeKeyLive = async (tokenHash: string): Promise<boolean> => {
+  if (!await runtimeKeyStillStored(tokenHash)) return false;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../../models/AgentCredential');
+  return !(await AgentCredential.exists({ tokenHash, status: { $ne: 'active' } }));
+};
+
+/**
+ * F782: a key the caller read ended before it was answered, by something
+ * other than a move holding the agent (a rotation, a revoke). Nothing was
+ * written; a retry reads the agent as it is now.
+ */
+class RuntimeKeyEndedRefused extends Error {
+  code = 'token_changed';
+
+  status = 409;
+
+  constructor() {
+    super('The agent\'s key was ended while this request read it, so nothing was changed. Try again.');
+    this.name = 'RuntimeKeyEndedRefused';
+  }
+}
+
+/** The refusal for a key that ended under a caller: a move's, while one holds the agent. */
+const keyEndedRefusal = async (agentUserId: unknown, issuer: any = null): Promise<Error> => {
+  // A move's or a daemon's own mint (it names its hold) keeps the move answer.
+  if (issuer?.moveSeq != null) return new AgentMovingTokenRefused();
+  const move = await readAgentMove(agentUserId).catch(() => null);
+  return moveHoldsAgent(move, null) ? new AgentMovingTokenRefused() : new RuntimeKeyEndedRefused();
+};
+
 const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installation: any = null, issuer: any = null) => {
   const ownerId = issuer?.ownerUserId || installation?.installedBy;
   const refuseDeletingOwner = async (tokenHash?: string, mintedHere = false) => {
@@ -483,6 +673,11 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
   };
   await refuseDeletingOwner();
   if (await runsInProcess(agentUser, installation)) throw new InProcessAgentTokenRefused();
+  // F782: read before the token exists, and again once it is stored below.
+  // Before the existing-key answer too: while a move holds the agent, the key
+  // there is one the move is about to end, so no caller is told to use it.
+  const moveBefore = await readAgentMove(agentUser?._id);
+  if (moveHoldsAgent(moveBefore, issuer)) throw new AgentMovingTokenRefused();
   // Check if agent already has a runtime token (reuse existing)
   // A legacy key can also sit on another installation of the same identity.
   // Minting beside it would leave two live keys, so it counts as existing and
@@ -535,6 +730,13 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
       ).catch((err: Error) => console.warn('Credential backfill failed:', err.message));
     }
     await refuseDeletingOwner(existingToken.tokenHash);
+    // F782: the key was read from documents loaded before the fence above. A
+    // move that ran to the end in between (its hold over, so the fence passed)
+    // has ended it, and a caller told to reuse it would hold a dead key. Ask
+    // again of current storage, and of the ledger: a revoke ends the ledger
+    // row before it pulls the copies. Ended, the caller retries: `agent_moving`
+    // while a move holds the agent, otherwise `token_changed`.
+    if (!await runtimeKeyLive(existingToken.tokenHash)) throw await keyEndedRefusal(agentUser?._id, issuer);
     return {
       existing: true,
       label: existingToken.label,
@@ -571,39 +773,72 @@ const issueRuntimeTokenForAgent = async (agentUser: any, label: any, installatio
     });
   }
 
-  // Store on User model (primary - shared across pods)
-  agentUser.agentRuntimeTokens = agentUser.agentRuntimeTokens || [];
-  agentUser.agentRuntimeTokens.push(tokenRecord);
-  await agentUser.save();
+  // From the ledger row on, a step that fails ends this key by its own hash
+  // before the error goes on: the caller never gets it, so a key left stored
+  // would answer "a key exists" to the owner's next request (F782). The
+  // refusals below end it themselves; ending it again is a no-op.
+  try {
+    // Store on User model (primary - shared across pods)
+    agentUser.agentRuntimeTokens = agentUser.agentRuntimeTokens || [];
+    agentUser.agentRuntimeTokens.push(tokenRecord);
+    await agentUser.save();
 
-  // Also store on installation for backward compatibility
-  if (installation) {
-    installation.runtimeTokens = installation.runtimeTokens || [];
-    installation.runtimeTokens.push(tokenRecord);
-    await installation.save();
-  }
+    // Also store on installation for backward compatibility
+    if (installation) {
+      installation.runtimeTokens = installation.runtimeTokens || [];
+      installation.runtimeTokens.push(tokenRecord);
+      await installation.save();
+    }
 
-  // The check above runs before the token exists. A migration can mark the
-  // identity in-process while this mint is still saving, and its revoke may
-  // run before the save lands. Re-check now the token is
-  // stored: if the identity went in-process meanwhile, take the token back
-  // and refuse. A save that landed before the migration's revoke is caught
-  // by that revoke, so no ordering leaves a live token.
-  if (await runsInProcess(agentUser, installation)) {
+    // The check above runs before the token exists. A migration can mark the
+    // identity in-process while this mint is still saving, and its revoke may
+    // run before the save lands. Re-check now the token is
+    // stored: if the identity went in-process meanwhile, take the token back
+    // and refuse. A save that landed before the migration's revoke is caught
+    // by that revoke, so no ordering leaves a live token.
+    if (await runsInProcess(agentUser, installation)) {
+      await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
+      throw new InProcessAgentTokenRefused();
+    }
+    // The same for the caller's own rule for who may hold a key (an installer,
+    // the bound computer's owner), read again now the key is stored. A handover
+    // can move the agent between the caller's check and this write; its last
+    // step revokes the old owner's keys, so a key stored before that step is
+    // caught there and one stored after it is caught here.
+    if (issuer?.stillAuthorized
+      && !(await recheck(issuer.stillAuthorized, () => revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)))) {
+      throw new MintAuthorityLost();
+    }
+
+    // F782, the same shape: a move that started while this mint was saving
+    // (its seq moved on, and it isn't this issuer's own) may have revoked
+    // before the save landed, so take the token back. A save that landed
+    // before the move's revoke is caught by that revoke.
+    // A read that fails here undoes the key, as the owner re-check above does:
+    // a key is never left standing on a check that didn't answer.
+    let moveAfter: AgentMoveFence;
+    try {
+      moveAfter = await readAgentMove(agentUser?._id);
+  } catch (error) {
     await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash);
-    throw new InProcessAgentTokenRefused();
+    throw error;
   }
-  // The same for the caller's own rule for who may hold a key (an installer,
-  // the bound computer's owner), read again now the key is stored. A handover
-  // can move the agent between the caller's check and this write; its last
-  // step revokes the old owner's keys, so a key stored before that step is
-  // caught there and one stored after it is caught here.
-  if (issuer?.stillAuthorized
-    && !(await recheck(issuer.stillAuthorized, () => revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)))) {
-    throw new MintAuthorityLost();
+  if (moveHoldsAgent(moveAfter, issuer)
+      || (moveSeqOf(moveAfter) !== moveSeqOf(moveBefore) && issuer?.moveSeq !== moveSeqOf(moveAfter))) {
+    // The refusal first: a first revoke that throws doesn't replace it. The
+    // catch below tries the revoke again and logs a second failure, and the
+    // caller hears the move either way.
+    const refusal = new AgentMovingTokenRefused();
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash).catch(() => {});
+    throw refusal;
   }
 
   await refuseDeletingOwner(tokenRecord.tokenHash, true);
+  } catch (error) {
+    await revokeRuntimeTokenEverywhere(tokenRecord.tokenHash)
+      .catch((undo: Error) => console.warn('Ending an unreturned runtime key failed:', undo.message));
+    throw error;
+  }
   return {
     token: rawToken,
     label: label || 'Runtime token',
@@ -826,6 +1061,10 @@ module.exports = {
   InProcessAgentTokenRefused,
   MintAuthorityLost,
   TokenChangedDuringWrite,
+  AgentMovingTokenRefused,
+  RuntimeKeyEndedRefused,
+  refuseWhileMoving,
+  runtimeKeyLive,
   runsInProcess,
   issueRuntimeTokenForInstallation,
   issueUserTokenForInstallation,

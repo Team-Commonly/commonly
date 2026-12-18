@@ -184,6 +184,11 @@ export interface IUser extends Document {
   // lastTurn but not this, so the owner's signed-out row still sees the agent
   // came back (agentDownNoticeService.sweepAgentDownRows).
   lastCompletedTurnAt?: Date | null;
+  // F782: the last move of this agent to another seat. `seq` fences two moves
+  // against each other; while `until` is in the future a move is retiring the
+  // old seat, and nothing else may adopt the agent or mint it a key. Kept out of
+  // botMetadata, which many reads send whole; select: false.
+  agentMove?: { seq: number; until: Date | null; at?: Date | null; to?: 'machine' | 'new' | null } | null;
   isBot: boolean;
   botType: BotType;
   botMetadata: {
@@ -470,6 +475,17 @@ const userSchema = new Schema<IUser>({
   // lastTurn but not this. Read only by the sweep that closes an owner's
   // signed-out row.
   lastCompletedTurnAt: { type: Date, default: undefined, select: false },
+  // F782 (services/agentMoveService.ts). Out of botMetadata, select: false.
+  agentMove: {
+    type: new Schema({
+      seq: { type: Number, required: true },
+      until: { type: Date, default: null },
+      at: { type: Date, default: null },
+      to: { type: String, enum: ['machine', 'new', null], default: null },
+    }, { _id: false }),
+    default: undefined,
+    select: false,
+  },
   isBot: { type: Boolean, default: false },
   botType: {
     type: String,

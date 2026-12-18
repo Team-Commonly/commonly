@@ -83,6 +83,10 @@ const mockIssueUser = jest.fn().mockResolvedValue({ token: 'cm_user_existing', s
 jest.mock('../../../routes/registry/tokens', () => ({
   normalizeScopes: jest.fn((s) => s || []),
   readRuntimeTokens: jest.fn().mockResolvedValue({ hashes: [], ledgerIds: [] }),
+  // F782: no move holds the agent in these cases.
+  refuseWhileMoving: jest.fn().mockResolvedValue(undefined),
+  // The key a failed code mint falls back to still works here.
+  runtimeKeyLive: jest.fn().mockResolvedValue(true),
   // The force paths revoke what they read, and go on with the documents it
   // loads again.
   revokeRuntimeTokensRead: async (owner, ...rest) => {
@@ -284,6 +288,12 @@ describe('API user-token force rotation follows identity ownership', () => {
 // F525: the connect page asks for a connect code beside a fresh key, for its one
 // pasted line. Asking never rotates a key that already exists.
 const mockMintCode = jest.fn();
+const mockRemoveCode = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../repositories/agentConnectCodeRepository', () => ({
+  remove: (...args) => mockRemoveCode(...args),
+}));
+// eslint-disable-next-line global-require
+const sha256 = (value) => require('crypto').createHash('sha256').update(value).digest('hex');
 jest.mock('../../../services/agentConnectCodeService', () => ({
   mintConnectCode: (...args) => mockMintCode(...args),
 }));
@@ -348,5 +358,60 @@ describe('a connect code beside a freshly issued key', () => {
     expect(res.status).toBe(200);
     expect(res.body.token).toBe('cm_agent_new');
     expect(res.body.connectCode).toBeUndefined();
+  });
+
+  // F782: a liveness read that doesn't answer confirms nothing. The page is
+  // told to try again, and the key it was never given is ended, so the retry
+  // mints instead of finding "a key exists".
+  test('a failed code store whose key check fails to answer returns no key, and ends it', async () => {
+    // eslint-disable-next-line global-require
+    const tokens = require('../../../routes/registry/tokens');
+    tokens.runtimeKeyLive.mockRejectedValueOnce(new Error('mongo blip'));
+    mockMintCode.mockRejectedValueOnce(Object.assign(new Error('newer'), { code: 'connect_code_superseded' }));
+    const res = await mint({ force: true, connectCode: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(res.body.token).toBeUndefined();
+    expect(mockRevokeOne).toHaveBeenCalledWith(sha256('cm_agent_new'));
+  });
+
+  // F782: a move can end the key between its mint and a code write that
+  // nothing blocked. The code this request stored is taken back by its own
+  // hash, and the page is told to try again.
+  test('a stored code whose key a move ended is removed, and the page gets neither', async () => {
+    // eslint-disable-next-line global-require
+    const tokens = require('../../../routes/registry/tokens');
+    tokens.runtimeKeyLive.mockResolvedValueOnce(false);
+    const res = await mint({ connectCode: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(res.body.token).toBeUndefined();
+    expect(res.body.connectCode).toBeUndefined();
+    expect(tokens.runtimeKeyLive).toHaveBeenCalledWith(sha256('cm_agent_new'));
+    expect(mockRemoveCode).toHaveBeenCalledWith(sha256('cmc_AAAAAAAAAAAAAAAAAAAAAA'));
+  });
+
+  test('a stored code whose key check fails to answer is removed, and its key ended', async () => {
+    // eslint-disable-next-line global-require
+    const tokens = require('../../../routes/registry/tokens');
+    tokens.runtimeKeyLive.mockRejectedValueOnce(new Error('mongo blip'));
+    const res = await mint({ connectCode: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(res.body.token).toBeUndefined();
+    expect(res.body.connectCode).toBeUndefined();
+    expect(mockRemoveCode).toHaveBeenCalledWith(sha256('cmc_AAAAAAAAAAAAAAAAAAAAAA'));
+    expect(mockRevokeOne).toHaveBeenCalledWith(sha256('cm_agent_new'));
+  });
+
+  test('a code superseded by a move whose key is gone answers 409 agent_moving, without the key', async () => {
+    // eslint-disable-next-line global-require
+    const tokens = require('../../../routes/registry/tokens');
+    tokens.runtimeKeyLive.mockResolvedValueOnce(false);
+    mockMintCode.mockRejectedValueOnce(Object.assign(new Error('newer'), { code: 'connect_code_superseded' }));
+    const res = await mint({ force: true, connectCode: true });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('agent_moving');
+    expect(res.body.token).toBeUndefined();
   });
 });

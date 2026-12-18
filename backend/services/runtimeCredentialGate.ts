@@ -1,10 +1,12 @@
 import AgentCredential from '../models/AgentCredential';
 import { isAccountDeleting } from './accountDeletionState';
 import { machineHasLiveAuthorization } from './machineService';
+import { AGENT_MOVED } from './runtimeRevokeReasons';
 
 type LedgerCredential = {
   kind?: string;
   status?: string;
+  revokedReason?: string | null;
   ownerUserId?: unknown;
   expiresAt?: Date | null;
   parentId?: unknown;
@@ -25,7 +27,11 @@ export const runtimeCredentialRefusalReason = async (
   credential: LedgerCredential,
 ): Promise<string | null> => {
   if (credential.kind !== 'runtime') return 'Invalid agent credential';
-  if (credential.status !== 'active') return 'Token revoked';
+  if (credential.status !== 'active') {
+    // F782: the owner moved the agent to another seat. Said apart from a
+    // plain revoke so the old copy stops instead of retrying.
+    return credential.revokedReason === AGENT_MOVED.code ? AGENT_MOVED.refusal : 'Token revoked';
+  }
   if (await isAccountDeleting(credential.ownerUserId)) return 'Credential owner is being deleted';
   if (credential.expiresAt && credential.expiresAt < new Date()) return 'Session token expired';
   if (credential.parentId) {

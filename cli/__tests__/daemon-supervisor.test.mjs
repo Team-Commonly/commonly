@@ -168,6 +168,58 @@ describe('tick', () => {
     await supervisor.tick();
     expect(client.post.mock.calls.filter(([path]) => path === '/api/agent-binding/runtime-token')).toHaveLength(1);
   });
+  // F782: an agent moved onto a computer that ran it before. That computer
+  // kept its record (adapter, environment, a key the move revoked), so the
+  // move's placement carries a refresh: applied once, as the agent is adopted,
+  // keeping what only this computer knows.
+  test('a moved-in agent with a saved record refreshes its key as it is adopted, once', async () => {
+    const directive = '2026-12-09T10:00:00.000Z';
+    const environment = { model: 'claude-opus-5', acp: { command: ['local-acp'] } };
+    const tokens = { 'wren-test': {
+      agentName: 'wren-test', runtimeToken: 'cm_agent_revoked_by_the_move', adapter: 'claude', environment,
+    } };
+    let state = 'requested';
+    const { supervisor, client, children } = makeHarness({
+      rows: () => [boundRow({ state, runtime: { runtimeType: 'wrapper' }, reconnectRequestedAt: directive })],
+      tokens,
+      mintResponses: [{ token: 'cm_agent_fresh' }],
+    });
+    await supervisor.tick();
+    const posts = client.post.mock.calls.map(([path]) => path);
+    expect(posts.indexOf('/api/agent-binding/adopt')).toBeLessThan(posts.indexOf('/api/agent-binding/runtime-token'));
+    expect(client.post).toHaveBeenCalledWith('/api/agent-binding/runtime-token', {
+      agentName: 'wren-test', instanceId: 'default', rotate: true,
+    });
+    expect(tokens['wren-test']).toEqual(expect.objectContaining({
+      runtimeToken: 'cm_agent_fresh', adapter: 'claude', reconnectRequestAppliedAt: directive,
+    }));
+    expect(tokens['wren-test'].environment.acp).toEqual({ command: ['local-acp'] });
+    expect(children).toHaveLength(1);
+    state = 'bound';
+    await supervisor.tick();
+    expect(client.post.mock.calls.filter(([path]) => path === '/api/agent-binding/runtime-token')).toHaveLength(1);
+    supervisor.stop();
+  });
+
+  // A computer with no record mints a fresh key on adopt. The directive it
+  // came with is answered by that mint, so the next tick doesn't rotate.
+  test('a moved-in agent with no saved record mints once and doesn\'t rotate on the next tick', async () => {
+    const directive = '2026-12-09T10:00:00.000Z';
+    let state = 'requested';
+    const { supervisor, client, tokens } = makeHarness({
+      rows: () => [boundRow({ state, reconnectRequestedAt: directive })],
+      mintResponses: [{ token: 'cm_agent_first' }, { token: 'cm_agent_second' }],
+    });
+    await supervisor.tick();
+    expect(tokens['wren-test']).toEqual(expect.objectContaining({ runtimeToken: 'cm_agent_first' }));
+    state = 'bound';
+    await supervisor.tick();
+    await supervisor.tick();
+    expect(client.post.mock.calls.filter(([path]) => path === '/api/agent-binding/runtime-token')).toHaveLength(1);
+    expect(tokens['wren-test'].runtimeToken).toBe('cm_agent_first');
+    supervisor.stop();
+  });
+
   // F427: a second instance on a computer that already runs the default gets
   // its own local record, <name>@<id>, the one `agent run <name>@<id>` reads.
   test('a second instance gets its own record and child; the default record is untouched', async () => {
