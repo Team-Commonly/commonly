@@ -341,6 +341,24 @@ export const wrapArgvWithBwrap = (innerArgv, env, opts = {}) => {
     }
     flags.push('--ro-bind', p, p);
   }
+  // F793: a read-only input the caller checked, mounted at `path` from the
+  // descriptor it holds (`fd`, a child descriptor), or else from the checked
+  // `source`, so the mount is the folder that was checked, not whatever the
+  // path resolves to when the jail starts.
+  for (const bind of opts.readOnlyBinds || []) {
+    const source = bind?.source ?? bind?.path;
+    if (!bind?.path || !isAbsolute(bind.path) || !source || !isAbsolute(source)) {
+      throw new Error('wrapArgvWithBwrap opts.readOnlyBinds entries need an absolute path and source');
+    }
+    if (bind.fd !== undefined && bind.fd !== null) {
+      if (!Number.isInteger(bind.fd) || bind.fd < 3) {
+        throw new Error('wrapArgvWithBwrap opts.readOnlyBinds descriptors must be child descriptors of 3 or more');
+      }
+      flags.push('--ro-bind-fd', String(bind.fd), bind.path);
+    } else {
+      flags.push('--ro-bind', source, bind.path);
+    }
+  }
   for (const p of opts.optionalReadOnlyPaths || []) {
     if (!p || !isAbsolute(p)) {
       throw new Error('wrapArgvWithBwrap opts.optionalReadOnlyPaths entries must be absolute paths');

@@ -460,3 +460,43 @@ describe('a workspace seat\'s read-outside and write-outside under bwrap', () =>
     expect(argv).toContain(`${home}/.local/bin`);
   });
 });
+
+// F793: a read-only input the caller checked is mounted from the descriptor it
+// holds, or else from the checked source, at the path the jail reads it by.
+// The argv is all that is built, so these run as Linux on any host.
+describe('read-only binds from a checked source', () => {
+  const originalPlatform = process.platform;
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'linux' }));
+  afterEach(() => Object.defineProperty(process, 'platform', { value: originalPlatform }));
+  const triple = (argv, flag, dest) => {
+    const i = argv.findIndex((arg, at) => arg === flag && argv[at + 2] === dest);
+    return i < 0 ? null : argv.slice(i, i + 3);
+  };
+
+  test('a held descriptor is mounted with --ro-bind-fd, and a checked source with --ro-bind, at the given path', () => {
+    const argv = wrapArgvWithBwrap(['claude'], {}, {
+      workspacePath: '/tmp/ws',
+      readOnlyBinds: [
+        { path: '/home/u/hooks-link', source: '/home/u/hooks', fd: 5 },
+        { path: '/home/u/other-link', source: '/home/u/other' },
+        { path: '/home/u/same' },
+      ],
+    });
+    expect(triple(argv, '--ro-bind-fd', '/home/u/hooks-link')).toEqual(['--ro-bind-fd', '5', '/home/u/hooks-link']);
+    expect(triple(argv, '--ro-bind', '/home/u/hooks-link')).toBeNull();
+    expect(triple(argv, '--ro-bind', '/home/u/other-link')).toEqual(['--ro-bind', '/home/u/other', '/home/u/other-link']);
+    expect(triple(argv, '--ro-bind', '/home/u/same')).toEqual(['--ro-bind', '/home/u/same', '/home/u/same']);
+    // Bound before the workspace, as the other read-only inputs are.
+    expect(argv.indexOf('/home/u/hooks-link')).toBeLessThan(argv.indexOf('/tmp/ws'));
+  });
+
+  test('refuses a relative path or source, and a descriptor that is not a child descriptor of 3 or more', () => {
+    const wrap = (bind) => () => wrapArgvWithBwrap(['claude'], {}, { workspacePath: '/tmp/ws', readOnlyBinds: [bind] });
+    expect(wrap({ path: 'hooks', source: '/home/u/hooks' })).toThrow(/need an absolute path and source/);
+    expect(wrap({ path: '/home/u/hooks', source: 'hooks' })).toThrow(/need an absolute path and source/);
+    expect(wrap(null)).toThrow(/need an absolute path and source/);
+    for (const fd of [2, 0, -1, 3.5, '5']) {
+      expect(wrap({ path: '/home/u/hooks', source: '/home/u/hooks', fd })).toThrow(/child descriptors of 3 or more/);
+    }
+  });
+});
