@@ -23,6 +23,9 @@ interface TypingAgent {
   instanceId?: string;
   displayName: string;
   avatar?: string;
+  // 'waiting': the agent's turn is queued for a free in-process slot and has
+  // not started. Absent means it is working on a reply (the default).
+  status?: 'waiting';
 }
 
 const activeTimers = new Map<string, NodeJS.Timeout>();
@@ -46,6 +49,7 @@ function normalizeStart(agent: TypingAgent): TypingAgent | null {
     instanceId: agent.instanceId ? String(agent.instanceId) : 'default',
     displayName: String(agent.displayName || agent.agentName),
     avatar: agent.avatar ? String(agent.avatar) : undefined,
+    ...(agent.status === 'waiting' ? { status: 'waiting' as const } : {}),
   };
 }
 

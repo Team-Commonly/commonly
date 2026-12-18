@@ -1140,7 +1140,8 @@
       "one": "{{name}} is thinking…",
       "two": "{{first}} and {{second}} are thinking…",
       "many_one": "{{first}}, {{second}} and {{formattedCount}} other are thinking…",
-      "many_other": "{{first}}, {{second}} and {{formattedCount}} others are thinking…"
+      "many_other": "{{first}}, {{second}} and {{formattedCount}} others are thinking…",
+      "waiting": "{{name}} is waiting for a free slot…"
     },
     "mentions": {
       "agentSubtitle": "Agent · @{{handle}}",
