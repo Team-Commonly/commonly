@@ -11,6 +11,7 @@ import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import i18n, { i18nReady } from '../../i18n';
 import { recordByoStep } from '../utils/byoTelemetry';
+import { pastHostedDefault, toOtherWays } from '../__testkit__/byoHostedDefault';
 
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn(), recordByoStepOnce: jest.fn() }));
 jest.mock('axios', () => {
@@ -57,6 +58,7 @@ const issue = async () => {
       <MemoryRouter><V2AgentBYO /></MemoryRouter>
     </AuthContext.Provider>,
   );
+  await pastHostedDefault();
   fireEvent.click(await screen.findByTestId('byo-mode-byo'));
   const install = await screen.findByRole('button', { name: /^Get my connect command/ });
   await waitFor(() => expect(install).toBeEnabled());
@@ -128,6 +130,7 @@ describe('Windows check line before the paste', () => {
         <MemoryRouter><V2AgentBYO /></MemoryRouter>
       </AuthContext.Provider>,
     );
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     const install = await screen.findByRole('button', { name: /^获取/ });
     await waitFor(() => expect(install).toBeEnabled());

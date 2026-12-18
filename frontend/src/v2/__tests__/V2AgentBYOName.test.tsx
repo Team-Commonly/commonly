@@ -10,6 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import { PERSONA_CARDS } from '../agents/personaCatalogData';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 // Keep setup request assertions independent of funnel telemetry.
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
@@ -85,6 +86,7 @@ describe('BYO default agent name follows where it runs', () => {
   test('pressing the connect action keeps the name field focused until click', async () => {
     mockGet();
     renderAt();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-byo'));
     const action = screen.getByRole('button', { name: /get my connect command/i });
@@ -323,6 +325,7 @@ describe('BYO default agent name follows where it runs', () => {
   test('hosted keeps <user>-agent; your own agent is <user>-claude', async () => {
     mockGet();
     renderAt();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     expect(nameInput()).toHaveValue('sam-agent');
 
@@ -363,6 +366,7 @@ describe('BYO default agent name follows where it runs', () => {
   test('a name the person typed is never replaced by a mode switch', async () => {
     mockGet();
     renderAt();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toBeInTheDocument());
     fireEvent.change(nameInput(), { target: { value: 'my-reviewer' } });
     fireEvent.click(screen.getByTestId('byo-mode-byo'));
@@ -385,6 +389,7 @@ describe('BYO default agent name follows where it runs', () => {
         },
       });
     renderAt();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-byo')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-byo'));
     fireEvent.change(nameInput(), { target: { value: 'sam-agent' } });

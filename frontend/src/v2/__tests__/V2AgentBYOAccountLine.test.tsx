@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
 import i18n, { i18nReady } from '../../i18n';
+import { pastHostedDefault } from '../__testkit__/byoHostedDefault';
 
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn(), recordByoStepOnce: jest.fn() }));
 jest.mock('axios', () => {
@@ -59,6 +60,7 @@ const open = async (mode = 'byo') => {
       <MemoryRouter><V2AgentBYO /></MemoryRouter>
     </AuthContext.Provider>,
   );
+  await pastHostedDefault();
   fireEvent.click(await screen.findByTestId(`byo-mode-${mode}`));
 };
 

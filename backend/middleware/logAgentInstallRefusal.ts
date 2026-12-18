@@ -40,7 +40,9 @@ const logRuntimeType = (value: unknown): string | null => {
   return runtimeTypes.has(runtimeType) ? runtimeType : 'unknown';
 };
 
-const reasonCode = (body: RefusalBody, status: number): string => {
+// The refusal's own code when it is a plain code, the mapped static message,
+// or the HTTP status. Never the request's or the response's free text.
+export const installRefusalReason = (body: RefusalBody, status: number): string => {
   if (typeof body.code === 'string'
     && /^[a-z][a-z0-9_]{0,79}$/.test(body.code)
     && !credentialPrefix.test(body.code)) return body.code;
@@ -64,7 +66,7 @@ export const logAgentInstallRefusal = (route: string, defaultRuntimeType?: strin
         agentName: logIdentity(requestBody.agentName, true),
         instanceId: logIdentity(res.locals.agentInstallInstanceId || requestBody.instanceId) || 'default',
         runtimeType: logRuntimeType(runtime),
-        reason: reasonCode(body && typeof body === 'object' ? body : {}, res.statusCode),
+        reason: installRefusalReason(body && typeof body === 'object' ? body : {}, res.statusCode),
         userId: req.user?.id == null ? null : String(req.user.id),
       }));
     }

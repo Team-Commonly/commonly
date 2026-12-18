@@ -5,10 +5,11 @@
 // with runtimeType 'hosted', asks the kernel to provision, and never renders a
 // token. When it cannot, the page is exactly the BYO page it was.
 import React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 // Keep setup request assertions independent of funnel telemetry.
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
@@ -82,13 +83,33 @@ afterEach(() => {
 });
 
 describe('V2AgentBYO — Run it here', () => {
-  test('with hosting available nothing is preselected, and the act waits for a choice', async () => {
-    // A bare visit asks "Where should it run?" with no card pressed. Preselecting
-    // "Run it here" answered a question the page never asked, and made every
-    // bare visit read as a choice of hosting (ruled 2026-10-14).
+  test('with hosting available a plain visit opens on Run it here, and Other ways shows the cards with nothing picked', async () => {
+    // F630 (2026-12-07): two equal choices left people on the first screen, so
+    // a plain visit opens on the one act. Until the instance answers, neither
+    // the form nor the cards paint.
     mockGet({ configured: true, status: { runtime: { lastPollAt: 1 } } });
     renderPage();
+    expect(screen.getByTestId('byo-pending')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByTestId('byo-mode-hosted')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('byo-hosted-compact')).not.toBeInTheDocument();
+    // Nor does either page's title: the head stays blank, so it fills once
+    // instead of reading "Bring your own agent" and then changing. A screen
+    // reader still gets the page's name, and hears what the page is doing.
+    const head = screen.getByRole('heading', { level: 1 });
+    expect(head.querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('');
+    expect(head).toHaveAccessibleName('Bring your own agent');
+    expect(screen.getByRole('main')).toHaveAccessibleName('Bring your own agent');
+    expect(screen.getByRole('status')).toHaveTextContent('Checking where your agent can run');
 
+    const compact = await screen.findByTestId('byo-hosted-compact');
+    expect(screen.queryByTestId('byo-pending')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Run an agent here' })).toBeInTheDocument();
+    await waitFor(() => expect(compact).toHaveTextContent('It joins Workspace as sam-agent.'));
+    await waitFor(() => expect(within(compact).getByRole('button', { name: 'Run it here' })).toBeEnabled());
+    expect(screen.queryByTestId('byo-mode-byo')).not.toBeInTheDocument();
+
+    // The other ways are one click away, as a plain visit showed them before.
+    fireEvent.click(within(compact).getByTestId('byo-other-ways'));
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     expect(screen.getByRole('group', { name: 'Where should it run?' })).toBeInTheDocument();
     expect(screen.getByText('Nothing to install. Live in a few seconds. Beta: 200 turns a day.')).toBeInTheDocument();
@@ -113,6 +134,7 @@ describe('V2AgentBYO — Run it here', () => {
   test('asks for a name in the pod only once bring-your-own is chosen', async () => {
     mockGet({ configured: true });
     renderPage();
+    await toOtherWays();
     const lookups = () => axios.get.mock.calls.map(([url]) => url)
       .filter((url) => url.startsWith('/api/registry/agents/next-free-name?'));
 
@@ -124,33 +146,46 @@ describe('V2AgentBYO — Run it here', () => {
     await waitFor(() => expect(lookups().some((url) => url.includes('podId=p1'))).toBe(true));
   });
 
-  test('offers no act while it is not yet known whether there is a choice', async () => {
-    let answerAvailability;
-    let answerMachines;
+  test('a plain visit offers no act while it is not yet known whether there is a choice, then falls back to the page as before', async () => {
+    // The reads run again once the pod list picks a pod, so an answer goes to
+    // every request still out and to any that comes after it.
+    const held = { availability: [], machines: [] };
+    const answers = {};
+    const answer = (key) => (value) => { answers[key] = value; held[key].splice(0).forEach((resolve) => resolve(value)); };
+    const answerAvailability = answer('availability');
+    const answerMachines = answer('machines');
+    const heldRead = (key) => new Promise((resolve) => {
+      if (key in answers) resolve(answers[key]);
+      else held[key].push(resolve);
+    });
     axios.get.mockImplementation((url) => {
-    if (url.startsWith('/api/registry/agents/next-free-name?')) return Promise.resolve({ data: { name: new URLSearchParams(url.split('?')[1]).get('base') } });
-      if (url.startsWith('/api/hosted/availability')) {
-        return new Promise((resolve) => { answerAvailability = resolve; });
-      }
-      if (url === '/api/machines') return new Promise((resolve) => { answerMachines = resolve; });
+      if (url.startsWith('/api/registry/agents/next-free-name?')) return Promise.resolve({ data: { name: new URLSearchParams(url.split('?')[1]).get('base') } });
+      if (url.startsWith('/api/hosted/availability')) return heldRead('availability');
+      if (url === '/api/machines') return heldRead('machines');
       if (url === '/api/pods') return Promise.resolve({ data: pods });
       return Promise.resolve({ data: {} });
     });
     renderPage();
 
-    const podPicker = await screen.findByRole('combobox', { name: /pod it joins/i });
-    await waitFor(() => expect(podPicker).toHaveValue('p1'));
+    // The pod list answers first; the pending block holds the place, with no act.
+    await waitFor(() => expect(held.availability.length).toBeGreaterThan(0));
+    expect(screen.getByTestId('byo-pending')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /get my connect command/i })).not.toBeInTheDocument();
-    expect(screen.getByTestId('byo-mode-unchosen')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run it here' })).not.toBeInTheDocument();
 
     // This instance cannot host. Still no act until the machines list answers,
     // because a registered computer would make it a choice.
     await act(async () => { answerAvailability({ data: { configured: false, caps: { agentsPerUser: 0, turnsPerDay: 0 } } }); });
+    expect(screen.getByTestId('byo-pending')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 }).querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('');
     expect(screen.queryByRole('button', { name: /get my connect command/i })).not.toBeInTheDocument();
 
-    // No computers either: bringing your own runtime is the only path.
+    // No computers either: bringing your own runtime is the only path, on the page as before.
     await act(async () => { answerMachines({ data: { machines: [] } }); });
     await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bring your own agent');
+    expect(screen.queryByTestId('byo-pending')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('byo-hosted-compact')).not.toBeInTheDocument();
     expect(screen.queryByTestId('byo-mode-unchosen')).not.toBeInTheDocument();
   });
 
@@ -158,6 +193,7 @@ describe('V2AgentBYO — Run it here', () => {
     mockGet({ configured: true, status: { runtime: { lastPollAt: 1 } } });
     axios.post.mockResolvedValue({ data: { ok: true } });
     renderPage();
+    await toOtherWays();
 
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     expect(screen.getAllByText(/beta: 200 turns a day/i)).toHaveLength(1);
@@ -181,6 +217,7 @@ describe('V2AgentBYO — Run it here', () => {
   test('the act comes before the "Add a computer" box', async () => {
     mockGet({ configured: true, status: { runtime: { lastPollAt: 1 } } });
     renderPage();
+    await toOtherWays();
 
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
@@ -391,6 +428,7 @@ describe('V2AgentBYO — Run it here', () => {
     mockGet({ configured: true, status: { runtime: { lastPollAt: null } } });
     axios.post.mockResolvedValue({ data: { ok: true } });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -411,6 +449,7 @@ describe('V2AgentBYO — Run it here', () => {
     mockGet({ configured: true, status: { runtime: {} } });
     axios.post.mockResolvedValue({ data: { provisioned: true, ready: true } });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -425,6 +464,7 @@ describe('V2AgentBYO — Run it here', () => {
     mockGet({ configured: true, status: { runtime: { lastPollAt: 123 } } });
     axios.post.mockResolvedValue({ data: { ok: true } });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -439,6 +479,7 @@ describe('V2AgentBYO — Run it here', () => {
     mockGet({ configured: true, status: { runtime: { engine: 'native', ready: false } } });
     axios.post.mockResolvedValue({ data: { ok: true } });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -463,6 +504,7 @@ describe('V2AgentBYO — Run it here', () => {
       return Promise.resolve({ data: { ok: true } });
     });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -480,6 +522,7 @@ describe('V2AgentBYO — Run it here', () => {
       return Promise.resolve({ data: { ok: true } });
     });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();
@@ -496,6 +539,7 @@ describe('V2AgentBYO — Run it here', () => {
       return Promise.resolve({ data: { ok: true } });
     });
     renderPage();
+    await toOtherWays();
     await waitFor(() => expect(screen.getByTestId('byo-mode-hosted')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
     await pressRun();

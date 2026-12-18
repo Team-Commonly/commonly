@@ -25,6 +25,8 @@
 .v2-feature--byo .v2-byo__field > .v2-byo__hint--shown { display: block; }
 .v2-feature--byo .v2-byo__submit, .v2-feature--byo .v2-byo__secondary { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; height: 34px; padding: 0 13px; border-radius: 10px; font: 600 13px/1 var(--v2-font); white-space: nowrap; }
 .v2-feature--byo .v2-byo__submit { align-self: flex-start; margin-top: 6px; color: var(--v2-on-fill); background: linear-gradient(180deg, var(--v2-fill-a), var(--v2-fill-b)); border: 1px solid var(--v2-fill-edge); }
+/* F630: a plain visit waits for the hosting answer here; the bar sits where the Run button lands. */
+.v2-feature--byo .v2-byo__pending-bar { display: block; width: 120px; height: 34px; margin-top: 6px; border-radius: 10px; background: var(--v2-surface-tint); }
 .v2-feature--byo .v2-byo__secondary { color: var(--v2-text-secondary); }
 .v2-feature--byo .v2-byo__link { all: unset; align-self: flex-start; cursor: pointer; color: var(--v2-accent-text); font-weight: 600; }
 .v2-feature--byo .v2-byo__held { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 13px; }
@@ -91,6 +93,7 @@
   .v2-feature--byo .v2-byo__field .v2-byo__hint { grid-column: 1; }
   .v2-feature--byo .v2-byo__input { height: 44px; font-size: 14px; }
   .v2-feature--byo .v2-byo__submit, .v2-feature--byo .v2-byo__secondary { align-self: stretch; height: 44px; font-size: 14px; }
+  .v2-feature--byo .v2-byo__pending-bar { width: auto; align-self: stretch; height: 44px; }
   .v2-feature--byo .v2-byo__cta-row { flex-direction: column; align-items: stretch; }
   /* a column makes the note's 220px flex-basis a height: size it to its text */
   .v2-feature--byo .v2-byo__cta-row .v2-byo__listen-note { flex: none; }

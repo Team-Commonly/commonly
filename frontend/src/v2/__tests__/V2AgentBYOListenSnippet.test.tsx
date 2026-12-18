@@ -9,6 +9,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
+import { pastHostedDefault } from '../__testkit__/byoHostedDefault';
 
 // Keep setup request assertions independent of funnel telemetry.
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
@@ -67,6 +68,7 @@ const issueToken = async (runner?: 'codex', pod = {}) => {
       </MemoryRouter>
     </AuthContext.Provider>,
   );
+  await pastHostedDefault();
   await waitFor(() => expect(screen.getByText('Workspace (chat)')).toBeInTheDocument());
   if (hostedConfigured) fireEvent.click(await screen.findByTestId('byo-mode-byo'));
   await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());

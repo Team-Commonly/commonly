@@ -11,6 +11,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2AgentBYO from '../components/V2AgentBYO';
 import { AuthContext } from '../../context/AuthContext';
+import { toOtherWays } from '../__testkit__/byoHostedDefault';
 
 jest.mock('../utils/byoTelemetry', () => ({ recordByoStep: jest.fn() }));
 jest.mock('../components/V2NavRail', () => () => null);
@@ -166,6 +167,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     });
     mockPost();
     renderAt('/v2/agents/byo?pod=p1');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-byo'));
     await waitFor(() => expect(nameInput()).toHaveValue('sam-claude'));
     fireEvent.click(screen.getByTestId('byo-mode-hosted'));
@@ -181,6 +183,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet({ lookup: () => new Promise((resolve) => { answer = resolve; }) });
     mockPost();
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeInTheDocument());
     expect(runButton()).toBeDisabled();
@@ -210,6 +213,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet();
     mockPost();
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(nameInput()).toHaveValue('sam-agent'));
     fireEvent.change(nameInput(), { target: { value: 'sam-claude' } });
@@ -233,6 +237,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
       return Promise.resolve({ data: { ready: true } });
     });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -253,6 +258,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
       return Promise.resolve({ data: { ready: true } });
     });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -274,6 +280,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
       return Promise.resolve({ data: { ready: true } });
     });
     renderAt('/v2/agents/byo?pod=p1');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -296,6 +303,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
       return Promise.resolve({ data: { ready: true } });
     });
     renderAt('/v2/agents/byo?pod=p1');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -314,7 +322,10 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet({ lookup: () => (up ? Promise.resolve({ data: { name: 'sam-agent' } }) : Promise.reject(new Error('network'))) });
     mockPost();
     renderAt(path);
-    if (!path.includes('mode=hosted')) fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    if (!path.includes('mode=hosted')) {
+      await toOtherWays();
+      fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
+    }
     await waitFor(() => expect(screen.getByText(/Couldn't check existing agent names/)).toBeInTheDocument());
     expect(runButton()).toBeDisabled();
     up = true;
@@ -421,6 +432,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet();
     mockPost({ provision: () => refusal(403, { code: 'hosted_cap_reached', cap: 1, holders: [{ agentName: 'old-agent' }] }) });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -438,6 +450,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
       return Promise.resolve({ data: {} });
     });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -449,6 +462,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet();
     mockPost({ provision: () => refusal(500, { message: 'engine exploded at host 10.0.0.7' }) });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
@@ -460,6 +474,7 @@ describe('Run it here after making your own agent in the pod (F749)', () => {
     mockGet();
     mockPost({ provision: () => refusal(409, { code: 'not_hosted', message: 'That agent was not installed with runtimeType "hosted"' }) });
     renderAt('/v2/agents/byo');
+    await toOtherWays();
     fireEvent.click(await screen.findByTestId('byo-mode-hosted'));
     await waitFor(() => expect(runButton()).toBeEnabled());
     fireEvent.click(runButton());
