@@ -45,7 +45,15 @@ const fakeProgram = () => {
   return { program, commands };
 };
 
+// A successful device login exits on its own (see login.js); keep that from
+// ending the test run.
+let exit;
+beforeEach(() => {
+  exit = jest.spyOn(process, 'exit').mockImplementation(() => undefined);
+});
+
 afterEach(() => {
+  exit.mockRestore();
   jest.clearAllMocks();
 });
 
@@ -84,6 +92,42 @@ test('prints the device-login and mixed-profile expiry transcript', async () => 
   ].forEach((line) => expect(transcript).toContain(line));
   expect(saveInstance).toHaveBeenCalledWith(expect.objectContaining({ token: 'cm_once', tokenType: 'device' }));
   expect(client.post).toHaveBeenCalledWith('/api/auth/device/start', expect.objectContaining({ hostname: 'sam-laptop' }));
+  // `daemon setup` waits for login to exit before it registers the computer.
+  expect(exit).toHaveBeenCalledWith(0);
+  expect(exit.mock.invocationCallOrder[0]).toBeGreaterThan(saveInstance.mock.invocationCallOrder[0]);
+});
+
+test('a device login exits only after its output has flushed', async () => {
+  const { program, commands } = fakeProgram();
+  createClient.mockReturnValue({ post: jest.fn().mockResolvedValue({
+    deviceCode: 'private-device-code',
+    userCode: 'ABCD-EFGH',
+    verifyUrl: 'https://commonly.example/cli/authorize',
+    expiresIn: 600,
+    interval: 5,
+  }) });
+  waitForDeviceAuthorization.mockResolvedValue({ token: 'cm_once', username: 'lily', userId: 'u1' });
+  jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  // Hold the flush: the empty write's callback is what login waits on.
+  let flushed;
+  const write = jest.spyOn(process.stdout, 'write').mockImplementation((chunk, callback) => {
+    if (chunk === '' && typeof callback === 'function') flushed = callback;
+    return true;
+  });
+
+  try {
+    registerLogin(program);
+    const done = commands[0].handler({ instance: 'https://api.example.test', key: 'dev' });
+    for (let i = 0; i < 10 && !flushed; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
+    expect(typeof flushed).toBe('function');
+    expect(exit).not.toHaveBeenCalled();
+    flushed();
+    await done;
+    expect(exit).toHaveBeenCalledWith(0);
+  } finally {
+    write.mockRestore();
+  }
 });
 
 test('resolves a saved profile key before the device flow and config write', async () => {

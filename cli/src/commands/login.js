@@ -123,7 +123,13 @@ Tokens are stored in ~/.commonly/config.json. Other commands take
           const devicesUrl = new URL('/settings/devices', started.verifyUrl).toString();
           console.log(`\n✓ Authorized as @${data.username} on ${configKey} (${instanceUrl})`);
           console.log(`  Token saved to ~/.commonly/config.json · manage devices at ${devicesUrl}`);
-          return;
+          // Exit here rather than wait for the event loop to drain: anything
+          // still holding stdin would keep a finished login open, and
+          // `daemon setup` waits for this process before it registers. The
+          // empty write's callback runs once the lines above are flushed, so
+          // a piped stdout under backpressure still gets them.
+          await new Promise((resolve) => { process.stdout.write('', resolve); });
+          return process.exit(0);
         }
 
         console.log(`Logging in to ${instanceUrl}`);
