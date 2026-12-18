@@ -210,7 +210,8 @@ describeWithClaude('a confined Claude seat, on the real binary (F766)', () => {
     const extra = without.filter((name) => !['Glob', 'Grep', 'Read'].includes(name));
     expect(extra.length).toBeGreaterThan(0);
     expect(withList.filter((name) => extra.includes(name))).toEqual([]);
-  });
+    // Two real turns, each under its own 45 s kill timer: more than the file's 60 s.
+  }, 100000);
 
   // A private seat gets this argv shape and keeps its tools.
   test('a private seat keeps Claude Code\'s own tools', async () => {
