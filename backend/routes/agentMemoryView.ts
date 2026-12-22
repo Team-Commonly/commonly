@@ -61,7 +61,7 @@ const snip = (s: unknown): string => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > SNIPPET ? `${t.slice(0, SNIPPET)}…` : t;
 };
-// Section last-write time as ISO, or null when the stored value is absent or unparseable.
+// Stored timestamp as ISO, or null when the value is absent or unparseable.
 const isoOrNull = (v: unknown): string | null => {
   if (v == null || v === '') return null;
   const d = new Date(v as string | number | Date);
@@ -340,7 +340,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
           ? ((value as Record<string, unknown>).entries as Array<Record<string, unknown>>)
           : [];
         const notes = entries.slice(0, 8).map((e) => ({
-          header: e.ts ? String(e.ts).slice(0, 10) : 'cycle',
+          header: isoOrNull(e.ts)?.slice(0, 10) ?? 'cycle',
           snippet: snip(e.content),
         }));
         if (notes.length) { sections.push({ key, label: 'Heartbeat cycles', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
