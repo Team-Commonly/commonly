@@ -387,6 +387,32 @@ describe('#1080 part 3 — provenance survives the clearing', () => {
     expect(update.$push.updates.text).toContain('was: sprint-review');
   });
 
+  it('keeps non-ObjectId claimedBy provenance when holder lookup throws (#2083)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const t = lapsedTask({ claimedBy: 'sprint-review', assignee: 'sprint-impl' });
+      Task.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([t]) }),
+      });
+      Task.findOneAndUpdate.mockResolvedValue({ ...t, status: 'pending' });
+      AgentInstallation.findOne.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockRejectedValue(new Error('db unavailable')),
+        }),
+      });
+
+      const { rescued } = await KernelWorkSweepService.rescueLapsed(NOW);
+
+      expect(rescued).toHaveLength(1);
+      const [, update] = Task.findOneAndUpdate.mock.calls[0];
+      expect(update.$set.lapsedFrom).toBe('sprint-review');
+      expect(update.$push.updates.text).toContain('was: sprint-review');
+      expect(update.$push.updates.text).not.toContain('sprint-impl');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('the found-work wake carries lapsedFrom out of the aggregate', async () => {
     Task.aggregate.mockResolvedValue([
       {
