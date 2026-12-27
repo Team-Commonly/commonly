@@ -1414,10 +1414,11 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // race is won by the peer, which is the whole point of returning it to the
     // board. This makes the cue's two options actually equivalent.
     // `lapsedFrom` is POLYMORPHIC by design and must be matched as such. The
-    // sweep writes `provenance = holder?.label || t.assignee || t.claimedBy`,
-    // and `label` is itself `assignee || holder?.username || claimedBy`. So the
-    // field can hold an assignee NAME, a bot USERNAME, or a User ObjectId
-    // string, depending on which fallback fired.
+    // sweep writes `provenance = holder?.label || fallbackProvenance`, where
+    // `label` resolves claimant-first (`holder?.username || (!isObjectId ?
+    // claimedBy : null) || assignee || claimedBy`). So the field can hold a
+    // bot USERNAME, an assignee NAME (fallback when an ObjectId claimant
+    // cannot be resolved), or a User ObjectId string.
     //
     // The first version of this matched `lapsedFrom: claimKey` — one shape —
     // and claimKey is the ObjectId for MCP-authenticated agents. Verified live

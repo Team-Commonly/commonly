@@ -144,7 +144,10 @@ const resolveHolder = async (
 
     const agentName = String(holder?.botMetadata?.agentName || '').toLowerCase();
     const instanceId = String(holder?.botMetadata?.instanceId || (isObjectId ? 'default' : claimedBy));
-    const label = assignee || holder?.username || claimedBy;
+    // #2083: name the seat that actually held the lease, not the assignee.
+    // Only fall back to `assignee` when `claimedBy` is an ObjectId whose User
+    // row could not be resolved to a readable name.
+    const label = holder?.username || (!isObjectId ? claimedBy : null) || assignee || claimedBy;
 
     const query: Record<string, unknown> = { podId: String(podId), status: 'active' };
     if (agentName) query.agentName = agentName;
@@ -254,7 +257,10 @@ class KernelWorkSweepService {
         continue;
       }
 
-      const provenance = holder?.label || t.assignee || t.claimedBy || null;
+      const fallbackProvenance = t.claimedBy && !/^[0-9a-f]{24}$/i.test(t.claimedBy)
+        ? t.claimedBy
+        : (t.assignee || t.claimedBy);
+      const provenance = holder?.label || fallbackProvenance || null;
       const why = holder && LIVE_STATES.has(holder.state)
         ? ` after ${MAX_RESCUE_DEFERRALS} deferrals`
         : '';
