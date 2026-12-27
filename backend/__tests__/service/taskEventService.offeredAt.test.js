@@ -297,7 +297,7 @@ describe('kernel sweep offeredAt filter', () => {
     expect(content).toContain('TASK-RESCUED');
     const rescued = await Task.findById(lapsed._id).lean();
     expect(rescued.status).toBe('pending');
-    expect(rescued.lapsedFrom).toBe('sprint-impl');
+    expect(rescued.lapsedFrom).toBe('missing-seat');
     expect(rescued.updatedAt.getTime()).toBeGreaterThan(priorRevision.getTime());
     expect(rescued.offeredAt).toEqual(rescued.updatedAt);
 
