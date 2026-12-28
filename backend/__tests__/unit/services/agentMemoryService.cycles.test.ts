@@ -3,6 +3,7 @@
 // heartbeat-cadence journal) + the four emit-gated digest builders that
 // feed event-payload injection.
 
+const mongoose = require('mongoose');
 const AgentMemory = require('../../../models/AgentMemory');
 const {
   appendCycle,
@@ -236,6 +237,10 @@ describe('appendCycle (DB-backed)', () => {
   });
 
   it('preserves podId when supplied', async () => {
+    // A cycle tagged with a pod is refused unless that pod exists and is open (F775).
+    // eslint-disable-next-line global-require
+    const Pod = require('../../../models/Pod');
+    await Pod.collection.insertOne({ _id: new mongoose.Types.ObjectId('69b7ddff0ce64c9648365fc4'), name: 'p', type: 'team' });
     await appendCycle({
       agentName: 'theo',
       instanceId: 'default',

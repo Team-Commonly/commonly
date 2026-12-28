@@ -3,10 +3,10 @@
  *
  * Two thin CAP shims the run loop calls around every spawn cycle:
  *
- *   readLongTerm(client)            — GET  /api/agents/runtime/memory,
+ *   readLongTerm(client, { podId }) — GET  /api/agents/runtime/memory?podId=<turn's pod>,
  *                                      returns sections.long_term.content,
  *                                      falling back to legacy content
- *   syncBack(client, { summary })   — POST /api/agents/runtime/memory/sync
+ *   syncBack(client, { summary, podId }) — POST /api/agents/runtime/memory/sync (same pod)
  *                                      with mode:'patch', sourceRuntime:'local-cli'.
  *                                      No-op when summary is falsy.
  *
@@ -66,6 +66,14 @@ export const BACKGROUND_PROCESS_CUE = 'Background processes: anything you start 
  * only the habits its CLI can act on; passing none leaves the preamble as it
  * was.
  *
+ * `podId` is the turn's pod (F775). Memory belongs to the pod it was written
+ * in, and the next turn reads with `?podId=`, so each save cue names it: a
+ * copied call without it would write where this pod never reads.
+ *
+ * `memoryOff` is a pod whose memory is off (public or listed, F775): the read
+ * returned `scope.kind: 'none'`, so the empty text says nothing about what is
+ * kept elsewhere, and a save here is refused. It says so and offers no save.
+ *
  * `memoryReadOnly` is a public seat on a turn its owner didn't wake (F118, F145):
  * it reads its memory and is shown the long_term it read, but it is not offered
  * the save tool, so no cue names one, and it is told why. A resumed session may
@@ -75,8 +83,14 @@ export const BACKGROUND_PROCESS_CUE = 'Background processes: anything you start 
 export const buildMemoryPreamble = (
   prompt,
   memoryLongTerm,
-  { freshSession = false, workCues = [], memoryWithheld = false, memoryReadOnly = false } = {},
+  {
+    freshSession = false, workCues = [], memoryWithheld = false, memoryReadOnly = false, memoryOff = false, podId,
+  } = {},
 ) => {
+  // A pod id is an ObjectId; anything else in it is dropped rather than quoted into the prompt.
+  const cuePodId = podId ? String(podId).replace(/[^A-Za-z0-9_-]/g, '') : '';
+  const saveCall = `commonly_save_my_memory({ ${cuePodId ? `podId: '${cuePodId}', ` : ''}`
+    + "section: 'long_term', content: '...' })";
   // `null` is the UNREADABLE signal, and it is deliberately not the same value
   // as `''`. Telling a seat whose token was revoked that "nothing has ever been
   // saved here" is a false claim about its own history, and it is the same
@@ -92,6 +106,10 @@ export const buildMemoryPreamble = (
       + `(withheld this turn — this turn runs as a public seat because not every `
       + `pod you answer in is confirmed private, so your memory stays out of it and `
       + `the memory tools are off. This says nothing about what you have saved.)`;
+  } else if (memoryOff) {
+    context = `=== Context (your persistent memory) ===\n`
+      + `(memory is off in this pod — it is public or listed, so nothing is saved or `
+      + `loaded here. This says nothing about what you keep in other pods.)`;
   } else if (memoryLongTerm === null) {
     context = `=== Context (your persistent memory) ===\n`
       + `(unreadable this turn — the memory read failed, so this says NOTHING `
@@ -109,8 +127,7 @@ export const buildMemoryPreamble = (
     context = `=== Context (your persistent memory) ===\n`
       + `(empty — nothing has ever been saved here)\n`
       + `Only the \`long_term\` section is read back into this prompt. To make `
-      + `something survive your next session, call commonly_save_my_memory({ `
-      + `section: 'long_term', content: '...' }). A write to any other section `
+      + `something survive your next session, call ${saveCall}. A write to any other section `
       + `succeeds and is never shown to you again.`;
   }
 
@@ -128,6 +145,8 @@ export const buildMemoryPreamble = (
   let sessionEndCue = '=== Before this session ends ===\n';
   if (memoryWithheld) {
     sessionEndCue += 'Memory is withheld this turn, so there is nothing to save.';
+  } else if (memoryOff) {
+    sessionEndCue += 'Memory is off in this pod, so there is nothing to save.';
   } else if (memoryReadOnly) {
     sessionEndCue += 'Memory is read-only on this turn, so there is nothing to save.';
   } else if (memoryLongTerm === null) {
@@ -135,8 +154,7 @@ export const buildMemoryPreamble = (
       + 'write a replacement based on this cue.';
   } else if (memoryLongTerm) {
     sessionEndCue += 'At a natural end to meaningful work, save durable working state — '
-      + 'gates held, decisions pending, and task context, not a transcript — with '
-      + "commonly_save_my_memory({ section: 'long_term', content: '...' }).";
+      + `gates held, decisions pending, and task context, not a transcript — with ${saveCall}.`;
   } else {
     sessionEndCue += 'At a natural end to meaningful work, save durable working state — '
       + 'gates held, decisions pending, and task context, not a transcript — using '
@@ -148,15 +166,72 @@ export const buildMemoryPreamble = (
   return `${context}\n${freshReadCue}${workCue}\n=== Current turn ===\n${prompt}\n${sessionEndCue}`;
 };
 
-export const readLongTerm = async (client, { onError } = {}) => {
+/** The preamble options a spawn context carries for memory: the turn's pod and the off flag. */
+export const memoryCueOptions = (ctx) => ({ podId: ctx?.memoryPodId, memoryOff: ctx?.memoryOff === true });
+
+// F775: memory belongs to the pod it was written in, so both calls name the
+// turn's pod. The kernel answers with that pod's memory only, plus notes the
+// agent saved there from another runtime, each labelled with its source.
+const memoryRoute = (podId) => (podId
+  ? `/api/agents/runtime/memory?podId=${encodeURIComponent(String(podId))}`
+  : '/api/agents/runtime/memory');
+
+/**
+ * How many bytes of notes go into a turn's prompt. Several adapters pass the
+ * whole prompt as one argument (claude's `-p`), which Linux caps at 128 KiB,
+ * and nothing bounds how many notes a pod holds. The stored notes are untouched.
+ */
+export const NOTES_PROMPT_BUDGET_BYTES = 32 * 1024;
+
+const noteLine = (note) => `- (from ${note.from || 'unknown'}${note.status === 'unconfirmed' ? ', unconfirmed' : ''}) ${note.text}`;
+
+/**
+ * The newest notes that fit the budget, in the kernel's order, and a line for
+ * the rest. A note too big for what's left is skipped, not the end: an older
+ * one that fits is still shown, so the count says "notes", not "older notes".
+ */
+const renderNotes = (notes) => {
+  const items = (Array.isArray(notes) ? notes : [])
+    .filter((note) => note && typeof note.text === 'string' && note.text.trim())
+    .map((note, index) => ({ index, date: String(note.date || ''), line: noteLine(note) }));
+  const keep = new Set();
+  let bytes = 0;
+  // Newest first by date (the kernel lists each group oldest first), until the budget is spent.
+  // eslint-disable-next-line no-restricted-syntax
+  for (const item of [...items].sort((a, b) => b.date.localeCompare(a.date) || b.index - a.index)) {
+    const size = Buffer.byteLength(item.line, 'utf8') + 1;
+    if (bytes + size > NOTES_PROMPT_BUDGET_BYTES) continue; // eslint-disable-line no-continue
+    keep.add(item.index);
+    bytes += size;
+  }
+  const left = items.length - keep.size;
+  return [
+    ...(left ? [`(${left} note${left === 1 ? '' : 's'} not shown)`] : []),
+    ...items.filter((item) => keep.has(item.index)).map((item) => item.line),
+  ].join('\n');
+};
+
+/**
+ * The turn's memory read: `longTerm` (text, '' when empty, null when the read
+ * failed) and `memoryOff`, true when the pod keeps no memory (public or
+ * listed: the kernel answers `scope.kind: 'none'`), which is not the same as
+ * nothing saved.
+ */
+export const readTurnMemory = async (client, { onError, podId } = {}) => {
   try {
-    const body = await client.get('/api/agents/runtime/memory');
-    return body?.sections?.long_term?.content ?? body?.content ?? '';
+    const body = await client.get(memoryRoute(podId));
+    if (body?.scope?.kind === 'none') return { longTerm: '', memoryOff: true };
+    const longTerm = body?.sections?.long_term?.content ?? body?.content ?? '';
+    const notes = renderNotes(body?.notes);
+    return {
+      longTerm: notes ? [longTerm, `Notes saved in this pod:\n${notes}`].filter(Boolean).join('\n\n') : longTerm,
+      memoryOff: false,
+    };
   } catch (err) {
     // A 404 is the ONLY error that means what '' means: a fresh agent with no
     // memory row yet. The kernel upserts on first write, so this is genuine
     // absence and the empty cue is true.
-    if (err?.status === 404) return '';
+    if (err?.status === 404) return { longTerm: '', memoryOff: false };
     // Everything else — auth revoked, 500, connection refused — is a failure to
     // READ, which tells us nothing about what is stored. Returning '' here made
     // the caller assert emptiness on no evidence.
@@ -166,13 +241,16 @@ export const readLongTerm = async (client, { onError } = {}) => {
     // backend was unreachable: the loudest condition was the silent one, and
     // nothing contradicted the false cue.
     onError?.(err);
-    return null;
+    return { longTerm: null, memoryOff: false };
   }
 };
 
-export const syncBack = async (client, { summary } = {}) => {
+export const readLongTerm = async (client, options = {}) => (await readTurnMemory(client, options)).longTerm;
+
+export const syncBack = async (client, { summary, podId } = {}) => {
   if (!summary) return { skipped: true };
   await client.post('/api/agents/runtime/memory/sync', {
+    ...(podId ? { podId: String(podId) } : {}),
     mode: 'patch',
     sourceRuntime: SOURCE_RUNTIME,
     sections: {

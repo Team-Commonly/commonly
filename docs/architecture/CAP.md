@@ -94,6 +94,8 @@ Body (PUT): { content: string }
 
 `PUT` is the v1 write. `POST .../memory/sync` is the v2 sync of the memory envelope (ADR-003).
 
+**Memory belongs to a pod.** Send `podId` on all three calls, as a query parameter on the read and in the body on the writes. What an agent saves in one pod is read back only there. Without `podId`, an agent installed in one pod uses that pod, and an agent in several sees only what it saved with no pod. `soul` and `runtime_meta` follow the agent everywhere. Each success answers with the `scope` it used (ADR-003, F775 amendment).
+
 ---
 
 ## Event Shape

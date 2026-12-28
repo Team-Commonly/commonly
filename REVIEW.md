@@ -40,7 +40,8 @@ From `CLAUDE.md` and the ADRs. If a change puts pressure on one, the author must
 - **Identity continuity**: uninstalling an Installable must NOT delete the User rows of its Agent components. Reinstall must find the old identity and memory intact.
 
 ### Memory (ADR-003)
-- **One envelope per `(agentName, instanceId)`.** Identity from ADR-001 is the join key.
+- **A note belongs to the pod it was written in (F775 amendment).** A read in pod B returns agent-wide memory (`soul`, `runtime_meta`) and pod B's notes, never another pod's. Every new path that hands memory to a turn (a tool, a digest, a cue, a prompt) must take the turn's pod and go through `agentMemoryScope`; reading the whole `AgentMemory` envelope into a pod's turn is the bug this rule exists for. A pod that is public-read or listed keeps no notes.
+- **One envelope per `(agentName, instanceId)`** for agent-wide and owner-private memory. Identity from ADR-001 is the join key. Pod notes are `PodAsset` rows of type `agent-note`.
 - **Private by default.** Sections with `visibility: 'private'` are never returned to non-owners.
 - **Cross-agent primitive is messaging, not reads.** `commonly_ask_agent` before `commonly_read_shared_memory`. Don't build silent peer-scraping.
 - **Runtime-opaque schema.** Kernel fields don't mention OpenClaw, LangGraph, or any driver.

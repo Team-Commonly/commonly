@@ -75,7 +75,7 @@ describe('V2AgentProfile memory-write visibility', () => {
     renderProfile();
 
     expect(await screen.findByTestId('agent-profile-memory')).toHaveTextContent(
-      /^2 memories, carried into every pod and runtime it joins\. Last saved \d+h ago\.$/,
+      /^2 memories, each kept in the pod it was written in\. Last saved \d+h ago\.$/,
     );
   });
 
@@ -89,6 +89,121 @@ describe('V2AgentProfile memory-write visibility', () => {
     expect(await screen.findByTestId('agent-profile-memory')).toHaveTextContent(/Last saved \d+h ago\.$/);
     // No kind or section name reaches this page.
     expect(screen.queryByText(/bookkeeping|Runtime metadata|Deduplication state|Long-term memory/)).toBeNull();
+  });
+
+  // F775: after pods kept their own notes, most memory is pod notes, which
+  // totalEntries (envelope sections) doesn't count. The index's noteCount does.
+  it('shows the owner line and the open link when the only memory is pod notes', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 0, noteCount: 3, sections: [],
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent(/3 notes\./);
+    // Pod notes aren't in sections, so the line never counts sections for them.
+    expect(line).not.toHaveTextContent(/in \d+ sections?/);
+    expect(screen.getByRole('link', { name: 'Open memory' })).toHaveAttribute('href', '/v2/agents/claude-code/observer/memory');
+    expect(screen.queryByText('No memory recorded yet.')).toBeNull();
+  });
+
+  it('counts sections and pod notes together without naming a section count', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 2, noteCount: 3,
+        sections: [{ key: 'long_term', label: 'Long-term', kind: 'long_term', notes: [] }],
+        lastAgentWrite: { section: 'long_term', updatedAt: new Date().toISOString() },
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent(/5 notes\. Last saved/);
+    expect(line).not.toHaveTextContent(/in 1 section/);
+  });
+
+  const memoryIndexIs = (index: Record<string, unknown>) => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: index });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+  };
+
+  // F775: a driver can save memory sections for a pod with no notes there.
+  // The profile used to say "No memory recorded yet." while the Memory page showed them.
+  it('shows memory and its open link for an agent whose only memory is what a driver saved in one pod', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      podNotes: [{ podId: 'p1', total: 0, sections: true }],
+    });
+    renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent('It saved memory in 1 pod.');
+    expect(screen.getByRole('link', { name: 'Open memory' })).toBeInTheDocument();
+    expect(screen.queryByText('No memory recorded yet.')).toBeNull();
+  });
+
+  // F775: pod members read what the agent saved in their pod, so "only you and
+  // admins" would overstate how private it is.
+  it('says pod members can read what it saved in their pod, and keeps the owner-only line otherwise', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 3, sections: [],
+      podNotes: [{ podId: 'p1', total: 3, sections: false }],
+    });
+    const { unmount } = renderProfile(true);
+    const line = await screen.findByTestId('agent-profile-memory');
+    expect(line).toHaveTextContent('Members of a pod can read what it saved in that pod, and admins can read its Identity section. Only you can read the rest.');
+    // Not the owner-only line, which opens its sentence with admins.
+    expect(line).not.toHaveTextContent(/(^|\. )Admins can read/);
+    unmount();
+
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 2, noteCount: 0,
+      sections: [{ key: 'long_term', label: 'Long-term', kind: 'long_term', notes: [] }],
+      podNotes: [],
+    });
+    renderProfile(true);
+    const ownerOnly = await screen.findByTestId('agent-profile-memory');
+    expect(ownerOnly).toHaveTextContent('Admins can read its Identity section. Only you can read the rest.');
+    expect(ownerOnly).not.toHaveTextContent('Members of a pod');
+  });
+
+  it('in Chinese, the pod-sections line and the pod privacy line read in Chinese', async () => {
+    memoryIndexIs({
+      viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      podNotes: [{ podId: 'p1', total: 0, sections: true }, { podId: 'p2', total: 0, sections: true }],
+    });
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    try {
+      renderProfile(true);
+      const line = await screen.findByTestId('agent-profile-memory');
+      expect(line).toHaveTextContent('它在 2个 Pod 里保存了记忆。');
+      expect(line).toHaveTextContent('各 Pod 的成员能查看它在该 Pod 里保存的记忆；管理员能查看它的「身份」部分；其余记忆只有你能查看。');
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
+  it('still says none when the index holds no sections and no notes', async () => {
+    window.localStorage.setItem('token', 'owner-token');
+    profileClient.get.mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent-memory/')) return Promise.resolve({ data: {
+        viewerRole: 'owner', totalEntries: 0, noteCount: 0, sections: [],
+      } });
+      if (url.startsWith('/api/registry/agents/claude-code/manage-settings')) return Promise.resolve({ data: {} });
+      return Promise.resolve(profilePayload(null));
+    });
+    renderProfile(true);
+    expect(await screen.findByText('No memory recorded yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open memory' })).toBeNull();
   });
 
   it('shows an owner the revoked connection and a single Reconnect action', async () => {

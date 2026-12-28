@@ -21,7 +21,7 @@
  * Every field is optional; an absent field takes the neutral default named.
  *
  * @typedef {object} SeatHost
- * @property {(prompt: string, longTerm: string | null | undefined, opts: { freshSession: boolean }) => string} [memoryPreamble]  default: the prompt unchanged
+ * @property {(prompt: string, longTerm: string | null | undefined, opts: { freshSession: boolean, podId?: string, memoryOff?: boolean }) => string} [memoryPreamble]  default: the prompt unchanged
  * @property {(trust: string | undefined) => string | undefined} [effectiveTrust]  default: the declared trust unchanged
  * @property {() => boolean} [seatModelRequired]  default: false
  */

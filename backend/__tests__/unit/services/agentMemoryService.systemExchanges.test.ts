@@ -9,7 +9,9 @@
 //   - the AGENT_WRITABLE_SECTIONS allow-list (system_exchanges is excluded)
 //   - invariant 8a: appendSystemExchange does NOT clear lastSyncKey/lastSyncAt
 
+const mongoose = require('mongoose');
 const AgentMemory = require('../../../models/AgentMemory');
+const Pod = require('../../../models/Pod');
 const {
   appendSystemExchange,
   truncateTakeaway,
@@ -65,6 +67,12 @@ describe('appendSystemExchange (DB-backed)', () => {
   beforeAll(async () => { await setupMongoDb(); });
   afterAll(async () => { await closeMongoDb(); });
   afterEach(async () => { await clearMongoDb(); });
+  // An exchange is refused for a pod that is gone or closing, so the pods it names exist.
+  beforeEach(async () => {
+    await Pod.collection.insertMany(['69f7b89aabbccddeeff00011', '69f7b89aabbccddeeff00022'].map((id) => ({
+      _id: new mongoose.Types.ObjectId(id), name: 'pod', type: 'team', members: [],
+    })));
+  });
 
   const baseEntry = {
     agentName: 'pixel',

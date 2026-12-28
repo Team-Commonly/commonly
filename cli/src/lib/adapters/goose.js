@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import { HAND_BACK_TOOLS, OWNER_WOKEN_MEMORY_TOOLS, handBackOffered } from '../public-withheld-tools.js';
 import { effectiveSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec } from '../environment.js';
 import { armCredentialRelease, writeCredentialFile } from '../credential-file.js';
@@ -445,7 +445,7 @@ export default {
           mcpReadDirectories, publicExtensions, brokerExtensions,
           readyFileDir, readyFiles,
         }),
-        ...(!isPublic ? ['-t', buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true })] : []),
+        ...(!isPublic ? ['-t', buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true, ...memoryCueOptions(ctx) })] : []),
       ];
       if (isPublic) await mkdir(recipeDir, { mode: 0o700 });
       if (isPublic) await writeFile(recipePath, JSON.stringify(templateLiteral({ version: '1.0.0',
@@ -456,7 +456,9 @@ export default {
         })),
         // F118, F145: a public seat reads its memory, and is offered a write
         // only on a turn its owner woke.
-        prompt: buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true, memoryReadOnly: ctx.ownerWoken !== true }),
+        prompt: buildMemoryPreamble(prompt, ctx.memoryLongTerm, {
+          freshSession: true, memoryReadOnly: ctx.ownerWoken !== true, ...memoryCueOptions(ctx),
+        }),
       })), { mode: 0o600 });
       const env = {
         ...safeEnv(sourceEnv),

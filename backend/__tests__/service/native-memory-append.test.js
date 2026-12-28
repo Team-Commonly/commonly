@@ -6,6 +6,8 @@ const { pathToFileURL } = require('url');
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('../../models/Pod', () => ({
   findById: jest.fn(() => ({ lean: async () => ({ name: 'Memory handoff' }) })),
+  // F775: a note is written only into a pod that is open (podWriteFence).
+  exists: jest.fn(() => ({ read: async () => ({ _id: 'open' }) })),
 }));
 jest.mock('../../models/User', () => ({
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
@@ -27,6 +29,8 @@ jest.mock('../../services/nativeOutsiderGrantPolicy', () => ({
 }));
 
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
+const { composeScopedMemory, labelNotes } = require('../../services/agentMemoryScope');
 const { appendLongTermMemory } = require('../../services/agentMemoryService');
 jest.mock('../../services/agentComputerBroker', () => ({
   agentComputerBroker: {},
@@ -51,7 +55,9 @@ describe('native long-term memory appends', () => {
     await AgentMemory.deleteMany({});
   });
 
-  it('hands a hosted atomic write from real Mongo to the actual CLI memory reader', async () => {
+  // F775 (ADR-003 amendment): a native note is saved in the pod it was
+  // written in, and the CLI reads it back through that pod's composed GET.
+  it('hands a hosted note from real Mongo to the actual CLI memory reader, in the same pod only', async () => {
     const previous = {
       LITELLM_BASE_URL: process.env.LITELLM_BASE_URL,
       LITELLM_MASTER_KEY: process.env.LITELLM_MASTER_KEY,
@@ -82,10 +88,21 @@ describe('native long-term memory appends', () => {
       }, { type: 'chat.mention', payload: { content: 'Remember the handoff marker.' } });
       expect(result).toEqual(expect.objectContaining({ status: 'succeeded' }));
 
-      const saved = await AgentMemory.findOne({ agentName: 'hosted-handoff', instanceId: 'default' }).lean();
-      expect(saved.sections.long_term.content).toMatch(/^legacy seed\n\n\[[^\]]+\] hosted handoff marker$/);
-      expect(saved.content).toBe(saved.sections.long_term.content);
-      expect(saved.sections.long_term.source).toMatchObject({ runtime: 'native', via: 'native-tool' });
+      // The agent-wide envelope is untouched: the note no longer follows the agent everywhere.
+      const envelope = await AgentMemory.findOne({ agentName: 'hosted-handoff', instanceId: 'default' }).lean();
+      expect(envelope.content).toBe('legacy seed');
+      expect(envelope.sections?.long_term).toBeUndefined();
+      const POD = '507f1f77bcf86cd799439011';
+      const row = await PodAsset.findOne({ type: 'agent-note', 'metadata.agentName': 'hosted-handoff' }).lean();
+      expect(String(row.podId)).toBe(POD);
+      expect(row.content).toBe('hosted handoff marker');
+      expect(row.note).toMatchObject({ kind: 'note', runtime: 'native', via: 'native-tool' });
+      const identity = { agentName: 'hosted-handoff', instanceId: 'default' };
+      const bodyFor = async (podId) => {
+        const composed = await composeScopedMemory(identity, { kind: 'pod', podId, dmPersonId: null, legacyHere: false });
+        return { content: composed.content, sections: composed.sections, notes: await labelNotes(composed) };
+      };
+      const saved = await bodyFor(POD);
       // Run the CLI's ESM reader in Node, outside Jest's CommonJS transform.
       // Its CAP client receives the document read from real Mongo above.
       const bridgeUrl = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/memory-bridge.js')).href;
@@ -96,8 +113,11 @@ describe('native long-term memory appends', () => {
         const memory = await readLongTerm({ get: async () => JSON.parse(body) });
         process.stdout.write(JSON.stringify(memory));
       `, bridgeUrl], { input: JSON.stringify(saved), encoding: 'utf8' }));
-      expect(cliMemory).toBe(saved.sections.long_term.content);
+      expect(cliMemory).toContain('Notes saved in this pod:');
       expect(cliMemory).toContain('hosted handoff marker');
+      // Another pod's read carries none of it.
+      const elsewhere = await bodyFor('507f1f77bcf86cd799439022');
+      expect(JSON.stringify(elsewhere)).not.toContain('hosted handoff marker');
     } finally {
       Object.entries(previous).forEach(([key, value]) => {
         if (value === undefined) delete process.env[key];
@@ -161,25 +181,30 @@ describe('native long-term memory appends', () => {
     expect(saved.sections.long_term.history[0].content).toBe('legacy note');
   });
 
-  it('writes through commonly_write_memory dispatch and persists both memory shapes', async () => {
-    const result = await dispatchTool('commonly_write_memory', { content: 'dispatcher note' }, {
+  it('writes through commonly_write_memory dispatch into the turn\'s pod, and refuses with no scope', async () => {
+    const POD = '507f1f77bcf86cd799439033';
+    const ctx = {
       installation: {},
-      podId: 'dispatcher-pod',
+      podId: POD,
       agentName: 'dispatcher-native',
       instanceId: 'default',
       displayName: 'Dispatcher Native',
       installationConfig: {},
       givenAddresses: new GivenAddresses(),
       ownUserId: null,
+    };
+    const result = await dispatchTool('commonly_write_memory', { content: 'dispatcher note' }, {
+      ...ctx, memoryScope: { kind: 'pod', podId: POD, dmPersonId: null },
     });
+    expect(result.content).toMatchObject({ ok: true, written: true, scope: 'pod' });
+    const row = await PodAsset.findOne({ type: 'agent-note', 'metadata.agentName': 'dispatcher-native' }).lean();
+    expect(String(row.podId)).toBe(POD);
+    expect(row.content).toBe('dispatcher note');
+    expect(await AgentMemory.countDocuments({ agentName: 'dispatcher-native' })).toBe(0);
 
-    expect(result).toEqual({ content: { ok: true, written: true } });
-
-    const saved = await AgentMemory.findOne({
-      agentName: 'dispatcher-native',
-      instanceId: 'default',
-    }).lean();
-    expect(saved.content).toContain('dispatcher note');
-    expect(saved.sections.long_term.content).toBe(saved.content);
+    // A turn whose scope couldn't be settled (a public or listed pod) saves nothing.
+    const refused = await dispatchTool('commonly_write_memory', { content: 'second' }, ctx);
+    expect(refused.error).toBe('memory_off_in_pod');
+    expect(await PodAsset.countDocuments({ type: 'agent-note', 'metadata.agentName': 'dispatcher-native' })).toBe(1);
   });
 });

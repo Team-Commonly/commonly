@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 
+import { refuseIfPodClosed } from './podWriteFence';
+import { nextSyncVersion } from './syncVersion';
+
 import AgentMemory, {
   AGENT_WRITABLE_SECTIONS,
   SYSTEM_EXCHANGE_ENTRY_CAP,
@@ -253,6 +256,7 @@ export async function appendLongTermMemory(
           schemaVersion: 2,
           lastSyncKey: '$$REMOVE',
           lastSyncAt: '$$REMOVE',
+          syncVersion: nextSyncVersion(),
           'sections.long_term': withPrior({
             $mergeObjects: [
               {
@@ -759,6 +763,10 @@ export async function appendSystemExchange(
   if (!surfacePodId || typeof surfacePodId !== 'string') {
     return null;
   }
+  // F775: an exchange surfaced in a pod is read only in that pod, so a pod
+  // being deleted refuses it, as appendCycle does. One that passed this check
+  // is taken by the delete cascade's next pass.
+  await refuseIfPodClosed(surfacePodId);
 
   const entry: ISystemExchangeEntry = {
     ts,
@@ -858,6 +866,8 @@ interface AppendCycleArgs {
   instanceId: string;
   content: string;
   podId?: string;
+  /** F775: saved with no pod by an identity in several pods (owner-private). Ignored with a podId. */
+  noPod?: boolean;
   ts?: Date;
   // When true and `ts` is supplied, exclude a matching retained `(ts, content)`
   // atomically in the write filter.
@@ -942,15 +952,28 @@ interface CycleAppend {
     $currentDate: Record<string, true>;
   };
   // Present when the caller supplied `ts`: matches only envelopes that do not
-  // already retain this `(ts, content)` entry, making dedupe atomic with $push.
+  // already retain this `(ts, content)` entry in the same place (its pod, or no
+  // pod), making dedupe atomic with $push.
   absentFilter?: Record<string, unknown>;
   // What the append did, given how many entries were stored before it.
   resultFor: (priorCount: number) => AppendCycleResult;
 }
 
+/**
+ * Where a cycle belongs (F775): its pod, or tagged as saved with no pod, or
+ * neither (memory from before pods had any). The same text at the same time in
+ * two pods is two entries, so this is part of what makes an append a repeat.
+ */
+const cyclePlace = (
+  { podId, noPod }: { podId?: unknown; noPod?: unknown },
+): { podId?: string; noPod?: true } => {
+  if (podId && typeof podId === 'string') return { podId };
+  return noPod === true ? { noPod: true } : {};
+};
+
 /** The append as update operators, or null when there is no content to append. */
 export function buildCycleAppend(
-  { content, podId, ts }: Pick<AppendCycleArgs, 'content' | 'podId' | 'ts'>,
+  { content, podId, noPod, ts }: Pick<AppendCycleArgs, 'content' | 'podId' | 'noPod' | 'ts'>,
 ): CycleAppend | null {
   const trimmedContent = typeof content === 'string' ? content.trim() : '';
   if (!trimmedContent) return null;
@@ -961,7 +984,7 @@ export function buildCycleAppend(
   const entry: ICycleEntry = {
     ts: entryTs,
     content: storedContent,
-    ...(podId && typeof podId === 'string' ? { podId } : {}),
+    ...cyclePlace({ podId, noPod }),
   };
 
   return {
@@ -979,7 +1002,8 @@ export function buildCycleAppend(
     ...(hasCallerTs ? {
       absentFilter: {
         'sections.cycles.entries': {
-          $not: { $elemMatch: { ts: entryTs, content: storedContent } },
+          // `null` matches an entry without the field.
+          $not: { $elemMatch: { ts: entryTs, content: storedContent, podId: null, noPod: null, ...cyclePlace({ podId, noPod }) } },
         },
       },
     } : {}),
@@ -1001,13 +1025,18 @@ export function buildCycleAppend(
  * cycles in which the same thing happened.
  */
 export function hasStoredCycle(
-  entries: Array<{ ts?: unknown; content?: unknown }> | undefined,
-  { content, ts }: { content: string; ts?: Date },
+  entries: Array<{ ts?: unknown; content?: unknown; podId?: unknown; noPod?: unknown }> | undefined,
+  { content, ts, podId, noPod }: { content: string; ts?: Date; podId?: string; noPod?: boolean },
 ): boolean {
   if (!ts) return false;
   const stored = truncateCycleContent(content.trim());
-  return (entries || []).some((entry) => entry.content === stored
-    && new Date(entry.ts as Date).getTime() === ts.getTime());
+  const place = cyclePlace({ podId, noPod });
+  return (entries || []).some((entry) => {
+    const at = cyclePlace(entry);
+    return entry.content === stored
+      && new Date(entry.ts as Date).getTime() === ts.getTime()
+      && at.podId === place.podId && at.noPod === place.noPod;
+  });
 }
 
 export async function appendCycle(
@@ -1017,6 +1046,11 @@ export async function appendCycle(
   if (!agentName || !instanceId) return null;
   const append = buildCycleAppend(args);
   if (!append) return null;
+
+  // F775: a cycle tagged with a pod is that pod's memory, so a pod being
+  // deleted refuses it, as every other write into a pod does. One that passed
+  // this check is taken by the delete cascade's next pass.
+  if (args.podId && typeof args.podId === 'string') await refuseIfPodClosed(args.podId);
 
   const filter: Record<string, unknown> = {
     agentName,
@@ -1053,7 +1087,7 @@ export async function appendCycle(
         // eslint-disable-next-line no-await-in-loop
         const stored = await AgentMemory.findOne({ agentName, instanceId })
           .select('sections.cycles.entries')
-          .lean<{ sections?: { cycles?: { entries?: Array<{ ts?: unknown; content?: unknown }> } } } | null>();
+          .lean<{ sections?: { cycles?: { entries?: Parameters<typeof hasStoredCycle>[0] } } } | null>();
         const entries = stored?.sections?.cycles?.entries;
         if (hasStoredCycle(entries, args)) {
           return { ...append.resultFor(entries?.length ?? 0), deduped: true, evicted: false };

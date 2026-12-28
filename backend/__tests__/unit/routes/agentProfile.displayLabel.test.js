@@ -3,7 +3,8 @@ jest.mock('../../../models/Pod', () => ({ find: jest.fn() }));
 jest.mock('../../../models/AgentMemory', () => ({ findOne: jest.fn() }));
 jest.mock('../../../models/AgentProfile', () => ({ find: jest.fn() }));
 jest.mock('../../../models/AgentRun', () => ({ find: jest.fn() }));
-jest.mock('../../../models/PodAsset', () => ({ find: jest.fn() }));
+// F775: the public count adds the agent's pod notes.
+jest.mock('../../../models/PodAsset', () => ({ find: jest.fn(), countDocuments: async () => 0 }));
 jest.mock('../../../models/pg/Message', () => ({ findMostRecentPodActivity: jest.fn() }));
 jest.mock('../../../models/AgentRegistry', () => ({ AgentInstallation: { find: jest.fn() } }));
 jest.mock('../../../services/agentIdentityService', () => ({

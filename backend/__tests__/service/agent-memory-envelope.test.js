@@ -19,6 +19,11 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMemory = require('../../models/AgentMemory');
+const PodAsset = require('../../models/PodAsset');
+// F775 (ADR-003 amendment): a one-pod agent's memory lives in that pod's row,
+// so "one record" means one row across the envelope and the pod's sections.
+const memoryRowCount = async () => (await AgentMemory.countDocuments({}))
+  + (await PodAsset.countDocuments({ type: 'agent-note', 'note.kind': 'envelope' }));
 const { CYCLE_CONTENT_MAX, CYCLE_ENTRY_CAP } = require('../../models/AgentMemory');
 
 const registryRoutes = require('../../routes/registry');
@@ -86,6 +91,7 @@ describe('AgentMemory envelope — GET/PUT /memory + backfill', () => {
     // Fresh install + token per test so state is fully isolated.
     await AgentInstallation.deleteMany({});
     await AgentMemory.deleteMany({});
+    await PodAsset.deleteMany({ type: 'agent-note' });
     await User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } });
 
     await request(app)
@@ -450,8 +456,7 @@ describe('AgentMemory envelope — GET/PUT /memory + backfill', () => {
         .send({ content: 'same every time' })
         .expect(200);
       await Promise.all([put(), put(), put()]);
-      const count = await AgentMemory.countDocuments({});
-      expect(count).toBe(1);
+      expect(await memoryRowCount()).toBe(1);
     });
 
     it('does not erase existing sections when only content is sent', async () => {
@@ -780,7 +785,7 @@ describe('AgentMemory envelope — GET/PUT /memory + backfill', () => {
       expect(second.body.deduped).toBe(true);
 
       // Count should still be 1.
-      expect(await AgentMemory.countDocuments({})).toBe(1);
+      expect(await memoryRowCount()).toBe(1);
     });
 
     it('does NOT dedupe when the payload content changes', async () => {

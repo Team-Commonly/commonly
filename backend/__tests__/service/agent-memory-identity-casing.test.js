@@ -21,7 +21,9 @@ const request = require('supertest');
 
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
+const mongoose = require('mongoose');
 const User = require('../../models/User');
+const Pod = require('../../models/Pod');
 const AgentMemory = require('../../models/AgentMemory');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { appendSystemExchange } = require('../../services/agentMemoryService');
@@ -54,6 +56,8 @@ describe('AgentMemory — uninstalled token cannot reach retained memory (TASK-2
 
   beforeEach(async () => {
     await clearMongoDb();
+    // An exchange is refused for a pod that is gone or closing, so the pod it names exists.
+    await Pod.collection.insertOne({ _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'), name: 'pod', type: 'team', members: [] });
   });
 
   // Create a bot User with a mixed-case identity + a runtime token minted

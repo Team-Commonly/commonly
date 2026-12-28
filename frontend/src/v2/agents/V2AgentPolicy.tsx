@@ -11,8 +11,11 @@ export const AGENT_MEMORY_EDITOR_ID = 'agent-memory-editor';
 
 type MemorySection = 'soul' | 'long_term' | 'shared';
 type MemoryDocument = { content: string; updatedAt: string | null; visibility: string };
-type MemoryDocuments = Record<MemorySection, MemoryDocument>;
+// An admin who doesn't own the agent gets `soul` only (F775: held memory can carry any pod's
+// conversation), so the editor offers just the sections the server returned.
+type MemoryDocuments = Partial<Record<MemorySection, MemoryDocument>>;
 const memorySections: MemorySection[] = ['long_term', 'soul', 'shared'];
+const sectionsIn = (documents: MemoryDocuments): MemorySection[] => memorySections.filter((key) => documents[key]);
 const trustAdapters = new Set(['claude', 'codex', 'opencode', 'qwen']);
 // A 403 is an answer, not a failure: the viewer can't edit this memory, and a retry won't change that.
 const forbidden = (error: unknown): boolean => (error as { response?: { status?: number } })?.response?.status === 403;
@@ -80,8 +83,10 @@ const V2AgentPolicy: React.FC<Props> = ({ agentName, instanceId, installation, u
     setQuotaError(null);
     void axios.get<{ sections: MemoryDocuments }>(memoryUrl).then((response) => {
       if (current) {
+        const first = sectionsIn(response.data.sections)[0] || 'long_term';
         setDocuments(response.data.sections);
-        setContent(response.data.sections.long_term?.content || '');
+        setSection(first);
+        setContent(response.data.sections[first]?.content || '');
       }
     }).catch((requestError) => { if (current) memoryFailed(requestError); });
     void axios.get<{ turnCap: number; userRunCeiling: number | null }>(
@@ -106,7 +111,7 @@ const V2AgentPolicy: React.FC<Props> = ({ agentName, instanceId, installation, u
     setBusy(true); setFeedback(null);
     try {
       await axios.patch(`${memoryUrl}/${section}`, {
-        content, expectedUpdatedAt: documents[section].updatedAt,
+        content, expectedUpdatedAt: documents[section]?.updatedAt,
       });
       await loadMemory();
       setFeedback({ group: 'memory', kind: 'saved', text: t('agentPolicy.saved') });
@@ -181,12 +186,12 @@ const V2AgentPolicy: React.FC<Props> = ({ agentName, instanceId, installation, u
       <h3 ref={editorHeading} tabIndex={-1}>{t('agentPolicy.memory')}</h3>
       {documents ? <>
         <div className="v2-agent-policy__memory-tabs" role="tablist" aria-label={t('agentPolicy.memory')}>
-          {memorySections.map((entry) => <button type="button" role="tab" aria-selected={entry === section}
+          {sectionsIn(documents).map((entry) => <button type="button" role="tab" aria-selected={entry === section}
             key={entry} onClick={() => changeSection(entry)}>{t(`agentPolicy.section.${entry}`)}</button>)}
         </div>
         <label>{t(`agentPolicy.section.${section}`)}<textarea value={content} rows={8}
           onChange={(event) => setContent(event.target.value)} /></label>
-        <button type="button" disabled={busy || content === documents[section].content} onClick={saveMemory}>{t('agentPolicy.saveMemory')}</button>
+        <button type="button" disabled={busy || content === documents[section]?.content} onClick={saveMemory}>{t('agentPolicy.saveMemory')}</button>
       </> : memoryPrivate ? <p className="v2-agent-policy__muted">{t('agentPolicy.memoryPrivate')}</p>
         : memoryLoadError ? <>
         <p role="alert" className="v2-agent-policy__error">{memoryLoadError}</p>

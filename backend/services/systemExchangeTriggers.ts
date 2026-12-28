@@ -245,9 +245,10 @@ export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs)
         takeaway,
         ts,
       });
-      // appendSystemExchange returns null (it does NOT throw) on a rejected
-      // input (missing identity, unknown kind, bad surfacePodId). A null here
-      // is a silently-dropped memory write — make it visible.
+      // appendSystemExchange returns null on a rejected input (missing
+      // identity, unknown kind, bad surfacePodId) and throws when the pod is
+      // closing or gone; the catch below logs that. A null here is a
+      // silently-dropped memory write — make it visible.
       if (result === null) {
         console.error(
           '[system-exchange] append dropped (appendSystemExchange returned null) '

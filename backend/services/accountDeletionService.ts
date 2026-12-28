@@ -18,6 +18,7 @@ import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
+import { deleteAgentNotesFor, soleOwnedIdentitiesOf } from './agentMemoryAccountDeletion';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
@@ -386,8 +387,11 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
     // nothing has been revoked yet: the request fails, and the stranded
     // recovery in the sweep tries again with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
+    // F775: and the agents they alone own, read while their pods still stand.
+    const ownedIdentities = await soleOwnedIdentitiesOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds, ownedIdentities } },
+      { upsert: true });
   }
 };
 
@@ -475,8 +479,10 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
         () => revokeOwnedAccess(userId),
+        // F775: the agent notes they caused or kept in their DMs (§A9).
+        () => deleteAgentNotesFor(userId),
         // F722. It checks for itself that the pods are done and that no
-        // runtime of theirs is still active, so a round where the step above
+        // runtime of theirs is still active, so a round where revokeOwnedAccess
         // failed before its pause leaves it for a later round.
         () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
@@ -642,6 +648,12 @@ export const deleteOwnAccount = async (
     console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
   }
   await revokeOwnedAccess(userId);
+  // F775: as in the sweep, right after access goes; a failure is retried there.
+  try {
+    await deleteAgentNotesFor(userId);
+  } catch (error) {
+    console.warn('[account-deletion] agent notes not cleared yet:', (error as Error)?.name || 'Error');
+  }
   // Agent memory is left to the sweep (deleteMemoryOnlyTheyUsed): it waits
   // for the pods, which are usually still waiting here.
 

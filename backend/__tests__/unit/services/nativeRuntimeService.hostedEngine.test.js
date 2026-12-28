@@ -25,6 +25,21 @@ jest.mock('../../../models/Pod', () => ({
 
 jest.mock('../../../models/AgentRun', () => ({ create: jest.fn(), countDocuments: jest.fn() }));
 
+// F775 (ADR-003 amendment): native notes are saved in the pod they were
+// written in and read back from that pod's composed scope.
+jest.mock('../../../services/agentMemoryScope', () => ({
+  ...jest.requireActual('../../../services/agentMemoryScope'),
+  scopeForPod: jest.fn(async (_identity, pod, { podId }) => (pod
+    ? { kind: 'pod', podId, dmPersonId: null } : { kind: 'none', reason: 'unknown_pod' })),
+  causeOfTurn: jest.fn(async () => ({ causedBy: '507f1f77bcf86cd799439099', causedByKind: 'owner' })),
+  appendPodNote: jest.fn(async () => ({ status: 'current' })),
+  appendOwnerNote: jest.fn(async () => ({ status: 'current' })),
+  composeScopedMemory: jest.fn(async (_identity, scope) => ({
+    scope, content: '', sections: { long_term: { content: 'current memory' } }, notes: [], ownerNotes: [],
+  })),
+  labelNotes: jest.fn(async () => []),
+}));
+
 jest.mock('../../../models/AgentMemory', () => ({
   findOne: jest.fn(),
   findOneAndUpdate: jest.fn(),
@@ -465,23 +480,23 @@ describe('nativeRuntimeService — hosted installs on the native engine', () => 
     expect(axios.post.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  test('a hosted memory write uses the atomic append with its own identity', async () => {
+  test('a hosted memory write saves a note in the pod it was written in, under its own identity', async () => {
+    const { appendPodNote } = require('../../../services/agentMemoryScope');
     axios.post.mockResolvedValueOnce(toolCalls(call('c1', 'commonly_write_memory', { content: 'hosted note' })));
 
     const result = await runAgent(hostedInstall(), mention);
 
     expect(result.status).toBe('succeeded');
-    expect(appendLongTermMemory).toHaveBeenCalledWith({
-      agentName: 'maya-agent', instanceId: 'default', content: 'hosted note',
-    });
+    expect(appendPodNote).toHaveBeenCalledWith(expect.objectContaining({
+      identity: { agentName: 'maya-agent', instanceId: 'default' }, podId: POD, content: 'hosted note',
+    }));
+    // The agent-wide append is gone: a note no longer follows the agent into every pod.
+    expect(appendLongTermMemory).not.toHaveBeenCalled();
     expect(AgentMemory.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  test('native memory reads prefer canonical long_term over the legacy copy', async () => {
-    AgentMemory.findOne.mockImplementationOnce(() => ({ lean: () => Promise.resolve({
-      content: 'stale legacy copy',
-      sections: { long_term: { content: 'current memory' } },
-    }) }));
+  test('native memory reads return what this pod\'s scope composes', async () => {
+    const { appendPodNote } = require('../../../services/agentMemoryScope');
     axios.post
       .mockResolvedValueOnce(toolCalls(call('c1', 'commonly_read_memory', {})))
       .mockResolvedValueOnce(toolCalls(call('c2', 'commonly_write_memory', { content: 'new note' })));
@@ -493,7 +508,7 @@ describe('nativeRuntimeService — hosted installs on the native engine', () => 
     expect(secondRequest.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'tool', content: expect.stringContaining('current memory') }),
     ]));
-    expect(appendLongTermMemory).toHaveBeenCalledWith(expect.objectContaining({ content: 'new note' }));
+    expect(appendPodNote).toHaveBeenCalledWith(expect.objectContaining({ content: 'new note' }));
   });
 
   test('in a pod holding an outsider-writable grant, a hosted turn is narrowed like any native one', async () => {

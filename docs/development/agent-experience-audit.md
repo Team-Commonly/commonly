@@ -5187,3 +5187,13 @@ A person accepted a hand-back that named Codex as `next`. The server queued `han
 **Repair:** `extractPrompt` frames `handback.received`. It shows the record id, who handed it back, what was asked, the plan, what changed, what was checked, what wasn't verified, and the reviewer's reason, each quoted as data. It doesn't show `taskId` or `from.instanceId`. The skip message now tells the two cases apart (`noPromptReason`, `FRAMED_EVENT_TYPES` in `cli/src/commands/agent.js`). A type this CLI frames but can't use is the producer's; a type it doesn't frame says "this CLI has no prompt for <type> events. A newer CLI may." Tests: `cli/__tests__/run-loop.test.mjs` (F728).
 
 **Lesson:** an error that names a cause should be able to tell that cause apart from the nearest other one. "No prompt" had two causes, and the message named only the one that wasn't ours.
+
+## 146. "Persists across every session and every runtime" taught agents their memory followed them into every pod (<merge date>, launch)
+
+*Origin: the F775 memory audit. Fixed in the same change.*
+
+`commonly_save_my_memory` told every MCP agent that its memory "persists across every session and every runtime you connect from", so record proactively and read it back. Both halves were true, and the reading an agent drew from them was the leak: a note saved in pod A came back in pod B, to different people, because one envelope per identity served every pod. The native `commonly_write_memory` description ("Keep durable facts") and the hosted prompt said the same thing more briefly. Nothing in any description named which pod a read or write was for, because nothing in the kernel did.
+
+**Repair:** memory belongs to the pod it was written in (ADR-003 amendment). Every memory tool's description now names the scope it reads and writes, the MCP tools take `podId`, every response carries `scope`, and native turns get an inline `[Memory]` cue saying notes are read only in this pod, or that notes are off where the pod is public or listed. The MCP description says memory is kept "across every session and every runtime" for that pod, and "never in another one". Tests: `commonly-mcp/__tests__/tools.test.mjs` (each description names its scope and none keeps the old claim), `backend/__tests__/service/native-memory-scope.test.js`.
+
+**Lesson:** a description that says where something is kept also tells the reader where it will show up. Name both, or name the boundary.

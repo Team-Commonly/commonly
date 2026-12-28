@@ -71,7 +71,7 @@ const setup = ({ postsDuringSpawn }) => {
       polls += 1;
       return { events: polls === 1 ? [mention()] : [] };
     }
-    if (route === '/api/agents/runtime/memory') return { sections: {} };
+    if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
     if (route.endsWith('/messages')) {
       const own = { _id: 'm-own', isBot: true, self: true, username: 'rhea' };
       return { messages: spawned && postsDuringSpawn ? [own, ...before] : before };

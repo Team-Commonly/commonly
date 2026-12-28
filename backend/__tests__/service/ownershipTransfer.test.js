@@ -2298,6 +2298,193 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await post(ana, `/${id}/cancel`)).status).toBe(200);
     });
 
+    test('after a handover the new owner\'s DM reads none of the old owner\'s private notes, and the agent\'s soul is still there (F775)', async () => {
+      const { ana, ben, cy, seat, podA, dm, benDm } = await scene();
+      const PodAsset = require('../../models/PodAsset');
+      const { composeScopedMemory, loadPodForMemory, scopeForPod } = require('../../services/agentMemoryScope');
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.soul': { content: 'SOUL-stays', visibility: 'private' },
+          'sections.owner_notes': { visibility: 'private', entries: [{ id: 'n1', ts: new Date(), content: 'ANA-owner-note', status: 'current' }] },
+          'sections.owner_dm': { long_term: { content: 'ANA-dm-sections' } },
+          'sections.nopod': { long_term: { content: 'ANA-nopod' } },
+          'sections.cycles': {
+            visibility: 'private',
+            entries: [
+              { ts: new Date(), content: 'ANA-nopod-cycle', noPod: true },
+              { ts: new Date(), content: 'POD-A-cycle', podId: String(podA._id) },
+            ],
+          },
+        },
+      });
+      await PodAsset.create({
+        podId: dm._id, type: 'agent-note', title: 'note', content: 'ANA-room-note',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: seat.instanceId },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: ana._id, causedByKind: 'owner' },
+      });
+      // A note the agent saved in a shared pod has no DM person, and it moves with the agent.
+      await PodAsset.create({
+        podId: podA._id, type: 'agent-note', title: 'note', content: 'POD-A-note',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: seat.instanceId },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'stays', causedByKind: 'agent' },
+      });
+      // A note in a third person's own room with the agent names that person, not the old owner: it stays theirs.
+      const cyDm = await dmPod(cy, seat.bot);
+      await PodAsset.create({
+        podId: cyDm._id, type: 'agent-note', title: 'note', content: 'CY-room-note',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: seat.instanceId },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: cy._id, causedByKind: 'person' },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      const accepted = await post(ben, `/${offered.id}/accept`);
+      expect(accepted.status).toBe(200);
+
+      const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+      expect(envelope.sections.owner_notes).toBeUndefined();
+      expect(envelope.sections.owner_dm).toBeUndefined();
+      expect(envelope.sections.nopod).toBeUndefined();
+      expect(envelope.sections.soul.content).toBe('SOUL-stays');
+      expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle']);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ANA-room-note' })).toBe(0);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'POD-A-note' })).toBe(1);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'CY-room-note', 'note.dmPersonId': cy._id })).toBe(1);
+
+      // Ben is the sole owner now: his room with it is the owner's DM, which reads owner-private memory.
+      const identity = { agentName: seat.name, instanceId: seat.instanceId };
+      const scope = await scopeForPod(identity, await loadPodForMemory(String(benDm._id)));
+      expect(scope.kind).toBe('owner');
+      const read = JSON.stringify(await composeScopedMemory(identity, scope));
+      expect(read).toContain('SOUL-stays');
+      expect(read).not.toMatch(/ANA-/);
+    });
+
+    test('a handover keeps the held notes placement saved and drops the old owner\'s own DM notes (F775)', async () => {
+      const { ana, ben, seat } = await scene();
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.owner_notes': {
+            visibility: 'private',
+            entries: [
+              { id: 'n1', ts: new Date(), content: 'ANA-owner-note', status: 'current' },
+              { id: 'p1', ts: new Date(), content: 'HELD-from-before-pods', status: 'pending', causedByKind: 'unknown', via: 'placement' },
+            ],
+          },
+        },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+      expect(envelope.sections.owner_notes.entries.map((entry) => entry.content)).toEqual(['HELD-from-before-pods']);
+    });
+
+    test('a handover removes the old owner\'s DM note for an instance id stored in another case (F775)', async () => {
+      const PodAsset = require('../../models/PodAsset');
+      const { ana, ben, seat, dm } = await scene();
+      // Placement and a native append keep the instance id as they found it.
+      await PodAsset.create({
+        podId: dm._id, type: 'agent-note', title: 'note', content: 'ANA-room-note-cased',
+        metadata: { scope: 'agent', agentName: seat.name, instanceId: 'Default' },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: ana._id, causedByKind: 'owner' },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ANA-room-note-cased' })).toBe(0);
+    });
+
+    test('a handover clears the old owner\'s private memory kept under the agent\'s older name too (F775)', async () => {
+      const PodAsset = require('../../models/PodAsset');
+      const ana = await person('ana');
+      const ben = await person('ben');
+      const seat = await agent(ana, 'commonly-bot');
+      const podA = await teamPod(ana, [ana, ben, seat.bot]);
+      const dm = await dmPod(ana, seat.bot);
+      await install(seat, podA, ana);
+      await install(seat, dm, ana);
+      // An install under the older name keeps its memory under that name.
+      await install({ ...seat, name: 'commonly-summarizer' }, podA, ana);
+      await AgentMemory.create({
+        agentName: 'commonly-summarizer', instanceId: 'default',
+        sections: {
+          owner_dm: { long_term: { content: 'ALIAS-DM' } },
+          owner_notes: { visibility: 'private', entries: [{ id: 'a', ts: new Date(), content: 'ALIAS-NOTE', status: 'current', causedByKind: 'owner' }] },
+        },
+      });
+      await PodAsset.create({
+        podId: dm._id, type: 'agent-note', title: 'note', content: 'ALIAS-room-note',
+        metadata: { scope: 'agent', agentName: 'commonly-summarizer', instanceId: 'default' },
+        createdByType: 'agent', status: 'active',
+        note: { kind: 'note', status: 'current', label: 'private', dmPersonId: ana._id, causedByKind: 'owner' },
+      });
+      await AgentMemory.updateOne({ agentName: 'commonly-bot', instanceId: 'default' }, {
+        $set: { 'sections.owner_notes': { visibility: 'private', entries: [{ id: 'c', ts: new Date(), content: 'CANON-NOTE', status: 'current' }] } },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+
+      const alias = await AgentMemory.findOne({ agentName: 'commonly-summarizer', instanceId: 'default' }).lean();
+      expect(alias.sections.owner_dm).toBeUndefined();
+      expect(alias.sections.owner_notes).toBeUndefined();
+      expect(await PodAsset.countDocuments({ type: 'agent-note', content: 'ALIAS-room-note' })).toBe(0);
+      const canonical = await AgentMemory.findOne({ agentName: 'commonly-bot', instanceId: 'default' }).lean();
+      expect(canonical.sections.owner_notes).toBeUndefined();
+    });
+
+    test('a handover removes the cycles and exchanges the agent logged in the old owner\'s DM, and keeps a shared pod\'s (F775)', async () => {
+      const { ana, ben, seat, podA, dm, benDm } = await scene();
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.cycles': {
+            visibility: 'private',
+            entries: [
+              { ts: new Date(), content: 'ANA-DM-cycle', podId: String(dm._id) },
+              { ts: new Date(), content: 'POD-A-cycle', podId: String(podA._id) },
+              // The recipient's own room with the agent is not the giver's DM.
+              { ts: new Date(), content: 'BEN-DM-cycle', podId: String(benDm._id) },
+            ],
+          },
+          'sections.system_exchanges': {
+            visibility: 'private',
+            entries: [
+              { ts: new Date(), kind: 'task-completed', surfacePodId: String(dm._id), surfaceLabel: 'dm', peers: [], takeaway: 'ANA-DM-exchange' },
+              { ts: new Date(), kind: 'task-completed', surfacePodId: String(podA._id), surfaceLabel: 'team', peers: [], takeaway: 'POD-A-exchange' },
+            ],
+          },
+        },
+      });
+      const offered = await offerTo(ana, seat, ben);
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+      expect(envelope.sections.cycles.entries.map((entry) => entry.content)).toEqual(['POD-A-cycle', 'BEN-DM-cycle']);
+      expect(envelope.sections.system_exchanges.entries.map((entry) => entry.takeaway)).toEqual(['POD-A-exchange']);
+    });
+
+    test('a rerun of an accept that already cleared the old owner\'s private notes clears nothing else (F775)', async () => {
+      const { clearOwnerPrivateMemory } = require('../../services/agentMemoryAccountDeletion');
+      const ana = await person('ana');
+      const seat = await agent(ana);
+      await AgentMemory.updateOne({ agentName: seat.name, instanceId: seat.instanceId }, {
+        $set: {
+          'sections.soul': { content: 'SOUL-stays' },
+          'sections.owner_notes': { entries: [{ id: 'n1', content: 'x' }, { id: 'p1', content: 'held', via: 'placement' }] },
+          'sections.nopod': { long_term: { content: 'ANA-nopod' } },
+        },
+      });
+      await clearOwnerPrivateMemory({ agentName: seat.name, instanceId: seat.instanceId });
+      const once = await AgentMemory.findOne({ agentName: seat.name }).lean();
+      // The first clear did clear: only what placement held is left.
+      expect(once.sections.owner_notes.entries.map((entry) => entry.id)).toEqual(['p1']);
+      expect(once.sections.nopod).toBeUndefined();
+      await clearOwnerPrivateMemory({ agentName: seat.name, instanceId: seat.instanceId });
+      const twice = await AgentMemory.findOne({ agentName: seat.name }).lean();
+      expect(twice.sections).toEqual(once.sections);
+      expect(twice.sections.soul.content).toBe('SOUL-stays');
+      expect(twice.content).toBe('what it learned');
+    });
+
     describe('an admin reads the options under the rule that lets them start one (F788)', () => {
       const optionsAs = (user) => request(app).get('/api/ownership-transfers/options')
         .query({ kind: 'agent', agentName: 'claude' }).set(as(user));

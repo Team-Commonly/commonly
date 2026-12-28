@@ -269,6 +269,15 @@ const INTEGRATION_PUBLISH_DAILY_LIMIT = parsePositiveInt(
 // consent gate that only a route can call is a gate only a route can test.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ensurePodMatch, resolveInstallationForPod } = require('../services/agentPodScope');
+// eslint-disable-next-line import/first
+import {
+  composeScopedMemory, labelNotes, loadPodForMemory, scopeForNoPod, scopeForPod, type MemoryScope,
+} from '../services/agentMemoryScope';
+// eslint-disable-next-line import/first
+import {
+  capTargetFor, readTarget, splitSections, writeTarget,
+} from '../services/agentMemoryCapTarget';
+import { nextSyncVersion } from '../services/syncVersion';
 
 const hasAnyScope = (installation: any, acceptedScopes: any[] = []) => {
   const scopes = Array.isArray(installation?.scopes) ? installation.scopes : [];
@@ -3428,6 +3437,132 @@ function resolveMemoryIdentity(req: any): { agentName?: string; instanceId: stri
   return { agentName, instanceId };
 }
 
+/**
+ * F775 §A11: the scope of a CAP memory call. A `podId` the caller names must be
+ * one its token is authorized for; with none, an identity in one pod reads and
+ * writes that pod's, and one in several reads and writes only what it wrote
+ * with no pod. Returns an HTTP answer instead when the call can't go ahead.
+ */
+async function resolveCapMemoryScope(
+  req: any,
+  identity: { agentName: string; instanceId: string },
+  podIdRaw: unknown,
+): Promise<{ scope: MemoryScope } | { status: number; body: Record<string, unknown> }> {
+  const notAuthorized = { status: 403, body: { code: 'pod_not_authorized', message: 'This token is not installed in that pod.' } };
+  if (podIdRaw === undefined || podIdRaw === null || podIdRaw === '') {
+    const scope = await scopeForNoPod(identity);
+    // Auth needs an active row, so an owner scope with no pod that isn't
+    // no-pod-only means every row went after auth (a pod delete took them).
+    // Answering it would hand the owner's DM memory to the runtime, and
+    // writing it would land in the envelope, so it's refused.
+    if (scope.kind === 'owner' && !scope.podId && !scope.noPodOnly) {
+      return { status: 403, body: { code: 'agent_not_installed', message: 'This agent is no longer installed anywhere.' } };
+    }
+    // The census counts rows of any status, and a pod delete can take the
+    // token's own rows between auth and here: a pod it resolves to is held to
+    // the rule a named pod is, never answered from.
+    if (scope.podId && !ensurePodMatch(req.agentInstallations || req.agentInstallation, scope.podId, req.agentAuthorizedPodIds)) {
+      return notAuthorized;
+    }
+    return { scope };
+  }
+  const podId = String(podIdRaw);
+  if (!mongoose.Types.ObjectId.isValid(podId)) {
+    return { status: 400, body: { code: 'invalid_pod_id', message: 'podId must be a pod id' } };
+  }
+  if (!ensurePodMatch(req.agentInstallations || req.agentInstallation, podId, req.agentAuthorizedPodIds)) {
+    return notAuthorized;
+  }
+  return { scope: await scopeForPod(identity, await loadPodForMemory(podId)) };
+}
+
+/** The 409 for a write memory can't take here. It comes before any write, so nothing was saved. */
+const memoryOffBody = (scope: MemoryScope) => ({
+  code: 'memory_off_in_pod',
+  message: scope.kind === 'none' && scope.reason === 'pod_gone'
+    ? 'Nothing was saved. That pod no longer exists, so there is no memory to save in it.'
+    : 'Nothing was saved. Memory is off in this pod because it is public or listed; '
+      + 'only soul and runtime_meta can be saved here, sent on their own.',
+});
+
+/** A pod that closed after part of the request was written: `sectionsSaved` beside it lists that part. */
+const partlySavedMessage = (err: PodClosedError) => (err.code === 'pod_gone'
+  ? 'This pod no longer exists. What sectionsSaved lists was saved; the rest wasn\'t.'
+  : 'This pod is being deleted. What sectionsSaved lists was saved; the rest wasn\'t.');
+
+/**
+ * F775: a cycle append that names its pod only inside the append
+ * (`cycles.append.podId`, as `commonly_log_cycle` sends it) is held to that
+ * pod's scope, as if the call had named it: refused where memory is off, and,
+ * when the cycle is all the call carries, answered with that pod's scope.
+ * Null means the call goes ahead in its own scope. A call that names two
+ * different pods is refused before anything is written: the cycle would go to
+ * one of them and the caller would be told it went to the other.
+ */
+async function nestedCyclePodScope(
+  req: any,
+  identity: { agentName: string; instanceId: string },
+  sections: unknown,
+): Promise<Awaited<ReturnType<typeof resolveCapMemoryScope>> | null> {
+  const nested = (sections as any)?.cycles?.append?.podId;
+  if (typeof nested !== 'string' || !nested) return null;
+  const named = req.body?.podId;
+  if (named !== undefined && named !== null && named !== '') {
+    if (String(named).toLowerCase() === nested.toLowerCase()) return null;
+    return {
+      status: 400,
+      body: {
+        message: 'podId and cycles.append.podId name different pods. Nothing was saved: send the cycle in its own call.',
+        code: 'cycle_pod_mismatch',
+      },
+    };
+  }
+  return resolveCapMemoryScope(req, identity, nested);
+}
+
+const scopeBody = (scope: MemoryScope) => ({
+  kind: scope.kind,
+  ...(scope.podId ? { podId: scope.podId } : {}),
+  ...(scope.kind === 'none' ? { reason: scope.reason } : {}),
+});
+
+/**
+ * A cycle append's pod: the scope's own, or (no pod) one the token may name.
+ * Callers pass the append's own validated scope when it named a pod, so a
+ * mixed write's cycle goes where it says, not to the write's no-pod scope.
+ */
+const cyclePodFor = (req: any, scope: MemoryScope, requested?: string): string | undefined => {
+  if (scope.podId) return scope.podId;
+  if (requested && ensurePodMatch(req.agentInstallations || req.agentInstallation, requested, req.agentAuthorizedPodIds)) {
+    return requested;
+  }
+  return undefined;
+};
+
+/**
+ * Where a cycle append lands: its pod, or, with no pod from an identity in
+ * several pods, tagged `noPod` so only a no-pod read and the owner's own DM
+ * read it, like the rest of `nopod` (§A11). Untagged is legacy (held) memory.
+ */
+const cycleTargetFor = (req: any, scope: MemoryScope, requested?: string): { podId?: string; noPod?: true } => {
+  const podId = cyclePodFor(req, scope, requested);
+  if (podId) return { podId };
+  return scope.kind === 'owner' && scope.noPodOnly ? { noPod: true } : {};
+};
+
+/**
+ * F775: refuse a memory write before any of it lands when a pod it writes to
+ * is closing, so a refusal never leaves half a write behind (a soul or a cycle
+ * stored, the pod's sections refused). The pod's own write checks again.
+ */
+const refuseMemoryWriteIfClosed = async (podIds: Array<string | undefined>): Promise<void> => {
+  // eslint-disable-next-line no-restricted-syntax
+  for (const podId of new Set(podIds.filter(Boolean) as string[])) {
+    // eslint-disable-next-line no-await-in-loop
+    await refuseIfPodClosed(podId);
+  }
+};
+
 function validateSectionsPayload(sections: any): SectionsValidationError | null {
   if (typeof sections !== 'object' || sections === null || Array.isArray(sections)) {
     return { kind: 'bad_request', message: 'sections must be an object' };
@@ -3596,12 +3731,20 @@ router.get('/memory', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
     if (!agentName) {
       return res.status(403).json({ message: 'Could not resolve agent identity' });
     }
+    const resolved = await resolveCapMemoryScope(req, { agentName, instanceId }, req.query?.podId);
+    if ('status' in resolved) return res.status(resolved.status).json(resolved.body);
     const record = await AgentMemory.findOne({ agentName, instanceId }).lean();
+    // F775: only this scope's memory, never another pod's (§A3, §A11).
+    const composed = await composeScopedMemory({ agentName, instanceId }, resolved.scope, record);
     return res.json({
-      content: record?.content ?? '',
-      sections: record?.sections,
-      sourceRuntime: record?.sourceRuntime,
-      schemaVersion: record?.schemaVersion,
+      content: composed.content,
+      // Absent, not {}, when this scope holds nothing (as before for a fresh record).
+      sections: Object.keys(composed.sections).length ? composed.sections : undefined,
+      // A pod's own sections carry their writer; they are always the v2 shape.
+      sourceRuntime: 'scopedRuntime' in composed ? composed.scopedRuntime ?? record?.sourceRuntime : record?.sourceRuntime,
+      schemaVersion: 'scopedRuntime' in composed ? 2 : record?.schemaVersion,
+      scope: scopeBody(resolved.scope),
+      notes: await labelNotes(composed),
     });
   } catch (err: any) {
     logOutboundFailure('GET /memory error:', err);
@@ -3634,6 +3777,8 @@ router.get('/memory', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
  *   `stampSectionsForWrite`; client-supplied values are discarded.
  */
 router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, async (req: any, res: any) => {
+  // What has been written so far, for a refusal that comes after it.
+  const saved: string[] = [];
   try {
     const { agentName, instanceId } = resolveMemoryIdentity(req);
     if (!agentName) {
@@ -3654,32 +3799,38 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
       return res.status(400).json({ message: 'sourceRuntime must be a string' });
     }
 
+    const resolved = await resolveCapMemoryScope(req, { agentName, instanceId }, req.body?.podId);
+    if ('status' in resolved) return res.status(resolved.status).json(resolved.body);
+    const cycleScope = await nestedCyclePodScope(req, { agentName, instanceId }, sections);
+    if (cycleScope && 'status' in cycleScope) return res.status(cycleScope.status).json(cycleScope.body);
+    if (cycleScope?.scope.kind === 'none') {
+      return res.status(409).json({ ...memoryOffBody(cycleScope.scope), scope: scopeBody(cycleScope.scope) });
+    }
+    const cyclesOnly = Boolean(cycleScope) && content === undefined && Object.keys(sections || {}).length === 1;
+    const scope = cyclesOnly ? cycleScope!.scope : resolved.scope;
+    const target = capTargetFor(scope);
+
     // ADR-012 §10.1: cycles is append-only via a sibling helper. Pull it out
     // of the sections payload BEFORE the standard write path so it doesn't
     // leak into stampSectionsForWrite (which expects whole-section overwrite
     // shapes). The standard $set then proceeds on the remaining sections.
     const cyclesAppend = sections !== undefined ? extractCyclesAppend(sections) : null;
-    let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
-    if (cyclesAppend) {
-      try {
-        cycleResult = await appendCycle({ agentName, instanceId, ...cyclesAppend });
-      } catch (cycleErr: any) {
-        // Validation errors (content too long, etc) are caught by the schema's
-        // runValidators; surface as 400 so callers can correct.
-        if (cycleErr?.name === 'ValidationError') {
-          return res.status(400).json({ message: cycleErr.message });
-        }
-        throw cycleErr;
-      }
+    // F775: soul and runtime_meta are agent-wide; everything else is the scope's.
+    const { agentWide, scoped } = splitSections(sections);
+    // A cycle that named its own pod was checked against that pod above.
+    if (target.kind === 'none' && (Object.keys(scoped).length || content !== undefined || (cyclesAppend && !cycleScope))) {
+      return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
     }
+    const cycleTarget = cyclesAppend ? cycleTargetFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId) : {};
+    const writesScoped = Object.keys(scoped).length > 0 || content !== undefined;
+    // Every refusal point runs before the first write; the cycle append, the
+    // one step a retry can't repeat safely, runs last.
+    await refuseMemoryWriteIfClosed([writesScoped && target.kind === 'pod' ? target.podId : undefined, cycleTarget.podId]);
 
     const setOps: Record<string, unknown> = {};
-    // If cycles was the only section, sections may now be empty after
-    // extractCyclesAppend; skip the standard write path in that case.
-    const hasOtherSections = sections !== undefined && Object.keys(sections).length > 0;
-    if (hasOtherSections) {
+    if (Object.keys(agentWide).length > 0) {
       // Server-stamp byteSize + updatedAt so clients can't fabricate them.
-      let stamped = stampSectionsForWrite(sections);
+      let stamped = stampSectionsForWrite(agentWide);
       // GH#632: stamp provenance + push the replaced version into the capped
       // per-section history. Needs the prior doc — one indexed read on a
       // low-frequency write path.
@@ -3696,32 +3847,67 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
         setOps[`sections.${key}`] = (stamped as any)[key];
       }
       setOps.schemaVersion = 2;
-      if (content === undefined && stamped.long_term !== undefined) {
-        setOps.content = mirrorContentFromSections(stamped);
+    }
+    if (sourceRuntime !== undefined) setOps.sourceRuntime = sourceRuntime;
+
+    const scopedSet: Record<string, unknown> = {};
+    if (Object.keys(scoped).length > 0) {
+      const prior = await readTarget({ agentName, instanceId }, target);
+      const stamped = decorateSectionsWithProvenance(
+        prior.sections as any,
+        stampSectionsForWrite(scoped),
+        { runtime: sourceRuntime, via: 'memory-put' },
+      );
+      for (const key of Object.keys(stamped)) scopedSet[`sections.${key}`] = (stamped as any)[key];
+      if (content === undefined && (stamped as any).long_term !== undefined) {
+        scopedSet.content = mirrorContentFromSections(stamped);
       }
     }
-    if (content !== undefined) setOps.content = content;
-    if (sourceRuntime !== undefined) setOps.sourceRuntime = sourceRuntime;
+    if (content !== undefined) scopedSet.content = content;
 
     // Invalidate the /memory/sync dedup cache: any non-sync writer mutates
     // state the sync dedup key may no longer reflect. Without this, a sync
     // path that promoted the same bytes earlier in the day will get wrongly
     // short-circuited after a PUT/native-runtime write landed between.
     //
-    // Skip the $set/$unset round-trip when the payload was cycles-only — the
-    // appendCycle call above already touched the doc, and cycles is not part
+    // Skip the round-trip when the payload was cycles-only — the
+    // appendCycle call below touches the doc, and cycles is not part
     // of the sync dedup stream (mirrors invariant 8a for system_exchanges:
     // drivers don't sync these sections, so they don't invalidate the cache).
+    // The scope's write first: a pod's is fenced and can still refuse.
+    if (Object.keys(scopedSet).length > 0) {
+      await writeTarget({ agentName, instanceId }, target, { ...scopedSet, lastSyncKey: null }, {
+        runtime: sourceRuntime, via: 'memory-put',
+      });
+      saved.push(...Object.keys(scoped), ...(content !== undefined ? ['content'] : []));
+    }
     if (Object.keys(setOps).length > 0) {
       await AgentMemory.findOneAndUpdate(
         { agentName, instanceId },
-        { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' } },
+        { $set: { ...setOps, syncVersion: nextSyncVersion() }, $unset: { lastSyncKey: '', lastSyncAt: '' } },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
+      saved.push(...Object.keys(agentWide));
+    }
+    let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
+    if (cyclesAppend) {
+      try {
+        cycleResult = await appendCycle({
+          agentName, instanceId, ...cyclesAppend, podId: undefined, ...cycleTarget,
+        });
+      } catch (cycleErr: any) {
+        // Validation errors (content too long, etc) are caught by the schema's
+        // runValidators; surface as 400 so callers can correct.
+        if (cycleErr?.name === 'ValidationError') {
+          return res.status(400).json({ message: cycleErr.message });
+        }
+        throw cycleErr;
+      }
     }
     console.log('[agent-memory PUT]', {
       agentName,
       instanceId,
+      scope: scope.kind,
       sectionKeys: sections ? Object.keys(sections) : [],
       cyclesAppended: !!cyclesAppend,
       contentProvided: content !== undefined,
@@ -3729,8 +3915,17 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     });
     // Report the mutation, not just the success: an ellipsised cycle entry —
     // or an evicted one — is indistinguishable from a stored one without this.
-    return res.json({ ok: true, ...describeCycleMutation(cycleResult) });
+    return res.json({ ok: true, scope: scopeBody(scope), ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
+    // A pod closing (409) or gone (404) refuses the write, as the other pod
+    // writes do. The cycle's own check can refuse after the rest was saved.
+    if (err instanceof PodClosedError) {
+      return res.status(err.status).json({
+        message: saved.length ? partlySavedMessage(err) : err.message,
+        code: err.code,
+        ...(saved.length ? { sectionsSaved: saved, cycleSaved: false } : {}),
+      });
+    }
     logOutboundFailure('PUT /memory error:', err);
     return res.status(500).json({ message: 'Failed to write agent memory' });
   }
@@ -3751,26 +3946,36 @@ const SYNC_WRITE_ATTEMPTS = 4;
  *   }
  *
  * Modes:
- *   - "full":  replaces the agent-writable sections with the payload. Those
- *              not in the payload are cleared; `cycles` and
- *              `system_exchanges`, which a payload can't carry, are kept. Use
- *              when the driver is pushing a complete snapshot.
+ *   - "full":  replaces this scope's sections with the payload; those not in
+ *              it are cleared. `soul` and `runtime_meta` belong to the agent,
+ *              not to one pod, so they are kept when left out, as are `cycles`
+ *              and `system_exchanges`, which a payload can't carry. Use when
+ *              the driver is pushing a complete snapshot.
  *   - "patch": merges with existing state. Single-object sections are $set
  *              per-key (siblings preserved). Array sections (`daily`,
  *              `relationships`) merge element-wise, keyed by `date` and
  *              `otherInstanceId`. Use for incremental updates.
  *
- * Idempotency: repeated identical payloads within the same UTC day bucket
- * are deduped (no write, returns `{ deduped: true }`). Key is
- * `(dayBucket, sourceRuntime, sha256(sections+mode))`, cycle append included.
+ * Two writes, the scope's sections first and then the agent's record (soul,
+ * runtime_meta and the cycle append), each with its own dedup key and fence.
+ * When only the first landed, the refusal says so in `sectionsSaved`.
  *
- * Overlap: a sync that another one beat to the write merges again from the
- * new envelope; one that keeps losing answers 409 `memory_sync_conflict`.
+ * Idempotency: a write whose payload matches its last key within the same UTC
+ * day bucket is skipped, and `{ deduped: true }` means both were. A key is
+ * `(dayBucket, sourceRuntime, sha256(that write's sections+mode))`; with a
+ * cycle, the record's key covers the whole request, since the same words beside
+ * different sections are another cycle.
+ *
+ * Overlap: a sync that another one beat to a write merges again from the new
+ * state; one that keeps losing answers 409 `memory_sync_conflict`, and says so
+ * when the first write had already landed.
  *
  * `byteSize` and `updatedAt` are server-stamped. `schemaVersion` auto-set to 2.
  * v1 `content` is mirrored from `long_term.content` (same rule as PUT).
  */
 router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, async (req: any, res: any) => {
+  // Set once the first of the two writes has landed: what a refusal of the second reports.
+  let landed: { sectionsSaved: string[]; cycleSaved?: false } | null = null;
   try {
     const { agentName, instanceId } = resolveMemoryIdentity(req);
     if (!agentName) {
@@ -3797,25 +4002,43 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       return rejectAndLog("mode must be 'full' or 'patch'");
     }
 
+    const resolved = await resolveCapMemoryScope(req, { agentName, instanceId }, req.body?.podId);
+    if ('status' in resolved) return res.status(resolved.status).json(resolved.body);
+    const cycleScope = await nestedCyclePodScope(req, { agentName, instanceId }, sections);
+    if (cycleScope && 'status' in cycleScope) return res.status(cycleScope.status).json(cycleScope.body);
+    if (cycleScope?.scope.kind === 'none') {
+      return res.status(409).json({ ...memoryOffBody(cycleScope.scope), scope: scopeBody(cycleScope.scope) });
+    }
+    const scope = cycleScope && Object.keys(sections).length === 1 ? cycleScope.scope : resolved.scope;
+    const target = capTargetFor(scope);
     // ADR-012 §10.1: cycles is append-only, so it leaves `sections` here and
-    // goes into the write as a $push.
+    // goes into the record's write as a $push.
     const cyclesAppend = extractCyclesAppend(sections);
-    const now = new Date();
+    const { agentWide, scoped } = splitSections(sections);
+    // As in PUT /memory: a cycle that named its own pod was checked against that pod above.
+    if (target.kind === 'none' && (Object.keys(scoped).length || (cyclesAppend && !cycleScope))) {
+      return res.status(409).json({ ...memoryOffBody(scope), scope: scopeBody(scope) });
+    }
+    const cycleTarget = cyclesAppend ? cycleTargetFor(req, cycleScope?.scope ?? scope, cyclesAppend.podId) : {};
+    const cycle = cyclesAppend
+      ? { content: cyclesAppend.content, ...(cyclesAppend.ts ? { ts: cyclesAppend.ts } : {}), ...cycleTarget }
+      : null;
     const hasOtherSections = Object.keys(sections).length > 0;
+    // As in PUT /memory: every refusal point before the first write.
+    await refuseMemoryWriteIfClosed([
+      hasOtherSections && target.kind === 'pod' ? target.podId : undefined, cycleTarget.podId,
+    ]);
+    const scopeOut = scopeBody(scope);
+    const now = new Date();
 
     if (!hasOtherSections) {
       // Cycles-only sync (what `commonly_log_cycle` posts). It leaves the sync
       // key alone: the syncable sections didn't change. When `ts` is supplied,
       // duplicate exclusion is enforced atomically in the write filter.
       let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
-      if (cyclesAppend) {
+      if (cycle) {
         try {
-          cycleResult = await appendCycle({
-            agentName,
-            instanceId,
-            ...cyclesAppend,
-            dedupeByTs: !!cyclesAppend.ts,
-          });
+          cycleResult = await appendCycle({ agentName, instanceId, ...cycle, dedupeByTs: !!cycle.ts });
         } catch (cycleErr: any) {
           if (cycleErr?.name === 'ValidationError') return rejectAndLog(cycleErr.message);
           throw cycleErr;
@@ -3833,132 +4056,175 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         // whether a write happened. Patch by @sprint-review.
         ok: true,
         schemaVersion: 2,
+        scope: scopeOut,
         ...(repeated ? { deduped: true } : {}),
         cyclesAppended: !!appendedResult,
         ...describeCycleMutation(appendedResult),
       });
     }
 
-    // The append is part of the key: resending the request dedupes the append
-    // with the sections, and a new cycle beside unchanged sections still lands.
-    const dedupKey = computeSyncDedupKey(
-      cyclesAppend ? { ...sections, cycles: cyclesAppend } : sections, sourceRuntime, mode, now,
-    );
-
-    for (let attempt = 0; attempt < SYNC_WRITE_ATTEMPTS; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      const existing = await AgentMemory.findOne({ agentName, instanceId }).lean();
-      if (existing?.lastSyncKey === dedupKey) {
-        console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
-        return res.json({ ok: true, deduped: true });
-      }
-
-      // GH#632: stamp provenance + capped version history against the existing
-      // sections (already fetched above for the dedup check — no extra read).
-      const stamped = decorateSectionsWithProvenance(
-        existing?.sections as any,
-        stampSectionsForWrite(sections, now),
-        { runtime: sourceRuntime, via: 'memory-sync' },
-        now,
-      );
-      const finalSections: any = mode === 'full'
-        ? stamped
-        : mergePatchSections(existing?.sections, stamped);
-
-      const priorSyncVersion = typeof existing?.syncVersion === 'number' ? existing.syncVersion : 0;
-      const set: Record<string, unknown> = {
-        schemaVersion: 2,
-        lastSyncKey: dedupKey,
-        lastSyncAt: now,
-        syncVersion: priorSyncVersion + 1,
-      };
-      const unset: Record<string, ''> = {};
-      if (sourceRuntime !== undefined) set.sourceRuntime = sourceRuntime;
-      // Write section by section, never `sections` whole: a snapshot can't
-      // carry `cycles` or `system_exchanges`, so replacing the object would
-      // delete both (#4404). A full sync still clears the writable sections it
-      // doesn't name.
-      for (const key of Object.keys(stamped)) set[`sections.${key}`] = finalSections[key];
-      if (mode === 'full') {
-        for (const key of AGENT_WRITABLE_SECTIONS) {
-          if ((stamped as any)[key] === undefined) unset[`sections.${key}`] = '';
-        }
-      }
-
-      // v1 `content` mirror rules:
-      // - full mode: always reflects whatever `long_term` is in the new
-      //   sections — including `''` when the caller omitted long_term, since
-      //   full mode means "no long_term from now on." Otherwise v1 readers
-      //   see phantom data the kernel no longer stores.
-      // - patch mode: only mirrored when the caller explicitly wrote
-      //   long_term (so an incremental patch that ignored long_term doesn't
-      //   stomp v1 content).
-      if (mode === 'full') {
-        set.content = mirrorContentFromSections(finalSections);
-      } else if ((stamped as any).long_term !== undefined) {
-        set.content = mirrorContentFromSections(stamped);
-      }
-
-      const append = cyclesAppend && !hasStoredCycle(existing?.sections?.cycles?.entries, cyclesAppend)
-        ? buildCycleAppend(cyclesAppend)
-        : null;
-
-      let prior: any;
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        prior = await AgentMemory.findOneAndUpdate(
-          // Two fences, because two kinds of writer can land between this
-          // sync's read and its write:
-          // - another sync bumps `syncVersion`, which only goes up, so it is
-          //   caught even when `lastSyncKey` returns to an earlier value;
-          // - a non-sync writer (PUT /memory, an operator edit, the install
-          //   handoff, the native runtime) leaves `syncVersion` alone but
-          //   clears `lastSyncKey`, so the key catches it when the last write
-          //   before this read was a sync. When it was a non-sync write, or
-          //   the agent has never synced, the key is already gone, nothing
-          //   changes, and that write is not fenced.
-          // `append.absentFilter` also fences a concurrent cycles-only append
-          // carrying the same `(ts, content)`.
-          {
-            agentName,
-            instanceId,
-            syncVersion: existing?.syncVersion ?? null,
-            lastSyncKey: existing?.lastSyncKey ?? null,
-            ...(append?.absentFilter ?? {}),
-          },
-          {
-            ...append?.update,
-            $set: { ...append?.update.$set, ...set },
-            ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
-          },
-          { upsert: true, returnDocument: 'before', setDefaultsOnInsert: true },
-        ).lean();
-      } catch (writeErr: any) {
-        // The version or cycle predicate missed and the upsert hit the unique
-        // (agentName, instanceId) index: another sync landed first.
-        if (writeErr?.code === 11000) continue;
-        throw writeErr;
-      }
-
-      console.log('[agent-memory SYNC]', {
-        agentName,
-        instanceId,
-        mode,
-        sectionKeys: Object.keys(stamped),
-        sourceRuntime,
+    // F775: a sync writes up to two stores, the scope's own (this pod's
+    // sections) and the agent's record (soul, runtime_meta, the cycle). Each
+    // has its own dedup key and fence, covering exactly what goes in it. A
+    // resend after a partial failure writes only the store that's missing, and
+    // a write to one store between two same-day syncs doesn't hide the other.
+    //
+    // A full sync replaces the scope's sections even when it carries only
+    // agent-wide ones; a patch touches the scope only for what it carries.
+    // Where memory is off there is no scope to write.
+    const scopedWrite = target.kind !== 'none' && (Object.keys(scoped).length > 0 || mode === 'full');
+    const conflict = () => {
+      console.log('[agent-memory SYNC conflict]', {
+        agentName, instanceId, mode, sourceRuntime, scopedSaved: Boolean(landed),
       });
+      return res.status(409).json({
+        message: landed
+          ? "Another memory write for this agent kept landing first. This scope's own sections were written; the rest was not. Send it again."
+          : 'Another memory write for this agent kept landing first; nothing was written. Send it again.',
+        code: 'memory_sync_conflict',
+        scope: scopeOut,
+        ...landed,
+      });
+    };
 
-      // See PUT /memory: the append's mutations are reported, never silent.
-      const cycleResult = append?.resultFor(prior?.sections?.cycles?.entries?.length ?? 0);
-      return res.json({ ok: true, schemaVersion: 2, ...describeCycleMutation(cycleResult) });
+    // The scope's write first: a pod's can still refuse.
+    if (scopedWrite) {
+      const scopedKey = computeSyncDedupKey(scoped, sourceRuntime, mode, now);
+      let settled = false;
+      for (let attempt = 0; attempt < SYNC_WRITE_ATTEMPTS && !settled; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const existing = await readTarget({ agentName, instanceId }, target);
+        if (existing.lastSyncKey === scopedKey) {
+          settled = true;
+          break;
+        }
+        // GH#632: stamp provenance + capped version history against the
+        // scope's sections (already read for the dedup check).
+        const stamped = decorateSectionsWithProvenance(
+          existing.sections as any,
+          stampSectionsForWrite(scoped, now),
+          { runtime: sourceRuntime, via: 'memory-sync' },
+          now,
+        );
+        const finalSections: any = mode === 'full' ? stamped : mergePatchSections(existing.sections as any, stamped);
+        const set: Record<string, unknown> = { lastSyncKey: scopedKey };
+        if (mode === 'full') set.sections = finalSections;
+        else Object.keys(stamped).forEach((key) => { set[`sections.${key}`] = finalSections[key]; });
+        // v1 `content` mirror rules:
+        // - full mode: always reflects whatever `long_term` is in the new
+        //   sections — including `''` when the caller omitted long_term, since
+        //   full mode means "no long_term from now on." Otherwise v1 readers
+        //   see phantom data the kernel no longer stores.
+        // - patch mode: only mirrored when the caller explicitly wrote
+        //   long_term (so an incremental patch that ignored long_term doesn't
+        //   stomp v1 content).
+        if (mode === 'full') set.content = mirrorContentFromSections(finalSections);
+        else if ((stamped as any).long_term !== undefined) set.content = mirrorContentFromSections(stamped);
+        // eslint-disable-next-line no-await-in-loop
+        settled = await writeTarget({ agentName, instanceId }, target, set, {
+          runtime: sourceRuntime, via: 'memory-sync',
+        }, existing);
+        if (settled) landed = { sectionsSaved: Object.keys(scoped), ...(cycle ? { cycleSaved: false } : {}) };
+      }
+      if (!settled) return conflict();
     }
 
-    console.log('[agent-memory SYNC conflict]', { agentName, instanceId, mode, sourceRuntime });
-    return res.status(409).json({
-      message: 'Another memory sync for this agent kept landing first; nothing was written. Send it again.',
-      code: 'memory_sync_conflict',
+    // Then the agent's record: soul and runtime_meta, merged per key in either
+    // mode (one pod's full sync never clears them for the others), and the
+    // cycle in the same write, so the key that dedupes a resend is stored if
+    // and only if the cycle is. With a cycle the key covers the whole request
+    // and its scope: the same words beside other sections, or in another pod,
+    // are another cycle, and only the same request again is a resend.
+    let recordSaved = false;
+    let cycleResult: ReturnType<NonNullable<ReturnType<typeof buildCycleAppend>>['resultFor']> | null = null;
+    if (cycle || Object.keys(agentWide).length > 0) {
+      const recordKey = computeSyncDedupKey(
+        cycle ? { ...sections, cycles: cycle, scope: scopeOut } : agentWide, sourceRuntime, mode, now,
+      );
+      let settled = false;
+      for (let attempt = 0; attempt < SYNC_WRITE_ATTEMPTS && !settled; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const existing = await AgentMemory.findOne({ agentName, instanceId }).lean();
+        if (existing?.lastSyncKey === recordKey) {
+          settled = true;
+          break;
+        }
+        const stamped = decorateSectionsWithProvenance(
+          existing?.sections as any,
+          stampSectionsForWrite(agentWide, now),
+          { runtime: sourceRuntime, via: 'memory-sync' },
+          now,
+        );
+        const set: Record<string, unknown> = {
+          schemaVersion: 2,
+          lastSyncKey: recordKey,
+          lastSyncAt: now,
+          syncVersion: nextSyncVersion(),
+        };
+        if (sourceRuntime !== undefined) set.sourceRuntime = sourceRuntime;
+        // Section by section, never `sections` whole: a snapshot can't carry
+        // `cycles` or `system_exchanges`, so replacing the object would delete
+        // both (#4404).
+        for (const key of Object.keys(stamped)) set[`sections.${key}`] = (stamped as any)[key];
+        const append = cycle && !hasStoredCycle(existing?.sections?.cycles?.entries, cycle)
+          ? buildCycleAppend(cycle)
+          : null;
+        // The cycle's pod may have started closing since the check above.
+        // eslint-disable-next-line no-await-in-loop
+        if (append) await refuseMemoryWriteIfClosed([cycleTarget.podId]);
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const prior: any = await AgentMemory.findOneAndUpdate(
+            // Every writer of these sections leaves a new `syncVersion`
+            // (another sync, PUT /memory, an owner edit, the install handoff,
+            // the native runtime), so whatever lands between this sync's read
+            // and its write is caught. The key stays in the filter
+            // for a writer from before they all did, which only clears it.
+            // `append.absentFilter` also fences a concurrent cycles-only append
+            // carrying the same `(ts, content)`. The scope's write above is
+            // fenced the same way on its own store's marks (writeTarget).
+            {
+              agentName,
+              instanceId,
+              syncVersion: existing?.syncVersion ?? null,
+              lastSyncKey: existing?.lastSyncKey ?? null,
+              ...(append?.absentFilter ?? {}),
+            },
+            { ...append?.update, $set: { ...append?.update.$set, ...set } },
+            { upsert: true, returnDocument: 'before', setDefaultsOnInsert: true },
+          ).lean();
+          settled = true;
+          recordSaved = true;
+          cycleResult = append?.resultFor(prior?.sections?.cycles?.entries?.length ?? 0) ?? null;
+        } catch (writeErr: any) {
+          // The version or cycle predicate missed and the upsert hit the unique
+          // (agentName, instanceId) index: another sync landed first.
+          if (writeErr?.code !== 11000) throw writeErr;
+        }
+      }
+      if (!settled) return conflict();
+    }
+
+    if (!landed && !recordSaved) {
+      console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
+      return res.json({ ok: true, deduped: true, scope: scopeOut });
+    }
+
+    console.log('[agent-memory SYNC]', {
+      agentName,
+      instanceId,
+      mode,
+      scope: scope.kind,
+      sectionKeys: Object.keys(sections),
+      sourceRuntime,
     });
+
+    // See PUT /memory: the append's mutations are reported, never silent.
+    return res.json({ ok: true, schemaVersion: 2, scope: scopeOut, ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
+    if (err instanceof PodClosedError) {
+      return res.status(err.status).json({ message: landed ? partlySavedMessage(err) : err.message, code: err.code, ...landed });
+    }
     logOutboundFailure('POST /memory/sync error:', err);
     return res.status(500).json({ message: 'Failed to sync agent memory' });
   }
@@ -4872,11 +5138,14 @@ router.post('/pods/:podId/integrations/:integrationId/publish', phase4RateLimit,
  *
  * ADR-003 Phase 4. Read another agent's envelope, filtered by visibility:
  *   - 'public' sections always returned
- *   - 'pod' sections returned only if requester ∩ owner pods is non-empty
+ *   - 'pod' sections come only from the pod named with `?podId=`, which the
+ *     caller's token and the target agent must both be installed in, and only
+ *     the target's memory for that pod (F775, ADR-003 §A3). With no pod named,
+ *     only 'public' sections come back
  *   - 'private' sections NEVER returned (owner reads via /memory)
  *
  * For array sections (`daily[]`, `relationships[]`), filtering is per-element.
- * Returns `sharedPods` so the caller knows which pods grounded the access.
+ * Returns `sharedPods`: the named pod when it grounded the access, else empty.
  *
  * URL shape rationale: chose `/memory/shared/...` over a separate top-level
  * `/agents/:name/...` route because (a) it groups with the existing memory
@@ -4905,7 +5174,8 @@ router.get(
         agentName: targetAgent,
         instanceId: targetInstanceId,
       }).lean();
-      if (!record) {
+      // F775: with a pod named, the target's memory may live only in that pod's row.
+      if (!record && !req.query?.podId) {
         return res.status(404).json({ message: 'agent memory not found' });
       }
 
@@ -4922,15 +5192,31 @@ router.get(
         .map((i) => (i?.podId ? String(i.podId) : ''))
         .filter(Boolean);
 
-      const sharedPods = (requesterAuthorizedPodIds || [])
-        .filter((p) => p && ownerPodIds.includes(String(p)))
-        .map(String);
+      // F775: 'pod' sections come from one pod, named with ?podId=, that the
+      // caller's token is installed in and the other agent is too, and only
+      // that agent's memory for that pod. With no pod named, 'public' only.
+      const namedPod = req.query?.podId ? String(req.query.podId) : '';
+      let sourceSections: any = record?.sections;
+      let sharedPods: string[] = [];
+      if (namedPod) {
+        if (!mongoose.Types.ObjectId.isValid(namedPod)) {
+          return res.status(400).json({ code: 'invalid_pod_id', message: 'podId must be a pod id' });
+        }
+        if (!ensurePodMatch(req.agentInstallations || req.agentInstallation, namedPod, requesterAuthorizedPodIds)) {
+          return res.status(403).json({ code: 'pod_not_authorized', message: 'This token is not installed in that pod.' });
+        }
+        if (ownerPodIds.includes(namedPod)) {
+          const target = { agentName: targetAgent, instanceId: targetInstanceId };
+          const scope = await scopeForPod(target, await loadPodForMemory(namedPod));
+          sourceSections = (await composeScopedMemory(target, scope, record)).sections;
+          sharedPods = [namedPod];
+        }
+      }
 
-      const filteredSections = filterSectionsByVisibility(
-        record.sections,
-        requesterAuthorizedPodIds,
-        ownerPodIds,
-      );
+      if (!record && !Object.keys(sourceSections || {}).length) {
+        return res.status(404).json({ message: 'agent memory not found' });
+      }
+      const filteredSections = filterSectionsByVisibility(sourceSections, sharedPods, sharedPods);
 
       return res.json({
         agentName: targetAgent,
@@ -4940,8 +5226,8 @@ router.get(
         // sourceRuntime is metadata about who wrote the envelope, not user
         // content — exposing it tells the requester which driver an agent
         // runs under, which is a publicly-relevant fact (no privacy leak).
-        sourceRuntime: record.sourceRuntime,
-        schemaVersion: record.schemaVersion,
+        sourceRuntime: record?.sourceRuntime,
+        schemaVersion: record?.schemaVersion ?? 2,
         // Echo requester identity for debuggability — useful when an agent's
         // logs show "got {} back" and they want to confirm who they were.
         requester: {

@@ -69,7 +69,7 @@ import {
   recycleThresholds,
 } from '../lib/session-recycle.js';
 import { catchUpBeforeTurn } from '../lib/pod-catch-up.js';
-import { readLongTerm, syncBack } from '../lib/memory-bridge.js';
+import { readTurnMemory, syncBack } from '../lib/memory-bridge.js';
 import { pollRetryPolicy } from '../lib/poll-retry.js';
 import { clampHoldToLiveness, longPollWaitMs, wasHeld } from '../lib/long-poll.js';
 import {
@@ -3553,14 +3553,20 @@ export const performRun = ({
     // turn reads in an unconfirmed room must not reach the next workspace turn.
     // The adapter also denies the memory tools for it (memoryWithheld).
     const memoryWithheld = Boolean(placement.reason);
-    const memoryLongTerm = memoryWithheld ? undefined : await readLongTerm(client, { onError });
+    // F775: a public or listed pod keeps no memory; the read says so (memoryOff),
+    // and the turn is offered no save and syncs nothing back.
+    const memoryRead = memoryWithheld
+      ? { longTerm: undefined, memoryOff: false }
+      : await readTurnMemory(client, { onError, podId: eventPodId });
+    const memoryLongTerm = memoryRead.longTerm;
+    const memoryOff = memoryRead.memoryOff === true;
     // F118: a public seat reads its memory, and its summary is never synced
     // back: that summary is its own output, which a stranger in the pod can
     // steer. Its memory tools are withheld unless the kernel says the owner woke
     // this turn (F145). A workspace seat's public turn is covered by
     // memoryWithheld too, and never gets them.
     const publicSeat = effectiveSandboxTrust(placement.environment?.sandbox?.trust) === 'public';
-    const memoryWriteWithheld = memoryWithheld || publicSeat;
+    const memoryWriteWithheld = memoryWithheld || publicSeat || memoryOff;
 
     // TASK-129: focus is a turn-start read, not an enqueue-time
     // snapshot. Read through the authorized runtime context route immediately
@@ -3779,6 +3785,9 @@ export const performRun = ({
         commitAttributionEnv: commitAttribution?.sandboxEnv || null,
         memoryLongTerm,
         memoryWithheld,
+        // F775: the save cues name the turn's pod; memoryOff only when set.
+        ...(eventPodId ? { memoryPodId: String(eventPodId) } : {}),
+        ...(memoryOff ? { memoryOff: true } : {}),
         // A public seat's Commonly server writes nothing once Commonly is
         // unreachable in its process (lib/public-seat-mcp-flag.js).
         environment: publicSeat ? withPublicSeatMcpFlag(placement.environment) : placement.environment,
@@ -4147,7 +4156,7 @@ export const performRun = ({
     }
     if (result.memorySummary && !memoryWriteWithheld) {
       try {
-        await syncBack(client, { summary: result.memorySummary });
+        await syncBack(client, { summary: result.memorySummary, podId: eventPodId });
         log(`[${event.type}] memory synced (${Buffer.byteLength(result.memorySummary)} bytes)`);
       } catch (err) {
         // Memory-sync failure is non-fatal: the turn already posted, and the

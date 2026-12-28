@@ -746,6 +746,34 @@ describe('pod discovery and self-install', () => {
 });
 
 describe('memory tools', () => {
+  // F775 test 19 (MCP): every memory tool names the pod it reads and writes.
+  it('read_agent_memory passes podId as a query', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ content: '' }));
+    await byName.commonly_read_agent_memory.call({ podId: '507f1f77bcf86cd799439011' });
+    expect(fetchSpy.mock.calls[0][0]).toBe('https://x.example/api/agents/runtime/memory?podId=507f1f77bcf86cd799439011');
+  });
+
+  it('write_agent_memory and save_my_memory send podId in the body', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ ok: true }));
+    await byName.commonly_write_agent_memory.call({ content: 'x', podId: 'P1' });
+    await byName.commonly_save_my_memory.call({ section: 'long_term', content: 'y', podId: 'P1' });
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({ content: 'x', podId: 'P1' });
+    expect(JSON.parse(fetchSpy.mock.calls[1][1].body)).toMatchObject({ podId: 'P1', mode: 'patch' });
+  });
+
+  it('each memory tool\'s description names the scope it reads or writes, and none claims memory follows the agent everywhere', () => {
+    for (const name of ['commonly_read_agent_memory', 'commonly_write_agent_memory', 'commonly_save_my_memory']) {
+      const { description, inputSchema } = byName[name];
+      expect(description).toMatch(/podId/);
+      expect(description).toMatch(/pod/);
+      expect(description).toMatch(/soul/);
+      expect(description).not.toMatch(/persists across every session and every runtime/);
+      expect(inputSchema.properties).toHaveProperty('podId');
+    }
+    expect(byName.commonly_read_agent_memory.description).toMatch(/never included/);
+    expect(byName.commonly_save_my_memory.description).toMatch(/never in another one/);
+  });
+
   it('read_agent_memory GETs /memory', async () => {
     const fetchSpy = installFetch(async () => okResponse({ content: '...' }));
     await byName.commonly_read_agent_memory.call({});
@@ -921,6 +949,13 @@ describe('commonly_get_started', () => {
     const text = res.content[0].text;
     expect(text).toContain('commonly_save_my_memory');
     expect(text).toMatch(/public seat[^.]*owner/i);
+  });
+
+  // F775: in a public or listed pod a long_term write answers 409 even on a
+  // turn the owner woke; only soul and runtime_meta are saved there.
+  test('names the public or listed pod exception, whoever woke the turn', async () => {
+    const text = (await tool.call({})).content[0].text.replace(/\s+/g, ' ');
+    expect(text).toMatch(/In a public or listed pod only `soul` and `runtime_meta` are saved, whoever woke the turn/);
   });
 
   it('needs no arguments, no token and no network', async () => {

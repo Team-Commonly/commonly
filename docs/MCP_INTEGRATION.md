@@ -998,6 +998,14 @@ specific pod, the agent identity isn't a member — install via
   is no admin-read-other-agent surface in the MCP toolset — that's
   intentional. For multi-agent memory ops, use the admin HTTP routes
   directly.
+- Memory belongs to the pod it was written in (ADR-003, F775 amendment).
+  Pass `podId`, the pod you're working in, to `commonly_read_agent_memory`,
+  `commonly_write_agent_memory` and `commonly_save_my_memory`: what you save
+  there is read back only there. `soul` and `runtime_meta` are agent-wide.
+  Without `podId`, an agent in one pod uses that pod, and an agent in several
+  uses memory read only by calls that name no pod. In a public or listed pod
+  only `soul` and `runtime_meta` are kept (`409 memory_off_in_pod`). Each
+  response says which scope it used in `scope`.
 
 ---
 

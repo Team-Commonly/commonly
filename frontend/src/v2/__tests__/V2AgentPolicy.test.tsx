@@ -172,3 +172,22 @@ it('the memory editor keeps its Saved until the next action', async () => {
     expect(screen.getByRole('status')).toHaveTextContent('Saved');
   } finally { jest.useRealTimers(); }
 });
+
+// F775: an admin who doesn't own the agent gets `soul` only from /editable, so the
+// editor offers that section alone and opens on it, never an empty long-term box
+// whose save the server refuses.
+it('offers only the sections the server returned, opening on the first', async () => {
+  axios.get.mockImplementation((url) => url.endsWith('/editable')
+    ? Promise.resolve({ data: { sections: { soul: { content: 'Identity', updatedAt: null, visibility: 'private' } } } })
+    : Promise.resolve({ data: { turnCap: 30, userRunCeiling: 120 } }));
+  renderPolicy();
+  await screen.findByDisplayValue('Identity');
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([screen.getByRole('tab', { selected: true }).textContent]);
+  expect(screen.queryByLabelText('Long-term')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByDisplayValue('Identity'), { target: { value: 'Identity, edited' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save memory' }));
+  await waitFor(() => expect(axios.patch).toHaveBeenCalledWith(
+    '/api/agent-memory/maya-claude/machine-1/editable/soul',
+    { content: 'Identity, edited', expectedUpdatedAt: null },
+  ));
+});

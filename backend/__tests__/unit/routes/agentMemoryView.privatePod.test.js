@@ -29,6 +29,9 @@ jest.mock('../../../models/Pod', () => ({
   find: (...args) => mockPodFind(...args),
 }));
 
+// F775: the view counts the agent's pod notes; none here.
+jest.mock('../../../models/PodAsset', () => ({ aggregate: async () => [] }));
+
 const mockFindMostRecentPodActivity = jest.fn();
 const mockFindLastMessageByUserPerPod = jest.fn();
 jest.mock('../../../models/pg/Message', () => ({
@@ -88,6 +91,8 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     app = express();
     app.use('/api/agent-memory', agentMemoryViewRouter);
 
+    // F775: the view asks who owns the agent before it looks at the admin role.
+    mockOwnsIdentity.mockResolvedValue({ owned: false });
     mockUserFindOne.mockReturnValue(leanOf({
       _id: BOT_ID,
       username: 'scout-bot',

@@ -91,6 +91,8 @@ export interface ISystemExchangesSection {
 export interface ICycleEntry {
   ts: Date;                          // when the cycle entry was written
   podId?: string;                    // surface where the cycle happened (heartbeats are pod-bound today)
+  // F775 §A11: saved with no pod by an identity in several pods; owner-private like `nopod`.
+  noPod?: boolean;
   content: string;                   // ≤ 500 chars; the agent's takeaway from this cycle
 }
 
@@ -99,6 +101,28 @@ export interface ICyclesSection {
   visibility: 'private';             // hard-coded; same privacy rule as system_exchanges
   updatedAt: Date;
 }
+
+// F775 (ADR-003 amendment §A1): notes a native turn saved in its owner's own
+// DM with the agent. Owner-private: read only in that DM and on the owner's
+// memory screen, never in a pod and never by a CAP read that names no pod.
+// Each entry carries the cause the server saw.
+export interface IOwnerNoteEntry {
+  id: string;
+  ts: Date;
+  content: string;
+  status: 'current' | 'pending';
+  causedByKind: 'owner' | 'person' | 'agent' | 'unknown';
+  runtime?: string;
+  via?: string;
+}
+
+export interface IOwnerNotesSection {
+  entries: IOwnerNoteEntry[];        // oldest first; the DM's own notes capped at OWNER_NOTES_CAP, placement's (`via: 'placement'`) never trimmed
+  visibility: 'private';
+  updatedAt: Date;
+}
+
+export const OWNER_NOTES_CAP = 500;
 
 export interface IAgentMemorySections {
   soul?: IMemorySection;
@@ -114,6 +138,18 @@ export interface IAgentMemorySections {
   // ADR-012 §10.1: agent-writable journal at heartbeat cadence. Append-only
   // from the agent's tool surface (whole-array overwrite is rejected).
   cycles?: ICyclesSection;
+  // F775: platform-written only (agentMemoryScope.appendOwnerNote); not in
+  // AGENT_WRITABLE_SECTIONS, so PUT /memory and /memory/sync refuse it.
+  owner_notes?: IOwnerNotesSection;
+  // F775 §A11: what a CAP client writes with no pod while its identity is in
+  // several pods (sections shaped as above, plus `content`,
+  // and `syncKey` and `syncVersion`, this group's own `lastSyncKey` and fence).
+  // Read back only by a call with no pod and in the owner's own DM.
+  nopod?: Record<string, unknown>;
+  // F775 §A1: what a CAP client writes in the owner's own DM (same shape as
+  // `nopod`). Owner-private: read only in that DM, never as held memory a pod
+  // reads, and cleared with a sole owner's account.
+  owner_dm?: Record<string, unknown>;
 }
 
 interface IAgentMemory extends Document {
@@ -128,13 +164,17 @@ interface IAgentMemory extends Document {
   // within the same day bucket return early with { deduped: true }.
   lastSyncKey?: string;
   lastSyncAt?: Date;
-  // Monotone version bumped on every POST /memory/sync write so overlapping
-  // syncs detect intervening writes even when lastSyncKey returns to an earlier value.
+  // New on every write of the agent-wide or held sections (nextSyncVersion), by
+  // a sync or any other writer, so a sync sees what landed between its read and its write
+  // even when lastSyncKey returns to an earlier value (ADR-003 invariant 8).
   syncVersion?: number;
   // ADR-012: monotone revision bumped on every system_exchanges write.
   // memoryDigest in CAP event payload is computed against `lastSeenRevision`.
   revision?: number;
   lastSeenRevision?: number;
+  // F775: the same checkpoint per pod, since each event's digest carries only
+  // its own pod's exchanges. Absent for a pod means 0 there.
+  lastSeenRevisionByPod?: Map<string, number>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -270,6 +310,7 @@ const cycleEntrySchema = new Schema<ICycleEntry>(
   {
     ts: { type: Date, required: true },
     podId: { type: String, default: undefined },
+    noPod: { type: Boolean, default: undefined },
     content: {
       type: String,
       default: '',
@@ -292,6 +333,28 @@ const cyclesSectionSchema = new Schema<ICyclesSection>(
   { _id: false },
 );
 
+const ownerNoteEntrySchema = new Schema<IOwnerNoteEntry>(
+  {
+    id: { type: String, required: true },
+    ts: { type: Date, required: true },
+    content: { type: String, required: true },
+    status: { type: String, enum: ['current', 'pending'], required: true },
+    causedByKind: { type: String, enum: ['owner', 'person', 'agent', 'unknown'], required: true },
+    runtime: { type: String },
+    via: { type: String },
+  },
+  { _id: false },
+);
+
+const ownerNotesSectionSchema = new Schema<IOwnerNotesSection>(
+  {
+    entries: { type: [ownerNoteEntrySchema], default: [] },
+    visibility: { type: String, enum: ['private'], default: 'private' },
+    updatedAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
+
 const agentMemorySectionsSchema = new Schema<IAgentMemorySections>(
   {
     soul: { type: memorySectionSchema, default: undefined },
@@ -303,6 +366,9 @@ const agentMemorySectionsSchema = new Schema<IAgentMemorySections>(
     runtime_meta: { type: memorySectionSchema, default: undefined },
     system_exchanges: { type: systemExchangesSectionSchema, default: undefined },
     cycles: { type: cyclesSectionSchema, default: undefined },
+    owner_notes: { type: ownerNotesSectionSchema, default: undefined },
+    nopod: { type: Schema.Types.Mixed, default: undefined },
+    owner_dm: { type: Schema.Types.Mixed, default: undefined },
   },
   { _id: false },
 );
@@ -323,6 +389,8 @@ const agentMemorySchema = new Schema<IAgentMemory>(
     // (Phase 2). Both default to 0 so a fresh agent's first digest is empty.
     revision: { type: Number, default: 0 },
     lastSeenRevision: { type: Number, default: 0 },
+    // F775: no default, so an envelope gains it only on its first pod ack.
+    lastSeenRevisionByPod: { type: Map, of: Number, default: undefined },
   },
   { timestamps: true },
 );

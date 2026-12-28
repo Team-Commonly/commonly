@@ -170,7 +170,8 @@ const finalTurn = {
   headers: {},
 };
 
-const chain = (rows) => ({ select: () => ({ lean: async () => rows }) });
+// F775: the turn reads its pod with a bare .lean(); a failed read leaves memory off.
+const chain = (rows) => ({ select: () => ({ lean: async () => rows }), lean: async () => rows });
 const nativeToolTurn = (name, args = {}) => ({
   ...toolCallTurn(),
   data: {

@@ -280,8 +280,12 @@ export const createHermesAdapter = ({
       '--provider', 'openrouter', '--source', 'tool', '--in', cwd];
     if (seatModel) args.push('--model', seatModel);
     if (ctx.sessionId) args.push('--resume', ctx.sessionId);
+    // The turn's pod and the off flag, as every other adapter passes them, so
+    // the save cue names this pod and a public pod says memory is off.
     const fullPrompt = memoryPreamble(prompt, ctx.memoryLongTerm, {
       freshSession: !ctx.sessionId,
+      podId: ctx.memoryPodId,
+      memoryOff: ctx.memoryOff === true,
     });
     const requestedTimeout = Number(ctx.timeoutMs);
     const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0

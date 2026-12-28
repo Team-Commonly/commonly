@@ -8,7 +8,8 @@
 
 import { jest } from '@jest/globals';
 import {
-  readLongTerm, syncBack, SOURCE_RUNTIME, buildMemoryPreamble, ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE,
+  readLongTerm, readTurnMemory, syncBack, SOURCE_RUNTIME, buildMemoryPreamble, memoryCueOptions,
+  ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE, NOTES_PROMPT_BUDGET_BYTES,
 } from '../src/lib/memory-bridge.js';
 
 const makeClient = ({ memoryPayload = null, getThrows = false, postThrows = false } = {}) => {
@@ -110,6 +111,92 @@ describe('readLongTerm', () => {
     const onError = jest.fn();
     expect(await readLongTerm(client, { onError })).toBe('');
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+// F775 test 19 (CLI): both calls name the turn's pod.
+describe('memory is read and written for the turn\'s pod', () => {
+  test('readLongTerm asks for the pod and reads its labelled notes after long_term', async () => {
+    const client = makeClient({
+      memoryPayload: {
+        sections: { long_term: { content: 'pod long term' } },
+        notes: [
+          { text: 'owner said so', from: 'your owner', status: 'confirmed' },
+          { text: 'ben said so', from: '@ben, not your owner', status: 'unconfirmed' },
+        ],
+      },
+    });
+    const got = await readLongTerm(client, { podId: '507f1f77bcf86cd799439011' });
+    expect(client.get).toHaveBeenCalledWith('/api/agents/runtime/memory?podId=507f1f77bcf86cd799439011');
+    expect(got).toBe('pod long term\n\nNotes saved in this pod:\n'
+      + '- (from your owner) owner said so\n- (from @ben, not your owner, unconfirmed) ben said so');
+  });
+
+  test('syncBack sends the pod with the summary', async () => {
+    const client = makeClient();
+    await syncBack(client, { summary: 'kept', podId: '507f1f77bcf86cd799439011' });
+    expect(client.post.mock.calls[0][1]).toMatchObject({ podId: '507f1f77bcf86cd799439011', mode: 'patch' });
+  });
+
+  test('the run loop passes the event\'s pod to both', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
+    expect(source).toContain('await readTurnMemory(client, { onError, podId: eventPodId });');
+    expect(source).toContain('await syncBack(client, { summary: result.memorySummary, podId: eventPodId });');
+  });
+
+  test('the save cues name the pod, so a copied call lands where the next turn reads', () => {
+    const empty = buildMemoryPreamble('turn', '', { freshSession: true, podId: 'p1' });
+    const [context, sessionEnd] = empty.split('=== Before this session ends ===');
+    expect(context).toContain("commonly_save_my_memory({ podId: 'p1', section: 'long_term', content: '...' })");
+    expect(sessionEnd).toMatch(/using the long_term write above/);
+    const kept = buildMemoryPreamble('turn', 'prior gate', { freshSession: true, podId: 'p1' });
+    expect(kept.split('=== Before this session ends ===')[1])
+      .toContain("commonly_save_my_memory({ podId: 'p1', section: 'long_term', content: '...' })");
+    // No pod known: the cue stays as it was.
+    expect(buildMemoryPreamble('turn', '')).toContain("commonly_save_my_memory({ section: 'long_term', content: '...' })");
+  });
+
+  test('a pod with memory off (public or listed) reads as off, not as empty', async () => {
+    const client = makeClient({ memoryPayload: { content: '', sections: {}, scope: { kind: 'none' } } });
+    expect(await readTurnMemory(client, { podId: 'p1' })).toEqual({ longTerm: '', memoryOff: true });
+    expect(await readLongTerm(client, { podId: 'p1' })).toBe('');
+    const on = makeClient({ memoryPayload: { sections: { long_term: { content: 'kept' } }, scope: { kind: 'pod' } } });
+    expect(await readTurnMemory(on, { podId: 'p1' })).toEqual({ longTerm: 'kept', memoryOff: false });
+    const failing = makeClient({ getThrows: true });
+    expect(await readTurnMemory(failing, { podId: 'p1' })).toEqual({ longTerm: null, memoryOff: false });
+  });
+
+  test.each([true, false])('memory off says so and offers no save (fresh session %p)', (freshSession) => {
+    const off = buildMemoryPreamble('turn', '', { freshSession, memoryOff: true, podId: 'p1' });
+    expect(off).not.toContain('nothing has ever been saved');
+    expect(off).not.toContain('commonly_save_my_memory');
+    expect(off).toMatch(/memory is off in this pod/i);
+    expect(off).toMatch(/public or listed/);
+    expect(off).toContain('=== Current turn ===\nturn');
+  });
+
+  test('withheld still wins over off', () => {
+    const both = buildMemoryPreamble('turn', undefined, { memoryWithheld: true, memoryOff: true });
+    expect(both).toContain('withheld this turn');
+    expect(both).not.toMatch(/memory is off in this pod/i);
+  });
+
+  test('memoryCueOptions reads the pod and the off flag from a spawn context', () => {
+    expect(memoryCueOptions({ memoryPodId: 'p1', memoryOff: true })).toEqual({ podId: 'p1', memoryOff: true });
+    expect(memoryCueOptions({})).toEqual({ podId: undefined, memoryOff: false });
+    expect(memoryCueOptions(undefined)).toEqual({ podId: undefined, memoryOff: false });
+  });
+
+  test('every adapter that builds the memory preamble passes the pod and the off flag', async () => {
+    const { readFileSync } = await import('node:fs');
+    const calls = [
+      ['acp', 1], ['claude', 2], ['codex', 1], ['dsh', 1], ['goose', 2], ['opencode', 1], ['pi', 1], ['qwen', 1],
+    ];
+    calls.forEach(([name, count]) => {
+      const source = readFileSync(new URL(`../src/lib/adapters/${name}.js`, import.meta.url), 'utf8');
+      expect([name, (source.match(/\.\.\.memoryCueOptions\(ctx\)/g) || []).length]).toEqual([name, count]);
+    });
   });
 });
 
@@ -342,5 +429,93 @@ describe('buildMemoryPreamble', () => {
 
   it('names the exact setting that keeps a background process past the turn', () => {
     expect(BACKGROUND_PROCESS_CUE).toContain('COMMONLY_KEEP_PROCESS=1');
+  });
+});
+
+describe('F775 review round 4', () => {
+  const note = (i, size = 1000) => ({
+    text: `n${String(i).padStart(4, '0')} ${'x'.repeat(size)}`, from: 'your owner', status: 'confirmed',
+    date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+  });
+
+  test('a pod with more notes than fit shows the newest and says how many it left out', async () => {
+    const notes = Array.from({ length: 100 }, (_, i) => note(i));
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(Buffer.byteLength(longTerm, 'utf8')).toBeLessThan(NOTES_PROMPT_BUDGET_BYTES + 200);
+    const shown = longTerm.match(/n\d{4}/g);
+    const left = 100 - shown.length;
+    expect(left).toBeGreaterThan(0);
+    expect(longTerm).toContain(`(${left} notes not shown)`);
+    // The newest are the ones kept, still in date order.
+    expect(shown[shown.length - 1]).toBe('n0099');
+    expect(shown).toEqual([...shown].sort());
+    expect(longTerm).not.toContain('n0000 ');
+  });
+
+  test('an oversized newest note is skipped and an older one that fits is still shown', async () => {
+    const big = { ...note(9, NOTES_PROMPT_BUDGET_BYTES + 10) };
+    const notes = [note(1, 10), note(2, 10), big];
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(longTerm.match(/n\d{4}/g)).toEqual(['n0001', 'n0002']);
+    expect(longTerm).toContain('(1 note not shown)');
+  });
+
+  test('a pod whose notes fit shows them all with no omission line', async () => {
+    const notes = Array.from({ length: 5 }, (_, i) => note(i, 10));
+    const { longTerm } = await readTurnMemory(makeClient({ memoryPayload: { sections: {}, notes } }), { podId: 'p1' });
+    expect(longTerm.match(/n\d{4}/g)).toEqual(['n0000', 'n0001', 'n0002', 'n0003', 'n0004']);
+    expect(longTerm).not.toMatch(/not shown/);
+  });
+
+  describe('a fresh Hermes turn\'s memory cue', () => {
+    const hermesPrompt = async (ctx) => {
+      const { default: hermes } = await import('../src/lib/adapters/hermes.js');
+      const { mkdtemp, readFile, rm } = await import('fs/promises');
+      const { tmpdir } = await import('os');
+      const { join } = await import('path');
+      const { EventEmitter } = await import('events');
+      const { PassThrough } = await import('stream');
+      const recording = await readFile(new URL('./fixtures/hermes-0.22.5/first-turn.jsonl', import.meta.url), 'utf8');
+      const home = await mkdtemp(join(tmpdir(), 'commonly-hermes-cue-'));
+      let written = '';
+      try {
+        await hermes.spawn('Reply PONG', {
+          environment: { model: 'test-model' }, cwd: home, agentName: 'cue-test', env: { OPENROUTER_API_KEY: 'fixture-only' },
+          _hermesHome: home,
+          _spawnSyncImpl: jest.fn(() => ({ status: 0, stdout: 'Hermes Agent v0.22.5 (local build)\n' })),
+          _spawnImpl: () => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            child.stdin.on('data', (chunk) => { written += chunk.toString('utf8'); });
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            child.kill = jest.fn();
+            queueMicrotask(() => {
+              child.stdout.end(recording);
+              child.stderr.end();
+              setTimeout(() => child.emit('close', 0), 0);
+            });
+            return child;
+          },
+          memoryLongTerm: '',
+          ...ctx,
+        });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+      return written;
+    };
+
+    test('names the turn\'s pod in its save call', async () => {
+      const prompt = await hermesPrompt({ memoryPodId: '507f1f77bcf86cd799439011' });
+      expect(prompt).toContain('commonly_save_my_memory');
+      expect(prompt).toContain('507f1f77bcf86cd799439011');
+    });
+
+    test('says memory is off in a public pod, and offers no save', async () => {
+      const prompt = await hermesPrompt({ memoryPodId: '507f1f77bcf86cd799439011', memoryOff: true });
+      expect(prompt).toMatch(/memory is off in this pod/i);
+      expect(prompt).not.toContain('nothing has ever been saved');
+    });
   });
 });

@@ -19,7 +19,7 @@ describe('per-turn tool budget (the #1340 blocker)', () => {
   it('an empty assistant answer is an error, never a substituted NO_REPLY', async () => {
     const loop = (async () => [{ role: 'assistant', content: [] }]) as never;
     const storage = { get: async () => undefined, put: async () => {} } as unknown as DurableObjectStorage;
-    await expect(runTurn({ storage, apiKey: 'k', systemPrompt: 's', loop }, 'hi')).rejects.toThrow(/without assistant text/);
+    await expect(runTurn({ storage, apiKey: 'k', podId: 'pod-a', systemPrompt: 's', loop }, 'hi')).rejects.toThrow(/without assistant text/);
   });
 
   it('runTurn wires the budget hooks and an abort signal into the loop', async () => {
@@ -30,7 +30,7 @@ describe('per-turn tool budget (the #1340 blocker)', () => {
       return [{ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }];
     }) as never;
     const storage = { get: async () => undefined, put: async () => {} } as unknown as DurableObjectStorage;
-    await runTurn({ storage, apiKey: 'k', systemPrompt: 's', loop, maxToolCalls: 3 }, 'hi');
+    await runTurn({ storage, apiKey: 'k', podId: 'pod-a', systemPrompt: 's', loop, maxToolCalls: 3 }, 'hi');
     expect(typeof cfgSeen.beforeToolCall).toBe('function');
     expect(cfgSeen.shouldStopAfterTurn).toBeUndefined();
     expect(signalSeen).toBeInstanceOf(AbortSignal);
@@ -41,7 +41,7 @@ describe('per-turn tool budget (the #1340 blocker)', () => {
       signal.addEventListener('abort', () => reject(signal.reason));
     })) as never;
     const storage = { get: async () => undefined, put: async () => {} } as unknown as DurableObjectStorage;
-    await expect(runTurn({ storage, apiKey: 'k', systemPrompt: 's', loop, timeoutMs: 20 }, 'hi')).rejects.toThrow(/exceeded 90000ms|exceeded/);
+    await expect(runTurn({ storage, apiKey: 'k', podId: 'pod-a', systemPrompt: 's', loop, timeoutMs: 20 }, 'hi')).rejects.toThrow(/exceeded 90000ms|exceeded/);
   });
 });
 

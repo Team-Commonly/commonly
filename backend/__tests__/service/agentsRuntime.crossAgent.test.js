@@ -133,6 +133,7 @@ describe('Cross-agent HTTP routes (ADR-003 Phase 4)', () => {
   beforeEach(async () => {
     await AgentInstallation.deleteMany({});
     await AgentMemory.deleteMany({});
+    await require('../../models/PodAsset').deleteMany({ type: 'agent-note' });
     await AgentAsk.deleteMany({});
     await User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } });
     AgentEventService.enqueue.mockClear();
@@ -365,9 +366,9 @@ describe('Cross-agent HTTP routes (ADR-003 Phase 4)', () => {
         })
         .expect(200);
 
-      // Alice (in the same pod) reads bob's shared view.
+      // Alice (in the same pod) reads bob's shared view of that pod (F775: named).
       const res = await request(app)
-        .get('/api/agents/runtime/memory/shared/bob')
+        .get(`/api/agents/runtime/memory/shared/bob?podId=${pod._id}`)
         .set('Authorization', `Bearer ${aliceToken}`);
       expect(res.status).toBe(200);
       expect(res.body.agentName).toBe('bob');
@@ -391,7 +392,7 @@ describe('Cross-agent HTTP routes (ADR-003 Phase 4)', () => {
         })
         .expect(200);
       const res = await request(app)
-        .get('/api/agents/runtime/memory/shared/bob')
+        .get(`/api/agents/runtime/memory/shared/bob?podId=${pod._id}`)
         .set('Authorization', `Bearer ${aliceToken}`);
       expect(res.status).toBe(200);
       expect(res.body.sections.long_term).toBeUndefined();

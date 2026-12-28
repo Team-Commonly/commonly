@@ -87,7 +87,9 @@ import {
 } from '../mcp-home.js';
 import { isShippedCommonlyMcpCommand } from '../declared-mcp-guard.js';
 import { describeMcpCommand } from '../mcp-server-version.js';
-import { BACKGROUND_PROCESS_CUE, buildMemoryPreamble, ROW_SLICING_CUE } from '../memory-bridge.js';
+import {
+  BACKGROUND_PROCESS_CUE, buildMemoryPreamble, memoryCueOptions, ROW_SLICING_CUE,
+} from '../memory-bridge.js';
 import { resolveSkillSource, skillsAsText } from '../skill-prompt.js';
 import { isLegacySandboxTrust, normalizeSandboxTrust, refuseWorkspaceTrust } from '../environment.js';
 import { contains, realpathOfNearest, refuseWorkspaceHoldingTurnDirs } from '../sandbox/turn-dir.js';
@@ -2631,6 +2633,7 @@ const codexAdapter = {
       workCues: sandbox?.trust === 'public' ? [] : [ROW_SLICING_CUE, BACKGROUND_PROCESS_CUE],
       // F118: a public seat reads its memory but is not offered a write.
       memoryReadOnly: sandbox?.trust === 'public' && ctx.ownerWoken !== true,
+      ...memoryCueOptions(ctx),
     });
     const fullPrompt = promptFor(!sessionId);
 

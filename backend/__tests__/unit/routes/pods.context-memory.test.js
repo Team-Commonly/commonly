@@ -1,8 +1,10 @@
 const request = require('supertest');
 const express = require('express');
 
+let mockBotCaller = null;
 jest.mock('../../../middleware/auth', () => (req, _res, next) => {
   req.user = { id: 'user-1' };
+  if (mockBotCaller) req.botCaller = mockBotCaller;
   next();
 });
 
@@ -37,6 +39,19 @@ describe('Pod context memory routes', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockBotCaller = null;
+  });
+
+  it('passes a bot caller to both reads, so it sees only its own agent notes', async () => {
+    mockBotCaller = { username: 'other-bot', botMetadata: { agentName: 'other-bot', instanceId: 'default' } };
+    PodMemorySearchService.searchPodMemory.mockResolvedValue({ query: 'x', usedTextSearch: true, results: [] });
+    PodMemorySearchService.getAssetExcerpt.mockResolvedValue({ assetId: 'asset-1' });
+
+    await request(app).get('/api/pods/pod-1/context/search').query({ query: 'x' });
+    await request(app).get('/api/pods/pod-1/context/assets/asset-1');
+
+    expect(PodMemorySearchService.searchPodMemory).toHaveBeenCalledWith(expect.objectContaining({ botCaller: mockBotCaller }));
+    expect(PodMemorySearchService.getAssetExcerpt).toHaveBeenCalledWith(expect.objectContaining({ botCaller: mockBotCaller }));
   });
 
   describe('GET /api/pods/:id/context/search', () => {

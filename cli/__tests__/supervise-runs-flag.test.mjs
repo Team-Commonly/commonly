@@ -78,7 +78,7 @@ const harness = ({ events, adapter, env = {}, extra = {} }) => {
       polls += 1;
       return { events: polls === 1 ? events : [] };
     }
-    if (route === '/api/agents/runtime/memory') return { sections: {} };
+    if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
     // A seat with no enforced sandbox re-reads its pods before every turn and runs
     // only while all are confirmed private (lib/unconfined-seat-guard.js).
     if (route === '/api/agents/runtime/installations') return PRIVATE_INSTALLATIONS;

@@ -90,7 +90,7 @@ const setup = ({
       polls += 1;
       return { events: pages[polls - 1] || [] };
     }
-    if (route === '/api/agents/runtime/memory') return { sections: {} };
+    if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
     if (route.endsWith('/messages')) {
       const limit = params?.limit ?? 10;
       const unseen = pod.length - seen;

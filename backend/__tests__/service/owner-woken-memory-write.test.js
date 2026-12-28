@@ -17,6 +17,7 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const AgentEvent = require('../../models/AgentEvent').default || require('../../models/AgentEvent');
 const AgentMemory = require('../../models/AgentMemory');
+const { storedMemory, memoryOwners } = require('../utils/agentMemoryRows');
 const AgentCredential = require('../../models/AgentCredential').default || require('../../models/AgentCredential');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { hash } = require('../../utils/secret');
@@ -414,14 +415,14 @@ describe('F145 owner-woken memory writes on a public seat', () => {
       expect(res.status).toBe(403);
       expect(res.body.code).toBe('memory_write_owner_only');
       expect(res.body.message).toMatch(/owner/);
-      expect(await AgentMemory.countDocuments({})).toBe(0);
+      expect(await memoryOwners()).toEqual([]);
     });
 
     it('refuses POST /memory/sync and writes nothing', async () => {
       const res = await syncMemory(await publicChild());
       expect(res.status).toBe(403);
       expect(res.body.code).toBe('memory_write_owner_only');
-      expect(await AgentMemory.countDocuments({})).toBe(0);
+      expect(await memoryOwners()).toEqual([]);
     });
 
     it('refuses a cycle through both routes, the commonly_log_cycle path included', async () => {
@@ -430,7 +431,7 @@ describe('F145 owner-woken memory writes on a public seat', () => {
       expect((await syncMemory(token, cycles)).body.code).toBe('memory_write_owner_only');
       const put = await request(app).put(`${BASE}/memory`).set('Authorization', `Bearer ${token}`).send({ sections: cycles });
       expect(put.body.code).toBe('memory_write_owner_only');
-      expect(await AgentMemory.countDocuments({})).toBe(0);
+      expect(await memoryOwners()).toEqual([]);
     });
 
     it('refuses before it validates, so a bad body says the same thing', async () => {
@@ -447,7 +448,7 @@ describe('F145 owner-woken memory writes on a public seat', () => {
       const token = await ownerChild();
       expect((await putMemory(token, 'first')).status).toBe(200);
       expect((await syncMemory(token)).status).toBe(200);
-      expect((await AgentMemory.findOne({ agentName: AGENT, instanceId: INSTANCE }).lean()).sections.long_term.content).toBe('kept');
+      expect((await storedMemory(AGENT, INSTANCE)).sections.long_term.content).toBe('kept');
     });
 
     it('lets a marked child log a cycle', async () => {

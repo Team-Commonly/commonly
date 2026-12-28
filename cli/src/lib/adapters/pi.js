@@ -64,7 +64,7 @@ import {
   readUpstreamRefusal,
   spawnCredentials,
 } from '../upstream-refusal.js';
-import { buildMemoryPreamble } from '../memory-bridge.js';
+import { buildMemoryPreamble, memoryCueOptions } from '../memory-bridge.js';
 import {
   effectiveSandboxTrust, normalizeSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec,
 } from '../environment.js';
@@ -930,7 +930,7 @@ export default {
     // F118, F145: a public seat reads its memory and is offered the save tool
     // only on a turn its owner woke, so otherwise its preamble names none.
     const fullPrompt = buildMemoryPreamble(prompt, ctx.memoryLongTerm, {
-      freshSession: !isResume, memoryReadOnly: isPublic && ctx.ownerWoken !== true,
+      freshSession: !isResume, memoryReadOnly: isPublic && ctx.ownerWoken !== true, ...memoryCueOptions(ctx),
     });
 
     // One credential file per spawn, inside this seat's own 0700 home: the

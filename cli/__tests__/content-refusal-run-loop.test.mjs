@@ -91,7 +91,7 @@ const setup = ({ events, spawn, refusalHandoff = 'vera' }) => {
       polls += 1;
       return { events: polls === 1 ? events : [] };
     }
-    if (route === '/api/agents/runtime/memory') return { sections: {} };
+    if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
     if (route.endsWith('/messages')) return { messages: [] };
     return {};
   });

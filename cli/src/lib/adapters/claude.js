@@ -117,7 +117,9 @@ import {
   mcpHomeDir, prepareMcpSpawn, PUBLIC_MCP_UNAVAILABLE_CODE, publicMcpUnavailableError, selectedMcpVersionDir,
   selectedMcpWithholdsTools,
 } from '../mcp-home.js';
-import { BACKGROUND_PROCESS_CUE, buildMemoryPreamble, ROW_SLICING_CUE } from '../memory-bridge.js';
+import {
+  BACKGROUND_PROCESS_CUE, buildMemoryPreamble, memoryCueOptions, ROW_SLICING_CUE,
+} from '../memory-bridge.js';
 import { claudeConfigDirFor, claudeContextTokens, claudeTranscriptPath } from '../session-recycle.js';
 import { skillsAsText } from '../skill-prompt.js';
 import { adapterFailure, redactKnownCredentials, spawnCredentials } from '../upstream-refusal.js';
@@ -2110,6 +2112,7 @@ export default {
       workCues,
       memoryWithheld: ctx.memoryWithheld === true,
       memoryReadOnly,
+      ...memoryCueOptions(ctx),
     });
     const sessionFlag = isResume ? '--resume' : '--session-id';
     // Model pin from the ADR-008 environment spec. Absent it, claude picks its
@@ -2514,6 +2517,7 @@ export default {
           workCues,
           memoryWithheld: ctx.memoryWithheld === true,
           memoryReadOnly,
+          ...memoryCueOptions(ctx),
         });
         const retryBase = ['-p', freshPrompt,
         ...STREAM_ARGS, '--session-id', freshId, ...modelArgs];

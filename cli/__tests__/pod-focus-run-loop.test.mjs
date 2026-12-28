@@ -47,7 +47,7 @@ describe('performRun pod-focus turn seam', () => {
   test('reads focus once immediately before spawn and injects the explicit no-focus value', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event()] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: { podId: 'pod-focus', revision: 0, focus: null },
@@ -86,7 +86,7 @@ describe('performRun pod-focus turn seam', () => {
   test('the pod conventions from the same read open the turn', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'conv-event-1' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: { podId: 'pod-focus', revision: 0, focus: null },
@@ -194,7 +194,7 @@ describe('performRun pod-focus turn seam', () => {
     let eventId = 'skill-add-1';
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: eventId })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return { focus: { podId: 'pod-focus', revision: 0, focus: null } };
       if (route.endsWith('/skills')) return { items: installed ? [{ name: 'review', content: '---\nname: review\n---\nCheck the patch.' }] : [] };
@@ -231,7 +231,7 @@ describe('performRun pod-focus turn seam', () => {
   test('a failed server skill read still spawns and reports unavailable', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'skill-read-500' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return { focus: { podId: 'pod-focus', revision: 0, focus: null } };
       if (route.endsWith('/skills')) throw Object.assign(new Error('skills unavailable'), { status: 500 });
@@ -263,7 +263,7 @@ describe('performRun pod-focus turn seam', () => {
   test('a rejected spawn does not report server or adapter skills as loaded', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'skill-failed-spawn' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return { focus: { podId: 'pod-focus', revision: 0, focus: null } };
       if (route.endsWith('/skills')) return { items: [{ name: 'review', content: 'Check the patch.' }] };
@@ -293,7 +293,7 @@ describe('performRun pod-focus turn seam', () => {
   test('does not spawn or acknowledge when the turn-start focus read fails', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'focus-fail-1' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) throw new Error('focus backend unavailable');
       return {};
@@ -332,7 +332,7 @@ describe('performRun pod-focus turn seam', () => {
   test('protected overflow fails closed with a bounded turn-start diagnostic', async () => {
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'focus-overflow-1' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: {
@@ -385,7 +385,7 @@ describe('performRun pod-focus turn seam', () => {
     ];
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events, inboxCount: 2 };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: {
@@ -438,7 +438,7 @@ describe('performRun pod-focus turn seam', () => {
     ];
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events, inboxCount: 2 };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: {
@@ -483,7 +483,7 @@ describe('performRun pod-focus turn seam', () => {
         eventTurn += 1;
         return { events: [event({ _id: id })] };
       }
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) return {
         focus: { podId: 'pod-focus', revision: eventTurn, focus: null },
@@ -532,7 +532,7 @@ describe('performRun pod-focus turn seam', () => {
     let repaired = false;
     const get = jest.fn(async (route) => {
       if (route === '/api/agents/runtime/events') return { events: [event({ _id: 'repair-1' })] };
-      if (route === '/api/agents/runtime/memory') return { sections: {} };
+      if (route.split('?')[0] === '/api/agents/runtime/memory') return { sections: {} };
       if (route.endsWith('/messages')) return { messages: [] };
       if (route.endsWith('/context')) {
         return repaired ? {
