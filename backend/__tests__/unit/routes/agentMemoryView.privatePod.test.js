@@ -91,6 +91,8 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     app = express();
     app.use('/api/agent-memory', agentMemoryViewRouter);
 
+    // F775: the view asks who owns the agent before it looks at the admin role.
+    mockOwnsIdentity.mockResolvedValue({ owned: false });
     mockUserFindOne.mockReturnValue(leanOf({
       _id: BOT_ID,
       username: 'scout-bot',
