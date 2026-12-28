@@ -1,369 +1,714 @@
-"""Workspace benchmark: git worktree vs LayerFS. Standard library only.
+"""Workspace benchmark: six ways to give parallel workers their own writable copy of one repository.
 
-Every measurement is one JSON line in raw.jsonl. Round 0 is a warm-up: recorded, not summarised.
-Timers cover only the commands; edits, checks and disk reads happen outside them.
+  worktree     git worktree add
+  clone        a full local git clone
+  shared       git clone --shared, which borrows the original's objects
+  layerfs      a LayerFS workspace mounted on the host, as an ordinary user
+  layerfs-api  a LayerFS branch changed through file calls, with no mount
+  overlayfs    kernel overlayfs, mounted with sudo; a speed floor only
+
+Modes: "size" (timings and byte checks for N workspaces) and "integrity" (attempts to lose data).
+Every arm installs packages from one shared npm cache.
+Every result is one JSON line in raw.jsonl. Standard library only.
 """
-import argparse, hashlib, json, os, shutil, statistics, subprocess, time
+import argparse, hashlib, json, os, random, shutil, subprocess, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 P = argparse.ArgumentParser()
-P.add_argument("--sides", required=True)
-P.add_argument("--rounds", type=int, default=10)
-P.add_argument("--source", required=True)
-P.add_argument("--work", required=True)
-P.add_argument("--out", required=True)
-P.add_argument("--layerfs", default="")
+P.add_argument("mode", choices=["size", "integrity"])
+P.add_argument("--arms", default="worktree,clone,shared,layerfs,layerfs-api,overlayfs")
+P.add_argument("--n", type=int, default=1)
+P.add_argument("--repeats", default="1", help="comma-separated; each is one full interleaved round")
+P.add_argument("--quick", type=int, default=5, help="extra create/remove rounds without an install")
+for a in ("--base", "--work", "--out", "--layerfs"):
+    P.add_argument(a, required=True)
 A = P.parse_args()
-N = 8
-RAW = open(os.path.join(A.out, "raw.jsonl"), "w")
-FAILED_CHECKS = []
+A.repeats = [int(r) for r in A.repeats.split(",")]
+A.repeat = A.repeats[0]
+RAW = open(os.path.join(A.out, "raw.jsonl"), "a")
+LOCK = threading.Lock()
 
 
-def rec(**kw):
-    RAW.write(json.dumps(kw) + "\n")
-    RAW.flush()
+def rec(kind, arm, **kw):
+    with LOCK:
+        RAW.write(json.dumps(dict(kind=kind, arm=arm, n=A.n, repeat=A.repeat, **kw)) + "\n")
+        RAW.flush()
 
 
 class Failed(Exception):
     pass
 
 
-def run(cmd, cwd=None, env=None, ok=(0,), stdin=None):
-    """Runs one command. Returns (seconds, exit code, stdout, stderr)."""
-    t = time.perf_counter()
-    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=300,
-                       **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
-    s = time.perf_counter() - t
+def run(cmd, cwd=None, env=None, ok=(0,), timeout=1500):
+    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     if ok is not None and p.returncode not in ok:
-        raise Failed(f"{' '.join(cmd)} -> {p.returncode}: {(p.stderr or p.stdout).strip()[:600]}")
-    return s, p.returncode, p.stdout, p.stderr
+        raise Failed(f"{' '.join(map(str, cmd))[:300]} -> {p.returncode}: {(p.stderr or p.stdout).strip()[:500]}")
+    return p
 
 
-def retried(side, what, fn, tries=8):
-    """Runs one side's step, retrying when parallel work trips it. Every retry is recorded, never hidden."""
+def retried(arm, what, fn, tries=8):
+    """Retries a step that parallel work can trip. Every retry is recorded, never hidden."""
     for i in range(tries):
         try:
             return fn()
         except Failed as e:
-            rec(kind="retry", side=side.name, what=what, attempt=i + 1, error=str(e)[:400])
+            rec("retry", arm, what=what, attempt=i + 1, error=str(e)[:400])
             if i == tries - 1:
                 raise
             time.sleep(0.02 * (i + 1))
 
 
 def disk(path):
-    """Bytes allocated under path, not crossing into mounted workspaces."""
+    """Bytes allocated under path, without crossing into mounted workspaces."""
     os.sync()
-    p = subprocess.run(["du", "-sx", "-B1", path], capture_output=True, text=True)
+    p = subprocess.run(["sudo", "du", "-sx", "-B1", path], capture_output=True, text=True)
     return int(p.stdout.split()[0])
 
 
-def read_all(path):
-    """Reads every file once, as a first build or search would."""
-    t, files, size = time.perf_counter(), 0, 0
-    for r, ds, fs in os.walk(path):
-        ds[:] = [d for d in ds if d != ".git"]
-        for f in fs:
-            p = os.path.join(r, f)
-            if f == ".git" or os.path.islink(p):
+def tree(path, only=None, skip=(".git",)):
+    """{relative path: fingerprint}. Covers names, links, exec bits and contents."""
+    out = {}
+    top = os.path.join(path, only) if only else path
+    for r, ds, fs in os.walk(top):
+        links = [d for d in ds if os.path.islink(os.path.join(r, d))]
+        ds[:] = [d for d in ds if d not in skip and d not in links]
+        for f in fs + links:
+            if f in skip:
                 continue
-            with open(p, "rb") as h:
-                size += len(h.read())
-            files += 1
-    return time.perf_counter() - t, files, size
-
-
-def digest(path):
-    """One hash over names, types, exec bits and contents, to prove a workspace is a true copy."""
-    rows = []
-    for r, ds, fs in os.walk(path):
-        ds[:] = sorted(d for d in ds if d != ".git")
-        for f in fs + [d for d in ds if os.path.islink(os.path.join(r, d))]:
             p = os.path.join(r, f)
-            if f == ".git":
-                continue
             rel = os.path.relpath(p, path)
             if os.path.islink(p):
-                rows.append(f"{rel} link {os.readlink(p)}")
+                out[rel] = "link " + os.readlink(p)
             else:
-                with open(p, "rb") as h:
-                    rows.append(f"{rel} {bool(os.stat(p).st_mode & 0o100)} {hashlib.sha256(h.read()).hexdigest()}")
-    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest(), len(rows)
+                h = hashlib.sha256()
+                with open(p, "rb") as s:
+                    for b in iter(lambda: s.read(1 << 20), b""):
+                        h.update(b)
+                out[rel] = f"{bool(os.stat(p).st_mode & 0o100)} {h.hexdigest()}"
+    return out
 
 
-class Git:
-    name = "git"
+def compare(arm, what, got, want, **kw):
+    diff = sorted(k for k in got.keys() | want.keys() if got.get(k) != want.get(k))
+    rec("bytes", arm, what=what, ok=not diff, files=len(want), missing=sum(k not in got for k in diff),
+        extra=sum(k not in want for k in diff), changed=sum(k in got and k in want for k in diff), sample=diff[:12], **kw)
+    return not diff
+
+
+# ---------------------------------------------------------------- arms
+class Arm:
+    mounted = True
+    commits = True
+
+    def __init__(self):
+        self.root = os.path.join(A.work, self.name)
+        os.makedirs(self.root, mode=0o700)
+
+    def edit(self, ws, path, ops):
+        apply_ops(path, ops)
+
+
+class Worktree(Arm):
+    name = "worktree"
 
     def setup(self):
-        self.root = os.path.join(A.work, "git")
         self.repo = os.path.join(self.root, "base.git")
-        os.makedirs(os.path.join(self.root, "wt"))
-        s, *_ = run(["git", "clone", "-q", "--bare", "--depth", "1", "file://" + A.source, self.repo])
-        run(["git", "-C", self.repo, "update-ref", "refs/heads/main", "HEAD"])
-        run(["git", "-C", self.repo, "symbolic-ref", "HEAD", "refs/heads/main"])
+        run(["git", "clone", "-q", "--bare", "--no-hardlinks", A.base, self.repo])
         for k, v in (("user.name", "bench"), ("user.email", "bench@example.invalid"), ("gc.auto", "0")):
             run(["git", "-C", self.repo, "config", k, v])
-        return s
 
-    def create(self, name):
-        p = os.path.join(self.root, "wt", name)
-        s, *_ = run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", name, p, "main"])
-        return s, p
+    def create(self, ws):
+        p = os.path.join(self.root, ws)
+        retried(self.name, "create", lambda: run(["git", "-C", self.repo, "worktree", "add", "-q", "-B", ws, p, "main"]))
+        return p
 
-    def remove(self, name, path):
-        t = time.perf_counter()
+    def remove(self, ws, path):
         if os.path.exists(path):
-            retried(self, "remove", lambda: run(["git", "-C", self.repo, "worktree", "remove", "--force", path]))
-        retried(self, "remove", lambda: run(["git", "-C", self.repo, "branch", "-q", "-D", name]))
-        return time.perf_counter() - t
+            retried(self.name, "remove", lambda: run(["git", "-C", self.repo, "worktree", "remove", "--force", path]))
+        retried(self.name, "remove", lambda: run(["git", "-C", self.repo, "branch", "-q", "-D", ws]))
 
-    def commit(self, name, path, msg):
-        a, *_ = run(["git", "add", "-A"], cwd=path)
-        b, *_ = run(["git", "commit", "-q", "-m", msg], cwd=path)
-        return a + b
+    def commit(self, ws, path, msg="bench"):
+        run(["git", "add", "-A"], cwd=path)
+        run(["git", "commit", "-q", "-m", msg], cwd=path)
 
-    def publish(self, name, path):
-        """Moves main to this branch; refused when main has moved on."""
-        s, code, out, err = run(["git", "push", "-q", ".", "HEAD:refs/heads/main"], cwd=path, ok=None)
-        return s, code == 0, (err or out).strip()[:400]
+    def export(self, ws, path, dest):
+        os.makedirs(dest)
+        ref = subprocess.Popen(["git", "archive", "HEAD"], cwd=path, stdout=subprocess.PIPE)
+        subprocess.run(["tar", "-x", "-C", dest], stdin=ref.stdout, check=True)
+        if ref.wait():
+            raise Failed("git archive failed")
 
-    def take_main(self, name, path):
-        """Merges main into the branch. False means a conflict that a person or agent must resolve."""
-        s, code, out, err = run(["git", "merge", "-q", "--no-edit", "main"], cwd=path, ok=None)
-        if code:
+    def publish(self, ws, path):
+        p = run(["git", "push", "-q", ".", "HEAD:refs/heads/main"], cwd=path, ok=None)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()[:300]
+
+    def take_main(self, ws, path):
+        p = run(["git", "merge", "-q", "--no-edit", "main"], cwd=path, ok=None)
+        if p.returncode:
             run(["git", "merge", "--abort"], cwd=path, ok=None)
-        return s, code == 0, (out + err).strip()[:400]
+        return p.returncode == 0, (p.stdout + p.stderr).strip()[:300]
 
-    def read_main(self, rel):
-        return run(["git", "-C", self.repo, "show", "main:" + rel])[2]
+    def show(self, ref, rel):
+        return run(["git", "-C", self.repo, "show", f"{ref}:{rel}"]).stdout
 
 
-class LayerFS:
+class Clone(Worktree):
+    name = "clone"
+    flags = ()
+
+    def create(self, ws):
+        p = os.path.join(self.root, ws)
+        run(["git", "clone", "-q", *self.flags, "--branch", "main", self.repo, p])
+        run(["git", "-C", p, "config", "user.name", "bench"])
+        run(["git", "-C", p, "config", "user.email", "bench@example.invalid"])
+        return p
+
+    def remove(self, ws, path):
+        run(["rm", "-rf", path])
+
+    def publish(self, ws, path):
+        p = run(["git", "push", "-q", "origin", "HEAD:refs/heads/main"], cwd=path, ok=None)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()[:300]
+
+    def take_main(self, ws, path):
+        run(["git", "fetch", "-q", "origin", "main"], cwd=path)
+        p = run(["git", "merge", "-q", "--no-edit", "FETCH_HEAD"], cwd=path, ok=None)
+        if p.returncode:
+            run(["git", "merge", "--abort"], cwd=path, ok=None)
+        return p.returncode == 0, (p.stdout + p.stderr).strip()[:300]
+
+    def show(self, ref, rel):
+        if ref == "main":
+            return super().show(ref, rel)
+        return run(["git", "-C", os.path.join(self.root, ref), "show", f"HEAD:{rel}"]).stdout
+
+
+class Shared(Clone):
+    name = "shared"
+    flags = ("--shared",)
+
+
+class LayerFS(Arm):
     name = "layerfs"
 
     def call(self, *args, ok=(0,)):
         return run([A.layerfs, *args, "--json"], env=self.env, ok=ok)
 
     def setup(self):
-        self.root = os.path.join(A.work, "layerfs")
-        os.makedirs(self.root, mode=0o700)
-        self.env = {"PATH": os.environ["PATH"], "HOME": self.root, "LAYERFS_ROOT": self.root,
-                    "LAYERFS_CALLER": "user_bench"}
-        tree = os.path.join(A.work, "import")
-        shutil.copytree(A.source, tree, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.root, "LAYERFS_ROOT": self.root, "LAYERFS_CALLER": "user_bench"}
+        src = os.path.join(A.work, self.name + "-import")
+        run(["git", "clone", "-q", A.base, src])
+        shutil.rmtree(os.path.join(src, ".git"))
         self.call("home", "init")
         self.call("store", "create", "bench")
-        s, *_ = self.call("project", "init", "bench/repo", tree)
-        shutil.rmtree(tree)
-        rec(kind="note", side=self.name, what="home get --detail", text=self.call("home", "get", "--detail")[2].strip())
-        return s
-
-    def create(self, name):
-        a, *_ = self.call("branch", "fork", "bench/repo", name, "main")
-        b, _, out, _ = self.call("workspace", "mount", "bench/repo", name, "--host")
-        return a + b, json.loads(out)["path"]
-
-    def remove(self, name, path):
         t = time.perf_counter()
-        retried(self, "remove", lambda: self.call("workspace", "unmount", "host:" + name, "--discard"))
-        retried(self, "remove", lambda: self.call("branch", "remove", "bench/repo", name))
-        return time.perf_counter() - t
+        self.call("project", "init", "bench/repo", src)
+        rec("time", self.name, metric="import_once", seconds=time.perf_counter() - t)
+        shutil.rmtree(src)
 
-    def commit(self, name, path, msg):
-        return self.call("workspace", "commit", "host:" + name, "-m", msg)[0]
+    def mount(self, branch, ws):
+        return json.loads(self.call("workspace", "mount", "bench/repo", branch, "--host", "--name", ws).stdout)["path"]
 
-    def publish(self, name, path):
-        s, code, out, err = self.call("branch", "publish", "bench/repo", name, ok=None)
-        return s, code == 0, (err or out).strip()[:400]
+    def create(self, ws):
+        self.call("branch", "fork", "bench/repo", ws, "main")
+        return self.mount(ws, ws)
 
-    def take_main(self, name, path):
-        s, code, out, err = self.call("branch", "merge", "bench/repo", name, "main", "-m", "take main", ok=None)
-        return s, code == 0, (err or out).strip()[:400]
+    def remove(self, ws, path):
+        retried(self.name, "remove", lambda: self.call("workspace", "unmount", "host:" + ws, "--discard"))
+        retried(self.name, "remove", lambda: self.call("branch", "remove", "bench/repo", ws))
 
-    def read_main(self, rel):
-        return json.loads(self.call("file", "read", "bench/repo", "main", "/" + rel)[2])["text"]
+    def commit(self, ws, path, msg="bench"):
+        return json.loads(self.call("workspace", "commit", "host:" + ws, "-m", msg).stdout)
 
+    def export(self, ws, path, dest):
+        self.call("project", "export", "bench/repo", dest, "--branch", ws)
 
-def check(side, rnd, what, good, detail=""):
-    rec(kind="check", side=side.name, round=rnd, what=what, ok=bool(good), detail=str(detail)[:400])
-    if not good:
-        FAILED_CHECKS.append(f"{side.name} round {rnd}: {what} {detail}")
+    def publish(self, ws, path):
+        p = self.call("branch", "publish", "bench/repo", ws, ok=None)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()[:300]
 
+    def take_main(self, ws, path):
+        p = self.call("branch", "merge", "bench/repo", ws, "main", "-m", "take main", ok=None)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()[:300]
 
-def write(path, rel, text):
-    p = os.path.join(path, rel)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w") as h:
-        h.write(text)
-
-
-def land(side, name, path):
-    """Publishes, taking main in and retrying while another worker got there first."""
-    t, tries = time.perf_counter(), 0
-    while tries < 60:
-        tries += 1
-        _, ok, why = side.publish(name, path)
-        if ok:
-            return time.perf_counter() - t, tries, ""
-        _, merged, why2 = side.take_main(name, path)
-        if not merged and tries > 50:
-            return time.perf_counter() - t, tries, why2 or why
-    return time.perf_counter() - t, tries, why
+    def show(self, ref, rel):
+        return json.loads(self.call("file", "read", "bench/repo", ref, "/" + rel).stdout)["text"]
 
 
-def one_round(side, rnd):
-    def m(metric, seconds=None, **kw):
-        rec(kind="time", side=side.name, round=rnd, metric=metric, seconds=seconds, **kw)
+class LayerFSApi(LayerFS):
+    name = "layerfs-api"
+    mounted = False
 
-    pre = f"r{rnd}"
-    # 1. One workspace: create, read everything once, commit, publish, remove.
-    before = disk(side.root)
-    s, path = side.create(pre + "-one")
-    m("create_one", s, disk_bytes=disk(side.root) - before)
-    if rnd == 0:
-        got, want = digest(path), digest(A.source)
-        check(side, rnd, "workspace is a true copy of the source", got == want, f"{got} {want}")
-    s, files, size = read_all(path)
-    m("first_read_all", s, files=files, bytes=size)
-    for i in range(5):
-        write(path, f"bench-area/one/{i}.txt", f"round {rnd} file {i}\n" * 20)
-    with open(os.path.join(path, "README.md"), "a") as h:
-        h.write(f"\nbench round {rnd}\n")
-    before = disk(side.root)
-    m("commit_one", side.commit(pre + "-one", path, f"round {rnd}"), disk_bytes=disk(side.root) - before)
-    s, ok, why = side.publish(pre + "-one", path)
-    m("publish_one", s, ok=ok)
-    check(side, rnd, "published change is on main", ok and f"bench round {rnd}" in side.read_main("README.md"), why)
-    m("remove_one", side.remove(pre + "-one", path))
+    def create(self, ws):
+        self.call("branch", "fork", "bench/repo", ws, "main")
+        return None
 
-    # 2. Eight at once: create together, commit together, land together on one main.
-    names = [f"{pre}-p{i}" for i in range(N)]
-    paths = {}
-    with ThreadPoolExecutor(N) as ex:
-        def make(n):
-            s, paths[n] = side.create(n)
-            return s
-        before, t = disk(side.root), time.perf_counter()
-        each = list(ex.map(make, names))
-        m("create_8_wall", time.perf_counter() - t, each=each)
-        m("create_8_disk", None, disk_bytes=disk(side.root) - before)
-        for n in names:
-            write(paths[n], f"bench-area/parallel/{n}.txt", n + "\n")
+    def remove(self, ws, path):
+        self.call("branch", "remove", "bench/repo", ws)
+
+    def commit(self, ws, path, msg="bench"):
+        pass  # every file call is already a commit
+
+    def edit(self, ws, path, ops):
+        if any(op == "mv" for op, _, _ in ops):
+            self.call("file", "mkdir", "bench/repo", ws, "/bench-area/moved")
+        tmp = os.path.join(A.work, f"payload-{ws}")
+        for op, rel, arg in ops:
+            if op == "write":
+                with open(tmp, "wb") as h:
+                    h.write(arg)
+                self.call("file", "write", "bench/repo", ws, "/" + rel, "--from", tmp)
+            elif op == "rm":
+                self.call("file", "rm", "bench/repo", ws, "/" + rel)
+            elif op == "mv":
+                self.call("file", "mv", "bench/repo", ws, "/" + rel, "/" + arg)
+
+
+class Overlay(Arm):
+    name = "overlayfs"
+    commits = False
+
+    def setup(self):
+        self.lower = os.path.join(self.root, "lower")
+        run(["git", "clone", "-q", A.base, self.lower])
+        shutil.rmtree(os.path.join(self.lower, ".git"))
+
+    def create(self, ws):
+        d = {k: os.path.join(self.root, ws, k) for k in ("upper", "work", "merged")}
+        for p in d.values():
+            os.makedirs(p)
+        run(["sudo", "mount", "-t", "overlay", "overlay", "-o",
+             f"lowerdir={self.lower},upperdir={d['upper']},workdir={d['work']}", d["merged"]])
+        return d["merged"]
+
+    def remove(self, ws, path):
+        run(["sudo", "umount", path])
+        run(["sudo", "rm", "-rf", os.path.dirname(path)])
+
+
+ARMS = {c.name: c for c in (Worktree, Clone, Shared, LayerFS, LayerFSApi, Overlay)}
+
+
+# ---------------------------------------------------------------- the same edits everywhere
+def make_ops(reference, seed):
+    rnd = random.Random(seed)
+    files = sorted(p for p in tree(reference) if p.startswith("docs/") and p.endswith(".md") and " " not in p)
+    pick = rnd.sample(files, 24)
+    big = "backend/docs/skills/awesome-agent-skills-index.json"
+    with open(os.path.join(reference, big), "rb") as h:
+        data = bytearray(h.read())
+    data[1_000_000:1_065_536] = rnd.randbytes(65_536)
+    ops = [("write", big, bytes(data)), ("write", "bench-area/big.bin", rnd.randbytes(8 << 20)), ("write", "bench-area/empty.txt", b"")]
+    ops += [("write", f"bench-area/text-{i}.txt", f"seed {seed} file {i}\n".encode() * (i + 1)) for i in range(12)]
+    ops += [("write", p, open(os.path.join(reference, p), "rb").read() + b"\nedited by the benchmark\n") for p in pick[:8]]
+    ops += [("rm", p, None) for p in pick[8:16]]
+    ops += [("mv", p, f"bench-area/moved/{i}.md") for i, p in enumerate(pick[16:])]
+    return ops
+
+
+def apply_ops(path, ops):
+    for op, rel, arg in ops:
+        p = os.path.join(path, rel)
+        if op == "write":
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as h:
+                h.write(arg)
+        elif op == "rm":
+            os.remove(p)
+        elif op == "mv":
+            os.makedirs(os.path.dirname(os.path.join(path, arg)), exist_ok=True)
+            os.rename(p, os.path.join(path, arg))
+
+
+def install_and_test(arm, ws, path):
+    """npm ci for the CLI package, then its test suite, as this repository's CI does."""
+    cli = os.path.join(path, "cli")
+    home = os.path.join(A.work, "home", arm.name, ws)
+    os.makedirs(home, exist_ok=True)
+    env = {**os.environ, "HOME": home, "npm_config_cache": os.path.join(A.work, "npm-cache"), "CI": "true"}
+    t = time.perf_counter()
+    run(["npm", "ci", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"], cwd=cli, env=env)
+    t1 = time.perf_counter()
+    report = os.path.join(home, "jest.json")
+    # Two suites load backend TypeScript and need backend's dependencies too; they are left out on every arm.
+    p = run(["npm", "test", "--", "--json", "--outputFile=" + report, "--silent",
+             "--testPathIgnorePatterns", "/node_modules/", "mention-event-types.contract", "verify.test.mjs"], cwd=cli, env=env, ok=None)
+    t2 = time.perf_counter()
+    try:
+        with open(report) as h:
+            j = json.load(h)
+        failed = sorted(os.path.basename(s["name"]) for s in j["testResults"] if s["status"] != "passed")
+        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - t1, total=t2 - t, exit=p.returncode, passed=j["numPassedTests"],
+            failed=j["numFailedTests"], failed_suites=failed)
+    except (OSError, ValueError) as e:
+        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - t1, total=t2 - t, exit=p.returncode, passed=None, failed=None,
+            error=(str(e) + p.stderr[-400:])[:600])
+
+
+def timed(metric, arm, fn, items, ex, **kw):
+    each = {}
+
+    def one(x):
         t = time.perf_counter()
-        each = list(ex.map(lambda n: side.commit(n, paths[n], n), names))
-        m("commit_8_wall", time.perf_counter() - t, each=each)
-        t = time.perf_counter()
-        landed = list(ex.map(lambda n: land(side, n, paths[n]), names))
-        m("land_8_wall", time.perf_counter() - t, each=[x[0] for x in landed], tries=[x[1] for x in landed],
-          errors=[x[2] for x in landed if x[2]])
-        lost = []
-        for n in names:
+        r = fn(x)
+        each[x] = time.perf_counter() - t
+        return r
+    t = time.perf_counter()
+    res = list(ex.map(one, items))
+    rec("time", arm.name, metric=metric, seconds=time.perf_counter() - t, each=[each[x] for x in items], **kw)
+    return dict(zip(items, res))
+
+
+def quick_round(arm, i):
+    """Ready and clean-up times, and disk at the moment the workspaces are ready."""
+    names = [f"q{i}-{k}" for k in range(A.n)]
+    with ThreadPoolExecutor(A.n) as ex:
+        before = disk(arm.root)
+        paths = timed("ready", arm, arm.create, names, ex, round=i)
+        rec("disk", arm.name, when="ready", per_workspace=(disk(arm.root) - before) / A.n, round=i)
+        if arm.mounted:
+            timed("read_every_file", arm, lambda w: len(tree(paths[w])), names, ex, round=i)
+        timed("remove_unused", arm, lambda w: arm.remove(w, paths[w]), names, ex, round=i)
+
+
+def full_round(arm, reference, expected, ops, npm):
+    names = [f"w{A.repeat}-{k}" for k in range(A.n)]
+    with ThreadPoolExecutor(A.n) as ex:
+        before = disk(arm.root)
+        paths = timed("ready_full_round", arm, arm.create, names, ex)
+        if arm.mounted:
+            timed("install_and_tests", arm, lambda w: install_and_test(arm, w, paths[w]), names, ex)
+            rec("disk", arm.name, when="after install and tests", per_workspace=(disk(arm.root) - before) / A.n)
+        timed("edits", arm, lambda w: arm.edit(w, paths[w], ops), names, ex)
+        live = {}
+        for w in names:
+            if arm.mounted:
+                live[w] = tree(paths[w], skip=(".git", "node_modules"))
+                compare(arm.name, "live files after install, tests and edits", live[w], expected, ws=w)
+                got = tree(paths[w], only="cli/node_modules")
+                npm.setdefault("want", got)
+                compare(arm.name, "installed packages, against the first worktree", got, npm["want"], ws=w)
+        if arm.commits:
+            timed("commit", arm, lambda w: arm.commit(w, paths[w]), names, ex)
+            rec("disk", arm.name, when="after commit", per_workspace=(disk(arm.root) - before) / A.n)
+            for w in names:
+                dest = os.path.join(A.work, "export")
+                arm.export(w, paths[w], dest)
+                compare(arm.name, "committed files, exported again", tree(dest, skip=(".git", "node_modules")), expected, ws=w)
+                if arm.name == "layerfs":
+                    compare(arm.name, "committed packages, exported again", tree(dest, only="cli/node_modules"), npm["want"], ws=w)
+                run(["rm", "-rf", dest])
+        timed("remove_used", arm, lambda w: arm.remove(w, paths[w]), names, ex)
+
+
+def size_mode(arms):
+    reference = os.path.join(A.work, "reference")
+    run(["git", "clone", "-q", A.base, reference])
+    shutil.rmtree(os.path.join(reference, ".git"))
+    run(["npm", "ci", "--include=dev", "--no-audit", "--no-fund", "--ignore-scripts"], cwd=os.path.join(reference, "cli"),
+        env={**os.environ, "npm_config_cache": os.path.join(A.work, "npm-cache")})
+    shutil.rmtree(os.path.join(reference, "cli", "node_modules"))
+    npm = {}
+    if arms[0].name == "worktree":  # the package reference comes from a git worktree, outside every timer
+        w = arms[0].create("npmref")
+        run(["npm", "ci", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"], cwd=os.path.join(w, "cli"),
+            env={**os.environ, "npm_config_cache": os.path.join(A.work, "npm-cache")})
+        npm["want"] = tree(w, only="cli/node_modules")
+        arms[0].remove("npmref", w)
+    for i in range(A.quick + 1):  # round 0 is a warm-up
+        k = (A.repeat + i) % len(arms)
+        for arm in arms[k:] + arms[:k]:
+            guarded(arm, "quick round", lambda: quick_round(arm, i))
+    for r in A.repeats:
+        A.repeat = r
+        ops = make_ops(reference, 1000 + r)
+        expected_dir = os.path.join(A.work, "expected")
+        shutil.copytree(reference, expected_dir, symlinks=True)
+        apply_ops(expected_dir, ops)
+        expected = tree(expected_dir)
+        shutil.rmtree(expected_dir)
+        k = r % len(arms)
+        for arm in arms[k:] + arms[:k]:
+            print(time.strftime("%T"), "full round", r, arm.name, flush=True)
+            guarded(arm, "full round", lambda: full_round(arm, reference, expected, ops, npm))
+
+
+def guarded(arm, what, fn):
+    try:
+        fn()
+    except Exception as e:  # reported as a failure; the other arms still run
+        rec("stopped", arm.name, what=what, error=f"{type(e).__name__}: {e}"[:900])
+        print("STOPPED", arm.name, what, str(e)[:300], flush=True)
+        if isinstance(arm, LayerFS):
+            for args in (("workspace", "list"), ("store", "doctor", "bench")):
+                p = subprocess.run([A.layerfs, *args, "--json"], env=arm.env, capture_output=True, text=True, timeout=120)
+                rec("doctor", arm.name, call=" ".join(args), exit=p.returncode, out=(p.stdout or p.stderr)[:900])
+
+
+# ---------------------------------------------------------------- integrity
+def loss(arm, case, lost, detail="", **kw):
+    rec("integrity", arm.name, case=case, lost=bool(lost), detail=str(detail)[:700], **kw)
+    print("LOST" if lost else "kept", arm.name, case, str(detail)[:200], flush=True)
+
+
+def put(path, rel, text):
+    apply_ops(path, [("write", rel, text.encode() if isinstance(text, str) else text)])
+
+
+def seed(arm, ws, files):
+    p = arm.create(ws)
+    for rel, text in files.items():
+        put(p, rel, text)
+    arm.commit(ws, p)
+    ok, why = arm.publish(ws, p)
+    arm.remove(ws, p)
+    if not ok:
+        raise Failed("seed was not published: " + why)
+
+
+LINES = [f"line {i}\n" for i in range(40)]
+
+
+def lines(at, who):
+    return "".join(LINES[:at] + [f"changed by {who}\n"] + LINES[at + 1:])
+
+
+def two_branches(arm, case, line_b):
+    """Two workspaces on two branches change one file, then both publish."""
+    rel = f"bench-area/{case}.txt"
+    seed(arm, case + "-seed", {rel: "".join(LINES)})
+    a, b = case + "-a", case + "-b"
+    pa, pb = arm.create(a), arm.create(b)
+    put(pa, rel, lines(3, "a"))
+    put(pb, rel, lines(line_b, "b"))
+    arm.commit(a, pa)
+    arm.commit(b, pb)
+    a_ok, _ = arm.publish(a, pa)
+    direct, why = arm.publish(b, pb)
+    merged, merge_why = (True, "") if direct else arm.take_main(b, pb)
+    final = direct or (merged and arm.publish(b, pb)[0])
+    text = arm.show("main", rel)
+    b_kept = "changed by b" in (text if final else arm.show(b, rel))
+    loss(arm, case, not (a_ok and "changed by a" in text and b_kept), f"second publish refused: {not direct}; merged: {merged}; {merge_why or why}",
+         refused=not direct, merged=merged, both_on_main="changed by a" in text and "changed by b" in text)
+    arm.remove(a, pa)
+    arm.remove(b, pb)
+
+
+def one_branch(arm, case, change_a, change_b, seeds, needle_a, needle_b):
+    """Two LayerFS workspaces on ONE branch. git refuses to check a branch out twice, so only LayerFS runs this."""
+    seed(arm, case + "-seed", seeds)
+    arm.call("branch", "fork", "bench/repo", case, "main")
+    a, b = case + "-a", case + "-b"
+    pa, pb = arm.mount(case, a), arm.mount(case, b)
+    change_a(pa)
+    change_b(pb)
+    out = []
+    for w in (b, a):  # b lands first, then a commits over a branch that moved
+        p = arm.call("workspace", "commit", "host:" + w, "-m", w, ok=None)
+        out.append((p.returncode, (p.stdout if p.returncode == 0 else p.stderr).strip()[:220]))
+
+    def holds(path, needle):
+        for r, _, fs in os.walk(path):
+            for f in fs:
+                try:
+                    with open(os.path.join(r, f), "rb") as h:
+                        if needle in h.read():
+                            return True
+                except OSError:
+                    pass
+        return False
+    # Bytes count as kept if they are in any committed version of the branch or still in the workspace that wrote them.
+    places = {"a": holds(os.path.join(pa, "bench-area"), needle_a), "b": holds(os.path.join(pb, "bench-area"), needle_b)}
+    for c in json.loads(arm.call("commit", "list", "bench/repo", case).stdout)["items"]:
+        dest = os.path.join(A.work, "at")
+        arm.call("project", "export", "bench/repo", dest, "--branch", case, "--at", c["commit"], "--path", "/bench-area")
+        places["a"] |= holds(dest, needle_a)
+        places["b"] |= holds(dest, needle_b)
+        run(["rm", "-rf", dest])
+    loss(arm, case, not (places["a"] and places["b"]), f"a kept: {places['a']}, b kept: {places['b']}; commits: {out}")
+    for w in (a, b):
+        arm.call("workspace", "unmount", "host:" + w, "--discard")
+    arm.call("branch", "remove", "bench/repo", case)
+
+
+def replace_parent(path):
+    shutil.rmtree(os.path.join(path, "bench-area/dir"))
+    put(path, "bench-area/dir", "now a file, by b\n")
+
+
+def big_delete(arm):
+    """Deletes a large, hard-link-heavy node_modules with many processes while other work goes on."""
+    env = {**os.environ, "npm_config_cache": os.path.join(A.work, "npm-cache")}
+    x, y = arm.create("del-x"), arm.create("del-y")
+    before_y = tree(y)
+    t = time.perf_counter()
+    run(["npm", "ci", "--include=dev", "--no-audit", "--no-fund", "--ignore-scripts"], cwd=os.path.join(x, "backend"), env=env)
+    nm = os.path.join(x, "backend/node_modules")
+    made = links = 0
+    for r, _, fs in list(os.walk(nm)):  # a second, hard-linked copy, as a package store would make
+        dest = os.path.join(x, "backend/node_modules/.store", os.path.relpath(r, nm))
+        os.makedirs(dest, exist_ok=True)
+        for f in fs:
+            made += 1
+            p = os.path.join(r, f)
+            if not os.path.islink(p):
+                try:
+                    os.link(p, os.path.join(dest, f))
+                    links += 1
+                except OSError as e:
+                    rec("note", arm.name, what="hard link refused", error=str(e))
+                    break
+    rec("time", arm.name, metric="big_install", seconds=time.perf_counter() - t, files=made, links=links)
+    stop, wrote, errors = threading.Event(), {}, []
+
+    def worker(path, tag):
+        i = 0
+        while not stop.is_set():
+            rel, data = f"bench-area/{tag}-{i}.bin", random.Random(f"{tag}{i}").randbytes(40_000 + 997 * (i % 50))
             try:
-                if side.read_main(f"bench-area/parallel/{n}.txt").strip() != n:
-                    lost.append(n)
-            except Failed as e:
-                lost.append(f"{n}: {e}")
-        check(side, rnd, "all 8 parallel changes are on main", not lost, lost)
-        t = time.perf_counter()
-        list(ex.map(lambda n: side.remove(n, paths[n]), names))
-        m("remove_8_wall", time.perf_counter() - t)
+                put(path, rel, data)
+                wrote[(path, rel)] = hashlib.sha256(data).hexdigest()
+                with open(os.path.join(path, "README.md"), "rb") as h:
+                    h.read()
+            except OSError as e:
+                errors.append(f"{tag}: {e}")
+                if len(errors) > 20:
+                    return
+            i += 1
+    ts = [threading.Thread(target=worker, args=a) for a in ((x, "same"), (y, "other"))]
+    [t.start() for t in ts]
+    t = time.perf_counter()
+    p = subprocess.run("find . -type f -print0 | xargs -0 -P 16 -n 40 rm -f; rm -rf ../node_modules", shell=True, cwd=nm,
+                       capture_output=True, text=True)
+    took = time.perf_counter() - t
+    time.sleep(1)
+    stop.set()
+    [t.join() for t in ts]
+    bad = []
+    for (path, rel), want in wrote.items():
+        try:
+            with open(os.path.join(path, rel), "rb") as h:
+                if hashlib.sha256(h.read()).hexdigest() != want:
+                    bad.append("wrong bytes " + rel)
+        except OSError as e:
+            bad.append(f"{rel}: {e}")
+    try:
+        gone = not os.path.lexists(nm)
+        now_y = tree(y)
+        bad += ["other workspace changed: " + k for k in before_y if now_y.get(k) != before_y[k]]
+    except OSError as e:
+        gone = False
+        bad.append(f"workspace unreadable: {e}")
+    rec("time", arm.name, metric="big_delete", seconds=took)
+    loss(arm, "large node_modules deleted during other work", bad or errors or not gone,
+         f"{made} files, {links} hard links, {len(wrote)} files written meanwhile; gone: {gone}; errors {len(errors)} {errors[:3]}; bad {len(bad)} {bad[:3]}; rm: {p.stderr[-200:]}")
+    try:
+        for w, path in (("del-x", x), ("del-y", y)):
+            live = tree(path)
+            arm.commit(w, path)
+            dest = os.path.join(A.work, "export-" + w)
+            arm.export(w, path, dest)
+            got = tree(dest)
+            bad = [k for k in live.keys() | got.keys() if live.get(k) != got.get(k)]
+            loss(arm, f"committed state after the delete ({w[-1]})", bad, f"{len(live)} files, {len(bad)} differ {sorted(bad)[:5]}")
+            run(["rm", "-rf", dest])
+    finally:
+        for w, path in (("del-x", x), ("del-y", y)):
+            arm.remove(w, path)
 
-    # 3. Two workspaces change the same file: first different lines, then the same line.
-    for case in ("different_lines", "same_line"):
-        rel = f"bench-area/same/{pre}-{case}.txt"
-        lines = [f"line {i}\n" for i in range(40)]
-        seed, a, b = (f"{pre}-{case}-{x}" for x in ("seed", "a", "b"))
-        _, p = side.create(seed)
-        write(p, rel, "".join(lines))
-        side.commit(seed, p, "seed")
-        ok = side.publish(seed, p)[1]
-        side.remove(seed, p)
-        (_, pa), (_, pb) = side.create(a), side.create(b)
-        la, lb = list(lines), list(lines)
-        la[3] = "changed by a\n"
-        lb[3 if case == "same_line" else 33] = "changed by b\n"
-        write(pa, rel, "".join(la))
-        write(pb, rel, "".join(lb))
-        side.commit(a, pa, "a")
-        side.commit(b, pb, "b")
-        _, a_ok, _ = side.publish(a, pa)
-        s1, b_ok, b_why = side.publish(b, pb)
-        s2, merged, merge_why = side.take_main(b, pb)
-        final_ok = side.publish(b, pb)[1] if merged else False
-        text = side.read_main(rel)
-        rec(kind="same_file", side=side.name, round=rnd, case=case, seed_ok=ok, first_publish_ok=a_ok,
-            second_publish_accepted=b_ok, second_publish_message=b_why, merge_ok=merged, merge_message=merge_why,
-            final_publish_ok=final_ok, a_on_main="changed by a" in text, b_on_main="changed by b" in text,
-            refuse_seconds=s1, merge_seconds=s2)
-        check(side, rnd, f"{case}: the first change is never lost", a_ok and "changed by a" in text)
-        side.remove(a, pa)
-        side.remove(b, pb)
+
+def parallel_writes(arm):
+    """Eight writers overwrite their own ranges of one large committed file, some with its original bytes."""
+    size, step = 32 << 20, 64 << 10
+    base = random.Random(1).randbytes(size)
+    seed(arm, "big-seed", {"bench-area/big-shared.bin": base})
+    p = arm.create("big")
+    f = os.path.join(p, "bench-area/big-shared.bin")
+    want = bytearray(base)
+    plan = [[] for _ in range(8)]
+    rnd = random.Random(A.repeat)
+    for i, off in enumerate(range(0, size, step)):
+        plan[i % 8].append((off, rnd.randbytes(step)))
+        final = base[off:off + step] if i % 3 == 0 else rnd.randbytes(step)
+        plan[i % 8].append((off, final))
+        want[off:off + step] = final
+
+    def writer(todo):
+        fd = os.open(f, os.O_RDWR)
+        for off, data in todo:
+            os.pwrite(fd, data, off)
+        os.close(fd)
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(writer, plan))
+    want = hashlib.sha256(want).hexdigest()
+    with open(f, "rb") as h:
+        live = hashlib.sha256(h.read()).hexdigest()
+    arm.commit("big", p)
+    dest = os.path.join(A.work, "export-big")
+    arm.export("big", p, dest)
+    with open(os.path.join(dest, "bench-area/big-shared.bin"), "rb") as h:
+        kept = hashlib.sha256(h.read()).hexdigest()
+    loss(arm, "eight writers in one 32 MB file", live != want or kept != want, f"live ok: {live == want}; committed ok: {kept == want}")
+    run(["rm", "-rf", dest])
+    arm.remove("big", p)
 
 
-def pct(v, q):
-    v = sorted(v)
-    return v[min(len(v) - 1, round(q * (len(v) - 1)))]
+def same_range(arm):
+    """Two writers race on the same ranges. Either may win a range; the bytes from before both writes may not come back."""
+    size, step = 16 << 20, 128 << 10
+    base = bytes(b & 0x7F for b in random.Random(2).randbytes(size))  # every original byte is below 0x80
+    seed(arm, "race-seed", {"bench-area/race.bin": base})
+    p = arm.create("race")
+    f = os.path.join(p, "bench-area/race.bin")
+    gate = threading.Barrier(2)
+
+    def writer(fill):
+        fd = os.open(f, os.O_RDWR)
+        for off in range(0, size, step):
+            gate.wait()
+            os.pwrite(fd, bytes([fill]) * step, off)
+        os.close(fd)
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(writer, (0xAA, 0xBB)))
+    with open(f, "rb") as h:
+        live = h.read()
+    arm.commit("race", p)
+    dest = os.path.join(A.work, "export-race")
+    arm.export("race", p, dest)
+    with open(os.path.join(dest, "bench-area/race.bin"), "rb") as h:
+        kept = h.read()
+    old = [sum(b < 0x80 for b in d) for d in (live, kept)]
+    loss(arm, "two writers on the same ranges", any(old) or len(live) != size or len(kept) != size or live != kept,
+         f"old bytes back: live {old[0]}, committed {old[1]}; committed matches live: {live == kept}")
+    run(["rm", "-rf", dest])
+    arm.remove("race", p)
 
 
-def summary(sides):
-    rows = [json.loads(x) for x in open(os.path.join(A.out, "raw.jsonl"))]
-    out = ["# Workspace benchmark", "", f"{A.rounds} measured rounds, order alternated, warm-up round left out.", "",
-           "| Measure | " + " | ".join(f"{s} median (min to p90)" for s in sides) + " |",
-           "|---|" + "---|" * len(sides)]
-    keep = [r for r in rows if r["kind"] == "time" and r["round"] > 0]
-    for metric in dict.fromkeys(r["metric"] for r in keep):
-        cells = []
-        for s in sides:
-            v = [r["seconds"] * 1000 for r in keep if r["side"] == s and r["metric"] == metric and r["seconds"] is not None]
-            d = [r["disk_bytes"] / 1048576 for r in keep if r["side"] == s and r["metric"] == metric and "disk_bytes" in r]
-            c = f"{statistics.median(v):.0f} ms ({min(v):.0f} to {pct(v, .9):.0f})" if v else ""
-            if d:
-                c += f"{', ' if c else ''}{statistics.median(d):.2f} MB disk"
-            cells.append(c or "no data")
-        out.append(f"| {metric} | " + " | ".join(cells) + " |")
-    out += ["", "## Same file changed in two workspaces", "",
-            "| Side | Case | Second publish refused | Then merged cleanly | Both changes on main | First change lost |", "|---|---|---|---|---|---|"]
-    for s in sides:
-        for case in ("different_lines", "same_line"):
-            r = [x for x in rows if x["kind"] == "same_file" and x["side"] == s and x["case"] == case and x["round"] > 0]
-            n = len(r)
-            out.append(f"| {s} | {case} | {sum(not x['second_publish_accepted'] for x in r)}/{n} | {sum(x['merge_ok'] for x in r)}/{n} | "
-                       f"{sum(x['a_on_main'] and x['b_on_main'] for x in r)}/{n} | {sum(not x['a_on_main'] for x in r)}/{n} |")
-    out += ["", "## Retries caused by parallel work", ""]
-    for s in sides:
-        r = [x for x in rows if x["kind"] == "retry" and x["side"] == s]
-        out.append(f"- {s}: {len(r)}" + (f", for example: {r[0]['error'][:200]}" if r else ""))
-    out += ["", "## Checks", "", f"{sum(r['kind'] == 'check' and r['ok'] for r in rows)} passed, {len(FAILED_CHECKS)} failed."]
-    out += [f"- {x}" for x in FAILED_CHECKS[:20]]
-    return "\n".join(out) + "\n"
+def integrity_mode(arms):
+    for arm in arms:
+        guarded(arm, "same file, different lines", lambda: two_branches(arm, "two-branches-different-lines", 33))
+        guarded(arm, "same file, same line", lambda: two_branches(arm, "two-branches-same-line", 3))
+        guarded(arm, "parallel writes", lambda: parallel_writes(arm))
+        guarded(arm, "same range", lambda: same_range(arm))
+        if arm.name == "layerfs":
+            f = "bench-area/shared.txt"
+            guarded(arm, "one branch, different lines", lambda: one_branch(arm, "one-branch-different-lines", lambda p: put(p, f, lines(3, "a")),
+                    lambda p: put(p, f, lines(33, "b")), {f: "".join(LINES)}, b"changed by a", b"changed by b"))
+            guarded(arm, "one branch, same line", lambda: one_branch(arm, "one-branch-same-line", lambda p: put(p, f, lines(3, "a")),
+                    lambda p: put(p, f, lines(3, "b")), {f: "".join(LINES)}, b"changed by a", b"changed by b"))
+            guarded(arm, "one branch, parent replaced", lambda: one_branch(arm, "one-branch-parent-replaced",
+                    lambda p: put(p, "bench-area/dir/work.txt", "written by a\n"), replace_parent,
+                    {"bench-area/dir/keep.txt": "keep\n"}, b"written by a", b"now a file, by b"))
+        guarded(arm, "big delete", lambda: big_delete(arm))  # last: a stuck mount can end the job here
 
 
 def main():
-    names = A.sides.split(",")
-    sides = [{"git": Git, "layerfs": LayerFS}[n]() for n in names]
-    failures = dict.fromkeys(names, 0)
-    try:
-        for s in sides:
-            rec(kind="setup", side=s.name, seconds=s.setup(), disk_bytes=disk(s.root))
-        for rnd in range(A.rounds + 1):
-            for s in (sides if rnd % 2 else sides[::-1]):
-                if failures[s.name] >= 3:
-                    continue
-                try:
-                    one_round(s, rnd)
-                except Failed as e:  # the round is reported as failed; later rounds still run
-                    failures[s.name] += 1
-                    FAILED_CHECKS.append(f"{s.name} round {rnd} stopped: {e}")
-                    rec(kind="stopped", side=s.name, round=rnd, error=str(e))
-            print(f"round {rnd} done", flush=True)
-    except Failed as e:
-        FAILED_CHECKS.append(f"stopped: {e}")
-        rec(kind="stopped", error=str(e))
-    text = summary(names)
-    with open(os.path.join(A.out, "summary.md"), "w") as h:
-        h.write(text)
-    print(text)
-    raise SystemExit(1 if FAILED_CHECKS else 0)
+    arms = [ARMS[n]() for n in A.arms.split(",")]
+    for arm in arms:
+        arm.setup()
+    (size_mode if A.mode == "size" else integrity_mode)(arms)
+    rec("done", "all")
 
 
 main()

@@ -1,0 +1,5 @@
+[
+  {"name": "shakedown-1", "args": "size --n 1 --repeats 1 --quick 2"},
+  {"name": "shakedown-8", "args": "size --n 8 --repeats 1 --quick 1 --arms worktree,shared"},
+  {"name": "shakedown-integrity", "args": "integrity"}
+]
