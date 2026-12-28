@@ -3484,6 +3484,11 @@ const memoryOffBody = (scope: MemoryScope) => ({
       + 'only soul and runtime_meta can be saved here, sent on their own.',
 });
 
+/** A pod that closed after part of the request was written: `sectionsSaved` beside it lists that part. */
+const partlySavedMessage = (err: PodClosedError) => (err.code === 'pod_gone'
+  ? 'This pod no longer exists. What sectionsSaved lists was saved; the rest wasn\'t.'
+  : 'This pod is being deleted. What sectionsSaved lists was saved; the rest wasn\'t.');
+
 /**
  * F775: a cycle append that names its pod only inside the append
  * (`cycles.append.podId`, as `commonly_log_cycle` sends it) is held to that
@@ -3903,7 +3908,9 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // writes do. The cycle's own check can refuse after the rest was saved.
     if (err instanceof PodClosedError) {
       return res.status(err.status).json({
-        message: err.message, code: err.code, ...(saved.length ? { sectionsSaved: saved, cycleSaved: false } : {}),
+        message: saved.length ? partlySavedMessage(err) : err.message,
+        code: err.code,
+        ...(saved.length ? { sectionsSaved: saved, cycleSaved: false } : {}),
       });
     }
     logOutboundFailure('PUT /memory error:', err);
@@ -4203,7 +4210,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     return res.json({ ok: true, schemaVersion: 2, scope: scopeOut, ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
     if (err instanceof PodClosedError) {
-      return res.status(err.status).json({ message: err.message, code: err.code, ...landed });
+      return res.status(err.status).json({ message: landed ? partlySavedMessage(err) : err.message, code: err.code, ...landed });
     }
     logOutboundFailure('POST /memory/sync error:', err);
     return res.status(500).json({ message: 'Failed to sync agent memory' });

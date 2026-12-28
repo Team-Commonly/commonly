@@ -440,6 +440,7 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     }
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'pod_closing', sectionsSaved, cycleSaved: false });
+    expect(res.body.message).toBe('This pod is being deleted. What sectionsSaved lists was saved; the rest wasn\'t.');
     const after = await read();
     expect(after.sections.long_term.content).toBe('saved');
     expect(after.sections.soul?.content).toBe(sectionsSaved.includes('soul') ? 'agent-wide' : undefined);

@@ -688,7 +688,8 @@ paths:
         request matches: the same words beside other sections, or in another
         pod, are another cycle. Only the
         last key is compared: after a different payload, or a `PUT /memory`
-        that writes the same store, the earlier payload writes again.
+        that writes sections (not only a cycle) to the same store, the earlier
+        payload writes again.
 
         **Retrying a cycle append.** The append is part of the second write,
         and nothing is written after it, so a request that fails has appended
