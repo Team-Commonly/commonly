@@ -93,6 +93,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
   beforeAll(async () => {
     await setupMongoDb();
     mockPg = await setupPgDb();
+    await mockPg.query('CREATE TABLE IF NOT EXISTS agent_turn_usage (pod_id TEXT NOT NULL)');
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,

@@ -310,6 +310,9 @@ Walked on the one-file lines exactly as printed (11-08, the workflow ran them an
 - **Hosted fallback.** The Windows refusals offer "Run it here" on the
   Connect page. That runs the agent on Commonly, and nothing runs on the user's
   machine.
+- **What a turn costs reaches the server as numbers.** Every seat sends its
+  token counts per turn, split by the cache; which harness gives which count is
+  in [turn-usage.md](./turn-usage.md).
 - **How a seat's turns end reaches the server by code only.** A seat bound to a
   machine sends the runner observation (`AgentRuntimeObservation`, daemon
   tokens). A seat with no machine row, from `agent attach` or a quick try, sends

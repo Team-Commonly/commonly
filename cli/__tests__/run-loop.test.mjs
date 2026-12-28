@@ -245,6 +245,74 @@ describe('performRun', () => {
     expect(JSON.stringify(settled[0][1])).not.toContain('Not logged in');
   });
 
+  // What a turn cost goes out once it has settled, from any seat asked for it.
+  describe('the turn usage report', () => {
+    const turnUsage = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2, subagents: false };
+    const run = async ({ spawn, post = async () => ({}), messages = [[], []], ...options }) => {
+      const mockPost = jest.fn(post);
+      const reads = [...messages];
+      const get = jest.fn(async (url) => (String(url).includes('/messages')
+        ? { messages: reads.shift() || [] } : { events: [makeEvent()] }));
+      createClient.mockReturnValue(withPrivatePods({ get, post: mockPost }));
+      const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+        agentName: 'my-stub', instanceId: 'default', reportUsage: true,
+        adapter: { name: 'claude', turnCredential: () => 'key', detect: stubAdapter.detect, spawn },
+        environment: { model: 'seat-model' }, setTimeoutImpl: noopTimeout, ...options });
+      await drainMicrotasks(); await drainMicrotasks(); stop();
+      return callsTo(mockPost, '/turn-usage').map(([, body]) => body);
+    };
+    const counts = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2 };
+
+    test('a posted reply: its counts, its wake and its pod, and none of its text', async () => {
+      const sent = await run({ spawn: async () => ({ text: 'the secret plan', turnUsage, stats: { model: 'run-model' } }) });
+      expect(sent).toEqual([{
+        ...counts, podId: 'pod-abc', adapter: 'claude', model: 'run-model', wake: 'chat.mention', events: 1,
+        resumed: false, subagents: false, outcome: 'posted',
+      }]);
+      expect(JSON.stringify(sent)).not.toContain('secret');
+    });
+
+    test.each([[2, 'worked'], [0, 'nothing']])('a silent turn with %i tool calls: %s', async (toolCalls, outcome) => {
+      expect(await run({ spawn: async () => ({ text: 'NO_REPLY', turnUsage: { ...turnUsage, toolCalls } }) }))
+        .toEqual([expect.objectContaining({ outcome, toolCalls })]);
+    });
+
+    test('a spawn that threw failed with its counts unknown', async () => {
+      expect(await run({ spawn: async () => { throw new Error('boom'); } })).toEqual([expect.objectContaining({
+        outcome: 'failed', model: 'seat-model', input: null, output: null, toolCalls: null,
+      })]);
+    });
+
+    test('a reply that reached nobody failed, and still cost what it cost', async () => {
+      const post = async (url) => {
+        if (/\/pods\/[^/]+\/messages$/.test(String(url))) throw new Error('unreachable');
+        return {};
+      };
+      expect(await run({ post, spawn: async () => ({ text: 'hi', turnUsage }) }))
+        .toEqual([expect.objectContaining({ ...counts, outcome: 'failed' })]);
+    });
+
+    test('a refused model route failed', async () => {
+      expect(await run({ spawn: async () => ({ text: '', turnUsage: { toolCalls: 0 }, upstream: { status: 429, detail: 'x' } }) }))
+        .toEqual([expect.objectContaining({ outcome: 'failed', input: null })]);
+    });
+
+    test('a slow or refusing server never holds the turn', async () => {
+      const spawn = jest.fn(async () => ({ text: 'hi', turnUsage }));
+      const mockAck = [];
+      await run({ spawn, post: (url) => {
+        if (String(url).includes('/turn-usage')) return new Promise(() => {});
+        if (String(url).includes('/ack')) mockAck.push(url);
+        return Promise.resolve({});
+      } });
+      expect(mockAck).toHaveLength(1);
+    });
+
+    test('a run not asked for it sends none', async () => {
+      expect(await run({ reportUsage: false, spawn: async () => ({ text: 'hi', turnUsage }) })).toEqual([]);
+    });
+  });
+
   // A machine runner reports through the runner observation, and only there:
   // asked for turn reports too, it sends none (lib/turn-report.js). A refused
   // route is reported after the spawn block, so it is a case of its own.

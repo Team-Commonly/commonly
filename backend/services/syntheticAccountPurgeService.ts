@@ -271,6 +271,7 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', silenceEpisodes, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);
+      await pgRemove('pg.agent_turn_usage', 'DELETE FROM agent_turn_usage WHERE pod_id = $1', [podId]);
       if (apply) {
         beginWrite();
         await deletePodCascade(podId);

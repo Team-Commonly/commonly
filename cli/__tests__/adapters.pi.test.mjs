@@ -285,7 +285,10 @@ describe('spawn', () => {
       + withUsage('final', { input: 1408, cacheRead: 8832, cacheWrite: 10, output: 244 });
     expect(extractReply(stdout).contextTokens).toBe(10250);
     const { impl } = makeSpawnImpl({ stdout: stdout + event({ type: 'agent_end' }) });
-    expect((await pi.spawn('p', baseCtx({ _spawnImpl: impl }))).contextTokens).toBe(10250);
+    const result = await pi.spawn('p', baseCtx({ _spawnImpl: impl }));
+    expect(result.contextTokens).toBe(10250);
+    // The turn's cost is both requests, where its context is the last one.
+    expect(result.turnUsage).toEqual({ requests: 2, input: 9215, cacheRead: 9216, cacheWrite: 10, output: 269, toolCalls: 0 });
   });
 
   test('a stream with no usage reports no size, so the seat keeps resuming', () => {
@@ -298,6 +301,8 @@ describe('spawn', () => {
       + assistant('first') + assistant('final answer');
     expect(extractReply(stdout)).toEqual({
       text: 'final answer', sawAssistant: true, finished: false, errors: [], contextTokens: null,
+      // Three requests, none with a count: unknown, never zero.
+      turnUsage: { requests: 3, input: null, cacheRead: null, cacheWrite: null, output: null, toolCalls: 1 },
     });
     const { impl } = makeSpawnImpl({ stdout });
     expect((await pi.spawn('p', baseCtx({ _spawnImpl: impl }))).text).toBe('final answer');

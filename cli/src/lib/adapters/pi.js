@@ -77,6 +77,7 @@ import { seatbeltSystemReadRoots, wrapArgvWithSeatbelt } from '../sandbox/seatbe
 import { keyFileReadableRoot, resolveProviderKeyFile, startProviderProxy } from '../provider-proxy.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { promptTokens } from '../session-recycle.js';
+import { piRequest, sumRequests } from '../turn-usage.js';
 
 const DEFAULT_TIMEOUT_MS = (() => {
   const fallback = 15 * 60 * 1000;
@@ -620,6 +621,8 @@ export const buildArgs = ({
 export const extractReply = (stdout) => {
   let text = '';
   let usage = null;
+  const requests = [];
+  let toolCalls = 0;
   let sawAssistant = false;
   let finished = false;
   let lastStop = null;
@@ -634,6 +637,8 @@ export const extractReply = (stdout) => {
       if (parts.length) { text = parts.join('\n').trim(); sawAssistant = true; }
       // F404: the last request's prompt, input counted apart from the cache.
       if (event.message.usage && typeof event.message.usage === 'object') usage = event.message.usage;
+      requests.push(piRequest(event.message.usage));
+      toolCalls += (event.message.content || []).filter((c) => c?.type === 'toolCall').length;
       lastStop = event.message.stopReason;
       lastError = typeof event.message.errorMessage === 'string' ? event.message.errorMessage : undefined;
       finished = false;
@@ -643,6 +648,7 @@ export const extractReply = (stdout) => {
   }
   return {
     text, sawAssistant, finished, lastStop, lastError, errors, contextTokens: usage ? promptTokens(usage) : null,
+    turnUsage: { ...sumRequests(requests), toolCalls },
   };
 };
 
@@ -1088,6 +1094,7 @@ export default {
         newSessionId: sessionId,
         // F404: the F392 ceiling and cold rule read this; null keeps resuming.
         contextTokens: reply.contextTokens ?? null,
+        turnUsage: reply.turnUsage,
         upstream: reply.upstream ?? null,
         ...(reply.failure ? { failure: reply.failure } : {}),
       };

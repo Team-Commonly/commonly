@@ -218,6 +218,7 @@ describe('codex adapter — spawn()', () => {
         environment: { model: 'test-model' }, sessionId: null, _spawnImpl: impl, env: { ...process.env, CODEX_HOME: codexHome },
       });
       expect(res.contextTokens).toBe(33997);
+      expect(res.turnUsage).toEqual(expect.objectContaining({ toolCalls: 0 }));
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }

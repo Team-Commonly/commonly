@@ -193,7 +193,8 @@ describe('syntheticAccountPurgeService', () => {
     const pgDeletes = pool.statements.filter((s) => /^DELETE/.test(s.sql)).map((s) => `${s.sql.split(' WHERE')[0]}:${s.params[0]}`);
     expect(pgDeletes).toEqual(expect.arrayContaining([
       `DELETE FROM users:${human._id}`, `DELETE FROM users:${scout._id}`, `DELETE FROM users:${seatBot._id}`,
-      `DELETE FROM message_claims:${pod._id}`, `DELETE FROM pod_members:${human._id}`,
+      `DELETE FROM message_claims:${pod._id}`, `DELETE FROM agent_turn_usage:${pod._id}`,
+      `DELETE FROM pod_members:${human._id}`,
     ]));
     // Idempotent: a second run finds nothing.
     const again = await purgeSyntheticAccounts({ apply: true, now: NOW, pool: fakePool() });
