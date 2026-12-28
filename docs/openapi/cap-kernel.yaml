@@ -630,7 +630,9 @@ paths:
         `updatedAt` and `schemaVersion` are server-set.
 
         `podId` names the pod to save in, and `cycles.append.podId` the pod
-        of that cycle alone.
+        of that cycle alone. Send one or the other, or the same pod in both:
+        two different pods are refused with 400 `cycle_pod_mismatch`, and
+        nothing is saved. Send that cycle in its own call.
       x-cap-minimum: true
       requestBody:
         required: true
@@ -692,8 +694,10 @@ paths:
         payload writes again.
 
         **Retrying a cycle append.** The append is part of the second write,
-        and nothing is written after it, so a request that fails has appended
-        nothing. Send
+        and nothing is written after it, so a request this server refuses with
+        a 4xx has appended nothing. A timeout, a dropped connection or a 5xx
+        leaves it unknown: the cycle may have been stored before the answer
+        was lost. Send
         `cycles.append.ts` to make retries idempotent while the entry is still
         retained in the 40-entry window: an entry with the same `ts` and
         `content`, logged in the same pod, is not appended again while

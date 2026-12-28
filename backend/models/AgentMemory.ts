@@ -164,8 +164,8 @@ interface IAgentMemory extends Document {
   // within the same day bucket return early with { deduped: true }.
   lastSyncKey?: string;
   lastSyncAt?: Date;
-  // Goes up on every write of the agent-wide or held sections, by a sync or any
-  // other writer, so a sync sees what landed between its read and its write
+  // New on every write of the agent-wide or held sections (nextSyncVersion), by
+  // a sync or any other writer, so a sync sees what landed between its read and its write
   // even when lastSyncKey returns to an earlier value (ADR-003 invariant 8).
   syncVersion?: number;
   // ADR-012: monotone revision bumped on every system_exchanges write.

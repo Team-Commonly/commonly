@@ -791,6 +791,33 @@ describe('place-legacy-memory', () => {
       expect(await ownerNotesOf('ranelse')).toEqual(['SECRET-ran elsewhere']);
     });
 
+    it('a run nobody closed counts against every other pod, and alone places only a note from its first minute', async () => {
+      const at = '2026-10-01T10:00:00Z';
+      const cases = [
+        // Written while A's open run and B's finished one were both going.
+        ['openboth', '2026-10-01T10:05:00.000Z', [[PRV, at], [ANA_ROOM, '2026-10-01T10:04:00Z', '2026-10-01T10:06:00Z']], null],
+        // Only the open run, but well after it started: it may have ended by then.
+        ['openlater', '2026-10-01T10:05:00.000Z', [[PRV, at]], null],
+        ['openstart', '2026-10-01T10:00:30.000Z', [[PRV, at]], PRV],
+      ];
+      await db.collection('agentinstallations').insertMany(cases.flatMap(([agentName]) => [PRV, ANA_ROOM].map((podId) => ({
+        agentName, instanceId: 'default', podId, installedBy: ANA, status: 'active', version: '1.0.0',
+      }))));
+      await db.collection('agentruns').insertMany(cases.flatMap(([agentName, , runs]) => runs.map(([podId, start, end]) => ({
+        agentName, instanceId: 'default', podId, startedAt: iso(start), ...(end ? { completedAt: iso(end) } : {}),
+      }))));
+      await db.collection('agentmemories').insertMany(cases.map(([agentName, stamp]) => ({
+        agentName, instanceId: 'default', sections: { long_term: nativeLongTerm('', [`[${stamp}] SECRET-${agentName}`]) },
+      })));
+      await applied();
+      for (const [agentName, , , pod] of cases) {
+        // eslint-disable-next-line no-await-in-loop
+        expect([agentName, (await rowsOf(agentName)).map((row) => String(row.podId))]).toEqual([agentName, pod ? [String(pod)] : []]);
+        // eslint-disable-next-line no-await-in-loop
+        expect([agentName, await ownerNotesOf(agentName)]).toEqual([agentName, pod ? [] : [`SECRET-${agentName}`]]);
+      }
+    });
+
     it('a note placed in a DM carries that DM\'s person: read in the DM, gone with their account', async () => {
       await applied();
       const [benRow] = await rowsOf('dmsolo');

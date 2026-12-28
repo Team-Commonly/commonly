@@ -282,14 +282,16 @@ const legacyNotesOf = (envelope) => {
 /**
  * The pod a note goes to under the run rule, or null when runs don't settle it.
  * Only a time fixed at write counts: daily and shared never go by runs.
+ * A run nobody closed (`open`) may still be going, so it counts against every
+ * other pod from its start on, but places a note only in the minute after it.
  */
 const podForNote = (note, runs) => {
   if (RESTAMPED_SECTIONS.has(note.section)) return null;
   if (note.from === null || note.to === null) return null;
-  const pods = new Set(runs
-    .filter((run) => run.start <= note.to && note.from <= run.end)
-    .map((run) => run.podId));
-  return pods.size === 1 ? [...pods][0] : null;
+  const possible = runs.filter((run) => run.start <= note.to && (run.open || note.from <= run.end));
+  const pods = new Set(possible.map((run) => run.podId));
+  if (pods.size !== 1) return null;
+  return possible.some((run) => note.from <= run.end) ? [...pods][0] : null;
 };
 
 const ENVELOPE_PROJECTION = {
@@ -375,8 +377,10 @@ const runRuleFor = async (db, envelope, notes) => {
   ).toArray();
   const spans = runRows.map((run) => {
     const start = toTime(run.startedAt);
-    const end = toTime(run.completedAt) ?? start;
-    return start === null || !run.podId ? null : { podId: run.podId, start, end: end + RUN_GRACE_MS };
+    const completed = toTime(run.completedAt);
+    return start === null || !run.podId ? null : {
+      podId: run.podId, start, end: (completed ?? start) + RUN_GRACE_MS, open: completed === null,
+    };
   }).filter(Boolean);
   const byKey = new Map(spans.map((span) => [String(span.podId), span.podId]));
   const keyed = spans.map((span) => ({ ...span, podId: String(span.podId) }));

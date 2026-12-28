@@ -26,6 +26,7 @@ import { confirmedPrivateFields, exposedToStrangers, type PodPrivacyFields } fro
 import { installationIdentityFilter, IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { ownsIdentityCountingPaused } from './runtimeIdentityOwnership';
 import { refuseIfPodClosed } from './podWriteFence';
+import { nextSyncVersion } from './syncVersion';
 import { OWNER_NOTES_CAP } from '../models/AgentMemory';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -353,7 +354,8 @@ const isDuplicateKey = (error: unknown): boolean => (error as { code?: number })
  * A sync passes the row it read as `fence`: the write lands only on that
  * version, and only a sync that read no row may add one, so it can't undo a
  * delete made meanwhile. Returns false when something else landed first. Any
- * other writer passes none and raises the version, so a sync in flight sees it.
+ * other writer passes none. Every write leaves a new version, so a sync in
+ * flight sees it, and a row deleted and written again is not the row it read.
  */
 export type SyncFence = { exists: boolean; syncVersion?: number | null; lastSyncKey?: string | null };
 
@@ -382,12 +384,11 @@ export const writeScopedEnvelope = async (
     {
       $set: {
         ...set,
-        ...(fence ? { 'note.syncVersion': (fence.syncVersion ?? 0) + 1 } : {}),
+        'note.syncVersion': nextSyncVersion(),
         'note.runtime': runtime,
         'note.via': via,
         ...(dmPersonId && Types.ObjectId.isValid(dmPersonId) ? { 'note.dmPersonId': new Types.ObjectId(dmPersonId) } : {}),
       },
-      ...(fence ? {} : { $inc: { 'note.syncVersion': 1 } }),
       $setOnInsert: {
         title: 'sections',
         metadata: { scope: 'agent', agentName, instanceId },

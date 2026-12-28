@@ -49,6 +49,7 @@ const {
 const PodAsset = require('../models/PodAsset');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { podLocalNotesAllowed, labelNotes, sourceKind } = require('../services/agentMemoryScope');
+const { nextSyncVersion } = require('../services/syncVersion');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { IDENTITY_COLLATION } = require('../services/agentInstallationIdentity');
 
@@ -288,11 +289,11 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
       [revisionPath]: expectedUpdatedAt === null
         ? { $exists: false } : new Date(expectedUpdatedAt) };
     const update: Record<string, unknown> = {
-      [`sections.${section}`]: decorated[section], schemaVersion: 2,
+      [`sections.${section}`]: decorated[section], schemaVersion: 2, syncVersion: nextSyncVersion(),
     };
     if (section === 'long_term') update.content = content;
     const saved = await AgentMemory.findOneAndUpdate(query, {
-      $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 }, $inc: { syncVersion: 1 },
+      $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 },
     }, { returnDocument: 'after', upsert: expectedUpdatedAt === null, runValidators: true });
     if (!saved) { res.status(409).json({ error: 'Memory changed since you opened it' }); return; }
     const current = saved.sections?.[section];

@@ -107,6 +107,20 @@ describe('account deletion and agent notes', () => {
     expect(cleared.owner_dm).toBeUndefined();
   });
 
+  it('row 15: another person\'s older install row, with no instance id, keeps the notes when hers is stored as "Default"', async () => {
+    await appendOwnerNote({ identity: AGENT, content: 'shared private', cause: { kind: 'owner', userId: String(ana._id) }, runtime: 'native', via: 'native-tool' });
+    await AgentMemory.updateOne({ agentName: 'keeper' }, { $set: { 'sections.nopod': { content: 'saved with no pod' } } });
+    await AgentInstallation.collection.updateOne({ podId: shared._id }, { $set: { instanceId: 'Default' } });
+    const bens = await Pod.create({ name: 'ben team', type: 'team', createdBy: ben._id, members: [ben._id, bot._id], ...PRIVATE });
+    await AgentInstallation.collection.insertOne({
+      agentName: 'keeper', instanceId: null, podId: bens._id, version: '1.0.0', installedBy: ben._id, status: 'active',
+    });
+    await deleteAgentNotesFor(String(ana._id));
+    const kept = (await AgentMemory.findOne({ agentName: 'keeper' }).lean()).sections;
+    expect(kept.owner_notes.entries).toHaveLength(1);
+    expect(kept.nopod.content).toBe('saved with no pod');
+  });
+
   it('row 15: owner_notes go when the memory record\'s identity is cased differently from the install row', async () => {
     const desk = { agentName: 'keeper', instanceId: 'Desk' };
     await AgentInstallation.create({ ...desk, podId: shared._id, version: '1.0.0', installedBy: ana._id, status: 'active' });

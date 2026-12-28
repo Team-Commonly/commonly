@@ -277,6 +277,7 @@ import {
 import {
   capTargetFor, readTarget, splitSections, writeTarget,
 } from '../services/agentMemoryCapTarget';
+import { nextSyncVersion } from '../services/syncVersion';
 
 const hasAnyScope = (installation: any, acceptedScopes: any[] = []) => {
   const scopes = Array.isArray(installation?.scopes) ? installation.scopes : [];
@@ -3494,16 +3495,28 @@ const partlySavedMessage = (err: PodClosedError) => (err.code === 'pod_gone'
  * (`cycles.append.podId`, as `commonly_log_cycle` sends it) is held to that
  * pod's scope, as if the call had named it: refused where memory is off, and,
  * when the cycle is all the call carries, answered with that pod's scope.
- * Null means the call goes ahead in its own scope.
+ * Null means the call goes ahead in its own scope. A call that names two
+ * different pods is refused before anything is written: the cycle would go to
+ * one of them and the caller would be told it went to the other.
  */
 async function nestedCyclePodScope(
   req: any,
   identity: { agentName: string; instanceId: string },
   sections: unknown,
 ): Promise<Awaited<ReturnType<typeof resolveCapMemoryScope>> | null> {
-  if (req.body?.podId !== undefined && req.body?.podId !== null && req.body?.podId !== '') return null;
   const nested = (sections as any)?.cycles?.append?.podId;
   if (typeof nested !== 'string' || !nested) return null;
+  const named = req.body?.podId;
+  if (named !== undefined && named !== null && named !== '') {
+    if (String(named).toLowerCase() === nested.toLowerCase()) return null;
+    return {
+      status: 400,
+      body: {
+        message: 'podId and cycles.append.podId name different pods. Nothing was saved: send the cycle in its own call.',
+        code: 'cycle_pod_mismatch',
+      },
+    };
+  }
   return resolveCapMemoryScope(req, identity, nested);
 }
 
@@ -3871,7 +3884,7 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     if (Object.keys(setOps).length > 0) {
       await AgentMemory.findOneAndUpdate(
         { agentName, instanceId },
-        { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' }, $inc: { syncVersion: 1 } },
+        { $set: { ...setOps, syncVersion: nextSyncVersion() }, $unset: { lastSyncKey: '', lastSyncAt: '' } },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       saved.push(...Object.keys(agentWide));
@@ -4146,7 +4159,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
           schemaVersion: 2,
           lastSyncKey: recordKey,
           lastSyncAt: now,
-          syncVersion: (typeof existing?.syncVersion === 'number' ? existing.syncVersion : 0) + 1,
+          syncVersion: nextSyncVersion(),
         };
         if (sourceRuntime !== undefined) set.sourceRuntime = sourceRuntime;
         // Section by section, never `sections` whole: a snapshot can't carry
@@ -4162,10 +4175,10 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         try {
           // eslint-disable-next-line no-await-in-loop
           const prior: any = await AgentMemory.findOneAndUpdate(
-            // `syncVersion` only goes up, and every writer of these sections
-            // raises it (another sync, PUT /memory, an owner edit, the install
-            // handoff, the native runtime), so whatever lands between this
-            // sync's read and its write is caught. The key stays in the filter
+            // Every writer of these sections leaves a new `syncVersion`
+            // (another sync, PUT /memory, an owner edit, the install handoff,
+            // the native runtime), so whatever lands between this sync's read
+            // and its write is caught. The key stays in the filter
             // for a writer from before they all did, which only clears it.
             // `append.absentFilter` also fences a concurrent cycles-only append
             // carrying the same `(ts, content)`. The scope's write above is

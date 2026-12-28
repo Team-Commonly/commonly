@@ -17,6 +17,7 @@
 import {
   readScopedEnvelope, writeScopedEnvelope, type MemoryIdentity, type MemoryScope, type SyncFence,
 } from './agentMemoryScope';
+import { nextSyncVersion } from './syncVersion';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentMemory = require('../models/AgentMemory');
@@ -103,8 +104,8 @@ export const readTarget = async (identity: MemoryIdentity, target: CapTarget): P
  * A sync passes the state it read as `fence` (ADR-003 invariant 8): the write
  * lands only if the target is still that, and false means it isn't, so the
  * caller reads and merges again. Any other writer leaves it out and clears
- * `lastSyncKey`; the write raises the version, which is how a sync in flight
- * sees it.
+ * `lastSyncKey`. Every write leaves a new version, which is how a sync in
+ * flight sees it.
  */
 export const writeTarget = async (
   identity: MemoryIdentity,
@@ -118,10 +119,9 @@ export const writeTarget = async (
     return writeScopedEnvelope(identity, target.podId, set, { ...meta, dmPersonId: target.dmPersonId ?? null, fence });
   }
   const filter: Record<string, unknown> = normalize(identity);
-  const nextVersion = fence ? (fence.syncVersion ?? 0) + 1 : undefined;
+  const syncVersion = nextSyncVersion();
   const $set: Record<string, unknown> = {};
   const $unset: Record<string, ''> = {};
-  const $inc: Record<string, number> = {};
   if (target.kind === 'nopod' || target.kind === 'ownerdm') {
     const at = `sections.${SUBDOC[target.kind]}`;
     if (fence) {
@@ -135,11 +135,10 @@ export const writeTarget = async (
         ...(set.sections as Record<string, unknown>),
         content: set.content ?? '',
         ...(set.lastSyncKey !== undefined ? { syncKey: set.lastSyncKey } : {}),
-        ...(fence ? { syncVersion: nextVersion } : {}),
+        syncVersion,
       };
     } else {
-      if (fence) $set[`${at}.syncVersion`] = nextVersion;
-      else $inc[`${at}.syncVersion`] = 1;
+      $set[`${at}.syncVersion`] = syncVersion;
       Object.entries(set).forEach(([key, value]) => {
         if (key.startsWith('sections.')) $set[`${at}.${key.slice('sections.'.length)}`] = value;
         else if (key === 'content') $set[`${at}.content`] = value;
@@ -151,8 +150,8 @@ export const writeTarget = async (
     if (fence) {
       filter.syncVersion = fence.syncVersion ?? null;
       filter.lastSyncKey = fence.lastSyncKey ?? null;
-      $set.syncVersion = nextVersion;
-    } else $inc.syncVersion = 1;
+    }
+    $set.syncVersion = syncVersion;
     Object.entries(set).forEach(([key, value]) => {
       if (key === 'sections') {
         // A full sync replaces the held sections; the agent-wide two stay.
@@ -173,7 +172,6 @@ export const writeTarget = async (
       {
         $set,
         ...(Object.keys($unset).length ? { $unset } : {}),
-        ...(Object.keys($inc).length ? { $inc } : {}),
       },
       { upsert: !fence || !fence.exists, returnDocument: 'after', setDefaultsOnInsert: true },
     ).select('_id').lean();

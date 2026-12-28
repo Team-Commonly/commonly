@@ -3334,7 +3334,10 @@ class AgentEventService {
     // gets only the revision.
     const digestByPod = new Map<string, ReturnType<typeof buildMemoryDigestBundle>>();
     // Pods whose scoped lookup failed: their events show no exchanges, so
-    // they're claimed with no revision and their ack advances nothing.
+    // they're claimed with no revision and their ack advances nothing. A pod
+    // where notes are off is not one of them: its checkpoint moves on, or an
+    // agent only in public pods would be told of the same exchanges, and more
+    // each time, on every mention (prependMemoryCue).
     const failedDigestPods = new Set<string>();
     const digestFor = async (podId: unknown) => {
       const key = podId ? String(podId) : '';

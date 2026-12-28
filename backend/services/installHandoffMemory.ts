@@ -4,6 +4,7 @@ const AgentIdentityService = require('./agentIdentityService');
 const AgentMemory = require('../models/AgentMemory');
 const { keptOwnershipInstallations, ownsIdentityCountingPaused } = require('./runtimeIdentityOwnership');
 const { stampSectionsForWrite, decorateSectionsWithProvenance } = require('./agentMemoryService');
+const { nextSyncVersion } = require('./syncVersion');
 
 // `code` lets a page say why in the person's language; `message` stays the
 // CLI's text. One code per thing the person can do about it.
@@ -86,9 +87,10 @@ export async function copyInstallHandoffMemory({
       'sections.long_term.visibility': before?.visibility ?? { $exists: false },
       'sections.long_term.updatedAt': before?.updatedAt ?? { $exists: false },
     }, {
-      $set: { content, 'sections.long_term': decorated.long_term, schemaVersion: 2 },
+      $set: {
+        content, 'sections.long_term': decorated.long_term, schemaVersion: 2, syncVersion: nextSyncVersion(),
+      },
       $unset: { lastSyncKey: 1, lastSyncAt: 1 },
-      $inc: { syncVersion: 1 },
     }, { returnDocument: 'after', upsert: !target, runValidators: true });
     if (!saved) throw new HandoffRefusal(409, 'Memory changed during handoff; retry attach', 'memory_handoff_retry');
   } catch (error) {

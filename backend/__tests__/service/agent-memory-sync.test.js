@@ -407,15 +407,32 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     expect(await cycles()).toEqual(['late']);
   });
 
-  it('a PUT and a native write raise the record\'s version, which is what a sync in flight is fenced on', async () => {
+  it('a PUT and a native write each leave the record a new version, which is what a sync in flight is fenced on', async () => {
     const identity = { agentName: 'mem-agent', instanceId: 'default' };
     const version = async () => (await AgentMemory.findOne(identity).lean()).syncVersion;
+    const seen = [];
     await put({ soul: { content: 'one' } });
-    expect(await version()).toBe(1);
+    seen.push(await version());
     await put({ soul: { content: 'two' } });
-    expect(await version()).toBe(2);
+    seen.push(await version());
     await appendLongTermMemory({ ...identity, content: 'native' });
-    expect(await version()).toBe(3);
+    seen.push(await version());
+    expect(seen.every((value) => Number.isSafeInteger(value) && value > 0)).toBe(true);
+    expect(new Set(seen).size).toBe(3);
+  });
+
+  it('a sync that read a row since deleted and written again merges into the new one, and brings nothing deleted back', async () => {
+    await put({ daily: [{ date: '2026-08-01', content: 'deleted' }] });
+    const spy = betweenReadAndWrite('pod', async () => {
+      await PodAsset.deleteMany({ type: 'agent-note', 'note.kind': 'envelope' });
+      await put({ daily: [{ date: '2026-08-02', content: 'written after' }] });
+    });
+    let res;
+    try {
+      res = await sync({ mode: 'patch', sections: { daily: [{ date: '2026-08-03', content: 'mine' }] } });
+    } finally { spy.mockRestore(); }
+    expect(res.status).toBe(200);
+    expect((await read()).sections.daily.map((entry) => entry.content).sort()).toEqual(['mine', 'written after']);
   });
 
   // The pod starts closing after its sections were written and before the cycle is.

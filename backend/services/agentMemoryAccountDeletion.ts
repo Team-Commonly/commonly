@@ -48,12 +48,17 @@ const keyOf = (identity: Identity) => (
   `${String(identity.agentName)}:${String(identity.instanceId || 'default')}`.toLowerCase()
 );
 
-/** The identities this person is now the sole owner of (paused rows count as theirs). */
+/**
+ * The identities this person is now the sole owner of (paused rows count as
+ * theirs). A stored instance id can be mixed-case, and the ownership check
+ * reads rows with none only for a lower-case `default`, so it is lower-cased
+ * first: otherwise another person's older row goes unseen.
+ */
 export const soleOwnedIdentitiesOf = async (userId: string): Promise<Identity[]> => {
   if (!Types.ObjectId.isValid(userId)) return [];
   const rows = await AgentInstallation.aggregate([
     { $match: { installedBy: new Types.ObjectId(userId) } },
-    { $group: { _id: { agentName: '$agentName', instanceId: { $ifNull: ['$instanceId', 'default'] } } } },
+    { $group: { _id: { agentName: '$agentName', instanceId: { $toLower: { $ifNull: ['$instanceId', 'default'] } } } } },
   ]) as Array<{ _id: Identity }>;
   const owned: Identity[] = [];
   // eslint-disable-next-line no-restricted-syntax
@@ -97,7 +102,7 @@ export const clearOwnerPrivateMemory = async (identity: Identity): Promise<void>
 /** Anyone but this person on an install row (any status, or none recorded) or in the ledger. */
 const someoneElseInstalled = async (identity: Identity, userId: string): Promise<boolean> => {
   const agentName = String(identity.agentName).toLowerCase();
-  const instanceId = identity.instanceId || 'default';
+  const instanceId = String(identity.instanceId || 'default').toLowerCase();
   const otherRow = await AgentInstallation.exists({
     ...installationIdentityFilter(agentName, instanceId),
     installedBy: { $ne: new Types.ObjectId(userId) },

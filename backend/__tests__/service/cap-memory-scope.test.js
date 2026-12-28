@@ -21,6 +21,7 @@ const AgentEventService = require('../../services/agentEventService');
 const PodMemorySearchService = require('../../services/podMemorySearchService');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const { appendPodNote, scopedEnvelopeRowId, writeScopedEnvelope } = require('../../services/agentMemoryScope');
+const { clearOwnerPrivateMemory } = require('../../services/agentMemoryAccountDeletion');
 const { hash } = require('../../utils/secret');
 
 const JWT_SECRET = 'test-jwt-secret-for-cap-memory-scope';
@@ -766,6 +767,31 @@ describe('CAP memory is scoped to the pod', () => {
       expect(JSON.stringify((await get(String(podA._id))).body)).not.toContain('cycle-for-admin-pod');
     });
 
+    it.each([
+      ['PUT', (body) => put(body)],
+      ['a patch sync', (body) => sync({ mode: 'patch', ...body })],
+    ])('%s: podId and the append\'s podId naming two pods is refused and saves nothing; the same pod in both is saved', async (_label, write) => {
+      await inTwoPods();
+      const body = (cyclePod) => ({
+        podId: String(podA._id),
+        sections: {
+          soul: { content: 'who I am' },
+          long_term: { content: 'plan for A' },
+          cycles: { append: { content: 'one pod only', podId: cyclePod } },
+        },
+      });
+      const refused = await write(body(String(podB._id)));
+      expect(refused.status).toBe(400);
+      expect(refused.body.code).toBe('cycle_pod_mismatch');
+      expect(await AgentMemory.countDocuments({})).toBe(0);
+      expect(await PodAsset.countDocuments({ type: 'agent-note' })).toBe(0);
+
+      expect((await write(body(String(podA._id).toUpperCase()))).status).toBe(200);
+      const envelope = await AgentMemory.findOne({ agentName: AGENT, instanceId: 'default' }).lean();
+      expect(envelope.sections.cycles.entries.map((entry) => [entry.content, String(entry.podId)]))
+        .toEqual([['one pod only', String(podA._id)]]);
+    });
+
     it('a same-day replay of a mixed sync writes soul again after a PUT changed it; an untouched replay is deduped', async () => {
       await inTwoPods();
       const body = { mode: 'patch', podId: String(podA._id), sections: { soul: { content: 'S1' }, long_term: { content: 'L' } } };
@@ -956,20 +982,34 @@ describe('CAP memory is scoped to the pod', () => {
       ].sort());
     });
 
+    // Run `change` once, between a no-pod sync's read and its write.
+    const inBetween = async (change, body) => {
+      const real = AgentMemory.findOneAndUpdate.bind(AgentMemory);
+      let done = false;
+      const spy = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
+        if (done || !('sections.nopod.syncVersion' in filter)) return real(filter, ...rest);
+        done = true;
+        return { select: (fields) => ({ lean: async () => { await change(); return real(filter, ...rest).select(fields).lean(); } }) };
+      });
+      try { return await sync(body); } finally { spy.mockRestore(); }
+    };
+    const day = (date, content) => ({ mode: 'patch', sections: { daily: [{ date, content }] } });
+    const days = async () => (await get()).body.sections.daily.map((entry) => entry.content).sort();
+
+    it('a no-pod sync that read the last owner\'s memory brings none of it back once it was cleared and written again', async () => {
+      await inTwoPods();
+      const identity = { agentName: AGENT, instanceId: 'default' };
+      await put({ sections: { daily: [{ date: '2026-08-01', content: 'last owner' }] } });
+      const res = await inBetween(async () => {
+        await clearOwnerPrivateMemory(identity);
+        await put({ sections: { daily: [{ date: '2026-08-02', content: 'new owner' }] } });
+      }, day('2026-08-03', 'mine'));
+      expect(res.status).toBe(200);
+      expect(await days()).toEqual(['mine', 'new owner']);
+    });
+
     it('overlapping no-pod patches from an agent in two pods both land, and a PUT between them is kept', async () => {
       await inTwoPods();
-      const day = (date, content) => ({ mode: 'patch', sections: { daily: [{ date, content }] } });
-      const inBetween = async (change, body) => {
-        const real = AgentMemory.findOneAndUpdate.bind(AgentMemory);
-        let done = false;
-        const spy = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
-          if (done || !('sections.nopod.syncVersion' in filter)) return real(filter, ...rest);
-          done = true;
-          return { select: (fields) => ({ lean: async () => { await change(); return real(filter, ...rest).select(fields).lean(); } }) };
-        });
-        try { return await sync(body); } finally { spy.mockRestore(); }
-      };
-      const days = async () => (await get()).body.sections.daily.map((entry) => entry.content).sort();
       expect((await inBetween(() => sync(day('2026-08-01', 'first')), day('2026-08-02', 'second'))).status).toBe(200);
       expect(await days()).toEqual(['first', 'second']);
       const all = ['01', '02', '03'].map((n, i) => ({ date: `2026-08-${n}`, content: ['first', 'second', 'put'][i] }));

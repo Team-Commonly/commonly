@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { refuseIfPodClosed } from './podWriteFence';
+import { nextSyncVersion } from './syncVersion';
 
 import AgentMemory, {
   AGENT_WRITABLE_SECTIONS,
@@ -255,7 +256,7 @@ export async function appendLongTermMemory(
           schemaVersion: 2,
           lastSyncKey: '$$REMOVE',
           lastSyncAt: '$$REMOVE',
-          syncVersion: { $add: [{ $ifNull: ['$syncVersion', 0] }, 1] },
+          syncVersion: nextSyncVersion(),
           'sections.long_term': withPrior({
             $mergeObjects: [
               {

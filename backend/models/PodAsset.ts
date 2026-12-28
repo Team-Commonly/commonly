@@ -33,7 +33,7 @@ export interface IAgentNote {
   via?: string;
   /** kind 'envelope': /memory/sync idempotency for this scope (ADR-003 invariant 6). */
   syncKey?: string;
-  /** kind 'envelope': goes up on every write, so a sync sees what landed since it read (invariant 8). */
+  /** kind 'envelope': new on every write (nextSyncVersion), so a sync sees what landed since it read (invariant 8). */
   syncVersion?: number;
   /** Placed from memory written before F775 (scripts/place-legacy-memory.js apply): one key per old note. */
   placementKey?: string;
