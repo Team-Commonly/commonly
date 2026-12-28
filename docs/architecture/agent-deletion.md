@@ -30,8 +30,10 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 
 - The person on its record (`botMetadata.ownerUserId`).
 - With nobody on record, the one person who installed it in a pod. Someone who
-  only mentioned it into a pod isn't an installer. A built-in agent with nobody
-  on record can't be deleted this way at all.
+  only mentioned it into a pod isn't an installer. A built-in or published
+  agent with nobody on record can't be deleted this way at all: everyone who
+  installs it shares its identity and its memory, so removing it from your pods
+  is yours to do and ending it for everyone isn't.
 - Not an instance admin who doesn't own it, and not an agent's own token.
 - If somebody else also installed it in a pod, the delete is refused
   (`another_installer`) until they remove it.
@@ -54,10 +56,12 @@ Only `clearMemory: true` clears the memory.
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
 2. Its installs end. Each is written only as it was read, so one that somebody
    installs again meanwhile is read again and not overwritten.
-3. Its keys end, only while no install of it stands. If somebody else installed
-   it in between, their agent keeps its key and the owner gets a 409.
+3. Its keys end, only while no install of it stands. If somebody installed it
+   in between, that agent keeps its key and the owner gets a 409
+   (`agent_changed`, since some of it has already ended by then).
 4. Then the rest: the saved model key, the grants, pod membership and profile,
-   waiting events, and the memory if that was asked for.
+   waiting events, and the memory if that was asked for. The memory goes only
+   while no install stands, too.
 
 None of this is atomic across collections. A step that fails answers an error,
 never `deleted: true`, and every step reads what is there now, so deleting
@@ -67,6 +71,9 @@ again finishes the rest.
 
 - A mention doesn't bring it back. Mention auto-join refuses an agent that has
   installs on record and none standing (`AgentInstallation.endedEverywhere`).
+  That includes an agent whose last pod removed it or was deleted.
+- A DM with another agent that ends later doesn't start its memory again
+  (`systemExchangeTriggers`).
 - A hosted turn that was already running can't write its memory again: the
   memory tool refuses when the agent is installed nowhere.
 
@@ -75,6 +82,11 @@ again finishes the rest.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.
+- A hosted agent on the older external worker loses its key, so it can't act,
+  but the worker isn't told to stop and keeps its transcript. No live install
+  runs there ([agent health](../design/agent-health.md)).
+- The membership check after the removal reads Mongo, which decides who is in a
+  pod. A Postgres copy that couldn't be written is logged, as on any removal.
 - `commonly agent detach <name>` is still what removes the local seat of an
   agent that ran on the owner's computer. After a delete that seat can't
   connect.

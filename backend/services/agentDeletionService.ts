@@ -15,7 +15,9 @@
  * Only its owner can: the person on its record, or with none on record the one
  * person who installed it in a pod (the rule a handover uses). A pod someone
  * pulled it into by mentioning it doesn't make them an installer. An agent
- * somebody else did install in a pod is refused, because it is theirs too.
+ * somebody else did install in a pod is refused, because it is theirs too. So
+ * is a built-in or published one with no owner on record: everyone who
+ * installs it shares its identity and memory.
  *
  * The order, and why. The agent is held against a handover first
  * (withAgentHeld), so an Accept can't land halfway. Its installs end before
@@ -44,7 +46,7 @@ const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { AgentInstallation } = require('../models/AgentRegistry');
+const { AgentInstallation, AgentRegistry } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -105,14 +107,19 @@ const installersIn = (bot: Bot, rows: Row[]): string[] => unique(
 
 /**
  * The owner on its record, else the one person who installed it. Once it is in
- * no pod, the installs it kept say who that was. A built-in agent with no
- * owner on record is nobody's, even where only one person has installed it.
+ * no pod, the installs it kept say who that was. With no owner on record, a
+ * built-in or published agent is nobody's, even where only one person has it
+ * installed: others had it before or will after, under the same identity. A
+ * self-serve agent's registry entry is `ephemeral`; anything else is shared.
  */
 const ownerOf = async ({ name, instance, bot }: Agent, rows: Row[]): Promise<string | null> => {
   if (bot.botMetadata?.ownerUserId) return String(bot.botMetadata.ownerUserId);
   const now = standing(rows).filter((row) => !isDmRow(row));
   const installers = installersIn(bot, now.length ? now : rows);
   if (installers.length !== 1) return null;
+  if (await AgentRegistry.exists({
+    agentName: { $in: AgentIdentityService.identityNames(name) }, ephemeral: { $ne: true },
+  })) return null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { reservedAgentNameRefusal } = require('./agentNameReservation');
   if (instance === 'default' && await reservedAgentNameRefusal(name)) return null;
@@ -170,14 +177,15 @@ const endOffer = async (agent: Agent, actorId: string): Promise<void> => {
 /**
  * Uninstalls it everywhere, and answers with the installs this ended. Each is
  * written only as it was read, so one that somebody else installs again, or
- * takes over, is read again rather than overwritten.
+ * takes over, is read again rather than overwritten. An installer who turns up
+ * now isn't `another_installer`, the refusal that comes before any change.
  */
 const endInstalls = async (agent: Agent, ownerId: string): Promise<Row[]> => {
   const ended: Row[] = [];
   for (let pass = 1; pass <= PASSES; pass += 1) {
     // eslint-disable-next-line no-await-in-loop
     const rows = standing(await keptRows(agent));
-    if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'another_installer', ANOTHER_INSTALLER);
+    if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'agent_changed', ANOTHER_INSTALLER);
     if (!rows.length) return ended;
     for (const row of rows) {
       // A DM's row is marked as ended with its agent, so installing the agent
@@ -200,11 +208,9 @@ const endInstalls = async (agent: Agent, ownerId: string): Promise<Row[]> => {
   return ended;
 };
 
-/** Its keys end only while nothing installs it. */
-const nothingInstalls = (agent: Agent, ownerId: string) => async (): Promise<void> => {
-  const rows = standing(await keptRows(agent));
-  if (!rows.length) return;
-  if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'another_installer', ANOTHER_INSTALLER);
+/** Its keys and its memory end only while nothing installs it. */
+const nothingInstalls = async (agent: Agent): Promise<void> => {
+  if (!standing(await keptRows(agent)).length) return;
   fail(409, 'agent_changed', 'This agent was installed again while it was being deleted. Try again.');
 };
 
@@ -276,11 +282,14 @@ const endWaitingEvents = async (agent: Agent): Promise<void> => {
 /**
  * Deletes its memory: one record per identity, plus any left under an older
  * name or from before instance ids. A turn that was already running can write
- * a new one, so it looks again before it says the memory is gone.
+ * a new one, so it looks again before it says the memory is gone. An agent
+ * installed again by now keeps what it has.
  */
 const clearMemory = async (agent: Agent): Promise<void> => {
   const mine = installationIdentityFilterForNames(AgentIdentityService.identityNames(agent.name), agent.instance);
   for (let pass = 1; pass <= PASSES; pass += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await nothingInstalls(agent);
     // eslint-disable-next-line no-await-in-loop
     await AgentMemory.deleteMany(mine).collation(IDENTITY_COLLATION).exec();
     // eslint-disable-next-line no-await-in-loop
@@ -303,7 +312,7 @@ export const deleteAgent = async (input: {
     if (!agent.bot.botMetadata?.ownerUserId) {
       await User.updateOne(hold.ours, { $set: { 'botMetadata.ownerUserId': ownerId } });
     }
-    await ownership.endHeldAgentAccess(hold, nothingInstalls(agent, ownerId));
+    await ownership.endHeldAgentAccess(hold, () => nothingInstalls(agent));
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./agentProviderKey').removeProviderKey({ agentUserId: agent.bot._id, ownerUserId: ownerId });
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require

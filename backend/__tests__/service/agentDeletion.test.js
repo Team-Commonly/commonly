@@ -45,6 +45,8 @@ const AgentIdentityService = require('../../services/agentIdentityService');
 const AgentEventService = require('../../services/agentEventService');
 const { appendLongTermMemory } = require('../../services/agentMemoryService');
 const { autoJoinAgentToPod } = require('../../services/agentMentionService');
+const roomGrantService = require('../../services/roomGrantService');
+const { recordAgentDmConclusion, recordAgentDmLoopTrip } = require('../../services/systemExchangeTriggers');
 const tokens = require('../../routes/registry/tokens');
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
@@ -221,6 +223,26 @@ describe('an owner deletes their agent (F818)', () => {
       expect((await remove(ana, seat)).status).toBe(403);
       expect(await statusesOf(seat)).toContain('active');
       expect(await liveKeys(seat)).toBe(1);
+    });
+
+    // Everyone who installs a published agent shares its identity and memory.
+    test.each([['default'], ['mine']])('a published agent with no owner on record is nobody\'s to delete (%s)', async (instanceId) => {
+      const { ana, ben, seat, podA } = await scene({ recorded: false, instanceId });
+      await AgentRegistry.create({
+        agentName: 'scout', displayName: 'Scout', description: 'for everyone', registry: 'commonly-community',
+        publisher: { userId: (await person('pat'))._id }, latestVersion: '1.0.0',
+        manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+      });
+      // Ben used it and took it out again, so Ana is the only one it stands for.
+      await install(seat, await teamPod(ben, [ben]), ben, { status: 'uninstalled' });
+      expect((await look(ana, seat)).status).toBe(403);
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('not_owner');
+      expect((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId).toBeFalsy();
+      expect(await memoryOf(seat)).toBeTruthy();
+      expect(await liveKeys(seat)).toBe(1);
+      expect(await isMember(podA, seat)).toBe(true);
     });
 
     test('an unknown agent is a 404', async () => {
@@ -494,9 +516,27 @@ describe('an owner deletes their agent (F818)', () => {
       });
       const res = await remove(ana, seat);
       expect(res.status).toBe(409);
-      expect(res.body.error).toBe('another_installer');
+      // Ana's installs have ended by then, so this isn't the refusal that changed nothing.
+      expect(res.body.error).toBe('agent_changed');
       expect(await liveKeys(seat)).toBe(1);
       expect(await isMember(bens, seat)).toBe(true);
+      expect((await look(ana, seat)).body.blocked).toBe('another_installer');
+    });
+
+    test('an agent installed again before its memory was cleared keeps it', async () => {
+      const { ana, seat, podA } = await scene();
+      const real = roomGrantService.endOwnerGrantsToDeletedAgent;
+      jest.spyOn(roomGrantService, 'endOwnerGrantsToDeletedAgent').mockImplementationOnce(async (...args) => {
+        const ended = await real(...args);
+        await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, { $set: { status: 'active' } });
+        return ended;
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('agent_changed');
+      expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
+      expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
+      expect(await memoryOf(seat)).toBeNull();
     });
 
     test('deleting it twice is fine', async () => {
@@ -506,6 +546,21 @@ describe('an owner deletes their agent (F818)', () => {
       expect(again.status).toBe(200);
       expect(again.body).toMatchObject({ deleted: true, pods: 0, dms: 0 });
     });
+  });
+
+  test.each([
+    ['ends', (podId) => recordAgentDmConclusion({ podId, senderAgentName: 'pixel', senderInstanceId: 'default' })],
+    ['is stopped as a loop', (podId) => recordAgentDmLoopTrip({ podId })],
+  ])('a DM with another agent that %s later writes it no new memory', async (_label, happens) => {
+    const { ana, seat } = await scene();
+    const pixel = await agent(ana, { name: 'pixel' });
+    const between = await dmPod(pixel.bot, seat.bot, 'agent-dm');
+    await install(seat, between, ana, { config: { autoJoinSource: 'agent-dm-create' } });
+    await install(pixel, between, ana, { config: { autoJoinSource: 'agent-dm-create' } });
+    expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
+    await happens(String(between._id));
+    expect(await memoryOf(seat)).toBeNull();
+    expect((await memoryOf(pixel)).sections.system_exchanges.entries).toHaveLength(1);
   });
 
   describe('bringing it back under the same name', () => {

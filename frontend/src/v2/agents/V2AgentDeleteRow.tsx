@@ -71,7 +71,8 @@ const V2AgentDeleteRow: React.FC<Props> = ({
       if (keyRef.current === asked) onDeleted(data.memoryCleared === true);
     } catch (error) {
       if (keyRef.current !== asked) return;
-      // These two changed nothing, and the reread says which it was.
+      // The server refuses with these two before it changes anything, and the
+      // reread says which it was. Any other failure can come partway.
       setFailed(!['another_installer', 'accept_in_progress'].includes(refusalOf(error).code || ''));
       setReload((n) => n + 1);
     } finally {
