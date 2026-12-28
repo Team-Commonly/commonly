@@ -1,0 +1,67 @@
+# Throwaway benchmark. This branch is never merged.
+name: workspace-bench
+on:
+  push:
+    branches: [bench/workspace-layers]
+permissions:
+  contents: read
+concurrency:
+  group: workspace-bench
+  cancel-in-progress: true
+env:
+  SIDES: git            # "git" or "git,layerfs"
+  ROUNDS: "10"          # measured rounds; one extra warm-up round is recorded but not summarised
+  SOURCE_COMMIT: 020545ab43f9f8481e30c3a9b6d3d368b03ebc4d
+  LAYERFS_TAG: v2.0.1
+  LAYERFS_CLI_SHA256: a8858b59cb8df4a885782450fbdfe571eaea0cdf22ce03bd6566bf35d4c15560
+  LAYERFS_BUNDLE_SHA256: 07415d33c5a1f679ba09c353f103a35fb8f4205b04ffa52da80d7e99c8f12fa3
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          path: bench
+      - name: Machine facts
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/work"
+          {
+            date -u; uname -a; id; nproc; free -h; git --version; python3 --version
+            df -hT "$RUNNER_TEMP"; ls -l /dev/fuse || true
+            command -v fusermount3 && ls -lL "$(command -v fusermount3)" || echo "fusermount3: not installed"
+            sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone 2>&1 || true
+            grep Cap /proc/self/status
+          } | tee "$RUNNER_TEMP/out/machine.txt"
+      - name: Clone the source at a fixed commit
+        run: |
+          git init -q "$RUNNER_TEMP/source" && cd "$RUNNER_TEMP/source"
+          git fetch -q --depth 1 https://github.com/Team-Commonly/commonly.git "$SOURCE_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git ls-files | wc -l
+      - name: Install the pinned LayerFS release (checksums only, no install script)
+        if: contains(env.SIDES, 'layerfs')
+        run: |
+          command -v fusermount3 || { echo "fuse3 was missing: installed with root" | tee -a "$RUNNER_TEMP/out/machine.txt"; sudo apt-get install -y -qq fuse3; }
+          d="$RUNNER_TEMP/layerfs"; mkdir -p "$d" && cd "$RUNNER_TEMP"
+          base="https://github.com/Ephemeral-AI-Lab/layerfs/releases/download/$LAYERFS_TAG"
+          get() { curl -fsSL --proto '=https' --retry 3 -o "$1" "$base/$1"; echo "$2  $1" | sha256sum -c -; tar --no-same-owner -xzf "$1" -C "$d"; rm "$1"; }
+          get "layerfs-$LAYERFS_TAG-linux-x86_64.tar.gz" "$LAYERFS_CLI_SHA256"
+          get "layerfs-$LAYERFS_TAG-bundle-linux-x86_64.tar.gz" "$LAYERFS_BUNDLE_SHA256"
+          "$d/bin/layerfs" --version | tee -a "$RUNNER_TEMP/out/machine.txt"
+      - name: Run
+        run: |
+          python3 -I bench/bench.py --sides "$SIDES" --rounds "$ROUNDS" \
+            --source "$RUNNER_TEMP/source" --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/out" \
+            --layerfs "$RUNNER_TEMP/layerfs/bin/layerfs"
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/out/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: raw-timings
+          path: ${{ runner.temp }}/out
+          retention-days: 30
