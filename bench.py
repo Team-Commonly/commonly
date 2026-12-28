@@ -39,6 +39,18 @@ def run(cmd, cwd=None, env=None, ok=(0,), stdin=None):
     return s, p.returncode, p.stdout, p.stderr
 
 
+def retried(side, what, fn, tries=8):
+    """Runs one side's step, retrying when parallel work trips it. Every retry is recorded, never hidden."""
+    for i in range(tries):
+        try:
+            return fn()
+        except Failed as e:
+            rec(kind="retry", side=side.name, what=what, attempt=i + 1, error=str(e)[:400])
+            if i == tries - 1:
+                raise
+            time.sleep(0.02 * (i + 1))
+
+
 def disk(path):
     """Bytes allocated under path, not crossing into mounted workspaces."""
     os.sync()
@@ -99,9 +111,11 @@ class Git:
         return s, p
 
     def remove(self, name, path):
-        a, *_ = run(["git", "-C", self.repo, "worktree", "remove", "--force", path])
-        b, *_ = run(["git", "-C", self.repo, "branch", "-q", "-D", name])
-        return a + b
+        t = time.perf_counter()
+        if os.path.exists(path):
+            retried(self, "remove", lambda: run(["git", "-C", self.repo, "worktree", "remove", "--force", path]))
+        retried(self, "remove", lambda: run(["git", "-C", self.repo, "branch", "-q", "-D", name]))
+        return time.perf_counter() - t
 
     def commit(self, name, path, msg):
         a, *_ = run(["git", "add", "-A"], cwd=path)
@@ -150,9 +164,10 @@ class LayerFS:
         return a + b, json.loads(out)["path"]
 
     def remove(self, name, path):
-        a, *_ = self.call("workspace", "unmount", "host:" + name, "--discard")
-        b, *_ = self.call("branch", "remove", "bench/repo", name)
-        return a + b
+        t = time.perf_counter()
+        retried(self, "remove", lambda: self.call("workspace", "unmount", "host:" + name, "--discard"))
+        retried(self, "remove", lambda: self.call("branch", "remove", "bench/repo", name))
+        return time.perf_counter() - t
 
     def commit(self, name, path, msg):
         return self.call("workspace", "commit", "host:" + name, "-m", msg)[0]
@@ -314,6 +329,10 @@ def summary(sides):
             n = len(r)
             out.append(f"| {s} | {case} | {sum(not x['second_publish_accepted'] for x in r)}/{n} | {sum(x['merge_ok'] for x in r)}/{n} | "
                        f"{sum(x['a_on_main'] and x['b_on_main'] for x in r)}/{n} | {sum(not x['a_on_main'] for x in r)}/{n} |")
+    out += ["", "## Retries caused by parallel work", ""]
+    for s in sides:
+        r = [x for x in rows if x["kind"] == "retry" and x["side"] == s]
+        out.append(f"- {s}: {len(r)}" + (f", for example: {r[0]['error'][:200]}" if r else ""))
     out += ["", "## Checks", "", f"{sum(r['kind'] == 'check' and r['ok'] for r in rows)} passed, {len(FAILED_CHECKS)} failed."]
     out += [f"- {x}" for x in FAILED_CHECKS[:20]]
     return "\n".join(out) + "\n"
@@ -322,12 +341,20 @@ def summary(sides):
 def main():
     names = A.sides.split(",")
     sides = [{"git": Git, "layerfs": LayerFS}[n]() for n in names]
+    failures = dict.fromkeys(names, 0)
     try:
         for s in sides:
             rec(kind="setup", side=s.name, seconds=s.setup(), disk_bytes=disk(s.root))
         for rnd in range(A.rounds + 1):
             for s in (sides if rnd % 2 else sides[::-1]):
-                one_round(s, rnd)
+                if failures[s.name] >= 3:
+                    continue
+                try:
+                    one_round(s, rnd)
+                except Failed as e:  # the round is reported as failed; later rounds still run
+                    failures[s.name] += 1
+                    FAILED_CHECKS.append(f"{s.name} round {rnd} stopped: {e}")
+                    rec(kind="stopped", side=s.name, round=rnd, error=str(e))
             print(f"round {rnd} done", flush=True)
     except Failed as e:
         FAILED_CHECKS.append(f"stopped: {e}")
