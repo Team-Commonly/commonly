@@ -71,6 +71,12 @@ describe('detect', () => {
     spawnSyncMock.mockReturnValue({ error: new Error('ENOENT'), status: null });
     expect(await pi.detect()).toBeNull();
   });
+  test('is null when pi hangs, because setup and register wait on this probe', async () => {
+    spawnSyncMock.mockImplementation((cmd, args, { timeout }) => (timeout
+      ? { error: new Error('spawnSync pi ETIMEDOUT'), status: null }
+      : { status: 0, stdout: 'never gave up\n' }));
+    expect(await pi.detect()).toBeNull();
+  });
 });
 
 describe('spawn', () => {
