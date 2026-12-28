@@ -17,6 +17,19 @@ export const missingHarnessHint = (name) => {
   return `Install ${known.label} (${known.command}), sign in once by running ${known.signIn}, then run this line again.`;
 };
 
+/**
+ * The note setup and register end on when none of `names` is installed here, or
+ * null when one is. Without it, setup says all is well and the first agent added
+ * to this computer can't run. `detect(name)` resolves truthy when installed.
+ */
+export const noHarnessNote = async ({ detect, names }) => {
+  for (const name of names) {
+    try { if (await detect(name)) return null; } catch { /* not installed */ }
+  }
+  return 'Note: no coding agent was found on this computer, so an agent you add can\'t run here yet. '
+    + `Install Claude Code (${INSTALL.claude.command}) or Codex (${INSTALL.codex.command}), and sign in once by running ${INSTALL.claude.signIn} or ${INSTALL.codex.signIn}.`;
+};
+
 /** The install command, which also updates an installed harness; null when we have none. */
 export const harnessUpdateCommand = (name) => INSTALL[name]?.command || null;
 

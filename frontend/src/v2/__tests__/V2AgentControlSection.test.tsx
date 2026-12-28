@@ -116,6 +116,25 @@ describe('a never-connected agent on Settings', () => {
     expect(screen.queryByRole('link', { name: 'Connect' })).not.toBeInTheDocument();
   });
 
+  test('with its key on no computer, shows the status and Connect, and no command to copy', async () => {
+    api.get.mockImplementation((url: string) => {
+      if (url.endsWith('/manage-settings')) return Promise.resolve({ data: { writablePodId: 'pod-9' } });
+      if (url === '/api/registry/pods/pod-9/agents') return Promise.resolve({ data: { agents: [{
+        name: 'maple', instanceId: 'default', runtime: { runtimeType: 'webhook' },
+        connection: { state: 'never', lastSeenAt: null },
+        fixCommand: 'npx -y @commonlyai/cli@latest agent run maple', noSavedKey: true,
+      }] } });
+      return Promise.reject(new Error('Unexpected request'));
+    });
+    render(<MemoryRouter><AgentControlLoader agentName="maple" instanceId="default" actionsOnly /></MemoryRouter>);
+    expect(await screen.findByRole('link', { name: 'Connect' }))
+      .toHaveAttribute('href', '/v2/agents/byo?pod=pod-9&name=maple&instanceId=default&reconnect=1');
+    expect(screen.queryByTestId('agent-connect-command')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-control-section')).toHaveTextContent('Not connected yet');
+    expect(screen.getByTestId('agent-control-section')).not.toHaveTextContent('agent run');
+  });
+
   test('the loader passes the roster command through', async () => {
     api.get.mockImplementation((url: string) => {
       if (url.endsWith('/manage-settings')) return Promise.resolve({ data: { writablePodId: 'pod-9' } });
