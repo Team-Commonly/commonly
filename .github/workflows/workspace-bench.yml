@@ -9,7 +9,7 @@ concurrency:
   group: workspace-bench
   cancel-in-progress: true
 env:
-  SIDES: git            # "git" or "git,layerfs"
+  SIDES: probe,layerfs  # "probe,layerfs" checks a non-root mount only
   ROUNDS: "10"          # measured rounds; one extra warm-up round is recorded but not summarised
   SOURCE_COMMIT: 020545ab43f9f8481e30c3a9b6d3d368b03ebc4d
   LAYERFS_TAG: v2.0.1
@@ -51,7 +51,11 @@ jobs:
           get "layerfs-$LAYERFS_TAG-linux-x86_64.tar.gz" "$LAYERFS_CLI_SHA256"
           get "layerfs-$LAYERFS_TAG-bundle-linux-x86_64.tar.gz" "$LAYERFS_BUNDLE_SHA256"
           "$d/bin/layerfs" --version | tee -a "$RUNNER_TEMP/out/machine.txt"
+      - name: Probe a non-root mount
+        if: contains(env.SIDES, 'probe')
+        run: bash bench/probe.sh "$RUNNER_TEMP/layerfs/bin/layerfs" "$RUNNER_TEMP/probe" 2>&1 | tee "$RUNNER_TEMP/out/probe.txt"; exit "${PIPESTATUS[0]}"
       - name: Run
+        if: ${{ !contains(env.SIDES, 'probe') }}
         run: |
           python3 -I bench/bench.py --sides "$SIDES" --rounds "$ROUNDS" \
             --source "$RUNNER_TEMP/source" --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/out" \
