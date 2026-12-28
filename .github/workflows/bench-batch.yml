@@ -1,0 +1,139 @@
+name: Benchmark batch
+
+# Starts by hand, from main only: the "benchmark" environment holds the secrets
+# and refuses any other branch. This log is public. It shows run numbers and
+# nothing about them. Results leave sealed, and only the private key opens them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "stand-in answers with fixed replies and spends nothing. real spends money"
+        type: choice
+        options: [ stand-in, real ]
+        default: stand-in
+      step:
+        type: choice
+        options: [ pilot, '1', '1-extra', '2', '2-of-6', '3', '4' ]
+        default: pilot
+      runs:
+        description: "all, or run numbers such as 1-001..1-060, 1-017-r1. One batch holds at most 256"
+        default: all
+      run_cap_usd:
+        description: "The most one run may spend, the same for every arm"
+        required: true
+      batch_cap_usd:
+        description: "The most this batch may spend"
+        required: true
+      commonly_commit:
+        description: "The commit of Commonly under test, in full"
+        required: true
+
+permissions:
+  contents: read
+  # To add up what the batch has spent so far.
+  actions: read
+
+concurrency:
+  group: bench-batch
+  cancel-in-progress: false
+
+env:
+  COMMONLY_SOURCE: ${{ github.workspace }}/commonly-under-test
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: benchmark
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: plan
+        run: echo "runs=$(node bench/cli.mjs plan "$STEP" "$RUNS")" >> "$GITHUB_OUTPUT"
+        env:
+          BENCH_TASKS: ${{ secrets.BENCH_TASKS }}
+          STEP: ${{ inputs.step }}
+          RUNS: ${{ inputs.runs }}
+
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commonly_commit }}
+          path: commonly-under-test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs kit "$RUNNER_TEMP/kit.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kit
+          path: ${{ runner.temp }}/kit.tgz
+          compression-level: 0
+          retention-days: 7
+
+  run:
+    needs: [ plan, kit ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    environment: benchmark
+    strategy:
+      fail-fast: false
+      # The team's own checks share the runner pool.
+      max-parallel: 6
+      matrix:
+        id: ${{ fromJSON(needs.plan.outputs.runs) }}
+    # The batch's budget finds its runs by this name.
+    name: run (${{ matrix.id }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commonly_commit }}
+          path: commonly-under-test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: kit
+          path: ${{ runner.temp }}
+      - run: node bench/cli.mjs unpack "$RUNNER_TEMP/kit.tgz"
+      - id: live
+        run: node bench/cli.mjs live "$RUN_ID" "$RUNNER_TEMP/run"
+        env:
+          RUN_ID: ${{ matrix.id }}
+          BENCH_REHEARSAL: ${{ inputs.models != 'real' }}
+          BENCH_TASKS: ${{ secrets.BENCH_TASKS }}
+          BENCH_ANTHROPIC_KEY: ${{ inputs.models == 'real' && secrets.BENCH_ANTHROPIC_KEY || '' }}
+          BENCH_OPENAI_KEY: ${{ inputs.models == 'real' && secrets.BENCH_OPENAI_KEY || '' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_CAP_USD: ${{ inputs.run_cap_usd }}
+          BATCH_CAP_USD: ${{ inputs.batch_cap_usd }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed-${{ matrix.id }}
+          path: ${{ runner.temp }}/run/*.sealed
+          if-no-files-found: ignore
+      - if: always() && steps.live.outputs.spend
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.live.outputs.spend }}
+          path: ${{ runner.temp }}/run/spend.txt

@@ -78,7 +78,8 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
   // run counts, as a failure that took all the time there was.
   const didNotStart = (error) => {
     writeFileSync(join(work, 'change.patch'), '');
-    return { ...about, layer_did_not_start: error.message, setup_min: minutes(setupStarted, now()), minutes: limitMin, time_limit_reached: false, restarts: 0, agents: [], questions: [] };
+    // No agent was started, so nothing was spent, and we know that.
+    return { ...about, layer_did_not_start: error.message, setup_min: minutes(setupStarted, now()), minutes: limitMin, time_limit_reached: false, cap_reached: false, lost: null, usd: 0, usd_max: 0, restarts: 0, agents: [], questions: [] };
   };
   try {
     const network = await open(openNetwork(id));
@@ -196,8 +197,8 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
     for (const seat of seats) await seat.box.close();
     await crew.close();
     const usage = Object.fromEntries(names.map((name) => [name, crew.usageOf(name)]));
-    // Null when nothing is known, because a zero would read as a free run.
-    const spent = (kind) => names.reduce((sum, name) => sum + (usage[name]?.[kind] ?? 0), 0) || null;
+    // Scripted agents have no usage, and then the cost is unknown, not zero.
+    const spent = (kind) => (names.some((name) => usage[name] === null) ? null : names.reduce((sum, name) => sum + usage[name][kind], 0));
     const capped = crew.capReached();
 
     return {

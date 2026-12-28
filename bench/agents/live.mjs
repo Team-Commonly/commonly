@@ -14,11 +14,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ImageDownloadFailed, makeDir } from '../lib/box.mjs';
+import { makeDir } from '../lib/box.mjs';
 import { openProxy } from '../lib/proxy.mjs';
-import { must, sh, tail } from '../lib/sh.mjs';
+import { must, tail } from '../lib/sh.mjs';
 
-const CLI = fileURLToPath(new URL('./cli', import.meta.url));
+export const TOOLS_DIR = fileURLToPath(new URL('./cli', import.meta.url));
 const IN_BOX = '/bench/cli/node_modules';
 const NODE = '/bench/node/bin/node';
 const LONGEST_COMMAND_MS = 1_800_000;
@@ -89,14 +89,11 @@ const SERVICE_FAULTS = [401, 402, 403, 408, 429];
 const serviceFailed = (call) => !call.refused && (call.status === null || SERVICE_FAULTS.includes(call.status) || call.status >= 500 || Boolean(call.broke_off));
 
 export function toolVersions() {
-  const { dependencies } = JSON.parse(readFileSync(join(CLI, 'package.json'), 'utf8'));
+  const { dependencies } = JSON.parse(readFileSync(join(TOOLS_DIR, 'package.json'), 'utf8'));
   return Object.fromEntries(Object.entries(dependencies).map(([name, version]) => [name.split('/')[1], version]));
 }
 
-export async function prepareTools() {
-  const install = await sh('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', CLI], { timeoutMs: 900_000 });
-  if (install.code !== 0) throw new ImageDownloadFailed(`the two tools: ${tail(install.err, 5)}`);
-}
+export const installTools = () => must('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', TOOLS_DIR], { timeoutMs: 900_000 });
 
 // keys and services are for the proxy. capUsd stops the run.
 export function liveAgents({ keys, services, capUsd, label }) {
@@ -120,7 +117,7 @@ export function liveAgents({ keys, services, capUsd, label }) {
       }
       return {
         env,
-        mounts: [`${CLI}:/bench/cli:ro`],
+        mounts: [`${TOOLS_DIR}:/bench/cli:ro`],
         about: { tool_versions: toolVersions(), models: Object.fromEntries(seats.map((s) => [s.name, TOOLS[s.tool].model])), cap_usd: capUsd },
 
         async turn(box, { name, tool, prompt, news, timeoutMs }) {

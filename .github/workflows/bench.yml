@@ -35,7 +35,26 @@ jobs:
           node-version: 22
       - run: node --test bench/test/*.test.mjs
 
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs kit "$RUNNER_TEMP/kit.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kit
+          path: ${{ runner.temp }}/kit.tgz
+          compression-level: 0
+          retention-days: 3
+
   arm:
+    needs: kit
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -59,6 +78,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: kit
+          path: ${{ runner.temp }}
+      - run: node bench/cli.mjs unpack "$RUNNER_TEMP/kit.tgz"
       - name: Run the arm without a model
         # The arm and the setting are two words on purpose.
         run: node bench/cli.mjs "$HOW" bench/pilot/abs-module-cache-flags.json $ARM_AND_SETTING 1 "$RUNNER_TEMP/run"
@@ -75,4 +99,5 @@ jobs:
             ${{ runner.temp }}/run/commonly-backend.log
             ${{ runner.temp }}/run/*.jsonl
             ${{ runner.temp }}/run/owner-*/*
+          retention-days: 7
           if-no-files-found: ignore

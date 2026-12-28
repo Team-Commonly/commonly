@@ -44,6 +44,7 @@ export async function verifyTask(task, work, { runUrl, log = () => {} } = {}) {
   const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
   const image = await prepareImage(task);
   const grader = makeGrader(task, upstream, work);
+  await grader.prepare();
   const note = (step, result) => { log(`${task.id} ${step}: ${JSON.stringify(result)}`); return result; };
 
   const testCommand = note('test_cmd on the base', await checkTestCommand(task, image, work));

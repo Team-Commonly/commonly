@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { must } from '../lib/sh.mjs';
 
-const HERE = fileURLToPath(new URL('./concord', import.meta.url));
+export const HERE = fileURLToPath(new URL('./concord', import.meta.url));
 const PACKAGE = 'node_modules/@concord-ai/concord-mcp';
 const IN_BOX = `/bench/concord/${PACKAGE}/dist`;
 const OFF = { CONCORD_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' };
 
-export async function prepare() {
+export async function build() {
   // Its setup writes to the home folder of whoever runs it.
   if (!process.env.CI) throw new Error('Concord is only ever installed on a clean CI machine');
   await must('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', HERE], { timeoutMs: 600_000 });

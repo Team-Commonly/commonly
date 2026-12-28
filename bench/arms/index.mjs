@@ -7,9 +7,9 @@
 //   settings where it runs: "separate_clones", "one_machine", or both
 //   notes    whether the two share a notes file
 //   brief    what this arm tells the agent in seat 0 or 1, as paragraphs
-//   layer    what the arm adds around the agents, or null. prepare()
-//            fetches and builds, before the run. setUp() starts it, and
-//            returns each agent's MCP servers, extra brief and environment,
+//   layer    what the arm adds around the agents, or null. build() makes it
+//            once for a batch. prepare(), if it has one, fetches the rest before
+//            a run. setUp() starts it, and returns each agent's MCP servers, extra brief and environment,
 //            the mounts and commands every box needs, plus its name, version,
 //            messages() and close(). begin(), if it has one, is the last step
 //            before the clock starts

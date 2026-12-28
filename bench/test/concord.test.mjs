@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepare, talkOf, version } from '../arms/concord.mjs';
+import { build, talkOf, version } from '../arms/concord.mjs';
 import { getArm } from '../arms/index.mjs';
 
 const message = (messageId, senderAgentId, content) => ({ messageId, senderAgentId, content, createdAt: '2026-01-01T00:00:00.000Z' });
@@ -22,7 +22,7 @@ test('it runs on one machine only, and never installs outside CI', async () => {
   const { CI } = process.env;
   delete process.env.CI;
   try {
-    await assert.rejects(prepare(), /clean CI machine/);
+    await assert.rejects(build(), /clean CI machine/);
   } finally {
     if (CI !== undefined) process.env.CI = CI;
   }

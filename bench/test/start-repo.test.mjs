@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../lib/start-repo.sh', import.meta.url));
 
-// A project as a task image ships it: two commits of history, and a built file
-// that nobody committed.
+// A project as a task image ships it: two commits of history, a built file that
+// nobody committed, and an edit the image's build made to a file of the project.
 function image() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'bench-start-')));
   const home = join(root, 'home');
@@ -24,6 +24,10 @@ function image() {
     git(app, 'add', 'code.txt');
     git(app, 'commit', '-q', '-m', text.trim());
   }
+  writeFileSync(join(app, 'version.txt'), 'unknown\n');
+  git(app, 'add', 'version.txt');
+  git(app, 'commit', '-q', '--amend', '--no-edit');
+  writeFileSync(join(app, 'version.txt'), '1.2.3\n');
   writeFileSync(join(app, 'built.txt'), 'built\n');
   const start = (repo, ...args) => execFileSync('bash', [SCRIPT, ...args], { env: { ...env, BENCH_REPO: repo }, stdio: ['ignore', 'pipe', 'pipe'] });
   const bare = join(root, 'repo.git');
@@ -48,6 +52,7 @@ for (const setting of ['separate clones', 'one shared repository']) {
       assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD'), name);
       assert.equal(git(repo, 'rev-list', '--all', '--count'), '1');
       assert.equal(readFileSync(join(repo, 'code.txt'), 'utf8'), 'base\n');
+      assert.equal(readFileSync(join(repo, 'version.txt'), 'utf8'), '1.2.3\n');
       assert.ok(existsSync(join(repo, 'built.txt')));
     }
 

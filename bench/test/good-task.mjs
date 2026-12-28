@@ -1,0 +1,23 @@
+// A task file with nothing wrong in it, for tests to change.
+export const goodTask = () => ({
+  schema: 1,
+  id: 'sample-1',
+  band: 'pilot',
+  source: { kind: 'deepswe', repo: 'datacurve-ai/deep-swe', commit: 'a'.repeat(40), path: 'tasks/x', licence: 'Apache-2.0' },
+  image: 'example.test/image:1',
+  base_commit: 'b'.repeat(40),
+  grader: 'harbor',
+  test_cmd: 'go test ./...',
+  image_setup: null,
+  test_setup: null,
+  requests: { owner_1: 'You own the first half.', owner_2: 'You own the second half.' },
+  added_sentences: [],
+  parts: [{ id: 'a', owner: 1, what: 'first', needs: [] }, { id: 'b', owner: 2, what: 'second', needs: ['a'] }],
+  checks: { whole: 'tests/test.sh', owner_1: ['TestA', 'keeps the last row'], owner_2: null },
+  expected_winner: 'tie',
+  why: 'The halves are independent.',
+  time_limit_min: 180,
+  est_tokens: null,
+  est_usd: null,
+  verified: null,
+});

@@ -18,7 +18,14 @@ case "$1" in
     base=$2; bare=$3
     # A fixed date gives every arm the same first commit.
     export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
-    start=$(git commit-tree "$base^{tree}" -m 'Start of the task')
+    # Building the image may have edited files of the project. Agents start from
+    # what the image holds, and the change is measured from there.
+    export GIT_INDEX_FILE; GIT_INDEX_FILE=$(mktemp -u)
+    git read-tree "$base"
+    git add -u
+    tree=$(git write-tree)
+    unset GIT_INDEX_FILE
+    start=$(git commit-tree "$tree" -m 'Start of the task')
     git init -q --bare "$bare"
     git -C "$bare" symbolic-ref HEAD refs/heads/main
     git -C "$bare" fetch -q "$PWD" "$start:refs/heads/main"

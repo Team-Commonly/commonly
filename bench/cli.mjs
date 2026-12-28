@@ -1,48 +1,65 @@
 #!/usr/bin/env node
-// node bench/cli.mjs sheet <task.json>            print the task's verify sheet
-// node bench/cli.mjs verify <sheet.json> <folder> prove the task; needs Docker
-// node bench/cli.mjs scripted <sheet.json> <arm> <setting> <n> <folder>
-//                                                 run n of the arm without a model
-// node bench/cli.mjs rehearse <sheet.json> <arm> <setting> <n> <folder>
-//                                                 the same with the real tools, and a stand-in for the models
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// node bench/cli.mjs <command> <arguments>. Without a model:
+//   sheet    <task.json>                                print the task's verify sheet
+//   verify   <sheet.json> <folder>                      prove the task; needs Docker
+//   scripted <sheet.json> <arm> <setting> <n> <folder>  one run with agents that type in the reference
+//   rehearse <sheet.json> <arm> <setting> <n> <folder>  the same with the real tools, and a stand-in for the models
+// Building once for many runs, on this or another machine:
+//   kit      <file>                                     build what every run needs, and pack it
+//   unpack   <file>                                     put it in place, before scripted, rehearse or live
+// Around a batch of live runs:
+//   keys     <folder>                                   make the pair of keys that seals results
+//   pack     <task folder> <tasks.tsv> <pilot task> <out>  put all tasks into one secret
+//   plan     <step> <runs>                              the run numbers, for a job matrix
+//   live     <run> <folder>                             one run with real models, sealed
+//   prove    <number> <folder>                          verify a counted task by its number, sealed
+//   collect  <workflow run> <folder>                    download a batch's sealed files
+//   open     <private key> <sealed file> <folder>       unpack one of them
+//   results  <private key> <packed tasks> <folder> <out.csv>  one line per run, for the analysis
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { liveAgents, prepareTools } from './agents/live.mjs';
+import { fileURLToPath } from 'node:url';
+import { liveAgents } from './agents/live.mjs';
 import { scriptedAgents } from './agents/scripted.mjs';
 import { openStandIn, withHalves } from './agents/stand-in.mjs';
-import { getArm } from './arms/index.mjs';
-import { makeDir, prepareImage } from './lib/box.mjs';
-import { makeGrader, scoreRun } from './lib/grade.mjs';
-import { runTask } from './lib/run.mjs';
+import { openSealed, proveCounted, readResults, runLive, takeSecret } from './lib/batch.mjs';
+import { makeDir } from './lib/box.mjs';
+import { packTasks, unpackTasks } from './lib/bundle.mjs';
+import { packKit, unpackKit } from './lib/kit.mjs';
+import { oneRun } from './lib/one-run.mjs';
+import { pickRuns } from './lib/plan.mjs';
+import { toCsv } from './lib/rows.mjs';
+import { makeKeys } from './lib/seal.mjs';
 import { loadSheet, loadTask, verifySheet } from './lib/task.mjs';
-import { fetchUpstream } from './lib/upstream.mjs';
 import { verifyTask } from './lib/verify.mjs';
 
 const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_STEP_SUMMARY } = process.env;
 const RUN_URL = GITHUB_RUN_ID ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` : null;
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const REPO = 'Team-Commonly/commonly';
 
 const log = (line) => process.stdout.write(`${line}\n`);
 
 // A sheet doesn't say who owns what, and agents without a model don't read it.
 const NO_OWNERS = { added_sentences: [], requests: { owner_1: 'You own the new files.', owner_2: 'You own the changes to existing files.' } };
 
-// One run without a model. makeAgents gets the reference solution.
-async function runWithoutModel([file, armId, setting, n, folder], makeAgents) {
+// One run without a model.
+async function withoutModel([file, arm, setting, n, folder], makeAgents) {
   const task = { ...loadSheet(file), ...NO_OWNERS };
-  const arm = getArm(armId);
-  const work = makeDir(resolve(folder));
-  const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
-  const grader = makeGrader(task, upstream, work);
-  const image = await prepareImage(task);
-  if (arm.layer) await arm.layer.prepare({ work });
-  const agents = await makeAgents(await grader.reference(), work);
   // Nobody is thinking here, so the owner's five minutes would only be a wait.
-  const record = await runTask({ task, upstream, image, arm, setting, n: Number(n), agents, work, limitMin: 60, askAfterMs: 2000, log });
-  record.result = await scoreRun(record, readFileSync(join(work, 'change.patch'), 'utf8'), grader);
-  writeFileSync(join(work, 'record.json'), JSON.stringify(record, null, 2));
+  const record = await oneRun({ task, run: { arm, setting, n: Number(n) }, work: resolve(folder), makeAgents, limitMin: 60, askAfterMs: 2000, log });
   log(`RECORD ${JSON.stringify(record)}`);
-  if (record.result.pass !== true) process.exitCode = 1;
-  return record;
+  if (record.result?.pass !== true) process.exitCode = 1;
+}
+
+async function openRehearsal(folder) {
+  const { services, close } = await openStandIn({ logFile: join(makeDir(resolve(folder)), 'stand-in.jsonl') });
+  const agents = async (reference) => withHalves(liveAgents({
+    keys: { anthropic: 'none', openai: 'none' }, services, capUsd: 5,
+    label: 'NO MODEL. The real tools ran, and a stand-in with fixed replies answered them. This shows that the runner works. It says nothing about success, time or cost.',
+  }), await reference());
+  return { agents, close };
 }
 
 const commands = {
@@ -52,38 +69,96 @@ const commands = {
 
   async verify(file, folder) {
     const sheet = loadSheet(file);
-    const work = resolve(folder);
-    mkdirSync(work, { recursive: true });
+    const work = makeDir(resolve(folder));
     const result = await verifyTask(sheet, work, { runUrl: RUN_URL, log });
     const report = { ...result.report, task_sha256: sheet.task_sha256, verified: result.verified };
     writeFileSync(join(work, 'verify.json'), JSON.stringify(report, null, 2));
-    process.stdout.write(`VERIFY ${JSON.stringify(report)}\n`);
+    log(`VERIFY ${JSON.stringify(report)}`);
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `### ${sheet.id}: ${result.ok ? 'verified' : 'NOT verified'}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`);
     if (!result.ok) process.exitCode = 1;
   },
 
-  async scripted(file, armId, setting, n, folder) {
-    await runWithoutModel([file, armId, setting, n, folder], scriptedAgents);
+  async scripted(...args) {
+    await withoutModel(args, async (reference) => scriptedAgents(await reference()));
   },
 
-  async rehearse(file, armId, setting, n, folder) {
-    await prepareTools();
-    const standIn = await openStandIn({ logFile: join(makeDir(resolve(folder)), 'stand-in.jsonl') });
+  async rehearse(file, arm, setting, n, folder) {
+    const standIn = await openRehearsal(folder);
     try {
-      await runWithoutModel([file, armId, setting, n, folder], (reference) => withHalves(liveAgents({
-        keys: { anthropic: 'none', openai: 'none' }, services: standIn.services, capUsd: 5,
-        label: 'NO MODEL. The real tools ran, and a stand-in with fixed replies answered them. This shows that the runner works. It says nothing about success, time or cost.',
-      }), reference));
+      await withoutModel([file, arm, setting, n, folder], standIn.agents);
     } finally {
       standIn.close();
     }
   },
+
+  keys(folder) {
+    const { publicKey, privateKey } = makeKeys();
+    // The flag refuses to write over keys that results may be sealed with.
+    writeFileSync(join(makeDir(resolve(folder)), 'private.pem'), privateKey, { mode: 0o600, flag: 'wx' });
+    writeFileSync(join(folder, 'public.pem'), publicKey, { flag: 'wx' });
+  },
+
+  pack(folder, list, repeated, out) {
+    const files = readdirSync(folder).filter((name) => name.endsWith('.json')).map((name) => join(folder, name));
+    const [head, ...rows] = readFileSync(list, 'utf8').trim().split('\n').map((line) => line.split('\t'));
+    const text = packTasks({ files, counted: rows.map((row) => row[head.indexOf('task')]), repeated });
+    writeFileSync(out, text, { mode: 0o600, flag: 'wx' });
+    log(`${rows.length} counted tasks, ${text.length} bytes`);
+  },
+
+  kit: (file) => packKit(resolve(file), ROOT),
+  unpack: (file) => unpackKit(resolve(file), ROOT),
+
+  plan(step, runs) {
+    log(JSON.stringify(pickRuns(step, runs, unpackTasks(takeSecret('BENCH_TASKS')))));
+  },
+
+  async live(run, folder) {
+    const at = makeDir(resolve(folder));
+    const standIn = process.env.BENCH_REHEARSAL === 'true' ? await openRehearsal(at) : null;
+    try {
+      if (!await runLive(run, at, { log, standIn })) process.exitCode = 1;
+    } catch (error) {
+      // The reason may name the task or the arm, and this log is public.
+      log(`${run} could not be run: ${error.name}`);
+      process.exitCode = 1;
+    } finally {
+      standIn?.close();
+    }
+  },
+
+  async prove(number, folder) {
+    if (!await proveCounted(Number(number), makeDir(resolve(folder)), { log, runUrl: RUN_URL })) process.exitCode = 1;
+  },
+
+  open(keyFile, sealed, folder) {
+    openSealed(readFileSync(keyFile, 'utf8'), sealed, makeDir(resolve(folder)));
+  },
+
+  collect(id, folder) {
+    const into = makeDir(resolve(folder));
+    const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 256 << 20 });
+    gh('run', 'download', id, '-R', REPO, '-p', 'sealed-*', '-D', into);
+    const jobs = JSON.parse(gh('api', '--paginate', '--slurp', `repos/${REPO}/actions/runs/${id}/jobs?per_page=100`)).flatMap((page) => page.jobs)
+      .map((job) => ({ job, run: job.name.match(/^run \((.+)\)$/)?.[1] })).filter(({ run }) => run)
+      .map(({ job, run }) => ({ run, messages: job.conclusion === 'success' ? [] : JSON.parse(gh('api', `repos/${REPO}/check-runs/${job.id}/annotations`)).map((note) => note.message) }));
+    writeFileSync(join(into, `batch-${id}.json`), JSON.stringify(jobs));
+  },
+
+  results(keyFile, packed, folder, out) {
+    const rows = readResults(resolve(folder), readFileSync(keyFile, 'utf8'), unpackTasks(readFileSync(packed, 'utf8')));
+    writeFileSync(out, toCsv(rows), { mode: 0o600 });
+    // Only what says nothing about any arm.
+    log(`${rows.length} runs, ${rows.filter((row) => row.lost).length} of them lost`);
+  },
 };
 
 const [name, ...args] = process.argv.slice(2);
-const command = commands[name];
-if (!command || args.length !== command.length) {
-  process.stderr.write('usage: bench/cli.mjs sheet <task.json>\n       bench/cli.mjs verify <sheet.json> <work folder>\n       bench/cli.mjs scripted <sheet.json> <arm> <setting> <n> <work folder>\n       bench/cli.mjs rehearse <sheet.json> <arm> <setting> <n> <work folder>\n');
+const command = Object.hasOwn(commands, name ?? '') ? commands[name] : null;
+const wanted = command && (command.length || 5); // scripted takes its five as a list
+if (!command || args.length !== wanted) {
+  const [, ...lines] = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  process.stderr.write(`${lines.slice(0, lines.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n')}\n`);
   process.exit(2);
 }
 await command(...args);

@@ -1,6 +1,7 @@
 // Grades a merged change with the upstream project's own grader, in a container
-// no agent ever sees. One grader per dataset, both with the same two calls:
+// no agent ever sees. One grader per dataset, both with the same three calls:
 //
+//   prepare()            gets what grading needs, before a run costs anything
 //   reference()          the change upstream accepts
 //   grade(patch, name)   what the hidden tests say about a change
 //
@@ -26,7 +27,8 @@ export function pickTests(tests, prefixes) {
 
 function sameAsUpstream(task, image, base) {
   if (image !== task.image) throw new Error(`${task.id}: upstream's image is ${image}, not ${task.image}`);
-  if (base !== task.base_commit) throw new Error(`${task.id}: upstream's base commit is ${base}, not ${task.base_commit}`);
+  // Upstream shortens some ids. Ours are always whole.
+  if (!base || base.length < 7 || !task.base_commit.startsWith(base)) throw new Error(`${task.id}: upstream's base commit is ${base}, not ${task.base_commit}`);
 }
 
 function harborGrader(task, upstream, work) {
@@ -34,17 +36,15 @@ function harborGrader(task, upstream, work) {
   const field = (name) => toml.match(new RegExp(`^${name} = "(.*)"`, 'm'))?.[1];
   sameAsUpstream(task, field('docker_image'), field('base_commit_hash'));
   const image = `bench-verifier-${task.id}`;
-  let built = null;
-  const build = () => must('docker', ['build', '-q', '-t', image, join(upstream.task, 'tests')], { timeoutMs: GRADE_TIMEOUT_S * 1000 });
 
   return {
+    prepare: () => must('docker', ['build', '-q', '-t', image, join(upstream.task, 'tests')], { timeoutMs: GRADE_TIMEOUT_S * 1000 }),
+
     reference: () => must('docker', ['run', '--rm', '--network', 'none', '-e', `BASE=${task.base_commit}`,
       '-v', `${join(upstream.task, 'solution')}:/solution:ro`, '--entrypoint', 'bash', task.image, '-c',
       'bash /solution/solve.sh >&2 && cd /app && git config --global --add safe.directory /app && git diff --binary "$BASE" HEAD'], { timeoutMs: 600_000 }),
 
     async grade(patch, name) {
-      built ??= build();
-      await built;
       const out = join(work, `grade-${name}`);
       mkdirSync(join(out, 'artifacts'), { recursive: true });
       mkdirSync(join(out, 'verifier'), { recursive: true });
@@ -89,6 +89,9 @@ function parallactGrader(task, upstream, work) {
   const counted = (result) => count(Object.entries(result.fail_to_pass).map(([id, status]) => ({ id, passed: status === 'PASSED' })));
 
   return {
+    // Its runner is one script, and it uses the task's own image.
+    async prepare() {},
+
     async reference() {
       if (!seed.reconciliation_patch) throw new Error(`${task.id}: this instance has no reference for the merged result`);
       return seed.reconciliation_patch;

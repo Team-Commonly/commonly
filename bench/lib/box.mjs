@@ -16,13 +16,13 @@ export const makeDir = (dir) => { mkdirSync(dir, { recursive: true }); return di
 
 // Lost downloads are the one setup failure a fresh machine can fix, so they get
 // a name of their own.
-export class ImageDownloadFailed extends Error {}
+export class DownloadFailed extends Error {}
 
 // The image agents work in. A task's image_setup runs here, while the network
 // is still open. Nothing in a run can reach the network after this.
 export async function prepareImage(task) {
   const pull = await sh('docker', ['pull', '-q', task.image], { timeoutMs: 1_800_000 });
-  if (pull.code !== 0) throw new ImageDownloadFailed(`${task.image}: ${tail(pull.err, 5)}`);
+  if (pull.code !== 0) throw new DownloadFailed(`${task.image}: ${tail(pull.err, 5)}`);
   if (task.image_setup === null) return task.image;
   const image = `bench-task-${task.id}`;
   const dockerfile = `FROM ${task.image}\nWORKDIR /app\nRUN ${JSON.stringify(['bash', '-c', task.image_setup])}\n`;

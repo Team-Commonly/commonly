@@ -179,6 +179,9 @@ export function verifySheet(task) {
   return { ...sheet, task_sha256: sha256(JSON.stringify({ ...task, verified: null })) };
 }
 
+// What a run needs: what a grader needs, and what the agents are told.
+export const runSheet = (task) => Object.fromEntries([...SHEET_KEYS, 'requests', 'added_sentences', 'time_limit_min'].map((key) => [key, task[key]]));
+
 export function loadSheet(file) {
   const { value: sheet } = readJson(resolve(file));
   if (sheet?.schema !== SCHEMA) refuse(file, [wrongSchema(sheet?.schema)]);

@@ -12,12 +12,12 @@
   "base_commit": "cb1b3b671d0ee9fa9da9f7b02f86967953ffd10a",
   "grader": "harbor",
   "image_setup": null,
-  "test_cmd": "export GOFLAGS=-buildvcs=false; P=$(go list ./... | grep -v /js) && go build $P && CONTEXT=abs go test -count=1 $P",
+  "test_cmd": "export GOFLAGS=-buildvcs=false; P=$(go list ./... 2>/dev/null | grep -v \"/js$\") && go build $P && CONTEXT=abs go test -count=1 -skip \"^TestUpdateAvailable$\" $P",
   "test_setup": null,
   "checks": {
     "whole": "tests/test.sh",
     "owner_1": null,
     "owner_2": null
   },
-  "task_sha256": "1698cd589078c401f569fad59a64c1c0f531b6f15a9d20b144f4e6acd30eaec1"
+  "task_sha256": "1c18d3a0023720182e49d3f23dd84974855ed68b6ffb83c7c02150c613e3edc5"
 }

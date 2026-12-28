@@ -7,13 +7,17 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ImageDownloadFailed } from '../lib/box.mjs';
+import { DownloadFailed } from '../lib/box.mjs';
 import { must, sh, tail } from '../lib/sh.mjs';
 
-const REPO = fileURLToPath(new URL('../..', import.meta.url));
+// The version under test can be another commit than the runner's own.
+const REPO = process.env.COMMONLY_SOURCE || fileURLToPath(new URL('../..', import.meta.url));
+export const MCP_DIR = join(REPO, 'commonly-mcp');
 const API = 'http://127.0.0.1:5000';
 const BACKEND = 'commonly-backend';
 const SERVICES = ['mongo', 'postgres', 'backend'];
+const PROJECT = 'bench-commonly';
+export const SERVER_IMAGE = `${PROJECT}-backend`;
 const START_TIMEOUT_MS = 180_000;
 const PAGE = 200;
 
@@ -90,7 +94,7 @@ export async function version() {
     commit: (await git('rev-parse', 'HEAD')).trim(),
     // Anything here means the commit alone doesn't say what ran.
     changed_files: (await git('status', '--porcelain', '--', 'backend', 'commonly-mcp', 'docker-compose.local.yml')).split('\n').filter(Boolean),
-    mcp: JSON.parse(readFileSync(join(REPO, 'commonly-mcp', 'package.json'), 'utf8')).version,
+    mcp: JSON.parse(readFileSync(join(MCP_DIR, 'package.json'), 'utf8')).version,
   };
 }
 
@@ -99,18 +103,20 @@ function composeFor(work) {
   // Both people sign up on their own, and this server is reachable from this
   // machine only.
   if (!existsSync(envFile)) writeFileSync(envFile, `JWT_SECRET=${secret()}\nPG_PASSWORD=${secret()}\nREGISTRATION_INVITE_ONLY=false\n`, { mode: 0o600 });
-  return (...args) => ['compose', '-p', 'bench-commonly', '--env-file', envFile, '-f', join(REPO, 'docker-compose.local.yml'), ...args];
+  return (...args) => ['compose', '-p', PROJECT, '--env-file', envFile, '-f', join(REPO, 'docker-compose.local.yml'), ...args];
 }
 
-// Everything that needs a download, apart from the run itself. What fails here
-// is a lost download or a broken build. What fails in setUp is Commonly's own
-// fault and costs its arm the whole run.
+// Once for all the runs that use it.
+export async function build() {
+  await must('docker', ['build', '-q', '-t', SERVER_IMAGE, join(REPO, 'backend')], { timeoutMs: 1_800_000 });
+  await must('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', MCP_DIR], { timeoutMs: 600_000 });
+}
+
+// What each run downloads for itself. What fails here is a lost download. What
+// fails in setUp is Commonly's own fault and costs its arm the whole run.
 export async function prepare({ work }) {
-  const compose = composeFor(work);
-  const pull = await sh('docker', compose('pull', '-q', 'mongo', 'postgres'), { timeoutMs: 900_000 });
-  if (pull.code !== 0) throw new ImageDownloadFailed(`Commonly's databases: ${tail(pull.err, 5)}`);
-  await must('docker', compose('build', 'backend'), { timeoutMs: 1_800_000 });
-  await must('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', join(REPO, 'commonly-mcp')], { timeoutMs: 600_000 });
+  const pull = await sh('docker', composeFor(work)('pull', '-q', 'mongo', 'postgres'), { timeoutMs: 900_000 });
+  if (pull.code !== 0) throw new DownloadFailed(`Commonly's databases: ${tail(pull.err, 5)}`);
 }
 
 export async function setUp({ network, seats, requests, work }) {
@@ -159,7 +165,7 @@ export async function setUp({ network, seats, requests, work }) {
       ...layer,
       name: 'the Commonly pod',
       version: await version(),
-      mounts: [`${join(REPO, 'commonly-mcp')}:/bench/commonly-mcp:ro`],
+      mounts: [`${MCP_DIR}:/bench/commonly-mcp:ro`],
       messages: () => said.read((query) => call('GET', `/api/messages/${pod._id}?${query}`, null, people[0])),
       close,
     };
