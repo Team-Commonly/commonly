@@ -134,7 +134,7 @@ export const seedBuiltinConnectors = async (): Promise<void> => {
             stats: { totalInstalls: 0, activeInstalls: 0, forkCount: 0 },
           },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       )
     )));
     console.log('[builtin-connectors] Telegram and Slack manifests ready');

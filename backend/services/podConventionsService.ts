@@ -205,7 +205,7 @@ class PodConventionsService {
     const updated = await Pod.findOneAndUpdate(
       { _id: podId, ...revisionPredicate },
       { $set: { conventions: doc, conventionsRevision: nextRevision } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean() as Record<string, unknown> | null;
     if (!updated) {
       const current = await Pod.findById(podId).select('_id conventionsRevision').lean() as Record<string, unknown> | null;

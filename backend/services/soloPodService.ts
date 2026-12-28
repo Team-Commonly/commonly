@@ -60,7 +60,7 @@ const OBJECT_ID = /^[0-9a-f]{24}$/i;
 export const AGENT_ROOM_ONE_TO_ONE_SINCE = new Date('2026-05-10T00:00:00Z');
 
 type PodRow = {
-  _id: unknown; type?: unknown; members?: unknown[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
+  _id: unknown; type?: unknown; members?: mongoose.Types.ObjectId[]; createdBy?: unknown; createdAt?: unknown; __v?: unknown;
   soloCheck?: {
     personId?: unknown; at?: unknown; version?: unknown; closing?: unknown; closingToken?: unknown;
   } | null;

@@ -94,7 +94,7 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
       { $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: at }, $push: { updates: {
         text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
       } } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!task) return;
     recordTaskTransition({ podId, task, from: null, to: 'done', at });

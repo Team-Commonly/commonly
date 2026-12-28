@@ -1,6 +1,14 @@
 import { createHash } from 'crypto';
 import mongoose from 'mongoose';
 
+// Mongoose types the handle as unset until the connection opens. These
+// writes only run on an open one; before it, this names why they fail.
+const mongoDb = (): NonNullable<typeof mongoose.connection.db> => {
+  const { db } = mongoose.connection;
+  if (!db) throw new Error('byoTelemetry: MongoDB is not connected');
+  return db;
+};
+
 // Server-side BYO funnel rows. The browser posts its steps through
 // POST /api/stats/byo-step; events only the backend can see (an agent's first
 // authenticated call, its first listen) are written here directly, so they
@@ -40,7 +48,7 @@ export function daemonRegisteredKey(userId: unknown): string {
 export async function deleteByoEventsFor(userId: string): Promise<void> {
   const ids: unknown[] = [userId];
   if (mongoose.Types.ObjectId.isValid(userId)) ids.push(new mongoose.Types.ObjectId(userId));
-  await mongoose.connection.db.collection('byo_telemetry').deleteMany({ userId: { $in: ids } });
+  await mongoDb().collection('byo_telemetry').deleteMany({ userId: { $in: ids } });
 }
 
 export async function recordByoEvent(
@@ -58,7 +66,7 @@ export async function recordByoEvent(
       ...extra,
       at: new Date(),
     };
-    await mongoose.connection.db.collection('byo_telemetry').insertOne(doc as any);
+    await mongoDb().collection('byo_telemetry').insertOne(doc as any);
   } catch (err: any) {
     // A duplicate key means this seat's row already exists: the expected outcome of a race.
     if (err?.code === 11000) return;
@@ -78,7 +86,7 @@ export async function recordRunStopped(
   reason: string,
   extra: { platform?: string; nodeMajor?: number } = {},
 ): Promise<void> {
-  const collection = mongoose.connection.db.collection('byo_telemetry');
+  const collection = mongoDb().collection('byo_telemetry');
   const filter = { _id: `run-stopped:${String(installationId)}:${reason}` } as any;
   const set = {
     at: new Date(),
@@ -114,7 +122,7 @@ export async function runStopsFor(
   if (typeof userId === 'string' && mongoose.Types.ObjectId.isValid(userId)) {
     ids.push(new mongoose.Types.ObjectId(userId));
   }
-  const rows = await mongoose.connection.db.collection('byo_telemetry')
+  const rows = await mongoDb().collection('byo_telemetry')
     .find(
       { userId: { $in: ids }, step: 'run-stopped', installationId: { $in: installationIds } } as any,
       { projection: { _id: 0, installationId: 1, reason: 1, at: 1 } },

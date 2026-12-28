@@ -93,7 +93,7 @@ describe('the seeded manifest on a real row', () => {
           versions: [],
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     const row = await AgentRegistry.findOne({ agentName: 't043-seeded' }).lean();

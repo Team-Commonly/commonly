@@ -162,7 +162,7 @@ describe("a public seat's hand-back reaches a reviewer who isn't the owner (F731
     const ruled = await AgentEvent.findOneAndUpdate(
       { agentName: 'claude', type: 'decision.ruled', 'payload.decisionId': String(card) },
       { $set: { status: 'delivered' } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(ruled).toBeTruthy();
     return ruled;

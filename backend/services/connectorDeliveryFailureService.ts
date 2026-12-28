@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import Integration from '../models/Integration';
 
 // Row D: a permanent delivery failure used to change nothing at all — the
@@ -180,11 +181,11 @@ const flipConnectorOnPermanentDeliveryFailure = async ({
   boundChatKey = 'chatId',
 }: FlipInput): Promise<boolean> => {
   const matched = await Integration.findOneAndUpdate(
-    { _id: integrationId, [`config.${boundChatKey}`]: String(failedChatId) },
+    { _id: integrationId as Types.ObjectId | string | undefined, [`config.${boundChatKey}`]: String(failedChatId) },
     boundChatKey === 'chatId'
       ? { $set: userFacingError(reason), $unset: { 'config.chatId': '' } }
       : { $set: userFacingError(reason) },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!matched) return false;
   return true;

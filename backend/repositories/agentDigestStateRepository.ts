@@ -8,6 +8,8 @@ type Doc = Record<string, unknown>;
 
 /** One seat in one pod: the model's unique key. */
 export type DigestScope = { agentName: string; instanceId: string; podId: unknown };
+/** A scope as a Mongo filter: callers pass an ObjectId or its string for podId. */
+type MongoScope = { agentName: string; instanceId: string; podId: Types.ObjectId | string };
 export type DigestConversation = { label: string; count: number };
 
 /** What the fold needs to compute its next change. */
@@ -139,7 +141,7 @@ export async function getFoldState(scope: DigestScope): Promise<FoldState | null
   // copy in flight or failed, unseen by this instance's flag cache) could only
   // make the CAS miss and defer the scope. It gains nothing from Postgres.
   const state = storeMode(NAME) !== 'pg'
-    ? await AgentDigestState.findOne(scope)
+    ? await AgentDigestState.findOne(scope as MongoScope)
       .select('foldedThroughId unreadCount conversations otherCount').lean() as Doc | null
     : await digestStateStore().findOneWhere(scope);
   if (!state) return null;
@@ -161,7 +163,9 @@ export async function startFoldState(scope: DigestScope, fields: {
 }): Promise<boolean> {
   refuseInPg('startFoldState');
   try {
-    if (storeMode(NAME) === 'mongo') await AgentDigestState.create({ ...scope, ...fields });
+    if (storeMode(NAME) === 'mongo') await AgentDigestState.create({
+      ...scope as MongoScope, ...fields, foldedThroughId: fields.foldedThroughId as Types.ObjectId | null,
+    });
     else await digestStateStore().create({ ...scope, ...fields });
     return true;
   } catch (error) {
@@ -181,7 +185,11 @@ export async function advanceFold(
   expected: { foldedThroughId: unknown; unreadCount: number },
   change: FoldChange,
 ): Promise<boolean> {
-  const filter = { ...scope, foldedThroughId: expected.foldedThroughId ?? null, unreadCount: expected.unreadCount };
+  const filter = {
+    ...scope as MongoScope,
+    foldedThroughId: (expected.foldedThroughId ?? null) as Types.ObjectId | string | null,
+    unreadCount: expected.unreadCount,
+  };
   if (storeMode(NAME) === 'mongo') {
     const result = await AgentDigestState.updateOne(
       filter,
@@ -222,7 +230,7 @@ export async function advanceFold(
 
 /** The scope's unread summary, or null when nothing is unread. */
 export async function readUnreadDigest(scope: DigestScope): Promise<UnreadDigest | null> {
-  const filter = { ...scope, unreadCount: { $gt: 0 } };
+  const filter = { ...scope as MongoScope, unreadCount: { $gt: 0 } };
   const state = storeMode(NAME) === 'mongo'
     ? await AgentDigestState.findOne(filter)
       .select('unreadCount lastEventIds revision conversations otherCount').lean() as Doc | null
@@ -245,7 +253,7 @@ export async function readUnreadDigest(scope: DigestScope): Promise<UnreadDigest
 export async function settleDigest(scope: DigestScope, revision: number): Promise<void> {
   if (storeMode(NAME) === 'mongo') {
     await AgentDigestState.updateOne(
-      { ...scope, revision },
+      { ...scope as MongoScope, revision },
       { $set: { unreadCount: 0, lastEventIds: [], conversations: [], otherCount: 0, unreadSince: null },
         $inc: { revision: 1 } },
     );
@@ -269,7 +277,7 @@ export async function listDueForWake(threshold: Date): Promise<Array<{
 }>> {
   const filter = { unreadCount: { $gt: 0 }, unreadSince: { $lte: threshold } };
   const states = storeMode(NAME) === 'mongo'
-    ? await AgentDigestState.find(filter).select('agentName instanceId podId unreadSince').lean() as Doc[]
+    ? await AgentDigestState.find(filter).select('agentName instanceId podId unreadSince').lean<Doc[]>()
     : await digestStateStore().findWhere(filter);
   return states.map((state) => ({
     agentName: state.agentName as string,

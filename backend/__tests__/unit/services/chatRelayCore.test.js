@@ -175,7 +175,7 @@ describe('relayAgentMessageThroughAdapter', () => {
     expect(Integration.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: 'b', 'config.chatId': 'chat-b' },
       expect.objectContaining({ $set: expect.objectContaining({ errorMessage: TELEGRAM_BLOCKED_REASON }) }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(ok.logOutboundFailure).not.toHaveBeenCalled();
     expect(failing.logOutboundFailure).not.toHaveBeenCalled();

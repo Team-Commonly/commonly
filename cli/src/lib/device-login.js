@@ -89,10 +89,20 @@ export const waitForDeviceAuthorization = async ({
     if (value === 'o') void onOpen(authorizeUrl);
   };
 
+  // Listening for keys attaches a 'data' listener (emitKeypressEvents adds it
+  // with the first keypress listener) and sets stdin flowing. Left flowing, a
+  // terminal's stdin keeps the process alive after approval, so `login` never
+  // exits and `daemon setup`, which waits on it, never reaches register. So
+  // the wait reads stdin only while it runs: it resumes stdin here and, unless
+  // stdin was already flowing, pauses it again in the finally block. The data
+  // listener stays: emitKeypressEvents attaches it once per stream, so a later
+  // wait in the same process needs it to get keys.
+  const wasFlowing = stdin?.readableFlowing === true;
   if (stdin?.on) {
     emitKeypressEvents(stdin);
     if (isTty) stdin.setRawMode(true);
     stdin.on('keypress', onKeypress);
+    if (typeof stdin.resume === 'function') stdin.resume();
   }
 
   try {
@@ -122,5 +132,6 @@ export const waitForDeviceAuthorization = async ({
   } finally {
     if (stdin?.removeListener) stdin.removeListener('keypress', onKeypress);
     if (isTty) stdin.setRawMode(false);
+    if (!wasFlowing && typeof stdin?.pause === 'function') stdin.pause();
   }
 };

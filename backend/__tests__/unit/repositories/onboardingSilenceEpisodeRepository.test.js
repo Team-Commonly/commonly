@@ -114,7 +114,7 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
     // The only unique index is the partial open (userId, podId) one.
     const unique = OnboardingSilenceEpisode.schema.indexes().filter(([, options]) => options.unique);
     expect(unique).toEqual([[{ userId: 1, podId: 1 }, {
-      unique: true, partialFilterExpression: { status: 'open' }, background: true,
+      unique: true, partialFilterExpression: { status: 'open' },
     }]]);
   });
 
@@ -227,7 +227,9 @@ describe('onboarding silence episode repository (ADR-034 step 2, tombstone delet
       expect(Object.keys(rollupUpdate.$set)).toEqual(['collapsedIntoRollup', 'alertSentAt']);
       expect(rollupUpdate.$set.alertSentAt).toBeUndefined();
       // The two finds' chains: .limit(200).lean() and .sort({ detectedAt: -1 }).limit(500).lean().
-      expect(chains.filter(([method]) => method === 'sort')).toEqual([['sort', { detectedAt: -1 }]]);
+      // exists() adds its own sort(null), which clears any default sort; the finds' sorts are the ones checked.
+      expect(chains.filter(([method, by]) => method === 'sort' && by !== null))
+        .toEqual([['sort', { detectedAt: -1 }]]);
       expect(chains.filter(([method]) => method === 'limit')).toEqual([['limit', 200], ['limit', 500]]);
       expect(await OnboardingSilenceEpisode.countDocuments({})).toBe(0);
       expect(mockPg.current.calls).toEqual([]);

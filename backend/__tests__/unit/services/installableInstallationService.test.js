@@ -602,7 +602,7 @@ describe('installable connector projection', () => {
         revokedAt: { $exists: false },
       },
       { $set: { isActive: true } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(staleActivation).toBeNull();
 
@@ -697,7 +697,7 @@ describe('installable connector projection', () => {
     // The owner is LISTED: this arm is about the stale pod's gate, and a pod
     // created-but-unlisted is a different cell with its own arm below (TASK-161).
     await Pod.create({
-      _id: podId, name: 'Current pod', type: 'team', createdBy: 'someone-else', members: [userId],
+      _id: podId, name: 'Current pod', type: 'team', createdBy: new mongoose.Types.ObjectId(), members: [userId],
     });
     const installed = await install({ installableId: 'telegram', installedBy: userId, podId });
     const stalePodId = new mongoose.Types.ObjectId().toString();

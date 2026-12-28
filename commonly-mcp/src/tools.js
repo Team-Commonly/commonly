@@ -431,7 +431,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     {
       name: 'commonly_read_file',
       annotations: READ_ONLY,
-      description: 'Read the content of a file a human uploaded into a pod. Pass the `fileName` from commonly_list_files or the context `files` list. Text files (txt/md/csv/json/etc.) come back as `content`; binary or oversized files return metadata + a `note` instead of bytes. Read the shared file before answering a question about it — do not guess at its contents.',
+      description: 'Read the content of a file a human uploaded into a pod. Pass the `fileName` from commonly_list_files or the context `files` list, or the name shown in chat: of several uploads under that name you get the newest, and `olderFiles` lists the rest. Text files (txt/md/csv/json/etc.) come back as `content`; binary or oversized files return metadata + a `note` instead of bytes. Read the shared file before answering a question about it — do not guess at its contents.',
       inputSchema: reqWith({ podId: STRING, fileName: STRING }, ['podId', 'fileName']),
       call: wrap(async ({ podId, fileName }) => request(config, {
         method: 'GET',

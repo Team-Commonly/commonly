@@ -22,7 +22,7 @@
  * AgentMessageService.postMessage after a post lands; same contract.
  */
 import mongoose from 'mongoose';
-import Task from '../models/Task';
+import Task, { TaskStatus } from '../models/Task';
 import { onTaskClosed } from './roomGrantService';
 import { humansAnsweredBy } from './agentAnswerService';
 import { recordTaskTransition } from './taskRecordService';
@@ -39,7 +39,7 @@ const { emitTaskUpdated } = require('./taskEventService');
 export const CONNECT_AGENT_SOURCE_REF = 'onboarding:connect-agent';
 export const FIRST_TASK_SOURCE_REF = 'onboarding:first-task';
 
-const OPEN = { $in: ['pending', 'claimed'] };
+const OPEN = { $in: ['pending', 'claimed'] as TaskStatus[] };
 
 /** Marks one pod's starter card done with a system update. Idempotent: only an open card matches. */
 const completeStarterTask = async (podId: string, sourceRef: string, text: string): Promise<void> => {
@@ -53,7 +53,7 @@ const completeStarterTask = async (podId: string, sourceRef: string, text: strin
         },
       },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (task) {
     recordTaskTransition({ podId, task, from: null, to: 'done', at: task.completedAt || new Date() });

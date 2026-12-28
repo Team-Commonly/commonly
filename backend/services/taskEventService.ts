@@ -462,7 +462,7 @@ export async function notifyPodAgents(
             $inc: { 'payload.boardChanges': 1 },
             ...(Object.keys(foldSet).length ? { $set: foldSet } : {}),
           },
-          { new: true },
+          { returnDocument: 'after' },
         );
 
         if (folded) {
@@ -682,7 +682,7 @@ export async function notifyFoundWork(
             ],
           },
           { $set: { lastFoundWorkAt: now } },
-          { new: true, timestamps: false },
+          { returnDocument: 'after', timestamps: false },
         );
         if (!reserved) return false;
         reservedSlot = true;
@@ -691,7 +691,7 @@ export async function notifyFoundWork(
             agentName, instanceId, podId: normalizedPodId, status: 'pending', 'payload.boardWake': true,
           },
           { $set: { 'payload.content': content, 'payload.foundWorkAt': now } },
-          { new: true },
+          { returnDocument: 'after' },
         );
         if (folded) { woken += 1; return true; }
         await AgentEventService.enqueue({
@@ -791,7 +791,7 @@ export async function notifyLeaseWarning(
         'payload.leaseWarningTaskId': task.taskId,
       },
       { $set: { 'payload.content': content, 'payload.deferralsUsed': deferralsUsed } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (folded) return { warned: true };
 

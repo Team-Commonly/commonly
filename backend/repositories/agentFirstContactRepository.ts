@@ -95,7 +95,7 @@ export async function claimFirstContact(
     { $setOnInsert: created },
     {
       upsert: true,
-      new: false,
+      returnDocument: 'before',
       // Mongoose 7 replacement for deprecated rawResult: true. We need the
       // driver's updatedExisting flag to distinguish the winning insert.
       includeResultMetadata: true,
@@ -125,7 +125,7 @@ export async function claimPodGreeting(
   const claim = await AgentFirstContact.findOneAndUpdate(
     filter,
     { $set: { [path]: now } },
-    { new: false, includeResultMetadata: true },
+    { returnDocument: 'before', includeResultMetadata: true },
   ) as unknown as RawResult;
   return claim?.value != null;
 }

@@ -87,7 +87,7 @@ describe('agent avatar editing', () => {
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
       { isBot: true, 'botMetadata.agentName': 'theo', 'botMetadata.instanceId': 'default' },
       { $set: { profilePicture: 'bottts:theo:default-v3' } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     // Both downstream surfaces moved in the same request.
     expect(AgentIdentityService.syncUserToPostgreSQL).toHaveBeenCalled();
@@ -164,7 +164,7 @@ describe('agent avatar editing', () => {
       { agentName: 'theo', iconUrl: 'bottts:theo:v3' }, { $set: { iconUrl: '' } },
     );
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
-      expect.anything(), { $set: { profilePicture: 'default' } }, { new: true },
+      expect.anything(), { $set: { profilePicture: 'default' } }, { returnDocument: 'after' },
     );
     // The registry clear runs before the User write.
     expect(AgentRegistry.updateOne.mock.invocationCallOrder[0])

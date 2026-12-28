@@ -129,6 +129,11 @@ jobs:
       # (the Hermes catalog's credential rule) and each pins an exact @commonlyai/mcp.
       - name: Agent plugin packages regression test
         run: node --test scripts/agent-plugins.test.mjs
+      # Links from shipped text to files in this repository: renaming one of those
+      # files fails here. In this job because it runs on every PR; a docs-only PR
+      # can skip the frontend tests.
+      - name: Repository links test
+        run: node --test scripts/github-links.test.mjs
       # F126: a worktree outside the skills checkout's parent gets the one link
       # its relative .claude/skills expects, and nothing tracked changes.
       - name: Worktree skills link test

@@ -615,7 +615,8 @@ describe('explicit catch-up', () => {
   it('returns a retryable failure instead of a receipt when the cursor write fails', async () => {
     const original = process.env.PG_HOST;
     delete process.env.PG_HOST;
-    AgentSendFreshness.recordCatchUp.mockRejectedValueOnce(new Error('cursor unavailable'));
+    const down = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    AgentSendFreshness.recordCatchUp.mockRejectedValueOnce(down);
     const res = response();
     try { await handler(req, res); } finally {
       if (original === undefined) delete process.env.PG_HOST;
@@ -623,6 +624,19 @@ describe('explicit catch-up', () => {
     }
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ catchUp: expect.anything() }));
+  });
+
+  it('does not ask for a retry when the same request would fail again', async () => {
+    const original = process.env.PG_HOST;
+    delete process.env.PG_HOST;
+    AgentSendFreshness.recordCatchUp.mockRejectedValueOnce(new TypeError('Cannot read properties of undefined'));
+    const res = response();
+    try { await handler(req, res); } finally {
+      if (original === undefined) delete process.env.PG_HOST;
+      else process.env.PG_HOST = original;
+    }
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Failed to catch up on pod history' });
   });
 
   it('refuses a scoped token whose canonical agent cannot view the pod, before reading or advancing', async () => {

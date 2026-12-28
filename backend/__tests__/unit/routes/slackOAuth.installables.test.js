@@ -525,7 +525,7 @@ describe('Slack installable OAuth routes', () => {
         },
         $unset: { 'config.chatId': '' },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
   });
 

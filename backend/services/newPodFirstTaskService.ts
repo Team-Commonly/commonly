@@ -95,7 +95,7 @@ export const proposeNewPodFirstTask = async ({
     _id: podId,
     createdBy: userId,
     'firstTaskOnboarding.stage': 'awaiting-input',
-  }, { $set: { 'firstTaskOnboarding.stage': 'proposing' } }, { new: false }).lean();
+  }, { $set: { 'firstTaskOnboarding.stage': 'proposing' } }, { returnDocument: 'before' }).lean();
   if (!pod) return false;
 
   const onboarding = pod.firstTaskOnboarding as FirstTaskOnboarding;

@@ -88,10 +88,9 @@ MessageSchema.index(
   { partialFilterExpression: { pgFallback: true } },
 );
 
-MessageSchema.pre('save', function rememberWhetherThisIsANewPost(next) {
+MessageSchema.pre('save', function rememberWhetherThisIsANewPost() {
   (this as any).$locals.wasNewPost = this.isNew;
   if (this.isNew) this.freshnessPending = true;
-  next();
 });
 
 MessageSchema.post('save', async (doc) => {

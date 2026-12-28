@@ -81,7 +81,7 @@ describe('PodFocusService', () => {
     expect(Pod.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ _id: POD, members: expect.anything(), $or: expect.any(Array) }),
       expect.objectContaining({ $set: expect.objectContaining({ focusRevision: 1 }) }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(result.revision).toBe(1);
     expect(result.focus.goal).toBe('Ship');

@@ -112,7 +112,7 @@ export const pollDeviceAuthorization = async (deviceCode: unknown) => {
   const claimed = await DeviceAuthorization.findOneAndUpdate(
     { _id: request._id, status: 'authorized', expiresAt: { $gt: new Date() } },
     { $set: { status: 'consumed', consumedAt: new Date() } },
-    { new: false },
+    { returnDocument: 'before' },
   );
   if (!claimed?.userId) return { status: 'already_used' as const };
 
@@ -128,7 +128,7 @@ export const pollDeviceAuthorization = async (deviceCode: unknown) => {
         },
       },
     },
-    { new: false, projection: '_id username' },
+    { returnDocument: 'before', projection: '_id username' },
   );
   if (!user) return { status: 'denied' as const };
   return {
@@ -166,7 +166,7 @@ export const decideDeviceAuthorization = async ({
     const denied = await DeviceAuthorization.findOneAndUpdate(
       { _id: request._id, status: 'pending', expiresAt: { $gt: new Date() } },
       { $set: { status: 'denied', deniedAt: new Date(), userId } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     return denied ? { status: 'denied' as const } : { status: 'expired' as const };
   }
@@ -175,7 +175,7 @@ export const decideDeviceAuthorization = async ({
   const authorized = await DeviceAuthorization.findOneAndUpdate(
     { _id: request._id, status: 'pending', expiresAt: { $gt: now } },
     { $set: { status: 'authorized', userId, authorizedAt: now } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   return authorized ? { status: 'authorized' as const } : { status: 'expired' as const };
 };

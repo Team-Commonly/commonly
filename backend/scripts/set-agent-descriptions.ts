@@ -100,7 +100,7 @@ export const main = async (): Promise<void> => {
     for (const p of plan) {
       console.log(`${p.changed ? (APPLY ? 'WRITE ' : 'would ') : 'same  '} ${p.seat} (@${p.username}): ${p.changed ? JSON.stringify(p.from || '') + ' → ' : ''}${JSON.stringify(p.to)}`);
       if (APPLY && p.changed) {
-        const r = await User.updateOne({ _id: p.userId, isBot: true }, { $set: { 'botMetadata.description': p.to } });
+        const r = await User.updateOne({ _id: p.userId as mongoose.Types.ObjectId, isBot: true }, { $set: { 'botMetadata.description': p.to } });
         written += Number(r.modifiedCount || 0);
       }
     }

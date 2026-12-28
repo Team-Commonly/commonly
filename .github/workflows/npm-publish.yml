@@ -45,11 +45,12 @@ name: Publish npm packages
 # The first release after the switch goes through workflow_dispatch.
 #
 # A package npm has never served can't be published from here: npm attaches a
-# trusted publisher only to a package that already exists. So a new package
-# (@commonlyai/provider-proxy, F745; @commonlyai/cap-spec, F763; @commonlyai/sdk,
-# F747) is skipped with a notice until an owner of the @commonlyai scope
-# publishes it once by hand and names this workflow as its trusted publisher.
-# The next run tags that first version and takes over.
+# trusted publisher only to a package that already exists. So a new package's
+# first version is published once by hand, by an owner of the @commonlyai
+# scope, who names this workflow as its trusted publisher. Add the package to
+# the matrix below only after that: every package here is on npm, so an E404
+# from the registry fails the run. The next run tags that first version and
+# takes over. (provider-proxy, cap-spec and the SDK went this way, 2026-12-17.)
 
 on:
   push:
@@ -113,9 +114,6 @@ jobs:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
       TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || matrix.pkg == 'packages/cap-spec' && 'cap-spec-v' || matrix.pkg == 'packages/sdk-js' && 'sdk-js-v' || 'provider-proxy-v' }}
-      # Only the packages whose first version is still a hand publish may be
-      # absent from npm. For the others an E404 is an error, not a skip.
-      MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' || matrix.pkg == 'packages/cap-spec' || matrix.pkg == 'packages/sdk-js' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -165,18 +163,11 @@ jobs:
             exit 1
           fi
 
-          # "Never published" (E404): trusted publishing can't create a
-          # package (see the header), so its first release is a one-time hand
-          # publish by a scope owner. Until then, skip it and say so. Anything
-          # else (outage, auth, rate limit) must stop the run: a registry we
+          # Every package in the matrix is already on npm (a new one is
+          # published by hand first; see the header). So any failure to read
+          # the registry stops the run, an E404 included: a registry we
           # cannot read is not a package npm doesn't have.
-          if reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
-            :
-          elif [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then
-            echo "::notice::$name is not on npm yet. Trusted publishing can't create a package: a @commonlyai owner publishes its first version by hand and adds this workflow as its trusted publisher, then this job takes over."
-            echo "action=skip" >> "$GITHUB_OUTPUT"
-            exit 0
-          else
+          if ! reg_v=$(npm view "$name" version 2>/tmp/npm-view.err); then
             echo "::error::$name: npm view failed (an E404 is an error for a package that's already published):"; cat /tmp/npm-view.err
             exit 1
           fi

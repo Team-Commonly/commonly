@@ -38,7 +38,7 @@ router.get('/unsubscribe/:token', unsubscribeRateLimit, async (req: any, res: an
     const user = await User.findOneAndUpdate(
       { digestUnsubscribeToken: safeToken },
       { $set: { 'emailPreferences.dailyDigest': false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!user) return res.status(404).send('Unsubscribe link not found');
 
@@ -56,7 +56,7 @@ router.get('/unsubscribe/needs-you/:token', unsubscribeRateLimit, async (req: an
     const user = await User.findOneAndUpdate(
       { digestUnsubscribeToken: token },
       { $set: { 'emailPreferences.needsYou': false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!user) return res.status(404).send('Unsubscribe link not found');
     return res.status(200).type('html').send(confirmationPage

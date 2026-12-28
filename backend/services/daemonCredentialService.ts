@@ -10,11 +10,11 @@ const { hash, randomSecret } = require('../utils/secret') as {
   randomSecret: (bytes: number) => string;
 };
 
-export const DAEMON_SCOPES = [
+export const DAEMON_SCOPES: string[] = [
   'machine:heartbeat',
   'machine:read',
   'agents:adopt',
-] as const;
+];
 
 // D4: forgotten-machine credentials are long lived, not permanent.
 const DAEMON_CREDENTIAL_LIFETIME_MS = 365 * 24 * 60 * 60 * 1000;

@@ -35,8 +35,10 @@ listed again.
    (tell 2). *Exception:* none.
 3. **Frosted glass.** `backdrop-filter: blur` on cards or chrome is the
    default "premium" move.
-   *Check:* `backdrop-filter` other than `none` (tell 3).
-   *Exception:* the landing sticky header, `.v2-landing__bar` (marketing).
+   *Check:* `backdrop-filter` other than `none` in any sheet, or
+   `backdropFilter` in any source (tell 3). *Exception:* none. The landing
+   sticky header, `.v2-landing__bar`, was the last one, and since 2026-12-15 it
+   is solid `var(--v2-bg)` like the agent profile header.
 4. **Decorative gradients.** Blobs, aurora, and two-hue fades in chrome.
    *Check:* radial and conic gradients are banned outright. A linear gradient
    must be a d215 key, meaning the `-a`/`-b` pair of one token family
@@ -104,7 +106,7 @@ any live app surface. It found one chromatic glow, the logo key, which is drawn.
 | 1 | Side rail | `agents/v2-persona-catalog.css` `.v2-pcat__sample-reply` | `border-left: 2px solid var(--v2-accent)`; no import of the sheet anywhere in `frontend/src` | real (dead CSS, outside the old guard's file list) | sheet deleted |
 | 1 | Side rail | chat quote rails | `--v2-border`, 2–3px; live census: neutral greys only | acceptable | none |
 | 2 | Gradient text | none | 0 rules; 0 live elements | clean | guard |
-| 3 | Frosted glass | `landing/v2-landing.css:87` | the marketing sticky header only | acceptable | guard |
+| 3 | Frosted glass | `landing/v2-landing.css:87` | the marketing sticky header only | acceptable | guard; removed 2026-12-15, so the guard's exception list is empty |
 | 4 | Gradients | 30+ key rules | all d215 a/b key pairs; 4 named masks, track and hatch | acceptable | guard |
 | 5 | Glow | `v2.css` `.v2-rail__brand-icon`, `primitives.css` `.v2p-b-c` | artboard values (`d215/index.html:167`, `:226`) | acceptable | guard |
 | 5 | Focus halo | `v2.css` `.v2-activity__compose:focus-within` | hard-coded `rgba(29,63,209,.10)` 4px, not `--v2-focus-ring`; on the dark ground it is all but invisible (`rgb(138,162,255)` 4px ring with the token, measured on a local build) | real | fixed by the Activity build: the open composer's ring is `var(--v2-focus-ring)` (`components/V2ActivityPage.css`) |

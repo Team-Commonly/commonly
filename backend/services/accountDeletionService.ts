@@ -1,10 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
+import { Types } from 'mongoose';
 import SchedulerHeartbeatLease from '../models/SchedulerHeartbeatLease';
 import User, { IUser } from '../models/User';
 import AccountDeletion from '../models/AccountDeletion';
 import File from '../models/File';
-import Pod from '../models/Pod';
+import Pod, { PodType } from '../models/Pod';
 import DeviceAuthorization from '../models/DeviceAuthorization';
 import OAuthLoginState from '../models/OAuthLoginState';
 import AgentCredential from '../models/AgentCredential';
@@ -121,7 +122,7 @@ const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<voi
   // Settled by the race below, or after it once the round's bound runs out.
   outOfTime.catch(() => {});
   const offer = async () => {
-    if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } })) {
+    if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } })) {
       console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
       return;
     }
@@ -151,8 +152,8 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await Machine.deleteMany({ ownerUserId: userId });
   // DM membership is historical: removing one side would break strict 1:1.
   // The deleted account cannot authenticate; its owned runtimes pause below.
-  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } }).select('_id').lean();
-  await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } },
+  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } }).select('_id').lean();
+  await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } },
     { $pull: { members: userId } });
   // F675: as on a leave, a pending card that waited on them now waits on
   // someone else, who gets a Needs-you row. Never throws, emails nobody.
@@ -410,7 +411,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
     await SchedulerHeartbeatLease.findOneAndUpdate(
       { _id: SWEEP_LEASE_ID, expiresAt: { $lte: now } },
       { $set: { ownerId, expiresAt: new Date(now.getTime() + SWEEP_LEASE_MS) } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   } catch (error) {
     if ((error as { code?: number }).code === 11000) return;
@@ -561,10 +562,10 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         bound.done.then(() => ({ spent: true })),
       ]);
     };
-    let offerOrder: Array<{ _id: unknown }> = receipts;
+    let offerOrder: Array<{ _id: Types.ObjectId }> = receipts;
     try {
       const read = await beforeSpent(AccountDeletion.find({ _id: { $in: receipts.map((receipt) => receipt._id) } })
-        .sort({ podOffersTriedAt: 1, _id: 1 }).select('_id').lean().exec() as Promise<Array<{ _id: unknown }>>);
+        .sort({ podOffersTriedAt: 1, _id: 1 }).select('_id').lean().exec() as Promise<Array<{ _id: Types.ObjectId }>>);
       offerOrder = read.spent ? [] : read.value || receipts;
     } catch (error) {
       console.error('[account-deletion] reading the pod offer order failed; this round offers in cleanup order:',

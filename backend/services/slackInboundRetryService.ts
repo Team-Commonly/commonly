@@ -308,7 +308,7 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
     const row = await WebhookDelivery.findOneAndUpdate(
       { provider: PROVIDER, 'relayRetry.nextAttemptAt': { $lte: new Date(now) } },
       { $set: { 'relayRetry.nextAttemptAt': lease } },
-      { new: true, sort: { 'relayRetry.nextAttemptAt': 1 } },
+      { returnDocument: 'after', sort: { 'relayRetry.nextAttemptAt': 1 } },
     ).lean();
     if (!row) break;
     const retry = row.relayRetry || {};
@@ -343,7 +343,7 @@ export const sweepSlackInboundRetries = async (clock: () => number = Date.now) =
     const row = await WebhookDelivery.findOneAndUpdate(
       { provider: PROVIDER, 'noticeRetry.nextAttemptAt': { $lte: new Date(now) } },
       { $set: { 'noticeRetry.nextAttemptAt': lease } },
-      { new: true, sort: { 'noticeRetry.nextAttemptAt': 1 } },
+      { returnDocument: 'after', sort: { 'noticeRetry.nextAttemptAt': 1 } },
     ).lean();
     if (!row) break;
     const notice = row.noticeRetry || {};

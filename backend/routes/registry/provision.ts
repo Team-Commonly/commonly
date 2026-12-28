@@ -37,6 +37,7 @@ const {
   issueUserTokenForInstallation,
   MintAuthorityLost,
 } = require('./tokens');
+const { UNKNOWN_TOKEN_SCOPES, tokenScopesFor } = require('../../services/agentTokenScopes');
 const { hash: hashToken } = require('../../utils/secret');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
@@ -87,6 +88,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    if (includeUserToken && !tokenScopesFor(scopes)) return res.status(400).json(UNKNOWN_TOKEN_SCOPES);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
     if (resolvedType === 'commonly-bot') {

@@ -142,13 +142,15 @@ const upsertEncrypted = async (
     return await ConnectorSecret.findOneAndUpdate(
       filter,
       update,
-      { new: true, upsert: true, setDefaultsOnInsert: true },
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
     ) as IConnectorSecret;
   } catch (error) {
     // Concurrent OAuth callbacks may race the first upsert. The unique
     // (integrationId, kind) key makes the loser retry as an ordinary update.
     if ((error as { code?: number }).code !== 11000) throw error;
-    const retried = await ConnectorSecret.findOneAndUpdate(filter, update, { new: true }) as IConnectorSecret | null;
+    const retried = await ConnectorSecret.findOneAndUpdate(
+      filter, update, { returnDocument: 'after' },
+    ) as IConnectorSecret | null;
     if (!retried) throw new ConnectorSecretStaleWrite();
     return retried;
   }

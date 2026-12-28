@@ -46,10 +46,10 @@ const isDuplicateKey = (err: unknown): boolean => (err as { code?: number })?.co
 
 // Validate first: $setOnInsert skips mongoose's update validators, and an
 // invalid row would otherwise land as written.
-const buildInsert = (row: Obj): Obj => {
+const buildInsert = async (row: Obj): Promise<Obj> => {
   const mapped = registryToInstallable(row);
-  const invalid = new Installable(mapped).validateSync();
-  if (invalid) throw invalid;
+  // Throws the ValidationError for an invalid row.
+  await new Installable(mapped).validate();
   return mapped;
 };
 
@@ -120,7 +120,7 @@ export async function sweepRegistryDrift(
         if ((existing.stats?.totalInstalls || 0) !== (row.stats?.installs || 0)) result.mismatches.stats += 1;
         continue;
       }
-      const mapped = buildInsert(row);
+      const mapped = await buildInsert(row);
       if (dryRun) {
         result.inserted += 1;
         continue;
@@ -145,7 +145,7 @@ export async function sweepRegistryDrift(
 export async function mirrorRegistryRow(row: Obj | null | undefined, site: string): Promise<void> {
   if (!row || !registryKeyOf(row)) return;
   try {
-    await insertIfMissing(buildInsert(row), row);
+    await insertIfMissing(await buildInsert(row), row);
   } catch (err) {
     console.warn(`[installable-mirror] ${site} ${row.agentName}: ${(err as Error)?.message || err}`);
   }

@@ -15,6 +15,11 @@
  * are multi-installer by design and stay installable; a per-owner identity for
  * them is #609's follow-up. A self-serve name someone else already holds is the
  * #609 guard's refusal.
+ *
+ * Self-serve is judged on the runtime the install runs on
+ * (storedRuntimeType in routes/registry/install.ts), not the one the request
+ * names: a request that names none gets the agent type's runtime, and
+ * claude-code's runs on the person's machine.
  */
 
 interface ReservedNameRefusal {

@@ -79,7 +79,7 @@ describe('User Controller', () => {
       expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
         'u1',
         { $set: { profilePicture: '/api/uploads/newpic.png' } },
-        { new: true },
+        { returnDocument: 'after' },
       );
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
         _id: 'u1',
@@ -134,7 +134,7 @@ describe('User Controller', () => {
       expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
         'u1',
         { $set: { displayName: 'Lily Shen' } },
-        { new: true },
+        { returnDocument: 'after' },
       );
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
         displayName: 'Lily Shen', email: 'lily@example.com',
@@ -178,7 +178,7 @@ describe('User Controller', () => {
       expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
         'u1',
         { $set: { displayName: 'Lily' } },
-        { new: true },
+        { returnDocument: 'after' },
       );
     });
 

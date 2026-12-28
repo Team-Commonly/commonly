@@ -1,7 +1,7 @@
 /**
  * Agent Environment resolver — ADR-008 Phase 1.
  *
- * An environment.yaml/.json file is the user-authored, driver-neutral spec for
+ * An environment.json file is the user-authored, driver-neutral spec for
  * how an agent's runtime should be shaped: workspace path, sandbox mode, the
  * Claude skills to mount, the MCP servers to expose. This module is the
  * adapter-facing read-side: parse, validate, and realize the workspace +

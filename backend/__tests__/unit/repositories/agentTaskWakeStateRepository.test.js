@@ -95,7 +95,7 @@ describe('task wake state repository (ADR-034 step 2)', () => {
       expect(findOneAndUpdate).toHaveBeenCalledWith({
         _id: KEY,
         $or: [{ lastWakeAt: { $lte: new Date(NOW.getTime() - INTERVAL) } }, { lastWakeAt: null }],
-      }, { $set: { lastWakeAt: NOW } }, { upsert: true, new: true });
+      }, { $set: { lastWakeAt: NOW } }, { upsert: true, returnDocument: 'after' });
       expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
 
       // A held slot: the upsert's duplicate _id is the loser, answered as false.

@@ -286,7 +286,7 @@ const claimInstallation = async (
           },
         },
       ],
-      { new: true, upsert: true },
+      { returnDocument: 'after', upsert: true, updatePipeline: true },
     ) as IInstallableInstallation;
 
     return {
@@ -368,7 +368,7 @@ const markProjectionFailure = async (
         components,
       },
     },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   throwIfLockLost(failed);
 };
@@ -402,7 +402,7 @@ const projectComponents = async (
   const projected = await InstallableInstallation.findOneAndUpdate(
     { _id: installation._id, status: 'installing', claimId },
     { $set: { components } },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   return throwIfLockLost(projected);
 };
@@ -415,7 +415,7 @@ const transitionToActivating = async (
   const activating = await InstallableInstallation.findOneAndUpdate(
     { _id: installation._id, status: 'installing', claimId },
     { $set: { status: 'activating', claimedAt: new Date() } },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   return throwIfLockLost(activating);
 };
@@ -431,7 +431,7 @@ const renewActivationLease = async (
   const renewed = await InstallableInstallation.findOneAndUpdate(
     { _id: installation._id, status: 'activating', claimId },
     { $set: { claimedAt: new Date() } },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   return throwIfLockLost(renewed);
 };
@@ -481,7 +481,7 @@ const activateIntegration = async (
         'config.connectCodeExpiresAt': minted.connectCodeExpiresAt,
       },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (activated) return activated;
 
@@ -512,7 +512,7 @@ const finishActivation = async (
   const completed = await InstallableInstallation.findOneAndUpdate(
     { _id: installation._id, status: 'activating', claimId },
     { $set: { status: 'active', errorMessage: null } },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   return throwIfLockLost(completed);
 };
@@ -578,7 +578,7 @@ const finishUninstall = async (
   const uninstalled = await InstallableInstallation.findOneAndUpdate(
     { _id: installation._id, status: 'uninstalling', claimId },
     { $set: { status: 'uninstalled', errorMessage: null } },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   return throwIfLockLost(uninstalled);
 };
@@ -675,7 +675,7 @@ const claimUninstall = async (
         errorMessage: null,
       },
     },
-    { new: true },
+    { returnDocument: 'after' },
   ) as IInstallableInstallation | null;
   if (claimed) return { installation: claimed, ownsClaim: true };
 

@@ -21,12 +21,12 @@
 
 /* eslint-disable no-console */
 import mongoose from 'mongoose';
-import ApprovalAction from '../models/ApprovalAction';
+import ApprovalAction, { type ApprovalStatus } from '../models/ApprovalAction';
 import { MAX_EXPIRY_RETRIES } from '../services/approvalActionService';
 
 const CAPPED = {
-  status: { $in: ['expired', 'resolved'] },
-  actionType: 'tool_call',
+  status: { $in: ['expired', 'resolved'] as ApprovalStatus[] },
+  actionType: 'tool_call' as const,
   expirySideEffectsDoneAt: null,
   expiryRetryCount: { $gte: MAX_EXPIRY_RETRIES },
 };
@@ -44,7 +44,7 @@ export const listCappedExpiries = async (): Promise<CappedExpiry[]> => {
   const rows = await ApprovalAction.find(CAPPED)
     .select('_id podId agentName resolvedAt expiryRetryClaimedAt expiryRetryCount')
     .sort({ resolvedAt: 1 })
-    .lean() as Array<Record<string, unknown>>;
+    .lean<Array<Record<string, unknown>>>();
   return rows.map((row) => ({
     approvalId: String(row._id),
     podId: String(row.podId),
