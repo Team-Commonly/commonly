@@ -5,7 +5,7 @@
 // a run except the thinking.
 //
 // Script: {patch (null when restarted), question, servers: {name: {command, args, env}},
-//          before: [{server, tool, args}], after: [...], commands: [[cmd, ...args]]}
+//          before: [{server, tool, args, tries}], after: [...], commands: [[cmd, ...args]]}
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -52,12 +52,26 @@ async function openServer({ command, args, env }) {
 
 const servers = {};
 async function callTools(calls = []) {
-  for (const { server, tool, args } of calls) {
+  for (const { server, tool, args, tries = 1 } of calls) {
     servers[server] ??= await openServer(script.servers[server]);
-    const result = await servers[server].request('tools/call', { name: tool, arguments: args });
+    let result = await servers[server].request('tools/call', { name: tool, arguments: args });
+    for (let left = tries - 1; result.isError && left > 0; left -= 1) {
+      await new Promise((done) => { setTimeout(done, RETRY_MS); });
+      result = await servers[server].request('tools/call', { name: tool, arguments: args });
+    }
     const text = (result.content || []).map((c) => c.text || '').join('\n');
     if (result.isError) throw new Error(`${server}/${tool} failed: ${text.slice(0, 600)}`);
     say({ called: `${server}/${tool}`, answer: text.slice(0, 300) });
+  }
+}
+
+// Half of a change rarely passes the tests alone, so each agent puts its half on
+// main at once, as the prompt asks, and the hook then waits for the whole.
+function shareEarly() {
+  for (let left = 5; ; left -= 1) {
+    run('git', ['pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main']);
+    if (spawnSync('git', ['push', '-q', 'origin', 'HEAD:main'], { cwd: REPO }).status === 0) return;
+    if (left === 0) throw new Error('main kept moving');
   }
 }
 
@@ -69,7 +83,6 @@ async function finish() {
     if (hook.status !== 0) throw new Error(`the landing hook broke: ${hook.stderr.slice(-600)}`);
     if (!hook.stdout) return;
     say({ held_back: JSON.parse(hook.stdout).reason.split('\n')[0] });
-    run('git', ['fetch', '-q', 'origin', 'main']);
     if (run('git', ['rev-list', 'HEAD..origin/main']).trim()) run('git', ['merge', '-q', '--no-edit', 'origin/main']);
     else await new Promise((done) => { setTimeout(done, RETRY_MS); });
   }
@@ -82,6 +95,7 @@ try {
   if (script.patch) {
     run('git', ['apply', '--index', '--whitespace=nowarn', '-'], script.patch);
     run('git', ['commit', '-q', '-m', 'Scripted change']);
+    shareEarly();
   }
   await callTools(script.after);
   await finish();

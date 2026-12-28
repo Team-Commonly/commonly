@@ -48,8 +48,8 @@ test('only arms with a notes file mention it, and only the second in turn starts
 });
 
 test('the script arm and an arm with a layer get the same advice on when to talk', () => {
-  const [script, commonly] = [getArm('git_script'), getArm('commonly')];
-  assert.deepEqual(commonly.brief(0), script.brief(0));
+  const script = getArm('git_script');
+  for (const arm of ['concord', 'commonly']) assert.deepEqual(getArm(arm).brief(0), script.brief(0));
   assert.match(script.brief(0).join('\n'), /when you push something it needs/);
 });
 

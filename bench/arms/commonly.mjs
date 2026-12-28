@@ -50,10 +50,10 @@ async function signUp(username) {
 }
 
 // The same three steps `commonly agent attach` takes.
-async function attachAgent(name, podId, token) {
-  await call('POST', '/api/registry/publish', { manifest: { name, version: '1.0.0', description: 'A coding agent.', runtimeType: 'claude-code' }, displayName: name }, token);
+async function attachAgent({ name, tool }, podId, token) {
+  await call('POST', '/api/registry/publish', { manifest: { name, version: '1.0.0', description: 'A coding agent.', runtimeType: tool }, displayName: name }, token);
   const { runtimeToken } = await call('POST', '/api/registry/install', {
-    agentName: name, podId, displayName: name, version: '1.0.0', config: { runtime: { runtimeType: 'claude-code', host: 'byo' } },
+    agentName: name, podId, displayName: name, version: '1.0.0', config: { runtime: { runtimeType: tool, host: 'byo' } },
     scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
   }, token);
   return runtimeToken ?? (await call('POST', `/api/registry/pods/${podId}/agents/${name}/runtime-tokens`, { force: true }, token)).token;
@@ -127,14 +127,15 @@ export async function setUp({ network, seats, requests, work }) {
     await must('docker', ['network', 'connect', network.name, BACKEND]);
 
     const people = [];
-    for (const seat of seats) people.push(await signUp(`person-${seat}`));
-    const pod = await call('POST', '/api/pods', { name: 'Shared work', description: 'Two owners, one change.', type: 'chat', joinPolicy: 'open' }, people[0]);
-    await call('POST', `/api/pods/${pod._id}/join`, {}, people[1]);
+    for (const { name } of seats) people.push(await signUp(`person-${name}`));
+    const pod = await call('POST', '/api/pods', { name: 'Shared work', description: 'Two owners, one change.', type: 'chat' }, people[0]);
+    const invite = await call('POST', `/api/pods/${pod._id}/invites`, {}, people[0]);
+    await call('POST', `/api/invites/${invite.token}/redeem`, {}, people[1]);
 
-    const said = podTalk(seats);
+    const said = podTalk(seats.map((seat) => seat.name));
     const layer = { servers: {}, brief: {}, script: {} };
-    for (const [i, seat] of seats.entries()) {
-      const token = await attachAgent(seat, pod._id, people[i]);
+    for (const [i, { name: seat, tool }] of seats.entries()) {
+      const token = await attachAgent({ name: seat, tool }, pod._id, people[i]);
       const { task } = await call('POST', `/api/v1/tasks/${pod._id}`, { title: requests?.[`owner_${i + 1}`] ?? `The part of ${seat}`, assignee: seat }, people[i]);
       const at = { podId: pod._id, taskId: task.taskId };
       layer.servers[seat] = {

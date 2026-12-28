@@ -7,7 +7,9 @@ import { spawnSync } from 'node:child_process';
 const REPO = process.env.BENCH_REPO || '/app';
 const AUTHOR = process.env.BENCH_AGENT || 'agent';
 const REMOTE_REF = 'refs/heads/notes';
-const LOCAL_REF = 'refs/bench/notes';
+// Refs under this name belong to one worktree, so agents that share a repository
+// don't overwrite each other's copy.
+const LOCAL_REF = 'refs/worktree/notes';
 const TRIES = 10;
 
 function git(args, { input, mayFail = false } = {}) {

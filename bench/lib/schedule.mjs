@@ -12,18 +12,18 @@
 //   start(seat, news)  runs one turn; news is null the first time
 //   newsFor(seat)      everything new for a stopped seat, each thing only once
 //   handIn(seat)       puts a stopped seat's work on main
-//   outOfTime()        true once the run's time is up
+//   isOver()        true once the run's time is up
 export const MAX_RESTARTS = 2;
 
 const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
-export async function workTogether(seats, { start, newsFor, handIn, outOfTime, pollMs = 2000 }) {
+export async function workTogether(seats, { start, newsFor, handIn, isOver, pollMs = 2000 }) {
   const running = new Map();
   const go = (seat, news) => running.set(seat, start(seat, news).finally(() => running.delete(seat)));
   for (const seat of seats) go(seat, null);
   for (;;) {
     await Promise.race([...running.values(), pause(pollMs)]);
-    if (outOfTime()) {
+    if (isOver()) {
       await Promise.all(running.values());
       return;
     }
@@ -45,10 +45,10 @@ export async function workTogether(seats, { start, newsFor, handIn, outOfTime, p
   for (const seat of seats) await handIn(seat);
 }
 
-export async function workInTurn(seats, { start, handIn, outOfTime }) {
+export async function workInTurn(seats, { start, handIn, isOver }) {
   for (const seat of seats) {
     await start(seat, null);
-    if (outOfTime()) return;
+    if (isOver()) return;
     await handIn(seat);
   }
 }

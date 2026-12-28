@@ -35,8 +35,13 @@ export async function openNetwork(name) {
   return { name, close: () => sh('docker', ['network', 'rm', name]) };
 }
 
-export async function openBox({ name, image, network, mounts = [], env = {}, cpus = 2, memoryMb = 6144 }) {
+// A named volume, made by the first box that mounts it.
+export const openDisk = (name) => ({ name, close: () => sh('docker', ['volume', 'rm', '-f', name]) });
+
+// processesOf names a box whose processes this one shares.
+export async function openBox({ name, image, network, mounts = [], env = {}, processesOf = null, cpus = 2, memoryMb = 6144 }) {
   const flags = [
+    ...(processesOf ? ['--pid', `container:${processesOf}`] : []),
     ...mounts.flatMap((m) => ['-v', m]),
     ...Object.entries(env).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
   ];
@@ -89,19 +94,21 @@ export function gatherTools(dir, files) {
 }
 
 // One agent's checkout: a repository that holds the base commit and nothing
-// older, then the task's own setup.
-export async function openWorkspace(task, { image, network, remote, name, box: boxName, tools, folder, mounts = [], env = {}, commands }) {
+// older, then the task's own setup. With a shared disk, the checkout is a
+// worktree of the one repository on it. commands maps a name to the script it runs.
+export async function openWorkspace(task, { image, network, remote, name, box: boxName, tools, folder, disk = null, processesOf, mounts = [], env = {}, commands }) {
   const box = await openBox({
     name: boxName,
     image,
     network,
-    mounts: [`${tools}:/bench/bin:ro`, `${NODE_HOME}:/bench/node:ro`, `${folder}:/bench/${name}`, ...mounts],
+    processesOf,
+    mounts: [`${tools}:/bench/bin:ro`, `${NODE_HOME}:/bench/node:ro`, `${folder}:/bench/${name}`, ...(disk ? [`${disk.name}:/shared`] : []), ...mounts],
     env: { BENCH_AGENT: name, BENCH_MAILBOX: `/bench/${name}/mail`, BENCH_HOOK_CONFIG: `/bench/${name}/hook.json`, ...env },
   });
   if (task.test_setup !== null) await box.mustExec(task.test_setup, { timeoutMs: 600_000 });
-  await box.mustExec('bash -s "$@"', { args: ['agent', remote.url, name], input: START_REPO });
-  for (const command of commands) {
-    await box.mustExec('printf \'#!/bin/sh\\nexec /bench/node/bin/node /bench/bin/%s.mjs "$@"\\n\' "$1" > "/usr/local/bin/$1" && chmod +x "/usr/local/bin/$1"', { args: [command] });
+  await box.mustExec('bash -s "$@"', { args: ['agent', remote.url, name, ...(disk ? ['/shared/repo'] : [])], input: START_REPO });
+  for (const [command, script] of Object.entries(commands)) {
+    await box.mustExec('printf \'#!/bin/sh\\nexec /bench/node/bin/node %s "$@"\\n\' "$2" > "/usr/local/bin/$1" && chmod +x "/usr/local/bin/$1"', { args: [command, script] });
   }
   // Files the image or the setup changed would keep an agent from ever
   // finishing, because the landing hook wants a clean checkout.

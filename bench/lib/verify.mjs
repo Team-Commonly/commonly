@@ -22,7 +22,7 @@ export async function checkTestCommand(task, image, work) {
     const remote = await openRemote(task, { image, network, name: `${id}-remote` });
     opened.push(remote);
     const box = await openWorkspace(task, {
-      image, network, remote, name: 'owner-1', box: `${id}-owner-1`, tools: gatherTools(join(work, 'bin'), []), folder: makeDir(join(work, 'owner-1')), commands: [],
+      image, network, remote, name: 'owner-1', box: `${id}-owner-1`, tools: gatherTools(join(work, 'bin'), []), folder: makeDir(join(work, 'owner-1')), commands: {},
     });
     opened.push(box);
     const run = await box.exec(task.test_cmd, { timeoutMs: 3_600_000 });

@@ -1,0 +1,30 @@
+{
+  "as_of": "2026-12-28",
+  "unit": "US dollars per million tokens, list price, standard speed",
+  "sources": [
+    "https://platform.claude.com/docs/en/about-claude/pricing",
+    "https://platform.claude.com/docs/en/about-claude/models/overview",
+    "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+  ],
+  "models": {
+    "claude-opus-5-6": {
+      "provider": "anthropic", "context": 1000000, "max_output": 128000,
+      "fresh": 4, "cached": 0.2, "write": 5, "write_long": 8, "output": 20
+    },
+    "claude-sonnet-5-6": {
+      "provider": "anthropic", "context": 1000000, "max_output": 128000,
+      "fresh": 2, "cached": 0.1, "write": 2.5, "write_long": 4, "output": 10
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic", "context": 1000000, "max_output": 128000,
+      "fresh": 0.1, "cached": 0.01, "write": 0.125, "write_long": 0.2, "output": 0.5,
+      "long_prompt": { "above": 100000, "fresh": 0.5, "cached": 0.05, "write": 0.625, "write_long": 1, "output": 2.5 }
+    },
+    "gpt-6.2-sol": {
+      "provider": "openai", "context": 1050000, "max_output": 128000,
+      "fresh": 2, "cached": 0.1, "write": 2.5, "write_long": 5, "output": 10,
+      "long_prompt": { "above": 272000, "fresh": 4, "cached": 0.2, "write": 5, "write_long": 10, "output": 15 }
+    }
+  }
+}

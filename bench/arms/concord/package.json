@@ -1,0 +1,8 @@
+{
+  "name": "bench-concord",
+  "private": true,
+  "description": "Pins the Concord version the benchmark runs. Never installed outside a test container or a clean CI machine.",
+  "dependencies": {
+    "@concord-ai/concord-mcp": "0.29.1"
+  }
+}

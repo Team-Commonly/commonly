@@ -40,6 +40,16 @@ function block(why, reason) {
   process.stdout.write(`${JSON.stringify({ decision: 'block', reason })}\n`);
 }
 
+// Two agents that share one repository can move its copy of origin/main at the
+// same moment. Git refuses one of them, and the next try works.
+function fetchMain() {
+  for (let left = 4; ; left -= 1) {
+    const fetched = git('fetch', '--quiet', 'origin', 'main');
+    if (fetched.ok || left === 0) return fetched;
+    spawnSync('sleep', ['1']);
+  }
+}
+
 const mergeFirst = () => {
   const commits = git('log', '--oneline', '--max-count=20', 'HEAD..origin/main').out;
   block('behind', `main has work you don't have yet:\n${commits}\nRun "git merge origin/main", resolve any conflict so that both sides keep working, commit, then finish again.`);
@@ -53,7 +63,7 @@ function land() {
     return block('uncommitted', `These files are not committed:\n${files}\nCommit what belongs to your change and remove the rest, then finish again.`);
   }
 
-  const fetched = git('fetch', '--quiet', 'origin', 'main');
+  const fetched = fetchMain();
   if (!fetched.ok) return record({ result: 'error', why: 'fetch', detail: fetched.err });
   if (!git('merge-base', '--is-ancestor', 'origin/main', 'HEAD').ok) return mergeFirst();
 
@@ -68,7 +78,7 @@ function land() {
   const pushed = git('push', '--quiet', 'origin', 'HEAD:main');
   if (pushed.ok) return record({ result: 'landed', head });
   // Refused because someone else got in while the tests ran, or for real.
-  git('fetch', '--quiet', 'origin', 'main');
+  fetchMain();
   if (!git('merge-base', '--is-ancestor', 'origin/main', 'HEAD').ok) return mergeFirst();
   return record({ result: 'error', why: 'push', detail: pushed.err });
 }

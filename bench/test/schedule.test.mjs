@@ -15,7 +15,7 @@ function world(turn) {
     log,
     hooks: {
       pollMs: 5,
-      outOfTime: () => false,
+      isOver: () => false,
       async start(who, news) {
         log.push(`${who.name} starts${news ? ` with ${news.join('+')}` : ''}`);
         await turn(who, news, inbox);
@@ -73,7 +73,7 @@ test('news from an agent that finishes while the other is being looked at is not
 test('when the time is up nobody restarts or hands in', async () => {
   let up = false;
   const w = world(async (who, news, inbox) => { inbox.a.push('news'); up = true; });
-  await workTogether([seat('a')], { ...w.hooks, outOfTime: () => up });
+  await workTogether([seat('a')], { ...w.hooks, isOver: () => up });
   assert.deepEqual(w.log, ['a starts', 'a stops']);
 });
 

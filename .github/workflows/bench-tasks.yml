@@ -1,0 +1,57 @@
+name: Benchmark tasks
+
+# Proves the benchmark's tasks. Calls no model, holds no key. For each task: its
+# test command passes on the untouched base, its reference solution passes the
+# hidden tests three times, and an empty change fails them.
+
+on:
+  push:
+    branches: [ bench-runner ]
+    paths:
+      - 'bench/pilot/**'
+      - 'bench/lib/grade.mjs'
+      - 'bench/lib/verify.mjs'
+      - '.github/workflows/bench-tasks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-tasks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # The team's own checks share the runner pool.
+      max-parallel: 2
+      matrix:
+        sheet:
+          - abs-module-cache-flags
+          - effect-sse-httpapi-streaming
+          - narwhals-rolling-window-suite
+          - skrub-duration-encoding
+          - nodebb-getobjects-clash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs verify "bench/pilot/$SHEET.json" "$RUNNER_TEMP/verify"
+        env:
+          SHEET: ${{ matrix.sheet }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-${{ matrix.sheet }}
+          path: |
+            ${{ runner.temp }}/verify/verify.json
+            ${{ runner.temp }}/verify/grade-*/log.txt
+            ${{ runner.temp }}/verify/grade-*.json
+          if-no-files-found: ignore
