@@ -86,7 +86,7 @@ class AgentBootstrapService {
               }],
             },
           },
-          { upsert: true, new: true },
+          { upsert: true, returnDocument: 'after' },
         );
         await mirrorRegistryRow(row, 'agent-bootstrap');
         // The upsert also edits an existing row's display fields on every boot.

@@ -18,7 +18,8 @@ interface IActivityReply {
 interface IActivity extends Document {
   type: ActivityType;
   actor: {
-    id?: Types.ObjectId;
+    // System and bot activities store null here.
+    id?: Types.ObjectId | null;
     name?: string;
     type: ActivityActorType;
     verified?: boolean;

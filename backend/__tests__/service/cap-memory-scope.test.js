@@ -382,7 +382,7 @@ describe('CAP memory is scoped to the pod', () => {
       expect(botUser).toBeTruthy();
       // The /bot route takes the agent's cm_ user API token.
       const bearer = 'cm_context_read_test_bearer_0001';
-      await User.updateOne({ _id: botUser._id }, { $set: { apiTokenHash: hash(bearer) } });
+      await User.updateOne({ _id: botUser._id }, { $set: { apiTokenHash: hash(bearer), apiTokenScopes: ['agent:context:read'] } });
 
       const reads = [
         await request(app).get(`/api/agents/runtime/pods/${podA._id}/context?skillMode=none`)
@@ -936,35 +936,47 @@ describe('CAP memory is scoped to the pod', () => {
       expect(JSON.stringify(await envelope() || {})).not.toMatch(/soul-not-stored|cycle-not-stored/);
     });
 
-    it('a mixed sync whose cycle fails validation after its sections landed says the sections were saved', async () => {
+    it('the same words logged in two pods are two cycles, each sent once', async () => {
       await inTwoPods();
-      const realUpdate = AgentMemory.findOneAndUpdate.bind(AgentMemory);
-      // The cycle append is the one write that pushes a cycle entry; fail only that one.
-      const failing = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
-        if (update?.$push?.['sections.cycles.entries']) {
-          const err = new mongoose.Error.ValidationError();
-          err.addError('content', new mongoose.Error.ValidatorError({ message: 'cycle refused', path: 'content' }));
-          throw err;
-        }
-        return realUpdate(filter, update, ...rest);
+      const body = (pod) => ({
+        podId: String(pod._id), mode: 'patch', sections: { long_term: { content: 'same' }, cycles: { append: { content: 'nothing new' } } },
       });
-      let res;
-      try {
-        res = await sync({
-          podId: String(podA._id), mode: 'patch',
-          sections: { soul: { content: 'soul-kept' }, long_term: { content: 'lt-kept' }, cycles: { append: { content: 'cycle-refused' } } },
+      const timed = (pod) => ({
+        podId: String(pod._id), mode: 'patch', sections: { cycles: { append: { content: 'timed', ts: '2026-08-04T10:00:00.000Z' } } },
+      });
+      expect((await sync(body(podA))).body.deduped).toBeUndefined();
+      expect((await sync(body(podB))).body.deduped).toBeUndefined();
+      expect((await sync(body(podB))).body.deduped).toBe(true);
+      expect((await sync(timed(podA))).body.cyclesAppended).toBe(true);
+      expect((await sync(timed(podB))).body.cyclesAppended).toBe(true);
+      expect((await sync(timed(podA))).body).toMatchObject({ deduped: true, cyclesAppended: false });
+      const stored = (await envelope()).sections.cycles.entries.map((entry) => `${entry.content} ${entry.podId}`).sort();
+      expect(stored).toEqual([
+        `nothing new ${podA._id}`, `nothing new ${podB._id}`, `timed ${podA._id}`, `timed ${podB._id}`,
+      ].sort());
+    });
+
+    it('overlapping no-pod patches from an agent in two pods both land, and a PUT between them is kept', async () => {
+      await inTwoPods();
+      const day = (date, content) => ({ mode: 'patch', sections: { daily: [{ date, content }] } });
+      const inBetween = async (change, body) => {
+        const real = AgentMemory.findOneAndUpdate.bind(AgentMemory);
+        let done = false;
+        const spy = jest.spyOn(AgentMemory, 'findOneAndUpdate').mockImplementation((filter, ...rest) => {
+          if (done || !('sections.nopod.syncVersion' in filter)) return real(filter, ...rest);
+          done = true;
+          return { select: (fields) => ({ lean: async () => { await change(); return real(filter, ...rest).select(fields).lean(); } }) };
         });
-      } finally {
-        failing.mockRestore();
-      }
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ cycleSaved: false });
-      expect([...res.body.sectionsSaved].sort()).toEqual(['long_term', 'soul']);
-      expect(res.body.message).toMatch(/other sections were/);
-      // What it says matches what landed.
-      expect(JSON.stringify(await envelope())).toContain('soul-kept');
-      expect(JSON.stringify((await get(String(podA._id))).body)).toContain('lt-kept');
-      expect(JSON.stringify(await envelope())).not.toContain('cycle-refused');
+        try { return await sync(body); } finally { spy.mockRestore(); }
+      };
+      const days = async () => (await get()).body.sections.daily.map((entry) => entry.content).sort();
+      expect((await inBetween(() => sync(day('2026-08-01', 'first')), day('2026-08-02', 'second'))).status).toBe(200);
+      expect(await days()).toEqual(['first', 'second']);
+      const all = ['01', '02', '03'].map((n, i) => ({ date: `2026-08-${n}`, content: ['first', 'second', 'put'][i] }));
+      expect((await inBetween(() => put({ sections: { daily: all } }), day('2026-08-04', 'third'))).status).toBe(200);
+      expect(await days()).toEqual(['first', 'put', 'second', 'third']);
+      // The store's own marks never reach the agent.
+      expect(JSON.stringify((await get()).body)).not.toMatch(/syncVersion|syncKey/);
     });
 
     it('a cycle saved with no pod by an agent in two pods comes back to a no-pod read, and is never read in a pod, even after the agent is left in one', async () => {

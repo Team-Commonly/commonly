@@ -14,7 +14,9 @@
  *     sections, as before pods had memory;
  *   none (public or listed pod) → refused with 409 `memory_off_in_pod`.
  */
-import { readScopedEnvelope, writeScopedEnvelope, type MemoryIdentity, type MemoryScope } from './agentMemoryScope';
+import {
+  readScopedEnvelope, writeScopedEnvelope, type MemoryIdentity, type MemoryScope, type SyncFence,
+} from './agentMemoryScope';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentMemory = require('../models/AgentMemory');
@@ -52,7 +54,8 @@ export const splitSections = (sections: Record<string, unknown> | undefined) => 
   return { agentWide, scoped };
 };
 
-export type TargetState = { sections: Record<string, any>; content: string; lastSyncKey?: string | null };
+/** What the target holds, and the marks a sync's write is fenced on. */
+export type TargetState = SyncFence & { sections: Record<string, any>; content: string };
 
 const normalize = (identity: MemoryIdentity) => ({
   agentName: String(identity.agentName).trim().toLowerCase(),
@@ -63,39 +66,66 @@ const normalize = (identity: MemoryIdentity) => ({
 export const readTarget = async (identity: MemoryIdentity, target: CapTarget): Promise<TargetState> => {
   if (target.kind === 'pod') {
     const row = await readScopedEnvelope(identity, target.podId);
-    return { sections: (row?.note?.sections || {}) as Record<string, any>, content: row?.content || '', lastSyncKey: row?.note?.syncKey };
+    return {
+      sections: (row?.note?.sections || {}) as Record<string, any>,
+      content: row?.content || '',
+      exists: Boolean(row),
+      lastSyncKey: row?.note?.syncKey,
+      syncVersion: row?.note?.syncVersion,
+    };
   }
-  if (target.kind === 'none') return { sections: {}, content: '' };
-  const envelope = await AgentMemory.findOne(normalize(identity)).select('content sections lastSyncKey').lean();
+  if (target.kind === 'none') return { sections: {}, content: '', exists: false };
+  const envelope = await AgentMemory.findOne(normalize(identity)).select('content sections lastSyncKey syncVersion').lean();
+  const exists = Boolean(envelope);
   if (target.kind === 'nopod' || target.kind === 'ownerdm') {
     const stored = (envelope?.sections?.[SUBDOC[target.kind]] || {}) as Record<string, any>;
-    const { content = '', syncKey = null, ...sections } = stored;
-    return { sections, content, lastSyncKey: syncKey };
+    const {
+      content = '', syncKey = null, syncVersion = null, ...sections
+    } = stored;
+    return {
+      sections, content, exists, lastSyncKey: syncKey, syncVersion,
+    };
   }
   const { soul: _soul, runtime_meta: _meta, ...held } = (envelope?.sections || {}) as Record<string, any>;
-  return { sections: held, content: envelope?.content || '', lastSyncKey: envelope?.lastSyncKey };
+  return {
+    sections: held,
+    content: envelope?.content || '',
+    exists,
+    lastSyncKey: envelope?.lastSyncKey,
+    syncVersion: envelope?.syncVersion,
+  };
 };
 
 /**
  * Write the scoped part of a CAP call. `set` keys are `sections.<key>`,
  * `sections` (whole, a full sync), `content` and `lastSyncKey` (null clears).
+ *
+ * A sync passes the state it read as `fence` (ADR-003 invariant 8): the write
+ * lands only if the target is still that, and false means it isn't, so the
+ * caller reads and merges again. Any other writer leaves it out and clears
+ * `lastSyncKey`, which is how a sync in flight sees it.
  */
 export const writeTarget = async (
   identity: MemoryIdentity,
   target: CapTarget,
   set: Record<string, unknown>,
   meta: { runtime?: string; via: string },
-): Promise<void> => {
-  if (!Object.keys(set).length || target.kind === 'none') return;
+  fence?: SyncFence,
+): Promise<boolean> => {
+  if (!Object.keys(set).length || target.kind === 'none') return true;
   if (target.kind === 'pod') {
-    await writeScopedEnvelope(identity, target.podId, set, { ...meta, dmPersonId: target.dmPersonId ?? null });
-    return;
+    return writeScopedEnvelope(identity, target.podId, set, { ...meta, dmPersonId: target.dmPersonId ?? null, fence });
   }
-  const { agentName, instanceId } = normalize(identity);
+  const filter: Record<string, unknown> = normalize(identity);
+  const nextVersion = fence ? (fence.syncVersion ?? 0) + 1 : undefined;
   const $set: Record<string, unknown> = {};
   const $unset: Record<string, ''> = {};
   if (target.kind === 'nopod' || target.kind === 'ownerdm') {
     const at = `sections.${SUBDOC[target.kind]}`;
+    if (fence) {
+      filter[`${at}.syncVersion`] = fence.syncVersion ?? null;
+      filter[`${at}.syncKey`] = fence.lastSyncKey ?? null;
+    }
     if (set.sections !== undefined) {
       // A full sync replaces this scope's sections, keeping nothing else of
       // theirs. One path, so its sync key can't conflict with it.
@@ -103,8 +133,10 @@ export const writeTarget = async (
         ...(set.sections as Record<string, unknown>),
         content: set.content ?? '',
         ...(set.lastSyncKey !== undefined ? { syncKey: set.lastSyncKey } : {}),
+        ...(fence ? { syncVersion: nextVersion } : {}),
       };
     } else {
+      if (fence) $set[`${at}.syncVersion`] = nextVersion;
       Object.entries(set).forEach(([key, value]) => {
         if (key.startsWith('sections.')) $set[`${at}.${key.slice('sections.'.length)}`] = value;
         else if (key === 'content') $set[`${at}.content`] = value;
@@ -113,6 +145,11 @@ export const writeTarget = async (
     }
     $set.schemaVersion = 2;
   } else {
+    if (fence) {
+      filter.syncVersion = fence.syncVersion ?? null;
+      filter.lastSyncKey = fence.lastSyncKey ?? null;
+      $set.syncVersion = nextVersion;
+    }
     Object.entries(set).forEach(([key, value]) => {
       if (key === 'sections') {
         // A full sync replaces the held sections; the agent-wide two stay.
@@ -127,9 +164,16 @@ export const writeTarget = async (
     });
     $set.schemaVersion = 2;
   }
-  await AgentMemory.findOneAndUpdate(
-    { agentName, instanceId },
-    { $set, ...(Object.keys($unset).length ? { $unset } : {}) },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
-  );
+  try {
+    const saved = await AgentMemory.findOneAndUpdate(
+      filter,
+      { $set, ...(Object.keys($unset).length ? { $unset } : {}) },
+      { upsert: !fence || !fence.exists, returnDocument: 'after', setDefaultsOnInsert: true },
+    ).select('_id').lean();
+    return Boolean(saved);
+  } catch (error) {
+    // The record appeared after the sync read none.
+    if (fence && (error as { code?: number })?.code === 11000) return false;
+    throw error;
+  }
 };

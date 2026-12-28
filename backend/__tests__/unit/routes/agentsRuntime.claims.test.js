@@ -25,8 +25,10 @@ jest.mock('../../../models/Pod', () => ({ find: jest.fn() }));
 jest.mock('../../../services/dmService', () => ({ getOrCreateAgentDM: jest.fn() }));
 jest.mock('../../../models/Integration', () => ({ find: jest.fn(), findOne: jest.fn() }));
 
+const UX_LEAD = { _id: 'bot-uxlead', botMetadata: { agentName: 'UX-Lead', instanceId: 'default' } };
+let mockAgentUser = UX_LEAD;
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, _res, next) => {
-  req.agentUser = { _id: 'bot-uxlead', botMetadata: { agentName: 'UX-Lead', instanceId: 'default' } };
+  req.agentUser = mockAgentUser;
   next();
 });
 
@@ -68,6 +70,7 @@ app.use('/api/agents/runtime', require('../../../routes/agentsRuntime'));
 describe('claim routes', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAgentUser = UX_LEAD;
     mockFindOne.mockResolvedValue({ status: 'active' });
     mockClaim.mockResolvedValue({ claimed: true });
     mockMessageExists.mockResolvedValue(true);
@@ -162,6 +165,29 @@ describe('claim routes', () => {
   test('missing podId → 400', async () => {
     const res = await request(app).post('/api/agents/runtime/messages/52907/claim').send({});
     expect(res.status).toBe(400);
+  });
+
+  // #4400: a client reads `message` to explain a 400. `error`, which it used to send, repeats it.
+  test.each([
+    ['a claim with no pod', 'post', {}, 'agentName and podId are required'],
+    ['an unknown outcome', 'delete', { outcome: 'retry' }, 'outcome must be declined, completed, or refused'],
+    ['a reason without a refusal', 'delete', { outcome: 'declined', reason: 'cascade-cap' },
+      'reason is only read with outcome refused'],
+    ['an unknown reason', 'delete', { outcome: 'refused', reason: 'nope' },
+      'reason must be one of: upstream-refused, cascade-cap, delivery-refused'],
+    ['a status on another reason', 'delete', { outcome: 'refused', reason: 'cascade-cap', status: 429 },
+      'status is an HTTP 4xx/5xx integer and rides only with upstream-refused'],
+  ])('%s is a 400 that says why in message', async (_case, method, body, text) => {
+    const res = await request(app)[method]('/api/agents/runtime/messages/52907/claim').send(body);
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: text, error: text });
+  });
+
+  test('a release by a token that names no agent is a 400 that says why in message', async () => {
+    mockAgentUser = { _id: 'bot-nameless' };
+    const res = await request(app).delete('/api/agents/runtime/messages/52907/claim');
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('agent identity unresolved');
   });
 
   test('release passes identity, needs no pod (holder-only delete is the guard)', async () => {

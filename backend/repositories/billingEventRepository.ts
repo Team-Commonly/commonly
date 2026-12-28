@@ -83,7 +83,7 @@ export async function claimBillingEvent(eventId: string, type: string): Promise<
   const mode = storeMode(NAME);
   if (mode === 'pg') throw notYetInPg('claimBillingEvent');
   const doc = {
-    eventId, type, outcome: 'ignored', detail: 'claimed',
+    eventId, type, outcome: 'ignored' as const, detail: 'claimed',
   };
   try {
     if (mode === 'mongo') await BillingEvent.create(doc);

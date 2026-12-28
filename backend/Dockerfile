@@ -29,7 +29,9 @@ RUN cp -r external dist/external 2>/dev/null || true
 # are plain node), playwright-core only connects to a remote browser over CDP,
 # and the only binaries the server runs are git (installed below) and docker
 # (local provisioner only). The tag floats on purpose: nothing bumps a digest
-# pin here, so each build takes the current Debian security fixes.
+# pin here. Upstream rebuilds that tag on its own schedule, though, so the
+# apt-get upgrade below is what takes the current Debian security fixes on
+# every build.
 FROM node:22-bookworm-slim
 
 WORKDIR /app
@@ -39,7 +41,8 @@ WORKDIR /app
 # #3878) and nothing else in this image runs it, so it was dropped (F408). No
 # agent turn runs in this image, so the bundled officecli skill never used it.
 # History and the old pin: docs/deployment/build-arg-history.md.
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && \
+    apt-get install -y --no-install-recommends curl ca-certificates git && \
     git --version && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

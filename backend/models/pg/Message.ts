@@ -664,11 +664,15 @@ class Message {
    * A row marked `top_level_answer` (F212, and a system line beside a top-level
    * message) has the same shape as an orphan: a live parent, no root. It is
    * top-level on purpose, so this skips it.
+   *
+   * `maxPasses` caps the passes that write. `converged` is false when orphans
+   * were still there after the last of them.
    */
-  static async reRootOrphanedChains(maxPasses = 32): Promise<{ reRooted: number; passes: number }> {
+  static async reRootOrphanedChains(
+    maxPasses = 32,
+  ): Promise<{ reRooted: number; passes: number; converged: boolean }> {
     let reRooted = 0;
-    let passes = 0;
-    for (let i = 0; i < maxPasses; i += 1) {
+    for (let passes = 1; ; passes += 1) {
       // Read the level, then write it by id. `UPDATE ... FROM` with a
       // self-join is the natural single statement and pg-mem cannot run it
       // ("Unknown alias"), which would push this repair's only coverage to
@@ -688,6 +692,9 @@ class Message {
             AND m.top_level_answer IS NOT TRUE
             AND (p.reply_to_message_id IS NULL OR p.thread_root_id IS NOT NULL)`,
       );
+      if (rows.length === 0) return { reRooted, passes, converged: true };
+      // This read only checked what the last write left behind.
+      if (passes > maxPasses) return { reRooted, passes: maxPasses, converged: false };
       for (const r of rows as Array<{ id: number; root: number }>) {
         // eslint-disable-next-line no-await-in-loop
         await (pool as PgPool).query(
@@ -695,12 +702,8 @@ class Message {
           [r.id, r.root],
         );
       }
-      const n = rows.length;
-      passes += 1;
-      reRooted += n;
-      if (n === 0) break;
+      reRooted += rows.length;
     }
-    return { reRooted, passes };
   }
 
   /**
@@ -749,10 +752,15 @@ class Message {
       try {
         const repair = await Message.reRootOrphanedChains();
         reRooted = repair.reRooted;
-        if (repair.reRooted > 0) {
-          console.log(
-            `[pg-retention] re-rooted ${repair.reRooted} orphaned reply row(s) `
-            + `in ${repair.passes} pass(es) after deleting ${deleted}`,
+        // Logged even at zero, so a missing line means the repair never ran.
+        console.log(
+          `[pg-retention] re-rooted ${repair.reRooted} orphaned reply row(s) `
+          + `in ${repair.passes} pass(es) after deleting ${deleted}`,
+        );
+        if (!repair.converged) {
+          console.warn(
+            `[pg-retention] re-root stopped after ${repair.passes} pass(es) with orphaned reply rows left; `
+            + 'the next delete continues from there',
           );
         }
       } catch (err) {

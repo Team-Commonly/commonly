@@ -300,7 +300,7 @@ export const appendOwnerNote = async ({
         updatedAt: { $literal: now },
       },
     }],
-    { upsert: true },
+    { upsert: true, updatePipeline: true },
   );
   return { id, status };
 };
@@ -324,7 +324,7 @@ export const readPodNotes = async (identity: MemoryIdentity, podId: string): Pro
 /** The sections a CAP driver wrote for this pod (note.kind 'envelope'), or null. */
 export const readScopedEnvelope = async (
   identity: MemoryIdentity, podId: string,
-): Promise<{ _id: unknown; content?: string; note?: { sections?: Record<string, any>; syncKey?: string; runtime?: string } } | null> => (
+): Promise<{ _id: unknown; content?: string; note?: { sections?: Record<string, any>; syncKey?: string; syncVersion?: number; runtime?: string } } | null> => (
   PodAsset.findOne({ ...identityRowFilter(identity, podId), 'note.kind': 'envelope' })
     .select('content note').lean()
 );
@@ -349,13 +349,19 @@ const isDuplicateKey = (error: unknown): boolean => (error as { code?: number })
  * `dmPersonId` is the one person of an agent-room that isn't the owner's
  * (scopeForPod): set on every write, so a row from before it was kept gains
  * it, and their account deletion finds the row (§A9).
+ *
+ * A sync passes the row it read as `fence`: the write lands only on that
+ * version, and only a sync that read no row may add one, so it can't undo a
+ * delete made meanwhile. Returns false when something else landed first.
  */
+export type SyncFence = { exists: boolean; syncVersion?: number | null; lastSyncKey?: string | null };
+
 export const writeScopedEnvelope = async (
   identity: MemoryIdentity,
   podId: string,
   update: Record<string, unknown>,
-  { runtime, via, dmPersonId = null }: { runtime?: string; via: string; dmPersonId?: string | null },
-): Promise<void> => {
+  { runtime, via, dmPersonId = null, fence }: { runtime?: string; via: string; dmPersonId?: string | null; fence?: SyncFence },
+): Promise<boolean> => {
   await refuseIfPodClosed(podId);
   const set: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(update)) {
@@ -366,10 +372,16 @@ export const writeScopedEnvelope = async (
   }
   const { agentName, instanceId } = normalizeIdentity(identity);
   const upsert = () => PodAsset.updateOne(
-    { _id: scopedEnvelopeRowId(identity, podId), ...identityRowFilter(identity, podId), 'note.kind': 'envelope' },
+    {
+      _id: scopedEnvelopeRowId(identity, podId),
+      ...identityRowFilter(identity, podId),
+      'note.kind': 'envelope',
+      ...(fence ? { 'note.syncVersion': fence.syncVersion ?? null, 'note.syncKey': fence.lastSyncKey ?? null } : {}),
+    },
     {
       $set: {
         ...set,
+        ...(fence ? { 'note.syncVersion': (fence.syncVersion ?? 0) + 1 } : {}),
         'note.runtime': runtime,
         'note.via': via,
         ...(dmPersonId && Types.ObjectId.isValid(dmPersonId) ? { 'note.dmPersonId': new Types.ObjectId(dmPersonId) } : {}),
@@ -386,15 +398,18 @@ export const writeScopedEnvelope = async (
         'note.causedBy': null,
       },
     },
-    { upsert: true },
+    { upsert: !fence || !fence.exists },
   );
   try {
-    await upsert();
+    const { matchedCount, upsertedCount } = await upsert();
+    return matchedCount + upsertedCount > 0;
   } catch (error) {
-    // The other first write inserted the row between our match and insert:
-    // the second try matches it.
+    // The other first write inserted the row between our match and insert: a
+    // sync reads it and merges again; any other write matches it on a second try.
     if (!isDuplicateKey(error)) throw error;
+    if (fence) return false;
     await upsert();
+    return true;
   }
 };
 

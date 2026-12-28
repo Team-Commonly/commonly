@@ -148,7 +148,7 @@ describe('AgentEventService', () => {
           memoryRevisionAtDelivery: 7,
         }),
       }),
-      { new: true },
+      { returnDocument: 'after' },
     );
 
     expect(buildMemoryDigestBundle).toHaveBeenCalledWith(
@@ -481,7 +481,7 @@ describe('AgentEventService', () => {
       expect.objectContaining({
         $set: expect.objectContaining({ status: 'acked' }),
       }),
-      { new: true },
+      { returnDocument: 'after' },
     );
 
     expect(AgentMemory.updateOne).toHaveBeenCalledWith(

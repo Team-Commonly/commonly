@@ -1,4 +1,5 @@
-import AgentEvent from '../models/AgentEvent';
+import { Types } from 'mongoose';
+import AgentEvent, { IAgentEvent } from '../models/AgentEvent';
 import {
   advanceFold, getFoldState, readUnreadDigest, settleDigest, startFoldState,
 } from '../repositories/agentDigestStateRepository';
@@ -16,11 +17,11 @@ const conversationLabel = (payload?: Record<string, unknown>): string => {
 };
 
 type FoldCandidate = {
-  _id: unknown;
+  _id: Types.ObjectId;
   agentName: string;
   instanceId?: string;
-  podId: unknown;
-  status: string;
+  podId: Types.ObjectId;
+  status: IAgentEvent['status'];
   createdAt?: Date;
   payload?: Record<string, unknown>;
 };
@@ -34,8 +35,8 @@ type FoldCandidate = {
 export async function foldExpiredDigests(threshold: Date, now: () => number = Date.now): Promise<number> {
   const deadline = now() + FOLD_TIME_BUDGET_MS;
   let folded = 0;
-  let afterId: unknown;
-  const blockedScopes = new Map<string, { agentName: string; instanceId: string; podId: unknown }>();
+  let afterId: Types.ObjectId | undefined;
+  const blockedScopes = new Map<string, { agentName: string; instanceId: string; podId: Types.ObjectId }>();
   while (now() < deadline) {
     // Page past already inspected IDs, including scopes deferred by another
     // worker. Exclude blocked scopes so a large busy scope cannot fill every
@@ -76,7 +77,7 @@ export async function foldExpiredDigests(threshold: Date, now: () => number = Da
         const claimed = await AgentEvent.findOneAndUpdate(
           { _id: id, status: candidate.status, deliveryMode: 'digest' },
           { $set: { status: 'folding' } },
-          { new: true },
+          { returnDocument: 'after' },
         );
         if (!claimed) {
           // Another GC worker may be folding this oldest row. If we advanced to

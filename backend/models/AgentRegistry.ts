@@ -707,8 +707,14 @@ AgentInstallationSchema.statics.insertIfMissing = async function (agentName: str
         },
       },
       // No timestamps: they would $set updatedAt on a row that is already here.
+      // includeResultMetadata, not rawResult: mongoose 8+ ignores rawResult, and
+      // without lastErrorObject this would report an insert on every call.
       {
-        upsert: true, new: true, setDefaultsOnInsert: true, rawResult: true, timestamps: false,
+        upsert: true,
+        returnDocument: 'after',
+        setDefaultsOnInsert: true,
+        includeResultMetadata: true,
+        timestamps: false,
       },
     );
     return !result?.lastErrorObject?.updatedExisting;
@@ -767,8 +773,8 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       ? {
         _id: { $eq: here._id },
         ...(returning
-          ? { status: 'uninstalled', installGeneration: readGeneration ? readGeneration : { $in: [null, 0] } }
-          : { status: { $ne: 'uninstalled' } }),
+          ? { status: 'uninstalled' as const, installGeneration: readGeneration ? readGeneration : { $in: [null, 0] } }
+          : { status: { $ne: 'uninstalled' as const } }),
       }
       : { agentName: agentName.toLowerCase(), podId, instanceId };
     const update = {
@@ -791,7 +797,9 @@ AgentInstallationSchema.statics.upsert = async function (agentName: string, podI
       ...(returning ? { $inc: { installGeneration: 1 } } : {}),
     };
     // eslint-disable-next-line no-await-in-loop
-    const row = await this.findOneAndUpdate(filter, update, { new: true, upsert: !here, setDefaultsOnInsert: true });
+    const row = await this.findOneAndUpdate(filter, update, {
+      returnDocument: 'after', upsert: !here, setDefaultsOnInsert: true,
+    });
     if (row) {
       // eslint-disable-next-line no-await-in-loop
       await reviveDmRows(this, agentName, instanceId, config);

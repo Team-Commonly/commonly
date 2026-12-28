@@ -163,7 +163,7 @@ export async function findProviderKeyBySecretRef(
  * returning the binding as it was (null when there is none), so the caller
  * deletes exactly the secret this generation named. Never inserts.
  *
- * mongo makes the pre-step-2 `findOneAndUpdate(filter, { $inc, $set }, { new: false })`.
+ * mongo makes the pre-step-2 `findOneAndUpdate(filter, { $inc, $set }, { returnDocument: 'before' })`.
  * dual and pg-read make the helper's `findOneAndUpdateWhere` with
  * `returnDocument: 'before'`, decided on Mongo. pg refuses until step 4,
  * before any write.
@@ -174,7 +174,7 @@ export async function clearProviderKey(owner: ProviderKeyOwner): Promise<Provide
     $inc: { generation: 1 }, $set: { secretRef: null, setAt: null, setBy: null, lastUsedAt: null },
   };
   if (storeMode(NAME) === 'mongo') {
-    return AgentProviderKey.findOneAndUpdate(ownerFilter(owner), update, { new: false })
+    return AgentProviderKey.findOneAndUpdate(ownerFilter(owner), update, { returnDocument: 'before' })
       .lean() as unknown as Promise<ProviderKeyRow | null>;
   }
   return providerKeyStore().findOneAndUpdateWhere(ownerFilter(owner), update, { returnDocument: 'before' }) as
@@ -186,7 +186,7 @@ export async function clearProviderKey(owner: ProviderKeyOwner): Promise<Provide
  * destination when it is absent, and returns it as it is now. The returned
  * generation is the lock `commitProviderKey` must still find.
  *
- * mongo makes the pre-step-2 `$inc` + `$setOnInsert` upsert (`new: true`,
+ * mongo makes the pre-step-2 `$inc` + `$setOnInsert` upsert (returnDocument 'after',
  * `setDefaultsOnInsert`). dual and pg-read make the helper's
  * `findOneAndUpdateWhere` upsert with `returnDocument: 'after'`: the `$inc` is
  * computed on Mongo and the whole document copied, so no increment is lost to
@@ -201,7 +201,7 @@ export async function bumpProviderKeyGeneration(
   };
   if (storeMode(NAME) === 'mongo') {
     return AgentProviderKey.findOneAndUpdate(ownerFilter(owner), update, {
-      upsert: true, new: true, setDefaultsOnInsert: true,
+      upsert: true, returnDocument: 'after', setDefaultsOnInsert: true,
     }).lean() as unknown as Promise<ProviderKeyRow>;
   }
   return providerKeyStore().findOneAndUpdateWhere(ownerFilter(owner), update, {
@@ -218,7 +218,7 @@ export type ProviderKeyCommit = {
  * binding is still at `generation`, returning it as it is now, or null when a
  * remove or a newer set moved it on (the caller then revokes its secret).
  *
- * mongo makes the pre-step-2 `findOneAndUpdate({ ...filter, generation }, { $set }, { new: true })`.
+ * mongo makes the pre-step-2 `findOneAndUpdate({ ...filter, generation }, { $set }, { returnDocument: 'after' })`.
  * dual and pg-read make the helper's `findOneAndUpdateWhere` on the same
  * filter with `returnDocument: 'after'`; the generation is matched on Mongo.
  * pg refuses until step 4, before any write.
@@ -229,7 +229,7 @@ export async function commitProviderKey(
   refuseInPg('commitProviderKey');
   const filter = { ...ownerFilter(owner), generation };
   if (storeMode(NAME) === 'mongo') {
-    return AgentProviderKey.findOneAndUpdate(filter, { $set: fields }, { new: true })
+    return AgentProviderKey.findOneAndUpdate(filter, { $set: fields }, { returnDocument: 'after' })
       .lean() as unknown as Promise<ProviderKeyRow | null>;
   }
   return providerKeyStore().findOneAndUpdateWhere(filter, { $set: fields }, { returnDocument: 'after' }) as

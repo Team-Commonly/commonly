@@ -1,7 +1,7 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import { dualStorePlugin } from '../repositories/dualStore';
 
-interface IAgentTaskWakeState extends Document {
+interface IAgentTaskWakeState extends Document<string> {
   _id: string;
   lastWakeAt: Date;
 }

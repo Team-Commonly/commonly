@@ -374,7 +374,7 @@ router.put('/agents/:name/manage-settings/pods/:podId/schedule', settingsRateLim
       // must not leave a schedule of just `enabled` behind.
       { _id: installation._id, ...(stopping ? { 'config.schedule': { $exists: true } } : {}) },
       { $set: Object.fromEntries(Object.entries(fields).map(([key, value]) => [`config.schedule.${key}`, value])) },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!saved) return res.status(400).json({ code: 'no_schedule', error: 'This agent has no schedule to stop' });
     return res.json({ settings: settings(saved, '') });

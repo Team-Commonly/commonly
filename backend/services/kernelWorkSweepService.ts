@@ -236,7 +236,7 @@ class KernelWorkSweepService {
               },
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         ) as TaskRow | null;
         if (held) {
           deferred.push(held);
@@ -291,7 +291,7 @@ class KernelWorkSweepService {
             },
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ) as TaskRow | null;
       if (won) {
         rescued.push(won);

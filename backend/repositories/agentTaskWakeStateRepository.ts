@@ -71,7 +71,7 @@ export async function reserveWake(key: string, now: Date, intervalMs: number): P
       const state = await AgentTaskWakeState.findOneAndUpdate(
         { _id: key, $or: free },
         { $set: { lastWakeAt: now } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       return Boolean(state);
     } catch (error) {

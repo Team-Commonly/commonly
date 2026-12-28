@@ -43,9 +43,10 @@ router.get('/agents/:name/instances/:instanceId/grants', grantManageLimit, auth,
     if (!installations.length) return res.status(404).json({ error: 'Agent not installed' });
 
     const isAdmin = req.user?.role === 'admin' || await isGlobalAdminUser(userId);
+    const installsEvery = installations.every((row: any) => String(row.installedBy || '') === userId);
     // A shared identity reaches every installation. One installer must not
     // inspect another installer's grants through the shared agent principal.
-    if (!isAdmin && !installations.every((row: any) => String(row.installedBy || '') === userId)) {
+    if (!isAdmin && !installsEvery) {
       return res.status(403).json({ error: 'Only the agent installer or an instance admin can manage this agent' });
     }
 
@@ -60,6 +61,15 @@ router.get('/agents/:name/instances/:instanceId/grants', grantManageLimit, auth,
       ? await Pod.find({ _id: { $in: podIds } }).select('name members').lean()
       : [];
     const podById = new Map(pods.map((pod: any) => [String(pod._id), pod]));
+    // An admin who didn't install this agent reaches its grants to revoke
+    // them, not to learn the names of pods they aren't in: those read as
+    // another pod. The agent's installer still sees every name.
+    const podNameFor = (podId: string): string | null => {
+      const pod: any = podById.get(podId);
+      if (!pod) return null;
+      const isMember = pod.members?.some((member: any) => String(member?.userId || member) === userId);
+      return installsEvery || isMember ? pod.name || null : null;
+    };
     const visibleGrants = grants.filter((row) => {
       if (row.target.kind === 'seat') return row.target.id === agentId;
       const pod: any = podById.get(row.target.id);
@@ -93,8 +103,7 @@ router.get('/agents/:name/instances/:instanceId/grants', grantManageLimit, auth,
           tools: grant.tools,
           connector: connection?.type === 'github-app' ? 'GitHub' : connection?.config?.entryId || null,
           podId: grant.target.kind === 'pod' ? grant.target.id : null,
-          podName: grant.target.kind === 'pod'
-            ? (podById.get(grant.target.id) as any)?.name || null : null,
+          podName: grant.target.kind === 'pod' ? podNameFor(grant.target.id) : null,
           grantedBy: granter?.displayName || granter?.username || null,
           createdAt: grant.createdAt,
           expiresAt: grant.expiresAt,

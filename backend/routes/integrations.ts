@@ -478,7 +478,7 @@ router.post('/github-app/repositories', writeIntegrationsRateLimit, auth, async 
             },
             $unset: { revokedAt: 1 },
           },
-          { new: true },
+          { returnDocument: 'after' },
         );
         if (taken) {
           await revokeConnectionGrants({ connection: taken, revokedBy: SYSTEM_REVOKER, createdBefore: takenAt });
@@ -1089,7 +1089,7 @@ router.post('/:id/connect-code', writeIntegrationsRateLimit, auth, async (req: A
     const minted = mintConnectCode();
     const updated = await Integration.findByIdAndUpdate(id, {
       $set: { 'config.connectCode': minted.connectCode, 'config.connectCodeExpiresAt': minted.connectCodeExpiresAt },
-    }, { new: true });
+    }, { returnDocument: 'after' });
     // Same gate as above admits the pod's creator: project the echo too (the
     // code itself is not routing state and is what the caller came for).
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
@@ -1132,7 +1132,7 @@ router.delete('/:id/access-token', writeIntegrationsRateLimit, auth, async (req:
     const updated = await Integration.findOneAndUpdate(
       { _id: integrationId, 'config.accessTokenRef': ref ? ref : { $exists: false } },
       { $unset: { 'config.accessTokenRef': 1 }, $set: { 'config.agentAccessEnabled': false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!updated) return changed();
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
@@ -1372,7 +1372,7 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     }
     // The selector is the canonical ObjectId parsed at the route boundary;
     // the access check above authorises that exact document before this write.
-    const updated = await Integration.findByIdAndUpdate(integrationId, update, { new: true });
+    const updated = await Integration.findByIdAndUpdate(integrationId, update, { returnDocument: 'after' });
     // The write gate is not the read gate: canDeleteIntegration admits the pod
     // creator, so an unprojected echo here would return the routing state the
     // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer).

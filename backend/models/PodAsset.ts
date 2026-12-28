@@ -33,6 +33,8 @@ export interface IAgentNote {
   via?: string;
   /** kind 'envelope': /memory/sync idempotency for this scope (ADR-003 invariant 6). */
   syncKey?: string;
+  /** kind 'envelope': goes up on every sync write, so overlapping syncs see each other (invariant 8). */
+  syncVersion?: number;
   /** Placed from memory written before F775 (scripts/place-legacy-memory.js apply): one key per old note. */
   placementKey?: string;
   // Owner controls, used from F786; declared here so they need no schema change.
@@ -114,6 +116,7 @@ const PodAssetSchema = new Schema<IPodAsset>(
         runtime: { type: String },
         via: { type: String },
         syncKey: { type: String },
+        syncVersion: { type: Number },
         placementKey: { type: String },
         reviewAt: { type: Date },
         supersededBy: { type: Schema.Types.ObjectId, default: null },

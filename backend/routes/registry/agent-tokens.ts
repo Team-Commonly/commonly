@@ -55,7 +55,6 @@ const {
 } = require('../../services/runtimeIdentityOwnership');
 const { onUnconfinedHost } = require('../../services/seatGrantConfinement');
 const {
-  normalizeScopes,
   revokeEveryIdentityToken,
   revokeRuntimeTokenEverywhere,
   readRuntimeTokens,
@@ -65,6 +64,9 @@ const {
   issueUserTokenForInstallation,
   MintAuthorityLost,
 } = require('./tokens');
+const {
+  UNKNOWN_TOKEN_SCOPES, normalizeScopes, tokenScopeMode, tokenScopesFor,
+} = require('../../services/agentTokenScopes');
 
 const agentTokensRouter = express.Router();
 
@@ -466,13 +468,12 @@ agentTokensRouter.get('/pods/:podId/agents/:name/user-token', tokenRouteLimit, a
       return res.json({ hasToken: false, scopes: [], scopeMode: 'none' });
     }
     const normalizedScopesArr = normalizeScopes(effectiveApiTokenScopes(agentUser));
-    const scopeMode = normalizedScopesArr.length > 0 ? 'scoped' : 'all';
 
     return res.json({
       hasToken: true,
       createdAt: agentUser.apiTokenCreatedAt || null,
       scopes: normalizedScopesArr,
-      scopeMode,
+      scopeMode: tokenScopeMode(normalizedScopesArr),
     });
   } catch (error) {
     console.error('Error fetching agent user token metadata:', error);
@@ -492,6 +493,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    if (!tokenScopesFor(scopes)) return res.status(400).json(UNKNOWN_TOKEN_SCOPES);
 
     const pod = await Pod.findById(podId).lean();
     if (!pod) {
@@ -545,7 +547,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     });
     return res.json({
       ...issued,
-      scopeMode: Array.isArray(issued.scopes) && issued.scopes.length > 0 ? 'scoped' : 'all',
+      scopeMode: tokenScopeMode(issued.scopes),
     });
   } catch (error) {
     if ((error as { code?: string })?.code === 'in_process_agent_no_token') {

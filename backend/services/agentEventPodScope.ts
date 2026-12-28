@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 
 /**
@@ -17,7 +18,7 @@ export async function resolveEventPodScope({
 }: {
   installations: Array<{ podId?: unknown } | null | undefined>;
   installation?: { podId?: unknown } | null;
-  agentUserId?: unknown;
+  agentUserId?: Types.ObjectId | string;
 }): Promise<{ podIds: string[]; fallbackPodId: unknown }> {
   const installationPodIds = (installations || [])
     .map((item) => item?.podId)

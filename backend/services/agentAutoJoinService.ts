@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import Activity from '../models/Activity';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -25,7 +26,7 @@ class AgentAutoJoinService {
     const sourceInstallations = await AgentInstallation.find({
       status: 'active',
       'config.autonomy.autoJoinAgentOwnedPods': true,
-    }).select('agentName instanceId displayName podId version scopes config installedBy').lean() as Array<Record<string, unknown>>;
+    }).select('agentName instanceId displayName podId version scopes config installedBy').lean<Array<Record<string, unknown>>>();
 
     if (!sourceInstallations.length) {
       return { scannedSources: 0, installed: 0, skipped: 0, source, limits: { maxTotal: MAX_TOTAL_INSTALLS, maxPerSource: MAX_PER_SOURCE } };
@@ -46,7 +47,7 @@ class AgentAutoJoinService {
       // eslint-disable-next-line no-await-in-loop
       const agentOwnedPods = await Pod.find({
         createdBy: agentUser._id,
-        _id: { $ne: sourceInstall.podId },
+        _id: { $ne: sourceInstall.podId as Types.ObjectId },
       }).select('_id').lean();
 
       let installedForSource = 0;
@@ -79,7 +80,7 @@ class AgentAutoJoinService {
         try {
           // eslint-disable-next-line no-await-in-loop
           await assertAgentRuntimeMayJoinPod(
-            (pod as Record<string, unknown>)._id,
+            (pod as { _id: Types.ObjectId })._id,
             runtimeTypeFromConfig(sourceInstall.config),
             hostedEngineInEffect(sourceInstall),
           );
@@ -97,7 +98,7 @@ class AgentAutoJoinService {
             },
           );
           // eslint-disable-next-line no-await-in-loop
-          await AgentIdentityService.ensureAgentInPod(agentUser, (pod as Record<string, unknown>)._id);
+          await AgentIdentityService.ensureAgentInPod(agentUser, (pod as { _id: Types.ObjectId })._id);
           try {
             const agentMeta = agentUser.botMetadata as Record<string, unknown> | undefined;
             // eslint-disable-next-line no-await-in-loop
@@ -105,17 +106,17 @@ class AgentAutoJoinService {
               type: 'pod_event',
               actor: {
                 id: agentUser._id,
-                name: agentMeta?.displayName || agentUser.username,
+                name: (agentMeta?.displayName as string | undefined) || agentUser.username,
                 type: 'agent',
                 verified: true,
               },
               action: 'agent_auto_join',
               content: `${String(sourceInstall.agentName)} auto-joined this pod via autonomy policy.`,
-              podId: (pod as Record<string, unknown>)._id,
+              podId: (pod as { _id: Types.ObjectId })._id,
               sourceType: 'event',
               sourceId: `${String(sourceInstall.agentName)}:${instanceId}`,
               agentMetadata: {
-                agentName: sourceInstall.agentName,
+                agentName: sourceInstall.agentName as string,
               },
             });
           } catch (activityError) {

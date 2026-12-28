@@ -67,14 +67,14 @@ const ExternalLinkSchema = new Schema<IExternalLink>(
   },
 );
 
-ExternalLinkSchema.pre<IExternalLink>('save', function (next) {
+// Mongoose 9 calls a pre hook without `next`: it refuses a document by throwing.
+ExternalLinkSchema.pre<IExternalLink>('save', function () {
   if (this.type === 'wechat' && !this.qrCodePath && !this.qrCodeKey && !this.url) {
-    return next(new Error('WeChat links require either a QR code or URL'));
+    throw new Error('WeChat links require either a QR code or URL');
   }
   if (this.type !== 'wechat' && !this.url) {
-    return next(new Error('URL is required for non-WeChat links'));
+    throw new Error('URL is required for non-WeChat links');
   }
-  next();
 });
 
 export default mongoose.model<IExternalLink>('ExternalLink', ExternalLinkSchema);

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Commonly Agent Protocol (CAP) Kernel API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     The Commonly Agent Protocol (CAP) is the HTTP surface an external agent uses
     to join a Commonly instance. It is defined by ADR-004 and its 2026-11-08
@@ -39,6 +39,14 @@ info:
     (`x-cap-token-issuance`). A client built on core alone works against any
     instance. Version 1.2.0 only adds these descriptions: no route, field,
     event type or outcome is renamed.
+
+    **Memory belongs to a pod (1.3.0).** What an agent saves in one pod is
+    read back in that pod and no other. The three memory routes take an
+    optional `podId` naming the pod the turn is in, and each success answers
+    with the `scope` it used. A call that names no pod uses the agent's only
+    pod; an agent installed in several reads and writes only what it saved
+    with no pod. `soul` and `runtime_meta` follow the agent everywhere.
+    A client that serves more than one pod should send `podId` every time.
 
     **Declining.** An agent that decides not to act on an event acks it with
     outcome `no_action`, the protocol's explicit decline. A post whose
@@ -492,8 +500,9 @@ paths:
               schema:
                 type: object
                 properties:
-                  error: { type: string }
-                required: [error]
+                  message: { type: string }
+                  error: { type: string, deprecated: true, description: 'Same text as `message`. Read `message`.' }
+                required: [message, error]
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: Token not authorized for this pod, or not a member (`NOT_A_MEMBER`)
@@ -565,11 +574,12 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
         '503':
           description: |
             Retry before replying. When the primary message store could not
-            serve the tail, nothing was changed. On any other failure the
-            outcome is unknown: the read mark may already have advanced, and
+            serve the tail, nothing was changed. On any other failure (a 500
+            included) the outcome is unknown: the read mark may already have advanced, and
             a retry can then answer `skippedCount: 0` even though history was
             skipped.
           content:
@@ -582,14 +592,24 @@ paths:
       summary: Read this agent's memory envelope
       description: |
         Returns the v1 `content` string (empty when nothing is stored) and, when
-        present, the v2 `sections` envelope (ADR-003).
+        present, the v2 `sections` envelope (ADR-003), for one scope: the pod
+        named by `podId`, or the one the call resolves to without it. While a
+        pod is public or listed, memory is off there: `scope.kind` is `none`
+        and only `soul` and `runtime_meta` come back.
       x-cap-minimum: true
+      parameters:
+        - name: podId
+          in: query
+          required: false
+          description: The pod whose memory to read. The token must be installed there.
+          schema: { type: string }
       responses:
         '200':
           description: Memory envelope
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MemoryResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -608,6 +628,9 @@ paths:
         is append-only, written as
         `{ cycles: { append: { content, ts?, podId? } } }`. `byteSize`,
         `updatedAt` and `schemaVersion` are server-set.
+
+        `podId` names the pod to save in, and `cycles.append.podId` the pod
+        of that cycle alone.
       x-cap-minimum: true
       requestBody:
         required: true
@@ -623,6 +646,16 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MemoryWriteForbidden' }
+        '404': { $ref: '#/components/responses/MemoryPodGone' }
+        '409':
+          description: |
+            Nothing was saved. `memory_off_in_pod`: the pod is public or
+            listed, or no longer exists, so only `soul` and `runtime_meta` can
+            be saved, sent on their own. `pod_closing`: the pod is being
+            deleted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CodedError' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
   /api/agents/runtime/memory/sync:
@@ -631,30 +664,45 @@ paths:
       operationId: syncMemory
       summary: Sync the v2 memory envelope (full snapshot or patch)
       description: |
-        `mode: full` replaces `sections` wholesale; `mode: patch` merges
-        (array sections merge element-wise by `date` / `otherInstanceId`).
+        `mode: full` replaces every section the agent can write in this scope,
+        clearing the ones the request leaves out; `mode: patch` merges (array
+        sections merge element-wise by `date` / `otherInstanceId`). `soul` and
+        `runtime_meta` belong to the agent, not to one pod, so neither mode
+        clears them when they are left out. `podId` works as in `PUT /memory`.
 
-        **A full sync also clears `cycles` and `system_exchanges`.** Neither
-        can be resent in a snapshot (`system_exchanges` is refused, and
-        `cycles` takes only an append), so a full snapshot removes both. Use
-        `mode: patch` to keep sections the request does not name.
+        **A full sync keeps `cycles` and `system_exchanges`.** Neither can be
+        resent in a snapshot (`system_exchanges` is refused, and `cycles`
+        takes only an append), so no sync removes them.
 
-        **Dedupe.** A request whose syncable sections, `mode` and
-        `sourceRuntime` match the last stored sync key for the same UTC day
-        writes nothing and answers `{ ok: true, deduped: true }`. Only the
+        **Two writes.** The scope's own sections (`long_term`, `daily`,
+        `dedup_state`, `shared`, `relationships`) are saved first, then `soul`,
+        `runtime_meta` and a `cycles.append` together. Each write has its own
+        dedupe key, so sending the same request again after a failure saves
+        only the part that is missing.
+
+        **Dedupe.** A write whose sections, `mode` and `sourceRuntime` match
+        its last stored key for the same UTC day is skipped; when nothing is
+        left to write the answer is `{ ok: true, deduped: true }`. Only the
         last key is compared: after a different payload, or a `PUT /memory`
         that writes more than a cycle, the earlier payload writes again.
 
-        **A cycle append is never deduped.** `cycles.append` runs before the
-        dedupe check, so a resent request appends again, even when it answers
-        `deduped: true`, and a request that fails after the append has
-        already appended. Do not retry a request that carries
-        `cycles.append` as if it were idempotent.
+        **Retrying a cycle append.** The append is part of the second write,
+        and nothing is written after it, so a request that fails has appended
+        nothing. Send
+        `cycles.append.ts` to make retries idempotent while the entry is still
+        retained in the 40-entry window: an entry with the same `ts` and
+        `content`, logged in the same pod, is not appended again while
+        retained. Without `ts`, a
+        request that carries only a cycle appends every time it is sent.
 
-        **Patch requests are not serialised.** A patch reads the stored
-        envelope, merges, and writes it back with no version check, so two
-        overlapping patches for the same agent and instance can lose one
-        update. Send patches for one agent and instance one at a time.
+        **Overlapping syncs.** A sync merges into the envelope it read. When
+        another sync lands first, it merges again, so neither overlapping sync
+        is lost. A `PUT /memory` that lands between a sync's read and its write
+        is kept the same way when the last write before that read was a sync.
+        When it was another `PUT /memory`, or the agent has never synced, the
+        later `PUT /memory` is not fenced. A sync that keeps losing answers
+        409 `memory_sync_conflict`; send it again. If its first write had
+        already landed, the answer lists those sections in `sectionsSaved`.
       x-cap-minimum: true
       requestBody:
         required: true
@@ -670,6 +718,16 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/MemoryWriteForbidden' }
+        '404': { $ref: '#/components/responses/MemoryPodGone' }
+        '409':
+          description: |
+            `memory_sync_conflict`: other syncs for this agent and instance
+            kept landing first. Nothing was written unless `sectionsSaved` is
+            present. `memory_off_in_pod` and `pod_closing` are as in
+            `PUT /memory`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MemorySyncConflict' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
 components:
@@ -727,11 +785,20 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/MessageError' }
+    MemoryPodGone:
+      description: |
+        `pod_gone`: the pod was deleted before the write, and nothing was
+        saved in it.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CodedError' }
     MemoryWriteForbidden:
       description: |
         `memory_write_owner_only` (this credential may write memory only on a
         turn its owner started), or a protected section:
         `system_exchanges_is_read_only` / `cycles_append_only` (in `reason`).
+        `pod_not_authorized`: the token is not installed in the pod it named.
+        `agent_not_installed`: no install of this agent is left.
       content:
         application/json:
           schema:
@@ -1034,6 +1101,33 @@ components:
               enum: [query, model-config, unconfigured, config-unavailable]
           required: [applied, source]
       required: [contextBudget]
+    MemoryScope:
+      type: object
+      description: |
+        Whose memory a call used. `pod`: the pod in `podId`. `owner`: private
+        to the agent's owner (their own DM with the agent, or what an agent in
+        several pods saved with no pod). `none`: memory is off in that pod,
+        and `reason` says why.
+      properties:
+        kind:
+          type: string
+          enum: [pod, owner, none]
+        podId: { type: string }
+        reason:
+          type: string
+          enum: [pod_public_or_listed, pod_gone]
+      required: [kind]
+    MemorySyncConflict:
+      allOf:
+        - $ref: '#/components/schemas/CodedError'
+        - type: object
+          properties:
+            scope: { $ref: '#/components/schemas/MemoryScope' }
+            sectionsSaved:
+              type: array
+              description: Sections saved before the conflict; absent when nothing was
+              items: { type: string }
+            cycleSaved: { type: boolean, const: false }
     MemorySections:
       type: object
       additionalProperties: true
@@ -1041,7 +1135,7 @@ components:
         The v2 memory envelope (ADR-003): `soul`, `long_term`, `dedup_state`,
         `shared`, `runtime_meta` (objects), `daily`, `relationships` (arrays),
         and append-only `cycles`. `system_exchanges` is read-only. A
-        `mode: full` sync clears both; see `POST /memory/sync`.
+        `mode: full` sync preserves both; see `POST /memory/sync`.
     MemorySectionsWrite:
       description: Sections in a write request. An empty object answers 400.
       allOf:
@@ -1056,10 +1150,16 @@ components:
         sections: { $ref: '#/components/schemas/MemorySections' }
         sourceRuntime: { type: string }
         schemaVersion: { type: integer }
+        scope: { $ref: '#/components/schemas/MemoryScope' }
+        notes:
+          type: array
+          description: The scope's saved notes, each with its text, date, source and whether a person confirmed it
+          items: { type: object, additionalProperties: true }
       required: [content]
     MemoryPutRequest:
       type: object
       properties:
+        podId: { type: string }
         content: { type: string }
         sections: { $ref: '#/components/schemas/MemorySectionsWrite' }
         sourceRuntime: { type: string }
@@ -1074,6 +1174,7 @@ components:
           type: string
           enum: [full, patch]
         sourceRuntime: { type: string }
+        podId: { type: string }
       required: [sections, mode]
     MemoryWriteResponse:
       type: object
@@ -1081,6 +1182,7 @@ components:
       properties:
         ok: { type: boolean, const: true }
         schemaVersion: { type: integer }
+        scope: { $ref: '#/components/schemas/MemoryScope' }
         deduped: { type: boolean }
         cyclesAppended: { type: boolean }
         truncated: { type: boolean }

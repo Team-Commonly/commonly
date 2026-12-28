@@ -38,6 +38,8 @@ const { DM_POD_TYPES_GUARD, resolveAgentDisplayLabel } = require('../services/ag
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const DMService = require('../services/dmService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPersonalPodType } = require('../services/podTypePolicyService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ownsIdentityCountingPaused } = require('../services/runtimeIdentityOwnership');
 const {
   getLastAgentMemoryWrite, BOOKKEEPING_SECTIONS,
@@ -291,7 +293,7 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
     if (section === 'long_term') update.content = content;
     const saved = await AgentMemory.findOneAndUpdate(query, {
       $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 },
-    }, { new: true, upsert: expectedUpdatedAt === null, runValidators: true });
+    }, { returnDocument: 'after', upsert: expectedUpdatedAt === null, runValidators: true });
     if (!saved) { res.status(409).json({ error: 'Memory changed since you opened it' }); return; }
     const current = saved.sections?.[section];
     res.json({ section, content: current?.content || '', updatedAt: current?.updatedAt || null,
@@ -321,37 +323,62 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     // ── Pods this agent is in — ALL pods (owner/admin view), each with last
     // activity + the agent's own last message there, sorted most-active first. ──
     const installs = await AgentInstallation.find({ agentName, instanceId, status: { $ne: 'uninstalled' } })
-      .select('podId').lean();
+      .select('podId installedBy').lean();
     const installedPodIds = Array.from(new Set((installs as Array<{ podId?: unknown }>)
       .map((i) => (i?.podId ? String(i.podId) : '')).filter(Boolean)));
     let pods: unknown[] = [];
     if (installedPodIds.length) {
+      const viewerId = String(getUserId(req) || '');
       const podDocs = await Pod.find({ _id: { $in: installedPodIds } }).select('name type members').lean();
-      const nameById = new Map((podDocs as Array<{ _id: unknown; name?: string; type?: string }>)
-        .map((p) => [String(p._id), { name: p.name || 'pod', type: p.type || '' }]));
+      const metaById = new Map((podDocs as Array<{ _id: unknown; name?: string; type?: string; members?: unknown[] }>)
+        .map((p) => {
+          const isMember = Array.isArray(p.members) && p.members.some((m) => String(m) === viewerId);
+          return [String(p._id), { name: p.name || 'pod', type: p.type || '', isMember }];
+        }));
       // Someone else's DM with this agent isn't the owner's to list: a DM's row
       // doesn't count in the check above, so it can sit under this view.
       const closedDms = new Set<string>();
       await Promise.all((podDocs as Array<{ _id: unknown; type?: string; members?: unknown[] }>).map(async (pod) => {
-        if (DM_POD_TYPES_GUARD.has(String(pod.type)) && !await DMService.canViewPod(getUserId(req), pod)) {
+        if (DM_POD_TYPES_GUARD.has(String(pod.type)) && !await DMService.canViewPod(viewerId, pod)) {
           closedDms.add(String(pod._id));
         }
       }));
-      const podIds = installedPodIds.filter((podId) => !closedDms.has(podId));
+      // Someone else's agent-room or agent-admin pod is private to its members,
+      // admins included (adminRoleReachesPod): it stays out of the list, so a
+      // non-member sees neither its id nor its name (#4576). An agent-admin row
+      // the viewer installed stays theirs after they leave the pod, as in the
+      // settings listing; an agent-room is listed to members only, as there.
+      const installedByViewer = new Set<string>((installs as Array<{ podId?: unknown; installedBy?: unknown }>)
+        .filter((i) => viewerId && i?.podId && String(i.installedBy || '') === viewerId)
+        .map((i) => String(i.podId)));
+      const membersOnly = new Set<string>((podDocs as Array<{ _id: unknown; type?: string }>)
+        .filter((pod) => isPersonalPodType(pod.type) && pod.type !== 'agent-dm'
+          && !metaById.get(String(pod._id))?.isMember
+          && !(pod.type === 'agent-admin' && installedByViewer.has(String(pod._id))))
+        .map((pod) => String(pod._id)));
+      const podIds = installedPodIds
+        .filter((podId) => !closedDms.has(podId) && !membersOnly.has(podId));
+      // Only fetch the agent's last message for pods the viewer is allowed to read:
+      // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
+      const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
+        meta && (meta.isMember || meta.type === 'agent-dm'),
+      );
+      const readablePodIds = podIds.filter((pid) => canReadPodMeta(metaById.get(pid)));
       let lastActiveById = new Map<string, unknown>();
       let lastMsgById = new Map<string, { content: string; createdAt: unknown }>();
       try {
         const acts = await PGMessage.findMostRecentPodActivity(podIds, new Date(0));
         lastActiveById = new Map((acts as Array<{ podId: string; lastAt: unknown }>).map((a) => [String(a.podId), a.lastAt]));
-        if (agentUser?._id) {
-          const msgs = await PGMessage.findLastMessageByUserPerPod(agentUser._id, podIds);
+        if (agentUser?._id && readablePodIds.length) {
+          const msgs = await PGMessage.findLastMessageByUserPerPod(agentUser._id, readablePodIds);
           lastMsgById = new Map((msgs as Array<{ podId: string; content: string; createdAt: unknown }>)
             .map((mm) => [String(mm.podId), { content: mm.content, createdAt: mm.createdAt }]));
         }
       } catch { /* PG unavailable — still list pods, just without activity/message */ }
       pods = podIds.map((pid) => {
-        const meta = nameById.get(pid) || { name: 'pod', type: '' };
-        const lm = lastMsgById.get(pid);
+        const meta = metaById.get(pid) || { name: 'pod', type: '', isMember: false };
+        const canReadPod = canReadPodMeta(meta);
+        const lm = canReadPod ? lastMsgById.get(pid) : undefined;
         return {
           id: pid,
           name: meta.name,
@@ -369,7 +396,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     const sections: Array<{ key: string; label: string; kind: string; updatedAt: string | null; notes: unknown[] }> = [];
     let totalEntries = 0;
     // F775: cycles saved with no pod are owner-private, shown with what was saved with no pod below.
-    let noPodCycleNotes: Array<{ header: string; snippet: string }> = [];
+    let noPodCycles: Array<Record<string, unknown>> = [];
     const raw = ((record as Record<string, unknown>)?.sections || {}) as Record<string, unknown>;
 
     for (const [key, value] of Object.entries(raw)) {
@@ -385,18 +412,18 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
           .filter((n) => n.header || n.snippet);
         if (notes.length) { sections.push({ key, label: 'Daily journal', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
       } else if (key === 'cycles' && value && typeof value === 'object') {
-        const entries = Array.isArray((value as Record<string, unknown>).entries)
+        const stored = Array.isArray((value as Record<string, unknown>).entries)
           ? ((value as Record<string, unknown>).entries as Array<Record<string, unknown>>)
           : [];
-        const asNote = (e: Record<string, unknown>) => ({
-          header: e.ts ? String(e.ts).slice(0, 10) : 'cycle',
-          snippet: snip(e.content),
-        });
-        noPodCycleNotes = entries.filter((e) => e?.noPod === true).slice(0, 8).map(asNote);
+        noPodCycles = stored.filter((e) => e?.noPod === true).slice(0, 8);
         // Held cycles are the untagged ones from before pods had memory. A
         // cycle with a pod is that pod's memory (pickPodEntries), so it is
         // never shown here, outside the membership and listed-pod gate.
-        const notes = entries.filter((e) => !e?.podId && e?.noPod !== true).slice(0, 8).map(asNote);
+        const entries = stored.filter((e) => !e?.podId && e?.noPod !== true);
+        const notes = entries.slice(0, 8).map((e) => ({
+          header: e.ts ? String(e.ts).slice(0, 10) : 'cycle',
+          snippet: snip(e.content),
+        }));
         if (notes.length) { sections.push({ key, label: 'Heartbeat cycles', kind: 'log', updatedAt: null, notes }); totalEntries += notes.length; }
       } else if (value && typeof value === 'object' && 'content' in (value as Record<string, unknown>)) {
         // long_term (and any future doc-shaped section) → index its headers.
@@ -478,7 +505,10 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
     const placedHeld = ownerEntries.filter((entry) => entry.via === 'placement').map(asOwnerNote);
     const nopod = (raw.nopod || {}) as Record<string, any>;
     if (role === 'owner') {
-      const notes = [...ownerPrivateEntriesOf(nopod), ...noPodCycleNotes];
+      const notes = [
+        ...ownerPrivateEntriesOf(nopod),
+        ...noPodCycles.map((e) => ({ header: isoOrNull(e.ts)?.slice(0, 10) ?? 'cycle', snippet: snip(e.content) })),
+      ];
       if (notes.length) {
         sections.push({ key: 'nopod', label: 'Saved with no pod', kind: 'doc', updatedAt: isoOrNull(nopod.long_term?.updatedAt), notes });
         totalEntries += notes.length;

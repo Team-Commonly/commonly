@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, getConfig, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import V2AgentSettingsPage from '../agents/V2AgentSettingsPage';
 import { AuthContext } from '../../context/AuthContext';
@@ -1553,10 +1553,18 @@ describe('one Identity & access list (d215 frame)', () => {
     test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {
       const base = fleet({ state: 'connected' });
       let removed = false;
+      // A remove reloads the whole page: settings, installation and keys are
+      // read again, and the list mounts again and reads its pods. On a busy
+      // runner that chain can take longer than waitFor's one second, so the
+      // test waits for the list's own read after the remove to answer.
+      let answerReread;
+      const reread = new Promise((resolve) => { answerReread = resolve; });
       const shared = (podId, podName) => ({ podId, podName, memberCount: 3, eligible: true, mode: 'off' });
       axios.get.mockImplementation((url, ...rest) => {
         if (url.startsWith('/api/registry/agents/maya-claude/work-sharing')) {
-          return Promise.resolve({ data: { pods: removed ? [shared('pod-1', 'Workspace')] : [shared('pod-1', 'Workspace'), shared('pod-2', 'Design')] } });
+          const answer = Promise.resolve({ data: { pods: removed ? [shared('pod-1', 'Workspace')] : [shared('pod-1', 'Workspace'), shared('pod-2', 'Design')] } });
+          if (removed) answerReread(answer);
+          return answer;
         }
         if (url.includes('/manage-settings')) {
           return base(url.split('?')[0], ...rest).then(({ data }) => ({ data: removed ? data : {
@@ -1585,6 +1593,9 @@ describe('one Identity & access list (d215 frame)', () => {
       fireEvent.click(within(design).getByRole('button', { name: 'Remove from pod' }));
       fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove from pod' }));
       await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(expect.stringContaining('/pods/pod-2')));
+      // Outside act, the way findBy and waitFor wait: inside act React holds the
+      // renders the remove sets off, so the read would never be sent.
+      await getConfig().asyncWrapper(() => reread);
       await waitFor(() => expect(document.querySelectorAll('.v2-agent-work-sharing__pod')).toHaveLength(1));
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toBeNull();
     });

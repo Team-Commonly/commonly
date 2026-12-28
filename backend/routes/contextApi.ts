@@ -1,3 +1,7 @@
+// ESM import so CodeQL's js/missing-rate-limiting query sees the limiter.
+import rateLimit from 'express-rate-limit';
+import { humanCredentialRateLimitKey } from '../middleware/credentialRateLimitKey';
+
 // eslint-disable-next-line global-require
 const express = require('express');
 // eslint-disable-next-line global-require
@@ -44,6 +48,18 @@ const { requireObjectIdParam, INVALID_POD_ID } = require('../middleware/objectId
 const { logOutboundFailure } = require('../utils/safeErrorLog');
 
 router.param('podId', requireObjectIdParam('podId', INVALID_POD_ID));
+
+// Ahead of auth, and per token: agents on one machine share an address, so an
+// address bucket would let one agent use up the others' reads.
+const assetReadRateLimit = rateLimit({
+  windowMs: 60_000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  keyGenerator: (req: unknown) => humanCredentialRateLimitKey(req as never),
+  handler: (_req: unknown, res: Res) => res.status(429).json({ code: 'rate_limited' }),
+});
 
 const getUid = (req: AuthReq) => req.userId || req.user?._id || req.user?.id;
 
@@ -207,7 +223,7 @@ router.get('/pods/:podId/index/stats', auth, async (req: AuthReq, res: Res) => {
   }
 });
 
-router.get('/pods/:podId/assets/:assetId', auth, async (req: AuthReq, res: Res) => {
+router.get('/pods/:podId/assets/:assetId', assetReadRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId, assetId } = req.params || {};
     const userId = getUid(req);

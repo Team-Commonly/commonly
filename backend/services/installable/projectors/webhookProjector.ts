@@ -59,7 +59,7 @@ export const webhookProjector: ComponentProjector = {
           },
         },
       },
-      { new: true, upsert: true, setDefaultsOnInsert: true },
+      { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true },
     );
 
     if (!integration) throw new Error('Webhook projection did not return an Integration row');

@@ -92,6 +92,10 @@ const refuseInPg = (operation: string): void => {
 };
 
 export type NeedsYouClaim = { attentionItemId: unknown; recipientUserId: unknown; clickToken: string };
+/** An id as callers pass it to Mongo: an ObjectId or its string. */
+type MongoId = Types.ObjectId | string;
+/** A claim as Mongo stores it: callers pass ObjectIds or their strings. */
+type MongoClaim = { attentionItemId: MongoId; recipientUserId: MongoId; clickToken: string };
 
 /**
  * Claims the one email an attention item may get: the claim's id, or null
@@ -104,7 +108,7 @@ export type NeedsYouClaim = { attentionItemId: unknown; recipientUserId: unknown
  */
 export async function claimNeedsYouEmail(claim: NeedsYouClaim): Promise<unknown | null> {
   refuseInPg('claimNeedsYouEmail');
-  const doc = { ...claim, status: 'claimed' };
+  const doc = { ...claim as MongoClaim, status: 'claimed' as const };
   try {
     const created = storeMode(NAME) === 'mongo'
       ? await NeedsYouEmail.create(doc)
@@ -128,7 +132,7 @@ export type NeedsYouStatus = { status: 'sent' | 'overflow' | 'failed'; sentAt?: 
 export async function setNeedsYouEmailStatus(id: unknown, fields: NeedsYouStatus): Promise<void> {
   refuseInPg('setNeedsYouEmailStatus');
   if (storeMode(NAME) === 'mongo') {
-    await NeedsYouEmail.updateOne({ _id: id }, { $set: fields });
+    await NeedsYouEmail.updateOne({ _id: id as MongoId }, { $set: fields });
     return;
   }
   const defined = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
@@ -164,7 +168,7 @@ export async function findNeedsYouClick(token: string): Promise<{ _id: unknown; 
  * refuses until step 4 (updateWhere does).
  */
 export async function markNeedsYouClicked(id: unknown, at: Date = new Date()): Promise<boolean> {
-  const filter = { _id: id, clickedAt: { $exists: false } };
+  const filter = { _id: id as MongoId, clickedAt: { $exists: false } };
   if (storeMode(NAME) === 'mongo') {
     const result = await NeedsYouEmail.updateOne(filter, { $set: { clickedAt: at } });
     return result.modifiedCount > 0;
@@ -192,7 +196,9 @@ export async function listUndigestedOverflow(recipientUserId: unknown): Promise<
   _id: unknown; attentionItemId: unknown;
 }>> {
   type Row = { _id: unknown; attentionItemId: unknown };
-  const filter = { recipientUserId, status: 'overflow', includedInDigestAt: { $exists: false } };
+  const filter = {
+    recipientUserId: recipientUserId as MongoId, status: 'overflow' as const, includedInDigestAt: { $exists: false },
+  };
   const fromMongo = () => NeedsYouEmail.find(filter).select('_id attentionItemId').lean() as unknown as Promise<Row[]>;
   const mode = storeMode(NAME);
   if (mode === 'mongo') return fromMongo();
@@ -215,7 +221,7 @@ export async function listUndigestedOverflow(recipientUserId: unknown): Promise<
  */
 export async function markIncludedInDigest(ids: unknown[], at: Date): Promise<number> {
   if (!ids.length) return 0;
-  const filter = { _id: { $in: ids }, includedInDigestAt: { $exists: false } };
+  const filter = { _id: { $in: ids as MongoId[] }, includedInDigestAt: { $exists: false } };
   if (storeMode(NAME) === 'mongo') {
     const result = await NeedsYouEmail.updateMany(filter, { $set: { includedInDigestAt: at } });
     return result.modifiedCount;

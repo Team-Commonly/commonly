@@ -43,7 +43,7 @@ beforeEach(async () => {
 });
 
 async function change(fields, previous = {}, acting = actor('third')) {
-  const changed = await Task.findByIdAndUpdate(row._id, { $set: fields }, { new: true }).lean();
+  const changed = await Task.findByIdAndUpdate(row._id, { $set: fields }, { returnDocument: 'after' }).lean();
   await notifyPodAgents(pod._id, changed, 'updated', acting, previous);
   return events();
 }

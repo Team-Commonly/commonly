@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 
@@ -30,7 +31,7 @@ export const nextFreeByoName = async (
   { podId }: { podId?: string } = {},
 ): Promise<string> => {
   const pods = await Pod.find({
-    members: userId,
+    members: userId as Types.ObjectId | string,
     type: { $nin: ['agent-room', 'agent-dm', 'agent-admin'] },
     publicRead: { $ne: true },
   }).select('_id').lean();

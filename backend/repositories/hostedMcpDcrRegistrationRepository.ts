@@ -230,7 +230,7 @@ export type DcrRegistrationInsert = {
  * other's when it lost. The unique `{ entryId, issuer }` index on
  * `current: true` admits exactly one winner.
  *
- * mongo makes the pre-step-2 `$setOnInsert` upsert (`new: true`,
+ * mongo makes the pre-step-2 `$setOnInsert` upsert (returnDocument 'after',
  * `setDefaultsOnInsert`); a loser of the insert race may throw
  * code 11000 there, which the caller handles. dual and pg-read make the
  * helper's `findOneAndUpdateWhere` upsert of `$setOnInsert` alone with
@@ -250,7 +250,7 @@ export async function claimCurrentDcrRegistration(
   };
   if (storeMode(NAME) === 'mongo') {
     return HostedMcpDcrRegistration.findOneAndUpdate(filter, update, {
-      upsert: true, new: true, setDefaultsOnInsert: true,
+      upsert: true, returnDocument: 'after', setDefaultsOnInsert: true,
     }) as unknown as Promise<DcrRegistrationRow | null>;
   }
   return dcrRegistrationStore().findOneAndUpdateWhere(filter, update, {
@@ -264,7 +264,7 @@ export async function claimCurrentDcrRegistration(
  * the helper's `setWhere` on the same filter, on Mongo. pg refuses until
  * step 4 (setWhere does), before any write.
  */
-export async function retireDcrRegistrationById(id: unknown, now: Date): Promise<void> {
+export async function retireDcrRegistrationById(id: Types.ObjectId | string, now: Date): Promise<void> {
   const filter = { _id: id, current: true };
   const fields = { current: false, retiredAt: now };
   if (storeMode(NAME) === 'mongo') {
@@ -300,7 +300,7 @@ export async function retireCurrentDcrRegistration(
  * gets the pre-image, and so deletes the secret it names.
  *
  * mongo makes the pre-step-2 `findOneAndUpdate(filter, { $set })` (Mongoose's
- * default `new: false`). dual and pg-read make the helper's
+ * default returnDocument 'before'). dual and pg-read make the helper's
  * `findOneAndUpdateWhere` with `returnDocument: 'before'`, decided on Mongo.
  * pg refuses until step 4, before any write.
  */
@@ -327,7 +327,7 @@ export async function refuseDcrRegistration(
  * Exactly one caller per interval gets it.
  *
  * mongo makes the pre-step-2 `findOneAndUpdate` under `$or` and the ranges
- * (`new: true`). dual and pg-read make the helper's
+ * (returnDocument 'after'). dual and pg-read make the helper's
  * `findOneAndUpdateWhere` on the same filter with `returnDocument: 'after'`,
  * decided on Mongo. pg refuses until step 4, before any write.
  */
@@ -345,7 +345,7 @@ export async function claimDcrAsk(
   };
   const update = { $set: { askedAt: now } };
   if (storeMode(NAME) === 'mongo') {
-    return HostedMcpDcrRegistration.findOneAndUpdate(filter, update, { new: true }) as unknown as
+    return HostedMcpDcrRegistration.findOneAndUpdate(filter, update, { returnDocument: 'after' }) as unknown as
       Promise<DcrRegistrationRow | null>;
   }
   return dcrRegistrationStore().findOneAndUpdateWhere(filter, update, { returnDocument: 'after' }) as unknown as

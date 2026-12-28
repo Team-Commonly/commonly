@@ -1352,7 +1352,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
           $set: { agentName: seat.name, instanceId: seat.instanceId, name: 'Scout', purpose: 'helps', instructions: 'from before' },
           $setOnInsert: { createdBy: ana._id, handoverBirthLock: true },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       // eslint-disable-next-line global-require
       await require('../../services/ownershipTransferService')
@@ -1662,7 +1662,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
             $set: { agentName: seat.name, instanceId: seat.instanceId, name: 'Scout', purpose: 'helps', instructions: 'from before' },
             $setOnInsert: { createdBy: ana._id, handoverBirthLock: true },
           },
-          { upsert: true, new: true, setDefaultsOnInsert: true },
+          { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
         );
       } finally {
         release();

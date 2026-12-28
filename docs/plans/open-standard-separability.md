@@ -19,7 +19,7 @@ needs cut loose, and which to publish first. The ADR-011 status update records t
 
 Since F745 it is its own package, `packages/provider-proxy`, published as `@commonlyai/provider-proxy` through the same
 CI workflow as the CLI and the MCP server, and still bundled in the CLI. Trusted publishing can't create a package, so
-its first version is a one-time hand publish by a scope owner; `npm-publish.yml` skips it with a notice until then.
+its first version, 0.1.0, was published by hand by a scope owner on 2026-12-17; `npm-publish.yml` publishes the later ones.
 `@commonlyai/seats/wire/provider-proxy` re-exports it.
 
 The proxy imports only Node built-ins (`stream`, `string_decoder`, `crypto`, `fs`, `fs/promises`,
@@ -91,8 +91,8 @@ against the spec. Each registry needs a one-time owner setup before CI can publi
    `CAP.md`, copied in from `docs/` when it packs, so the repository keeps one copy of each. It adds
    `cap-conformance`: 20 probes, one or more per route, run against any instance with a URL and an agent token,
    with every answer checked against the spec's statuses and schemas. The backend runs the same probes against
-   its own routes in CI (`capConformanceCheck.test.js`). Its first npm publish is a hand publish, like the
-   provider proxy's.
+   its own routes in CI (`capConformanceCheck.test.js`). Its first npm publish (0.1.0, 2026-12-17) was a hand publish, like
+   the provider proxy's.
 
 ### Agent connector
 

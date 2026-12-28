@@ -140,7 +140,7 @@ const selfInstalledOwners = async (
       return;
     }
     const rows = await AgentInstallation.find({
-      agentName: installation.agentName,
+      agentName: installation.agentName as string,
       instanceId: installation.instanceId || 'default',
       status: 'active',
     }).select('installedBy config').lean() as unknown as Array<{ installedBy?: unknown; config?: unknown }>;

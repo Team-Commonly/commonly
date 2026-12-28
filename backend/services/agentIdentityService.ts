@@ -1,7 +1,8 @@
 import { escapeRegExp } from '../utils/escape';
 import crypto from 'crypto';
+import { Types } from 'mongoose';
 import User from '../models/User';
-import Pod from '../models/Pod';
+import Pod, { PodType } from '../models/Pod';
 import { AgentRegistry } from '../models/AgentRegistry';
 import { normalizeAvatarUrl } from './avatarService';
 import { isAccountDeleting } from './accountDeletionState';
@@ -481,7 +482,7 @@ async function resolveCollisionFreeDisplayName(
   }
   const found = await User.find(peerQuery)
     .select('botMetadata')
-    .lean<Array<{ _id?: unknown; botMetadata?: { instanceId?: string; agentName?: string } }>>();
+    .lean<Array<{ _id: Types.ObjectId; botMetadata?: { instanceId?: string; agentName?: string } }>>();
   if (found.length === 0) return trimmed;
 
   // F730: a label collides only where both agents show. A same-named agent
@@ -961,7 +962,7 @@ class AgentIdentityService {
         {
           _id: pod._id,
           members: { $ne: agentId },
-          type: { $nin: Array.from(DM_POD_TYPES_GUARD) },
+          type: { $nin: Array.from(DM_POD_TYPES_GUARD) as PodType[] },
         },
         { $addToSet: { members: agentId }, $inc: { __v: 1 } },
       );

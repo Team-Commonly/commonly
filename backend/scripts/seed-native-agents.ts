@@ -302,7 +302,7 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
           ],
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
   } catch (err: unknown) {
     console.error(
@@ -354,7 +354,7 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
           },
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
   } catch (err: unknown) {
     console.warn(
@@ -480,7 +480,7 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
           installedBy: new mongoose.Types.ObjectId(INSTALLED_BY_USER_ID),
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
   } catch (err: unknown) {
     console.error(

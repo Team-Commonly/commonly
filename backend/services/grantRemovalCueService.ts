@@ -212,7 +212,7 @@ export const consumeGrantRemovalCues = async (agentName: string, instanceId: str
       // timestamps, so an unfiltered update always reports a modification.
       // eslint-disable-next-line no-await-in-loop
       const claimed = await RoomGrant.updateOne(
-        { _id: grant._id, 'removalCuePending.userId': entry.userId },
+        { _id: grant._id as Types.ObjectId, 'removalCuePending.userId': entry.userId },
         { $pull: { removalCuePending: { userId: entry.userId } } },
       );
       if (!claimed.modifiedCount || !connector || stale || holds || lines.has(connector.id)) continue;

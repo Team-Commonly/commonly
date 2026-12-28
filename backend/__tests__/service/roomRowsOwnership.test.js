@@ -748,14 +748,19 @@ describe('an agent-room row and who owns the agent', () => {
       expect(res.body.pods.map((entry) => entry.id).sort()).toEqual([String(home._id), String(left._id)].sort());
     });
 
-    it('an admin\'s index still lists every pod', async () => {
+    // An admin's index lists every pod but someone else's agent-room: those are
+    // private to their members, admins included (F617, adminRoleReachesPod), so
+    // neither the room's id nor its name reaches an admin who isn't in it (#4576).
+    it('an admin\'s index lists every pod except another person\'s agent-room', async () => {
       const admin = await User.create({ username: `mem-admin-${seq}`, email: `mem-admin-${seq}@test.invalid`, password: 'password123', role: 'admin' });
       const room = await seedRoom(guest);
+      const theirs = await seedRoom(admin);
       await seedRow(owner._id, home._id);
       await seedRow(guest._id, room._id);
+      await seedRow(admin._id, theirs._id);
       const res = await readIndex(admin);
       expect(res.body.viewerRole).toBe('admin');
-      expect(res.body.pods.map((entry) => entry.id).sort()).toEqual([String(home._id), String(room._id)].sort());
+      expect(res.body.pods.map((entry) => entry.id).sort()).toEqual([String(home._id), String(theirs._id)].sort());
     });
 
     it('a guest whose DM row is the only row is refused', async () => {

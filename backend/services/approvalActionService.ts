@@ -12,10 +12,11 @@
  * resolved row is the AuthorizedAction audit record.
  */
 import { createHash, randomUUID } from 'crypto';
+import type { Types } from 'mongoose';
 import ApprovalAction, {
-  IApprovalAction, ApprovalActionType, ApprovalToolCall, ApprovalToolCallEnding,
+  IApprovalAction, ApprovalActionType, ApprovalStatus, ApprovalToolCall, ApprovalToolCallEnding,
 } from '../models/ApprovalAction';
-import Pod from '../models/Pod';
+import Pod, { type PodType } from '../models/Pod';
 import User from '../models/User';
 import { recordInstaller } from '../repositories/agentInstallerRepository';
 import { assertAgentRuntimeMayJoinPod } from './outsiderGrantAgentJoinPolicy';
@@ -467,13 +468,31 @@ export const proposeActionForRuntime = async (input: {
 };
 
 type OpenToolCallRow = {
-  _id: unknown;
+  _id: Types.ObjectId;
   messageId?: string;
   status?: string;
   expiresAt?: Date;
   toolCall?: { callId?: string; onBehalfOfUserId?: unknown };
 };
 type WaitingRun = { runId: string; runPodId?: string };
+type ToolCallIdentityFilter = {
+  podId: string;
+  agentUserId: string;
+  ownerUserId: string;
+  actionType: 'tool_call';
+  status: 'flagged';
+  'toolCall.grantId': string;
+  'toolCall.tool': string;
+  'toolCall.argsDigest': string;
+  'toolCall.definitionDigest': string | null;
+};
+type OpenToolCallFilter = {
+  podId: string;
+  agentUserId: string;
+  actionType: 'tool_call';
+  status: 'flagged';
+  expiresAt: { $gt: Date };
+};
 
 /**
  * A lost race on a unique index. MongoDB answers E11000; FerretDB can answer a
@@ -564,7 +583,7 @@ const MAX_SLOT_ATTEMPTS = MAX_OPEN_TOOL_CALL_APPROVALS * 3;
  * is still not posted after a short wait.
  */
 const settleOnTwin = async (
-  twinId: unknown,
+  twinId: Types.ObjectId,
   waitingRun: WaitingRun | null,
 ): Promise<{ result: ProposeResult } | 'retry' | 'unavailable'> => {
   const deadline = Date.now() + TWIN_CARD_WAIT_MS;
@@ -607,8 +626,8 @@ const settleOnTwin = async (
  */
 const claimToolCallSlot = async (
   doc: Record<string, unknown>,
-  identity: Record<string, unknown>,
-  open: Record<string, unknown>,
+  identity: ToolCallIdentityFilter,
+  open: OpenToolCallFilter,
   waitingRun: WaitingRun | null,
 ): Promise<{ row: IApprovalAction } | { result: ProposeResult }> => {
   let attempts = 0;
@@ -622,7 +641,7 @@ const claimToolCallSlot = async (
       const lapsed = await ApprovalAction.find({
         podId: open.podId, agentUserId: open.agentUserId, actionType: 'tool_call',
         status: 'flagged', expiresAt: { $lte: new Date() },
-      }).select('_id toolCall').lean() as Array<{ _id: unknown; toolCall?: ApprovalToolCall }>;
+      }).select('_id toolCall').lean() as Array<{ _id: Types.ObjectId; toolCall?: ApprovalToolCall }>;
       if (!lapsed.length) break;
       for (const one of lapsed) {
         // eslint-disable-next-line no-await-in-loop
@@ -641,7 +660,7 @@ const claimToolCallSlot = async (
     // form names no key.
     // eslint-disable-next-line no-await-in-loop
     const twin = await ApprovalAction.findOne({ ...identity, toolCallSlot: { $exists: true } })
-      .select('_id').lean() as { _id: unknown } | null;
+      .select('_id').lean() as { _id: Types.ObjectId } | null;
     if (twin) {
       // eslint-disable-next-line no-await-in-loop
       const settled = await settleOnTwin(twin._id, waitingRun);
@@ -771,7 +790,7 @@ export const proposeAction = async (options: ProposeOptions): Promise<ProposeRes
   // a seat may keep only so many waiting in one pod before the owner acts.
   // These reads are the fast path; the store enforces both (F184, below).
   const isBrokerCall = actionType === 'tool_call' && !!toolCall && !!agentUserId;
-  const identity = isBrokerCall && toolCall ? {
+  const identity: ToolCallIdentityFilter | null = isBrokerCall && toolCall ? {
     podId,
     agentUserId: String(agentUserId),
     ownerUserId,
@@ -783,7 +802,7 @@ export const proposeAction = async (options: ProposeOptions): Promise<ProposeRes
     // null matches a missing digest as well as a stored null, as the index does.
     'toolCall.definitionDigest': toolCall.definitionDigest ?? null,
   } : null;
-  const open = isBrokerCall ? {
+  const open: OpenToolCallFilter | null = isBrokerCall ? {
     podId,
     agentUserId: String(agentUserId),
     actionType: 'tool_call',
@@ -821,7 +840,7 @@ export const proposeAction = async (options: ProposeOptions): Promise<ProposeRes
     agentName: String(agentName).toLowerCase(),
     ...(actionType === 'tool_call' && agentUserId ? { agentUserId } : {}),
     instanceId: instanceId || 'default',
-    actionType,
+    actionType: actionType as ApprovalActionType,
     params: actionType === 'tool_call' ? {} : cardParams,
     ...(actionType === 'tool_call' && toolCall ? { toolCall } : {}),
     ...(actionType === 'tool_call' && approvalExpiresAt
@@ -1355,7 +1374,7 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
         },
         $unset: { 'toolCall.canonicalArgs': 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!expired) {
       const current = await ApprovalAction.findById(approvalId);
@@ -1411,7 +1430,7 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
       },
       ...(parkedCall ? { $unset: { 'toolCall.canonicalArgs': 1 } } : {}),
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!transitioned) {
     const current = await ApprovalAction.findById(approvalId);
@@ -1829,7 +1848,7 @@ const finishToolCallClosureOrLeaveForRetry = async (
  * wake). False when it was no longer open: someone else closed it first.
  */
 const expireToolCallApproval = async (
-  row: { _id: unknown },
+  row: { _id: Types.ObjectId },
   now: Date,
 ): Promise<boolean> => {
   const result = await ApprovalAction.findOneAndUpdate(
@@ -1844,7 +1863,7 @@ const expireToolCallApproval = async (
       },
       $unset: { 'toolCall.canonicalArgs': 1 },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!result) return false;
   if (result.toolCall) result.toolCall.canonicalArgs = undefined;
@@ -1890,7 +1909,7 @@ const settleApprovedCall = async (row: IApprovalAction): Promise<IApprovalAction
   const settled = await ApprovalAction.findOneAndUpdate(
     { _id: row._id, toolCallEnding: null },
     { $set: ending },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (settled) return settled;
   const current = await ApprovalAction.findById(row._id);
@@ -1914,8 +1933,8 @@ const settleApprovedCall = async (row: IApprovalAction): Promise<IApprovalAction
  */
 const retryIncompleteToolCallClosures = async (now: Date): Promise<number> => {
   const incomplete = {
-    status: { $in: ['expired', 'resolved'] },
-    actionType: 'tool_call',
+    status: { $in: ['expired', 'resolved'] as ApprovalStatus[] },
+    actionType: 'tool_call' as const,
     expiryRetryCount: { $lt: MAX_EXPIRY_RETRIES },
     expirySideEffectsDoneAt: null,
   };
@@ -1932,7 +1951,7 @@ const retryIncompleteToolCallClosures = async (now: Date): Promise<number> => {
   }).select('_id status decision toolCallEnding resolvedAt expiryRetryClaimedAt expiryRetryCount')
     .sort({ expiryRetryNextAt: 1, resolvedAt: 1 }).limit(500)
     .lean() as Array<{
-      _id: unknown; resolvedAt: Date; expiryRetryClaimedAt?: Date; expiryRetryCount: number;
+      _id: Types.ObjectId; resolvedAt: Date; expiryRetryClaimedAt?: Date; expiryRetryCount: number;
       status?: string; decision?: string; toolCallEnding?: string;
     }>;
   const rows = candidates.filter((one) => expiryRetryDueAt(one).getTime() <= now.getTime());
@@ -1955,7 +1974,7 @@ const retryIncompleteToolCallClosures = async (now: Date): Promise<number> => {
           }),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!claimed) continue;
     const closure = (claimed.status === 'expired' ? 'expired' : claimed.decision) as ToolCallClosure;
@@ -2022,7 +2041,7 @@ export const sweepCardlessToolCallApprovals = async (
     status: 'flagged',
     messageId: cardless,
     createdAt: { $lte: new Date(now.getTime() - graceMs) },
-  }).select('_id').lean() as Array<{ _id: unknown }>;
+  }).select('_id').lean() as Array<{ _id: Types.ObjectId }>;
   let mooted = 0;
   for (const row of rows) {
     // eslint-disable-next-line no-await-in-loop
@@ -2207,7 +2226,7 @@ const postNewPodNextSteps = async (
 const executeCreatePod = async (row: IApprovalAction): Promise<unknown> => {
   const params = (row.params || {}) as { name?: string; description?: string; type?: string };
   const name = String(params.name || '').trim();
-  const type = CREATABLE_POD_TYPES.has(String(params.type)) ? String(params.type) : 'chat';
+  const type: PodType = CREATABLE_POD_TYPES.has(String(params.type)) ? String(params.type) as PodType : 'chat';
 
   // D2: the USER owns the pod. The proposing agent joins as a member — with
   // an installation, because membership without an AgentInstallation cannot

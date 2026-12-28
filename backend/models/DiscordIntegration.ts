@@ -83,11 +83,11 @@ DiscordIntegrationSchema.index({ webhookId: 1 });
 // Fires only when a plaintext URL is present, so a migrated row (ref only) is
 // not validated against a value it no longer stores. The ref is opaque on
 // purpose and must never be format-checked here.
-DiscordIntegrationSchema.pre<IDiscordIntegration>('save', function (next) {
+// Mongoose 9 calls a pre hook without `next`: it refuses a document by throwing.
+DiscordIntegrationSchema.pre<IDiscordIntegration>('save', function () {
   if (this.webhookUrl && !this.webhookUrl.includes('discord.com/api/webhooks/')) {
-    return next(new Error('Invalid Discord webhook URL format'));
+    throw new Error('Invalid Discord webhook URL format');
   }
-  next();
 });
 
 DiscordIntegrationSchema.virtual('recentMessages').get(function (this: IDiscordIntegration) {
@@ -107,7 +107,8 @@ DiscordIntegrationSchema.virtual('recentMessages').get(function (this: IDiscordI
 // `utils/discordWebhookUrl`, never off this document's JSON.
 DiscordIntegrationSchema.set('toJSON', {
   virtuals: true,
-  transform: (_doc: unknown, returned: Record<string, unknown>) => {
+  transform: (_doc: unknown, ret: object) => {
+    const returned = ret as Record<string, unknown>;
     delete returned.botToken;
     delete returned.webhookUrl;
     return returned;

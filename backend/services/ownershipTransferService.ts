@@ -232,7 +232,7 @@ export const settleNewAgentProfiles = async (
         handoverBirthLock: '$$REMOVE',
       },
     }],
-    { timestamps: false },
+    { timestamps: false, updatePipeline: true },
   );
 };
 
@@ -248,7 +248,7 @@ const stampAgentProfiles = async (
   const stampAgent = () => User.updateOne(
     { _id: botId },
     [{ $set: { [field]: { $max: [{ $ifNull: [`$${field}`, 0] }, generation] } } }],
-    { timestamps: false },
+    { timestamps: false, updatePipeline: true },
   );
   // The agent is marked before its profiles, so a profile install makes
   // after this run's mark settles marked (settleNewAgentProfiles), and
@@ -263,7 +263,7 @@ const stampAgentProfiles = async (
         updatedAt: { $max: ['$$NOW', { $add: ['$updatedAt', 1] }] },
       },
     }],
-    { timestamps: false },
+    { timestamps: false, updatePipeline: true },
   );
   // Then any profile still locked (an install that stopped before settling)
   // settles on the marks as they now stand.

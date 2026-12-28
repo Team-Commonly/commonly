@@ -93,7 +93,7 @@ describe('github gig binding repository (ADR-034 step 2, tombstone deletes)', ()
     });
     // The compound unique index is plain (no partial filter), so the sentinel frees it.
     const unique = GithubGigBinding.schema.indexes().filter(([, options]) => options.unique);
-    expect(unique).toEqual([[{ installationId: 1, owner: 1, repo: 1 }, { unique: true, background: true }]]);
+    expect(unique).toEqual([[{ installationId: 1, owner: 1, repo: 1 }, { unique: true }]]);
   });
 
   it('names the columns 0046 creates, with the tombstone columns, the unique key and the CHECK', () => {
@@ -158,7 +158,7 @@ describe('github gig binding repository (ADR-034 step 2, tombstone deletes)', ()
       expect(calls).toEqual([
         ['findOneAndUpdate', KEY,
           { $set: { podId: String(podId) }, $setOnInsert: { createdBy: String(admin) } },
-          { new: true, upsert: true }],
+          { returnDocument: 'after', upsert: true }],
         ['findOne', KEY],
         ['deleteOne', KEY],
       ]);

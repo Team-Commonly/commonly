@@ -33,7 +33,6 @@
   "routes/contextApi.ts GET /context/:podId [unlimited]",
   "routes/contextApi.ts GET /pods [unlimited]",
   "routes/contextApi.ts GET /pods/:podId [unlimited]",
-  "routes/contextApi.ts GET /pods/:podId/assets/:assetId [unlimited]",
   "routes/contextApi.ts GET /pods/:podId/index/stats [unlimited]",
   "routes/contextApi.ts GET /pods/:podId/memory/:path(*) [unlimited]",
   "routes/contextApi.ts GET /pods/:podId/skills [unlimited]",

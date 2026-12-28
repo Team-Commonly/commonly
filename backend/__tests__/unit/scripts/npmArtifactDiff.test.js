@@ -215,32 +215,23 @@ describe('package-version-guard.yml', () => {
   });
 });
 
-// F745, F763, F747: a package not on npm yet (E404) is skipped only on a row
-// whose first version is still a hand publish (provider-proxy, cap-spec and the
-// SDK). On any other row an E404 fails, as a registry that lost a published
-// package should.
+// Every package in both workflows is on npm: provider-proxy, cap-spec and the
+// SDK had their first version published by hand (2026-12-17), and a new
+// package joins the matrix only after that. So an E404 is a failure on every
+// row, as a registry that lost a published package should be.
 describe('a package missing from npm', () => {
-  test('the guard reads E404 as nothing to check only on a may_be_absent row: provider-proxy, cap-spec and the SDK', () => {
-    const guard = fs.readFileSync(GUARD, 'utf8');
-    expect(guard).toContain(`if [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then`);
-    expect(guard.match(/may_be_absent: true/g)).toHaveLength(3);
-    const rows = guard.split('- pkg: ').slice(1);
-    expect(rows.filter((row) => row.includes('may_be_absent: true')).map((row) => row.split('\n')[0]))
-      .toEqual(['packages/provider-proxy', 'packages/cap-spec', 'packages/sdk-js']);
-  });
-
-  test('the publish job skips an E404 only for provider-proxy, cap-spec and the SDK', () => {
-    const workflow = fs.readFileSync(WORKFLOW, 'utf8');
-    expect(workflow).toContain(
-      "MAY_BE_ABSENT: ${{ matrix.pkg == 'packages/provider-proxy' || matrix.pkg == 'packages/cap-spec' || matrix.pkg == 'packages/sdk-js' }}",
-    );
-    expect(workflow).toContain(`elif [ "$MAY_BE_ABSENT" = "true" ] && grep -q 'E404' /tmp/npm-view.err; then`);
-    expect(workflow).not.toMatch(/elif grep -q 'E404'/);
+  test('neither workflow keeps an E404 skip', () => {
+    for (const file of [WORKFLOW, GUARD]) {
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text).not.toMatch(/may_be_absent|MAY_BE_ABSENT/);
+      expect(text).not.toMatch(/grep -q 'E404'/);
+      expect(text).not.toContain('is not on npm yet');
+    }
   });
 });
 
-// The same rules, run: each step's own `run:` block from the workflow file,
-// executed by bash against an `npm view` stub, so a reverted branch fails here
+// The same rule, run: each step's own `run:` block from the workflow file,
+// executed by bash against an `npm view` stub, so a branch put back fails here
 // and not just a missing line of text (CodeRabbit on #4495).
 describe('a package missing from npm, run for real', () => {
   // eslint-disable-next-line global-require
@@ -320,13 +311,44 @@ describe('a package missing from npm, run for real', () => {
     });
   };
 
-  test('publish: provider-proxy not on npm yet is skipped, with nothing to publish or tag', () => {
-    const r = decideFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e404');
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('::notice::@commonlyai/provider-proxy is not on npm yet');
-    expect(r.output).toBe('name=@commonlyai/provider-proxy\naction=skip\n');
-    // Every later step that publishes or tags runs only on publish or retag,
-    // and the version stamp only with a version; this run set neither.
+  const PACKAGES = [
+    ['cli', '@commonlyai/cli'],
+    ['commonly-mcp', '@commonlyai/mcp'],
+    ['packages/provider-proxy', '@commonlyai/provider-proxy'],
+    ['packages/cap-spec', '@commonlyai/cap-spec'],
+    ['packages/sdk-js', '@commonlyai/sdk'],
+  ];
+
+  test('both workflows cover the same five packages', () => {
+    expect([...publishJob.strategy.matrix.pkg].sort()).toEqual(PACKAGES.map(([pkg]) => pkg).sort());
+    expect(guardJob.strategy.matrix.include.map((r) => r.pkg).sort()).toEqual(PACKAGES.map(([pkg]) => pkg).sort());
+  });
+
+  test.each(PACKAGES)('publish: an E404 for %s stops the run, with nothing to publish or tag', (pkg, name) => {
+    const r = decideFor(pkg, name, 'e404');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain(`::error::${name}: npm view failed (an E404 is an error for a package that's already published)`);
+    expect(r.stdout).not.toContain('::notice::');
+    expect(r.output).not.toMatch(/action=|version=/);
+  });
+
+  test.each(PACKAGES)('publish: any other registry failure stops the run for %s too', (pkg, name) => {
+    const r = decideFor(pkg, name, 'e500');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain(`::error::${name}: npm view failed`);
+    expect(r.output).not.toMatch(/action=|version=/);
+  });
+
+  test.each(PACKAGES)('guard: an E404 or an E500 for %s fails', (pkg, name) => {
+    const absent = guardFor(pkg, name, 'e404');
+    expect(absent.status).toBe(1);
+    expect(absent.stdout).not.toContain('::notice::');
+    expect(guardFor(pkg, name, 'e500').status).toBe(1);
+  });
+
+  // A run that stops before the decision has set no action, and every later
+  // step that publishes or tags runs only on publish or retag.
+  test('every step that publishes or tags is gated on the decision', () => {
     const later = publishJob.steps.slice(publishJob.steps.indexOf(decide) + 1);
     const gated = later.filter((s) => /Publish|Tag the commit|Assert tag|Read it back/.test(s.name || ''));
     expect(gated.map((s) => s.name)).toEqual([
@@ -338,72 +360,15 @@ describe('a package missing from npm, run for real', () => {
     expect(later.find((s) => s.name === 'Stamp the version into the working copy').if).toBe("steps.cmp.outputs.version != ''");
   });
 
-  test('publish: any other registry failure stops the run, provider-proxy included', () => {
-    const r = decideFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e500');
-    expect(r.status).not.toBe(0);
-    expect(r.stdout).toContain('::error::@commonlyai/provider-proxy: npm view failed');
-    expect(r.output).not.toMatch(/action=|version=/);
-  });
-
-  test('publish: an E404 for a package already on npm stops the run', () => {
-    const r = decideFor('cli', '@commonlyai/cli', 'e404');
-    expect(r.status).not.toBe(0);
-    expect(r.stdout).toContain("::error::@commonlyai/cli: npm view failed (an E404 is an error for a package that's already published)");
-    expect(r.stdout).not.toContain('::notice::');
-    expect(r.output).not.toMatch(/action=|version=/);
-  });
-
-  test('guard: provider-proxy not on npm yet has nothing to check; an E404 on cli, or an E500, fails', () => {
-    const absent = guardFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e404');
-    expect(absent.status).toBe(0);
-    expect(absent.stdout).toContain('::notice::@commonlyai/provider-proxy is not on npm yet; nothing to check');
-    expect(guardFor('cli', '@commonlyai/cli', 'e404').status).toBe(1);
-    expect(guardFor('packages/provider-proxy', '@commonlyai/provider-proxy', 'e500').status).toBe(1);
-  });
-
-  test('publish and guard: the SDK not on npm yet is skipped; an E500 for it still fails', () => {
-    const r = decideFor('packages/sdk-js', '@commonlyai/sdk', 'e404');
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('::notice::@commonlyai/sdk is not on npm yet');
-    expect(r.output).toBe('name=@commonlyai/sdk\naction=skip\n');
-    expect(decideFor('packages/sdk-js', '@commonlyai/sdk', 'e500').status).not.toBe(0);
-    const absent = guardFor('packages/sdk-js', '@commonlyai/sdk', 'e404');
-    expect(absent.status).toBe(0);
-    expect(absent.stdout).toContain('::notice::@commonlyai/sdk is not on npm yet; nothing to check');
-    expect(guardFor('packages/sdk-js', '@commonlyai/sdk', 'e500').status).toBe(1);
-  });
-
-  test('SDK releases are tagged sdk-js-v in both workflows', () => {
-    expect(publishJob.strategy.matrix.pkg).toContain('packages/sdk-js');
-    expect(evalForRow(publishJob.env.TAG_PREFIX, 'packages/sdk-js')).toBe('sdk-js-v');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/sdk-js')).toBe('true');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'commonly-mcp')).toBe('false');
-    expect(guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/sdk-js').prefix).toBe('sdk-js-v');
-  });
-
-  test('provider-proxy releases are tagged provider-proxy-v in both workflows', () => {
-    expect(publishJob.strategy.matrix.pkg).toContain('packages/provider-proxy');
-    expect(evalForRow(publishJob.env.TAG_PREFIX, 'packages/provider-proxy')).toBe('provider-proxy-v');
-    expect(evalForRow(publishJob.env.TAG_PREFIX, 'cli')).toBe('cli-v');
-    expect(evalForRow(publishJob.env.TAG_PREFIX, 'commonly-mcp')).toBe('mcp-v');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/provider-proxy')).toBe('true');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'cli')).toBe('false');
-    expect(guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/provider-proxy').prefix).toBe('provider-proxy-v');
-  });
-
-  test('cap-spec is published as cap-spec-v, and skipped while npm lacks it', () => {
-    expect(publishJob.strategy.matrix.pkg).toContain('packages/cap-spec');
-    expect(evalForRow(publishJob.env.TAG_PREFIX, 'packages/cap-spec')).toBe('cap-spec-v');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'packages/cap-spec')).toBe('true');
-    expect(evalForRow(publishJob.env.MAY_BE_ABSENT, 'commonly-mcp')).toBe('false');
-    const row = guardJob.strategy.matrix.include.find((r) => r.pkg === 'packages/cap-spec');
-    expect(row).toEqual(expect.objectContaining({ prefix: 'cap-spec-v', untagged: '0.1.0', may_be_absent: true }));
-
-    const absent = decideFor('packages/cap-spec', '@commonlyai/cap-spec', 'e404');
-    expect(absent.status).toBe(0);
-    expect(absent.output).toBe('name=@commonlyai/cap-spec\naction=skip\n');
-    expect(decideFor('packages/cap-spec', '@commonlyai/cap-spec', 'e500').status).not.toBe(0);
-    expect(guardFor('packages/cap-spec', '@commonlyai/cap-spec', 'e404').status).toBe(0);
-    expect(guardFor('packages/cap-spec', '@commonlyai/cap-spec', 'e500').status).toBe(1);
+  test.each([
+    ['cli', 'cli-v', '0.1.155'],
+    ['commonly-mcp', 'mcp-v', '0.3.16'],
+    ['packages/provider-proxy', 'provider-proxy-v', '0.1.0'],
+    ['packages/cap-spec', 'cap-spec-v', '0.1.0'],
+    ['packages/sdk-js', 'sdk-js-v', '0.1.0'],
+  ])('%s releases are tagged %s in both workflows, and only %s may be untagged', (pkg, prefix, untagged) => {
+    expect(evalForRow(publishJob.env.TAG_PREFIX, pkg)).toBe(prefix);
+    const row = guardJob.strategy.matrix.include.find((r) => r.pkg === pkg);
+    expect(row).toEqual({ pkg, prefix, untagged });
   });
 });

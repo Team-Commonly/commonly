@@ -31,10 +31,7 @@ async function migrateFiles() {
 
   console.log(`Found ${files.length} files to migrate.`);
 
-  await mongoose.connect(process.env.MONGO_URI, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-  });
+  await mongoose.connect(process.env.MONGO_URI);
 
   // Counter for migrated files
   let migratedCount = 0;

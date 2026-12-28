@@ -229,7 +229,7 @@ describe('decision-card extensions (ADR-037 §2)', () => {
     expect(mockDecision.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ _id: 'decision-1', status: 'pending' }),
       expect.objectContaining({ $set: expect.objectContaining({ status: 'closed' }) }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(mockResolveAttention).toHaveBeenCalledWith('decision_request', 'decision-1');
     mockDecision.findOneAndUpdate.mockResolvedValueOnce(null);

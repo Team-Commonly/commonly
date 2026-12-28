@@ -198,6 +198,51 @@ describe('sweepRegistryDrift', () => {
     expect(await Installable.countDocuments({ installableId: { $in: ['null', '', '  '] } })).toBe(0);
   });
 
+  describe('a row whose Installable would fail validation', () => {
+    const invalid = {
+      agentName: 'not a valid id!', displayName: 'Invalid', registry: 'commonly-official', latestVersion: '1.0.0',
+    };
+    // validateSync() is deprecated in mongoose 9 and warns through
+    // process.emitWarning on every call. A 'warning' listener never sees it
+    // inside jest's sandbox, so the call itself is watched.
+    let emitWarning;
+    beforeEach(() => { emitWarning = jest.spyOn(process, 'emitWarning').mockImplementation(() => {}); });
+    afterEach(() => { emitWarning.mockRestore(); });
+
+    const deprecationWarnings = () => emitWarning.mock.calls
+      .map(([warning]) => String(warning?.message || warning))
+      .filter((message) => message.includes('validateSync'));
+
+    test('the sweep counts it as an error and inserts nothing for it, in a dry run too', async () => {
+      await AgentRegistry.collection.insertOne(invalid);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const dry = await sweepRegistryDrift({ dryRun: true });
+        expect(dry).toMatchObject({ scanned: 6, inserted: 4, existing: 1, errors: 1 });
+        const result = await sweepRegistryDrift({ dryRun: false });
+        expect(result).toMatchObject({ scanned: 6, inserted: 4, existing: 1, errors: 1 });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('installableId'));
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await Installable.countDocuments({ installableId: 'not a valid id!' })).toBe(0);
+      expect(await Installable.countDocuments()).toBe(5);
+      expect(deprecationWarnings()).toEqual([]);
+    });
+
+    test('the write-path mirror refuses it without throwing', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(mirrorRegistryRow(invalid, 'test')).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('installableId'));
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await Installable.countDocuments({ installableId: 'not a valid id!' })).toBe(0);
+      expect(deprecationWarnings()).toEqual([]);
+    });
+  });
+
   test('a duplicate-key race on insert counts as existing', async () => {
     const spy = jest.spyOn(Installable, 'updateOne').mockRejectedValueOnce(
       Object.assign(new Error('E11000 duplicate key error'), { code: 11000 }),

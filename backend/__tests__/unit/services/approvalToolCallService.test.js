@@ -452,7 +452,7 @@ test('the sweep expires tool_call rows past expiresAt and scrubs their args', as
   expect(mockApproval.findOneAndUpdate).toHaveBeenCalledWith(
     { _id: pending._id, status: 'flagged' },
     expect.objectContaining({ $unset: { 'toolCall.canonicalArgs': 1 } }),
-    { new: true },
+    { returnDocument: 'after' },
   );
   expect(mockToolCall.create).toHaveBeenCalledWith(expect.objectContaining({
     outcome: 'refused', reason: 'approval_expired', approvalId: pending._id,

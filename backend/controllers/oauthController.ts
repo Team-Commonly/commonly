@@ -315,7 +315,7 @@ exports.oauthCallback = async (req: any, res: any) => {
         expiresAt: { $gt: new Date() },
       },
       { $set: { usedAt: new Date() } },
-      { new: true },
+      { returnDocument: 'after' },
     ).select('+pkceVerifier');
     if (!stateRow) return loginErrorRedirect(res, 'state_invalid');
     claimedNext = stateRow.next;
@@ -448,7 +448,7 @@ exports.exchangeOAuthCode = async (req: any, res: any) => {
         exchangeExpiresAt: { $gt: new Date() },
       },
       { $set: { exchangedAt: new Date() } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!stateRow || !stateRow.userId) {
       return res.status(400).json({ error: 'Invalid or expired exchange code.', code: 'EXCHANGE_INVALID' });

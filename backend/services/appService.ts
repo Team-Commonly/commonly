@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import App from '../models/App';
 import { postToPublicAddress } from './outboundUrlGuard';
-import AppInstallation from '../models/AppInstallation';
+import type { Types } from 'mongoose';
+import AppInstallation, { type AppInstallationTargetType } from '../models/AppInstallation';
 
 // eslint-disable-next-line global-require
 const { hash, randomSecret } = require('../utils/secret') as {
@@ -60,7 +61,7 @@ interface ValidatedToken {
 }
 
 class AppService {
-  static async dispatchEvent(event: string, targetType: string, targetId: unknown, payload: unknown): Promise<Array<Record<string, unknown>>> {
+  static async dispatchEvent(event: string, targetType: AppInstallationTargetType, targetId: Types.ObjectId | string, payload: unknown): Promise<Array<Record<string, unknown>>> {
     try {
       const installations = await AppInstallation.find({
         targetType,
@@ -242,9 +243,9 @@ class AppService {
     }
 
     const existing = await AppInstallation.findOne({
-      appId,
+      appId: appId as Types.ObjectId | string,
       targetType: 'pod',
-      targetId: podId,
+      targetId: podId as Types.ObjectId | string,
       status: 'active',
     });
 
@@ -256,19 +257,19 @@ class AppService {
     const tokenHash = hash(token);
 
     const installation = await AppInstallation.create({
-      appId,
+      appId: appId as Types.ObjectId | string,
       targetType: 'pod',
-      targetId: podId,
-      scopes: options.scopes || appDoc.defaultScopes,
-      events: options.events || appDoc.allowedEvents,
+      targetId: podId as Types.ObjectId | string,
+      scopes: (options.scopes || appDoc.defaultScopes) as string[],
+      events: (options.events || appDoc.allowedEvents) as string[],
       tokenHash,
       tokenExpiresAt: options.expiresIn ? new Date(Date.now() + options.expiresIn * 1000) : null,
-      createdBy: userId,
+      createdBy: userId as Types.ObjectId | string,
     });
 
     await (app as unknown as Record<string, unknown> & { recordInstall(): Promise<void> }).recordInstall();
 
-    await AppService.dispatchEvent('app.installed', 'pod', podId, {
+    await AppService.dispatchEvent('app.installed', 'pod', podId as Types.ObjectId | string, {
       appId: appDoc._id?.toString(),
       appName: appDoc.name,
       installationId: (installation as unknown as Record<string, unknown>)._id?.toString(),
@@ -300,7 +301,7 @@ class AppService {
 
     if (app) {
       const appDoc = app as unknown as Record<string, unknown>;
-      await AppService.dispatchEvent('app.uninstalled', String(instDoc.targetType), instDoc.targetId, {
+      await AppService.dispatchEvent('app.uninstalled', String(instDoc.targetType) as AppInstallationTargetType, instDoc.targetId as Types.ObjectId, {
         appId: appDoc._id?.toString(),
         appName: appDoc.name,
       });
@@ -312,7 +313,7 @@ class AppService {
   static async getInstalledApps(podId: unknown): Promise<Array<MarketplaceApp & { installationId: string; scopes: string[]; events: string[]; installedAt: Date }>> {
     const installations = await AppInstallation.find({
       targetType: 'pod',
-      targetId: podId,
+      targetId: podId as Types.ObjectId | string,
       status: 'active',
     }).populate('appId', '-clientSecretHash -webhookSecretHash');
 

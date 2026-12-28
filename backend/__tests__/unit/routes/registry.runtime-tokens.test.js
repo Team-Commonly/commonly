@@ -592,6 +592,16 @@ describe('agent runtime tokens', () => {
     }
   });
 
+  it('refuses scopes that do not exist instead of granting every one', async () => {
+    const res = await request(server)
+      .post('/api/registry/pods/6a00000000000000000000a1/agents/clawd-bot/user-token')
+      .send({ scopes: ['agent:message:write'] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('unknown_token_scopes');
+    expect(User.mintApiTokenIfAbsent).not.toHaveBeenCalled();
+  });
+
   it('answers 409 token_changed when the token was replaced between the read and the scope write', async () => {
     Pod.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue({
       _id: '6a00000000000000000000a1', createdBy: 'user-1', members: ['user-1'],
@@ -653,7 +663,10 @@ describe('agent runtime tokens', () => {
     expect(res.body.scopeMode).toBe('scoped');
   });
 
-  it('returns full-access mode when user token has no explicit scopes', async () => {
+  it.each([
+    ['none', []],
+    ['all', ['agent:events:read', 'agent:events:ack', 'agent:context:read', 'agent:messages:read', 'agent:messages:write']],
+  ])('reports scopeMode %s', async (scopeMode, apiTokenScopes) => {
     Pod.findById.mockReturnValue({
       lean: jest.fn().mockResolvedValue({
         _id: '6a00000000000000000000a1',
@@ -675,7 +688,7 @@ describe('agent runtime tokens', () => {
         username: 'clawd-bot',
         apiTokenHash: 'a'.repeat(64),
         apiTokenCreatedAt: new Date('2026-01-01T00:00:00Z'),
-        apiTokenScopes: [],
+        apiTokenScopes,
       }),
     });
 
@@ -684,8 +697,8 @@ describe('agent runtime tokens', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.hasToken).toBe(true);
-    expect(res.body.scopes).toEqual([]);
-    expect(res.body.scopeMode).toBe('all');
+    expect(res.body.scopes).toEqual(apiTokenScopes);
+    expect(res.body.scopeMode).toBe(scopeMode);
   });
 
   it('reports a digest-only user token, which the route reads only by selecting the digest', async () => {

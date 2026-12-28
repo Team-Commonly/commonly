@@ -119,6 +119,23 @@ describe('reRootOrphanedChains repairs it', () => {
     expect(out.reRooted).toBe(3);
     // One level per pass, plus the final no-op pass that proves convergence.
     expect(out.passes).toBe(4);
+    expect(out.converged).toBe(true);
+  });
+
+  test('a chain deeper than the pass limit says it did not converge, and a second run finishes it', async () => {
+    const { C, ids } = await orphanedChain(3);
+
+    expect(await PGMessage.reRootOrphanedChains(2)).toEqual({ reRooted: 2, passes: 2, converged: false });
+    expect(await rootOf(ids[2])).toBeNull();
+
+    expect(await PGMessage.reRootOrphanedChains(2)).toEqual({ reRooted: 1, passes: 2, converged: true });
+    for (const m of ids) expect(await rootOf(m)).toBe(C);
+  });
+
+  test('a chain exactly as deep as the limit converges', async () => {
+    await orphanedChain(2);
+
+    expect(await PGMessage.reRootOrphanedChains(2)).toEqual({ reRooted: 2, passes: 3, converged: true });
   });
 
   test('the promoted root keeps a NULL root — that is what a root looks like', async () => {

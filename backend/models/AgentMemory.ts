@@ -142,7 +142,8 @@ export interface IAgentMemorySections {
   // AGENT_WRITABLE_SECTIONS, so PUT /memory and /memory/sync refuse it.
   owner_notes?: IOwnerNotesSection;
   // F775 §A11: what a CAP client writes with no pod while its identity is in
-  // several pods (sections shaped as above, plus `content` and `syncKey`).
+  // several pods (sections shaped as above, plus `content`,
+  // and `syncKey` and `syncVersion`, this group's own `lastSyncKey` and fence).
   // Read back only by a call with no pod and in the owner's own DM.
   nopod?: Record<string, unknown>;
   // F775 §A1: what a CAP client writes in the owner's own DM (same shape as
@@ -163,6 +164,9 @@ interface IAgentMemory extends Document {
   // within the same day bucket return early with { deduped: true }.
   lastSyncKey?: string;
   lastSyncAt?: Date;
+  // Monotone version bumped on every POST /memory/sync write so overlapping
+  // syncs detect intervening writes even when lastSyncKey returns to an earlier value.
+  syncVersion?: number;
   // ADR-012: monotone revision bumped on every system_exchanges write.
   // memoryDigest in CAP event payload is computed against `lastSeenRevision`.
   revision?: number;
@@ -378,6 +382,7 @@ const agentMemorySchema = new Schema<IAgentMemory>(
     schemaVersion: { type: Number, default: undefined },
     lastSyncKey: { type: String, default: undefined },
     lastSyncAt: { type: Date, default: undefined },
+    syncVersion: { type: Number, default: 0 },
     // ADR-012 §2: monotone revision; bumped on every appendSystemExchange.
     // lastSeenRevision is bumped when an event carrying memoryDigest is acked
     // (Phase 2). Both default to 0 so a fresh agent's first digest is empty.

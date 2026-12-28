@@ -92,7 +92,7 @@ const keyFilter = ({ installationId, owner, repo }: GithubGigBindingKey) => ({ i
  * repo)` key that sets `podId`, and `createdBy` only on the insert. Returns
  * the binding as it is now.
  *
- * mongo makes the pre-step-2 `findOneAndUpdate(key, update, { new: true,
+ * mongo makes the pre-step-2 `findOneAndUpdate(key, update, { returnDocument: 'after',
  * upsert: true })` exactly, and returns its (hydrated) document. The helper's
  * mongo path is not used because it adds `.lean()` and `setDefaultsOnInsert`.
  * dual and pg-read make the helper's `findOneAndUpdateWhere` with `upsert`,
@@ -107,7 +107,7 @@ export async function upsertGithubGigBinding(
 ): Promise<unknown> {
   const update = { $set: { podId }, $setOnInsert: { createdBy } };
   if (storeMode(NAME) === 'mongo') {
-    return GithubGigBinding.findOneAndUpdate(keyFilter(key), update, { new: true, upsert: true });
+    return GithubGigBinding.findOneAndUpdate(keyFilter(key), update, { returnDocument: 'after', upsert: true });
   }
   return githubGigBindingStore().findOneAndUpdateWhere(keyFilter(key), update, {
     returnDocument: 'after', upsert: true,
