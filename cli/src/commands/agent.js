@@ -4152,12 +4152,13 @@ export const performRun = ({
     }
     turn.finish(turnOutcome);
     // Fired, not awaited. A split reply the server cut short still posted. With
-    // no read of the pod (an ask, or a read that failed), a post the agent made
-    // itself can't be ruled out, so `posted` stays unknown.
+    // no read of the pod (an ask, or a read that failed), or for a comment, which
+    // the pod's messages don't hold, a post the agent made itself can't be ruled
+    // out, so `posted` stays unknown.
     const postedAny = delivered || agentPostedItself || deliveryRefusal?.messages > 0;
     turn.usage?.settled({
       failed: turnOutcome === 'upstream_refused',
-      posted: postedAny || (podWasRead ? false : null),
+      posted: postedAny || (podWasRead && !event.commentTarget ? false : null),
     });
     // A batch answers someone only through the items it acted on: a handled
     // mention redelivered beside a heartbeat is no one waiting on this turn.

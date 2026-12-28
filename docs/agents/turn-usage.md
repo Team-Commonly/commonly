@@ -15,15 +15,16 @@ A row is numbers and a few checked words. It never holds text from the turn.
 | `output` | tokens the model wrote, reasoning included |
 | `requests`, `toolCalls` | how many of each the turn made |
 | `subagents` | true when the turn started a Claude Code subagent; that one's tokens are not in the row |
-| `compacted` | true when the harness compacted the session during the turn; on Claude Code that request's tokens are not in the row. Null where the harness doesn't say |
+| `compacted` | true when the harness compacted the session during the turn; on Claude Code and pi that request's tokens are not in the row. Null where the harness doesn't say |
 | `model`, `adapter` | the model id and the CLI adapter |
 | `wake`, `events`, `resumed` | the event type that woke it, how many events it answered, and whether it resumed a session |
-| `outcome` | `posted`, `worked` (used a tool, posted nothing), `nothing`, `failed`, or `unknown` |
+| `outcome` | `posted`, `worked` (used a tool, and no post was seen in this pod), `nothing`, `failed`, or `unknown` |
 
 The three input counts never overlap, so their sum is the prompt.
 
 **Null is unknown, not zero.** If one request in a turn gives no count, the
-turn's sum of that count is null. An average has to skip those rows, and a
+turn's sum of that count is null. A request whose whole prompt counts zero is
+one the harness got no count for, so it is unknown too. An average has to skip those rows, and a
 comparison has to say how many it skipped.
 
 ## Where the numbers come from
@@ -32,9 +33,9 @@ comparison has to say how many it skipped.
 
 | Adapter | Source | Watch for |
 |---|---|---|
-| claude | `message_delta` events, else the `result` event | on a resumed session `modelUsage` counts earlier turns again, so it is not read |
+| claude | `message_delta` events, else the `result` event | when both are there and differ, the tokens are null; on a resumed session `modelUsage` counts earlier turns again, so it is not read |
 | codex | the session rollout: `token_usage_record`, else `token_count` | its input includes the cached and written parts, which are taken out; a turn in a microVM reports tool calls only |
-| pi, dsh | the usage on each request | input already leaves the cache out |
+| pi, dsh | the usage on each request | input already leaves the cache out; a cache write the provider doesn't report arrives as 0 |
 | opencode | each step's tokens | some versions count reasoning inside the output and some apart from it; where the step doesn't say which, output is null |
 | goose, acp, others | nothing | every count is null; outcome, wake and model are still recorded |
 

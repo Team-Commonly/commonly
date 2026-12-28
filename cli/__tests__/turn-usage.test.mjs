@@ -52,9 +52,13 @@ describe('a Claude Code run', () => {
     expect(claudeTurnUsage('not json\n{"type":"system"}')).toEqual({ toolCalls: 0, subagents: false, compacted: null });
   });
 
+  test('requests that do not add up to the result leave the tokens unknown', () => {
+    expect(claudeTurnUsage(lines(delta(2, 100, 5, 10), result))).toEqual({ toolCalls: 0, subagents: false, compacted: false });
+  });
+
   test('a compaction is flagged, because its own request is in no count', () => {
     const boundary = { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } };
-    expect(claudeTurnUsage(lines(boundary, delta(1, 2, 3, 4), result))).toMatchObject({ requests: 1, compacted: true });
+    expect(claudeTurnUsage(lines(boundary, delta(4, 9321, 4249, 141), result))).toMatchObject({ requests: 1, compacted: true });
     expect(claudeTurnUsage(lines(boundary))).toMatchObject({ compacted: true });
   });
 });

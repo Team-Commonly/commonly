@@ -623,6 +623,7 @@ export const extractReply = (stdout) => {
   let usage = null;
   const requests = [];
   let toolCalls = 0;
+  let compacted = false;
   let sawAssistant = false;
   let finished = false;
   let lastStop = null;
@@ -643,12 +644,14 @@ export const extractReply = (stdout) => {
       lastError = typeof event.message.errorMessage === 'string' ? event.message.errorMessage : undefined;
       finished = false;
     }
+    if (event?.type === 'compaction_start' || event?.type === 'compaction_end') compacted = true;
     if (event?.type === 'agent_end') finished = event.willRetry !== true && lastStop === 'stop';
     if (event?.type === 'error') errors.push(String(event.message || event.error || 'error'));
   }
   return {
     text, sawAssistant, finished, lastStop, lastError, errors, contextTokens: usage ? promptTokens(usage) : null,
-    turnUsage: { ...sumRequests(requests), toolCalls },
+    // Like Claude Code's, a compaction's own request is on no message.
+    turnUsage: { ...sumRequests(requests), toolCalls, compacted: compacted || (finished ? false : null) },
   };
 };
 

@@ -248,11 +248,11 @@ describe('performRun', () => {
   // What a turn cost goes out once it has settled, from any seat asked for it.
   describe('the turn usage report', () => {
     const turnUsage = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2, subagents: false, compacted: false };
-    const run = async ({ spawn, post = async () => ({}), messages = [[], []], ...options }) => {
+    const run = async ({ spawn, post = async () => ({}), messages = [[], []], events = [makeEvent()], ...options }) => {
       const mockPost = jest.fn(post);
       const reads = [...messages];
       const get = jest.fn(async (url) => (String(url).includes('/messages')
-        ? { messages: reads.shift() || [] } : { events: [makeEvent()] }));
+        ? { messages: reads.shift() || [] } : { events }));
       createClient.mockReturnValue(withPrivatePods({ get, post: mockPost }));
       const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
         agentName: 'my-stub', instanceId: 'default', reportUsage: true,
@@ -275,6 +275,12 @@ describe('performRun', () => {
     test.each([[2, 'worked'], [0, 'nothing']])('a silent turn with %i tool calls: %s', async (toolCalls, outcome) => {
       expect(await run({ spawn: async () => ({ text: 'NO_REPLY', turnUsage: { ...turnUsage, toolCalls } }) }))
         .toEqual([expect.objectContaining({ outcome, toolCalls })]);
+    });
+
+    test('a comment answered through a tool is not called silent: the pod does not hold it', async () => {
+      const comment = makeEvent({ type: 'thread.mention', payload: { content: 'hi', thread: { postId: 'p1', commentId: 'c1', postPodId: 'pod-abc' } } });
+      expect(await run({ events: [comment], spawn: async () => ({ text: 'NO_REPLY', turnUsage }) }))
+        .toEqual([expect.objectContaining({ outcome: 'unknown' })]);
     });
 
     test('a spawn that threw failed with its counts unknown', async () => {

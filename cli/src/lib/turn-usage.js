@@ -16,7 +16,9 @@
  *
  * Each count is null when the harness didn't say, never zero, and one request
  * without a count makes the turn's sum of it null: a sum that skips a request
- * reads as a cheaper turn than it was. A harness with no reader here reports no
+ * reads as a cheaper turn than it was. A request with an empty prompt is one the
+ * harness got no count for (pi starts every message at zeros), not a free one. A
+ * harness with no reader here reports no
  * tokens at all.
  */
 import {
@@ -33,12 +35,14 @@ const parse = (line) => {
   try { return JSON.parse(line); } catch { return null; }
 };
 
+const uncounted = (request) => ['input', 'cacheRead', 'cacheWrite'].every((field) => request[field] === 0);
+
 /** The turn's total over its requests, or null when none was seen. */
 export const sumRequests = (requests) => {
   if (!requests.length) return null;
   const total = { requests: requests.length };
   for (const field of FIELDS) {
-    const values = requests.map((request) => count(request[field]));
+    const values = requests.map((request) => (uncounted(request) ? null : count(request[field])));
     total[field] = values.includes(null) ? null : count(values.reduce((sum, value) => sum + value, 0));
   }
   return total;
@@ -58,7 +62,8 @@ const CLAUDE_SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
  * A Claude Code stream-json run (measured on 2.1.358). Each request ends in one
  * `message_delta` with that request's final usage, so the run's own requests
  * are summed from those. Its `result` event is the fallback, for a stream
- * without partial messages. `modelUsage` on that event is not read: a resumed
+ * without partial messages, and the check on the sum: when the two differ, a
+ * request is missing from one of them and the tokens are unknown. `modelUsage` on that event is not read: a resumed
  * session's counts every earlier turn again.
  *
  * A subagent's requests are in neither, and nor is the request that compacts
@@ -91,8 +96,10 @@ export const claudeTurnUsage = (stdout) => {
     }
   }
   let tokens = sumRequests(requests);
+  const totals = sumRequests(results);
+  if (tokens && totals && FIELDS.some((field) => tokens[field] !== totals[field])) tokens = null;
   // A result covers the requests before it, so how many there were is unknown.
-  if (!tokens && results.length) tokens = { ...sumRequests(results), requests: null };
+  else if (!tokens && totals) tokens = { ...totals, requests: null };
   return { ...(tokens || {}), toolCalls: calls.size, subagents, compacted };
 };
 
