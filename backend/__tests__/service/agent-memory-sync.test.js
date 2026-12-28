@@ -426,7 +426,8 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     const real = PodAsset.updateOne.bind(PodAsset);
     const spy = jest.spyOn(PodAsset, 'updateOne').mockImplementation(async (...args) => {
       const written = await real(...args);
-      await Pod.updateOne({ _id: testPod._id }, { $set: { deletingAt: new Date() } });
+      const { __v: version } = await Pod.findById(testPod._id).select('__v').lean();
+      await Pod.collection.updateOne({ _id: testPod._id }, { $set: { 'soloCheck.closing': new Date(), 'soloCheck.version': version } });
       return written;
     });
     let res;
@@ -436,7 +437,7 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
       });
     } finally {
       spy.mockRestore();
-      await Pod.updateOne({ _id: testPod._id }, { $unset: { deletingAt: '' } });
+      await Pod.collection.updateOne({ _id: testPod._id }, { $unset: { soloCheck: '' } });
     }
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'pod_closing', sectionsSaved, cycleSaved: false });
