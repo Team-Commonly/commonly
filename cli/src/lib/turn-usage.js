@@ -61,21 +61,27 @@ const CLAUDE_SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
  * without partial messages. `modelUsage` on that event is not read: a resumed
  * session's counts every earlier turn again.
  *
- * A subagent's requests are in neither. `subagents` says the run started one,
- * so a reader can tell the numbers are short.
+ * A subagent's requests are in neither, and nor is the request that compacts
+ * the session. `subagents` and `compacted` say the run had one, so a reader can
+ * tell the numbers are short. `compacted` is false only for a run that reached
+ * its result: a cut-off stream may have lost the line that says so.
  */
 export const claudeTurnUsage = (stdout) => {
   const requests = [];
   const calls = new Set();
   const results = [];
   let subagents = false;
+  let compacted = null;
   for (const line of String(stdout || '').split('\n')) {
     const event = parse(line);
     if (!event || event.parent_tool_use_id) continue;
     if (event.type === 'stream_event' && event.event?.type === 'message_delta' && event.event.usage) {
       requests.push(claudeRequest(event.event.usage));
-    } else if (event.type === 'result' && event.usage) {
-      results.push(claudeRequest(event.usage));
+    } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
+      compacted = true;
+    } else if (event.type === 'result') {
+      compacted ??= false;
+      if (event.usage) results.push(claudeRequest(event.usage));
     } else if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
       for (const block of event.message.content) {
         if (block?.type !== 'tool_use') continue;
@@ -87,7 +93,7 @@ export const claudeTurnUsage = (stdout) => {
   let tokens = sumRequests(requests);
   // A result covers the requests before it, so how many there were is unknown.
   if (!tokens && results.length) tokens = { ...sumRequests(results), requests: null };
-  return { ...(tokens || {}), toolCalls: calls.size, subagents };
+  return { ...(tokens || {}), toolCalls: calls.size, subagents, compacted };
 };
 
 // Codex counts the cached and the written part inside `input_tokens`.
@@ -108,21 +114,25 @@ const codexRequest = (usage) => {
  * the records stamped at or after `sinceMs`. Newer versions write a
  * `token_usage_record` per request. Older ones have only `token_count`, which
  * is written again with nothing new, so one whose running total hasn't moved is
- * skipped. `complete` is false when `text` starts after `sinceMs`, so some of
- * the turn may be missing from it.
+ * skipped. `compacted` is whether the turn compacted the session. `complete` is
+ * false when `text` starts after `sinceMs`, so some of the turn may be missing
+ * from it.
  */
 export const codexTurnUsage = (text, sinceMs) => {
   const records = new Map();
   const counted = [];
   let total = null;
   let complete = false;
+  let compacted = false;
   for (const line of String(text || '').split('\n')) {
     const row = parse(line);
     const at = Date.parse(row?.timestamp);
     if (!Number.isFinite(at)) continue;
     const inTurn = at >= sinceMs;
     if (!inTurn) complete = true;
-    if (row.type === 'token_usage_record' && inTurn) {
+    if (row.type === 'compacted' && inTurn) {
+      compacted = true;
+    } else if (row.type === 'token_usage_record' && inTurn) {
       records.set(row.payload?.response_id || `row-${records.size}`, codexRequest(row.payload?.usage));
     } else if (row.payload?.type === 'token_count' && row.payload.info) {
       const running = JSON.stringify(row.payload.info.total_token_usage ?? null);
@@ -130,14 +140,14 @@ export const codexTurnUsage = (text, sinceMs) => {
       total = running;
     }
   }
-  return { tokens: sumRequests(records.size ? [...records.values()] : counted), complete };
+  return { tokens: sumRequests(records.size ? [...records.values()] : counted), complete, compacted };
 };
 
 // A turn's own records sit at the end of the rollout. Most fit in the first
 // read; a long turn gets a larger one, and past the last it stays unknown.
 const ROLLOUT_READS = [4 * 1024 * 1024, 64 * 1024 * 1024];
 
-/** The tokens of the turn that began at `sinceMs`, or null when they can't all be read. */
+/** The tokens of the turn that began at `sinceMs` and whether it compacted, or null when it can't all be read. */
 export const codexRolloutTurnUsage = ({
   codexHome = codexHomeFor(), sessionId, sinceMs, reads = ROLLOUT_READS,
 }) => {
@@ -151,8 +161,8 @@ export const codexRolloutTurnUsage = ({
       const length = Math.min(size, limit);
       const buffer = Buffer.alloc(length);
       readSync(fd, buffer, 0, length, size - length);
-      const { tokens, complete } = codexTurnUsage(buffer.toString('utf8'), sinceMs);
-      if (complete || length === size) return tokens;
+      const { tokens, complete, compacted } = codexTurnUsage(buffer.toString('utf8'), sinceMs);
+      if (complete || length === size) return { ...tokens, compacted };
     }
     return null;
   } catch {
@@ -272,6 +282,7 @@ export const createTurnUsageReporter = ({ client, adapter }) => {
             requests: count(usage.requests),
             toolCalls,
             subagents: typeof usage.subagents === 'boolean' ? usage.subagents : null,
+            compacted: typeof usage.compacted === 'boolean' ? usage.compacted : null,
             outcome: turnOutcomeOf({ failed, posted, toolCalls }),
           };
           queue = queue.then(() => send(body));

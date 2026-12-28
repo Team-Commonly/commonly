@@ -38,18 +38,24 @@ describe('a Claude Code run', () => {
     expect(claudeTurnUsage(lines(
       assistant(call), assistant(call), delta(2, 2715, 3891, 137), delta(2, 6606, 358, 4), result,
     ))).toEqual({
-      requests: 2, input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, toolCalls: 1, subagents: true,
+      requests: 2, input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, toolCalls: 1, subagents: true, compacted: false,
     });
   });
 
   test('without partial messages the result event counts, with the number of requests unknown', () => {
     expect(claudeTurnUsage(lines(result))).toEqual({
-      requests: null, input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, toolCalls: 0, subagents: false,
+      requests: null, input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, toolCalls: 0, subagents: false, compacted: false,
     });
   });
 
   test('a run that names no usage gives no counts, not zeros', () => {
-    expect(claudeTurnUsage('not json\n{"type":"system"}')).toEqual({ toolCalls: 0, subagents: false });
+    expect(claudeTurnUsage('not json\n{"type":"system"}')).toEqual({ toolCalls: 0, subagents: false, compacted: null });
+  });
+
+  test('a compaction is flagged, because its own request is in no count', () => {
+    const boundary = { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } };
+    expect(claudeTurnUsage(lines(boundary, delta(1, 2, 3, 4), result))).toMatchObject({ requests: 1, compacted: true });
+    expect(claudeTurnUsage(lines(boundary))).toMatchObject({ compacted: true });
   });
 });
 
@@ -75,7 +81,7 @@ describe('a Codex rollout', () => {
       recorded(2, 'b', usage(1200, 1100, 0, 30)), counted(2, 11200, usage(1200, 1100, 0, 30)),
     );
     expect(codexTurnUsage(text, T0)).toEqual({
-      complete: true, tokens: { requests: 2, input: 400, cacheRead: 1700, cacheWrite: 100, output: 50 },
+      complete: true, compacted: false, tokens: { requests: 2, input: 400, cacheRead: 1700, cacheWrite: 100, output: 50 },
     });
   });
 
@@ -88,6 +94,12 @@ describe('a Codex rollout', () => {
     expect(codexTurnUsage(text, T0).tokens).toEqual({
       requests: 1, input: 400, cacheRead: 600, cacheWrite: null, output: 20,
     });
+  });
+
+  test('a compaction counts only in its own turn', () => {
+    const compacted = (seconds) => ({ timestamp: at(seconds), type: 'compacted', payload: { message: '' } });
+    expect(codexTurnUsage(lines(compacted(-60), recorded(1, 'a', usage(1, 0, 0, 1))), T0).compacted).toBe(false);
+    expect(codexTurnUsage(lines(recorded(-60, 'a', usage(1, 0, 0, 1)), compacted(1)), T0).compacted).toBe(true);
   });
 
   test('reads further back when the tail starts inside the turn, and gives up rather than undercount', () => {
@@ -169,6 +181,7 @@ describe('the reporter', () => {
     expect(post.mock.calls).toEqual([['/api/agents/runtime/turn-usage', {
       podId: 'p', adapter: 'claude', model: 'm', wake: 'chat.mention', events: 1, resumed: true,
       input: 0, cacheRead: 5, cacheWrite: null, output: null, requests: null, toolCalls: 0, subagents: null,
+      compacted: null,
       outcome: 'nothing',
     }]]);
   });

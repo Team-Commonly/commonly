@@ -24,7 +24,7 @@ const MIGRATION = fs.readFileSync(path.join(__dirname, '../../../config/migratio
 const POD = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const TURN = {
   podId: POD, adapter: 'claude', model: 'claude-opus-5-5', wake: 'chat.mention', events: 1, resumed: true,
-  input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, requests: 2, toolCalls: 1, subagents: false, outcome: 'posted',
+  input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, requests: 2, toolCalls: 1, subagents: false, compacted: true, outcome: 'posted',
 };
 const post = (body) => request(app).post('/api/agents/runtime/turn-usage').send(body);
 const rows = async () => (await mockDb.pool.query('SELECT * FROM agent_turn_usage ORDER BY id')).rows;
@@ -44,7 +44,7 @@ describe('POST /api/agents/runtime/turn-usage', () => {
     expect(others).toEqual([]);
     expect(row).toMatchObject({
       agent_user_id: 'seat-1', pod_id: POD, adapter: 'claude', model: 'claude-opus-5-5', wake: 'chat.mention',
-      events: 1, resumed: true, requests: 2, tool_calls: 1, subagents: false, outcome: 'posted',
+      events: 1, resumed: true, requests: 2, tool_calls: 1, subagents: false, compacted: true, outcome: 'posted',
     });
     expect(['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens'].map((key) => Number(row[key])))
       .toEqual([4, 9321, 4249, 141]);
@@ -53,11 +53,12 @@ describe('POST /api/agents/runtime/turn-usage', () => {
 
   test('an unknown count is stored as null and a real zero as zero', async () => {
     const response = await post({
-      ...TURN, model: null, input: null, cacheWrite: 0, requests: null, toolCalls: null, subagents: null, outcome: 'unknown',
+      ...TURN, model: null, input: null, cacheWrite: 0, requests: null, toolCalls: null, subagents: null, compacted: null,
+      outcome: 'unknown',
     });
     expect(response.status).toBe(200);
     const [row] = await rows();
-    expect(row).toMatchObject({ model: null, input_tokens: null, requests: null, tool_calls: null, subagents: null });
+    expect(row).toMatchObject({ model: null, input_tokens: null, requests: null, tool_calls: null, subagents: null, compacted: null });
     expect(Number(row.cache_write_tokens)).toBe(0);
     expect(row.cache_write_tokens).not.toBeNull();
   });

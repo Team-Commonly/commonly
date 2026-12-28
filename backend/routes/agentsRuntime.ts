@@ -773,7 +773,7 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
 // stored by repositories/agentTurnUsageRepository. Counts, and four short words
 // checked here: the adapter, a model id, the event type and a fixed outcome.
 // Never text. A count the harness didn't give is null, never zero.
-const TURN_USAGE_KEYS = 'adapter,cacheRead,cacheWrite,events,input,model,outcome,output,podId,requests,resumed,subagents,toolCalls,wake';
+const TURN_USAGE_KEYS = 'adapter,cacheRead,cacheWrite,compacted,events,input,model,outcome,output,podId,requests,resumed,subagents,toolCalls,wake';
 const TURN_USAGE_MAX_COUNT = 2_000_000_000;
 const TURN_USAGE_ADAPTER = /^[a-z][a-z0-9-]{0,31}$/;
 const TURN_USAGE_WAKE = /^[a-z][a-z0-9._-]{0,39}$/;
@@ -790,7 +790,7 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
     && typeof body.resumed === 'boolean'
     && ['input', 'cacheRead', 'cacheWrite', 'output', 'requests', 'toolCalls']
       .every((key) => nullOrIntegerIn(body[key], 0, TURN_USAGE_MAX_COUNT))
-    && (body.subagents === null || typeof body.subagents === 'boolean')
+    && ['subagents', 'compacted'].every((key) => body[key] === null || typeof body[key] === 'boolean')
     && (TURN_USAGE_OUTCOMES as readonly unknown[]).includes(body.outcome);
   if (!valid) return res.status(400).json({ code: 'invalid_turn_usage' });
   if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
@@ -815,6 +815,7 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
       requests: body.requests,
       toolCalls: body.toolCalls,
       subagents: body.subagents,
+      compacted: body.compacted,
       outcome: body.outcome,
     });
     return res.json({ recorded: true });

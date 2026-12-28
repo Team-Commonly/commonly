@@ -31,6 +31,7 @@ export interface AgentTurnUsage {
   requests: number | null;
   toolCalls: number | null;
   subagents: boolean | null;
+  compacted: boolean | null;
   outcome: (typeof TURN_USAGE_OUTCOMES)[number];
 }
 
@@ -42,11 +43,12 @@ export const recordTurnUsage = async (turn: AgentTurnUsage, now: Date = new Date
   }
   await pool.query(
     `INSERT INTO agent_turn_usage (agent_user_id, pod_id, adapter, model, wake, events, resumed,
-       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, requests, tool_calls, subagents, outcome, at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, requests, tool_calls, subagents,
+       compacted, outcome, at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
     [turn.agentUserId, turn.podId, turn.adapter, turn.model, turn.wake, turn.events, turn.resumed,
       turn.input, turn.cacheRead, turn.cacheWrite, turn.output, turn.requests, turn.toolCalls, turn.subagents,
-      turn.outcome, now],
+      turn.compacted, turn.outcome, now],
   );
   await pool.query(
     'DELETE FROM agent_turn_usage WHERE agent_user_id = $1 AND at < $2',

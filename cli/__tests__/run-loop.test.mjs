@@ -247,7 +247,7 @@ describe('performRun', () => {
 
   // What a turn cost goes out once it has settled, from any seat asked for it.
   describe('the turn usage report', () => {
-    const turnUsage = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2, subagents: false };
+    const turnUsage = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2, subagents: false, compacted: false };
     const run = async ({ spawn, post = async () => ({}), messages = [[], []], ...options }) => {
       const mockPost = jest.fn(post);
       const reads = [...messages];
@@ -267,7 +267,7 @@ describe('performRun', () => {
       const sent = await run({ spawn: async () => ({ text: 'the secret plan', turnUsage, stats: { model: 'run-model' } }) });
       expect(sent).toEqual([{
         ...counts, podId: 'pod-abc', adapter: 'claude', model: 'run-model', wake: 'chat.mention', events: 1,
-        resumed: false, subagents: false, outcome: 'posted',
+        resumed: false, subagents: false, compacted: false, outcome: 'posted',
       }]);
       expect(JSON.stringify(sent)).not.toContain('secret');
     });

@@ -15,6 +15,7 @@ A row is numbers and a few checked words. It never holds text from the turn.
 | `output` | tokens the model wrote, reasoning included |
 | `requests`, `toolCalls` | how many of each the turn made |
 | `subagents` | true when the turn started a Claude Code subagent; that one's tokens are not in the row |
+| `compacted` | true when the harness compacted the session during the turn; on Claude Code that request's tokens are not in the row. Null where the harness doesn't say |
 | `model`, `adapter` | the model id and the CLI adapter |
 | `wake`, `events`, `resumed` | the event type that woke it, how many events it answered, and whether it resumed a session |
 | `outcome` | `posted`, `worked` (used a tool, posted nothing), `nothing`, `failed`, or `unknown` |
