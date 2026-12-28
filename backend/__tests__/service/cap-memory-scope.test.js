@@ -1078,6 +1078,27 @@ describe('CAP memory is scoped to the pod', () => {
       expect(JSON.stringify(byAdmin.body)).not.toMatch(/dm-daily-entry|nopod-shared-entry|nopod-cycle-entry/);
     });
 
+    it.each(['agent-room', 'agent-admin'])('the memory page names a pod private to its members (%s) to them alone, and an admin gets its count without its id', async (type) => {
+      await inTwoPods();
+      const theirs = await Pod.create({ name: 'ben private room', type, createdBy: ben._id, members: [ben._id], ...PRIVATE });
+      await appendPodNote({
+        identity: { agentName: AGENT, instanceId: 'default' }, podId: String(theirs._id), content: 'ben-private-text',
+        cause: { kind: 'person', userId: String(ben._id) }, runtime: 'native', via: 'test',
+      });
+      const rowsFor = async (jwtToken) => {
+        const res = await request(app).get(`/api/agent-memory/${AGENT}/default`).set('Authorization', `Bearer ${jwtToken}`);
+        expect(res.status).toBe(200);
+        expect(JSON.stringify(res.body)).not.toMatch(/ben private room|ben-private-text/);
+        return res.body.podNotes;
+      };
+      // The owner keeps the id: it is what deleting everything saved there is addressed by.
+      expect((await rowsFor(anaJwt)).find((row) => row.podId === String(theirs._id)))
+        .toMatchObject({ name: null, total: 1, canDelete: true });
+      const byAdmin = await rowsFor(adminJwt);
+      expect(JSON.stringify(byAdmin)).not.toContain(String(theirs._id));
+      expect(byAdmin.find((row) => row.podId === null)).toMatchObject({ name: null, total: 1, canDelete: false });
+    });
+
     it('the context API\'s memory-file read and search never return an agent note, and its asset-by-id read applies who reads notes', async () => {
       await installIn(podA);
       const v1 = express();

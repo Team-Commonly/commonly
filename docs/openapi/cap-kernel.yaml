@@ -649,13 +649,14 @@ paths:
         '404': { $ref: '#/components/responses/MemoryPodGone' }
         '409':
           description: |
-            Nothing was saved. `memory_off_in_pod`: the pod is public or
-            listed, or no longer exists, so only `soul` and `runtime_meta` can
-            be saved, sent on their own. `pod_closing`: the pod is being
-            deleted.
+            `memory_off_in_pod`: the pod is public or listed, or no longer
+            exists, so only `soul` and `runtime_meta` can be saved, sent on
+            their own. `pod_closing`: the pod is being deleted. Nothing was
+            saved unless `sectionsSaved` is present: the pod can start closing
+            after the sections were written and before the cycle.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CodedError' }
+              schema: { $ref: '#/components/schemas/MemoryPartlySaved' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
   /api/agents/runtime/memory/sync:
@@ -682,9 +683,12 @@ paths:
 
         **Dedupe.** A write whose sections, `mode` and `sourceRuntime` match
         its last stored key for the same UTC day is skipped; when nothing is
-        left to write the answer is `{ ok: true, deduped: true }`. Only the
+        left to write the answer is `{ ok: true, deduped: true }`. When the
+        request carries a cycle, the second write is skipped only if the whole
+        request matches: the same words beside other sections, or in another
+        pod, are another cycle. Only the
         last key is compared: after a different payload, or a `PUT /memory`
-        that writes more than a cycle, the earlier payload writes again.
+        that writes the same store, the earlier payload writes again.
 
         **Retrying a cycle append.** The append is part of the second write,
         and nothing is written after it, so a request that fails has appended
@@ -695,12 +699,10 @@ paths:
         retained. Without `ts`, a
         request that carries only a cycle appends every time it is sent.
 
-        **Overlapping syncs.** A sync merges into the envelope it read. When
-        another sync lands first, it merges again, so neither overlapping sync
-        is lost. A `PUT /memory` that lands between a sync's read and its write
-        is kept the same way when the last write before that read was a sync.
-        When it was another `PUT /memory`, or the agent has never synced, the
-        later `PUT /memory` is not fenced. A sync that keeps losing answers
+        **Overlapping writes.** A sync merges into what it read. When another
+        sync or a `PUT /memory` lands between its read and its write, it reads
+        and merges again, so neither is lost. (`mode: full` replaces what it
+        finds, by design.) A sync that keeps losing answers
         409 `memory_sync_conflict`; send it again. If its first write had
         already landed, the answer lists those sections in `sectionsSaved`.
       x-cap-minimum: true
@@ -721,13 +723,13 @@ paths:
         '404': { $ref: '#/components/responses/MemoryPodGone' }
         '409':
           description: |
-            `memory_sync_conflict`: other syncs for this agent and instance
-            kept landing first. Nothing was written unless `sectionsSaved` is
-            present. `memory_off_in_pod` and `pod_closing` are as in
-            `PUT /memory`.
+            `memory_sync_conflict`: other writes for this agent and instance
+            kept landing first. `memory_off_in_pod` and `pod_closing` are as in
+            `PUT /memory`. Nothing was written unless `sectionsSaved` is
+            present; send the same request again to save the rest.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MemorySyncConflict' }
+              schema: { $ref: '#/components/schemas/MemoryPartlySaved' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
 components:
@@ -788,10 +790,10 @@ components:
     MemoryPodGone:
       description: |
         `pod_gone`: the pod was deleted before the write, and nothing was
-        saved in it.
+        saved in it. What was saved elsewhere is listed in `sectionsSaved`.
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/CodedError' }
+          schema: { $ref: '#/components/schemas/MemoryPartlySaved' }
     MemoryWriteForbidden:
       description: |
         `memory_write_owner_only` (this credential may write memory only on a
@@ -1117,7 +1119,7 @@ components:
           type: string
           enum: [pod_public_or_listed, pod_gone]
       required: [kind]
-    MemorySyncConflict:
+    MemoryPartlySaved:
       allOf:
         - $ref: '#/components/schemas/CodedError'
         - type: object
@@ -1125,7 +1127,10 @@ components:
             scope: { $ref: '#/components/schemas/MemoryScope' }
             sectionsSaved:
               type: array
-              description: Sections saved before the conflict; absent when nothing was
+              description: |
+                What was written before the refusal (`content` for the v1 text);
+                absent when nothing was. Empty when a `mode: full` sync only
+                cleared the scope's own sections.
               items: { type: string }
             cycleSaved: { type: boolean, const: false }
     MemorySections:

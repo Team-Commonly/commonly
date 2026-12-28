@@ -292,7 +292,7 @@ router.patch('/:agentName/:instanceId/editable/:section', auth, async (req: Auth
     };
     if (section === 'long_term') update.content = content;
     const saved = await AgentMemory.findOneAndUpdate(query, {
-      $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 },
+      $set: update, $unset: { lastSyncKey: 1, lastSyncAt: 1 }, $inc: { syncVersion: 1 },
     }, { returnDocument: 'after', upsert: expectedUpdatedAt === null, runValidators: true });
     if (!saved) { res.status(409).json({ error: 'Memory changed since you opened it' }); return; }
     const current = saved.sections?.[section];
@@ -460,10 +460,14 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       const podId = String(row._id);
       const pod = podById.get(podId);
       const member = isMemberOf(pod, viewerId);
+      // Someone else's DM or admin pod is private to its members (#4576): it is
+      // never named to anyone else, and an admin sees only its count. The owner
+      // keeps the id, which is what "Delete all" there is addressed by.
+      const membersOnly = !member && isPersonalPodType(pod?.type);
       const base = {
-        podId,
-        // A pod the viewer isn't in is named only for the owner, and never for someone else's DM.
-        name: member || (role === 'owner' && pod && !DM_POD_TYPES_GUARD.has(String(pod.type))) ? pod?.name || 'pod' : null,
+        podId: membersOnly && role !== 'owner' ? null : podId,
+        // A pod the viewer isn't in is named only for the owner.
+        name: member || (role === 'owner' && pod && !membersOnly) ? pod?.name || 'pod' : null,
         type: pod?.type || null,
         installed: installedSet.has(podId),
         total: row.total,

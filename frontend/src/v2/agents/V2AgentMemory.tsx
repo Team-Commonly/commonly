@@ -25,7 +25,8 @@ export interface PodNote {
 // own, not a note; `total` counts notes only). `sectionSnippets` are short
 // excerpts of them, for a pod the viewer is in.
 export interface PodNotesRow {
-  podId: string; name: string | null; type: string | null; installed: boolean;
+  /** Null for an admin, on a pod that is private to its members. Always set for the owner. */
+  podId: string | null; name: string | null; type: string | null; installed: boolean;
   total: number; pending: number; canDelete: boolean; notes?: PodNote[];
   sections?: boolean; sectionSnippets?: string[];
 }
@@ -252,8 +253,8 @@ export const PodMemory: React.FC<{
       {(pods.length > 0 || off.length > 0) && (
         <div className="v2m-grp">
           <h2 className="v2m-gtitle v2m-gheading">{t('agentProfile.memory.pods.inEachPod')}</h2>
-          {pods.map((row) => (
-            <div key={row.podId} className="v2m-pod">
+          {pods.map((row, at) => (
+            <div key={row.podId ?? `private-${at}`} className="v2m-pod">
               <div className="v2m-podhead">
                 <span className="v2m-podname">{row.name || t('agentProfile.memory.pods.notInPod')}</span>
                 {!row.installed && <span className="v2m-mu">{t('agentProfile.memory.pods.left')}</span>}
@@ -381,7 +382,7 @@ const V2AgentMemory: React.FC = () => {
       .catch(() => { if (stillHere()) setDeleteFailed(true); });
   };
   const deleteNote = (note: PodNote) => deleteThenReload(`${memoryBase}/notes/${encodeURIComponent(note.id)}`);
-  const deletePodNotes = (row: PodNotesRow) => deleteThenReload(`${memoryBase}/pods/${encodeURIComponent(row.podId)}/notes`);
+  const deletePodNotes = (row: PodNotesRow) => deleteThenReload(`${memoryBase}/pods/${encodeURIComponent(row.podId || '')}/notes`);
 
   // The head's status dot (d215 frame: "connected · 4 pods"). Only an owner or
   // admin reads Memory, and the same roster read the profile uses gives the state.

@@ -3759,6 +3759,8 @@ router.get('/memory', phase4RateLimit, agentRuntimeAuth, async (req: any, res: a
  *   `stampSectionsForWrite`; client-supplied values are discarded.
  */
 router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, async (req: any, res: any) => {
+  // What has been written so far, for a refusal that comes after it.
+  const saved: string[] = [];
   try {
     const { agentName, instanceId } = resolveMemoryIdentity(req);
     if (!agentName) {
@@ -3859,13 +3861,15 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
       await writeTarget({ agentName, instanceId }, target, { ...scopedSet, lastSyncKey: null }, {
         runtime: sourceRuntime, via: 'memory-put',
       });
+      saved.push(...Object.keys(scoped), ...(content !== undefined ? ['content'] : []));
     }
     if (Object.keys(setOps).length > 0) {
       await AgentMemory.findOneAndUpdate(
         { agentName, instanceId },
-        { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' } },
+        { $set: setOps, $unset: { lastSyncKey: '', lastSyncAt: '' }, $inc: { syncVersion: 1 } },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
+      saved.push(...Object.keys(agentWide));
     }
     let cycleResult: Awaited<ReturnType<typeof appendCycle>> = null;
     if (cyclesAppend) {
@@ -3895,8 +3899,13 @@ router.put('/memory', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, a
     // or an evicted one — is indistinguishable from a stored one without this.
     return res.json({ ok: true, scope: scopeBody(scope), ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
-    // A pod closing (409) or gone (404) refuses the write, as the other pod writes do.
-    if (err instanceof PodClosedError) return res.status(err.status).json({ message: err.message, code: err.code });
+    // A pod closing (409) or gone (404) refuses the write, as the other pod
+    // writes do. The cycle's own check can refuse after the rest was saved.
+    if (err instanceof PodClosedError) {
+      return res.status(err.status).json({
+        message: err.message, code: err.code, ...(saved.length ? { sectionsSaved: saved, cycleSaved: false } : {}),
+      });
+    }
     logOutboundFailure('PUT /memory error:', err);
     return res.status(500).json({ message: 'Failed to write agent memory' });
   }
@@ -3929,10 +3938,13 @@ const SYNC_WRITE_ATTEMPTS = 4;
  *
  * Two writes, the scope's sections first and then the agent's record (soul,
  * runtime_meta and the cycle append), each with its own dedup key and fence.
+ * When only the first landed, the refusal says so in `sectionsSaved`.
  *
  * Idempotency: a write whose payload matches its last key within the same UTC
  * day bucket is skipped, and `{ deduped: true }` means both were. A key is
- * `(dayBucket, sourceRuntime, sha256(that write's sections+mode))`.
+ * `(dayBucket, sourceRuntime, sha256(that write's sections+mode))`; with a
+ * cycle, the record's key covers the whole request, since the same words beside
+ * different sections are another cycle.
  *
  * Overlap: a sync that another one beat to a write merges again from the new
  * state; one that keeps losing answers 409 `memory_sync_conflict`, and says so
@@ -3942,6 +3954,8 @@ const SYNC_WRITE_ATTEMPTS = 4;
  * v1 `content` is mirrored from `long_term.content` (same rule as PUT).
  */
 router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWrite, async (req: any, res: any) => {
+  // Set once the first of the two writes has landed: what a refusal of the second reports.
+  let landed: { sectionsSaved: string[]; cycleSaved?: false } | null = null;
   try {
     const { agentName, instanceId } = resolveMemoryIdentity(req);
     if (!agentName) {
@@ -4039,18 +4053,17 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // agent-wide ones; a patch touches the scope only for what it carries.
     // Where memory is off there is no scope to write.
     const scopedWrite = target.kind !== 'none' && (Object.keys(scoped).length > 0 || mode === 'full');
-    let scopedSaved = false;
     const conflict = () => {
       console.log('[agent-memory SYNC conflict]', {
-        agentName, instanceId, mode, sourceRuntime, scopedSaved,
+        agentName, instanceId, mode, sourceRuntime, scopedSaved: Boolean(landed),
       });
       return res.status(409).json({
-        message: scopedSaved
-          ? 'Another memory sync for this agent kept landing first. The sections for this scope were saved; the rest was not. Send it again.'
-          : 'Another memory sync for this agent kept landing first; nothing was written. Send it again.',
+        message: landed
+          ? "Another memory write for this agent kept landing first. This scope's own sections were written; the rest was not. Send it again."
+          : 'Another memory write for this agent kept landing first; nothing was written. Send it again.',
         code: 'memory_sync_conflict',
         scope: scopeOut,
-        ...(scopedSaved ? { sectionsSaved: Object.keys(scoped), ...(cycle ? { cycleSaved: false } : {}) } : {}),
+        ...landed,
       });
     };
 
@@ -4091,7 +4104,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         settled = await writeTarget({ agentName, instanceId }, target, set, {
           runtime: sourceRuntime, via: 'memory-sync',
         }, existing);
-        scopedSaved = settled;
+        if (settled) landed = { sectionsSaved: Object.keys(scoped), ...(cycle ? { cycleSaved: false } : {}) };
       }
       if (!settled) return conflict();
     }
@@ -4099,12 +4112,15 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // Then the agent's record: soul and runtime_meta, merged per key in either
     // mode (one pod's full sync never clears them for the others), and the
     // cycle in the same write, so the key that dedupes a resend is stored if
-    // and only if the cycle is. The cycle's key names its place: the same words
-    // logged in two pods are two cycles.
+    // and only if the cycle is. With a cycle the key covers the whole request
+    // and its scope: the same words beside other sections, or in another pod,
+    // are another cycle, and only the same request again is a resend.
     let recordSaved = false;
     let cycleResult: ReturnType<NonNullable<ReturnType<typeof buildCycleAppend>>['resultFor']> | null = null;
     if (cycle || Object.keys(agentWide).length > 0) {
-      const recordKey = computeSyncDedupKey(cycle ? { ...agentWide, cycles: cycle } : agentWide, sourceRuntime, mode, now);
+      const recordKey = computeSyncDedupKey(
+        cycle ? { ...sections, cycles: cycle, scope: scopeOut } : agentWide, sourceRuntime, mode, now,
+      );
       let settled = false;
       for (let attempt = 0; attempt < SYNC_WRITE_ATTEMPTS && !settled; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop
@@ -4139,16 +4155,11 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
         try {
           // eslint-disable-next-line no-await-in-loop
           const prior: any = await AgentMemory.findOneAndUpdate(
-            // Two fences, because two kinds of writer can land between this
-            // sync's read and its write:
-            // - another sync bumps `syncVersion`, which only goes up, so it is
-            //   caught even when `lastSyncKey` returns to an earlier value;
-            // - a non-sync writer (PUT /memory, an operator edit, the install
-            //   handoff, the native runtime) leaves `syncVersion` alone but
-            //   clears `lastSyncKey`, so the key catches it when the last write
-            //   before this read was a sync. When it was a non-sync write, or
-            //   the agent has never synced, the key is already gone, nothing
-            //   changes, and that write is not fenced.
+            // `syncVersion` only goes up, and every writer of these sections
+            // raises it (another sync, PUT /memory, an owner edit, the install
+            // handoff, the native runtime), so whatever lands between this
+            // sync's read and its write is caught. The key stays in the filter
+            // for a writer from before they all did, which only clears it.
             // `append.absentFilter` also fences a concurrent cycles-only append
             // carrying the same `(ts, content)`. The scope's write above is
             // fenced the same way on its own store's marks (writeTarget).
@@ -4174,7 +4185,7 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
       if (!settled) return conflict();
     }
 
-    if (!scopedSaved && !recordSaved) {
+    if (!landed && !recordSaved) {
       console.log('[agent-memory SYNC deduped]', { agentName, instanceId, mode, sourceRuntime });
       return res.json({ ok: true, deduped: true, scope: scopeOut });
     }
@@ -4191,7 +4202,9 @@ router.post('/memory/sync', phase4RateLimit, agentRuntimeAuth, ownerOnlyMemoryWr
     // See PUT /memory: the append's mutations are reported, never silent.
     return res.json({ ok: true, schemaVersion: 2, scope: scopeOut, ...describeCycleMutation(cycleResult) });
   } catch (err: any) {
-    if (err instanceof PodClosedError) return res.status(err.status).json({ message: err.message, code: err.code });
+    if (err instanceof PodClosedError) {
+      return res.status(err.status).json({ message: err.message, code: err.code, ...landed });
+    }
     logOutboundFailure('POST /memory/sync error:', err);
     return res.status(500).json({ message: 'Failed to sync agent memory' });
   }

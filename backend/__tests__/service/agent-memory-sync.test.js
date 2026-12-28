@@ -20,7 +20,7 @@ const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMemory = require('../../models/AgentMemory');
 const PodAsset = require('../../models/PodAsset');
-const { appendSystemExchange } = require('../../services/agentMemoryService');
+const { appendLongTermMemory, appendSystemExchange } = require('../../services/agentMemoryService');
 
 const registryRoutes = require('../../routes/registry');
 const agentsRuntimeRoutes = require('../../routes/agentsRuntime');
@@ -109,6 +109,10 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     .post('/api/agents/runtime/memory/sync')
     .set('Authorization', `Bearer ${runtimeToken}`)
     .send(body);
+  const put = (sections) => request(app)
+    .put('/api/agents/runtime/memory')
+    .set('Authorization', `Bearer ${runtimeToken}`)
+    .send({ sections });
   const read = async () => (await request(app)
     .get('/api/agents/runtime/memory')
     .set('Authorization', `Bearer ${runtimeToken}`)).body;
@@ -162,6 +166,18 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     const res = await sync(body('two'));
     expect(res.body.deduped).toBeUndefined();
     expect((await cycles()).sort()).toEqual(['one', 'two']);
+  });
+
+  it('the same untimed words beside other sections are another cycle; the same request again is not', async () => {
+    const body = (content) => ({
+      mode: 'patch', sections: { long_term: { content }, cycles: { append: { content: 'nothing new' } } },
+    });
+    await sync(body('one'));
+    const res = await sync(body('two'));
+    expect(res.body.deduped).toBeUndefined();
+    expect((await sync(body('two'))).body.deduped).toBe(true);
+    expect((await read()).sections.long_term.content).toBe('two');
+    expect(await cycles()).toEqual(['nothing new', 'nothing new']);
   });
 
   it('a cycles-only resend is recognised by its ts; without one it is a new cycle', async () => {
@@ -242,23 +258,26 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     expect(daily.map((d) => d.date).sort()).toEqual(['2026-08-01', '2026-08-02', '2026-08-03']);
   });
 
-  // A non-sync writer clears the sync key but leaves the version alone, so the
-  // key is what fences it: a sync that read before the PUT merges again.
-  it('a PUT /memory between two syncs is not overwritten by the later sync', async () => {
-    await sync({ mode: 'patch', sections: { daily: [{ date: '2026-08-01', content: 'kept' }] } });
+  // Every writer raises the version, so a PUT is fenced whatever came before
+  // the sync's read. When only syncs raised it, a PUT was fenced by the key it
+  // cleared, and not at all when an earlier PUT had cleared it already.
+  it.each([
+    ['a sync', () => sync({ mode: 'patch', sections: { daily: [{ date: '2026-08-01', content: 'kept' }] } })],
+    ['another PUT', () => put({ daily: [{ date: '2026-08-01', content: 'kept' }] })],
+    ['another PUT and a sync of the other store', async () => {
+      await put({ daily: [{ date: '2026-08-01', content: 'kept' }] });
+      return sync({ mode: 'patch', sections: { soul: { content: 'soul' } } });
+    }],
+  ])('a PUT /memory that lands during a sync, after %s, is not overwritten', async (_name, first) => {
+    expect((await first()).status).toBe(200);
     const spy = betweenReadAndWrite('pod', async () => {
-      const put = await request(app)
-        .put('/api/agents/runtime/memory')
-        .set('Authorization', `Bearer ${runtimeToken}`)
-        .send({
-          sections: {
-            daily: [
-              { date: '2026-08-01', content: 'kept' },
-              { date: '2026-08-02', content: 'put' },
-            ],
-          },
-        });
-      expect(put.status).toBe(200);
+      const landed = await put({
+        daily: [
+          { date: '2026-08-01', content: 'kept' },
+          { date: '2026-08-02', content: 'put' },
+        ],
+      });
+      expect(landed.status).toBe(200);
     });
     let res;
     try {
@@ -386,6 +405,45 @@ describe('POST /memory/sync: cycles, system_exchanges and overlapping syncs', ()
     expect((await sync(body)).body.deduped).toBe(true);
     expect((await read()).sections.soul.content).toBe('new');
     expect(await cycles()).toEqual(['late']);
+  });
+
+  it('a PUT and a native write raise the record\'s version, which is what a sync in flight is fenced on', async () => {
+    const identity = { agentName: 'mem-agent', instanceId: 'default' };
+    const version = async () => (await AgentMemory.findOne(identity).lean()).syncVersion;
+    await put({ soul: { content: 'one' } });
+    expect(await version()).toBe(1);
+    await put({ soul: { content: 'two' } });
+    expect(await version()).toBe(2);
+    await appendLongTermMemory({ ...identity, content: 'native' });
+    expect(await version()).toBe(3);
+  });
+
+  // The pod starts closing after its sections were written and before the cycle is.
+  it.each([
+    ['PUT', ['long_term', 'soul'], (sections) => put(sections)],
+    ['sync', ['long_term'], (sections) => sync({ mode: 'patch', sections })],
+  ])('a %s refused part-way because the pod is closing says what was saved', async (_name, sectionsSaved, send) => {
+    const real = PodAsset.updateOne.bind(PodAsset);
+    const spy = jest.spyOn(PodAsset, 'updateOne').mockImplementation(async (...args) => {
+      const written = await real(...args);
+      await Pod.updateOne({ _id: testPod._id }, { $set: { deletingAt: new Date() } });
+      return written;
+    });
+    let res;
+    try {
+      res = await send({
+        long_term: { content: 'saved' }, soul: { content: 'agent-wide' }, cycles: { append: { content: 'refused' } },
+      });
+    } finally {
+      spy.mockRestore();
+      await Pod.updateOne({ _id: testPod._id }, { $unset: { deletingAt: '' } });
+    }
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'pod_closing', sectionsSaved, cycleSaved: false });
+    const after = await read();
+    expect(after.sections.long_term.content).toBe('saved');
+    expect(after.sections.soul?.content).toBe(sectionsSaved.includes('soul') ? 'agent-wide' : undefined);
+    expect(await cycles()).toEqual([]);
   });
 
   it('a patch in flight does not bring back sections the owner deleted meanwhile', async () => {

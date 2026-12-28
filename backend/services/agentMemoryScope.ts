@@ -352,7 +352,8 @@ const isDuplicateKey = (error: unknown): boolean => (error as { code?: number })
  *
  * A sync passes the row it read as `fence`: the write lands only on that
  * version, and only a sync that read no row may add one, so it can't undo a
- * delete made meanwhile. Returns false when something else landed first.
+ * delete made meanwhile. Returns false when something else landed first. Any
+ * other writer passes none and raises the version, so a sync in flight sees it.
  */
 export type SyncFence = { exists: boolean; syncVersion?: number | null; lastSyncKey?: string | null };
 
@@ -386,6 +387,7 @@ export const writeScopedEnvelope = async (
         'note.via': via,
         ...(dmPersonId && Types.ObjectId.isValid(dmPersonId) ? { 'note.dmPersonId': new Types.ObjectId(dmPersonId) } : {}),
       },
+      ...(fence ? {} : { $inc: { 'note.syncVersion': 1 } }),
       $setOnInsert: {
         title: 'sections',
         metadata: { scope: 'agent', agentName, instanceId },

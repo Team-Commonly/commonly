@@ -171,6 +171,20 @@ describe('notes by pod', () => {
     expect(screen.queryByText('From before pods had memory')).toBeNull();
   });
 
+  it('shows an admin the count of each pod that is private to its members, without its id', async () => {
+    const hidden = (total) => ({
+      podId: null, name: null, type: 'agent-room', installed: true, total, pending: 0, canDelete: false,
+    });
+    respond({ ...index('admin'), podNotes: [hidden(3), hidden(5)] });
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderPage();
+    expect(await screen.findAllByText("A pod you're not in")).toHaveLength(2);
+    expect(screen.getByText('3 notes')).toBeInTheDocument();
+    expect(screen.getByText('5 notes')).toBeInTheDocument();
+    expect(errors.mock.calls.filter(([message]) => /key/.test(String(message)))).toEqual([]);
+    errors.mockRestore();
+  });
+
   // F775: a driver's per-pod sections are a row of that pod too. A pod holding
   // only that row used to be invisible, so the owner could neither see nor delete it.
   it('shows a pod whose only memory is the sections a driver saved there, and deletes it', async () => {

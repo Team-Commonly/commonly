@@ -74,7 +74,7 @@ interface MemoryIndex {
   // F775: notes kept per pod (and owner-private ones), which totalEntries doesn't count.
   noteCount?: number;
   // F775: each pod row; `sections` is true where a driver saved memory sections for that pod.
-  podNotes?: Array<{ podId: string; total?: number; sections?: boolean }>;
+  podNotes?: Array<{ podId: string | null; total?: number; sections?: boolean }>;
   lastAgentWrite?: { section: string; updatedAt: string } | null;
   sections: Array<{ key: string; label: string; kind: string; notes: Array<{ header: string; snippet: string }> }>;
   pods?: PodEntry[];

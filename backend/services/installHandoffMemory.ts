@@ -88,6 +88,7 @@ export async function copyInstallHandoffMemory({
     }, {
       $set: { content, 'sections.long_term': decorated.long_term, schemaVersion: 2 },
       $unset: { lastSyncKey: 1, lastSyncAt: 1 },
+      $inc: { syncVersion: 1 },
     }, { returnDocument: 'after', upsert: !target, runValidators: true });
     if (!saved) throw new HandoffRefusal(409, 'Memory changed during handoff; retry attach', 'memory_handoff_retry');
   } catch (error) {

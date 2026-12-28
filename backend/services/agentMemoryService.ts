@@ -255,6 +255,7 @@ export async function appendLongTermMemory(
           schemaVersion: 2,
           lastSyncKey: '$$REMOVE',
           lastSyncAt: '$$REMOVE',
+          syncVersion: { $add: [{ $ifNull: ['$syncVersion', 0] }, 1] },
           'sections.long_term': withPrior({
             $mergeObjects: [
               {
