@@ -269,6 +269,61 @@ describe('F819 hourly pod summary dispatch', () => {
     expect(run).toHaveBeenCalledWith({ trigger: 'manual-trigger' });
   });
 
+  describe('a deleted message', () => {
+    const { deleteMessage } = require('../../controllers/messageController');
+    const remove = async (message) => {
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await deleteMessage({ params: { id: String(message._id) }, userId: String(person._id) }, res);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+    };
+    beforeEach(() => { jest.spyOn(console, 'info').mockImplementation(() => {}); });
+
+    it('takes the recap that read it, and the next run asks for one from what is left', async () => {
+      const { podId } = await install();
+      await say(podId, ago(5));
+      const secret = await say(podId, ago(3), { content: 'take this back' });
+      await summarise(podId, ago(2), { content: 'they said: take this back' });
+
+      await remove(secret);
+      expect(await Summary.countDocuments({ podId })).toBe(0);
+      await SchedulerService.dispatchPodSummaryRequests();
+      expect(sentPods()).toEqual([String(podId)]);
+      expect((await Message.find({ podId }).lean()).map((m) => m.content)).toEqual(['hello']);
+    });
+
+    it('leaves a recap that had not read it', async () => {
+      const { podId } = await install();
+      await say(podId, ago(5));
+      await summarise(podId, ago(4));
+      const later = await say(podId, ago(1));
+
+      await remove(later);
+      expect(await Summary.countDocuments({ podId })).toBe(1);
+    });
+
+    it('asks for nothing once no message is left', async () => {
+      const { podId } = await install();
+      const only = await say(podId, ago(3));
+      await summarise(podId, ago(2));
+
+      await remove(only);
+      await SchedulerService.dispatchPodSummaryRequests();
+      await SchedulerService.dispatchPodSummaryRequests();
+      expect(AgentEventService.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('is still deleted when the recap cannot be', async () => {
+      const { podId } = await install();
+      const message = await say(podId, ago(3));
+      jest.spyOn(Summary, 'deleteMany').mockRejectedValueOnce(new Error('down'));
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await remove(message);
+      expect(await Message.countDocuments({ podId })).toBe(0);
+      expect(warn.mock.calls[0].join(' ')).toContain(String(podId));
+    });
+  });
+
   it('reads the covered mark from the timeRange the bot persists', async () => {
     const row = await install();
     global.mockRuntimeInstallation = row.toObject();

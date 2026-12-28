@@ -15,6 +15,11 @@ jest.mock('../../../services/attentionItemService', () => ({
   resolveMany: (...args) => mockResolveManyAttention(...args),
 }));
 
+const mockDropRecaps = jest.fn();
+jest.mock('../../../services/summaryRetention', () => ({
+  dropRecapsCovering: (...args) => mockDropRecaps(...args),
+}));
+
 const { pool } = require('../../../config/db-pg');
 const Message = require('../../../models/pg/Message');
 
@@ -206,6 +211,29 @@ describe('PG Message model', () => {
       expect.stringContaining('DELETE FROM messages'),
       ['1'],
     );
+  });
+
+  // F819: every Postgres edit and delete passes through the model.
+  it('drops the recaps that read a message it edits or deletes', async () => {
+    const at = new Date('2026-01-02T00:00:00Z');
+    pool.query.mockResolvedValueOnce({ rows: [{ id: '1', pod_id: 'p', created_at: at }] });
+    await Message.update('1', 'new');
+    expect(mockDropRecaps).toHaveBeenLastCalledWith('p', at);
+    pool.query.mockResolvedValueOnce({ rows: [{ id: '1', pod_id: 'q', created_at: at }] });
+    await Message.delete('1');
+    expect(mockDropRecaps).toHaveBeenLastCalledWith('q', at);
+  });
+
+  it('drops them after a retention delete, once per pod, from its oldest lost message', async () => {
+    const older = new Date('2026-01-01T00:00:00Z');
+    const newer = new Date('2026-01-02T00:00:00Z');
+    pool.query.mockResolvedValue({ rows: [], rowCount: 0 });
+    pool.query.mockResolvedValueOnce({
+      rowCount: 2,
+      rows: [{ id: '1', pod_id: 'p', created_at: newer }, { id: '2', pod_id: 'p', created_at: older }],
+    });
+    await Message.deleteOlderThan(30);
+    expect(mockDropRecaps.mock.calls).toEqual([['p', older]]);
   });
 
   it('deleteByPodId runs delete by pod query', async () => {

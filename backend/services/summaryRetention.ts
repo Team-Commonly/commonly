@@ -18,3 +18,22 @@ export async function newestRecapIds(): Promise<unknown[]> {
   ]);
   return rows.map((row) => row.newest);
 }
+
+/**
+ * A message was deleted or edited: the pod's chat recaps that may quote it go,
+ * and the hourly run writes a new one from what's left. "May" is any recap that
+ * read as far as the message (timeRange.end). Its start isn't trusted: a recap
+ * stored before the bot sent one says an hour, whatever the bot had read.
+ * Never throws: the message change has already happened.
+ */
+export async function dropRecapsCovering(podId: unknown, messageAt: unknown): Promise<void> {
+  const at = new Date(messageAt as string | Date);
+  if (!podId || !messageAt || Number.isNaN(at.getTime())) return;
+  try {
+    // Don't hold a message delete on a buffered write while Mongo is away.
+    if (Summary.db.readyState !== 1) throw new Error('MongoDB is not connected');
+    await Summary.deleteMany({ type: 'chats', podId: String(podId), 'timeRange.end': { $gte: at } });
+  } catch (error) {
+    console.warn('[summary-retention] recap not dropped for pod=%s: %s', String(podId), (error as Error)?.message);
+  }
+}
