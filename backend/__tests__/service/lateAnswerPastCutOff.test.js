@@ -180,6 +180,24 @@ describe('a late answer to a person', () => {
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
   });
 
+  test('the notice does not spend the ask\'s allowance', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll([...lines('Partial', 2), CUT_OFF_NOTICE, ...lines('Answer part', 1 + ANSWER_POSTS)]);
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
+  test('the ask is still found after a hundred messages from others', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    const at = Date.now();
+    await Message.insertMany(Array.from({ length: 100 }, (_, i) => ({
+      podId: pod._id, userId: other._id, content: `Chatter ${i}.`, messageType: 'text', createdAt: new Date(at + i / 100),
+    })));
+    await postAll(lines('Part', 3));
+    await postAll(['The answer.']);
+  });
+
   test('someone else speaking does not refill an ask\'s allowance', async () => {
     await say(person, '@alice compare the three plans');
     await claim();
@@ -220,6 +238,25 @@ describe('a late answer to a person', () => {
       console.warn.mockRestore();
     }
   });
+
+  test('a failed history read lets the answer through', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(lines('Part', 3));
+    const real = AgentMessageService.getRecentMessages.bind(AgentMessageService);
+    const read = jest.spyOn(AgentMessageService, 'getRecentMessages').mockImplementation((id, limit, ...rest) => {
+      if (limit === AgentMessageService.OWED_ASK_LOOKBACK) throw new Error('read failed');
+      return real(id, limit, ...rest);
+    });
+    try {
+      expect((await post(seatToken, 'The answer.')).body).toMatchObject({ success: true });
+      expect(read).toHaveBeenCalledWith(expect.anything(), AgentMessageService.OWED_ASK_LOOKBACK);
+    } finally {
+      read.mockRestore();
+      console.warn.mockRestore();
+    }
+  });
 });
 
 describe('the cap still stops agents', () => {
@@ -239,6 +276,12 @@ describe('the cap still stops agents', () => {
     await say(other, '@alice compare the three plans');
     await claim();
     await postAll(['Part 1.', 'Part 2.', CUT_OFF_NOTICE, 'Part 3.']);
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
+  test('repeating the notice line does not buy more posts', async () => {
+    await postAll(lines('Part', 3));
+    await postAll(Array.from({ length: 18 }, () => CUT_OFF_NOTICE));
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
   });
 

@@ -987,10 +987,11 @@ class AgentMessageService {
   static async countConsecutiveRun(podId: unknown, userId: unknown, cap = 0): Promise<number> {
     const userIdString = String(userId || '');
     if (!userIdString) return 0;
-    // Read past the cap, so a pod with a cap above 20 can still reach it.
-    const recent = await AgentMessageService.getRecentMessages(podId, Math.max(20, cap + 1));
+    // Read past the cap and the notices skipped below, so any cap can be reached.
+    const recent = await AgentMessageService.getRecentMessages(podId, Math.max(20, 2 * cap + 1));
     type MessageEntry = MessageNormalized & { user_id?: string };
     let run = 0;
+    let notices = 0;
     for (const message of (recent as MessageEntry[]).slice().reverse()) {
       const messageUserId = String(message?.userId?._id || message?.user_id || '');
       if (!messageUserId) break;
@@ -1006,8 +1007,12 @@ class AgentMessageService {
       // way (F447, see isCommonlyInitiated for which kernel posts that is).
       if (AgentMessageService.isCommonlyInitiated(message)) continue;
       // Nor is the wrapper saying the agent was cut off: counting it refused
-      // the answer the agent then finished.
-      if (String(message?.content || '').trim() === CUT_OFF_LINE) continue;
+      // the answer the agent then finished. An agent can type this line itself,
+      // so only as many as the cap are skipped; the rest count.
+      if (String(message?.content || '').trim() === CUT_OFF_LINE) {
+        notices += 1;
+        if (notices <= cap) continue;
+      }
       run += 1;
     }
     return run;
@@ -1119,6 +1124,9 @@ class AgentMessageService {
   /** Past the cap, what a waiting person's answer may still use. A long answer has been five posts. */
   static readonly OWED_POSTS_PER_ASK = 5;
 
+  /** How far back an open ask is looked for. Read only at the cap, so a busy room's ask is still found. */
+  static readonly OWED_ASK_LOOKBACK = 200;
+
   /**
    * Is this post an answer a person is still waiting for? A turn can use the
    * whole cap on partial lines before it has the answer, and a refusal then
@@ -1135,7 +1143,14 @@ class AgentMessageService {
       podId, agentName, instanceId, userId, cap,
     } = options;
     const budget = cap + AgentMessageService.OWED_POSTS_PER_ASK;
-    const recent = await AgentMessageService.getRecentMessages(podId, Math.max(60, budget + 1)) as Array<MessageNormalized & { user_id?: string }>;
+    let recent: Array<MessageNormalized & { user_id?: string }>;
+    try {
+      recent = await AgentMessageService.getRecentMessages(podId, AgentMessageService.OWED_ASK_LOOKBACK);
+    } catch (error) {
+      // Toward posting, as owedScheduledPost.
+      console.warn('[agent-message] owed-answer history read failed; letting the post through:', (error as Error).message);
+      return true;
+    }
     const authorOf = (message: MessageNormalized & { user_id?: string }) => String(message?.userId?._id || message?.user_id || '');
     const spends = (message: MessageNormalized & { user_id?: string }) => authorOf(message) === String(userId)
       && String(message.messageType || '').toLowerCase() !== 'system'
