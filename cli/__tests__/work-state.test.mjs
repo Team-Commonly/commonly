@@ -380,6 +380,30 @@ describe('reading a workspace (outside a sandbox)', () => {
       expect(work.committedRead).toBe(false);
     });
 
+    // On a branch with many unmerged commits the log can take longer than the
+    // whole read has. It is given up on in time to send the rest.
+    test.each(['log', 'merge-base'])('a %s that never answers sends false, and the rest of the report still goes', async (slow) => {
+      const wrap = (argv) => (argv.includes(slow) ? ['sh', '-c', 'exec sleep 60'] : argv);
+      const { work } = await read(workspace(), {
+        confined: true, wrap, git: 'git', platform: 'darwin', timeoutMs: 10000,
+      });
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(false);
+    }, 30000);
+
+    test('a list the diff already cut short runs no log', async () => {
+      const dir = workspace();
+      for (let i = 0; i <= MAX_WORK_PATHS; i += 1) writeFileSync(join(dir, `many-${i}.ts`), 'x\n');
+      git(dir, 'add', '-A');
+      commit(dir, 'many files');
+      const logged = loggingGit();
+      const { work } = await read(dir, { git: logged.file });
+      expect(work.pathsTruncated).toBe(true);
+      expect(work.committedRead).toBe(false);
+      expect(logged.calls().some((call) => / diff .*--name-only/.test(call))).toBe(true);
+      expect(logged.calls().some((call) => / log .*--name-only/.test(call))).toBe(false);
+    });
+
     // git answers "not merged" with a silent exit 1. The same code with
     // something on stderr is a failure (a wrapper that couldn't start git).
     test.each([

@@ -365,8 +365,11 @@ const readWorkStateInner = async ({
     }
 
     const left = () => Math.max(1, deadline - Date.now());
-    const run = (subcommand, args) => runReadonlyGit({
-      subcommand, args, root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+    // For a call the report can go without: half the time left, so a slow one
+    // is given up on while there is still time to send the rest.
+    const spare = () => Math.max(1, Math.floor(left() / 2));
+    const run = (subcommand, args, timeout = left()) => runReadonlyGit({
+      subcommand, args, root: workspace, git: gitBinary, baseEnv, timeoutMs: timeout, wrap: wrapCall,
     });
     const readOrigin = () => readOriginUrl({
       root: workspace, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
@@ -434,9 +437,11 @@ const readWorkStateInner = async ({
           // The net diff leaves out a path one unmerged commit changed and a
           // later one changed back, though a claim may name that commit. So
           // each unmerged commit's paths are listed too, and without that list
-          // the paths aren't certified as complete.
+          // the paths aren't certified as complete. A list the diff already
+          // cut short can't be certified either way, so the log isn't asked.
+          if (cleanWorkPaths([...parsed.paths, ...committed.paths], parsed.truncated || committed.truncated).truncated) break;
           // eslint-disable-next-line no-await-in-loop
-          const each = await run('log', ['--name-only', '--no-renames', '-z', '--format=', `${pinned.sha}..${parsed.headSha}`]);
+          const each = await run('log', ['--name-only', '--no-renames', '-z', '--format=', `${pinned.sha}..${parsed.headSha}`], spare());
           if (each.ok) {
             const perCommit = parseNameOnly(each.text);
             committed = {
@@ -445,7 +450,7 @@ const readWorkStateInner = async ({
             };
             // eslint-disable-next-line no-await-in-loop
             const merged = await readIsAncestor({
-              root: workspace, commit: parsed.headSha, base: pinned.sha, git: gitBinary, baseEnv, timeoutMs: left(), wrap: wrapCall,
+              root: workspace, commit: parsed.headSha, base: pinned.sha, git: gitBinary, baseEnv, timeoutMs: spare(), wrap: wrapCall,
             });
             committedRead = merged.ok && merged.ancestor === false;
           }

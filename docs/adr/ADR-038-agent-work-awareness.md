@@ -138,7 +138,9 @@ contain it. So:
    paths then hold every path the branch's unmerged commits changed, both sides of a rename
    included, apart from the names §3 never sends, which a reader of the list must not expect to
    find. With no base, a merged head, an unborn branch, or a log or check git can't answer, the
-   report sends `false` and goes as before. A `branch` read runs neither the diff nor this check, and
+   report sends `false` and goes as before. The log and this check each get at most half the time
+   the read has left, so a slow one counts as no answer instead of losing the report, and neither
+   runs when the list was already cut short. A `branch` read runs neither the diff nor this check, and
    sends no `committedRead`. One limit remains: a commit that already reached the base while the
    branch carries newer unmerged commits is no longer in the diff, though `committedRead` is true.
 
