@@ -43,6 +43,7 @@
  * authority to revoke by hand outlives the entry that named the endpoint. A row
  * connected before this copy existed has neither, and keeps the refusal.
  */
+import type { Types } from 'mongoose';
 import Integration from '../models/Integration';
 import {
   HOSTED_MCP_ENTRIES,
@@ -307,13 +308,13 @@ export const defaultDeps = (): RemovalDeps => ({
   // longer commit. Writers already past those guards hold the lease instead,
   // which `removeConnection` reads from this answer.
   markDisconnected: (id, at) => Integration.findOneAndUpdate(
-    { _id: id },
+    { _id: id as Types.ObjectId | string },
     {
       $set: { status: 'disconnected', revokedAt: at },
       $inc: { 'config.authGeneration': 1 },
       $unset: { 'config.pendingAuth': '' },
     },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean() as unknown as Promise<RemovableConnection | null>,
   takeRemovalLease: async (id, generation, until, now) => {
     const free = (path: string, at: Date) => ({
@@ -321,7 +322,7 @@ export const defaultDeps = (): RemovalDeps => ({
     });
     const taken = await Integration.findOneAndUpdate(
       {
-        _id: id,
+        _id: id as Types.ObjectId | string,
         'config.authGeneration': generation === undefined ? { $exists: false } : generation,
         $and: [
           free('config.refreshingUntil', new Date(now.getTime() - WRITER_LEASE_OVERRUN_MS)),
@@ -329,22 +330,22 @@ export const defaultDeps = (): RemovalDeps => ({
         ],
       },
       { $set: { 'config.removingUntil': until } },
-      { new: true },
+      { returnDocument: 'after' },
     ).select('_id').lean();
     return taken !== null;
   },
   renewRemovalLease: async (id, held, until) => {
     const renewed = await Integration.findOneAndUpdate(
-      { _id: id, 'config.removingUntil': held },
+      { _id: id as Types.ObjectId | string, 'config.removingUntil': held },
       { $set: { 'config.removingUntil': until } },
-      { new: true },
+      { returnDocument: 'after' },
     ).select('_id').lean();
     return renewed !== null;
   },
   releaseRemovalLease: async (id, until) => {
     try {
       await Integration.updateOne(
-        { _id: id, 'config.removingUntil': until },
+        { _id: id as Types.ObjectId | string, 'config.removingUntil': until },
         { $set: { 'config.removingUntil': null } },
       );
     } catch {
@@ -353,7 +354,7 @@ export const defaultDeps = (): RemovalDeps => ({
   },
   markProviderRevoked: async (id, at) => {
     await Integration.updateOne(
-      { _id: id },
+      { _id: id as Types.ObjectId | string },
       { $set: { [`config.${PROVIDER_REVOKED_MARK}`]: at.toISOString() } },
     );
   },
@@ -390,7 +391,7 @@ export const defaultDeps = (): RemovalDeps => ({
       // grants this owner minted are theirs to end.
       // eslint-disable-next-line no-await-in-loop
       await Integration.updateOne(
-        { _id: row._id, createdBy: ownerUserId, status: 'connected' },
+        { _id: row._id as Types.ObjectId | string, createdBy: ownerUserId, status: 'connected' },
         { $set: { status: 'disconnected' } },
       );
       // eslint-disable-next-line no-await-in-loop
@@ -797,7 +798,7 @@ const reconnectNotInFlight = (now: Date) => ({
  */
 export const markIncompleteRemovalDisconnected = (id: unknown, now: Date) => Integration.findOneAndUpdate(
   {
-    _id: id,
+    _id: id as Types.ObjectId | string,
     type: HOSTED_MCP_TYPE,
     status: 'disconnected',
     revokedAt: { $ne: null },
@@ -808,7 +809,7 @@ export const markIncompleteRemovalDisconnected = (id: unknown, now: Date) => Int
     $inc: { 'config.authGeneration': 1 },
     $unset: { 'config.pendingAuth': '' },
   },
-  { new: true },
+  { returnDocument: 'after' },
 ).lean() as unknown as Promise<RemovableConnection | null>;
 
 /**
@@ -909,7 +910,7 @@ export const removeGithubAppRepositoryConnection = async (options: {
   const owner = connection?.createdBy ? String(connection.createdBy) : '';
   if (!owner) return false;
   await options.revokeGrants({ connection, revokedBy: options.removedBy, ownerId: owner });
-  const deleted = await Integration.findOneAndDelete({ _id: connection._id, createdBy: owner });
+  const deleted = await Integration.findOneAndDelete({ _id: connection._id as Types.ObjectId | string, createdBy: owner });
   return Boolean(deleted);
 };
 

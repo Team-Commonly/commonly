@@ -90,6 +90,120 @@ describe('reactivating an installation', () => {
     expect(await stored()).toMatchObject({ status: 'uninstalled', installedBy: original });
   });
 
+  describe('an undo of a write that dropped a resume\'s stamp (F659)', () => {
+    // A resume has stamped the row; then a write sets it active, native, and unstamped.
+    const stampedThenActivated = async () => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'active', version: '1.0.0',
+        config: { runtime: { runtimeType: 'webhook' } }, resumeOp: 'resume-1',
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      expect(previous.resumeOp).toBe('resume-1');
+      await AgentInstallation.updateOne({ ...key, podId }, {
+        $set: { status: 'active', 'config.runtime': { runtimeType: 'native' } }, $unset: { resumeOp: 1 },
+      });
+      return { previous, asLeft: await AgentInstallation.findOne({ ...key, podId }).lean() };
+    };
+
+    it('puts the stamp back, so the resume\'s put-back can still find the row', async () => {
+      const { previous } = await stampedThenActivated();
+      await takeBackInstallation({ ...key, podId }, previous);
+      expect(await stored()).toMatchObject({
+        status: 'active', resumeOp: 'resume-1', config: { runtime: { runtimeType: 'webhook' } },
+      });
+    });
+
+    it('keeps a stamp a later resume left since', async () => {
+      const { previous } = await stampedThenActivated();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { resumeOp: 'resume-2' } });
+      await takeBackInstallation({ ...key, podId }, previous);
+      expect(await stored()).toMatchObject({ resumeOp: 'resume-2', config: { runtime: { runtimeType: 'webhook' } } });
+    });
+
+    it('puts the stamp back when the undo keeps later edits too', async () => {
+      const { previous, asLeft } = await stampedThenActivated();
+      await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      expect(await stored()).toMatchObject({ resumeOp: 'resume-1', config: { runtime: { runtimeType: 'webhook' } } });
+    });
+
+    it('keeps a later resume\'s stamp when the undo keeps later edits too', async () => {
+      const { previous, asLeft } = await stampedThenActivated();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { resumeOp: 'resume-2' } });
+      await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      expect((await stored()).resumeOp).toBe('resume-2');
+    });
+
+    it('leaves an unstamped row unstamped', async () => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'paused', version: '1.0.0', config: {},
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { status: 'active' } });
+      await takeBackInstallation({ ...key, podId }, previous);
+      const row = await stored();
+      expect(row.status).toBe('paused');
+      expect(row).not.toHaveProperty('resumeOp');
+    });
+  });
+
+  describe('an undo that keeps the edits another write made since (F659)', () => {
+    const webhook = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/hook', webhookSecret: 'whsec-ana' };
+    // The row before a save moved it to native, and as that save left it.
+    const savedNative = async (alsoSet = {}) => {
+      await AgentInstallation.collection.insertOne({
+        ...key, podId, installedBy: original, status: 'active', version: '1.0.0', config: { runtime: webhook }, scopes: ['context:read'],
+      });
+      const previous = await AgentInstallation.findOne({ ...key, podId }).lean();
+      await AgentInstallation.updateOne({ ...key, podId }, { $set: { 'config.runtime': { runtimeType: 'native' }, ...alsoSet } });
+      return { previous, asLeft: await AgentInstallation.findOne({ ...key, podId }).lean() };
+    };
+    // Another write lands between the undo's read and its write, through the
+    // driver, so the row's updatedAt doesn't move.
+    const landsAfterTheRead = (write) => {
+      const realFindOne = AgentInstallation.findOne.bind(AgentInstallation);
+      let landed = false;
+      return jest.spyOn(AgentInstallation, 'findOne').mockImplementation((...args) => {
+        const query = realFindOne(...args);
+        if (landed) return query;
+        landed = true;
+        const { lean } = query;
+        query.lean = (...a) => lean.apply(query, a).then(async (read) => {
+          await AgentInstallation.collection.updateOne({ _id: read._id }, write);
+          return read;
+        });
+        return query;
+      });
+    };
+
+    it('a field the undo doesn\'t change, written in between, stands', async () => {
+      const { previous, asLeft } = await savedNative();
+      const spy = landsAfterTheRead({ $set: { scopes: ['context:read', 'tasks:write'] } });
+      try {
+        await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      } finally {
+        spy.mockRestore();
+      }
+      const row = await stored();
+      expect(row.config.runtime).toEqual(webhook);
+      expect(row.scopes).toEqual(['context:read', 'tasks:write']);
+    });
+
+    it('a field the undo would change, written in between, stands, and the undo reads again and puts back the rest', async () => {
+      // The save changed the scopes too; nothing else touched them, so they go
+      // back, on the undo's second read: its first write missed on the runtime.
+      const { previous, asLeft } = await savedNative({ scopes: ['context:read', 'agents:write'] });
+      const elsewhere = { runtimeType: 'webhook', webhookUrl: 'https://ana.example.com/other', webhookSecret: 'whsec-other' };
+      const spy = landsAfterTheRead({ $set: { 'config.runtime': elsewhere } });
+      try {
+        await takeBackInstallation({ ...key, podId }, previous, {}, asLeft);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await stored()).config.runtime).toEqual(elsewhere);
+      expect((await stored()).scopes).toEqual(['context:read']);
+    });
+  });
+
   it('an active row decides when a stopped row was stored first', async () => {
     await seed('paused');
     await AgentInstallation.collection.insertOne({

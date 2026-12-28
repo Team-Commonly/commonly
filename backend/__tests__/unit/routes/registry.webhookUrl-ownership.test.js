@@ -60,7 +60,8 @@ jest.mock('../../../models/Pod', () => ({ findById: jest.fn(), find: jest.fn() }
 // no pod here holds an outsider grant (F566).
 jest.mock('../../../services/outsiderGrantAgentJoinPolicy', () => ({ assertAgentRuntimeMayJoinPod: jest.fn(async () => undefined) }));
 jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn() }));
-jest.mock('../../../models/AgentProfile', () => ({ updateMany: jest.fn(), findOneAndUpdate: jest.fn() }));
+jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock')
+  .agentProfileModel({ findOneAndUpdate: jest.fn() }));
 jest.mock('../../../models/AgentTemplate', () => ({ find: jest.fn() }));
 jest.mock('../../../models/Activity', () => ({ create: jest.fn() }));
 jest.mock('../../../services/agentNameReservation', () => ({ reservedAgentNameRefusal: jest.fn().mockResolvedValue(null) }));
@@ -80,6 +81,7 @@ const { AgentRegistry, AgentInstallation } = require('../../../models/AgentRegis
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const AgentProfile = require('../../../models/AgentProfile');
+const { setProfileDefaults, profileWrite } = require('../../utils/agentProfileFenceMock');
 const AgentTemplate = require('../../../models/AgentTemplate');
 const registryRoutes = require('../../../routes/registry');
 
@@ -115,6 +117,7 @@ const setPod = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  setProfileDefaults(AgentProfile);
   mockCaller = INSTALLER;
   mockInstalls = [];
   mockPrimary = null;
@@ -160,6 +163,7 @@ describe('PATCH /pods/:podId/agents/:name — setting the webhook URL', () => {
     expect(mockPrimary.save).not.toHaveBeenCalled();
     expect(storedUrlOf(mockPrimary)).toBe(STORED_URL);
     expect(AgentProfile.updateMany).not.toHaveBeenCalled();
+    expect(AgentProfile.updateOne).not.toHaveBeenCalled();
   });
 
   test('a pod member who did not install the agent is refused, and nothing is written', async () => {

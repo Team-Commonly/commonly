@@ -1173,7 +1173,7 @@ export function createDualStore(
       // timestamps do in mongo mode (applyTimestampsToUpdate).
       { $setOnInsert: { ...fields, ...stamped, pgVersion: 1, pgPending: 1 } },
       {
-        upsert: true, includeResultMetadata: true, setDefaultsOnInsert: true, new: true, timestamps: false,
+        upsert: true, includeResultMetadata: true, setDefaultsOnInsert: true, returnDocument: 'after', timestamps: false,
       },
     )) as unknown as Promise<RawResult>;
   };
@@ -1223,7 +1223,7 @@ export function createDualStore(
   const removeMarked = async (live: Doc): Promise<boolean> => {
     const stages: Doc[] = [{ $set: { pgDeleted: true, ...bump, ...releaseSet } }, markPending];
     if (releaseUnset.length) stages.push({ $unset: releaseUnset });
-    const marked = await Model.findOneAndUpdate(live, stages, { new: true }).lean() as Doc | null;
+    const marked = await Model.findOneAndUpdate(live, stages, { returnDocument: 'after', updatePipeline: true }).lean() as Doc | null;
     if (!marked) return false;
     const version = marked.pgVersion as number;
     let tombstoned: boolean | void;
@@ -1270,14 +1270,14 @@ export function createDualStore(
       if (mode === 'mongo') {
         const update: Doc = { $set: set };
         if (unset.length) update.$unset = Object.fromEntries(unset.map((key) => [key, 1]));
-        return plain(await Model.findOneAndUpdate(alive(id), update, { new: true }).lean() as Doc | null);
+        return plain(await Model.findOneAndUpdate(alive(id), update, { returnDocument: 'after' }).lean() as Doc | null);
       }
       // One atomic pipeline update: the fields, the version and the marker.
       // $literal keeps a value like "$5 off" from being read as a field path.
       const literal = Object.fromEntries(Object.entries(set).map(([key, value]) => [key, { $literal: value }]));
       const pipeline: Doc[] = [{ $set: { ...literal, ...bump } }, markPending];
       if (unset.length) pipeline.push({ $unset: unset });
-      const doc = await reveal(Model.findOneAndUpdate(alive(id), pipeline, { new: true })).lean() as Doc | null;
+      const doc = await reveal(Model.findOneAndUpdate(alive(id), pipeline, { returnDocument: 'after', updatePipeline: true })).lean() as Doc | null;
       if (!doc) return null;
       await finishCopy(doc._id, doc.pgVersion as number, doc);
       return conceal(plain(doc));
@@ -1343,14 +1343,14 @@ export function createDualStore(
       for (let attempt = 0; attempt < UPSERT_ATTEMPTS && !doc; attempt += 1) {
         try {
           // eslint-disable-next-line no-await-in-loop -- retried only on a lost first-write race
-          doc = await read(Model.findOneAndUpdate(alive(id), stages, { upsert: true, new: true })).lean() as Doc | null;
+          doc = await read(Model.findOneAndUpdate(alive(id), stages, { upsert: true, returnDocument: 'after', updatePipeline: true })).lean() as Doc | null;
         } catch (error) {
           if (!isDuplicateKey(error)) throw error;
           // The _id exists, but the alive filter did not match it on the way in.
           // Either two first writes raced, and the loser applies onto the
           // winner without an upsert, or the document is marked deleted.
           // eslint-disable-next-line no-await-in-loop
-          doc = await read(Model.findOneAndUpdate(alive(id), stages, { new: true })).lean() as Doc | null;
+          doc = await read(Model.findOneAndUpdate(alive(id), stages, { returnDocument: 'after', updatePipeline: true })).lean() as Doc | null;
           if (!doc) {
             // A write onto a document mid-delete is ordered after the delete:
             // it starts from an empty document, exactly as a first write does,
@@ -1362,7 +1362,7 @@ export function createDualStore(
             doc = await read(Model.findOneAndUpdate(
               { _id: id, pgDeleted: true },
               [{ $replaceWith: { _id: '$_id', pgVersion: '$pgVersion' } }, ...stages],
-              { new: true },
+              { returnDocument: 'after', updatePipeline: true },
             )).lean() as Doc | null;
           }
         }
@@ -1383,7 +1383,7 @@ export function createDualStore(
       };
       if (mode === 'mongo') {
         const result = await Model.findOneAndUpdate(
-          filter, { $setOnInsert: fields }, { ...options, new: false },
+          filter, { $setOnInsert: fields }, { ...options, returnDocument: 'before' },
         ) as unknown as RawResult;
         return { inserted: !(result?.lastErrorObject?.updatedExisting === true || result?.value != null) };
       }
@@ -1419,14 +1419,14 @@ export function createDualStore(
       }
       if (mode === 'mongo') {
         const result = await Model.findOneAndUpdate(
-          filter, { $set: fields }, { new: false, includeResultMetadata: true },
+          filter, { $set: fields }, { returnDocument: 'before', includeResultMetadata: true },
         ) as unknown as RawResult;
         return result?.value != null;
       }
       // One atomic pipeline update: the fields, the version and the marker.
       const literal = Object.fromEntries(paths.map((path) => [path, { $literal: fields[path] }]));
       const doc = await reveal(Model.findOneAndUpdate(
-        { ...filter, pgDeleted: { $ne: true } }, [{ $set: { ...literal, ...bump } }, markPending], { new: true },
+        { ...filter, pgDeleted: { $ne: true } }, [{ $set: { ...literal, ...bump } }, markPending], { returnDocument: 'after', updatePipeline: true },
       )).lean() as Doc | null;
       if (!doc) return false;
       await finishCopy(doc._id, doc.pgVersion as number, doc);
@@ -1450,13 +1450,13 @@ export function createDualStore(
       }
       if (mode === 'mongo') {
         const result = await Model.findOneAndUpdate(
-          filter, pipeline, { new: false, includeResultMetadata: true },
+          filter, pipeline, { returnDocument: 'before', includeResultMetadata: true, updatePipeline: true },
         ) as unknown as RawResult;
         return result?.value != null;
       }
       // One atomic pipeline update: the caller's change, the version and the marker.
       const doc = await reveal(Model.findOneAndUpdate(
-        { ...filter, pgDeleted: { $ne: true } }, [...pipeline, { $set: bump }, markPending], { new: true },
+        { ...filter, pgDeleted: { $ne: true } }, [...pipeline, { $set: bump }, markPending], { returnDocument: 'after', updatePipeline: true },
       )).lean() as Doc | null;
       if (!doc) return false;
       await finishCopy(doc._id, doc.pgVersion as number, doc);
@@ -1469,7 +1469,7 @@ export function createDualStore(
       if (!Array.isArray(pipeline) || !pipeline.length) {
         throw new Error(`dual-store: ${name} updateManyWhere needs pipeline stages`);
       }
-      if (mode === 'mongo') return (await Model.updateMany(filter, pipeline)).matchedCount;
+      if (mode === 'mongo') return (await Model.updateMany(filter, pipeline, { updatePipeline: true })).matchedCount;
       const matched = await Model.find({ ...filter, pgDeleted: { $ne: true } }, { _id: 1 })
         .sort({ _id: 1 }).lean() as Doc[];
       let updated = 0;
@@ -1497,7 +1497,7 @@ export function createDualStore(
       const after = returnDocument === 'after';
       if (mode === 'mongo') {
         return plain(await Model.findOneAndUpdate(filter, update, {
-          new: after, upsert, setDefaultsOnInsert: true,
+          returnDocument: after ? 'after' : 'before', upsert, setDefaultsOnInsert: true,
         }).lean() as Doc | null);
       }
       const live = { ...filter, pgDeleted: { $ne: true } };
@@ -1515,7 +1515,7 @@ export function createDualStore(
       for (let attempt = 0; attempt < UPSERT_ATTEMPTS; attempt += 1) {
         if (changes) {
           // eslint-disable-next-line no-await-in-loop -- retried only on a lost first-write race
-          const doc = await reveal(Model.findOneAndUpdate(live, stages(), { new: after })).lean() as Doc | null;
+          const doc = await reveal(Model.findOneAndUpdate(live, stages(), { returnDocument: after ? 'after' : 'before', updatePipeline: true })).lean() as Doc | null;
           if (doc) {
             // eslint-disable-next-line no-await-in-loop
             if (after) await finishCopy(doc._id, doc.pgVersion as number, doc);

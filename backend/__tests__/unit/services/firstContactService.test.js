@@ -115,7 +115,7 @@ describe('firstContactService', () => {
     expect(update.$setOnInsert.createdAt).toBeInstanceOf(Date);
     expect(options).toEqual(expect.objectContaining({
       upsert: true,
-      new: false,
+      returnDocument: 'before',
       includeResultMetadata: true,
     }));
 

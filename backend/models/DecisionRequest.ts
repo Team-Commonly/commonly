@@ -71,9 +71,18 @@ export interface IDecisionRequest extends Document {
   question: string;
   context?: string;
   options: DecisionOption[];
-  /** `closed`: withdrawn by its subject before anyone ruled. Nobody can rule it. */
+  /**
+   * `closed`: closed before anyone ruled, by its subject's withdraw or by the
+   * agent's owner. Nobody can rule it.
+   */
   status: 'pending' | 'ruled' | 'closed';
   closedAt?: Date;
+  /**
+   * F735: the person who closed it, when a person did (an owner's close, or a
+   * person withdrawing its hand-back). Absent when an agent withdrew its own
+   * work or a sweep closed the card. Read back as the closer's display name.
+   */
+  closedBy?: { userId: Types.ObjectId | string; username?: string };
   messageId?: string;
   /** Set only on the decision behind an agent card's acting Buttons: its card's message id. */
   cardMessageId?: string;
@@ -143,6 +152,13 @@ const DecisionRequestSchema = new Schema<IDecisionRequest>(
     },
     status: { type: String, enum: ['pending', 'ruled', 'closed'], default: 'pending', index: true },
     closedAt: { type: Date },
+    closedBy: {
+      type: new Schema({
+        userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        username: { type: String, trim: true },
+      }, { _id: false }),
+      default: undefined,
+    },
     // Assigned only after the asker's source message persists. Pending rows
     // without it are intentionally invisible to the Activity projection.
     messageId: { type: String, trim: true },

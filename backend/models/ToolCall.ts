@@ -86,6 +86,12 @@ export interface ToolCallRecord {
   durationMs?: number;
   /** F94: the caller's confinement when the call ran (migration 0007). */
   callerConfinement?: CallerConfinement;
+  /**
+   * F658: the person the agent acted for, when a person started the run
+   * (migration 0043). Set by the server from the run's claimed message, never
+   * from a request. Absent when no person asked.
+   */
+  onBehalfOfUserId?: string;
 }
 
 export type CallerConfinement = 'hosted' | 'confined' | 'named_unconfined' | 'unjudged';
@@ -203,8 +209,9 @@ class ToolCall {
       `INSERT INTO tool_calls
        (call_id, grant_id, pod_id, installation_id, agent_user_id, tool,
         args_digest, occurred_at, outcome, reason, approval_id, duration_ms,
-        credential_owner_id, vendor_status, vendor_error, provider_repo, provider_ref, caller_confinement)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        credential_owner_id, vendor_status, vendor_error, provider_repo, provider_ref, caller_confinement,
+        on_behalf_of_user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         record.callId,
         record.grantId,
@@ -224,6 +231,7 @@ class ToolCall {
         record.providerRepo || null,
         record.providerRef || null,
         record.callerConfinement || null,
+        record.onBehalfOfUserId || null,
       ],
     );
   }
@@ -290,7 +298,7 @@ class ToolCall {
               tc.tool, tc.args_digest, tc.occurred_at, tc.credential_owner_id,
               ${EFFECTIVE_OUTCOME} AS effective_outcome,
               tc.reason, tc.approval_id, tc.duration_ms, tc.vendor_status, tc.vendor_error,
-              tc.provider_repo, tc.provider_ref, tc.caller_confinement
+              tc.provider_repo, tc.provider_ref, tc.caller_confinement, tc.on_behalf_of_user_id
        FROM tool_calls tc
        LEFT JOIN ${RESOLVED_SIBLINGS}
          ON resolved.grant_id = tc.grant_id AND resolved.approval_id = tc.approval_id
@@ -316,6 +324,7 @@ class ToolCall {
       providerRepo: row.provider_repo ? String(row.provider_repo) : undefined,
       providerRef: row.provider_ref ? String(row.provider_ref) : undefined,
       callerConfinement: row.caller_confinement ? String(row.caller_confinement) as CallerConfinement : undefined,
+      onBehalfOfUserId: row.on_behalf_of_user_id ? String(row.on_behalf_of_user_id) : undefined,
       approvalId: row.approval_id ? String(row.approval_id) : undefined,
       durationMs: row.duration_ms === null || row.duration_ms === undefined
         ? undefined : Number(row.duration_ms),

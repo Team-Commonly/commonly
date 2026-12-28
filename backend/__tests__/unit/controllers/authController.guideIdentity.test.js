@@ -60,6 +60,11 @@ const mockRecordInstaller = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../repositories/agentInstallerRepository', () => ({
   recordInstaller: (...args) => mockRecordInstaller(...args),
 }));
+const mockNativeAvailable = jest.fn(() => true);
+jest.mock('../../../services/nativeRuntimeService', () => ({
+  ...jest.requireActual('../../../services/nativeRuntimeService'),
+  isNativeRuntimeAvailable: (...args) => mockNativeAvailable(...args),
+}));
 
 const { createHash } = require('crypto');
 const authController = require('../../../controllers/authController');
@@ -69,18 +74,31 @@ const authController = require('../../../controllers/authController');
 const conventionId = (userId) => `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
 describe('workspace onboarding guide identity fork (2026-08-13)', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockNativeAvailable.mockReturnValue(true);
+  });
 
   // Ids with the stored shape (24 hex), distinct for the pod and the person.
   const POD_ID = '64b7f0c2a1d3e4f5a6b7c8d9';
   const USER_ID = '65a1b2c3d4e5f60718293a4b';
+
+  test('skips seeding Scout when no native model (LiteLLM) is configured (#3512)', async () => {
+    mockNativeAvailable.mockReturnValue(false);
+    await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
+
+    expect(mockRecordInstaller).not.toHaveBeenCalled();
+    expect(mockInstallUpsert).not.toHaveBeenCalled();
+    expect(mockGetOrCreateAgentUser).not.toHaveBeenCalled();
+    expect(mockPostMessage).not.toHaveBeenCalled();
+  });
 
   test('records the new user as the guide\'s installer before installing it', async () => {
     await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
 
     const [filter] = mockInstallUpsert.mock.calls[0];
     expect(filter.podId).toBe(POD_ID);
-    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId(USER_ID), USER_ID);
+    expect(mockRecordInstaller).toHaveBeenCalledWith(filter.agentName, conventionId(USER_ID), USER_ID, POD_ID);
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
   });
 
@@ -170,13 +188,16 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
       process.env.LITELLM_BASE_URL = 'http://litellm.test';
       process.env.LITELLM_MASTER_KEY = 'k';
       // eslint-disable-next-line global-require
-      const { SCOUT_STARTS, SCOUT_HOSTED_START } = require('../../../config/native-agents/scout');
+      const { SCOUT_STARTS } = require('../../../config/native-agents/scout');
       await authController.finishWorkspaceOnboarding({ _id: 'pod-123' }, 'User-1');
 
       const { starts } = mockPostMessage.mock.calls[0][0].payload;
       expect(starts[0]).toEqual({
         id: 'run-hosted',
-        label: SCOUT_HOSTED_START.label,
+        // The literal, not SCOUT_HOSTED_START.label: scout.ts:136 interpolates
+        // this text into Scout's prompt, so a rename here has to be a decision
+        // someone makes in both places, not a suite that follows the constant.
+        label: 'Run an agent here',
         href: '/v2/agents/byo?pod=pod-123&mode=hosted',
         action: 'run-hosted',
         caps: { agentsPerUser: 1, turnsPerDay: 30 },
@@ -185,6 +206,18 @@ describe('workspace onboarding guide identity fork (2026-08-13)', () => {
     } finally {
       process.env = saved;
     }
+  });
+
+  // F659: the 201 goes out before this install, so the person can install the
+  // guide into the new pod under the same instance id, pause it, and start a
+  // resume first. The install sets the row active and drops that resume's
+  // stamp, so the resume's put-back, if it fails later, can't pause the row.
+  test('the guide install drops a resume\'s stamp in the same write that sets the row active', async () => {
+    await authController.finishWorkspaceOnboarding({ _id: POD_ID }, USER_ID);
+
+    const [, update] = mockInstallUpsert.mock.calls[0];
+    expect(update.$set.status).toBe('active');
+    expect(update.$unset).toEqual({ resumeOp: 1 });
   });
 
   test('two users get two distinct guide identities — the memory-envelope fork', async () => {

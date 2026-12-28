@@ -37,6 +37,8 @@ const stubAdapter = (await import('../src/lib/adapters/stub.js')).default;
 const { commonlyMcpServer } = await import('../src/lib/default-environment.js');
 const { codexTurnCredential } = await import('../src/lib/adapters/codex.js');
 const acpAdapter = (await import('../src/lib/adapters/acp.js')).default;
+const opencodeAdapter = (await import('../src/lib/adapters/opencode.js')).default;
+const gooseAdapter = (await import('../src/lib/adapters/goose.js')).default;
 const { seatRunsUnconfined } = await import('../src/lib/unconfined-seat-guard.js');
 
 const drain = async () => {
@@ -101,7 +103,7 @@ const mention = ({
 const run = async ({
   events, adapterName = 'claude', installations = null, claimed = true,
   environment = { model: 'm', sandbox: { trust: 'public' } }, workspacePath, podMessages = false, failAcks = false,
-  detectBwrapImpl, inboxBatchLimit, turnCredential, hostUnconfined, codexUnconfined, spawnImpl,
+  detectBwrapImpl, inboxBatchLimit, turnCredential, settingsCredential, hostUnconfined, codexUnconfined, spawnImpl,
   noticeFailures = [], ticks = 1,
 }) => {
   let polls = 0;
@@ -152,7 +154,11 @@ const run = async ({
     instanceUrl: 'http://localhost:5000',
     token: 'cm_agent_test',
     adapter: {
-      name: adapterName, detect: stubAdapter.detect, spawn, ...(turnCredential ? { turnCredential } : {}),
+      name: adapterName,
+      detect: stubAdapter.detect,
+      spawn,
+      ...(turnCredential ? { turnCredential } : {}),
+      ...(settingsCredential ? { settingsCredential } : {}),
     },
     agentName: 'seat',
     environment,
@@ -641,7 +647,7 @@ test('an ask from an agent with another owner in a listed pod is answered with t
 // pinned as text.
 test('the agent run boot prints the account line once, for the account-bound adapters only, worded by the seat', () => {
   const source = fs.readFileSync(new URL('../src/commands/agent.js', import.meta.url), 'utf8');
-  const boot = source.match(/if \(ACCOUNT_BOUND_ADAPTERS\.has\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(accountSetupFacts\(\{ adapter, environment: runEnvironment, open: false \}\)\)\}`\);/g) || [];
+  const boot = source.match(/if \(accountBound\(adapter\.name\)\) \{\n\s*console\.log\(`\$\{stamp\(\)\} \[\$\{name\}\] \$\{accountUseSetupLine\(accountSetupFacts\(\{ adapter, environment: runEnvironment, open: false \}\)\)\}`\);/g) || [];
   expect(boot).toHaveLength(1);
 });
 
@@ -1108,7 +1114,7 @@ describe('an ACP seat (F742)', () => {
     expect(out.spawn).not.toHaveBeenCalled();
     expect(out.acks).toEqual([{ id: expect.any(String), result: REFUSED_ACK }]);
     expect(out.notices).toEqual(['I run on sam\'s own Antigravity login or API key, and this pod is open to people outside their team, '
-      + 'so here I only take requests from sam. To use Antigravity here, connect your own agent on your own login or API key.']);
+      + 'so here I only take requests from sam. An agent that answers everyone here runs on Commonly itself: start one with Run it here.']);
   });
 
   test('its owner\'s own turn carries the login cue, naming its agent', async () => {
@@ -1138,12 +1144,24 @@ describe('an ACP seat (F742)', () => {
 
   test('its setup line says it answers only its owner until its settings declare a key', () => {
     const facts = (adapter, acp) => accountSetupFacts({ adapter, environment: acpSeat(acp), open: false });
-    expect(facts(acpAdapter, { command: GEMINI })).toEqual({ tool: 'Gemini CLI', open: false, acpLogin: true });
-    expect(facts(acpAdapter, { command: ['agy', 'acp'], credential: 'key' }))
-      .toEqual({ tool: 'Antigravity', open: false, acpLogin: false });
-    expect(facts({ name: 'claude' }, { command: GEMINI })).toEqual({ tool: 'Claude Code', open: false, acpLogin: false });
-    expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true }))
-      .toEqual({ tool: 'ACP agent', open: true, acpLogin: true });
+    const keyHint = 'If it runs on an API key, set "credential": "key" in its acp settings';
+    expect(facts(acpAdapter, { command: GEMINI })).toEqual({
+      tool: 'Gemini CLI', open: false, credential: 'login', keyHint,
+    });
+    expect(facts(acpAdapter, { command: ['agy', 'acp'], credential: 'key' })).toEqual({
+      tool: 'Antigravity', open: false, credential: 'key', keyHint,
+    });
+    // Claude Code and Codex say only at turn time, so their line keeps both cases.
+    expect(facts({ name: 'claude', turnCredential: () => 'key' }, { command: GEMINI })).toEqual({
+      tool: 'Claude Code', open: false, credential: null, keyHint: null,
+    });
+    // An adapter with no way to say is a login at turn time, and its line says so (F684).
+    expect(facts({ name: 'some-future-cli' }, { command: GEMINI })).toEqual({
+      tool: 'some-future-cli', open: false, credential: 'login', keyHint: null,
+    });
+    expect(accountSetupFacts({ adapter: acpAdapter, environment: null, open: true })).toEqual({
+      tool: 'ACP agent', open: true, credential: 'login', keyHint,
+    });
   });
 
   test('an ask from another owner\'s agent is answered with the refusal, naming its agent', async () => {
@@ -1153,5 +1171,228 @@ describe('an ACP seat (F742)', () => {
     expect(out.spawn).not.toHaveBeenCalled();
     const respond = out.posts.find(([route]) => route === '/api/agents/runtime/asks/req-acp/respond');
     expect(respond[1].content).toMatch(/^I run on sam's own Gemini CLI login, which is theirs alone/);
+  });
+});
+
+// F684: every wrapped CLI is bound, and what it runs on comes from its settings
+// where they alone say it, with no turn-time read.
+describe('every wrapped CLI adapter (F684)', () => {
+  // The harness seat can't take a provider block (the run loop refuses one for
+  // an adapter that doesn't declare provider support), so its settings read
+  // applies OpenCode's own rule to the seat's environment plus one.
+  const provider = { id: 'litellm', baseURL: 'https://llm.example/v1', apiKeyEnv: 'K' };
+  const opencodeWith = (extra) => jest.fn((environment) => opencodeAdapter.settingsCredential({ ...environment, ...extra }));
+  // The harness seat's own environment is the confined one, `sandbox: { trust: 'public' }`.
+
+  // A private seat runs with the operator's own OpenCode data and HOME, where
+  // its stored login and ~/.opencode config are, so only a confined seat with a
+  // provider block is a key.
+  test('OpenCode\'s own rule: a confined seat with a provider block is a key, anything else a login', () => {
+    const confined = { trust: 'public', mode: 'workspace' };
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider, sandbox: confined })).toBe('key');
+    // The legacy name resolves to the confined seat, as the spawn reads it.
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider, sandbox: { trust: 'internal' } })).toBe('key');
+    // A private seat, even with a block named for a provider OpenCode has a login plugin for.
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ model: 'm', provider: { ...provider, id: 'openai' }, sandbox: { trust: 'private' } })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ model: 'openai/gpt', sandbox: confined })).toBe('login');
+    expect(opencodeAdapter.settingsCredential(null)).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ provider: 'litellm', sandbox: confined })).toBe('login');
+    expect(opencodeAdapter.settingsCredential({ provider: [provider], sandbox: confined })).toBe('login');
+  });
+
+  test('a confined OpenCode seat with a provider block runs a teammate\'s turn and refuses a stranger in an open pod', async () => {
+    const turnCredential = jest.fn(() => 'login');
+    const settingsCredential = opencodeWith({ provider });
+    const team = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'opencode', settingsCredential, turnCredential,
+    });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    // It is read with the seat's environment, and settles it: the turn-time read is never made.
+    expect(settingsCredential).toHaveBeenCalledWith(expect.objectContaining({ sandbox: { trust: 'public' } }));
+    expect(turnCredential).not.toHaveBeenCalled();
+    const open = await run({
+      events: [mention({ pod: LISTED })], adapterName: 'opencode', settingsCredential: opencodeWith({ provider }),
+    });
+    expect(open.spawn).not.toHaveBeenCalled();
+    expect(open.acks[0].result).toEqual(REFUSED_ACK);
+  });
+
+  test('an OpenCode seat with no provider block is a login: a teammate is refused with the login line', async () => {
+    // (A private seat with one is a login too; OpenCode's own rule above.)
+    const out = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'opencode', settingsCredential: opencodeWith({}),
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+    expect(out.notices).toEqual([expect.stringMatching(/own OpenCode login, which is theirs alone/)]);
+  });
+
+  test('a goose seat runs a teammate\'s turn, refuses a stranger in an open pod, and answers its owner anywhere', async () => {
+    const team = await run({ events: [mention({ pod: TEAM })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    const open = await run({ events: [mention({ pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(open.spawn).not.toHaveBeenCalled();
+    expect(open.notices).toEqual([expect.stringMatching(/own Goose login or API key, and this pod is open/)]);
+    const owner = await run({ events: [mention({ from: OWNER, pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    expect(owner.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  test('a settings read that throws counts as a login', async () => {
+    const out = await run({
+      events: [mention({ pod: TEAM })], adapterName: 'some-future-cli',
+      settingsCredential: () => { throw new Error('unreadable'); },
+    });
+    expect(out.spawn).not.toHaveBeenCalled();
+    expect(out.acks[0].result).toEqual(REFUSED_ACK);
+  });
+
+  test('an adapter that says nothing is a login, a future one included', async () => {
+    const out = await run({ events: [mention({ pod: TEAM })], adapterName: 'some-future-cli' });
+    expect(out.spawn).not.toHaveBeenCalled();
+  });
+
+  // CodeRabbit on #4498: the real declarations, through the guard, so a key
+  // declaration that turned into 'login' fails here, not only in a type check.
+  test.each(['qwen', 'dsh'])('a %s seat runs a teammate\'s turn on its real key declaration', async (name) => {
+    const { getAdapter } = await import('../src/lib/adapters/index.js');
+    const { settingsCredential } = getAdapter(name);
+    const team = await run({ events: [mention({ pod: TEAM })], adapterName: name, settingsCredential });
+    expect(team.spawn).toHaveBeenCalledTimes(1);
+    const open = await run({ events: [mention({ pod: LISTED })], adapterName: name, settingsCredential });
+    expect(open.spawn).not.toHaveBeenCalled();
+  });
+
+  describe('a pi seat, read at turn time from its own agent dir', () => {
+    let piHome;
+    beforeEach(() => {
+      piHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
+    });
+    afterEach(() => fs.rmSync(piHome, { recursive: true, force: true }));
+    const UNREADABLE = Symbol('unreadable');
+    const piWith = async (stored, { legacy } = {}) => {
+      const { getAdapter } = await import('../src/lib/adapters/index.js');
+      const pi = getAdapter('pi');
+      // A legacy oauth.json, which pi moves into a missing auth.json at start-up.
+      if (legacy === UNREADABLE) {
+        fs.mkdirSync(path.join(piHome, 'agent', 'oauth.json'), { recursive: true });
+      } else if (legacy !== undefined) {
+        fs.mkdirSync(path.join(piHome, 'agent'), { recursive: true });
+        fs.writeFileSync(path.join(piHome, 'agent', 'oauth.json'), typeof legacy === 'string' ? legacy : JSON.stringify(legacy));
+      }
+      // The private seat's home: the default environment above is public, so
+      // this one is private, the case a stored login would reach.
+      if (stored === UNREADABLE) {
+        // A folder where the file should be: the read fails, and not as absence.
+        fs.mkdirSync(path.join(piHome, 'agent', 'auth.json'), { recursive: true });
+      } else if (stored !== undefined) {
+        fs.mkdirSync(path.join(piHome, 'agent'), { recursive: true });
+        fs.writeFileSync(path.join(piHome, 'agent', 'auth.json'), typeof stored === 'string' ? stored : JSON.stringify(stored));
+      }
+      return jest.fn((args) => pi.turnCredential({ ...args, _piHome: piHome }));
+    };
+    // A private pi seat runs unconfined, so it answers only in pods the server
+    // lists as private and invite-only: this one is.
+    const privateSeat = { model: 'm' };
+    const privateTeamPod = {
+      ownerUserId: OWNER,
+      installations: [{
+        podId: POD, podType: 'chat', publicRead: false, communityListed: false, joinPolicy: 'invite-only',
+      }],
+    };
+    const runPi = (opts) => run({
+      adapterName: 'pi', environment: privateSeat, installations: privateTeamPod, ...opts,
+    });
+
+    test('with no stored login, a teammate\'s turn runs', async () => {
+      const turnCredential = await piWith(undefined);
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(turnCredential).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'seat' }));
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test('a stored key is still a key', async () => {
+      const turnCredential = await piWith({ anthropic: { type: 'api_key', key: 'k' } });
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['a stored login', { anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } }],
+      ['a login beside a key', { openai: { type: 'api_key', key: 'k' }, anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } }],
+      ['a file that is not JSON', 'not json'],
+      ['a file of the wrong shape', '[]'],
+      ['a file that can\'t be read', UNREADABLE],
+    ])('%s refuses a teammate, and its owner is still answered', async (_label, stored) => {
+      const turnCredential = await piWith(stored);
+      const team = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(team.spawn).not.toHaveBeenCalled();
+      expect(team.acks[0].result).toEqual(REFUSED_ACK);
+      const owner = await runPi({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential });
+      expect(owner.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    // pi 0.84.1 moves a legacy oauth.json into a missing auth.json at start-up,
+    // each entry an OAuth login, before the turn reads auth.json; measured on
+    // the binary with an offline turn.
+    const LEGACY_LOGIN = { anthropic: { access: 'a', refresh: 'r', expires: 1 } };
+    test.each([
+      ['a legacy login with no auth.json', LEGACY_LOGIN],
+      ['a legacy file that is not JSON', 'not json'],
+      ['a legacy file that can\'t be read', UNREADABLE],
+    ])('%s refuses a teammate, and its owner is still answered', async (_label, legacy) => {
+      const turnCredential = await piWith(undefined, { legacy });
+      const team = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(team.spawn).not.toHaveBeenCalled();
+      expect(team.acks[0].result).toEqual(REFUSED_ACK);
+      const owner = await runPi({ events: [mention({ from: OWNER, pod: TEAM })], turnCredential });
+      expect(owner.spawn).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['an empty legacy file', undefined, {}],
+      ['a legacy file of null, which pi skips', undefined, 'null'],
+      ['a legacy login beside an auth.json, which pi then leaves alone', { anthropic: { type: 'api_key', key: 'k' } }, LEGACY_LOGIN],
+    ])('%s leaves the seat on a key: a teammate\'s turn runs', async (_label, stored, legacy) => {
+      const turnCredential = await piWith(stored, { legacy });
+      const out = await runPi({ events: [mention({ pod: TEAM })], turnCredential });
+      expect(out.spawn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('a public pi seat reads its own public home, not the private one', async () => {
+    const { getAdapter } = await import('../src/lib/adapters/index.js');
+    const pi = getAdapter('pi');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
+    try {
+      const login = JSON.stringify({ anthropic: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } });
+      const turnCredential = (args) => pi.turnCredential({ ...args, _piHome: base });
+      fs.mkdirSync(path.join(base, 'agent'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'agent', 'auth.json'), login);
+      const privateOnly = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      expect(privateOnly.spawn).toHaveBeenCalledTimes(1);
+      fs.mkdirSync(path.join(`${base}-public`, 'agent'), { recursive: true });
+      fs.writeFileSync(path.join(`${base}-public`, 'agent', 'auth.json'), login);
+      const own = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      expect(own.spawn).not.toHaveBeenCalled();
+      expect(own.acks[0].result).toEqual(REFUSED_ACK);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+      fs.rmSync(`${base}-public`, { recursive: true, force: true });
+    }
+  });
+
+  test('every registered adapter but the stub is bound, and each but Claude Code, Codex and pi says what it runs on from its settings', async () => {
+    const { getAdapter, listAdapterNames } = await import('../src/lib/adapters/index.js');
+    const { accountBound } = await import('../src/lib/account-use-guard.js');
+    const adapters = listAdapterNames().map(getAdapter);
+    expect(adapters.length).toBeGreaterThan(8);
+    for (const adapter of adapters) {
+      expect([adapter.name, accountBound(adapter.name)]).toEqual([adapter.name, adapter.name !== 'stub']);
+      if (adapter.name === 'stub') continue;
+      const turnTime = ['claude', 'codex', 'pi'].includes(adapter.name);
+      expect([adapter.name, typeof adapter.settingsCredential]).toEqual([adapter.name, turnTime ? 'undefined' : 'function']);
+      expect([adapter.name, typeof adapter.turnCredential === 'function' || !turnTime]).toEqual([adapter.name, true]);
+    }
   });
 });

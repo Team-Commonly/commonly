@@ -743,14 +743,32 @@ describe('adding an existing agent to another pod', () => {
       expect((await row(target._id)).installedBy).toEqual(owner._id);
     });
 
-    it('counts a row that names another owner, whatever its status', async () => {
+    it('counts a row that names another owner, whatever its status, for a caller the agent\'s own row doesn\'t name', async () => {
       await installByo();
+      // An agent from before its row named an owner.
+      await User.updateOne({ _id: (await bot())._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
       const elsewhere = await pod('Elsewhere', [stranger._id]);
       await seedRow(stranger._id, elsewhere._id, { status: 'uninstalled' });
       const res = await install(owner, target._id, webhook);
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('agent_name_taken');
       expect(await row(target._id)).toBeNull();
+    });
+
+    it('to the owner the agent\'s own row names, a row someone else uninstalled is history; a live one still counts (F659)', async () => {
+      await installByo();
+      expect(String((await bot()).botMetadata.ownerUserId)).toBe(String(owner._id));
+      const elsewhere = await pod('Elsewhere', [stranger._id]);
+      const { insertedId } = await seedRow(stranger._id, elsewhere._id, { status: 'uninstalled' });
+      expect((await install(owner, target._id, webhook)).status).toBe(200);
+      expect((await row(target._id)).installedBy).toEqual(owner._id);
+
+      await AgentInstallation.collection.updateOne({ _id: insertedId }, { $set: { status: 'active' } });
+      const third = await pod('Third', [owner._id]);
+      const res = await install(owner, third._id, webhook);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('agent_name_taken');
+      expect(await row(third._id)).toBeNull();
     });
 
     it('counts another owner behind a mixed-case row', async () => {

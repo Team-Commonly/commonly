@@ -33,11 +33,22 @@ const { hostSandboxRefusal } = await import('../src/lib/sandbox/host-check.js');
 const microsandbox = await import('../src/lib/sandbox/microsandbox.js');
 const codexModule = await import('../src/lib/adapters/codex.js');
 
-const codex = codexModule.default;
-const { GUEST_CODEX_HOME_KEPT, MICROVM_REPLY_MAX_BYTES, microvmGuestCodexConfig } = codexModule;
+// The start check's dry turn is a microVM turn too (F796): it has tests of its
+// own below, so every other turn here passes a check that lets it through.
+const codex = {
+  ...codexModule.default,
+  spawn: (prompt, ctx) => codexModule.default.spawn(prompt, { _checkOfferedTools: async () => {}, ...ctx }),
+};
 const {
-  GUEST_CODEX, GUEST_HOST, GUEST_TURN_DIR, MICROVM_FLAG_ENV, microvmSeatHome, startMicrovmTurn,
+  GUEST_CODEX_HOME_KEPT, MICROVM_REPLY_MAX_BYTES, microvmGuestCodexConfig, microvmHostMcpConfig, microvmToolCheckEnv,
+} = codexModule;
+const {
+  GUEST_CODEX, GUEST_CODEX_VERSION, GUEST_HOME, GUEST_HOST, GUEST_TURN_DIR, MICROVM_FLAG_ENV, microvmSeatHome,
+  startMicrovmTurn,
 } = microsandbox;
+const {
+  PUBLIC_CODEX_TOOLS_CODE, TOOL_CHECK_KEY, publicCodexToolsError,
+} = await import('../src/lib/adapters/codex-tool-probe.js');
 
 const FLAG_ON = { [MICROVM_FLAG_ENV]: '1' };
 
@@ -1151,6 +1162,215 @@ describe('the codex adapter in a microVM', () => {
 
   test('its seat HOME is its own, apart from a Claude seat of the same name', () => {
     expect(microvmSeatHome('codex:cmv-seat', 'public')).not.toBe(microvmSeatHome('cmv-seat', 'public'));
+  });
+
+  // F796: the guest's Codex is read too, by a dry turn through this same path.
+  describe('the start check of the tools the guest offers', () => {
+    let probeHome;
+    let stubDir;
+    let stubScript;
+    beforeEach(() => {
+      probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cmv-probe-home-'));
+      // The check's stub server lives in its own temp folder, with no
+      // package.json near it: by its command it is not the Commonly server.
+      stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cmv-stub-'));
+      fs.mkdirSync(path.join(stubDir, 'srv'));
+      stubScript = path.join(stubDir, 'srv', 'probe-mcp.mjs');
+      fs.writeFileSync(stubScript, '');
+    });
+    afterEach(() => {
+      fs.rmSync(probeHome, { recursive: true, force: true });
+      fs.rmSync(stubDir, { recursive: true, force: true });
+    });
+
+    // The "VM" for both turns: the reply goes to whichever HOME msb mounted.
+    const vm = () => {
+      const calls = [];
+      const impl = (cmd, args, opts) => {
+        const homeMount = args.find((a) => a.endsWith(`:${GUEST_HOME}`));
+        const hostHome = homeMount.slice(0, homeMount.length - `:${GUEST_HOME}`.length);
+        const mount = args.find((a) => a.endsWith(`:${GUEST_TURN_DIR}:ro`));
+        const turnDir = mount.slice(0, mount.length - `:${GUEST_TURN_DIR}:ro`.length);
+        const turn = JSON.parse(fs.readFileSync(path.join(turnDir, 'turn.json'), 'utf8'));
+        calls.push({
+          hostHome, args, opts, turn, turnFiles: fs.readdirSync(turnDir).map((n) => fs.readFileSync(path.join(turnDir, n), 'utf8')).join('\n'),
+        });
+        const out = turn.argv[turn.argv.indexOf('-o') + 1];
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = jest.fn();
+        setTimeout(() => {
+          fs.writeFileSync(path.join(hostHome, ...out.slice(`${GUEST_HOME}/`.length).split('/')), 'done');
+          proc.stdout.emit('data', Buffer.from('{"type":"turn.completed"}\n'));
+          proc.emit('close', 0);
+        }, 0);
+        return proc;
+      };
+      return { calls, impl };
+    };
+
+    test('runs before the seat\'s own VM boots, keyed to the guest\'s Codex and the microVM', async () => {
+      const proxy = proxyStub();
+      const { calls, impl } = recorder();
+      const check = jest.fn(async () => {});
+      const controller = new AbortController();
+      await withFlag('1', () => run(impl, {
+        extra: {
+          _startProviderProxy: proxy.start,
+          _checkOfferedTools: check,
+          signal: controller.signal,
+          environment: { model: 'gpt-5.5', effort: 'low', sandbox: { trust: 'public' }, mcp: ourServer() },
+        },
+      }));
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(check.mock.calls[0][0]).toEqual(expect.objectContaining({
+        version: `${GUEST_CODEX_VERSION} (microVM guest)`,
+        model: 'gpt-5.5',
+        sandboxMode: 'microvm',
+        effort: 'low',
+        signal: controller.signal,
+        timeoutMs: 5 * 60 * 1000,
+        guest: true,
+      }));
+      expect(check.mock.calls[0][0].catalog).toBeUndefined();
+      expect(calls).toHaveLength(1);
+    });
+
+    test('a refusal stops the seat before its proxy, its VM or its HOME', async () => {
+      const proxy = proxyStub();
+      const prepare = jest.fn(async () => ({ msb: MSB }));
+      const { calls, impl } = recorder();
+      const refusal = publicCodexToolsError({
+        version: `${GUEST_CODEX_VERSION} (microVM guest)`, model: 'test-model', tools: ['web_fetch'], guest: true,
+      });
+      const error = await withFlag('1', () => run(impl, {
+        extra: {
+          _startProviderProxy: proxy.start, _prepareMicrovmHost: prepare, _checkOfferedTools: async () => { throw refusal; },
+        },
+      })).catch((e) => e);
+      expect(error.code).toBe(PUBLIC_CODEX_TOOLS_CODE);
+      expect(error.message).toContain('The microVM runs the Codex version this Commonly CLI pins');
+      expect(calls).toHaveLength(0);
+      expect(proxy.started).toHaveLength(0);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(fs.readdirSync(home)).toEqual([]);
+    });
+
+    test('the dry turn is a microVM turn of its own: its HOME, the stub as its model, the stub MCP server bridged in', async () => {
+      const proxy = proxyStub();
+      const { calls, impl } = vm();
+      const bridged = [];
+      const probeMcp = [{ name: 'commonly', transport: 'stdio', command: [process.execPath, stubScript] }];
+      let checks = 0;
+      const check = async ({ runTurn }) => {
+        checks += 1;
+        await runTurn({
+          env: { PATH: '/x', HOME: '/x', CODEX_HOME: '/x', OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', HTTPS_PROXY: 'http://127.0.0.1:9' },
+          root: scratch,
+          timeoutMs: 4321,
+          mcp: probeMcp,
+        });
+      };
+      fs.mkdirSync(path.join(scratch, 'workspace'));
+      // Each turn's lock records how long it holds its HOME: its own limit
+      // plus the margin, so the dry turn's limit is read off its lock.
+      const locks = [];
+      const lock = (lockHome, fn, opts) => { locks.push({ lockHome, holdMs: opts.holdMs }); return fn({}); };
+      await withFlag('1', () => run(impl, {
+        env: {
+          CODEX_API_KEY: HOST_KEY, OPENAI_API_KEY: HOST_KEY, LITELLM_API_KEY: HOST_KEY, OPENAI_BASE_URL: 'https://gateway.example/v1',
+        },
+        extra: {
+          _startProviderProxy: proxy.start,
+          _checkOfferedTools: check,
+          _microvmProbeHome: probeHome,
+          _withSeatLock: lock,
+          timeoutMs: 600000,
+          _startMicrovmTurn: async (opts) => { bridged.push(opts.hostMcpConfig); return startMicrovmTurn(opts); },
+        },
+      }));
+      // One check: the dry turn skips its own.
+      expect(checks).toBe(1);
+      expect(calls.map((call) => call.hostHome)).toEqual([probeHome, home]);
+      // The dry turn's model is the stub, on a key only it takes; the seat's
+      // key and gateway never reach it.
+      expect(proxy.started[0]).toEqual(expect.objectContaining({
+        provider: { baseURL: 'http://127.0.0.1:9/v1' }, keyMaterial: TOOL_CHECK_KEY,
+      }));
+      expect(proxy.started[1]).toEqual(expect.objectContaining({
+        provider: { baseURL: 'https://gateway.example/v1' }, keyMaterial: HOST_KEY,
+      }));
+      expect(JSON.stringify(calls[0].opts.env)).not.toContain(HOST_KEY);
+      expect(calls[0].turnFiles).not.toContain(HOST_KEY);
+      // The stub server runs behind the bridge as the seat's own server would.
+      expect(Object.keys(bridged[0].mcpServers)).toEqual(['commonly']);
+      expect(bridged[0].mcpServers.commonly.args).toEqual([stubScript]);
+      expect(bridged[1].mcpServers.commonly.args).toEqual([path.join(scratch, 'src', 'index.js')]);
+      // The guest's flags are the seat's: only the turn's own values differ.
+      const flags = (call) => call.turn.argv.map((a, i, all) => (all[i - 1] === '-c' ? a : null)).filter(Boolean);
+      expect(flags(calls[0])).toEqual(flags(calls[1]));
+      expect(calls[0].turn.argv.at(-1)).toContain('Reply with the word done.');
+      expect(locks.map((l) => l.lockHome)).toEqual([probeHome, home]);
+      expect(locks[1].holdMs - locks[0].holdMs).toBe(600000 - 4321);
+    });
+
+    test('the dry turn\'s HOME is one no seat shares, even one named for the check', async () => {
+      const homes = [];
+      const stop = new Error('stopped at the lock');
+      const lock = (lockHome) => { homes.push(lockHome); throw stop; };
+      const check = ({ runTurn }) => runTurn({
+        env: { OPENAI_BASE_URL: 'http://127.0.0.1:9/v1' }, root: scratch, timeoutMs: 1000, mcp: [],
+      });
+      const { calls, impl } = recorder();
+      await withFlag('1', async () => {
+        await expect(run(impl, {
+          extra: { _startProviderProxy: proxyStub().start, _checkOfferedTools: check, _withSeatLock: lock },
+        })).rejects.toBe(stop);
+      });
+      expect(homes).toEqual([microvmSeatHome('codex:\u0000codex-tool-check', 'public')]);
+      expect(homes[0]).not.toBe(microvmSeatHome('codex:codex-tool-probe', 'public'));
+      expect(calls).toHaveLength(0);
+    });
+
+    test('the stub MCP server is let through only as the very entry the dry turn was handed', () => {
+      const probe = { name: 'commonly', transport: 'stdio', command: [process.execPath, stubScript] };
+      const ctx = { _withholdsTools: () => true };
+      expect(microvmHostMcpConfig([probe], { ...ctx, _probeServers: [probe] }).config.mcpServers.commonly.args)
+        .toEqual([stubScript]);
+      // The same entry, written out by an environment, is another server.
+      expect(() => microvmHostMcpConfig([{ ...probe, command: [...probe.command] }], { ...ctx, _probeServers: [probe] }))
+        .toThrow(/runs only the Commonly MCP server/);
+      expect(() => microvmHostMcpConfig([probe], ctx)).toThrow(/runs only the Commonly MCP server/);
+      // Our own server under the stub's name is still checked as ours.
+      expect(() => microvmHostMcpConfig(ourServer(), { _withholdsTools: () => false, _probeServers: [probe] }))
+        .toThrow(/does not withhold/);
+    });
+
+    test('the dry turn\'s model route is the stub\'s alone: every key and gateway of the seat is dropped', () => {
+      // Windows env names are case-insensitive, so any casing names the same one.
+      const routes = [
+        'LITELLM_API_KEY', 'LITELLM_MASTER_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL',
+        'openai_api_key', 'Codex_Api_Key', 'openai_base_url',
+      ];
+      const seatEnv = Object.fromEntries(routes.map((name) => [name, HOST_KEY]));
+      const env = microvmToolCheckEnv({ ...seatEnv, PATH: '/seat/bin', USERPROFILE: 'C:\\Users\\seat' }, {
+        OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', HOME: '/probe',
+      });
+      expect(env).toEqual({
+        PATH: '/seat/bin', USERPROFILE: 'C:\\Users\\seat', OPENAI_BASE_URL: 'http://127.0.0.1:9/v1', CODEX_API_KEY: TOOL_CHECK_KEY,
+      });
+    });
+
+    test('a seat whose declared server copies the stub is still refused', async () => {
+      const { calls, impl } = recorder();
+      const declared = [{ name: 'commonly', transport: 'stdio', command: [process.execPath, stubScript] }];
+      await withFlag('1', async () => {
+        await expect(run(impl, { mcp: declared, extra: { _toolProbe: false, _toolProbeMcp: declared.map((s) => ({ ...s })) } }))
+          .rejects.toThrow(/runs only the Commonly MCP server/);
+      });
+      expect(calls).toHaveLength(0);
+    });
   });
 });
 

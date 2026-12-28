@@ -647,6 +647,25 @@ describe('installing an in-process runtime on an identity that holds a token', (
       })).toBe(1);
     });
 
+    it('a row it hires back drops a resume\'s stamp, so that resume\'s put-back can\'t pause it again (F659)', async () => {
+      const instanceId = await seedPersona();
+      const stamped = await inProcessRow(persona.agentName, {
+        podId: privatePod._id, instanceId, status: 'paused', resumeOp: 'resume-1',
+      });
+      expect((await AgentInstallation.findById(stamped._id).lean()).resumeOp).toBe('resume-1');
+
+      await expect(hire()).resolves.toMatchObject({ instanceId });
+
+      const hired = await AgentInstallation.findById(stamped._id).lean();
+      expect(hired.status).toBe('active');
+      expect(hired).not.toHaveProperty('resumeOp');
+      const putBack = await AgentInstallation.updateOne(
+        { _id: stamped._id, status: 'active', resumeOp: { $eq: 'resume-1' } },
+        { $set: { status: 'paused' } },
+      );
+      expect(putBack.modifiedCount).toBe(0);
+    });
+
     it('revokes what a dormant identity left behind, as a reinstall does', async () => {
       const instanceId = await seedPersona();
       const bot = await seededBot(instanceId);
@@ -1169,6 +1188,30 @@ describe('installing an in-process runtime on an identity that holds a token', (
       const row = await AgentInstallation.findOne({ agentName: 'undone-seat' }).lean();
       expect(row.config.runtime.runtimeType).toBe('webhook');
     });
+
+    it('puts a resumed row back to its stored status when the check after the save can\'t be read', async () => {
+      await inProcessRow('unread-seat', { status: 'paused' });
+      const realSave = AgentInstallation.prototype.save;
+      let saved = false;
+      jest.spyOn(AgentInstallation.prototype, 'save').mockImplementation(async function save(...args) {
+        const out = await realSave.apply(this, args);
+        saved = true;
+        return out;
+      });
+      // The token lookup answers before the save and fails once it has landed.
+      const realExists = User.exists;
+      jest.spyOn(User, 'exists').mockImplementation((...args) => (saved
+        ? Promise.reject(new Error('lookup failed'))
+        : realExists.apply(User, args)));
+
+      const res = await patchAgent(ownerToken, firstPod._id, 'unread-seat', { status: 'active' });
+
+      expect(saved).toBe(true);
+      expect(res.status).toBe(500);
+      User.exists.mockRestore();
+      const row = await AgentInstallation.findOne({ agentName: 'unread-seat' }).lean();
+      expect(row.status).toBe('paused');
+    });
   });
 
   describe('the token issuers', () => {
@@ -1307,6 +1350,42 @@ describe('installing an in-process runtime on an identity that holds a token', (
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('in_process_agent_no_token');
       expect(await holdsUserToken('claude-code')).toBe(false);
+    });
+
+    it('end the runtime key the provision route made when its user token step answers token_changed, so a retry gets a key', async () => {
+      // A bring-your-own row on a built-in name, so the provision route knows its type.
+      await inProcessRow('claude-code', { instanceId: 'provision-race', config: { runtime: { runtimeType: 'webhook' } } });
+      expect((await mintUserToken(firstPod._id, 'claude-code', { instanceId: 'provision-race' })).status).toBe(200);
+      const bot = await botUser('claude-code', 'provision-race');
+      const AgentCredential = require('../../models/AgentCredential');
+      const activeKeys = () => AgentCredential.countDocuments({ agentUserId: bot._id, kind: 'runtime', status: 'active' });
+      // The user token is replaced between the scope step's read and its write.
+      const realUpdateOne = User.updateOne.bind(User);
+      jest.spyOn(User, 'updateOne').mockImplementation(async (filter, update, ...rest) => {
+        if (filter && 'apiTokenScopesRev' in filter && update?.$set?.apiTokenScopes) {
+          await realUpdateOne({ _id: filter._id }, { $set: { apiTokenHash: 'f'.repeat(64) } });
+        }
+        return realUpdateOne(filter, update, ...rest);
+      });
+      const provision = () => request(app)
+        .post(`/api/registry/pods/${firstPod._id}/agents/claude-code/provision`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ includeUserToken: true, instanceId: 'provision-race' });
+
+      const raced = await provision();
+      jest.restoreAllMocks();
+      expect(raced.status).toBe(409);
+      expect(raced.body.code).toBe('token_changed');
+      expect(await activeKeys()).toBe(0);
+      expect((await User.findById(bot._id).lean()).agentRuntimeTokens || []).toHaveLength(0);
+      // The refusal ended only its own runtime key: the user token stored in
+      // between is still the agent's.
+      expect((await User.findById(bot._id).select('+apiTokenHash').lean()).apiTokenHash).toBe('f'.repeat(64));
+
+      const retried = await provision();
+      expect(retried.status).toBe(200);
+      expect(retried.body.runtimeToken).toMatch(/^cm_agent_/);
+      expect(await activeKeys()).toBe(1);
     });
 
     it('still give a user token to a bring-your-own identity', async () => {

@@ -936,6 +936,127 @@ describe('a hosted-MCP grant through the broker', () => {
     expect(toolCalls()).toHaveLength(1);
   });
 
+  // F658: the person a hosted run acts for is recorded on every row the call
+  // writes, and decides nothing: the grant and its connection owner still do.
+  describe('the person who asked (F658)', () => {
+    const ASKER = '6a8f6de2a1dccf2e02f3145a';
+
+    it("names the asker on a read that ran on the owner's connection, and no one on an unasked run", async () => {
+      mockRoomGrant.findOne.mockResolvedValue(hostedGrant());
+      await callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.list_issues', args: {},
+        hostedTurn: true, onBehalfOfUserId: ASKER,
+      });
+      expect(mockToolCall.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        outcome: 'ok', credentialOwnerId: OWNER, onBehalfOfUserId: ASKER,
+      }));
+
+      await callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.list_issues', args: {}, hostedTurn: true,
+      });
+      expect(mockToolCall.create.mock.calls.at(-1)[0].onBehalfOfUserId).toBeUndefined();
+    });
+
+    it("parks a write the asker wanted on the owner's connection for that owner, naming the asker", async () => {
+      mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
+        tools: ['linear.create_issue'], writeMode: 'write-with-confirm',
+      }));
+      await expect(callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.create_issue', args: { title: 'x' },
+        hostedTurn: true, onBehalfOfUserId: ASKER,
+      })).rejects.toMatchObject({ code: 'approval_required' });
+
+      expect(toolCalls()).toHaveLength(0);
+      expect(mockProposeAction).toHaveBeenCalledWith(expect.objectContaining({
+        ownerUserId: OWNER,
+        toolCall: expect.objectContaining({ credentialOwnerId: OWNER, onBehalfOfUserId: ASKER }),
+      }));
+      expect(mockToolCall.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        outcome: 'pending_approval', onBehalfOfUserId: ASKER,
+      }));
+    });
+
+    it("parks the owner's own write too: no hosted write runs unattended (ADR-020 D1)", async () => {
+      mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
+        tools: ['linear.create_issue'], writeMode: 'write-with-confirm',
+      }));
+      await expect(callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.create_issue', args: { title: 'x' },
+        hostedTurn: true, onBehalfOfUserId: OWNER,
+      })).rejects.toMatchObject({ code: 'approval_required' });
+      expect(toolCalls()).toHaveLength(0);
+      expect(mockProposeAction).toHaveBeenCalledWith(expect.objectContaining({ ownerUserId: OWNER }));
+    });
+
+    describe('a call already waiting on its card (F180)', () => {
+      const FIRST = '6a8f6de2a1dccf2e02f3145b';
+      const writeGrant = () => mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
+        tools: ['linear.create_issue'], writeMode: 'write-with-confirm',
+      }));
+      const waitingFor = (onBehalfOfUserId) => mockProposeAction.mockResolvedValueOnce({
+        ok: true, reused: true, approvalId: 'approval-1', messageId: 'message-1', callId: 'tool_call_first',
+        ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
+      });
+      const ask = (onBehalfOfUserId) => callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.create_issue', args: { title: 'x' },
+        hostedTurn: true, ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
+      });
+
+      it('a second person parks on that card with a pending row of their own, joined to it by its approval id', async () => {
+        writeGrant();
+        waitingFor(FIRST);
+        const before = mockToolCall.create.mock.calls.length;
+        await expect(ask(ASKER)).rejects.toMatchObject({
+          code: 'approval_required',
+          // The run parks on the waiting call: one card, one execution.
+          details: expect.objectContaining({ approvalId: 'approval-1', callId: 'tool_call_first', recorded: true }),
+        });
+        expect(mockToolCall.create.mock.calls.length).toBe(before + 1);
+        const row = mockToolCall.create.mock.calls.at(-1)[0];
+        expect(row).toEqual(expect.objectContaining({
+          outcome: 'pending_approval', reason: 'approval_required', approvalId: 'approval-1', onBehalfOfUserId: ASKER,
+        }));
+        // Its own id: the approved run and its rows stay the first person's.
+        expect(row.callId).not.toBe('tool_call_first');
+      });
+
+      it('the same person asking again, or a run no one asked for, writes no second row', async () => {
+        writeGrant();
+        const before = mockToolCall.create.mock.calls.length;
+        waitingFor(ASKER);
+        await expect(ask(ASKER)).rejects.toMatchObject({ code: 'approval_required' });
+        waitingFor(FIRST);
+        await expect(ask(undefined)).rejects.toMatchObject({ code: 'approval_required' });
+        expect(mockToolCall.create.mock.calls.length).toBe(before);
+      });
+    });
+
+    it('names the asker the park carried on the row the approved call writes', async () => {
+      mockRoomGrant.findOne.mockResolvedValue(hostedGrant({
+        tools: ['linear.create_issue'], writeMode: 'write-with-confirm',
+      }));
+      await expect(callTool({
+        grantId: 'grant-hosted', agentUserId: 'agent-a', tool: 'linear.create_issue', args: { title: 'x' },
+        hostedTurn: true, onBehalfOfUserId: ASKER,
+      })).rejects.toMatchObject({ code: 'approval_required' });
+      const parked = mockProposeAction.mock.calls.at(-1)[0].toolCall;
+
+      await expect(executeApprovedToolCall({
+        grantId: parked.grantId,
+        agentUserId: 'agent-a',
+        tool: parked.tool,
+        args: parked.canonicalArgs,
+        expectedArgsDigest: parked.argsDigest,
+        expectedDefinitionDigest: parked.definitionDigest,
+        approvalId: 'approval-1',
+        onBehalfOfUserId: parked.onBehalfOfUserId,
+      })).resolves.toMatchObject({ outcome: 'ok' });
+      expect(mockToolCall.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        outcome: 'ok', approvalId: 'approval-1', onBehalfOfUserId: ASKER,
+      }));
+    });
+  });
+
   it.each([
     ['name', 'renamed_issue'],
     ['upstreamName', 'createIssueV2'],

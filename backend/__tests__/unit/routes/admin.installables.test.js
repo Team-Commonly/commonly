@@ -78,7 +78,7 @@ describe('admin installable pause/resume', () => {
         $set: expect.objectContaining({ status: 'paused', adminPause: expect.objectContaining({ reason: 'Safety review' }) }),
         $push: expect.objectContaining({ pauseAudit: expect.objectContaining({ action: 'pause', ownerId: 'owner-1' }) }),
       }),
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(Integration.updateMany).toHaveBeenCalledWith(
       { installationId },
@@ -121,7 +121,7 @@ describe('admin installable pause/resume', () => {
     expect(InstallableInstallation.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'paused' }),
       expect.objectContaining({ $set: expect.objectContaining({ status: 'active' }) }),
-      { new: true },
+      { returnDocument: 'after' },
     );
   });
 });

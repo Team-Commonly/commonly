@@ -165,7 +165,7 @@ export async function renameAgentDmPods(
     $expr: { $eq: ['$displayName', '$agentName'] },
   })
     .select('_id agentName instanceId displayName')
-    .lean<Array<{ _id: unknown; agentName: string; instanceId?: string; displayName?: string }>>();
+    .lean<Array<{ _id: mongoose.Types.ObjectId; agentName: string; instanceId?: string; displayName?: string }>>();
   for (const inst of stale) {
     const username = inst.instanceId && inst.instanceId !== 'default' && inst.instanceId !== inst.agentName
       ? `${inst.agentName}-${inst.instanceId}`.toLowerCase()

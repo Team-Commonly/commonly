@@ -124,6 +124,13 @@ interface IAgentRun extends Document {
    * guard stopped a later call on them. Absent when none were.
    */
   ownTextSetAside?: number;
+  /**
+   * F786: the pod's MEMORY.md was left out of the turn, or withheld from a
+   * full read, because the guard stopped it (at the first call, on the read,
+   * or in an earlier turn in the pod) or the check couldn't be made. Absent
+   * when it wasn't.
+   */
+  podMemorySetAside?: boolean;
   /** F56: the model ended the turn with no text and no post. */
   emptyCompletion?: boolean;
   /**
@@ -204,6 +211,7 @@ const AgentRunSchema = new Schema<IAgentRun>(
     computerSetAside: { type: Number },
     historySetAside: { type: Number },
     ownTextSetAside: { type: Number },
+    podMemorySetAside: { type: Boolean },
     emptyCompletion: { type: Boolean },
     metered: { type: Boolean },
     startedAt: { type: Date, default: Date.now },

@@ -286,7 +286,9 @@ app.use('/api/registry', registryRoutes); // Agent Registry (package manager for
 app.use('/api/credentials', require('./routes/credentials')); // ADR-026 Phase 0: credential lineage + revocation
 app.use('/api/grants', require('./routes/grants')); // ADR-001 room-grant record: server-enforced attenuation + cascade revocation
 app.use('/api/mcp/grants', mcpGrantsRoutes); // ADR-001 tool broker: stateless MCP transport + attributed trail
+app.use('/api/agent-card', require('./routes/agentCard')); // F788: the agent's ownership and access page
 app.use('/api/agent-binding', require('./routes/agentBinding')); // ADR-026 D3: machine adoption CAS
+app.use('/api/ownership-transfers', require('./routes/ownershipTransfers')); // F659: hand an agent or pod to another person
 app.use('/api/machines', require('./routes/machines')); // ADR-026 Phase 1: local daemon lifecycle
 app.use('/api/hosted', require('./routes/hosted')); // ADR-023 W2: hosted runtime provision surface (metered)
 app.use('/api/agent-computer', require('./routes/agentComputer')); // Staging-only owner takeover bridge
@@ -342,6 +344,7 @@ const AgentBootstrapService = require('./services/agentBootstrapService');
 const { ensureLocalDevLogin } = require('./services/localDevLoginService');
 const { AgentInstallation } = require('./models/AgentRegistry');
 const { backfillGrantOwners } = require('./services/grantOwnerBinding');
+const { backfillAgentTokenScopes } = require('./services/agentTokenScopes');
 
 // Binds pre-existing room grants to their owner. Revoke and seat-grant read
 // refuse unbound grants. This runs at boot without holding requests, so a
@@ -355,6 +358,11 @@ if (startServices) mongoose.connection.once('open', () => {
       `[grant-owner-backfill] scanned=${result.scanned} bound=${result.bound} unbound=${result.unbound}`,
     ))
     .catch((error: any) => console.error('[grant-owner-backfill] Error:', error.message));
+  backfillAgentTokenScopes()
+    .then((updated: number) => {
+      if (updated > 0) console.log(`[agent-token-scopes] gave every scope to ${updated} token(s) stored with none`);
+    })
+    .catch((error: any) => console.error('[agent-token-scopes] Error:', error.message));
 });
 
 if (startServices) mongoose.connection.once('open', () => {

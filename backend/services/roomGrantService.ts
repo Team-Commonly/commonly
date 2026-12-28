@@ -1001,6 +1001,19 @@ export const endOwnerGrants = async (options: { userId: string }): Promise<numbe
   }
 };
 
+/**
+ * F659: an agent changed owner. The grants its old owner made it hold spend
+ * that person's connections, so they end: every grant `ownerId` owns whose
+ * audience names the agent, of any target kind. Grants other people made it
+ * hold stay. Throws, so the transfer reports a miss; use is still refused
+ * once the grant is gone.
+ */
+export const endOwnerGrantsToAgent = async (options: { ownerId: string; agentUserId: string }): Promise<number> => {
+  const ownerId = asId(options.ownerId, 'ownerId');
+  const agentUserId = asId(options.agentUserId, 'agentUserId');
+  return revokeOwnedGrants({ ownerId, audience: agentUserId }, 'ownership_transferred');
+};
+
 export const getEffectiveAudience = effectiveAudience;
 
 export default {

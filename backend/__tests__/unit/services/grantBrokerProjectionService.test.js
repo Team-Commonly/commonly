@@ -419,3 +419,70 @@ describe('dispatchHostedBrokerTool', () => {
     expect(call.callId).toBeUndefined();
   });
 });
+
+// F658: on a hosted run a person started, a grant that person gave this agent
+// supplies a tool they both cover, and every call names them. Only this run's
+// own candidates are ever ordered: a grant the person gave another agent, or one
+// for another pod, is not one of them, so it can't be borrowed.
+describe('the person who asked (F658)', () => {
+  const ASKER = '507f1f77bcf86cd799439017';
+  const bothHaveAccounts = () => mockUser.find.mockReturnValueOnce({
+    select: () => ({ lean: async () => [{ _id: OWNER_ID }, { _id: ASKER }] }),
+  });
+  const membersWithAsker = [{ _id: POD_A, members: [SEAT, OWNER_ID, ASKER] }, { _id: POD_B, members: [SEAT, ASKER] }];
+  const ownersGrant = podGrant({ grantId: 'grant-a-owner', ownerId: OWNER_ID });
+  const askersGrant = podGrant({ grantId: 'grant-z-asker', ownerId: ASKER });
+
+  test("the asker's own grant to this agent in this pod supplies the tool, ahead of the first by id", async () => {
+    grantQuery([ownersGrant, askersGrant], membersWithAsker);
+    bothHaveAccounts();
+    const { dispatch } = await hostedBrokerToolsForRun({ identityId: SEAT, podId: POD_A, askerUserId: ASKER });
+    expect(dispatch.get('github_list_issues').grantId).toBe('grant-z-asker');
+  });
+
+  test('with no asker, or an asker who gave no grant, the order stays by grant id', async () => {
+    grantQuery([ownersGrant, askersGrant], membersWithAsker);
+    bothHaveAccounts();
+    const unasked = await hostedBrokerToolsForRun({ identityId: SEAT, podId: POD_A, askerUserId: null });
+    expect(unasked.dispatch.get('github_list_issues').grantId).toBe('grant-a-owner');
+
+    grantQuery([ownersGrant], membersWithAsker);
+    const { dispatch } = await hostedBrokerToolsForRun({ identityId: SEAT, podId: POD_A, askerUserId: ASKER });
+    expect(dispatch.get('github_list_issues').grantId).toBe('grant-a-owner');
+  });
+
+  test('a grant the asker gave their own other agent, or gave for another pod, is never borrowed', async () => {
+    // The query is by audience, so a stub returning every row is the worst
+    // case: the selection itself must drop both of the asker's grants.
+    grantQuery([
+      ownersGrant,
+      seatGrant({
+        grantId: 'grant-0-asker-other-agent',
+        ownerId: ASKER,
+        target: { kind: 'seat', id: OTHER_SEAT },
+        audience: [OTHER_SEAT],
+      }),
+      podGrant({ grantId: 'grant-1-asker-other-pod', ownerId: ASKER, target: { kind: 'pod', id: POD_B } }),
+    ], membersWithAsker);
+    bothHaveAccounts();
+    const { dispatch } = await hostedBrokerToolsForRun({ identityId: SEAT, podId: POD_A, askerUserId: ASKER });
+    expect(dispatch.get('github_list_issues').grantId).toBe('grant-a-owner');
+  });
+
+  test('the dispatch hands the asker to the broker, and a run no person started hands none', async () => {
+    mockCallTool.mockResolvedValue({ callId: 'tool_call_1', result: [], outcome: 'ok' });
+    const projection = {
+      tools: [],
+      dispatch: new Map([['github_list_issues', { grantId: 'grant-a-owner', tool: 'github.list_issues' }]]),
+    };
+    await dispatchHostedBrokerTool({
+      projection, name: 'github_list_issues', args: {}, agentUserId: SEAT, onBehalfOfUserId: ASKER,
+    });
+    expect(mockCallTool.mock.calls[0][0]).toMatchObject({ grantId: 'grant-a-owner', onBehalfOfUserId: ASKER });
+
+    await dispatchHostedBrokerTool({
+      projection, name: 'github_list_issues', args: {}, agentUserId: SEAT, onBehalfOfUserId: null,
+    });
+    expect(mockCallTool.mock.calls[1][0]).not.toHaveProperty('onBehalfOfUserId');
+  });
+});

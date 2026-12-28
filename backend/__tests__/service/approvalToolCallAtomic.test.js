@@ -258,6 +258,47 @@ describe('atomic reuse (F184 item 1)', () => {
     expect(second.details.callId).toBe(first.details.callId);
   });
 
+  test('a second person asking for a waiting call parks on its card with their own pending row; a repeat adds none (F658)', async () => {
+    const ToolCall = require('../../models/ToolCall');
+    const { recordBrokerCall } = require('../../services/brokerRecordService');
+    const FIRST = new mongoose.Types.ObjectId().toString();
+    const SECOND = new mongoose.Types.ObjectId().toString();
+    const askFor = (onBehalfOfUserId) => require('../../services/toolBrokerService').callTool({
+      grantId: grant.grantId,
+      agentUserId: String(seat._id),
+      agentName: 'alice',
+      instanceId: 'default',
+      tool: 'github.create_issue',
+      args: ISSUE,
+      onBehalfOfUserId,
+    }).then(() => null, (e) => e);
+    const rowsBefore = ToolCall.create.mock.calls.length;
+    const mirroredBefore = recordBrokerCall.mock.calls.length;
+    const first = await askFor(FIRST);
+    const second = await askFor(SECOND);
+    const again = await askFor(FIRST);
+    expect(await ApprovalAction.countDocuments({})).toBe(1);
+    expect(await cards()).toHaveLength(1);
+    const approvalId = String(first.details.approvalId);
+    // Both runs park on the first call: one card, one execution.
+    for (const parked of [second, again]) {
+      expect(parked).toMatchObject({ code: 'approval_required' });
+      expect(String(parked.details.approvalId)).toBe(approvalId);
+      expect(parked.details.callId).toBe(first.details.callId);
+    }
+    const rows = ToolCall.create.mock.calls.slice(rowsBefore).map(([row]) => row);
+    expect(rows.map((row) => [row.outcome, String(row.approvalId), row.onBehalfOfUserId])).toEqual([
+      ['pending_approval', approvalId, FIRST],
+      ['pending_approval', approvalId, SECOND],
+    ]);
+    expect(rows[0].callId).toBe(first.details.callId);
+    expect(rows[1].callId).not.toBe(first.details.callId);
+    // The record keeps one call per card: only the first park is mirrored,
+    // because the card's resolution closes only that call's lines.
+    expect(recordBrokerCall.mock.calls.slice(mirroredBefore).map(([row]) => row.callId))
+      .toEqual([first.details.callId]);
+  });
+
   test('a twin whose card never posts sends the call back as retryable, without a second row', async () => {
     const first = await callWith(ISSUE).then(() => null, (e) => e);
     await ApprovalAction.updateOne({ _id: first.details.approvalId }, { $set: { toolCallSlot: 1 }, $unset: { messageId: 1 } });

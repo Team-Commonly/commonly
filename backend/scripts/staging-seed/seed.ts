@@ -199,7 +199,7 @@ async function seedPod(report: StagingSeedReport, pool: PgPoolLike): Promise<Typ
   for (const agent of AGENTS) {
     // F722: the installer ledger first, so no install lands that it missed.
     // eslint-disable-next-line no-await-in-loop
-    await recordInstaller(agent.agentName, agent.instanceId, installer, pool);
+    await recordInstaller(agent.agentName, agent.instanceId, installer, podId, pool);
     count(report.mongo.installations, await AgentInstallation.updateOne(
       { agentName: agent.agentName, podId, instanceId: agent.instanceId },
       {

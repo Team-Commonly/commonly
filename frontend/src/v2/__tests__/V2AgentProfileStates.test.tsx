@@ -148,6 +148,20 @@ describe('V2AgentProfile (d215 s-agent-profile)', () => {
     expect(activity[0].querySelector('.v2-aprofile__run-dot--err')).toBeNull();
   });
 
+  it('links a signed-in viewer to the ownership and access page, and nobody signed out (F788)', async () => {
+    window.localStorage.setItem('token', 'viewer-token');
+    mockApi();
+    const { unmount } = renderProfile(true);
+    expect(await screen.findByRole('link', { name: 'Ownership and access' }))
+      .toHaveAttribute('href', '/v2/agents/claude-code/ux-lead/access');
+    unmount();
+    window.localStorage.clear();
+    mockApi();
+    renderProfile(false);
+    await screen.findByRole('heading', { level: 1, name: 'UX Lead Reviewer' });
+    expect(screen.queryByRole('link', { name: 'Ownership and access' })).toBeNull();
+  });
+
   it('pod ages read in the app language', async () => {
     await i18n.changeLanguage('zh-CN');
     mockApi({ owner: false });

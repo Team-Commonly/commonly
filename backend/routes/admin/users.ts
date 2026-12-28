@@ -1,5 +1,6 @@
 import { isValidObjectId } from 'mongoose';
 import { AdminUserMutationError, withAdminUserMutation } from '../../services/adminUserMutationService';
+import { escapeRegExp } from '../../utils/escape';
 import { publicAppUrl } from '../../utils/publicAppUrl';
 export {};
 const express = require('express');
@@ -120,9 +121,11 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
     const query: any = {};
 
     if (q) {
+      // A literal, bounded search: raw input here made `q=(` a 500 and `.` a wildcard.
+      const term = escapeRegExp(q.slice(0, 200));
       query.$or = [
-        { username: { $regex: q, $options: 'i' } },
-        { email: { $regex: q, $options: 'i' } },
+        { username: { $regex: term, $options: 'i' } },
+        { email: { $regex: term, $options: 'i' } },
       ];
     }
     if (role === 'admin' || role === 'user') {
@@ -178,7 +181,7 @@ router.patch('/:userId/role', adminWriteLimiter, auth, adminAuth, async (req: an
       const updated = await User.findOneAndUpdate(
         { _id: userId, accountDeletionRequestedAt: { $exists: false } },
         { $set: { role: nextRole } },
-        { new: true },
+        { returnDocument: 'after' },
       );
       if (!updated) {
         return mutationResponse(409, { error: 'This account is being deleted; its role cannot change.' });
@@ -431,12 +434,14 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
       // The receipt goes before the row, so a crash from here on still reaches the
       // sweep, which also re-clears any id a late line brings back.
       try {
-        // soloPodsDue: the sweep deletes the pods nobody else used (F718).
+        // soloPodsDue: the sweep deletes the pods nobody else used (F718), and
+        // memoryDue: then the memory of agents that only worked with them (F722).
         // The pods to check go in the same write, so no receipt is without
         // them and no membership is removed before they're saved.
         const soloPodIds = await candidatePodIdsOf(String(target._id));
         await AccountDeletion.updateOne({ _id: target._id },
-          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
+          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } },
+          { upsert: true });
       } catch (error) {
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
         throw error;
@@ -552,7 +557,7 @@ router.post('/invitations/:invitationId/revoke', auth, adminAuth, async (req: an
     const invitation = await InvitationCode.findByIdAndUpdate(
       req.params.invitationId,
       { $set: { isActive: false } },
-      { new: true },
+      { returnDocument: 'after' },
     ).populate('createdBy', 'username email');
 
     if (!invitation) {

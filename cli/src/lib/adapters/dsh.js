@@ -413,6 +413,9 @@ export const runDsh = ({
 export default {
   requiresModel: true,
   name: 'dsh', runtimeType: 'dsh', supportsProvider: true,
+  // F684: always its declared key (a provider block is required), from the
+  // seat's own home, never the operator's ~/.dsh.
+  settingsCredential: () => 'key',
 
   // The attach gate defers to this for dsh's one confined shape.
   confinesOwnSandbox: (environment) => isConfinedDsh(environment),

@@ -155,6 +155,39 @@ describe('V2DecisionCard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
   });
 
+  // F735: a ruling refused because someone closed the card names them.
+  test('a ruling refused on a card a person closed names them', async () => {
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { code: 'decision_closed', decision: { closedBy: { name: 'Alice Chen' } } } },
+    });
+    render(<V2DecisionCard decision={handBackCard} />);
+    fireEvent.change(screen.getByLabelText('Your reason (required)'), { target: { value: 'ok' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Refuse' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Alice Chen closed this card. Nothing to rule.');
+  });
+
+  // F735: closed by a person, by the viewer, or withdrawn; in Chinese too.
+  test('a closed card says who closed it, or that it was withdrawn', async () => {
+    const closedCard = { ...decision, status: 'closed' as const };
+    const { rerender } = render(<V2DecisionCard decision={{ ...closedCard, closedBy: { name: 'Alice Chen' } }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Alice Chen closed this card. Nothing to rule.');
+    rerender(<V2DecisionCard decision={{ ...closedCard, closedBy: { name: 'Alice Chen', you: true } }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('You closed this card. Nothing to rule.');
+    rerender(<V2DecisionCard decision={closedCard} />);
+    expect(screen.getByRole('status')).toHaveTextContent('This card was withdrawn. Nothing to rule.');
+    await i18n.changeLanguage('zh-CN');
+    try {
+      rerender(<V2DecisionCard decision={{ ...closedCard, closedBy: { name: 'Alice Chen' } }} />);
+      expect(screen.getByRole('status')).toHaveTextContent('Alice Chen 关闭了这张卡片，无需裁定。');
+      rerender(<V2DecisionCard decision={{ ...closedCard, closedBy: { name: '陈爱丽' } }} />);
+      expect(screen.getByRole('status')).toHaveTextContent('陈爱丽关闭了这张卡片，无需裁定。');
+      rerender(<V2DecisionCard decision={{ ...closedCard, closedBy: { you: true } }} />);
+      expect(screen.getByRole('status')).toHaveTextContent('你关闭了这张卡片，无需裁定。');
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
   // F709: a read-only card names who it waits on in the reader's language.
   // With nobody named it says only that nobody has decided: the reader may be
   // able to rule it, so it never says someone else is on it.

@@ -419,7 +419,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // without restamping installedBy, so the ledger is the only place the
     // person attaching now is recorded. Auth sets req.user.id, not _id.
     const attachingUserId = getUserId(req);
-    await recordInstaller('claude-code', instanceId, attachingUserId);
+    await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // The DM refusal above ran before the identity; this one holds for the
@@ -471,8 +471,10 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           config: { runtime: { runtimeType: 'claude-code' } },
         },
         $set: { status: 'active' },
+        // A failed resume's put-back matches its stamp; an attach clears it.
+        $unset: { resumeOp: 1 },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
     await AgentInstallation.reviveDmRows('claude-code', instanceId);
 

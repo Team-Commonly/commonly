@@ -119,7 +119,7 @@ import {
 import { formatPodConventionsFrame } from '../lib/pod-conventions.js';
 import { formatPodMemoryFrame } from '../lib/pod-memory-frame.js';
 import {
-  ACCOUNT_BOUND_ADAPTERS,
+  accountBound,
   accountToolName,
   accountUseNeedsFacts,
   accountUseNoticeText,
@@ -487,7 +487,7 @@ export const serverAdapterBindingRefusal = ({
   if (!includeAttachGuidance) return refusal;
   return `${refusal} A pod owner must sign in with ${CLI} login, then run ${CLI} agent attach ${adapter}`
     + ` --pod ${podId || '<pod-id>'} --name ${agentName || '<agent-name>'}`
-    + ` [--env <environment.yaml>] before this seat can use adapter '${adapter}'.`;
+    + ` [--env <environment.json>] before this seat can use adapter '${adapter}'.`;
 };
 
 /** Verify a newly attached adapter before telling the operator how to run it. */
@@ -961,14 +961,30 @@ const PROMPT_EVENT_TYPES = new Set([
   'first_contact',
 ]);
 
-// F662/F742: what the account setup line is worded by. An ACP seat names the
-// agent its settings run and, until its owner declares a key, says it answers
-// only its owner.
+// F662/F742/F684: what the account setup line is worded by. An ACP seat names
+// the agent its settings run. A seat whose settings alone say what it runs on
+// says so: on a key, anyone in a team pod can use it; on a login, only its
+// owner, and how to open it to the pod.
+// An adapter with no way to say counts as a login at turn time, so its line
+// says so too.
 export const accountSetupFacts = ({ adapter, environment, open }) => ({
   tool: accountToolName(adapter.name, environment),
   open,
-  acpLogin: adapter.name === 'acp' && adapter.turnCredential?.({ environment }) !== 'key',
+  credential: settingsCredentialOf(adapter, environment)
+    ?? (typeof adapter.turnCredential === 'function' ? null : 'login'),
+  keyHint: adapter.accountKeyHint || null,
 });
+
+// F684: what a seat runs on by its settings alone, or null when only a
+// turn-time read can tell. A settings read that throws counts as a login.
+const settingsCredentialOf = (adapter, environment) => {
+  if (typeof adapter?.settingsCredential !== 'function') return null;
+  try {
+    return adapter.settingsCredential(environment) === 'key' ? 'key' : 'login';
+  } catch {
+    return 'login';
+  }
+};
 
 // A person waiting on an answer outranks the seat's own housekeeping. Measured
 // on the published 0.1.108 smoke (TASK-289, walk 5): the greeting turn for a
@@ -1758,11 +1774,10 @@ export const performAttach = async ({
     client, podId, environment, adapterName, log,
   });
 
-  // F662: a wrapped Claude Code, Codex or ACP agent runs on its owner's own
-  // login or key, so say whose account answers here before it connects. Never
-  // a refusal: the run loop refuses per turn. A pod that can't be read gets
-  // the team line.
-  if (ACCOUNT_BOUND_ADAPTERS.has(adapterName) && podId) {
+  // F662/F684: a wrapped CLI agent runs on its owner's own login or key, so
+  // say whose account answers here before it connects. Never a refusal: the
+  // run loop refuses per turn. A pod that can't be read gets the team line.
+  if (accountBound(adapterName) && podId) {
     let pod = null;
     try {
       pod = await client.get(`/api/pods/${podId}`);
@@ -4267,6 +4282,13 @@ export const performRun = ({
     const inTurn = entries.filter((entry) => !entry.pastCap);
     const heartbeatOnly = inTurn.length > 0 && inTurn.every((entry) => entry.event.type === 'heartbeat');
     const answersPerson = shownEntries.some(answersAPerson);
+    // #3742: the people this turn answers. Only an item still to act on that a
+    // person is waiting on counts (answersAPerson): an agent's @, a welcome or
+    // adjacent-reply wake, or a settled item shown as context does not.
+    const answeredPeople = new Set(shownEntries
+      .filter((entry) => answersAPerson(entry) && !entry.result)
+      .map((entry) => String(entry.event.payload?.userId || ''))
+      .filter(Boolean));
     const bodies = shownEntries.map((entry, index) => {
       const messageId = entry.event.payload?.messageId;
       const prefix = [
@@ -4279,6 +4301,15 @@ export const performRun = ({
         : (entry.peerFrame ? `${entry.peerFrame}\n` : '');
       const body = entry.prompt || '[No usable prompt was delivered for this item.]';
       const personLine = answersAPerson(entry) ? `\n${PERSON_ADDRESSED}` : '';
+      // #3742: when the person a carried first_contact greets is answered in the
+      // same turn, that answer IS the first contact, so the model is told not to
+      // post a separate welcome. Anyone else's question keeps the greeting.
+      const greetedPerson = entry.event.type === 'first_contact' ? String(entry.event.payload?.userId || '') : '';
+      const firstContactSupersededLine = greetedPerson && answeredPeople.has(greetedPerson)
+        ? '\n[The person this greeting is for already addressed you in this batch — your answer to them is your '
+          + 'first contact. '
+          + 'Do not post a separate welcome or introduction message.]'
+        : '';
       // A peer's item is read-only, and a comment is answered in its thread, not
       // by a pod post: neither is told to stop at what the attempt posted.
       const earlierPart = entry.readOnly || isCommentWake(entry.event)
@@ -4292,7 +4323,7 @@ export const performRun = ({
           eventId: String(entry.event._id), deliveryId,
         })}). Checkpoint metadata is private runtime data; never post it in chat.]`
         : '';
-      return `${prefix}\n${claimContext}${body}${personLine}${earlierLine}${checkpoint}`;
+      return `${prefix}\n${claimContext}${body}${personLine}${firstContactSupersededLine}${earlierLine}${checkpoint}`;
     });
     const rollup = wakeEntries.find((entry) => entry.event.payload?.digestRollup)?.event.payload?.digestRollup;
     const digestEvents = digestEntries.map((entry) => entry.event);
@@ -4450,6 +4481,9 @@ export const performRun = ({
   // failed), which is a failure here like a throw: a login, and the caller
   // is told.
   const readSeatCredential = async (onFailure) => {
+    // F684: settings alone answer it for most adapters, with no read.
+    const declared = settingsCredentialOf(adapter, seatEnvironment);
+    if (declared) return declared;
     try {
       const credential = await adapter.turnCredential?.({
         env: process.env,
@@ -4471,33 +4505,34 @@ export const performRun = ({
       return 'login';
     }
   };
-  // F701: the credential the owner-only cue words itself by. Only a claude or
-  // codex seat has one; any other adapter gets no cue, so it reads nothing.
+  // F701: the credential the owner-only cue words itself by. Only a bound seat
+  // has one (F684); the stub gets no cue, so it reads nothing.
   // `admitted` is what the guard read for someone else's item this turn
   // carries, which is a key by construction, since a login refuses it. A cue
   // read that fails keeps it, so a turn admitted on a key is never told it
   // answers only its owner. With nothing admitted, a failed read is a login.
   const cueCredential = async (admitted = null) => {
-    if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return null;
+    if (!accountBound(adapter.name)) return null;
     let failed = false;
     const credential = await readSeatCredential(() => { failed = true; });
     return failed && admitted ? admitted : credential;
   };
 
-  // F662: a claude or codex seat runs every turn on its owner's own login or
+  // F662/F684: a wrapped CLI seat runs every turn on its owner's own login or
   // key (lib/account-use-guard.js). Judges each event before anything spawns:
   // 'run', 'refuse' or 'defer'. Facts come from the server's stamp; an
   // event without one costs at most one /installations read per call, made
   // only when an event needs it. A failed read defers by throwing, as the
   // placement read does, so the event stays unacked and comes back through the
-  // spawn-retry backoff. Every other adapter returns 'run' with no read.
+  // spawn-retry backoff. An adapter that isn't bound (the stub) returns 'run'
+  // with no read.
   // The guard's read is its own: placement reads the pods fresh before the
   // spawn, since the batch awaits other work in between and a pod can turn
   // public meanwhile.
   // `settled` holds events already handled here (a redelivery), which only
   // ride along as context: one that can't be judged is kept out, not deferred.
   const judgeAccountUse = async (events, eventPodId, { settled = new Set() } = {}) => {
-    if (!ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) return events.map(() => ({ verdict: 'run', facts: null }));
+    if (!accountBound(adapter.name)) return events.map(() => ({ verdict: 'run', facts: null }));
     let fallback = null;
     // F700: a seat on a personal login runs only its owner's turns, so a
     // 'team' verdict (someone else in a team pod, or a DM sender who shares
@@ -7224,7 +7259,7 @@ Docs:
       // F262: a harness the seat's turns would refuse is named now, not on the
       // first mention. Fired, not awaited, like the update notice above.
       // F662: once at boot, whose account this agent's turns run on.
-      if (ACCOUNT_BOUND_ADAPTERS.has(adapter.name)) {
+      if (accountBound(adapter.name)) {
         console.log(`${stamp()} [${name}] ${accountUseSetupLine(accountSetupFacts({ adapter, environment: runEnvironment, open: false }))}`);
       }
       Promise.resolve(adapter.startNotice?.({ unconfined: hostUnconfined || codexUnconfined }))

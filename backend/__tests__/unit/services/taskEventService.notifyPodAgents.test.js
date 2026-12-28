@@ -539,7 +539,7 @@ describe('notifyFoundWork', () => {
         ],
       },
       { $set: { lastFoundWorkAt: now } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     );
     expect(AgentEventService.enqueue).not.toHaveBeenCalled();
     expect(mockTaskUpdateOne).not.toHaveBeenCalled();

@@ -227,9 +227,15 @@ describe('approved create_pod execution — D2: user authority owns', () => {
     // pod's every-message setting.
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.wakeOnMessage).toBeUndefined();
     // F722: the owner goes in the installer ledger before the install write.
-    expect(mockRecordInstaller).toHaveBeenCalledWith('guide', 'udefault', OWNER);
+    expect(mockRecordInstaller).toHaveBeenCalledWith('guide', 'udefault', OWNER, 'newpod-1');
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     expect(mockInstallUpsert.mock.calls[0][1].$set.config.runtime).toEqual({ runtimeType: 'native' });
+    // F659: the owner can install this agent into the new pod under the same
+    // instance id before this write, pause it, and start a resume. The write
+    // that sets the row active drops that resume's stamp, so the resume's
+    // put-back, if it fails later, can't pause the row again.
+    expect(mockInstallUpsert.mock.calls[0][1].$set.status).toBe('active');
+    expect(mockInstallUpsert.mock.calls[0][1].$unset).toEqual({ resumeOp: 1 });
     expect(mockPodUpdateOne).toHaveBeenCalledWith(
       { _id: 'newpod-1', members: { $ne: 'guide-bot-1' } },
       { $push: { members: 'guide-bot-1' }, $inc: { __v: 1 } },
@@ -406,7 +412,7 @@ describe('approved connect_local_agent execution — the seat, never the token',
       connectPath: '/v2/agents/byo?pod=pod-1&name=sams-claude&from=card',
     }));
     // F722: the owner goes in the installer ledger before the install write.
-    expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER);
+    expect(mockRecordInstaller).toHaveBeenCalledWith('sams-claude', 'default', OWNER, 'pod-1');
     expect(mockRecordInstaller.mock.invocationCallOrder[0]).toBeLessThan(mockInstallUpsert.mock.invocationCallOrder[0]);
     // D1: the executor never mints or returns a credential — the token step
     // stays a human-in-browser act on the connect page.

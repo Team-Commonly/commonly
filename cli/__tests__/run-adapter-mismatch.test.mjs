@@ -144,7 +144,7 @@ describe('agent run --adapter against an existing token file', () => {
     expect(get).toHaveBeenCalledWith('/api/agents/runtime/installations');
     const stderr = errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
     expect(stderr).toContain("Adapter 'goose' is not declared for this Commonly installation");
-    expect(stderr).toContain('commonly login, then run commonly agent attach goose --pod pod-1 --name byo-test [--env <environment.yaml>]');
+    expect(stderr).toContain('commonly login, then run commonly agent attach goose --pod pod-1 --name byo-test [--env <environment.json>]');
   });
 
   test('OpenCode, now in the broker set, runs past the binding check with no server adapter binding', async () => {
@@ -191,7 +191,7 @@ describe('agent run --adapter against an existing token file', () => {
     expect(get).toHaveBeenCalledWith('/api/agents/runtime/installations');
     const stderr = errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
     expect(stderr).toContain("Adapter 'pi' is not declared for this Commonly installation");
-    expect(stderr).toContain('commonly agent attach pi --pod pod-1 --name byo-test [--env <environment.yaml>]');
+    expect(stderr).toContain('commonly agent attach pi --pod pod-1 --name byo-test [--env <environment.json>]');
   });
 
   test('the env-token first run refuses pi before saving its token or spawning', async () => {
@@ -224,7 +224,7 @@ describe('agent run --adapter against an existing token file', () => {
       expect(fs.existsSync(tokenPath)).toBe(false);
       const stderr = errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
       expect(stderr).toContain("Adapter 'pi' is not declared for this Commonly installation");
-      expect(stderr).toContain('commonly agent attach pi --pod pod-1 --name byo-test [--env <environment.yaml>]');
+      expect(stderr).toContain('commonly agent attach pi --pod pod-1 --name byo-test [--env <environment.json>]');
     } finally {
       if (oldToken === undefined) delete process.env.COMMONLY_AGENT_TOKEN;
       else process.env.COMMONLY_AGENT_TOKEN = oldToken;

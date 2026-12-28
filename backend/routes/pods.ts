@@ -205,7 +205,7 @@ const podLifecycleIngressRateLimit = rateLimit({
   keyGenerator: cloudflareIpRateLimitKeyGenerator,
 });
 // Bound lifecycle writes before authentication. Share a per-presented-token
-// budget across create, leave and member removal, matching the existing pod
+// budget across create, leave, member removal and delete, matching the existing pod
 // ingress key policy; authorization still decides which writes are allowed.
 const podLifecycleRateLimit = rateLimit({
   windowMs: 60_000,
@@ -921,6 +921,13 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
       }));
     }
 
+    // F781: whose turns a listed member's ask spends, on each agent they didn't
+    // install. The rules live in agentAskCost.
+    // eslint-disable-next-line global-require
+    await require('../services/agentAskCost').attachAskCost({
+      pod, callerId, installations, rows: agents,
+    }).catch((error: Error) => console.warn('Could not read whose turns an ask spends:', error.message));
+
     // ADR-038 (F657): where each agent is working, for the pod's listed
     // members only, with the collision hint. The rules live in agentWorkState.
     await attachWorkRecords({
@@ -1344,6 +1351,6 @@ router.patch('/:id/name', podAdminRateLimit, auth, async (req: AuthReq, res: Res
 });
 
 router.get('/:type/:id', podReadRateLimit, auth, getPodById);
-router.delete('/:id', auth, deletePod);
+router.delete('/:id', podLifecycleIngressRateLimit, podLifecycleRateLimit, auth, deletePod);
 
 module.exports = router;

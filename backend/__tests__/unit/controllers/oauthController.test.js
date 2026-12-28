@@ -611,25 +611,36 @@ describe('OAuth Controller', () => {
       ['zh-CN', SCOUT_WELCOME_ZH],
       ['en', SCOUT_WELCOME],
     ])('a new account started in %s gets the welcome in that language', async (locale, body) => {
+      const prevBaseUrl = process.env.LITELLM_BASE_URL;
+      const prevApiKey = process.env.LITELLM_API_KEY;
+      process.env.LITELLM_BASE_URL = 'http://litellm.local';
+      process.env.LITELLM_API_KEY = 'test-key';
       const post = jest.spyOn(AgentMessageService, 'postMessage').mockResolvedValue({});
-      await seedState({ locale });
-      mockGithubProfile();
-      const res = mockRes();
+      try {
+        await seedState({ locale });
+        mockGithubProfile();
+        const res = mockRes();
 
-      await oauthController.oauthCallback(callbackReq(), res);
+        await oauthController.oauthCallback(callbackReq(), res);
 
-      const completion = new URL(res.redirect.mock.calls[0][0]);
-      expect(completion.pathname).toBe('/v2/oauth/complete');
-      expect(completion.searchParams.get('code')).toBeTruthy();
-      expect(completion.searchParams.get('locale')).toBeNull();
+        const completion = new URL(res.redirect.mock.calls[0][0]);
+        expect(completion.pathname).toBe('/v2/oauth/complete');
+        expect(completion.searchParams.get('code')).toBeTruthy();
+        expect(completion.searchParams.get('locale')).toBeNull();
 
-      // Onboarding finishes after the response, so an earlier test's welcome can land here too.
-      const user = await User.findOne({ email: 'octo@example.com' });
-      const pod = await Pod.findOne({ createdBy: user._id });
-      const welcomes = () => post.mock.calls.map(([message]) => message).filter(({ podId }) => podId === String(pod._id));
-      await waitFor(() => welcomes().length > 0);
-      expect(welcomes()[0].content).toBe(body);
-      post.mockRestore();
+        // Onboarding finishes after the response, so an earlier test's welcome can land here too.
+        const user = await User.findOne({ email: 'octo@example.com' });
+        const pod = await Pod.findOne({ createdBy: user._id });
+        const welcomes = () => post.mock.calls.map(([message]) => message).filter(({ podId }) => podId === String(pod._id));
+        await waitFor(() => welcomes().length > 0);
+        expect(welcomes()[0].content).toBe(body);
+      } finally {
+        post.mockRestore();
+        if (prevBaseUrl === undefined) delete process.env.LITELLM_BASE_URL;
+        else process.env.LITELLM_BASE_URL = prevBaseUrl;
+        if (prevApiKey === undefined) delete process.env.LITELLM_API_KEY;
+        else process.env.LITELLM_API_KEY = prevApiKey;
+      }
     });
 
     it('signing in to an existing account does not set a signup ref', async () => {

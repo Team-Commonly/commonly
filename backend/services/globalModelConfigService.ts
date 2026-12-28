@@ -206,7 +206,7 @@ class GlobalModelConfigService {
       },
       {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
       },
     );
 

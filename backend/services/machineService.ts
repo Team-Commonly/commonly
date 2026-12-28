@@ -325,10 +325,10 @@ export async function listMachinesForOwner(ownerUserId: Types.ObjectId | string)
   const machines = await Machine.find({ ownerUserId }).sort({ lastSeenAt: -1 }).lean();
   const now = new Date();
   const reasons = await daemonRevokedReasonsForMachines(
-    ownerUserId, machines.map((machine: Record<string, unknown>) => String(machine.machineId)),
+    ownerUserId, machines.map((machine) => String(machine.machineId)),
   );
   return {
-    machines: machines.map((machine: Record<string, unknown>) => {
+    machines: machines.map((machine) => {
       const view = serializeMachine(machine, now);
       const revokedReason = reasons.get(view.machineId);
       if (!revokedReason) return view;
@@ -430,7 +430,7 @@ export async function recordMachineHeartbeat(
   const updated = await Machine.findOneAndUpdate(
     { _id: machine._id, machineId: machine.machineId, ownerUserId: machine.ownerUserId },
     { $set: set },
-    { new: true },
+    { returnDocument: 'after' },
   );
   return updated ? serializeMachine(updated.toObject()) : null;
 }

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { DecisionCardOption, DecisionRelayCard } from './decisionCardRelay';
 import { escapeRegExp } from '../utils/escape';
-import { rulerNameOf, rulerNamesFor } from './decisionRulerName';
+import { closerOf, rulerNameOf, rulerNamesFor } from './decisionRulerName';
 import { getDecisionSubject } from './decisionSubjectRegistry';
 import {
   cardOwners, excludedOwners, isApprovalCard, ownerRuleInPod, ownerSnapshot,
@@ -519,7 +519,9 @@ export const requestDecision = async (input: RequestDecisionOptions): Promise<Re
   };
 };
 
-const decisionPayload = (row: any, byName?: string): Record<string, unknown> => ({
+const decisionPayload = (
+  row: any, byName?: string, closedBy?: { name?: string; you?: true },
+): Record<string, unknown> => ({
   id: String(row._id),
   status: row.status,
   title: row.title,
@@ -543,12 +545,20 @@ const decisionPayload = (row: any, byName?: string): Record<string, unknown> => 
     at: row.ruling.at,
     messageId: row.ruling.messageId,
   } : null,
+  // F735: who closed it, when a person did, so the card can say so.
+  ...(closedBy ? { closedBy } : {}),
 });
 
 // A standing ruling read back for a caller who did not make it: name its ruler
 // the way people know them (F645).
 const standingPayload = async (row: any): Promise<Record<string, unknown>> => (
   decisionPayload(row, rulerNameOf(row, await rulerNamesFor([row])))
+);
+
+// F735: a closed card read back for a caller who tried to act on it names the
+// person who closed it, or says the caller did.
+const closedPayload = async (row: any, callerUserId: unknown): Promise<Record<string, unknown>> => (
+  decisionPayload(row, undefined, closerOf(row, await rulerNamesFor([row]), callerUserId))
 );
 
 // The ruled wake names what was asked, so an agent whose session was recycled,
@@ -653,6 +663,25 @@ const broadcastRulingReply = (podId: string, message: any): void => {
   }
 };
 
+/**
+ * Takes back a reply nothing has announced yet. True once it is gone. The
+ * delete can fail after its row went (what it raised is resolved next), so a
+ * failure is settled by looking.
+ */
+const takeBackRulingReply = async (messageId: string): Promise<boolean> => {
+  try {
+    await PGMessage.delete(messageId);
+    return true;
+  } catch (error) {
+    console.warn('[decision-request] taking back a ruling reply failed:', (error as Error).message);
+  }
+  try {
+    return !(await PGMessage.findById(messageId));
+  } catch {
+    return false;
+  }
+};
+
 const postRulingReply = async (
   row: any,
   callerUserId: string,
@@ -690,10 +719,15 @@ const postRulingReply = async (
     null,
     resolvedThreadRootId,
   );
-  const message = created?.id ? await PGMessage.findById(String(created.id)) : null;
-  if (!message) throw new Error('Ruling reply could not be read after write');
-
-  broadcastRulingReply(String(row.podId), message);
+  let message: any = null;
+  try {
+    message = created?.id ? await PGMessage.findById(String(created.id)) : null;
+    if (!message) throw new Error('Ruling reply could not be read after write');
+  } catch (error) {
+    // The card reopens for another ruling, so remove this reply right after.
+    if (created?.id) await takeBackRulingReply(String(created.id));
+    throw error;
+  }
   return { messageId: String(message.id || message._id || created.id), message };
 };
 
@@ -723,7 +757,7 @@ export const claimRulingLock = async (
   const claimed = await DecisionRequest.findOneAndUpdate(
     claimableFilter(String(decisionId), new Date()),
     { $set: { rulingLock: { token, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (claimed) return { token };
   const current = await DecisionRequest.findById(String(decisionId)).select('status').lean();
@@ -779,7 +813,7 @@ export const chooseDecision = async (
   if (row.status !== 'pending') {
     return {
       status: 409,
-      body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: decisionPayload(row) },
+      body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: await closedPayload(row, callerUserId) },
     };
   }
   // F655: on an approval card the asking agent's owners don't rule, unless
@@ -878,17 +912,8 @@ export const chooseDecision = async (
   };
   if (!(await subjectStageHolds(row))) return stageMismatch;
 
-  const lockToken = crypto.randomUUID();
-  const claimed = await DecisionRequest.findOneAndUpdate(
-    claimableFilter(row._id, new Date()),
-    { $set: { rulingLock: { token: lockToken, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
-    { new: true },
-  );
-  if (!claimed) {
-    // A withdraw holds this same lock while it moves its record (ADR-037 §3),
-    // so a ruling that races one is answered here, and on retry the card is
-    // closed and answers decision_closed below. Known residual: a ruling whose
-    // lease expires mid-post (issue #4394).
+  // What a ruling hears when someone else has the card.
+  const answerForTakenCard = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
     const current = await DecisionRequest.findById(decisionId);
     if (current?.status === 'ruled') {
       return { status: 409, body: { error: 'Decision already ruled', decision: await standingPayload(current) } };
@@ -896,10 +921,23 @@ export const chooseDecision = async (
     if (current?.status === 'closed') {
       return {
         status: 409,
-        body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: decisionPayload(current) },
+        body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: await closedPayload(current, callerUserId) },
       };
     }
     return { status: 409, body: { error: 'Decision is being ruled; retry shortly' } };
+  };
+
+  const lockToken = crypto.randomUUID();
+  const claimed = await DecisionRequest.findOneAndUpdate(
+    claimableFilter(row._id, new Date()),
+    { $set: { rulingLock: { token: lockToken, expiresAt: new Date(Date.now() + RULE_LOCK_MS) } } },
+    { returnDocument: 'after' },
+  );
+  if (!claimed) {
+    // A withdraw holds this same lock while it moves its record (ADR-037 §3),
+    // so a ruling that races one is answered here, and on retry the card is
+    // closed and answers decision_closed.
+    return answerForTakenCard();
   }
 
   // Checked again under the lock, right before the reply is posted: a
@@ -925,26 +963,56 @@ export const chooseDecision = async (
 
   const callerName = caller.displayName?.trim() || caller.username || undefined;
   const ruledAt = new Date();
-  const ruled = await DecisionRequest.findOneAndUpdate(
-    { _id: claimed._id, status: 'pending', 'rulingLock.token': lockToken },
-    {
-      $set: {
-        status: 'ruled',
-        ruling: {
-          value,
-          byUserId: callerUserId,
-          byUsername: caller.username || 'Human',
-          at: ruledAt,
-          messageId: rulingReply.messageId,
-          ...(reason ? { reason } : {}),
-          ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
+  let ruled: any;
+  try {
+    ruled = await DecisionRequest.findOneAndUpdate(
+      { _id: claimed._id, status: 'pending', 'rulingLock.token': lockToken },
+      {
+        $set: {
+          status: 'ruled',
+          ruling: {
+            value,
+            byUserId: callerUserId,
+            byUsername: caller.username || 'Human',
+            at: ruledAt,
+            messageId: rulingReply.messageId,
+            ...(reason ? { reason } : {}),
+            ...(rulesAsOnlyPerson ? { byRole: 'owner_only_human' } : {}),
+          },
         },
+        $unset: { rulingLock: 1 },
       },
-      $unset: { rulingLock: 1 },
-    },
-    { new: true },
-  );
+      { returnDocument: 'after' },
+    );
+  } catch (finalizeError) {
+    // Reconcile whether our ruling committed before choosing cleanup or
+    // retaining the reply (broadcast was deferred past finalization).
+    const current = await DecisionRequest.findById(claimed._id).catch(() => null);
+    if (current?.status === 'ruled' && String(current.ruling?.messageId) === String(rulingReply.messageId)) {
+      ruled = current;
+    } else if (
+      current
+      && (current.status === 'ruled'
+        || current.status === 'closed'
+        || (current.status === 'pending' && current.rulingLock?.token !== lockToken))
+    ) {
+      if (await takeBackRulingReply(rulingReply.messageId)) return answerForTakenCard();
+      broadcastRulingReply(String(claimed.podId), rulingReply.message);
+      throw finalizeError;
+    } else {
+      // Store is still unreachable or this lock still stands, so the stored
+      // reply stays: preserve its announcement before propagating the failure.
+      broadcastRulingReply(String(claimed.podId), rulingReply.message);
+      throw finalizeError;
+    }
+  }
   if (!ruled) {
+    // The write outlived its lease and someone else took the card, so their
+    // answer stands. Remove this reply right after (not broadcast; a thread
+    // read in the brief gap before the delete can still see it) (#4394).
+    if (await takeBackRulingReply(rulingReply.messageId)) return answerForTakenCard();
+    // It couldn't be, so it stays.
+    broadcastRulingReply(String(claimed.podId), rulingReply.message);
     // The human reply is durable, but there is no final decision row to turn
     // into a typed event. Preserve the ordinary reply-edge wake instead of
     // leaving the asking agent unable to see a visible human response.
@@ -959,14 +1027,14 @@ export const chooseDecision = async (
     } catch (error) {
       console.warn('[decision-request] finalize-conflict reply delivery failed:', (error as Error).message);
     }
-    // Do not manufacture a second reply trying to recover a rare lock-expiry
-    // race.
     throw new DecisionRequestError(
       'Ruling posted but could not be finalized; refresh this decision',
       409,
       'ruling_finalize_conflict',
     );
   }
+  // Announced only now: a reply that lost the card is taken back above.
+  broadcastRulingReply(String(ruled.podId), rulingReply.message);
   // The row is settled. Fan-out is one best-effort projection immediately
   // after that confirmation, before attention/event delivery can fail. A
   // channel-originated ruling excludes its own integration because the
@@ -1124,7 +1192,7 @@ export const chooseCardButton = async (
         ...(message.thread_root_id ? { threadRootId: String(message.thread_root_id) } : {}),
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after' },
   ).catch((error: { code?: number }) => {
     // The other first click inserted the row between our read and our insert.
     if (error?.code !== 11000) throw error;
@@ -1138,12 +1206,13 @@ export const chooseCardButton = async (
 
 /**
  * ADR-037 §2: close a pending card without a ruling (its subject was
- * withdrawn). Conditional on `pending`, so a card already ruled keeps its
- * ruling, and a ruling still under its lock fails to finalize. Resolves the
- * card's attention rows. True when this call closed it.
+ * withdrawn, or its owner closed it). Conditional on `pending`, so a card
+ * already ruled keeps its ruling, and a ruling still under its lock fails to
+ * finalize. Resolves the card's attention rows. True when this call closed it.
+ * F735: `closedBy` is the person who closed it, when a person did.
  */
 export const closeDecision = async (
-  decisionId: unknown, opts: { lockToken?: string } = {},
+  decisionId: unknown, opts: { lockToken?: string; closedBy?: { userId: string; username?: string } } = {},
 ): Promise<boolean> => {
   const now = new Date();
   // A ruling holding a live lock is mid-post: leave the card to it. If that
@@ -1154,8 +1223,11 @@ export const closeDecision = async (
     opts.lockToken
       ? { _id: String(decisionId), status: 'pending', 'rulingLock.token': opts.lockToken }
       : claimableFilter(String(decisionId), now),
-    { $set: { status: 'closed', closedAt: now }, $unset: { rulingLock: 1 } },
-    { new: true },
+    {
+      $set: { status: 'closed', closedAt: now, ...(opts.closedBy ? { closedBy: opts.closedBy } : {}) },
+      $unset: { rulingLock: 1 },
+    },
+    { returnDocument: 'after' },
   );
   if (!closed) return false;
   // eslint-disable-next-line global-require
@@ -1181,7 +1253,7 @@ export const closeOwnDecision = async (
   if (!/^[a-f0-9]{24}$/i.test(decisionId)) return { status: 404, body: { error: 'Decision request not found' } };
   const row = await DecisionRequest.findById(decisionId).lean();
   if (!row) return { status: 404, body: { error: 'Decision request not found' } };
-  const caller = await User.findById(callerUserId).select('isBot').lean();
+  const caller = await User.findById(callerUserId).select('username isBot').lean();
   if (!caller || caller.isBot) return { status: 403, body: { error: 'Only a person can close this card' } };
   const pod = await Pod.findById(String(row.podId)).select('members').lean();
   if (!pod || !isListedPodMember(pod, callerUserId)) {
@@ -1215,7 +1287,7 @@ export const closeOwnDecision = async (
     if (current?.status === 'closed') {
       return {
         status: 409,
-        body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: decisionPayload(current) },
+        body: { error: 'This decision was closed without a ruling', code: 'decision_closed', decision: await closedPayload(current, callerUserId) },
       };
     }
     return null;
@@ -1234,7 +1306,9 @@ export const closeOwnDecision = async (
     try {
       await HandBackService.withdraw({
         id: handBackId,
-        caller: { kind: 'human', userId: callerUserId },
+        caller: {
+          kind: 'human', userId: callerUserId, ...(caller.username ? { username: String(caller.username) } : {}),
+        },
         reason: "Closed by the agent's owner",
       });
     } catch (error) {
@@ -1253,7 +1327,9 @@ export const closeOwnDecision = async (
     // (the sweep retries it), so say what the card is, not what it should be.
     const after = await DecisionRequest.findById(decisionId).select('status').lean() as { status?: string } | null;
     if (after?.status === 'pending') status = 'pending';
-  } else if (!(await closeDecision(decisionId))) {
+  } else if (!(await closeDecision(decisionId, {
+    closedBy: { userId: callerUserId, ...(caller.username ? { username: String(caller.username) } : {}) },
+  }))) {
     const done = await settled(await DecisionRequest.findById(decisionId).lean());
     return done || rulingInProgress;
   }

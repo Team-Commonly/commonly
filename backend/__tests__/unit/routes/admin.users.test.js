@@ -88,6 +88,22 @@ describe('admin users routes', () => {
     jest.clearAllMocks();
   });
 
+  it('searches users for the literal text, whatever it holds, up to 200 characters', async () => {
+    const handler = getRouteHandler('/', 'get');
+    User.find.mockReturnValue({ select: () => ({ sort: () => ({ lean: async () => [] }) }) });
+    const searched = async (q) => {
+      User.find.mockClear();
+      await handler({ query: { q } }, createRes());
+      return User.find.mock.calls[0][0].$or.map((arm) => Object.values(arm)[0].$regex);
+    };
+
+    const [username, email] = await searched('a.b+(');
+    expect(email).toBe(username);
+    expect(new RegExp(username, 'i').test('xA.B+(x')).toBe(true);
+    expect(new RegExp(username, 'i').test('axb+(')).toBe(false);
+    expect((await searched('a'.repeat(500)))[0]).toHaveLength(200);
+  });
+
   it('lists users for admin', async () => {
     const handler = getRouteHandler('/', 'get');
     const req = { query: {} };
@@ -150,7 +166,9 @@ describe('admin users routes', () => {
     expect(res.json).toHaveBeenCalledWith({ message: 'User deleted successfully' });
     // The receipt is durable before the row goes; the ids go once the row has.
     expect(AccountDeletion.updateOne).toHaveBeenCalledWith({ _id: target._id }, {
-      $setOnInsert: { createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'] },
+      $setOnInsert: {
+        createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'], memoryDue: true,
+      },
     }, { upsert: true });
     expect(AccountDeletion.updateOne.mock.invocationCallOrder[0]).toBeLessThan(User.findOneAndDelete.mock.invocationCallOrder[0]);
     expect(deleteOpeningsFor).toHaveBeenCalledWith(target._id);
@@ -287,7 +305,7 @@ describe('admin users routes', () => {
 
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: '000000000000000000000002', accountDeletionRequestedAt: { $exists: false } },
-      { $set: { role: 'admin' } }, { new: true },
+      { $set: { role: 'admin' } }, { returnDocument: 'after' },
     );
     expect(target.save).not.toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith(
@@ -355,7 +373,7 @@ describe('admin users routes', () => {
     expect(InvitationCode.findByIdAndUpdate).toHaveBeenCalledWith(
       'inv-1',
       { $set: { isActive: false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({

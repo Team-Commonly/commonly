@@ -526,6 +526,28 @@ export const applyRefusal = (plan: BackfillPlan, backupDir: string | undefined):
   return null;
 };
 
+/**
+ * The store-mode variables an apply must be given, not assume (ADR-034). A
+ * pod's silence episodes are deleted through their store, which reads its
+ * mode from the environment and takes an unset one as `mongo`. A runner
+ * missing the variable the backend sets would delete each episode in Mongo
+ * alone and leave its live Postgres row, which no repair can find. So an apply
+ * refuses until each is set to the backend's value: `mongo` where the backend
+ * leaves it unset, `dual` or `pg-read` once the model has moved. pg refuses
+ * the episodes' read and delete until step 4, so it is refused here too,
+ * before any pod.
+ */
+export const APPLY_STORE_MODES = ['STORE_MODE_ONBOARDING_SILENCE_EPISODE'];
+
+/** Why the environment can't run an apply, or null. */
+export const storeModeRefusal = (env: NodeJS.ProcessEnv = process.env): string | null => {
+  const unset = APPLY_STORE_MODES.filter((name) => !['mongo', 'dual', 'pg-read'].includes(env[name] ?? ''));
+  if (!unset.length) return null;
+  return `${unset.join(', ')} must be set to the backend's own value (mongo where the backend leaves it unset; `
+    + 'pg is refused until step 4): the episodes are deleted through their store, which takes an unset mode '
+    + 'as mongo and would leave their Postgres rows';
+};
+
 export type ApplyReport = {
   planned: number; deleted: number; kept: number; waiting: number; alreadyGone: number; failed: number;
   // Copy files written this run (a pod copied, then changed, is copied again on its next delete).
@@ -690,7 +712,7 @@ export const runBackfill = async (options: RunOptions): Promise<BackfillPlan | A
   if (apply) {
     if (!planPath) throw new Error('--apply needs --plan <file from the dry run>');
     const plan = readJson(planPath) as BackfillPlan;
-    const refusal = applyRefusal(plan, backupDir) || poolRefusal(requirePgPool());
+    const refusal = applyRefusal(plan, backupDir) || storeModeRefusal() || poolRefusal(requirePgPool());
     if (refusal) throw new Error(`refusing to apply: ${refusal}`);
     return withApplyLock(async (runStartedAt) => {
       const clock = clockRefusal(backupDir as string, runStartedAt);

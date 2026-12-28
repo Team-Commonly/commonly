@@ -29,6 +29,18 @@ export interface V2ComposerWarning {
   mcpOnly?: boolean;
 }
 
+/**
+ * F781: whose turns an ask spends, for an agent the viewer didn't install. The
+ * server sends the owner's label only, never a count of their turns.
+ */
+export interface V2ComposerAskNote {
+  agentName: string;
+  kind: 'owner-turns' | 'own-setup';
+  owner?: string;
+  approvesFirst?: boolean;
+  approver?: string;
+}
+
 interface V2ComposerProps {
   podName: string;
   /** Replaces "Message <pod>" when nothing is being replied to. */
@@ -45,6 +57,8 @@ interface V2ComposerProps {
   mentionIndex: number;
   mentions: V2ComposerMention[];
   warnings: V2ComposerWarning[];
+  /** F781: one line per mentioned agent someone else installed; a reach warning wins. */
+  askNotes?: V2ComposerAskNote[];
   inputRef: React.RefObject<HTMLTextAreaElement>;
   fileInputRef: React.RefObject<HTMLInputElement>;
   mentionDropdownRef: React.RefObject<HTMLDivElement>;
@@ -85,6 +99,7 @@ const V2Composer: React.FC<V2ComposerProps> = ({
   mentionIndex,
   mentions,
   warnings,
+  askNotes = [],
   inputRef,
   fileInputRef,
   mentionDropdownRef,
@@ -279,6 +294,25 @@ const V2Composer: React.FC<V2ComposerProps> = ({
                     { handle: warning.agentName })))}
             </span>
           ))}
+        </div>
+      )}
+      {askNotes.length > 0 && (
+        <div className="v2-composer__warnings" data-testid="mention-ask-note">
+          {askNotes.map((note) => {
+            const cost = note.kind === 'owner-turns'
+              ? (note.owner
+                ? t('podChat.askCost.ownerTurns', { handle: note.agentName, owner: note.owner })
+                : t('podChat.askCost.ownerTurnsUnnamed', { handle: note.agentName }))
+              : (note.owner
+                ? t('podChat.askCost.ownSetup', { handle: note.agentName, owner: note.owner })
+                : t('podChat.askCost.ownSetupUnnamed', { handle: note.agentName }));
+            const approval = !note.approvesFirst ? '' : (note.approver
+              ? t('podChat.askCost.approvesFirst', { approver: note.approver })
+              : t('podChat.askCost.approvesFirstUnnamed'));
+            // Chinese runs sentences together with no space, so the join is a string too.
+            const line = approval ? t('podChat.askCost.withApproval', { cost, approval }) : cost;
+            return <span key={note.agentName}>{line}</span>;
+          })}
         </div>
       )}
     </div>

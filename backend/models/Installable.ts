@@ -534,7 +534,8 @@ const InstallableSchema = new Schema<IInstallable>(
     installableId: {
       type: String,
       required: true,
-      unique: true,
+      // Unique through the index declared below, not here: declaring it in
+      // both places is a duplicate index that mongoose warns about on boot.
       lowercase: true,
       // Allow "bare-name", "scope/name", or "@scope/name"
       match: /^(@[a-z0-9-]+\/)?[a-z0-9-]+$/,
@@ -599,8 +600,7 @@ const InstallableSchema = new Schema<IInstallable>(
 // Indexes
 // ---------------------------------------------------------------------------
 
-// `installableId` is already unique via the field definition, but an explicit
-// index declaration keeps the intent visible alongside the others below.
+// The only declaration of `installableId`'s unique index.
 InstallableSchema.index({ installableId: 1 }, { unique: true });
 InstallableSchema.index({ source: 1, status: 1 });
 InstallableSchema.index({ kind: 1, 'marketplace.published': 1 });

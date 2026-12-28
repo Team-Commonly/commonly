@@ -8,6 +8,8 @@
  * (agentMemoryRetention).
  */
 process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+// An apply refuses without the episode store's mode (storeModeRefusal).
+process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE || 'mongo';
 
 const fs = require('fs');
 const os = require('os');
@@ -307,8 +309,16 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
     const backdate = async () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() + DAY)]);
     };
+    // The pod list counts from a day after its marker (the rollout margin), so
+    // its marker goes back two days: agents made in a test then postdate it,
+    // and the installer list's marker alone decides "before the ledger".
+    beforeEach(async () => {
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date(Date.now() - 2 * DAY)]);
+    });
+    // Both markers go back to now, so no later group inherits this one's dates.
     afterEach(async () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date()]);
+      await mockPg.query('UPDATE agent_install_pods_since SET started_at = $1', [new Date()]);
     });
 
     test('an agent the person alone installed, in pods they alone used, born after the ledger: memory goes',
@@ -317,7 +327,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await mockPg.query('UPDATE agent_installers_since SET started_at = $1', [new Date(Date.now() - DAY)]);
       await bot('scout');
       const workspace = await pod(ada, [ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       await memory('scout', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });
       await deletedEarlier(ada);
@@ -366,7 +376,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('scout');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       await memory('scout', {
         system_exchanges: {
@@ -396,7 +406,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('scout');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('scout', 'default', ada._id);
+      await recordInstaller('scout', 'default', ada._id, workspace._id);
       await install('scout', workspace, ada);
       const identity = { agentName: 'scout', instanceId: 'default' };
       const check = async (podId) => {
@@ -423,7 +433,7 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
       await bot('commonly-bot');
       const workspace = await pod(ada, [ada]);
       const shared = await pod(bob, [bob, ada]);
-      await recordInstaller('commonly-bot', 'default', ada._id);
+      await recordInstaller('commonly-bot', 'default', ada._id, workspace._id);
       await install('commonly-bot', workspace, ada);
       // Two envelopes, one under each name. Only the alias's names the shared pod.
       await memory('commonly-bot', { cycles: { entries: [{ ts: new Date(), podId: String(workspace._id), content: 'x' }] } });
@@ -571,6 +581,32 @@ describe('backfill of the pods earlier deletions left (F719)', () => {
         .rejects.toThrow(/refusing to apply/);
       await expect(runBackfill({ apply: true })).rejects.toThrow(/--plan/);
       expect(await exists(workspace)).toBe(true);
+    });
+
+    test("an apply needs the episode store's mode, set to one it can delete in, before any pod", async () => {
+      const { storeModeRefusal } = require('../../scripts/backfill-solo-pods');
+      expect(storeModeRefusal({})).toMatch(/STORE_MODE_ONBOARDING_SILENCE_EPISODE must be set/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: '' })).toMatch(/must be set/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: 'pg' })).toMatch(/pg is refused/);
+      expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: 'dual-ish' })).toMatch(/must be set/);
+      ['mongo', 'dual', 'pg-read'].forEach((mode) => {
+        expect(storeModeRefusal({ STORE_MODE_ONBOARDING_SILENCE_EPISODE: mode })).toBeNull();
+      });
+      // The variable the store itself reads for the model.
+      const { storeMode } = require('../../repositories/dualStore');
+      const before = process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE;
+      try {
+        process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = 'pg-read';
+        expect(storeMode('OnboardingSilenceEpisode')).toBe('pg-read');
+        const { planPath, backupDir, workspace } = await ready();
+        delete process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE;
+        const refused = await runBackfill({ apply: true, planPath, backupDir }).catch((error) => error);
+        expect(refused.message).toMatch(/^refusing to apply: STORE_MODE_ONBOARDING_SILENCE_EPISODE must be set/);
+        expect(await exists(workspace)).toBe(true);
+        expect(fs.readdirSync(backupDir)).toEqual([]);
+      } finally {
+        process.env.STORE_MODE_ONBOARDING_SILENCE_EPISODE = before;
+      }
     });
 
     test('a pool too small to hold the lock and a delete at once is refused before any pod', async () => {

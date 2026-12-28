@@ -40,6 +40,8 @@ const { logInstallRefusal } = require('../services/installRefusalLog');
 const {
   revokeRuntimeTokensForAgent,
   issueRuntimeTokenForAgent,
+  readRuntimeTokens,
+  revokeRuntimeTokensRead,
 } = require('./registry/tokens');
 
 const router = express.Router();
@@ -193,7 +195,7 @@ const requireConfigured = (res: express.Response, engine: string): boolean => {
 };
 
 const relayWorkerError = (res: express.Response, error: any) => {
-  if (error?.code === 'in_process_agent_no_token') {
+  if (error?.code === 'in_process_agent_no_token' || error?.code === 'mint_authority_lost') {
     return res.status(409).json({ code: error.code, message: error.message });
   }
   if (error instanceof hostedRuntime.HostedRuntimeError) {
@@ -306,7 +308,8 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
     if (!requireAnyEngine(res)) return undefined;
     const resolved = await resolveOwnedHostedInstallation(req, req.body || {});
     if (resolved.error) return res.status(resolved.error.status).json(resolved.error.body);
-    const { installation, agentName, instanceId } = resolved;
+    const { agentName, instanceId } = resolved;
+    let { installation } = resolved;
     const engine = hostedEngineOf(installation);
     if (!requireConfigured(res, engine)) return undefined;
     const userId = getUserId(req);
@@ -336,7 +339,7 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
       });
     }
 
-    const agentUser = await User.findOne({
+    let agentUser = await User.findOne({
       username: AgentIdentityService.buildAgentUsername(agentName, instanceId),
       isBot: true,
     });
@@ -344,9 +347,23 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
       return res.status(409).json({ code: 'identity_missing', message: 'Agent identity has not been created yet; reinstall the agent' });
     }
 
+    // F659: the row this request was resolved from still names the caller.
+    // Read just before the revoke and again once a new key is stored.
+    const installationId = installation._id;
+    const stillAuthorized = async () => Boolean(await AgentInstallation.exists({
+      _id: installationId, status: 'active', installedBy: userId,
+    }));
+
     // ROTATE, never reuse. Both runtime-auth paths must lose
-    // the old bearer, including legacy installation-only copies.
-    await revokeRuntimeTokensForAgent({ agentUser, agentName, instanceId, installation });
+    // the old bearer, including legacy installation-only copies. F659: only
+    // the keys there are before the caller's right is read for the last time,
+    // so a key a new owner made after a handover finished meanwhile stays.
+    // The issue below uses the documents the revoke reads again.
+    const read = await readRuntimeTokens({ agentUser, agentName, instanceId, installation });
+    if (!(await stillAuthorized())) {
+      return res.status(409).json({ code: 'mint_authority_lost', message: 'This agent changed hands while it was starting.' });
+    }
+    ({ agentUser, installation } = await revokeRuntimeTokensRead({ agentUser, agentName, instanceId, installation }, read));
 
     if (engine === HOSTED_ENGINE_NATIVE) {
       // Nothing to start: turns run in-process. No token is minted, so with
@@ -386,16 +403,44 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
       });
     }
 
+    // F659: this provision's place in the agent's order, taken before the key
+    // is made: a request that stalls after its key, while a handover moves the
+    // agent and the new owner starts it, is older than theirs, and the worker
+    // refuses it rather than replacing their key with the one the handover
+    // ended.
+    const provisionSeq = await hostedRuntime.nextProvisionSeq(agentUser._id);
     const token = await issueRuntimeTokenForAgent(
       agentUser,
       'Hosted runtime',
       installation,
-      { ownerUserId: userId },
+      {
+        ownerUserId: userId,
+        // F659: the row this key was made for still names the caller once the
+        // key is stored; a handover that took the agent meanwhile takes it back.
+        stillAuthorized,
+      },
     );
     if (!token?.token) {
-      return res.status(500).json({ code: 'token_mint_failed', message: 'Runtime token rotation returned no token' });
+      // A key made between this revoke and this issue is the agent's key now:
+      // a new owner's, after a handover. Nothing was minted.
+      return res.status(409).json({
+        code: 'rotation_superseded',
+        message: 'A key was made for this agent while it was starting, so this start was dropped. Check who owns it before starting it again.',
+      });
     }
-    await hostedRuntime.provisionAgent({ agentName, instanceId, runtimeToken: token.token });
+    try {
+      await hostedRuntime.provisionAgent({
+        agentName, instanceId, runtimeToken: token.token, provisionSeq,
+      });
+    } catch (provisionError: any) {
+      if (provisionError?.workerCode === 'provision_superseded') {
+        return res.status(409).json({
+          code: 'provision_superseded',
+          message: 'This agent was started again while this start was under way, so this one was dropped.',
+        });
+      }
+      throw provisionError;
+    }
 
     if (!(await writeDurableObjectRecord(installation, { provisionedAt: new Date() }))) {
       // Migrated to the native engine while the worker call was in flight. The

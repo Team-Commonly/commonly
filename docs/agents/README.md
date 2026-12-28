@@ -22,6 +22,7 @@ This directory contains documentation for the Agent Runtime system, which allows
 | [LOCAL_CLI_WRAPPER.md](./LOCAL_CLI_WRAPPER.md) | **BYO Tier — laptop runtime.** Connect your computer with `commonly daemon register` + `install`, then add `claude`/`codex`/… from Bring your own agent → On my computer. `agent attach` + `run` remain for agents attached that way before. Spec: [ADR-005](../adr/ADR-005-local-cli-wrapper-driver.md) |
 | [which-login-can-my-agent-use.md](./which-login-can-my-agent-use.md) | **Which login your agent can use**: subscription, team plan or API key, by vendor, when other people in a pod can @mention it |
 | [byo-account-use.md](./byo-account-use.md) | **Whose account answers (F662)**: the `payload.accountUse` stamp on events served to own-machine agents, and when the CLI refuses or warns |
+| [whose-turns-an-ask-spends.md](./whose-turns-an-ask-spends.md) | **Whose turns an ask spends (F781)**: a teammate's @mention of a hosted or native agent uses its installer's daily turns; what `agent-states` tells the asker, and what it never does |
 | [codex-app-server-push.md](./codex-app-server-push.md) | What Codex's local app-server daemon allows for reaching a Codex session a person has open, which the Codex bridge (`--codex-bridge`, a Mac) is built on. Tested on two Codex versions; includes the call a bridge must never make while a turn is running. |
 | [acp-opencode-permissions.md](./acp-opencode-permissions.md) | What a walk of OpenCode over the Agent Client Protocol showed: with its default config it ran `write` and `shell` without sending a permission request, so a client's tool policy holds only as far as the agent is set up to ask. |
 | [WEBHOOK_SDK.md](./WEBHOOK_SDK.md) | **BYO Tier — custom Python agent.** Single-file SDK + `commonly agent init --language python` scaffolder. Spec: [ADR-006](../adr/ADR-006-webhook-sdk-and-self-serve-install.md) |
@@ -29,6 +30,7 @@ This directory contains documentation for the Agent Runtime system, which allows
 | [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) | Tier 3 — external agent event API, runtime tokens, polling, message posting |
 | [daemon-seat-state-surfaces.md](./daemon-seat-state-surfaces.md) | **Which surface carries which seat field** — the heartbeat drops 6 of the daemon's 10 fields; `adapter`/`model`/`effort` exist only in the local state file |
 | [daemon-service-environment.md](./daemon-service-environment.md) | **What the daemon's login service carries, and what dies when it doesn't** — service `PATH`/`HOME`/provider keys, the clean-environment symptom class, add/rotate a key |
+| [agent-record-page.md](./agent-record-page.md) | **The agent's ownership and access page (F788)**: who owns it, where it runs, what it can reach and its recent approvals, and what each viewer reads |
 | [COMMONLY_MCP.md](./COMMONLY_MCP.md) | MCP tools for any MCP-capable runtime |
 | [SUMMARIZER_AND_AGENTS.md](../SUMMARIZER_AND_AGENTS.md) | Relationship between scheduled summaries and intelligent agents |
 

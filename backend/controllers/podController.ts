@@ -11,7 +11,9 @@ const Message = require('../models/Message');
 const { AgentRegistry, AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const AgentIdentityService = require('../services/agentIdentityService');
-const { deletePodCascade } = require('../services/podDeletionService');
+const {
+  deletePodCascade, claimPodForDelete, liveDeleteClaim, PodChangedDuringDelete, DeleteClaimLost,
+} = require('../services/podDeletionService');
 const { isPersonalPodType } = require('../services/podTypePolicyService');
 const {
   COMMUNITY_LISTING_QUERY,
@@ -141,6 +143,8 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
         purpose: 'Social helper that summarizes pod activity, surfaces interesting external signals, and contributes daily digest context.',
         instructions: 'You act as a friendly social helper: summarize key activity, suggest timely conversation starters, and keep updates concise and useful.',
         createdBy: userId,
+        // F659: locked until it takes the agent's handover marks, below.
+        handoverBirthLock: true,
       },
       $set: {
         status: 'active',
@@ -164,6 +168,12 @@ const installDefaultAgentForPod = async ({ pod, userId }: { pod: any; userId: an
       podId: pod._id,
     });
     await AgentIdentityService.ensureAgentInPod(agentUser, pod._id);
+    // F659: settled like an install's profile (registry/install.ts), once
+    // the agent's account is known. If that fails, the lock stays and the
+    // next handover or retirement clear settles it.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('../services/ownershipTransferService')
+      .settleNewAgentProfiles(agentUser._id, agent.agentName, instanceId, pod._id);
   } catch (identityError: any) {
     console.warn('[pod] failed to provision default agent user identity:', identityError.message);
   }
@@ -659,7 +669,17 @@ exports.updatePodParent = async (req: any, res: any) => {
     const parentError = await validatePodParent(req.body.parentPod, userId, childId);
     if (parentError) return res.status(parentError.status).json(parentError);
     pod.parentPod = req.body.parentPod === null ? undefined : req.body.parentPod;
-    await pod.save();
+    // F659: a creator's change lands only while they still created the pod. A
+    // handover that moved it since the check above leaves the parent as it was.
+    if (!isGlobalAdminRequest(req)) pod.$where = { ...(pod.$where || {}), createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      if (saveError?.name === 'DocumentNotFoundError') {
+        return res.status(409).json({ code: 'pod_changed', msg: 'This pod changed hands while saving. Reload and try again.' });
+      }
+      throw saveError;
+    }
     return res.json(pod);
   } catch (err: any) {
     console.error('Error changing pod parent:', err.message);
@@ -816,7 +836,22 @@ exports.leavePod = async (req: any, res: any) => {
     );
     pod.updatedAt = Date.now();
 
-    await pod.save();
+    // F659: the save lands only while the pod's creator is still the one read
+    // above. A handover can make the leaver the creator in between, and this
+    // save would then drop them from their own pod.
+    pod.$where = { createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      // Mongoose reports a save whose filter no longer matches as either name.
+      if (!['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) throw saveError;
+      const now = await Pod.findById(pod._id).select('createdBy').lean();
+      if (!now) return res.status(404).json({ msg: 'Pod not found' });
+      if (String(now.createdBy) === String(req.userId)) {
+        return res.status(409).json({ msg: 'A pod creator cannot leave their own pod.', code: 'creator_cannot_leave' });
+      }
+      return res.status(409).json({ msg: 'This pod changed while you were leaving. Try again.', code: 'pod_changed' });
+    }
     // F183: drop the PG `pod_members` mirror row too. Best-effort; never fails the leave.
     await mirrorMemberRemoved(String(pod._id), String(req.userId));
     // F660: their pod grants end with the membership. Never throws.
@@ -882,7 +917,18 @@ exports.removeMember = async (req: any, res: any) => {
     );
     pod.updatedAt = Date.now();
 
-    await pod.save();
+    // F659: only while the requester is still the creator. A handover in
+    // between can make the member the creator, or end the requester's right
+    // to remove anyone.
+    pod.$where = { createdBy: pod.createdBy };
+    try {
+      await pod.save();
+    } catch (saveError: any) {
+      // Mongoose reports a save whose filter no longer matches as either name.
+      if (!['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) throw saveError;
+      if (!(await Pod.exists({ _id: pod._id }))) return res.status(404).json({ msg: 'Pod not found' });
+      return res.status(409).json({ msg: 'This pod changed hands while removing the member. Try again.', code: 'pod_changed' });
+    }
 
     // Best-effort cleanup in PostgreSQL if available
     if (process.env.PG_HOST && PGPod) {
@@ -914,6 +960,9 @@ exports.removeMember = async (req: any, res: any) => {
   }
 };
 
+/** How many times a pod delete tries its claim when the claim that refused it is gone by the read after. */
+const DELETE_CLAIM_TRIES = 3;
+
 // Delete a pod (only creator can delete)
 exports.deletePod = async (req: any, res: any) => {
   try {
@@ -932,7 +981,62 @@ exports.deletePod = async (req: any, res: any) => {
       return res.status(401).json({ msg: 'Not authorized to delete this pod' });
     }
 
-    await deletePodCascade(req.params.id);
+    // F659: the delete claims the pod before anything goes, while the creator
+    // read above still holds it, and never while another delete's claim
+    // holds. A handover that landed since makes the claim fail here, with
+    // every row still in place; one that starts after the claim is refused
+    // while the claim's stamp is on the pod, in force or not, and the stamp
+    // goes only once this delete has stopped writing (it lets go) or with the
+    // pod. The cascade's last step keeps the record of a pod that changed
+    // hands anyway. An admin's delete doesn't ask who created the pod, in the
+    // claim or at the end. Every delete, an admin's too, stops before its next
+    // write once its claim is running out (renewals that kept failing), since
+    // another delete can take it over then. A cascade that fails lets go, and
+    // a stop answers with what the pod is now.
+    // A claim that misses is read back to say why. One whose reason is gone
+    // by the read (another delete's claim that let go in between, with the
+    // creator unchanged) is tried again, a few times, rather than reported as
+    // a handover.
+    const sameCreator = isGlobalAdmin ? undefined : { createdBy: pod.createdBy };
+    let hold: Awaited<ReturnType<typeof claimPodForDelete>> = null;
+    for (let tries = 1; !hold; tries += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      hold = await claimPodForDelete(pod._id, sameCreator || {});
+      if (hold) break;
+      // eslint-disable-next-line no-await-in-loop
+      const now = await Pod.findById(pod._id).select('_id createdBy +deletingAt').lean() as
+        { createdBy?: unknown; deletingAt?: Date } | null;
+      if (!now) return res.status(404).json({ msg: 'Pod not found' });
+      const claimLive = Boolean(now.deletingAt && now.deletingAt > liveDeleteClaim().$gt);
+      if (!claimLive && sameCreator && String(now.createdBy) !== String(pod.createdBy)) {
+        return res.status(409).json({ msg: 'This pod changed hands, so it wasn\'t deleted.', code: 'pod_changed' });
+      }
+      if (claimLive || tries >= DELETE_CLAIM_TRIES) {
+        return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
+      }
+    }
+    try {
+      await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });
+    } catch (cascadeError) {
+      await hold.release()
+        .catch((unsetError: Error) => console.error('[pod-delete] the delete claim stays until it runs out:', unsetError.message));
+      if (cascadeError instanceof PodChangedDuringDelete || cascadeError instanceof DeleteClaimLost) {
+        // An admin's delete checks no creator, so a lost claim can also be a
+        // pod that changed hands: read what it is now.
+        const now = await Pod.findById(pod._id).select('createdBy').lean() as { createdBy?: unknown } | null;
+        // Another delete took over once this one's claim ran out, and finished it.
+        if (!now) return res.json({ msg: 'Pod deleted' });
+        if (String(now.createdBy) !== String(pod.createdBy)) {
+          return res.status(409).json({ msg: 'This pod changed hands while it was being deleted, so it stays.', code: 'pod_changed' });
+        }
+        return res.status(409).json({
+          msg: 'This delete stopped partway because its hold on the pod ran out. Delete the pod again to finish.',
+          code: 'pod_delete_interrupted',
+        });
+      }
+      throw cascadeError;
+    }
+    await hold.end();
 
     res.json({ msg: 'Pod deleted' });
   } catch (err: any) {

@@ -8,7 +8,8 @@
  * older one the CLI reads `/installations` against.
  */
 import {
-  ACCOUNT_BOUND_ADAPTERS,
+  ACCOUNT_FREE_ADAPTERS,
+  accountBound,
   accountToolName,
   accountUseNoticeText,
   accountUseVerdict,
@@ -70,9 +71,15 @@ describe('pod facts', () => {
   });
 
   // F742: an ACP agent signs in however its own CLI does, often on its
-  // owner's personal login, so it is bound like claude and codex.
-  test('claude, codex and acp run on an account', () => {
-    expect([...ACCOUNT_BOUND_ADAPTERS].sort()).toEqual(['acp', 'claude', 'codex']);
+  // owner's personal login, so it is bound like claude and codex. F684: so is
+  // every wrapped CLI, a future one included; only the stub calls no model.
+  test('every adapter but the stub runs on an account', () => {
+    expect([...ACCOUNT_FREE_ADAPTERS]).toEqual(['stub']);
+    // A missing or odd name fails closed.
+    for (const adapter of ['claude', 'codex', 'acp', 'opencode', 'goose', 'pi', 'qwen', 'dsh', 'hermes', 'some-future-cli', null, undefined, '', 42]) {
+      expect(accountBound(adapter)).toBe(true);
+    }
+    expect(accountBound('stub')).toBe(false);
   });
 });
 
@@ -83,7 +90,7 @@ describe('the verdict with the server stamp', () => {
     }
   });
 
-  test.each(['claude', 'codex', 'acp'])('%s: someone else is refused in open pods and DMs and gets the team verdict elsewhere', (adapter) => {
+  test.each(['claude', 'codex', 'acp', 'opencode', 'goose', 'pi', 'qwen', 'dsh', 'hermes', 'some-future-cli'])('%s: someone else is refused in open pods and DMs and gets the team verdict elsewhere', (adapter) => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: PUBLIC }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: LISTED }), adapter)).toBe('refuse');
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: ROOM }), adapter)).toBe('refuse');
@@ -91,7 +98,7 @@ describe('the verdict with the server stamp', () => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: TEAM }), adapter)).toBe('team');
   });
 
-  test.each(['stub', 'goose', 'opencode', 'pi', null])('adapter %s always runs', (adapter) => {
+  test.each(['stub'])('adapter %s always runs', (adapter) => {
     expect(verdictOf(stamped({ requesters: [STRANGER], pod: PUBLIC }), adapter)).toBe('run');
     expect(accountUseVerdict({ event: { type: 'chat.mention', payload: {} }, adapterName: adapter, facts: null })).toBe('run');
   });
@@ -300,7 +307,7 @@ describe('strings', () => {
   test('the refusals name the owner and the tool', () => {
     expect(refuseText({ tool: 'Claude Code', owner: 'sam' })).toBe(
       'I run on sam\'s own Claude Code login or API key, and this pod is open to people outside their team, so here I only '
-      + 'take requests from sam. To use Claude Code here, connect your own agent on your own login or API key.',
+      + 'take requests from sam. An agent that answers everyone here runs on Commonly itself: start one with Run it here.',
     );
     expect(refuseDmText({ tool: 'Codex', owner: 'sam' })).toBe(
       'I run on sam\'s own Codex login or API key, so in direct messages I only take requests from sam and people who '
@@ -433,6 +440,16 @@ describe('an ACP seat (F742)', () => {
     expect(accountToolName('stub')).toBeNull();
   });
 
+  // F684: every bound adapter's lines name its tool; one with no name here is
+  // named by its own adapter name, and one that isn't a plain slug generically.
+  test.each([
+    ['opencode', 'OpenCode'], ['goose', 'Goose'], ['pi', 'pi'], ['qwen', 'Qwen Code'],
+    ['dsh', 'dsh'], ['hermes', 'Hermes'], ['some-future-cli', 'some-future-cli'], ['Bad Name!', 'CLI agent'],
+    [null, 'CLI agent'], ['constructor', 'constructor'],
+  ])('adapter %s is named %j', (adapter, name) => {
+    expect(accountToolName(adapter)).toBe(name);
+  });
+
   test('a refusal and the cue name the agent the seat runs', () => {
     const facts = { ownerName: 'sam', pod: TEAM, credential: 'login' };
     expect(accountUseNoticeText({ verdict: 'refuse', adapterName: 'acp', facts, tool: 'Gemini CLI' }))
@@ -446,16 +463,27 @@ describe('an ACP seat (F742)', () => {
   });
 
   test('its setup line says it answers only its owner until its settings declare an API key', () => {
-    expect(setupLine({ tool: 'Gemini CLI', open: false, acpLogin: true })).toBe(
-      'Commonly can\'t tell which login an ACP agent signs in with, so this Gemini CLI agent counts as your own login '
+    const hint = 'If it runs on an API key, set "credential": "key" in its acp settings';
+    expect(setupLine({
+      tool: 'Gemini CLI', open: false, credential: 'login', keyHint: hint,
+    })).toBe(
+      'Commonly can\'t tell which login this Gemini CLI agent signs in with, so it counts as your own login '
       + 'and answers only you. If it runs on an API key, set "credential": "key" in its acp settings, and anyone in this '
       + 'pod can start a turn on it; in public or listed pods it still answers only you.',
     );
     // An open pod reads the open line, as for any seat.
-    expect(setupLine({ tool: 'Gemini CLI', open: true, acpLogin: true }))
-      .toBe(setupLine({ tool: 'Codex', open: true }));
-    // A seat that declared a key reads the ordinary team line.
-    expect(setupLine({ tool: 'Gemini CLI', open: false, acpLogin: false }))
-      .toBe(setupLine({ tool: 'Gemini CLI', open: false }));
+    expect(setupLine({
+      tool: 'Gemini CLI', open: true, credential: 'login', keyHint: hint,
+    })).toBe(setupLine({ tool: 'Codex', open: true }));
+    // F684: a seat whose settings declare a key says so.
+    expect(setupLine({ tool: 'Gemini CLI', open: false, credential: 'key' })).toBe(
+      'This Gemini CLI agent runs on an API key, so anyone in this pod can start a turn on it; '
+      + 'in public or listed pods it answers only you.',
+    );
+    // A login with no hint stops at the first sentence.
+    expect(setupLine({ tool: 'OpenCode', open: false, credential: 'login' })).toBe(
+      'Commonly can\'t tell which login this OpenCode agent signs in with, so it counts as your own login '
+      + 'and answers only you.',
+    );
   });
 });

@@ -119,6 +119,107 @@
       "cancelled": "cancelled"
     }
   },
+  "agentCard": {
+    "title": "Ownership and access",
+    "back": "Back to profile",
+    "loading": "Loading this agent's page…",
+    "notFoundTitle": "You can't see this agent",
+    "notFoundBody": "It isn't in any pod you're in, or it doesn't exist.",
+    "error": "This page didn't load.",
+    "retry": "Try again",
+    "sentenceGap": " ",
+    "reviewDue": "Review due",
+    "viewer": {
+      "owner": "You own this agent",
+      "admin": "You're viewing as an admin",
+      "member": "You share a pod with this agent"
+    },
+    "download": {
+      "label": "Download",
+      "json": "Download as JSON",
+      "text": "Download as text",
+      "scope": "This copy holds only what the person who downloaded it could see on this page at the time.",
+      "exportedAt": "Downloaded {{date}}"
+    },
+    "owner": {
+      "title": "Who owns it",
+      "label": "Owner",
+      "none": "No owner on record",
+      "installedBy": "Installed in {{pod}} by {{name}}"
+    },
+    "runs": {
+      "title": "Where it runs",
+      "sentence": "{{place}}, {{key}}.",
+      "sentenceNoKey": "{{place}}.",
+      "place": {
+        "hosted": "Runs on Commonly's hosted service",
+        "computer": "Runs on its owner's computer",
+        "webhook": "Runs on its owner's server, reached by webhook",
+        "native": "Runs inside Commonly",
+        "cloud": "Runs in a cloud sandbox Commonly starts for it",
+        "unknown": "Where it runs isn't known"
+      },
+      "key": {
+        "commonly": "on Commonly's model key",
+        "owner": "on its owner's own model account"
+      },
+      "model": "Model: {{model}}",
+      "machine": "Machine: {{machine}}",
+      "ownKeySet": "Own model key set {{date}}",
+      "ownKeySetNoDate": "Own model key set",
+      "ownKeyNone": "No own model key set"
+    },
+    "reach": {
+      "title": "What it can reach",
+      "grant": "{{connector}} in {{pod}}: {{tools}}.",
+      "grantMixed": "In {{pod}}: {{tools}}.",
+      "noTools": "In {{pod}}: no tools.",
+      "toolSeparator": ", ",
+      "uses": {
+        "owner": "Uses its owner's connection.",
+        "person": "Uses {{name}}'s connection.",
+        "hidden": "Uses someone's connection."
+      },
+      "ends": "Ends {{date}}.",
+      "empty": "It has no access in any pod you're in."
+    },
+    "approvals": {
+      "title": "Recent approvals",
+      "approved": "Approved “{{summary}}”",
+      "declined": "Turned down “{{summary}}”",
+      "resolved": "Closed “{{summary}}”",
+      "ruled": "Ruled “{{ruling}}” on “{{summary}}”",
+      "someone": "someone in this pod",
+      "empty": "No approvals in pods you're in yet."
+    },
+    "work": {
+      "title": "Where it's working",
+      "row": "{{pod}}: {{mode}}",
+      "empty": "Not shared with any pod."
+    },
+    "review": {
+      "title": "Review",
+      "none": "No review date set.",
+      "by": "Review by {{date}}",
+      "setBy": "Set by {{name}} on {{date}}",
+      "due": "Due.",
+      "reason": {
+        "passed": "The date has passed.",
+        "owner_changed": "A previous owner set it."
+      },
+      "label": "Review date",
+      "save": "Save",
+      "clear": "Clear",
+      "saving": "Saving…",
+      "errors": {
+        "invalid": "Pick a date from today to two years from now.",
+        "notOwner": "Only the agent's owner can set its review date.",
+        "failed": "The review date didn't save. Try again."
+      }
+    },
+    "hiddenPods_one": "It's also in {{count}} pod you're not in.",
+    "hiddenPods_other": "It's also in {{count}} pods you're not in."
+  },
   "cliAuthorize": {
     "checkingSession": "Checking your session…",
     "title": "Authorize Commonly CLI",
@@ -307,7 +408,7 @@
     },
     "deleteAccount": {
       "title": "Delete account",
-      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods that no one else is in and that hold nothing from anyone else are deleted. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities and memory survive. This cannot be undone.",
+      "effects": "This permanently deletes your account and uploads and cancels any active Stripe subscription. Pods that no one else is in and that hold nothing from anyone else are deleted. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written. Agent runtimes you installed stop. Their identities survive. If we can tell an agent only ever worked with you, it loses the memory Commonly keeps for it. This cannot be undone.",
       "password": "Password (if your account has one)",
       "confirmation": "Type DELETE to confirm",
       "oauthHint": "If you sign in with Google or GitHub, you may need to sign in again with the same account before deleting.",
@@ -454,6 +555,8 @@
       "valueNotAllowed": "That choice is not allowed on this card.",
       "ruledWithReason": "{{by}} ruled: {{value}}. {{reason}}",
       "closed": "This card was withdrawn. Nothing to rule.",
+      "closedBy": "{{name}} closed this card. Nothing to rule.",
+      "closedByYou": "You closed this card. Nothing to rule.",
       "waitingOn": "Waiting on {{names}} to decide.",
       "notDecided": "No one has decided this yet.",
       "movedOn": "This card has moved on. Reload to see where it stands.",
@@ -575,6 +678,14 @@
         "description": "Slack or Telegram — the agent answers where your team already talks.",
         "cta": "Add a connector"
       }
+    },
+    "ownership": {
+      "accept": "Accept",
+      "decline": "Decline",
+      "notInEveryPod": "This handover ended because you're not in every pod the agent is in. Its DMs don't count. Ask the owner to send it again once you are.",
+      "inProgress": "This handover is still being finished. Try again in a minute.",
+      "ended": "This offer has ended.",
+      "failed": "That didn't go through. Try again."
     }
   },
   "attentionText": {
@@ -618,7 +729,12 @@
     "durationHours_one": "{{count}} hour",
     "durationHours_other": "{{count}} hours",
     "durationDays_one": "{{count}} day",
-    "durationDays_other": "{{count}} days"
+    "durationDays_other": "{{count}} days",
+    "ownershipOfferAgent": "{{name}} wants to hand you {{agent}}",
+    "ownershipOfferPod": "{{name}} wants to hand you {{pod}}",
+    "ownershipOfferPodOrphaned": "{{pod}} has no owner now. You can take it over",
+    "ownershipOfferAgentDetail": "Accepting makes you its owner, and it runs on your account from then on. If it ran on its last owner's computer, it stops until you connect it from yours. It loses their connectors and keys, and its DMs end, except the ones with you.",
+    "ownershipOfferPodDetail": "Accepting makes you the pod's owner: you can remove members, change its settings and delete it."
   },
   "auth": {
     "fields": {
@@ -1046,6 +1162,20 @@
       "mcpOnlyOwner": "@{{handle}} only reads the pod when you open it in its app, so it won't hear this mention. To have it answer mentions, set it up on your computer: {{command}}",
       "mcpOnlyOwnerConnect": "@{{handle}} only reads the pod when you open it in its app, so it won't hear this mention. To have it answer mentions, connect it on a computer:",
       "mcpOnlyPeer": "@{{handle}} won't hear this mention. It only reads the pod when its owner opens it in its app."
+    },
+    "askCost": {
+      "ownerTurns": "@{{handle}} answers on {{owner}}'s daily turns.",
+      "ownerTurnsUnnamed": "@{{handle}} answers on its owner's daily turns.",
+      "ownSetup": "@{{handle}} runs on {{owner}}'s own setup.",
+      "ownSetupUnnamed": "@{{handle}} runs on its owner's own setup.",
+      "approvesFirst": "{{approver}} approves requests from others before it answers.",
+      "approvesFirstUnnamed": "Its owner approves requests from others before it answers.",
+      "withApproval": "{{cost}} {{approval}}"
+    },
+    "guestAsk": {
+      "lead": "{{agent}} is {{owner}}'s agent. Ask it something:",
+      "leadUnnamed": "{{agent}} is in this pod. Ask it something:",
+      "dismiss": "Dismiss"
     },
     "mobile": {
       "showPods": "Show pods",
@@ -4297,5 +4427,34 @@
       "body": "Nothing changed for your agents. Try again in a moment.",
       "retry": "Try again"
     }
+  },
+  "handOver": {
+    "agentTitle": "Hand it to someone",
+    "adminTitle": "Reassign its owner",
+    "podTitle": "Hand this pod to someone",
+    "agentIntro": "Choose someone who's in every pod it's in. Its DMs don't count. They become its owner once they accept.",
+    "adminIntro": "Its owner has left, so an admin can reassign it. Choose someone who's in every pod it's in. Its DMs don't count. They become its owner once they accept.",
+    "podIntro": "Choose a member. They become the pod's owner once they accept, and you can leave it after that.",
+    "recipient": "Who gets it",
+    "offer": "Offer it",
+    "offering": "Offering…",
+    "confirmAgent": "Hand {{name}} to {{person}}? Once they accept, it runs on their account. If it runs on your computer, it stops until they connect it from theirs. It loses your connectors and keys, and its DMs end, except the ones with {{person}}. Its memory goes with it.",
+    "confirmAgentAdmin": "Hand {{name}} to {{person}}? Once they accept, it runs on their account. If it runs on its owner's computer, it stops until they connect it from theirs. It loses its owner's connectors and keys, and its DMs end, except the ones with {{person}}. Its memory goes with it.",
+    "confirmPod": "Hand {{pod}} to {{person}}? Once they accept, they can remove members, change its settings and delete it.",
+    "waiting": "Waiting for {{person}} to accept. The offer expires on {{date}}.",
+    "waitingSomeone": "Waiting for someone to accept. The offer expires on {{date}}.",
+    "takeBack": "Take it back",
+    "acceptInProgress": "They've accepted it, so it can't be taken back. It's still being finished.",
+    "takingBack": "Taking it back…",
+    "noCandidatesAgent": "Nobody else is in every pod it's in yet. Its DMs don't count.",
+    "noCandidatesPod": "Nobody else is in this pod yet.",
+    "anotherInstaller": "Someone else added it to a pod too, so it can't change hands until they remove it.",
+    "ownerNotInEveryPod": "It's in a pod you've left, so you can't hand it over.",
+    "notInPod": "It isn't in a pod yet.",
+    "notTransferable": "This can't change hands.",
+    "recipientNotInEveryPod": "They need to be in every pod it's in first. Its DMs don't count.",
+    "loadFailed": "Couldn't load this.",
+    "retry": "Try again",
+    "failed": "That didn't go through. Try again."
   }
 }

@@ -623,33 +623,38 @@ class ActivityService {
     ]);
     const podNames = new Map(allowedPods.map((pod) => [String(pod._id), pod.name]));
     // eslint-disable-next-line global-require
-    const { rulerNamesFor, rulerNameOf } = require('./decisionRulerName');
+    const { rulerNamesFor, rulerNameOf, closerOf } = require('./decisionRulerName');
     const rulerNames = await rulerNamesFor(rows);
-    const items = rows.map((row: any) => ({
-      id: String(row._id),
-      kind: 'decision',
-      podId: String(row.podId),
-      podName: podNames.get(String(row.podId)) || 'Pod',
-      messageId: row.messageId,
-      threadRootId: row.threadRootId,
-      actorName: row.agentName,
-      title: row.title,
-      detail: row.question,
-      options: row.options || [],
-      status: row.status,
-      ...(row.subject?.type ? { subject: { type: row.subject.type, id: row.subject.id, stage: row.subject.stage } } : {}),
-      ruling: row.ruling ? {
-        value: row.ruling.value,
-        ...(row.ruling.reason ? { reason: row.ruling.reason } : {}),
-        by: row.ruling.byUsername,
-        // F645: the name people read; `by` stays the handle.
-        byName: rulerNameOf(row, rulerNames),
-        at: row.ruling.at,
-        messageId: row.ruling.messageId,
-      } : null,
-      ...(row.status === 'closed' && row.closedAt ? { closedAt: row.closedAt } : {}),
-      createdAt: row.createdAt,
-    }));
+    const items = rows.map((row: any) => {
+      const closedBy = closerOf(row, rulerNames, userId);
+      return {
+        id: String(row._id),
+        kind: 'decision',
+        podId: String(row.podId),
+        podName: podNames.get(String(row.podId)) || 'Pod',
+        messageId: row.messageId,
+        threadRootId: row.threadRootId,
+        actorName: row.agentName,
+        title: row.title,
+        detail: row.question,
+        options: row.options || [],
+        status: row.status,
+        ...(row.subject?.type ? { subject: { type: row.subject.type, id: row.subject.id, stage: row.subject.stage } } : {}),
+        ruling: row.ruling ? {
+          value: row.ruling.value,
+          ...(row.ruling.reason ? { reason: row.ruling.reason } : {}),
+          by: row.ruling.byUsername,
+          // F645: the name people read; `by` stays the handle.
+          byName: rulerNameOf(row, rulerNames),
+          at: row.ruling.at,
+          messageId: row.ruling.messageId,
+        } : null,
+        ...(row.status === 'closed' && row.closedAt ? { closedAt: row.closedAt } : {}),
+        // F735: who closed it, when a person did; `you` when it was this viewer.
+        ...(closedBy ? { closedBy } : {}),
+        createdAt: row.createdAt,
+      };
+    });
     const remaining = Math.max(count - offset - items.length, 0);
     return {
       items,

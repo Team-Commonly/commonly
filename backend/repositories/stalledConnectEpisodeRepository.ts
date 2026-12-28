@@ -169,6 +169,12 @@ export type StalledConnectEpisodeInsert = {
   instanceId: string; displayName: string; tokenIssuedAt: Date; tokenSource: 'installation' | 'user' | null;
   producer: 'timer' | 'reactive'; nudgedAt: Date; status: 'open';
 };
+/** An id as callers pass it to Mongo: an ObjectId or its string. */
+type MongoId = Types.ObjectId | string;
+/** An insert as Mongo takes it: callers pass the ids as ObjectIds or their strings. */
+type MongoInsert = Omit<StalledConnectEpisodeInsert, 'installationId' | 'installedBy'> & {
+  installationId: MongoId; installedBy: MongoId;
+};
 
 /**
  * Claims one token-episode before the installer's notice is written: the created episode, or
@@ -186,7 +192,7 @@ export async function claimStalledConnectEpisode(fields: StalledConnectEpisodeIn
   const mode = storeMode(NAME);
   if (mode === 'pg') throw notYetInPg('claimStalledConnectEpisode');
   try {
-    if (mode === 'mongo') return await StalledConnectEpisode.create(fields) as unknown as Doc;
+    if (mode === 'mongo') return await StalledConnectEpisode.create(fields as MongoInsert) as unknown as Doc;
     return await stalledConnectEpisodeStore().create(fields as unknown as Doc);
   } catch (error) {
     if (isDuplicateKey(error)) return null;
@@ -203,7 +209,11 @@ export async function claimStalledConnectEpisode(fields: StalledConnectEpisodeIn
  */
 export async function findUnnoticedOpenEpisode(installationId: unknown, tokenIssuedAt: Date): Promise<Doc | null> {
   const filter = {
-    installationId, tokenIssuedAt, status: 'open', noticedAt: null, nudgeMessageId: { $in: [null, ''] },
+    installationId: installationId as MongoId,
+    tokenIssuedAt,
+    status: 'open' as const,
+    noticedAt: null,
+    nudgeMessageId: { $in: [null, ''] },
   };
   if (storeMode(NAME) === 'mongo') {
     return StalledConnectEpisode.findOne(filter).lean() as unknown as Promise<Doc | null>;
@@ -219,7 +229,7 @@ export async function findUnnoticedOpenEpisode(installationId: unknown, tokenIss
  */
 export async function recordEpisodeNoticed(episodeId: unknown, noticedAt: Date): Promise<void> {
   if (storeMode(NAME) === 'mongo') {
-    await StalledConnectEpisode.updateOne({ _id: episodeId }, { $set: { noticedAt } });
+    await StalledConnectEpisode.updateOne({ _id: episodeId as MongoId }, { $set: { noticedAt } });
     return;
   }
   await stalledConnectEpisodeStore().setWhere({ _id: episodeId }, { noticedAt });
@@ -254,7 +264,7 @@ export async function resolveStalledConnectEpisode(
   episodeId: unknown, fields: StalledConnectResolution,
 ): Promise<void> {
   if (storeMode(NAME) === 'mongo') {
-    await StalledConnectEpisode.updateOne({ _id: episodeId, status: 'open' }, { $set: fields });
+    await StalledConnectEpisode.updateOne({ _id: episodeId as MongoId, status: 'open' }, { $set: fields });
     return;
   }
   await stalledConnectEpisodeStore().setWhere({ _id: episodeId, status: 'open' }, fields as unknown as Doc);
@@ -282,7 +292,7 @@ const DUE_FIELDS = 'installationId installedBy podId nudgedAt digestedAt digeste
  * pg-read read Mongo: the answer decides who is emailed. pg refuses.
  */
 export async function findDueStalledEpisodes(cutoff: Date): Promise<Doc[]> {
-  const filter = { status: 'open', nudgedAt: { $lte: cutoff } };
+  const filter = { status: 'open' as const, nudgedAt: { $lte: cutoff } };
   if (storeMode(NAME) === 'mongo') {
     return StalledConnectEpisode.find(filter).select(DUE_FIELDS).lean() as unknown as Promise<Doc[]>;
   }
@@ -299,7 +309,7 @@ const LINE_FIELDS = 'installationId podId installedBy agentName instanceId displ
  * Postgres row lagging yesterday's mark would say one twice. pg refuses.
  */
 export async function findInstallerStalledEpisodes(installedBy: unknown, cutoff: Date): Promise<Doc[]> {
-  const filter = { installedBy, status: 'open', nudgedAt: { $lte: cutoff } };
+  const filter = { installedBy: installedBy as MongoId, status: 'open' as const, nudgedAt: { $lte: cutoff } };
   if (storeMode(NAME) === 'mongo') {
     return StalledConnectEpisode.find(filter).select(LINE_FIELDS).lean() as unknown as Promise<Doc[]>;
   }
@@ -317,7 +327,7 @@ export type StalledDigestMarkFields = Partial<Record<'digestedAt' | 'digestedAga
  */
 export async function markStalledEpisodeDigested(episodeId: unknown, fields: StalledDigestMarkFields): Promise<void> {
   if (storeMode(NAME) === 'mongo') {
-    await StalledConnectEpisode.updateOne({ _id: episodeId, status: 'open' }, { $set: fields });
+    await StalledConnectEpisode.updateOne({ _id: episodeId as MongoId, status: 'open' }, { $set: fields });
     return;
   }
   if (!Object.keys(fields).length) {

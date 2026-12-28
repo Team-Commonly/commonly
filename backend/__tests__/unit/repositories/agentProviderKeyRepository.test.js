@@ -134,13 +134,13 @@ describe('agent provider key repository (ADR-034 step 2)', () => {
       expect(findOne).toHaveBeenCalledWith({ secretRef: refs[1] });
       expect(findOneAndUpdate).toHaveBeenNthCalledWith(1, filter, {
         $inc: { generation: 1 }, $set: { secretRef: null, setAt: null, setBy: null, lastUsedAt: null },
-      }, { new: false });
+      }, { returnDocument: 'before' });
       expect(findOneAndUpdate).toHaveBeenNthCalledWith(2, filter, {
         $inc: { generation: 1 }, $setOnInsert: DEST,
-      }, { upsert: true, new: true, setDefaultsOnInsert: true });
+      }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
       expect(findOneAndUpdate).toHaveBeenNthCalledWith(3, { ...filter, generation: 1 }, {
         $set: commit(refs[0], owner.ownerUserId),
-      }, { new: true });
+      }, { returnDocument: 'after' });
       expect(updateOne).toHaveBeenNthCalledWith(1, {
         _id: expect.any(Types.ObjectId), secretRef: refs[0], generation: 1,
       }, { $set: { lastUsedAt: minutes(1) } });

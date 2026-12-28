@@ -182,14 +182,14 @@ describe('hosted MCP DCR registration repository (ADR-034 step 2)', () => {
       });
       expect(findOneAndUpdate).toHaveBeenNthCalledWith(1, current, {
         $setOnInsert: expect.objectContaining({ clientId: 'client-a', entryId: entry.id, issuer: entry.issuer, current: true }),
-      }, { upsert: true, new: true, setDefaultsOnInsert: true });
+      }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
       expect(findOneAndUpdate).toHaveBeenCalledWith({
         ...current,
         clientId: 'client-a',
         refusedAt: null,
         createdAt: { $lte: expect.any(Date) },
         $or: [{ askedAt: null }, { askedAt: { $lte: expect.any(Date) } }],
-      }, { $set: { askedAt: expect.any(Date) } }, { new: true });
+      }, { $set: { askedAt: expect.any(Date) } }, { returnDocument: 'after' });
       expect(findOneAndUpdate).toHaveBeenCalledWith(
         { entryId: entry.id, issuer: entry.issuer, clientId: 'client-a', refusedAt: null },
         { $set: { refusedAt: expect.any(Date), retiredAt: expect.any(Date), current: false } },

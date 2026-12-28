@@ -320,7 +320,7 @@ describe('board wake assigned work', () => {
         $set: { assignee: 'scout' },
         $push: { updates: { text: 'Lily updated: reassigned to scout', author: 'Lily', createdAt: NOW } },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
     await createTask({
       podId: new mongoose.Types.ObjectId(), taskId: 'TASK-FOREIGN',

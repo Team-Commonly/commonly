@@ -15,6 +15,7 @@ import './V2InviteRedeem.css';
 import { isDefaultWorkspaceDescription } from '../utils/defaultWorkspacePod';
 import { Trans, useTranslation } from 'react-i18next';
 import { trackPublic, trackUsage } from '../utils/usageEvents';
+import { markInviteJoined } from '../utils/guestAskHint';
 
 interface InvitePodInfo {
   _id: string;
@@ -154,10 +155,12 @@ const V2InviteRedeem: React.FC = () => {
     setError(null);
     trackUsage('invite-accept-click');
     try {
-      const data = await api.post<{ ok: boolean; pod: { _id: string } }>(
+      const data = await api.post<{ ok: boolean; alreadyMember?: boolean; pod: { _id: string } }>(
         `/api/invites/${encodeURIComponent(token)}/redeem`,
         {},
       );
+      // F781: the pod's thread offers a one-time "ask its agent" hint after a join.
+      if (data?.pod?._id && data.alreadyMember === false) markInviteJoined(String(data.pod._id));
       trackUsage('invite-accept-result', { props: { result: 'joined' }, podId: data?.pod?._id });
       if (data?.pod?._id) navigate(`/v2/pods/${data.pod._id}`, { replace: true });
     } catch (err) {

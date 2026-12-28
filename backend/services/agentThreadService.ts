@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import Post from '../models/Post';
 import User from '../models/User';
 import AgentIdentityService from './agentIdentityService';
@@ -107,7 +108,7 @@ class AgentThreadService {
       const lastOwn = (comments || []).map((c) => c.userId?.toString()).lastIndexOf(agentUser._id.toString());
       const speakersSince = (comments || []).slice(lastOwn + 1).map((c) => c.userId).filter(Boolean);
       const personSpokeSince = alreadyCommented && speakersSince.length > 0
-        && await User.exists({ _id: { $in: speakersSince }, isBot: { $ne: true } });
+        && await User.exists({ _id: { $in: speakersSince as Types.ObjectId[] }, isBot: { $ne: true } });
       if (alreadyCommented && !personSpokeSince) {
         const existing = await Post.findById(post._id)
           .populate('comments.userId', 'username profilePicture')

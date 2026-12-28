@@ -627,8 +627,23 @@ describe('DiscordService', () => {
     const WEBHOOK_URL = 'https://discord.com/api/webhooks/999/resolved';
 
     beforeEach(() => {
-      Integration.find = jest.fn().mockReturnValue({ count: jest.fn().mockResolvedValue(0) });
+      // countDocuments, not find().count(): Query.count() is gone since mongoose 8,
+      // and a find() mock that hands back { count } kept this green while every
+      // real send threw "count is not a function".
+      Integration.countDocuments = jest.fn().mockResolvedValue(0);
       global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    });
+
+    it('counts the recent sends and refuses once the window is full', async () => {
+      Integration.countDocuments.mockResolvedValue(10);
+      discordService.integration = { ...mockIntegration, config: { ...mockIntegration.config } };
+
+      await expect(discordService.sendMessage('hello')).rejects.toThrow('Rate limited');
+
+      expect(Integration.countDocuments).toHaveBeenCalledWith(expect.objectContaining({
+        'messageHistory.timestamp': { $gt: expect.any(Number) },
+      }));
+      expect(global.fetch).not.toHaveBeenCalled();
     });
 
     it('decrypts the ref and posts to the URL, not to the pointer', async () => {

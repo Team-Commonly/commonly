@@ -1,4 +1,6 @@
-import OnboardingSilenceEpisode from '../models/OnboardingSilenceEpisode';
+import {
+  countEpisodesDetectedSince, markEpisodesCollapsedIntoRollup, markEpisodeAlertSent,
+} from '../repositories/onboardingSilenceEpisodeRepository';
 import {
   scan, ROLLUP_COLLAPSE_THRESHOLD, SILENCE_THRESHOLD_MINUTES, SilenceEpisodeSummary, ScanResult,
 } from './onboardingSilenceService';
@@ -190,9 +192,7 @@ export const runOnce = async (
 
   // Rolling-hour pressure includes episodes opened by earlier passes, or a
   // burst spread across ticks would slip under the threshold on every one.
-  const recentCount = await OnboardingSilenceEpisode.countDocuments({
-    detectedAt: { $gte: new Date(now.getTime() - ROLLING_WINDOW_MS) },
-  });
+  const recentCount = await countEpisodesDetectedSince(new Date(now.getTime() - ROLLING_WINDOW_MS));
   const rollup = recentCount > ROLLUP_COLLAPSE_THRESHOLD;
 
   const configured = Boolean(RECIPIENT());
@@ -215,9 +215,8 @@ export const runOnce = async (
       `[Commonly] ${result.opened.length} users typed and got no reply`, body,
     )) delivered = 1;
     for (const e of result.opened) logEpisode(e, rollup ? 'rollup' : 'none');
-    await OnboardingSilenceEpisode.updateMany(
-      { _id: { $in: result.opened.map((e) => e.episodeId) } },
-      { $set: { collapsedIntoRollup: true, alertSentAt: delivered ? now : undefined } },
+    await markEpisodesCollapsedIntoRollup(
+      result.opened.map((e) => e.episodeId), delivered ? now : undefined,
     );
   } else {
     for (const e of result.opened) {
@@ -234,9 +233,7 @@ export const runOnce = async (
       );
       if (ok) {
         delivered += 1;
-        await OnboardingSilenceEpisode.updateOne(
-          { _id: e.episodeId }, { $set: { alertSentAt: now } },
-        );
+        await markEpisodeAlertSent(e.episodeId, now);
       }
       logEpisode(e, ok ? 'email' : 'log-only');
     }

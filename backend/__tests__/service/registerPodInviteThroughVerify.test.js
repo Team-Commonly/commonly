@@ -11,7 +11,7 @@ const { PodInvite } = require('../../models/PodInvite');
 const AgentMessageService = require('../../services/agentMessageService');
 const { sendEmail } = require('../../services/emailService');
 const {
-  setupMongoDb, closeMongoDb, clearMongoDb, waitFor,
+  setupMongoDb, closeMongoDb, clearMongoDb, waitFor, useNativeModelEnv,
 } = require('../utils/testUtils');
 
 jest.mock('../../services/emailService', () => ({ sendEmail: jest.fn().mockResolvedValue(undefined) }));
@@ -53,6 +53,7 @@ const pending = async (userId) => (await User.findById(userId).select('+pendingP
 const uses = async () => (await PodInvite.findById(invite._id).lean()).useCount;
 
 describe('register from a pod invite on a team-gated instance', () => {
+  useNativeModelEnv();
   const saved = {};
 
   beforeAll(async () => {
@@ -92,6 +93,8 @@ describe('register from a pod invite on a team-gated instance', () => {
 
     const res = await click(await linkFromEmail()).expect(200);
     expect(res.body.podId).toBe(String(pod._id));
+    // It added them, so the page marks the join for the pod's ask hint.
+    expect(res.body.joined).toBe(true);
     expect(await isMember(user._id)).toBe(true);
     expect(await uses()).toBe(1);
     expect(await pending(user._id)).toBeUndefined();
@@ -100,7 +103,16 @@ describe('register from a pod invite on a team-gated instance', () => {
     // Spent on the account: a second click joins nothing and counts nothing.
     const again = await click(await linkFromEmail()).expect(200);
     expect(again.body.podId).toBeUndefined();
+    expect(again.body.joined).toBeUndefined();
     expect(await uses()).toBe(1);
+  });
+
+  test('a verify that finds them already a member names the pod but marks no join', async () => {
+    const user = await register({ podInvite: invite.token });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: user._id } });
+    const res = await click(await linkFromEmail()).expect(200);
+    expect(res.body.podId).toBe(String(pod._id));
+    expect(res.body.joined).toBeUndefined();
   });
 
   test('two clicks at once redeem the invite once', async () => {

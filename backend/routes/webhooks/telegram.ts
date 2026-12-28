@@ -221,7 +221,7 @@ const handleEnableCommand = async (chat: any, code: any) => {
 
   // `errorMessage: null` because the working bind is the other state of the
   // field the failure writes, and only a bind knows the connector works again
-  // (wren 73779). `new: true` is what the confirmation below classifies against:
+  // (wren 73779). returnDocument 'after' is what the confirmation below classifies against:
   // the chat id it compares is the one this update just stored.
   const bound = await Integration.findByIdAndUpdate(integration._id, {
     status: 'connected',
@@ -239,7 +239,7 @@ const handleEnableCommand = async (chat: any, code: any) => {
       'config.connectCode': '',
       'config.connectCodeExpiresAt': '',
     },
-  }, { new: true });
+  }, { returnDocument: 'after' });
 
   const podName = pod?.name || 'your pod';
 

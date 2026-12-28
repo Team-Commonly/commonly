@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
 import User from '../models/User';
 import { INSTANCE_ACCESS_ERROR } from '../services/instanceAccessPolicy';
-import { findApiTokenUser } from '../services/apiTokenService';
+import { effectiveApiTokenScopes, findApiTokenUser } from '../services/apiTokenService';
 import { hashDeviceCredential } from '../services/deviceAuthorizationService';
 import { isAccountInstanceRestricted, loadSessionAccount, sessionRefusal } from '../services/sessionAccountService';
 
@@ -103,7 +103,7 @@ export default async function auth(req: Request, res: Response, next: NextFuncti
       }
       req.authType = isDeviceToken ? 'deviceToken' : 'apiToken';
       if (isDeviceToken) req.deviceTokenHash = deviceTokenHash;
-      req.apiTokenScopes = user.apiTokenScopes || [];
+      req.apiTokenScopes = effectiveApiTokenScopes(user);
       req.apiTokenCreatedAt = user.apiTokenCreatedAt || null;
       if (isDeviceToken) {
         // A usage stamp is an audit convenience, not an auth dependency: the

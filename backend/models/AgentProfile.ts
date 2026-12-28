@@ -49,6 +49,11 @@ interface IAgentProfile extends Document {
   // wrote it at a newer generation than the one it uninstalled (F725).
   installationId?: Types.ObjectId;
   installGeneration?: number;
+  /** F659: the highest handover run that has marked this profile, and the highest that has cleared it. */
+  handoverMarkedThrough?: number;
+  handoverClearedThrough?: number;
+  /** F659: set on a profile install creates, until it takes the agent's handover marks. */
+  handoverBirthLock?: boolean;
   createdBy: Types.ObjectId;
   heartbeatContent: string;
   stats: {
@@ -130,6 +135,18 @@ const AgentProfileSchema = new Schema<IAgentProfile>(
     isDefault: { type: Boolean, default: false },
     installationId: { type: Schema.Types.ObjectId },
     installGeneration: { type: Number },
+    // F659: a handover marks every profile of the agent before it rewrites who
+    // installed the rows, and clears it after. While marked (marked through a
+    // later run than cleared through), a settings save writes no profile
+    // (routes/registry/agent-config.ts). Two run numbers rather than one flag:
+    // a run that marks after a later run has cleared leaves nothing marked.
+    handoverMarkedThrough: { type: Number },
+    handoverClearedThrough: { type: Number },
+    // A profile install creates is locked from its first write until it has
+    // taken the agent's handover marks (settleNewAgentProfiles): one made
+    // after a handover marked the agent's profiles would otherwise be the
+    // one profile a last owner's save could still write after the rewrite.
+    handoverBirthLock: { type: Boolean },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     heartbeatContent: { type: String, default: '' },
     stats: {

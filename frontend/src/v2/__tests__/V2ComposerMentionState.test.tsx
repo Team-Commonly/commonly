@@ -196,6 +196,24 @@ describe('V2Composer mention-state honesty (#891 surface 1)', () => {
     expect(warning.textContent).toBe("@sam-agent didn't get the last message and may not get this one. Fix: Run the program behind your webhook URL.");
   });
 
+  // F781: `default` is never a handle key (a typed @default reads only the
+  // install the server routes it to). An agent whose runtime name is itself
+  // `default` then had no key for the picker's lookups and lost its reach line.
+  test('an agent whose runtime name is default still says it is not connected in the picker', async () => {
+    mockStates([{
+      agentName: 'default', instanceId: 'default', state: 'never-connected', isOwner: true,
+      fixCommand: 'commonly agent run default',
+    }]);
+    renderChat(makeDetail({ agents: [{ agentName: 'default', instanceId: 'default', displayName: 'Default' }] }));
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), {
+      target: { value: '@def' },
+    });
+    const option = await screen.findByRole('option');
+    expect(option.textContent).toContain("not connected, can't answer");
+  });
+
   test('an agent used only over MCP is marked in the picker, and the warning says how it can hear', async () => {
     mockStates([{
       agentName: 'sam-agent', instanceId: 'default', state: 'never-connected', isOwner: true,

@@ -215,6 +215,9 @@ export const createHermesAdapter = ({
   name: 'hermes',
   runtimeType: 'hermes',
   supportsProvider: false,
+  // Always an OpenRouter key, from the seat's own HERMES_HOME, never the
+  // operator's default profile and the Nous Portal login stored there.
+  settingsCredential: () => 'key',
   providerKeyEnv: 'OPENROUTER_API_KEY',
   // The CLI's shared provider check answers before validateEnvironment, so it
   // reads this text for Hermes (F116).

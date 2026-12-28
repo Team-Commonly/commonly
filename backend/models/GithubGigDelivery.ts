@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema } from 'mongoose';
+import { dualStorePlugin } from '../repositories/dualStore';
 
 /** Permanent replay receipt: manual GitHub redelivery has no 24-hour limit. */
 interface IGithubGigDelivery extends Document {
@@ -17,6 +18,8 @@ const GithubGigDeliverySchema = new Schema<IGithubGigDelivery>({
 GithubGigDeliverySchema.index({ bodyHash: 1 }, {
   unique: true, partialFilterExpression: { bodyHash: { $type: 'string' } },
 });
+// ADR-034 step 2: the repair markers (pgVersion, pgPending, pgDeleted) and their sparse index.
+dualStorePlugin(GithubGigDeliverySchema);
 
 export const GithubGigDelivery: Model<IGithubGigDelivery> = mongoose.model<IGithubGigDelivery>('GithubGigDelivery', GithubGigDeliverySchema);
 export default GithubGigDelivery;

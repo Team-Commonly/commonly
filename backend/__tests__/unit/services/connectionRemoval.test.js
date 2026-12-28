@@ -573,7 +573,7 @@ describe('removeConnection (a hosted-MCP row)', () => {
     // F34: the same write fences the writers and answers with the row after it.
     expect(update.$inc).toEqual({ 'config.authGeneration': 1 });
     expect(update.$unset).toEqual({ 'config.pendingAuth': '' });
-    expect(options).toEqual({ new: true });
+    expect(options).toEqual({ returnDocument: 'after' });
     Integration.findOneAndUpdate.mockClear();
   });
 

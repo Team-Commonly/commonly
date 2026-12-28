@@ -101,6 +101,19 @@ describe('a member with no agent of their own in the pod (F510)', () => {
     expect(onOpenInvite).toHaveBeenCalledWith('agent');
   });
 
+  // F781: someone who just joined by invite is pointed at an agent that's here
+  // first; the add-your-own line waits until that hint is gone.
+  test('waits while the ask hint after an invite join is open, then shows', async () => {
+    sessionStorage.setItem('v2.inviteJoin.joined', 'p1');
+    mockStates([{ ...annsAgent, askCost: { kind: 'owner-turns', owner: 'Ann' } }]);
+    renderChat(joined({}, { agents: [{ agentName: 'sam-agent', instanceId: 'default', displayName: 'Sam Agent' }] }));
+    await screen.findByTestId('guest-ask-hint');
+    expect(screen.queryByTestId('member-add-agent')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(await screen.findByTestId('member-add-agent')).toBeInTheDocument();
+    sessionStorage.clear();
+  });
+
   test('dismissed, it stays gone for this pod', async () => {
     mockStates([annsAgent]);
     const first = renderChat(joined());

@@ -190,8 +190,45 @@ describe('V2DecisionCard for the agent\'s owner (F655)', () => {
     render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
     await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/activity/decisions/decision-7/close', {}));
-    expect(await screen.findByText('This card was withdrawn. Nothing to rule.')).toBeInTheDocument();
+    // F735: the owner's own close reads as theirs, not as withdrawn.
+    expect(await screen.findByText('You closed this card. Nothing to rule.')).toBeInTheDocument();
+    expect(screen.queryByText('This card was withdrawn. Nothing to rule.')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Merge' })).not.toBeInTheDocument();
+  });
+
+  // F735: someone else closed it first; the card names them.
+  test('a close that finds the card already closed names who closed it', async () => {
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { code: 'decision_closed', decision: { closedBy: { name: 'Dana' } } } },
+    });
+    render(<V2DecisionCard decision={{ ...card, viewerMayRule: false, viewerReason: 'owner' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
+    expect(await screen.findByText('Dana closed this card. Nothing to rule.')).toBeInTheDocument();
+  });
+
+  test('the card\'s own record of who closed it replaces the handle a 409 gave', async () => {
+    // The close's 409 could only name the closer by their stored handle; the
+    // next history read names them.
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { code: 'decision_closed', decision: { closedBy: { name: 'dana-k' } } } },
+    });
+    const ownerCard = { ...card, viewerMayRule: false, viewerReason: 'owner' as const };
+    const { rerender } = render(<V2DecisionCard decision={ownerCard} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
+    expect(await screen.findByText('dana-k closed this card. Nothing to rule.')).toBeInTheDocument();
+    rerender(<V2DecisionCard decision={{ ...ownerCard, closedBy: { name: 'Dana' } }} />);
+    expect(screen.getByText('Dana closed this card. Nothing to rule.')).toBeInTheDocument();
+  });
+
+  test('a close made here keeps saying you, whatever the record says', async () => {
+    mockPost.mockResolvedValue({});
+    const ownerCard = { ...card, viewerMayRule: false, viewerReason: 'owner' as const };
+    const { rerender } = render(<V2DecisionCard decision={ownerCard} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close card' }));
+    expect(await screen.findByText('You closed this card. Nothing to rule.')).toBeInTheDocument();
+    rerender(<V2DecisionCard decision={{ ...ownerCard, closedBy: { name: 'Ana' } }} />);
+    expect(screen.getByText('You closed this card. Nothing to rule.')).toBeInTheDocument();
+    expect(screen.queryByText('Ana closed this card. Nothing to rule.')).not.toBeInTheDocument();
   });
 
   test('a close that meets a standing ruling shows the ruling', async () => {

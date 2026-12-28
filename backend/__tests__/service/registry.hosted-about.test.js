@@ -83,6 +83,31 @@ describe('editing a hosted agent description after install', () => {
     expect(read.body.agent.about).toBe('Posts findings and never files rows.');
   });
 
+  it('leaves the card to a handover that finished while the description was being written', async () => {
+    // eslint-disable-next-line global-require
+    const AgentIdentityService = require('../../services/agentIdentityService');
+    const realSet = AgentIdentityService.setAgentDescription.bind(AgentIdentityService);
+    // The rows are saved; before the card's sentence is written, the agent
+    // changes hands and its new owner writes their own.
+    const spy = jest.spyOn(AgentIdentityService, 'setAgentDescription').mockImplementationOnce(async (...args) => {
+      await User.updateOne(
+        { isBot: true, 'botMetadata.agentName': AGENT },
+        { $set: { 'botMetadata.ownerUserId': other._id, 'botMetadata.description': 'Theirs.' }, $inc: { ownershipFence: 1 } },
+      );
+      return realSet(...args);
+    });
+    let response;
+    try {
+      response = await patch(owner, { about: 'Mine.' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('installation_changed');
+    const bot = await User.findOne({ isBot: true, 'botMetadata.agentName': AGENT }).lean();
+    expect(bot.botMetadata.description).toBe('Theirs.');
+  });
+
   it('clears the description when it is saved empty', async () => {
     const response = await patch(owner, { about: '   ' });
     expect(response.status).toBe(200);

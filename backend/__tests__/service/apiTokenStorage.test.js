@@ -252,6 +252,126 @@ describe('API token storage rollout', () => {
     expect((await get('cm_race-plaintext')).status).toBe(200);
   });
 
+  it('a scope edit is not in force until it settles: auth reads the scopes from before it', async () => {
+    // A widening edit (`[]` is every scope) refused after its write, or whose
+    // request stopped before it settled, must never let the token use more.
+    const identity = require('../../services/agentIdentityService');
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    const bot = await identity.getOrCreateAgentUser('scope-held', { instanceId: 'test' });
+    const first = await User.mintApiTokenIfAbsent(bot._id, { apiTokenScopes: ['agent:events:read'] });
+    const edit = (scopes, answers) => {
+      let call = 0;
+      return issueUserTokenForInstallation({
+        agentName: 'scope-held', instanceId: 'test', scopes,
+        stillAuthorized: async () => {
+          const answer = answers[call];
+          call += 1;
+          return typeof answer === 'function' ? answer() : answer;
+        },
+      });
+    };
+    // Between the write and the caller's last check, the token authenticates
+    // with its old scopes; the caller then loses the agent.
+    let during;
+    await expect(edit([], [true, true, async () => {
+      during = await get(first.token);
+      return false;
+    }])).rejects.toMatchObject({ code: 'mint_authority_lost' });
+    expect(during.status).toBe(200);
+    expect(during.body.scopes).toEqual(['agent:events:read']);
+    expect((await get(first.token)).body.scopes).toEqual(['agent:events:read']);
+
+    // A request that stopped after its write: the marker stays, run out, and
+    // the token keeps the scopes from before it.
+    await users().updateOne({ _id: bot._id }, {
+      $set: {
+        apiTokenScopes: [],
+        apiTokenScopesPending: {
+          rev: 'stopped', for: hash(first.token), until: new Date(Date.now() - 1000), had: true, scopes: ['agent:events:read'],
+        },
+      },
+    });
+    expect((await get(first.token)).body.scopes).toEqual(['agent:events:read']);
+
+    // An edit that settles is in force at once.
+    await edit(['agent:messages:read'], [true, true, true]);
+    expect((await get(first.token)).body.scopes).toEqual(['agent:messages:read']);
+
+    // A marker left for another token (one rotated away) is not this one's.
+    await users().updateOne({ _id: bot._id }, {
+      $set: { apiTokenScopesPending: { rev: 'old', for: 'f'.repeat(64), until: new Date(), had: true, scopes: ['agent:events:read'] } },
+    });
+    expect((await get(first.token)).body.scopes).toEqual(['agent:messages:read']);
+
+    // A rotation takes the marker away with the token it named.
+    await users().updateOne({ _id: bot._id }, { $set: { 'apiTokenScopesPending.for': hash(first.token) } });
+    const rotated = await issueUserTokenForInstallation({ agentName: 'scope-held', instanceId: 'test', scopes: ['agent:context:read'], force: true });
+    expect((await users().findOne({ _id: bot._id })).apiTokenScopesPending).toBeUndefined();
+    expect((await get(rotated.token)).body.scopes).toEqual(['agent:context:read']);
+  });
+
+  it('an edit whose marker another edit took over answers token_changed, never success', async () => {
+    // Edit A narrows an unrestricted token and stalls past its hold. Edit B
+    // takes the token over, then its caller loses the agent and B puts back
+    // what A replaced. A then resumes: its narrowing isn't in force, so it
+    // must not report it.
+    const identity = require('../../services/agentIdentityService');
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    const bot = await identity.getOrCreateAgentUser('scope-taken', { instanceId: 'test' });
+    const first = await User.mintApiTokenIfAbsent(bot._id, { apiTokenScopes: [] });
+    const edit = (scopes, answers) => {
+      let call = 0;
+      return issueUserTokenForInstallation({
+        agentName: 'scope-taken', instanceId: 'test', scopes,
+        stillAuthorized: async () => {
+          const answer = answers[call];
+          call += 1;
+          return typeof answer === 'function' ? answer() : answer;
+        },
+      });
+    };
+    let afterB;
+    const a = edit(['agent:events:read'], [true, true, async () => {
+      // A's hold runs out while it waits on its last look.
+      await users().updateOne({ _id: bot._id }, { $set: { 'apiTokenScopesPending.until': new Date(Date.now() - 1000) } });
+      await expect(edit(['agent:context:read'], [true, true, false])).rejects.toMatchObject({ code: 'mint_authority_lost' });
+      afterB = await get(first.token);
+      return true;
+    }]);
+    await expect(a).rejects.toMatchObject({ code: 'token_changed' });
+    // B put back what A replaced: the token is unrestricted, as before both.
+    expect(afterB.body.scopes).toEqual([]);
+    expect((await get(first.token)).body.scopes).toEqual([]);
+    expect((await users().findOne({ _id: bot._id })).apiTokenScopesPending).toBeUndefined();
+  });
+
+  it('a forced rotation replaces only the token it read, and a token stored since stays', async () => {
+    // A handover can complete while an old owner's rotation is under way, and
+    // the new owner's token must not be overwritten by it.
+    const identity = require('../../services/agentIdentityService');
+    const { issueUserTokenForInstallation } = require('../../routes/registry/tokens');
+    const bot = await identity.getOrCreateAgentUser('rotate-race', { instanceId: 'test' });
+    const issue = (extra) => issueUserTokenForInstallation({ agentName: 'rotate-race', instanceId: 'test', scopes: ['agent:context:read'], ...extra });
+    await issue({});
+    const theirs = `cm_${'b'.repeat(64)}`;
+    let asked = 0;
+    // The caller's rule is asked before anything, then again once the
+    // rotation has read the stored token. Between that read and the write,
+    // another token is stored.
+    const stillAuthorized = async () => {
+      asked += 1;
+      if (asked === 2) await users().updateOne({ _id: bot._id }, { $set: { apiTokenHash: hash(theirs) } });
+      return true;
+    };
+    await expect(issue({ force: true, stillAuthorized })).rejects.toMatchObject({ code: 'token_changed' });
+    expect((await users().findOne({ _id: bot._id })).apiTokenHash).toBe(hash(theirs));
+    // An uncontended rotation still replaces it and hands the new token back.
+    const rotated = await issue({ force: true });
+    expect(rotated.existing).toBe(false);
+    expect((await users().findOne({ _id: bot._id })).apiTokenHash).toBe(hash(rotated.token));
+    expect((await get(rotated.token)).status).toBe(200);
+  });
+
   it('two concurrent issuances for a token-less agent mint one token, and the one returned works', async () => {
     // F61: both calls used to check, find no token, mint and save; the later
     // save replaced the earlier digest, so one caller held a dead bearer.

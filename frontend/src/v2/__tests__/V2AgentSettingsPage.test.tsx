@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, getConfig, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import V2AgentSettingsPage from '../agents/V2AgentSettingsPage';
 import { AuthContext } from '../../context/AuthContext';
@@ -538,10 +538,13 @@ test('runtime editor writes environment controls through the shared settings hoo
       config: { environment: { adapter: 'claude', model: 'old', effort: 'medium' } },
     } } });
     if (url.includes('/grants')) return Promise.resolve({ data: { grants: [] } });
+    // F659: the owner's options read answers, so the hand-over row closes the list.
+    if (url === '/api/ownership-transfers/options') return Promise.resolve({ data: { candidates: [], pending: null } });
     return Promise.resolve({ data: [] });
   });
   renderPage();
   const model = await screen.findByLabelText('model');
+  await screen.findByTestId('hand-over-nobody');
   await screen.findByRole('heading', { name: /^Wake/ });
   await screen.findByRole('region', { name: 'Policy' });
   // Headings and row labels, in document order. The Wake title carries its tooltip text, so match it by prefix.
@@ -550,7 +553,7 @@ test('runtime editor writes environment controls through the shared settings hoo
   // Design artboard: Wake, then ONE Identity & access list in the frame's row order. This roster
   // read carries no connection signal, so the Connection row stays to say so.
   expect(sections.filter((text) => !text.startsWith('Wake'))).toEqual([
-    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs',
+    'Identity & access', 'Name', 'Runtime key', 'Connection', 'Listing', 'Connectors', 'Memory', 'Skills', 'How it runs', 'Hand it to someone',
   ]);
   expect(sections[0].startsWith('Wake')).toBe(true);
   // None of the old section headings remain.
@@ -1517,13 +1520,51 @@ describe('one Identity & access list (d215 frame)', () => {
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toHaveTextContent('Design');
     });
 
+    // F659: the writable pod doesn't change when a pod is added, so the page keeps
+    // the hand-over row mounted; it must reread who is in every pod now.
+    test('a pod added on this page drops a person the hand-over list no longer qualifies', async () => {
+      const base = fleet({ state: 'connected' });
+      let added = false;
+      const ben = { id: 'u-ben', name: 'Ben' };
+      const cy = { id: 'u-cy', name: 'Cy' };
+      axios.get.mockImplementation((url, ...rest) => {
+        if (url === '/api/pods') return Promise.resolve({ data: [{ _id: 'pod-2', name: 'Design', type: 'chat' }] });
+        if (url === '/api/ownership-transfers/options') {
+          return Promise.resolve({ data: { candidates: added ? [ben] : [ben, cy], pending: null } });
+        }
+        return base(url, ...rest);
+      });
+      axios.post.mockImplementation(() => {
+        added = true;
+        return Promise.resolve({ data: { success: true } });
+      });
+      renderPage();
+      const who = await screen.findByLabelText('Who gets it');
+      expect(within(who).getAllByRole('option').map((option) => option.textContent)).toEqual(['Ben', 'Cy']);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add to pod' }));
+      await screen.findByRole('combobox', { name: 'Pod to add this agent to' });
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+      await screen.findByText('Added to Design.');
+      await waitFor(() => expect(
+        within(screen.getByLabelText('Who gets it')).getAllByRole('option').map((option) => option.textContent),
+      ).toEqual(['Ben']));
+    });
+
     test('a pod the agent is removed from on this page leaves the work-sharing list', async () => {
       const base = fleet({ state: 'connected' });
       let removed = false;
+      // A remove reloads the whole page: settings, installation and keys are
+      // read again, and the list mounts again and reads its pods. On a busy
+      // runner that chain can take longer than waitFor's one second, so the
+      // test waits for the list's own read after the remove to answer.
+      let answerReread;
+      const reread = new Promise((resolve) => { answerReread = resolve; });
       const shared = (podId, podName) => ({ podId, podName, memberCount: 3, eligible: true, mode: 'off' });
       axios.get.mockImplementation((url, ...rest) => {
         if (url.startsWith('/api/registry/agents/maya-claude/work-sharing')) {
-          return Promise.resolve({ data: { pods: removed ? [shared('pod-1', 'Workspace')] : [shared('pod-1', 'Workspace'), shared('pod-2', 'Design')] } });
+          const answer = Promise.resolve({ data: { pods: removed ? [shared('pod-1', 'Workspace')] : [shared('pod-1', 'Workspace'), shared('pod-2', 'Design')] } });
+          if (removed) answerReread(answer);
+          return answer;
         }
         if (url.includes('/manage-settings')) {
           return base(url.split('?')[0], ...rest).then(({ data }) => ({ data: removed ? data : {
@@ -1552,6 +1593,9 @@ describe('one Identity & access list (d215 frame)', () => {
       fireEvent.click(within(design).getByRole('button', { name: 'Remove from pod' }));
       fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove from pod' }));
       await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(expect.stringContaining('/pods/pod-2')));
+      // Outside act, the way findBy and waitFor wait: inside act React holds the
+      // renders the remove sets off, so the read would never be sent.
+      await getConfig().asyncWrapper(() => reread);
       await waitFor(() => expect(document.querySelectorAll('.v2-agent-work-sharing__pod')).toHaveLength(1));
       expect(document.querySelector('.v2-agent-work-sharing__pod[data-pod="pod-2"]')).toBeNull();
     });

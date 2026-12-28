@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import axios from '../utils/axiosConfig';
 import V2AuthBrand from '../v2/components/V2AuthBrand';
 import V2AuthNotice from '../v2/components/V2AuthNotice';
+import { markInviteJoined } from '../v2/utils/guestAskHint';
 import { useAuth } from '../context/AuthContext';
 
 // The link in the verification email lands here (/verify-email?token=…, sent
@@ -42,12 +43,15 @@ const VerifyEmail: React.FC = () => {
     if (sent.current === token) return;
     sent.current = token;
     axios
-      .get<{ message?: string; podId?: string }>(`/api/auth/verify-email?token=${encodeURIComponent(token)}`)
-      .then((res) => setResult({
-        ok: true,
-        message: res.data?.message,
-        podId: POD_ID.test(String(res.data?.podId || '')) ? res.data?.podId : undefined,
-      }))
+      .get<{ message?: string; podId?: string; joined?: boolean }>(`/api/auth/verify-email?token=${encodeURIComponent(token)}`)
+      .then((res) => {
+        const podId = POD_ID.test(String(res.data?.podId || '')) ? res.data?.podId : undefined;
+        // F781: a verify that added them to the invited pod is a join, so the
+        // pod shows its one-time hint to ask someone's agent. One that found
+        // them already a member isn't.
+        if (podId && res.data?.joined === true) markInviteJoined(podId);
+        setResult({ ok: true, message: res.data?.message, podId });
+      })
       .catch((err: unknown) => {
         const e = err as { response?: { data?: { error?: string } } };
         setResult({ ok: false, message: e.response?.data?.error });

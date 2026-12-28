@@ -45,7 +45,7 @@ const main = async (): Promise<void> => {
       updateIfMissing: async (row, clientId) => {
         const write = await Integration.updateOne(
           {
-            _id: row._id,
+            _id: row._id as mongoose.Types.ObjectId | string,
             type: HOSTED_MCP_TYPE,
             'config.entryId': row.config?.entryId,
             'config.clientId': { $in: [null, ''] },

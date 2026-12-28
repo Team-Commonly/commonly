@@ -33,6 +33,11 @@ beforeEach(() => {
   mockWrite.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: mockWrite } });
 });
+test('the list read names the card\'s placement and its highlight, so only links it could reuse take a re-check', async () => {
+  // A card that names no work says so: none of its highlighted links is one it reuses.
+  render(<V2BringTeammate {...props} />);
+  await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/api/pods/pod/invites?source=solo-pod&highlight=none'));
+});
 test('render only reads; a press creates one seven-day link and copies it', async () => {
   render(<V2BringTeammate {...props} />);
   await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));
@@ -114,7 +119,7 @@ test('changing pods cannot carry a prior invite or late clipboard result into th
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   expect(screen.queryByText('teammate.live')).not.toBeInTheDocument();
   expect(mockPost).toHaveBeenCalledTimes(1);
-  expect(mockGet).toHaveBeenCalledWith('/api/pods/different/invites');
+  expect(mockGet).toHaveBeenCalledWith('/api/pods/different/invites?source=solo-pod&highlight=none');
 });
 
 test('a retry shares its read across visibility changes and retains the new link', async () => {
@@ -198,7 +203,7 @@ describe('from the workspace: a new pod with the agent in it', () => {
     mockPost.mockClear();
     mockGet.mockResolvedValue([]);
     renderCard();
-    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(`/api/pods/${newPodId}/invites`));
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(`/api/pods/${newPodId}/invites?source=workspace-own-agent&highlight=none`));
     press();
     await screen.findByText('teammate.live');
     expect(mockPost.mock.calls.map(([url]) => url)).toEqual([`/api/pods/${newPodId}/invites`]);
@@ -310,6 +315,12 @@ describe('from the workspace: a new pod with the agent in it', () => {
 describe('a work moment on the card and its invite', () => {
   const taskMoment = { kind: 'task-done' as const, refId: 'TASK-7', title: 'Draft the pricing page' };
   const momentProps = { ...props, source: 'first-agent-post' as const, agentName: 'Helper', moment: taskMoment };
+  test('the list read sends the work the card names, so its own link is the one re-checked', async () => {
+    render(<V2BringTeammate {...momentProps} />);
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith(
+      `/api/pods/pod/invites?source=first-agent-post&highlight=${encodeURIComponent('task-done:TASK-7')}`,
+    ));
+  });
   test('names the work, sends it with the invite, and counts the moment kind', async () => {
     render(<V2BringTeammate {...momentProps} />);
     expect(screen.getByText('teammate.moment.taskDone')).toBeInTheDocument();
@@ -347,10 +358,15 @@ describe('a work moment on the card and its invite', () => {
     render(<V2BringTeammate {...momentProps} />);
     await screen.findByDisplayValue(`${window.location.origin}/v2/invite/${token}`);
   });
-  test('a card with nothing to name never reuses a link that names work', async () => {
+  test.each([
+    ['names work now', { highlight: { kind: 'file-shared', refId: 'f.pdf' }, highlighted: true }],
+    // Its work doesn't check out now, or the list didn't re-check it: the line
+    // would come back if the work checked out again.
+    ['was made naming work', { highlight: null, highlighted: true }],
+  ])('a card with nothing to name never reuses a link that %s', async (_label, row) => {
     const live = new Date(Date.now() + 60000).toISOString();
     mockGet.mockResolvedValue([
-      { token: 'c'.repeat(32), source: 'solo-pod', createdBy: 'person', expiresAt: live, highlight: { kind: 'file-shared', refId: 'f.pdf' } },
+      { token: 'c'.repeat(32), source: 'solo-pod', createdBy: 'person', expiresAt: live, ...row },
     ]);
     render(<V2BringTeammate {...props} />);
     await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(1));

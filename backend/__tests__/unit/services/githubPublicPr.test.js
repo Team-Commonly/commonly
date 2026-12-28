@@ -334,23 +334,51 @@ describe('bounds in time and memory', () => {
     ? new Response(diff, { headers })
     : new Response(JSON.stringify(PR_JSON), { headers }));
   const elapsedMs = (started) => Number(process.hrtime.bigint() - started) / 1e6;
+  // The fastest of three reads, each from a cold cache, so one stall on a
+  // shared CI runner can't decide a bound and the first read's warm-up drops out.
+  const fastestRead = async (diff) => {
+    let best = Infinity;
+    let pr;
+    for (let run = 0; run < 3; run += 1) {
+      resetPublicPrStateForTests();
+      fetchSpy.mockImplementation(answer(diff));
+      const started = process.hrtime.bigint();
+      // eslint-disable-next-line no-await-in-loop
+      ({ pr } = await readPublicPullRequest({ owner: 'acme', repo: 'widgets', number: 7 }));
+      best = Math.min(best, elapsedMs(started));
+    }
+    return { ms: best, pr };
+  };
+  // Linear work grows at most about 10x with a 10x input (less, with a read's
+  // fixed cost), and a quadratic scan about 100x. So the bound compares the two
+  // reads instead of a fixed time a loaded runner can miss (a single read here
+  // once took 73 ms against a 50 ms bound). The floor covers a small read too
+  // quick to time well. On a laptop the large reads take about 1.4 ms, 1x to 7x
+  // the small ones.
+  const expectLinear = (small, big) => expect(big.ms).toBeLessThan(Math.max(20 * small.ms, 25));
 
   test('a long run of replacement characters before a newline does not stall the diff cut', async () => {
-    // ~66k invalid UTF-8 bytes on one line, decoded to U+FFFD, then enough
-    // lines to push the diff past its 200 KB cap.
-    const diff = Buffer.concat([
-      Buffer.from('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+'),
-      Buffer.alloc(66_000, 0xff),
-      Buffer.from(`\n${`+${'y'.repeat(99)}\n`.repeat(2000)}`),
+    // A run of invalid UTF-8 bytes on one line, decoded to U+FFFD (3 bytes
+    // each), then lines of 101 bytes. The lines are sized so the small diff ends
+    // about 2 KB past the cap and the large one about 180 KB past it. A cut that
+    // re-measures the text after each character it drops then grows 70x to 120x
+    // between the two (measured), well past the bound. With both far past the
+    // cap it grew only 10x to 14x, and passed.
+    const head = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+';
+    const lines = Math.ceil((PUBLIC_PR_LIMITS.maxDiffBytes + 2_000 - head.length - 3 * 6_600 - 1) / 101);
+    const diffWith = (invalidBytes) => Buffer.concat([
+      Buffer.from(head),
+      Buffer.alloc(invalidBytes, 0xff),
+      Buffer.from(`\n${`+${'y'.repeat(99)}\n`.repeat(lines)}`),
     ]);
-    fetchSpy.mockImplementation(answer(diff));
-    const started = process.hrtime.bigint();
-    const { pr } = await readPublicPullRequest({ owner: 'acme', repo: 'widgets', number: 7 });
-    const ms = elapsedMs(started);
-    expect(pr.truncatedParts).toContain('diff');
-    expect(Buffer.byteLength(pr.diff)).toBeLessThanOrEqual(PUBLIC_PR_LIMITS.maxDiffBytes);
-    expect(pr.diff.endsWith('\n')).toBe(true);
-    expect(ms).toBeLessThan(50);
+    const small = await fastestRead(diffWith(6_600));
+    const big = await fastestRead(diffWith(66_000));
+    // Both are cut: the comparison is between a small cut and a large one.
+    expect(small.pr.truncatedParts).toContain('diff');
+    expect(big.pr.truncatedParts).toContain('diff');
+    expect(Buffer.byteLength(big.pr.diff)).toBeLessThanOrEqual(PUBLIC_PR_LIMITS.maxDiffBytes);
+    expect(big.pr.diff.endsWith('\n')).toBe(true);
+    expectLinear(small, big);
   });
 
   test('a diff line with no newline in the cap is cut on a character boundary', async () => {
@@ -365,12 +393,14 @@ describe('bounds in time and memory', () => {
   });
 
   test('a header path with many " b/" parts reads the last one, quickly', async () => {
-    const path = `${'q b/'.repeat(50_000)}end.txt`;
-    fetchSpy.mockImplementation(answer(`diff --git a/${path} b/${path}\n`));
-    const started = process.hrtime.bigint();
-    const { pr } = await readPublicPullRequest({ owner: 'acme', repo: 'widgets', number: 7 });
-    expect(elapsedMs(started)).toBeLessThan(50);
-    expect(pr.files[0].path.endsWith('end.txt')).toBe(true);
+    const headerWith = (parts) => {
+      const path = `${'q b/'.repeat(parts)}end.txt`;
+      return `diff --git a/${path} b/${path}\n`;
+    };
+    const small = await fastestRead(headerWith(5_000));
+    const big = await fastestRead(headerWith(50_000));
+    expect(big.pr.files[0].path.endsWith('end.txt')).toBe(true);
+    expectLinear(small, big);
   });
 
   test('a diff over the 4 MB read cap is cut, with files and diff marked truncated, not a 502', async () => {

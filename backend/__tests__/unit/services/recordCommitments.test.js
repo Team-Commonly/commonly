@@ -178,6 +178,41 @@ describe('deleting a person', () => {
   });
 });
 
+// F658: the person a hosted run acted for rides on the agent's actor as
+// `actor.onBehalfOf`. They are a person like any other: committed, never stored.
+describe('the person an agent acted for (F658)', () => {
+  const ASKER = 'f'.repeat(24);
+  const asked = { ...call, agent: { ...agent, onBehalfOf: { id: ASKER, role: 'requester' } } };
+  const write = async () => {
+    await appendRecord(REF, 'r1', lines.parkedCallLines(asked, BEN, 'card-1'));
+    await appendRecord(REF, 'r2', lines.resolvedCallLines(asked, true, BEN, 'card-1'));
+  };
+
+  test('their id never reaches the stored bytes, and each opening names them', async () => {
+    await write();
+    const stored = mockStore.lines.join('\n');
+    expect(stored).not.toContain(ASKER);
+    const theirs = mockStore.openings.filter((row) => row.field === 'actor.onBehalfOf.id');
+    expect(theirs.length).toBeGreaterThan(0);
+    theirs.forEach((row) => expect(row).toMatchObject({ subject: ASKER, value: ASKER }));
+    expect(verifyRecord(`${stored}\n`).errors).toEqual([]);
+  });
+
+  test('forgetting them leaves the chain verifying under the same head, and their id read nowhere', async () => {
+    await write();
+    const before = await readRecordExport(REF);
+    expect(before.jsonl).toContain(ASKER);
+    mockStore.openings = mockStore.openings.filter((row) => row.subject !== ASKER);
+    const after = await readRecordExport(REF);
+    expect(after.jsonl).not.toContain(ASKER);
+    expect(after.jsonl).toContain(ANA);
+    expect(after.head).toBe(before.head);
+    const result = verifyRecord(after.jsonl);
+    expect(result.errors).toEqual([]);
+    expect(result.partial).toBeUndefined();
+  });
+});
+
 describe('a joiner on an open pod', () => {
   const writeOne = () => appendRecord(REF, 'e', lines.resolvedCallLines(call, true, BEN, 'card-1'));
 

@@ -628,6 +628,195 @@ on, and that is unchanged. `pg` refuses before any write until step 4.
 Postgres text can't hold NUL, which Mongo stores, so the row holds a NUL in
 any text field as U+FFFD; a pod name with one passes the route's checks.
 
+## Tool-call on-behalf-of column (0043)
+
+`0043_tool_call_on_behalf_of.sql` adds a nullable `on_behalf_of_user_id` to
+`tool_calls`. It holds the person a brokered call acted for (F658): the author
+of the message a native run claimed, by the same rule the message columns use
+(`messageActorService.personWhoAsked`: a person, in this pod, not the agent).
+The native runtime reads it once per run and passes it to the dispatch. No
+route and no request field can set it (`BrokerCallInput.onBehalfOfUserId`).
+A post the run makes reads the asker again by the same rule, so a post and a
+tool call made in one run usually name the same person. They can differ: a
+failed lookup records no one, so if one of the two reads fails, that row names
+no one while the other names the asker.
+
+It decides nothing about the call. The grant and its connection owner still
+do, and every hosted write still parks for that owner, whoever asked
+(ADR-020 D1). It does two things:
+
+- **It orders the run's own grants.** When two live grants cover a tool, a
+  grant the asker gave comes first (`hostedBrokerToolsForRun`), so their own
+  connection runs their request. Only this run's candidates are ordered: a
+  grant whose audience is this agent and whose target is this pod or this
+  agent's seat. A grant the asker gave another agent, or one for another pod,
+  is never in that set, so it can't be borrowed.
+- **It is recorded.** It goes on every row the call writes. The parked
+  envelope (`ApprovalAction.toolCall.onBehalfOfUserId`) carries it, so the rows
+  the decision writes name the person too: the approved run, a decline, an
+  expiry. On pods with the record on, the agent's actor on the call's lines
+  carries `actor.onBehalfOf {id, role: 'requester'}` (ADR-033). One card
+  serves a call that is already waiting: if a second person asks for the same
+  call (the same seat, pod, owner, grant, tool, arguments and tool definition)
+  while the first person's card is open, the second park reuses that card.
+  Its own `pending_approval` row names
+  the second person and carries the card's approval id, so it reads as
+  superseded once the card resolves. The approved run and its record lines
+  name the first: the record keeps one call per card, so the second park is
+  not mirrored there. A repeat by the person the card was asked for, or by a
+  run nobody asked for, adds no row. Each ask by anyone else adds a row, so a
+  person who asks twice while the card waits has two; all of them read as
+  superseded once it resolves.
+
+A run that no person started (a heartbeat, a schedule, another agent) stores
+NULL, and so does every older row. **External runtimes store NULL too**: a
+call from an agent running outside Commonly carries no trigger the server
+knows. Tying their calls to the event that woke them is a protocol change,
+tracked as F756.
+
+It is a person id, and no trail or card read sends it. The grant trail
+route (`GET /api/grants/:grantId/calls`) builds each line field by field and
+leaves it out. The owner-scoped read of a parked card returns the envelope
+without it (`buildOwnerCardPayload`). On the record it goes out as
+`actor.onBehalfOf.id`, under the record's per-viewer redaction
+(`recordRedaction.ts`), like `actor.owner`.
+
+The asker rule checks that the author is a person and the message is in this
+pod. It does not check that the author is still a member. That matches the
+message columns, and nothing here lets the asker decide a call. A writer that
+takes the asker from a less trusted event source (F756, for agents running
+outside Commonly) has to prove that the event really woke the run.
+
+**Numbering.** This file was `0038` while three lower-numbered lanes were
+open, and became `0043` once `0042` merged ahead of it. The runner matches
+history to the sorted file list by position, the rule the `0034` section
+states, so a lane merging after this one numbers above `0043`.
+
+**Rollback across 0043.** An image without this file fails boot on the extra
+`schema_migrations` row, as with 0030. Remove only that history row, with the
+release runbook's steps for rolling back across a Postgres migration
+([`release-checklist-and-rollback.md`](../runbooks/release-checklist-and-rollback.md)),
+which also cover a new-code pod that restarts mid-rollback and puts the row
+back. **Keep the column.** The older image names its columns in every insert
+and select on `tool_calls`, so it never writes or reads this one. Dropping it
+while new-image pods still run would fail their inserts, after a call may
+already have reached the provider, and would delete the stored requester ids
+for good. Rolling forward again re-runs `ADD COLUMN IF NOT EXISTS`, which keeps
+them.
+
+## Sixteenth model: GithubGigDelivery
+
+`GithubGigDelivery` (the permanent replay receipt of one GitHub webhook delivery
+to a bound pod) follows the same template, and is the first tombstone store.
+Its table is `github_gig_deliveries` (`0045`): the Mongo `_id` as `id`,
+`delivery_id` (the `X-GitHub-Delivery` header), `body_hash` (sha256 hex of the
+signed raw body, NULL for a receipt from before body hashing), `created_at`,
+and the tombstone columns `pg_deleted` and `deleted_at`. Every payload column
+is nullable, so a tombstone holds none, and a `CHECK` keeps a live row's
+`delivery_id` set. `delivery_id` is unique, `body_hash` is unique `WHERE
+body_hash IS NOT NULL` (Mongo's partial index), and a partial index on
+`deleted_at` `WHERE pg_deleted` serves a later prune; there is no TTL in either
+store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its one caller,
+`routes/webhooks/github.ts`, imports `repositories/githubGigDeliveryRepository`;
+ESLint fences the model. `0045` must be applied after `0044`, never before it.
+
+- `claimGithubGigDelivery(deliveryId, bodyHash)` takes the receipt: true, or
+  false on a duplicate key (a redelivery, or the same body under a new id).
+- `releaseGithubGigDelivery(deliveryId)` removes it after a failed processing,
+  so a redelivery can claim again.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`create`, then
+`deleteOne({ deliveryId })`). In `dual` and `pg-read` the claim is the helper's
+`create` (Mongo's unique indexes decide, before any copy) and the release is
+the helper's `removeWhere({ deliveryId })`, which leaves a tombstone row; the
+store passes `deletes: 'tombstone'` and `releaseKeys` for both keys. No caller
+reads the model. `pg` refuses both until step 4, before any write.
+
+## Seventeenth model: GithubGigBinding
+
+`GithubGigBinding` (an admin's explicit opt-in for one GitHub App installation's
+repository to post its activity in one pod) follows the same template, and is
+the second tombstone store. Its table is `github_gig_bindings` (`0046`): the
+Mongo `_id` as `id`, `installation_id`, `owner` and `repo` (lowercased),
+`pod_id` and `created_by` as hex, `created_at`, `updated_at`, and the tombstone
+columns `pg_deleted` and `deleted_at`. Every payload column is nullable, so a
+tombstone holds none, and a `CHECK` keeps a live row's key columns set.
+`(installation_id, owner, repo)` is unique (a plain index, as Mongo's is), and a
+partial index on `deleted_at` `WHERE pg_deleted` serves a later prune.
+`STORE_MODE_GITHUB_GIG_BINDING` selects the store. Its callers,
+`routes/integrations.ts` and `services/githubGigService.ts`, import
+`repositories/githubGigBindingRepository`; ESLint fences the model. `0046` must
+be applied after `0045`, never before it.
+
+- `upsertGithubGigBinding(key, podId, createdBy)` binds a repository, or moves
+  its binding to another pod.
+- `removeGithubGigBinding(key)` unbinds it; the same key can be bound again.
+- `findGithubGigBinding(key)` is the webhook's lookup of the bound pod.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`findOneAndUpdate` with
+`{ new: true, upsert: true }`, `deleteOne(key)`, `findOne(key).select('podId')
+.lean()`). In `dual` and `pg-read` the bind is the helper's
+`findOneAndUpdateWhere` with `upsert` and the unbind the helper's
+`removeWhere(key)`, which leaves a tombstone row; the store passes
+`deletes: 'tombstone'` and `releaseKeys: { repo: 'sentinel' }`. The lookup reads
+Mongo in `mongo`, `dual` and `pg-read`, because it decides whether a delivery is
+processed and into which pod, and Postgres only in `pg`. `pg` refuses the bind
+and the unbind until step 4, before any write.
+
+## Eighteenth model: OnboardingSilenceEpisode
+
+`OnboardingSilenceEpisode` (the record behind the "signed up, typed, got no
+reply" alert: one episode per (user, pod) silence, open until something
+answers) follows the same template, and is the third tombstone store. Its table
+is `onboarding_silence_episodes` (`0047`): the Mongo `_id` as `id`, `user_id`
+as hex, `pod_id`, `username` and `pod_name`, `first_message_id`,
+`first_typed_at`, `account_age_minutes`, `message_count`, `last_absorbed_at`,
+`last_absorbed_message_id`, `status`, `outcome`, `detected_at`,
+`alert_sent_at`, `collapsed_into_rollup`, `event_snapshot` (JSONB),
+`resolved_at`, `resolution_lag_seconds`, `created_at`, `updated_at`, and the
+tombstone columns `pg_deleted` and `deleted_at`. Numbers are
+`DOUBLE PRECISION`. Every payload column is nullable, so a tombstone holds
+none; one `CHECK` keeps a live row's required fields set and two mirror the
+`status` and `outcome` enums. `(user_id, pod_id)` is unique `WHERE status =
+'open'`, as Mongo's partial index is, and a partial index on `deleted_at`
+`WHERE pg_deleted` serves a later prune. `STORE_MODE_ONBOARDING_SILENCE_EPISODE`
+selects the store. Its callers, `services/onboardingSilenceService.ts`,
+`services/onboardingAlertService.ts`, `routes/admin/analytics.ts`,
+`services/syntheticAccountPurgeService.ts` and `services/podDeletionService.ts`, import
+`repositories/onboardingSilenceEpisodeRepository`; ESLint fences the model.
+`0047` must be applied after `0046`, never before it.
+
+- `isCoveredByResolvedEpisode`, `findOpenEpisode`, `absorbIntoOpenEpisode`,
+  `openEpisode`, `listOpenEpisodesForResolution` and `resolveEpisode` are the
+  scan's.
+- `countEpisodesDetectedSince`, `markEpisodesCollapsedIntoRollup` and
+  `markEpisodeAlertSent` are the alert's.
+- `listEpisodesDetectedSince` is the admin report's.
+- `countEpisodesForPurge` and `removeEpisodesForPurge` are the purge's, and
+  `removeEpisodesForPurge` is also a solo pod's delete, by pod.
+- `readEpisodesForPodCopy` and `removeCopiedEpisodes` are a solo pod's delete
+  with the backfill's copy. In `mongo` they read and remove as every other
+  model's rows there (the matching documents as stored, and a `deleteMany`
+  of each one still exactly as read). In `dual` and `pg-read` the read leaves
+  out a marked document and the removal is `removeWhere` matching the episode
+  as read (its `pgVersion` and every top-level scalar field), a tombstone per episode, so
+  an unversioned write from a replica still in `mongo` keeps it too.
+
+In `mongo` each makes its pre-step-2 Mongoose call (`exists`, `findOne`,
+`updateOne`, `create`, `find(…).limit(200).lean()`, `countDocuments`,
+`updateMany`, `find(…).sort({ detectedAt: -1 }).limit(500).lean()`,
+`deleteMany`), with `pgDeleted: { $ne: true }` added to every filter, so after a
+rollback the reads, counts and filtered writes leave out a document a dual
+delete left marked. `create` takes no filter: a marked episode that was still
+open keeps the open key, so a new open for that pair fails as already open
+until repair, back in `dual`, finishes the delete. In `dual` and `pg-read` the writes are the helper's `create`,
+`findOneAndUpdateWhere`, `setWhere`, `updateManyWhere` and `removeManyWhere`
+(which leaves a tombstone row per episode); the store passes
+`deletes: 'tombstone'` and no `releaseKeys`. Every read stays on Mongo in
+`mongo`, `dual` and `pg-read` (`findPageMongo`, `countMongo`), because each
+decides what is processed or what someone is told. `pg` refuses every call
+until step 4.
+
 ## Verification
 
 The pg-mem suite executes ordering, retrofit, history and repeat-boot checks.

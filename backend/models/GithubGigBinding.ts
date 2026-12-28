@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import { dualStorePlugin } from '../repositories/dualStore';
 
 /** Explicit opt-in for one App installation/repository to post in one pod. */
 interface IGithubGigBinding extends Document {
@@ -18,6 +19,8 @@ const GithubGigBindingSchema = new Schema<IGithubGigBinding>({
 }, { timestamps: true });
 
 GithubGigBindingSchema.index({ installationId: 1, owner: 1, repo: 1 }, { unique: true });
+// ADR-034 step 2: the repair markers (pgVersion, pgPending, pgDeleted) and their sparse index.
+dualStorePlugin(GithubGigBindingSchema);
 
 export const GithubGigBinding: Model<IGithubGigBinding> = mongoose.model<IGithubGigBinding>('GithubGigBinding', GithubGigBindingSchema);
 export default GithubGigBinding;

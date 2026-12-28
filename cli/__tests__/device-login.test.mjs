@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 import { jest } from '@jest/globals';
 import {
   DeviceLoginCancelledError,
@@ -89,6 +90,54 @@ describe('CLI device login', () => {
       deviceCode: 'secret-device-code', userCode: 'ABCD-EFGH', verifyUrl: 'https://commonly.me/cli/authorize',
       stdin: new EventEmitter(), wait: async () => undefined, now: () => 1,
     })).rejects.toBeInstanceOf(DeviceLoginExpiredError);
+  });
+
+  // stdin ownership. A real stream, so flowing state and data listeners are
+  // the ones Node keeps (a terminal is covered by device-login-pty.test.mjs).
+  const approvedOnFirstPoll = () => ({
+    post: jest.fn().mockResolvedValue({ status: 'authorized', token: 'cm_once', username: 'lily', userId: 'u1' }),
+  });
+  const waitArgs = (stdin, client) => ({
+    client, stdin,
+    deviceCode: 'secret-device-code', userCode: 'ABCD-EFGH', verifyUrl: 'https://commonly.me/cli/authorize',
+    wait: async () => undefined, now: () => 1,
+  });
+
+  test('stdin that was idle is paused again once the wait ends, so the process can exit', async () => {
+    const stdin = new PassThrough();
+    await waitForDeviceAuthorization(waitArgs(stdin, approvedOnFirstPoll()));
+    expect(stdin.readableFlowing).toBe(false);
+  });
+
+  test('stdin a caller was already reading keeps flowing, with its listener', async () => {
+    const stdin = new PassThrough();
+    const callerListener = jest.fn();
+    stdin.on('data', callerListener);
+    expect(stdin.readableFlowing).toBe(true);
+
+    await waitForDeviceAuthorization(waitArgs(stdin, approvedOnFirstPoll()));
+
+    expect(stdin.readableFlowing).toBe(true);
+    expect(stdin.listeners('data')).toContain(callerListener);
+    stdin.write('x');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(callerListener).toHaveBeenCalled();
+  });
+
+  test('a second wait in the same process still hears q', async () => {
+    const stdin = new PassThrough();
+    await waitForDeviceAuthorization(waitArgs(stdin, approvedOnFirstPoll()));
+
+    const client = { post: jest.fn(async () => {
+      stdin.write('q');
+      return { status: 'authorization_pending' };
+    }) };
+    await expect(waitForDeviceAuthorization({
+      ...waitArgs(stdin, client),
+      // Only the key can end this wait.
+      wait: () => new Promise(() => {}),
+    })).rejects.toBeInstanceOf(DeviceLoginCancelledError);
+    expect(stdin.readableFlowing).toBe(false);
   });
 
   test('whoami differentiates a no-expiry device token from an expired JWT', () => {

@@ -1,6 +1,6 @@
 import { escapeRegExp } from '../utils/escape';
-import { Types } from 'mongoose';
-import AgentEvent from '../models/AgentEvent';
+import { Types, type QueryFilter } from 'mongoose';
+import AgentEvent, { type IAgentEvent } from '../models/AgentEvent';
 import AgentRun from '../models/AgentRun';
 import Task from '../models/Task';
 import User from '../models/User';
@@ -27,16 +27,16 @@ const exactIgnoringCase = (value: string): RegExp => (
   new RegExp(`^${escapeRegExp(value)}$`, 'i')
 );
 
-type Installation = { agentName: string; instanceId: string; podId: unknown };
+type Installation = { agentName: string; instanceId: string; podId: Types.ObjectId };
 type Row = {
-  _id: unknown; podId: unknown; taskId: string; title: string; status: string;
+  _id: Types.ObjectId; podId: Types.ObjectId; taskId: string; title: string; status: string;
   assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean;
   source?: string; updates?: Array<{ authorId?: string | null; author?: string | null; createdAt?: Date }>;
   // When the row's dep was completed, set by actionableRows for a done dep.
   depDoneAt?: Date | null;
 };
 type RowState = {
-  _id: string; lastWakeAt?: Date | null; lastWakeEventId?: unknown; countedEventId?: unknown;
+  _id: string; lastWakeAt?: Date | null; lastWakeEventId?: Types.ObjectId | null; countedEventId?: Types.ObjectId | null;
   failures?: number; stoppedAt?: Date | null; lastVerdict?: string | null;
 };
 type WakeEvent = { _id: unknown; status?: string; delivery?: { outcome?: string; reason?: string | null } };
@@ -110,7 +110,7 @@ const seenByCompletedRun = (state: RowState): boolean => Boolean(state.lastWakeA
   && String(state.countedEventId ?? '') === String(state.lastWakeEventId ?? '');
 
 // A person posted in the pod, or created or updated any row in it, after `since`.
-async function humanActedInPodSince(podId: unknown, since: Date): Promise<boolean> {
+async function humanActedInPodSince(podId: Types.ObjectId, since: Date): Promise<boolean> {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AgentMessageService = require('./agentMessageService');
   const rows = await Task.find({ podId, 'updates.createdAt': { $gt: since } })
@@ -142,7 +142,7 @@ async function countOutcomes(states: RowState[]): Promise<void> {
   const unsettled = states.filter((state) => state.lastWakeEventId
     && String(state.lastWakeEventId) !== String(state.countedEventId));
   if (!unsettled.length) return;
-  const events = await AgentEvent.find({ _id: { $in: unsettled.map((state) => state.lastWakeEventId) } })
+  const events = await AgentEvent.find({ _id: { $in: unsettled.map((state) => state.lastWakeEventId as Types.ObjectId) } })
     .select('status delivery.outcome delivery.reason').lean() as WakeEvent[];
   const byId = new Map(events.map((event) => [String(event._id), event]));
   for (const state of unsettled) {
@@ -310,7 +310,7 @@ async function hasOtherWork(agentName: string, instanceId: string): Promise<bool
 async function actionableRows(rows: Row[]): Promise<Row[]> {
   const dependencies = await Task.find({
     podId: { $in: rows.map((row) => row.podId) },
-    taskId: { $in: rows.map((row) => row.dep).filter(Boolean) },
+    taskId: { $in: rows.map((row) => row.dep).filter((dep): dep is string => Boolean(dep)) },
   }).select('podId taskId status completedAt').lean();
   const doneAt = new Map(dependencies.filter((row) => row.status === 'done')
     .map((row) => [`${row.podId}:${row.taskId}`, (row as { completedAt?: Date | null }).completedAt ?? null]));
@@ -365,7 +365,7 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     // durable writer provenance, independent of mutable runtime configuration.
     // Skips are not turns and must not hide an earlier completed turn. Use
     // exactly this predicate again after reserving the wake slot.
-    const completionFilter = {
+    const completionFilter: QueryFilter<IAgentEvent> = {
       agentName: install.agentName, instanceId: install.instanceId,
       deliveryMode: { $ne: 'digest' }, status: 'acked',
       'delivery.updatedAt': { $type: 'date' },

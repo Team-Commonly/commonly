@@ -7,7 +7,7 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const catalogRoutes = require('../../routes/registry/catalog');
-const { proposeAction } = require('../../services/approvalActionService');
+const { proposeAction, resolveApproval } = require('../../services/approvalActionService');
 const ApprovalAction = require('../../models/ApprovalAction');
 
 const JWT_SECRET = 'test-jwt-secret-byo-next-name';
@@ -104,6 +104,40 @@ describe('BYO next-free-name lookup', () => {
     expect(result.ok).toBe(true);
     const row = await ApprovalAction.findById(result.approvalId).lean();
     expect(row.params.name).toBe('sam-codex');
+  });
+
+  it('an approved connect that brings a paused row back drops a resume\'s stamp, so that resume\'s put-back can\'t pause it again (F659)', async () => {
+    const here = await pod('stamped', [owner._id]);
+    const stamped = await AgentInstallation.create({
+      podId: here._id, agentName: 'sam-codex', instanceId: 'default', version: '1.0.0', installedBy: owner._id,
+      status: 'paused', config: { runtime: { runtimeType: 'webhook' } }, resumeOp: 'resume-1',
+    });
+    const proposed = await proposeAction({
+      podId: String(here._id),
+      agentName: 'scout',
+      instanceId: 'default',
+      displayName: 'Scout',
+      actionType: 'connect_local_agent',
+      params: { name: 'sam-codex', adapter: 'codex' },
+      summary: "Reconnect 'sam-codex'",
+      ownerUserId: owner._id,
+    });
+    expect(proposed.ok).toBe(true);
+    expect((await ApprovalAction.findById(proposed.approvalId).lean()).params.name).toBe('sam-codex');
+
+    const resolved = await resolveApproval({
+      approvalId: String(proposed.approvalId), callerUserId: String(owner._id), decision: 'approved',
+    });
+    expect(resolved).toMatchObject({ status: 200, body: { approval: { status: 'resolved', executionResult: { agentName: 'sam-codex' } } } });
+
+    const connected = await AgentInstallation.findById(stamped._id).lean();
+    expect(connected.status).toBe('active');
+    expect(connected).not.toHaveProperty('resumeOp');
+    const putBack = await AgentInstallation.updateOne(
+      { _id: stamped._id, status: 'active', resumeOp: { $eq: 'resume-1' } },
+      { $set: { status: 'paused' } },
+    );
+    expect(putBack.modifiedCount).toBe(0);
   });
 
   const webhookInstall = (target, name, installedBy = owner._id, extra = {}) => AgentInstallation.create({

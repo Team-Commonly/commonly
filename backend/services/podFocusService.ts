@@ -237,7 +237,7 @@ class PodFocusService {
     const updated = await Pod.findOneAndUpdate(
       { _id: podId, ...revisionPredicate, ...(normalized ? { members: new mongoose.Types.ObjectId(normalized.ownerUserId) } : {}) },
       { $set: { focus: focusDoc, focusRevision: nextRevision } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean() as Record<string, unknown> | null;
     if (!updated) {
       const current = await Pod.findById(podId).select('_id members focus focusRevision').lean() as Record<string, unknown>;

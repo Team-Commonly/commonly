@@ -51,8 +51,15 @@ const ownerOf = async (input: {
   }
 };
 
-// The person who wrote the message this run claimed, when a person did, in this pod.
-const personWhoAsked = async (podId: string, agentId: string, messageId: unknown): Promise<string | null> => {
+/**
+ * The person who wrote the message this run claimed, when a person did, in this
+ * pod. A bot author, a message in another pod, the agent's own message, or a
+ * failed lookup is no one. The native runtime reads the same rule, in a read
+ * of its own, for the person its broker calls act for (F658). So a post and a
+ * tool call made in one run name the same person unless one of the two reads
+ * fails, which records no one on that side.
+ */
+export const personWhoAsked = async (podId: string, agentId: string, messageId: unknown): Promise<string | null> => {
   try {
     if (messageId == null || messageId === '') return null;
     // A legacy Mongo id the reconciler moved answers to its PG row.

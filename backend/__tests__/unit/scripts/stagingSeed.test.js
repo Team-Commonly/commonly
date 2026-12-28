@@ -41,7 +41,10 @@ describe('staging seed', () => {
       // eslint-disable-next-line no-await-in-loop
       await applyTable(pool, table);
     }
-    await pool.query(fs.readFileSync(path.join(__dirname, '../../../config/migrations/0036_agent_installers.sql'), 'utf8'));
+    for (const migration of ['0036_agent_installers.sql', '0044_agent_install_pods.sql']) {
+      // eslint-disable-next-line no-await-in-loop
+      await pool.query(fs.readFileSync(path.join(__dirname, '../../../config/migrations', migration), 'utf8'));
+    }
     // Never the operator's real credential store (AX audit: a default root once
     // made a test write into ~/.commonly/credentials).
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'staging-seed-'));

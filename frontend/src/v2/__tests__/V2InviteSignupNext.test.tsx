@@ -9,6 +9,7 @@ import V2Register from '../components/V2Register';
 import V2Login from '../components/V2Login';
 import RegistrationInviteRequired from '../../components/RegistrationInviteRequired';
 import VerifyEmail from '../../components/VerifyEmail';
+import { joinedByInviteHere } from '../utils/guestAskHint';
 import { AuthContext } from '../../context/AuthContext';
 
 jest.mock('axios', () => {
@@ -184,6 +185,22 @@ describe('the emailed verify link, when it joined the invited pod', () => {
     mountVerify(true);
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
     expect(screen.getByTestId('here')).toHaveTextContent(new RegExp(`^/v2/pods/${POD_ID}$`));
+  });
+
+  test('a verify that added them marks the join, so the pod shows its ask hint', async () => {
+    sessionStorage.clear();
+    axios.get.mockResolvedValue({ data: { message: 'Email verified successfully', podId: POD_ID, joined: true } });
+    mountVerify(true);
+    await screen.findByRole('button', { name: 'Continue' });
+    expect(joinedByInviteHere(POD_ID)).toBe(true);
+  });
+
+  test('a verify that found them already a member marks no join', async () => {
+    sessionStorage.clear();
+    axios.get.mockResolvedValue({ data: { message: 'Email verified successfully', podId: POD_ID } });
+    mountVerify(true);
+    await screen.findByRole('button', { name: 'Continue' });
+    expect(joinedByInviteHere(POD_ID)).toBe(false);
   });
 
   test('a pod id that is not a plain id is not followed', async () => {

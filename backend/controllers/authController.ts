@@ -128,7 +128,7 @@ const consumeDbInvitationCode = async (code: any) => {
       $inc: { useCount: 1 },
       $set: { lastUsedAt: now },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
 };
 
@@ -294,7 +294,13 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
     // setup), wake-on-message so the user never has to learn @mentions to
     // get their first reply, hard daily run cap for cost. Best-effort like
     // everything else here: a guide hiccup must never fail signup.
-    try {
+    // #3512: skip seeding Scout when no native model (LiteLLM) is configured
+    // (e.g. self-host BYO-only profile), otherwise Scout posts static welcome
+    // text and then can never answer.
+    // eslint-disable-next-line global-require
+    const { isNativeRuntimeAvailable } = require('../services/nativeRuntimeService');
+    if (isNativeRuntimeAvailable()) {
+      try {
       // eslint-disable-next-line global-require
       const {
         scoutApp, SCOUT_HOSTED_START, SCOUT_STARTS, scoutWelcomeFor,
@@ -325,7 +331,7 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
       const scoutInstanceId = `u${createHash('sha256').update(String(userId)).digest('hex').slice(0, 10)}`;
 
       // F722: the installer ledger first, so no install lands that it missed.
-      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId);
+      await recordInstaller(scoutApp.agentName, scoutInstanceId, userId, pod._id);
       await AgentInstallation.findOneAndUpdate(
         { agentName: scoutApp.agentName, podId: pod._id, instanceId: scoutInstanceId },
         {
@@ -336,6 +342,11 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
             scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
             config: buildInstallationConfig(scoutApp),
           },
+          // F659: the 201 goes out before this write, so the person can install
+          // the guide here under this instance id and resume it first. A row
+          // this sets active drops that resume's stamp, so its put-back, if it
+          // fails later, can't pause the row again.
+          $unset: { resumeOp: 1 },
           $setOnInsert: {
             agentName: scoutApp.agentName,
             podId: pod._id,
@@ -401,8 +412,9 @@ const finishWorkspaceOnboarding = async (pod: any, userId: any, locale: string =
           },
         });
       }
-    } catch (scoutError: any) {
-      console.warn('[register] guide agent install failed:', scoutError?.message);
+      } catch (scoutError: any) {
+        console.warn('[register] guide agent install failed:', scoutError?.message);
+      }
     }
   } catch (onboardingError: any) {
     console.warn('[register] workspace onboarding failed:', onboardingError?.message);
@@ -928,6 +940,8 @@ exports.verifyEmail = async (req: any, res: any) => {
     // revoked, expired or used up since sign-up grants nothing. Best-effort:
     // the address is verified either way.
     let podId: string | undefined;
+    // F781: only a redeem that added them counts as a join (the ask hint).
+    let joined = false;
     try {
       const pending = await User.findOneAndUpdate(
         { _id: user._id, pendingPodInvite: { $type: 'string' } },
@@ -938,13 +952,16 @@ exports.verifyEmail = async (req: any, res: any) => {
       const mayJoin = !pending?.banned && !pending?.accountDeletionRequestedAt;
       if (pending?.pendingPodInvite && mayJoin) {
         const redeemed = await redeemPodInvite(pending.pendingPodInvite, user._id);
-        if (redeemed.ok) podId = String(redeemed.pod._id);
+        if (redeemed.ok) {
+          podId = String(redeemed.pod._id);
+          joined = redeemed.alreadyMember === false;
+        }
       }
     } catch (inviteError: any) {
       console.warn('[verify-email] pending pod invite failed:', inviteError?.message);
     }
 
-    res.json({ message: 'Email verified successfully', ...(podId ? { podId } : {}) });
+    res.json({ message: 'Email verified successfully', ...(podId ? { podId } : {}), ...(podId && joined ? { joined: true } : {}) });
   } catch {
     res.status(400).json({ error: 'Invalid or expired token' });
   }

@@ -306,3 +306,45 @@ describe('@ picker shows display names', () => {
     expect(read()).toBe('@growth-t002-10160904a ');
   });
 });
+
+// F781 follow-up: `@default` is reserved for the install the server routes it
+// to. An agent whose own name is literally `default` must not lend its row to
+// a typed `@default` through the handle map, or the reach warning and the cost
+// note would describe the wrong install.
+describe('a typed @default reads only the routed install', () => {
+  const ana = { agentName: 'default', instanceId: 'default', state: 'reachable', askCost: { kind: 'owner-turns', owner: 'Ana' } };
+  const bo = {
+    agentName: 'default', instanceId: 'reviewer', state: 'never-connected', fixCommand: 'x', askCost: { kind: 'own-setup', owner: 'Bo' },
+  };
+  const run = (routedDefaultState) => {
+    const draft = '@default help';
+    const inputRef = { current: { selectionStart: draft.length, focus: jest.fn(), setSelectionRange: jest.fn() } };
+    const wrapper = ({ children }) => <AuthContext.Provider value={auth('laruiss')}>{children}</AuthContext.Provider>;
+    const { result } = renderHook(() => useV2ThreadMentions({
+      members,
+      agents: [
+        { agentName: 'default', instanceId: 'default', displayName: 'default' },
+        { agentName: 'default', instanceId: 'reviewer', displayName: 'reviewer' },
+      ],
+      // The conflicting entry: the agentName key, holding the `reviewer` install's row.
+      agentStateByHandle: new Map([['default', bo], ['reviewer', bo]]),
+      routedDefaultState,
+      draft,
+      setDraft: jest.fn(),
+      inputRef,
+    }), { wrapper });
+    return result.current;
+  };
+
+  test('routed to one install, it shows that install\'s line and not the map row\'s warning', () => {
+    const { askNotes, warnings } = run(ana);
+    expect(askNotes).toEqual([{ agentName: 'default', kind: 'owner-turns', owner: 'Ana' }]);
+    expect(warnings).toEqual([]);
+  });
+
+  test('routed to no install, it shows nothing, not the map row\'s warning', () => {
+    const { askNotes, warnings } = run(null);
+    expect(askNotes).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+});

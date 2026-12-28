@@ -225,7 +225,8 @@ export interface IIntegration extends Document {
 
 const IntegrationSchema = new Schema<IIntegration>(
   {
-    installationId: { type: String, unique: true, sparse: true },
+    // Unique and sparse through IntegrationSchema.index below, declared once.
+    installationId: { type: String },
     installationClaimId: { type: String },
     revokedAt: { type: Date },
     podId: {
@@ -579,7 +580,8 @@ IntegrationSchema.virtual('platformIntegration', {
 // fields.
 IntegrationSchema.set('toJSON', {
   virtuals: true,
-  transform: (_doc: unknown, returned: Record<string, unknown>) => {
+  transform: (_doc: unknown, ret: object) => {
+    const returned = ret as Record<string, unknown>;
     toPublicIntegration(returned);
     return returned;
   },

@@ -106,7 +106,7 @@ describe('agent avatar upload references (F609)', () => {
 
     expect(res.status).not.toHaveBeenCalled();
     expect(User.findOneAndUpdate).toHaveBeenCalledWith(
-      expect.anything(), { $set: { profilePicture: '/api/uploads/my-icon.png' } }, { new: true },
+      expect.anything(), { $set: { profilePicture: '/api/uploads/my-icon.png' } }, { returnDocument: 'after' },
     );
     expect(res.json).toHaveBeenCalledWith({ ok: true, avatar: '/api/uploads/my-icon.png' });
   });

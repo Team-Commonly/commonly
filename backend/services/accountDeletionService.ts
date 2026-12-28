@@ -1,10 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
+import { Types } from 'mongoose';
 import SchedulerHeartbeatLease from '../models/SchedulerHeartbeatLease';
 import User, { IUser } from '../models/User';
 import AccountDeletion from '../models/AccountDeletion';
 import File from '../models/File';
-import Pod from '../models/Pod';
+import Pod, { PodType } from '../models/Pod';
 import DeviceAuthorization from '../models/DeviceAuthorization';
 import OAuthLoginState from '../models/OAuthLoginState';
 import AgentCredential from '../models/AgentCredential';
@@ -18,8 +19,11 @@ import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
 import {
-  candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle,
+  candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
+import {
+  deleteMemoryThatGoes, identitiesWithMemoryInstalledBy, type PodCheck,
+} from './agentMemoryRetention';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
@@ -75,6 +79,67 @@ export class AccountDeletionError extends Error {
   }
 }
 
+/**
+ * F659: how long one sweep round gives the pod offers, all receipts together.
+ * `runOut` is the round's only clock: `done` settles once `ms` have passed,
+ * and the round makes no offer after that. Tests replace it.
+ */
+export const podOfferBound = {
+  ms: 30_000,
+  runOut: (ms: number): { done: Promise<void>; cancel: () => void } => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, ms));
+      timer.unref?.();
+    });
+    return { done, cancel: () => clearTimeout(timer) };
+  },
+};
+
+/**
+ * F659: each pod they created is offered to the earliest-joined person still
+ * in it, who must accept; a pod with nobody left waits for an admin. Only the
+ * sweep runs this, in a pass of its own once every receipt's cleanup steps
+ * have run, so an offer that stalls or fails holds back no cleanup, this
+ * receipt's or a later one's, and the direct request never waits on it.
+ *
+ * It offers nothing while the person is still a member of a pod that isn't a
+ * DM: the membership pull failed or hasn't run, and a later round offers once
+ * it has. The lookup that checks this, and the offers, share the pass's
+ * deadline: one that fails or runs past it is logged, never fails the
+ * deletion, and leaves the receipt to a later round. Running past the
+ * deadline stops the wait, and a lookup that answers after it starts no
+ * offer. It doesn't stop the work: an offer already under way can be made
+ * after it, and the next round leaves that pending offer as it is, since
+ * a second one for the same pod is refused.
+ */
+const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<void> => {
+  let over = false;
+  const outOfTime = spent.then(() => {
+    over = true;
+    throw new Error('pod offers ran out of time');
+  });
+  // Settled by the race below, or after it once the round's bound runs out.
+  outOfTime.catch(() => {});
+  const offer = async () => {
+    if (await Pod.exists({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } })) {
+      console.warn('[account-deletion] pod handover offers wait for user=%s to leave their pods', userId);
+      return;
+    }
+    // A lookup that answered after the bound starts nothing: the round has
+    // ended, and a later round offers.
+    if (over) return;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('./ownershipTransferService').offerOrphanedPods(userId);
+  };
+  try {
+    await Promise.race([offer(), outOfTime]);
+  } catch (error) {
+    console.error('[account-deletion] pod handover offer failed for user=%s; the next round tries again:',
+      userId, (error as Error)?.message);
+  }
+};
+
 const revokeOwnedAccess = async (userId: string): Promise<void> => {
   disconnectUserSessionSockets(userId);
   await User.updateOne({ _id: userId }, {
@@ -87,8 +152,8 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   await Machine.deleteMany({ ownerUserId: userId });
   // DM membership is historical: removing one side would break strict 1:1.
   // The deleted account cannot authenticate; its owned runtimes pause below.
-  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } }).select('_id').lean();
-  await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] } },
+  const leftPods = await Pod.find({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } }).select('_id').lean();
+  await Pod.updateMany({ members: userId, type: { $nin: [...DM_POD_TYPES_GUARD] as PodType[] } },
     { $pull: { members: userId } });
   // F675: as on a leave, a pending card that waited on them now waits on
   // someone else, who gets a Needs-you row. Never throws, emails nobody.
@@ -116,6 +181,10 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   // failure here throws, and every sweep round runs this again.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   await require('../repositories/handBackRepository').clearWorkSnapshotsByGiver(String(userId));
+  // F788: their id leaves the agent review dates they set; the dates stay and
+  // read as due. Same retry contract as the snapshots above.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('../repositories/agentReviewRepository').clearSetBy(String(userId));
 
 };
 
@@ -162,8 +231,14 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   let checkAt: number | null = null;
   for (const podId of podIds) {
     try {
+      // F722: written down once this pass has deleted the pod record, so the
+      // memory pass can tell a pod this deletion took from one that went some
+      // other way. A write that fails leaves it unrecorded, which only keeps
+      // memory; the rest of the pod still goes.
+      const onDeleted = () => AccountDeletion.updateOne({ _id: userId }, { $addToSet: { soloPodsDeleted: podId } })
+        .catch((error: Error) => console.warn('[account-deletion] deleted pod not recorded:', error?.name || 'Error'));
       // eslint-disable-next-line no-await-in-loop
-      if (await deleteSoloPod(podId, userId) === 'waiting') {
+      if (await deleteSoloPod(podId, userId, { onDeleted }) === 'waiting') {
         // eslint-disable-next-line no-await-in-loop
         const closed = await Pod.findById(podId).select('soloCheck.at soloCheck.closing').lean() as
           { soloCheck?: { at?: Date; closing?: Date } } | null;
@@ -197,6 +272,53 @@ const deleteSoloPods = async (userId: string): Promise<void> => {
   if (failed) throw new Error(`${failed} of their pods not deleted yet`);
   await AccountDeletion.updateOne({ _id: userId, soloPodIds: { $size: 0 } },
     { $set: { soloPodsDeletedAt: new Date() } });
+};
+
+/**
+ * F722: the memory Commonly keeps for an agent goes with the person when we
+ * can tell the agent only ever worked with them (agentMemoryRetention): the
+ * installer ledger covers its whole life and names only them, and every pod
+ * its memory is tied to was theirs alone. The agent's identity stays.
+ *
+ * Only in the sweep, only on receipts written since F722 (memoryDue), and only
+ * once the pods are done (soloPodsDeletedAt) and no runtime they installed is
+ * still active. A pod this deletion deleted counts as theirs alone, one still
+ * standing is judged as it is now, and one that went any other way can't be
+ * checked, so the memory stays.
+ *
+ * Pausing a runtime doesn't stop a memory write that was already past its
+ * auth check, and that write can recreate a record after the delete. So the
+ * pass is marked done (memoryCheckedAt) only by a round that finds nothing to
+ * delete at least soloPodSettle after the last round that deleted something,
+ * found a write, or first ran (memoryCleanAt): the same bound on how long a
+ * request runs that the pod pass relies on. Until then every round judges
+ * again, so a late write is caught and deleted, which starts the wait over.
+ */
+const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
+  const receipt = await AccountDeletion.findById(userId)
+    .select('memoryDue memoryCheckedAt memoryCleanAt soloPodsDeletedAt soloPodsDeleted').lean();
+  if (!receipt?.memoryDue || receipt.memoryCheckedAt || !receipt.soloPodsDeletedAt) return;
+  // An active runtime can still write memory. revokeOwnedAccess pauses them
+  // every round; a round where it failed before the pause leaves this for later.
+  if (await AgentInstallation.exists({ installedBy: userId, status: 'active' })) return;
+  const deletedHere = new Set((receipt.soloPodsDeleted || []).map(String));
+  const podCheck: PodCheck = async (podId) => {
+    const verdict = await soloVerdictById(podId, userId);
+    return verdict === 'gone' && deletedHere.has(String(podId)) ? 'solo' : verdict;
+  };
+  let acted = false;
+  for (const identity of await identitiesWithMemoryInstalledBy(userId)) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await deleteMemoryThatGoes(identity, userId, podCheck) !== 'kept') acted = true;
+  }
+  const cleanAt = receipt.memoryCleanAt instanceof Date ? receipt.memoryCleanAt : null;
+  if (acted || !cleanAt) {
+    await AccountDeletion.updateOne({ _id: userId }, { $set: { memoryCleanAt: new Date() } });
+    return;
+  }
+  if (Date.now() - cleanAt.getTime() < soloPodSettle.ms) return;
+  // Only on the wait this round read: a round that deleted meanwhile started it over.
+  await AccountDeletion.updateOne({ _id: userId, memoryCleanAt: cleanAt }, { $set: { memoryCheckedAt: new Date() } });
 };
 
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
@@ -265,7 +387,7 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
     // recovery in the sweep tries again with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, soloPodIds } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } }, { upsert: true });
   }
 };
 
@@ -289,7 +411,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
     await SchedulerHeartbeatLease.findOneAndUpdate(
       { _id: SWEEP_LEASE_ID, expiresAt: { $lte: now } },
       { $set: { ownerId, expiresAt: new Date(now.getTime() + SWEEP_LEASE_MS) } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   } catch (error) {
     if ((error as { code?: number }).code === 11000) return;
@@ -353,6 +475,10 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
         () => revokeOwnedAccess(userId),
+        // F722. It checks for itself that the pods are done and that no
+        // runtime of theirs is still active, so a round where the step above
+        // failed before its pause leaves it for a later round.
+        () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
@@ -375,6 +501,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // This also catches a connection created after the receipt by a
         // request that was already past auth when the account was marked.
         () => removeOwnedConnections(userId),
+        // The pod offers run in their own pass, below.
       ];
       let failed = false;
       let soloPodsFailed = false;
@@ -409,6 +536,63 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         errors.push(error);
         failedIds.push(userId);
       }
+    }
+    // F659: the pod offers, once every receipt's cleanup has run, within one
+    // bound for the round. They go in their own order, least recently tried
+    // (or never) first, and each is stamped as it starts: the cleanup order
+    // above comes back the same every round, so an offer that keeps using the
+    // whole bound would otherwise hold back every receipt after it for good.
+    // Receipts the bound doesn't reach are offered first on a later round. A
+    // failed read of that order leaves this round in cleanup order. A failed
+    // stamp is logged and the round keeps its order; that receipt keeps its
+    // older stamp, so it stays early on the next round too. One bound for the
+    // round (podOfferBound.runOut), and no offer starts once it is spent. The
+    // loop checks the same signal that ends an offer's wait, not the wall
+    // clock, so an offer the bound cut short is always the round's last.
+    // The order read and each attempt stamp are bounded too: a write still
+    // waiting when the bound runs out ends the round, and is left to finish
+    // (or fail) on its own.
+    const bound = podOfferBound.runOut(podOfferBound.ms);
+    let spent = false;
+    bound.done.then(() => { spent = true; });
+    const beforeSpent = <T>(work: Promise<T>): Promise<{ value?: T; spent: boolean }> => {
+      work.catch(() => {});
+      return Promise.race([
+        work.then((value) => ({ value, spent: false })),
+        bound.done.then(() => ({ spent: true })),
+      ]);
+    };
+    let offerOrder: Array<{ _id: Types.ObjectId }> = receipts;
+    try {
+      const read = await beforeSpent(AccountDeletion.find({ _id: { $in: receipts.map((receipt) => receipt._id) } })
+        .sort({ podOffersTriedAt: 1, _id: 1 }).select('_id').lean().exec() as Promise<Array<{ _id: Types.ObjectId }>>);
+      offerOrder = read.spent ? [] : read.value || receipts;
+    } catch (error) {
+      console.error('[account-deletion] reading the pod offer order failed; this round offers in cleanup order:',
+        (error as Error)?.message);
+    }
+    try {
+      for (const receipt of offerOrder) {
+        if (spent) break;
+        // Bounded like the writes below: a renewal still waiting when the
+        // bound runs out ends the round, before any stamp or offer. One that
+        // finds the lease lost still throws.
+        // eslint-disable-next-line no-await-in-loop
+        if ((await beforeSpent(renewLease())).spent || spent) break;
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await beforeSpent(AccountDeletion.updateOne({ _id: receipt._id }, { $set: { podOffersTriedAt: new Date() } })
+            .exec());
+        } catch (error) {
+          console.error('[account-deletion] stamping the pod offer try failed for user=%s:', String(receipt._id),
+            (error as Error)?.message);
+        }
+        if (spent) break;
+        // eslint-disable-next-line no-await-in-loop
+        await offerTheirPods(String(receipt._id), bound.done);
+      }
+    } finally {
+      bound.cancel();
     }
     if (errors.length) throw new AggregateError(errors, `Account deletion cleanup failed: ${failedIds.join(',')}`);
   } finally {
@@ -458,6 +642,8 @@ export const deleteOwnAccount = async (
     console.warn('[account-deletion] solo pods not deleted yet:', (error as Error)?.name || 'Error');
   }
   await revokeOwnedAccess(userId);
+  // Agent memory is left to the sweep (deleteMemoryOnlyTheyUsed): it waits
+  // for the pods, which are usually still waiting here.
 
   await deleteOwnedUploads(userId);
 

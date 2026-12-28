@@ -77,6 +77,13 @@ moment it closed. `GET /api/activity/decision-history?include=closed` adds close
 plus `closedAt`), and the pod thread shows each one as a closed card, with its hand-back record when it
 has one. Without `include=closed`, history stays rulings only, which is what the Activity page reads.
 
+**A card a person closed names them (F735).** When a person closes a card, with the owner's close or by
+withdrawing its hand-back, the card stores `closedBy` (their user id and handle). History items and every
+`409 decision_closed` answer then carry `closedBy: { name, you? }`. The name is the closer's display name,
+and `you: true` is set when the reader is the closer. The card reads "Alice closed this card" ("You closed
+this card" for the closer) in place of "This card was withdrawn". A card its agent withdrew, or that a
+sweep closed, carries no `closedBy` and still reads withdrawn.
+
 **The subject link.** A card can carry an optional server-set `subject: { type, id, stage }`, which
 points at what the card decides. Before posting a ruling, `chooseDecision` runs the stage check
 registered for the card's `subject.type`. For `hand_back`, `handBackService` registers a check that
@@ -229,8 +236,9 @@ plan_sent ──Accept──▶ plan_accepted ──hand-back──▶ handed_ba
   - So a withdraw can't commit between a ruling's stage check and its card update. A ruling that
     arrives during the withdraw hears that the card is being ruled, and on retry `409 decision_closed`.
   - If the close fails, the lock expires and the sweep closes the card.
-  - **Known residual:** a ruling whose lock lease expires while its reply is still posting (issue
-    #4394).
+  - A ruling whose lock lease expires while its reply is still posting, and whose card someone else
+    then took, removes its reply right after (a thread read in the brief gap before the delete can
+    still see it) and answers as if it had arrived second.
 - **One message for the plan card.** The plan is posted once, as the decision card's own source
   message: `handBackService` calls `requestDecision`, which posts as the agent. `requestDecision` gains
   an internal metadata pass-through, so that message carries `metadata: { source: 'decision-request',

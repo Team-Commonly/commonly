@@ -17,10 +17,9 @@ const maybeStartPoolStats = (): void => {
 
 const connectDB = async (): Promise<void> => {
   try {
-    await mongoose.connect(process.env.MONGO_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true,
-    });
+    // No options object: driver 7 refuses useNewUrlParser/useUnifiedTopology
+    // (both no-ops since driver 4), and a refused connect exits the process below.
+    await mongoose.connect(process.env.MONGO_URI);
     console.log('MongoDB connected');
   } catch (err) {
     console.error('MongoDB connection error:', err);

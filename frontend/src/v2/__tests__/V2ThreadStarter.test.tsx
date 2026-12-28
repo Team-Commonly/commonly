@@ -680,7 +680,7 @@ describe('second-person prompt placements', () => {
     navigator.clipboard.writeText.mockReset().mockResolvedValue(undefined);
     // F781: the card waits for a work moment by the person's OWN agent, so
     // agent-states marks these agents as theirs.
-    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? []
       : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} }));
   });
   const OWN_STATES = [
@@ -704,7 +704,7 @@ describe('second-person prompt placements', () => {
     renderChat(makeDetail());
     expect(await screen.findByRole('region', { name: 'Invite a teammate to My Workspace' })).toBeInTheDocument();
     // The shown mark posts once per page load, so only a mint counts here.
-    expect(axios.post.mock.calls.filter(([url]) => url.endsWith('/invites'))).toHaveLength(0);
+    expect(axios.post.mock.calls.filter(([url]) => /\/invites(\?|$)/.test(url))).toHaveLength(0);
     expect(screen.getByRole('textbox')).toHaveFocus();
   });
   test('the group reply offers one prompt and joining a second human removes it', async () => {
@@ -768,7 +768,7 @@ describe('second-person prompt placements', () => {
     expect(rowsBeforeCard()).toBe(3);
   });
   test('a task the person\'s own agent finished carries the card, named, after the last post by then', async () => {
-    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? []
       : /\/agent-states$/.test(url) ? { agents: OWN_STATES }
         : url.startsWith('/api/v1/tasks/p1?') ? { tasks: [
           { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:01:30Z' },
@@ -787,7 +787,7 @@ describe('second-person prompt placements', () => {
       ? new Promise((resolve) => { answerTasks = () => resolve({ data: { tasks: [
         { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:10:00Z' },
       ] } }); })
-      : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      : Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
     const detail = withReply();
     detail.hasMore = true;
     detail.messages = [messages[0], agentPost('05', 'Looking into it'), agentPost('20', `Here ${FILE}`), agentPost('30')];
@@ -801,7 +801,7 @@ describe('second-person prompt placements', () => {
     expect(rowsBeforeCard()).toBe(2);
   });
   test('in a long pod a task finished above the first message in view doesn\'t take the card from a file in view', async () => {
-    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? []
       : /\/agent-states$/.test(url) ? { agents: OWN_STATES }
         : url.startsWith('/api/v1/tasks/p1?') ? { tasks: [
           { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-24T09:00:00Z' },
@@ -816,7 +816,7 @@ describe('second-person prompt placements', () => {
   test('in a long pod a task read that fails still settles the card, so older pages don\'t move it', async () => {
     axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
       ? Promise.reject(new Error('Server error'))
-      : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      : Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
     const detail = withReply();
     detail.hasMore = true;
     detail.messages = [agentPost('20', `Here ${FILE}`), agentPost('30')];
@@ -839,7 +839,7 @@ describe('second-person prompt placements', () => {
       let changed = false;
       axios.get.mockImplementation((url) => {
         if (!url.startsWith('/api/v1/tasks/p1?')) {
-          return Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} });
+          return Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} });
         }
         if (!changed) return Promise.resolve({ data: { tasks: [] } });
         return new Promise((resolve) => { waiting.push(() => resolve({ data: { tasks: [
@@ -880,7 +880,7 @@ describe('second-person prompt placements', () => {
     mockSocketState.socket = socket;
     try {
       let done = false;
-      axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+      axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? []
         : /\/agent-states$/.test(url) ? { agents: OWN_STATES }
           : url.startsWith('/api/v1/tasks/p1?') ? { tasks: done ? [
             { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:01:30Z' },
@@ -906,10 +906,47 @@ describe('second-person prompt placements', () => {
       mockSocketState.socket = null;
     }
   });
+  test('in a long pod a later task read that fails still settles the card, so older pages don\'t move it', async () => {
+    const socket = fakeSocket();
+    mockSocketState.socket = socket;
+    try {
+      let fail = false;
+      axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
+        ? (fail ? Promise.reject(new Error('Server error')) : Promise.resolve({ data: { tasks: [] } }))
+        : Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      const reads = () => axios.get.mock.calls.filter(([url]) => url.startsWith('/api/v1/tasks/p1?status=done')).length;
+      const detail = withReply();
+      detail.hasMore = true;
+      detail.messages = [agentPost('20', 'Looking into it')];
+      const view = renderChat(detail);
+      await waitFor(() => expect(reads()).toBe(1));
+      await act(async () => { await Promise.resolve(); });
+      expect(document.querySelector('.v2-teammate')).toBeNull();
+
+      // A task changes and the agent shares a file; every read from here fails.
+      fail = true;
+      await act(async () => { socket.fire('task_updated', { podId: 'p1' }); });
+      const withFile = { ...detail, messages: [...detail.messages, agentPost('30', `Here ${FILE}`)] };
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={withFile} />
+      </MemoryRouter></AuthContext.Provider>);
+      expect(await screen.findByText(CARD_TEXT)).toBeInTheDocument();
+      await waitFor(() => expect(reads()).toBe(3));
+      await act(async () => { await Promise.resolve(); });
+      expect(rowsBeforeCard()).toBe(2);
+      // An older page with an earlier file loads; the card stays where the failed read settled it.
+      view.rerender(<AuthContext.Provider value={authValue}><MemoryRouter>
+        <V2Thread detail={{ ...withFile, hasMore: false, messages: [...messages, ...withFile.messages] }} />
+      </MemoryRouter></AuthContext.Provider>);
+      expect(rowsBeforeCard()).toBe(4);
+    } finally {
+      mockSocketState.socket = null;
+    }
+  });
   test('a task read that fails still lets the card show on the work in view', async () => {
     axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/p1?')
       ? Promise.reject(Object.assign(new Error('Too many requests'), { response: { status: 429 } }))
-      : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+      : Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
     const detail = withReply();
     detail.hasMore = true;
     detail.messages = [messages[0], agentPost('20', `Here ${FILE}`), agentPost('30')];
@@ -926,7 +963,7 @@ describe('second-person prompt placements', () => {
         ? (fail ? Promise.reject(new Error('Server error')) : Promise.resolve({ data: { tasks: [
           { taskId: 'TASK-4', title: 'Draft the pricing page', status: 'done', assignee: 'scout', completedAt: '2026-10-25T10:01:30Z' },
         ] } }))
-        : Promise.resolve({ data: /\/invites$/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
+        : Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? [] : /\/agent-states$/.test(url) ? { agents: OWN_STATES } : {} })));
       const reads = () => axios.get.mock.calls.filter(([url]) => url.startsWith('/api/v1/tasks/p1?status=done')).length;
       const detail = withReply();
       detail.messages = [messages[0], { ...messages[1], content: 'Here is the first plan' }];
@@ -943,7 +980,7 @@ describe('second-person prompt placements', () => {
     }
   });
   test('an agent the person doesn\'t own never carries the card, file or not', async () => {
-    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites$/.test(url) ? []
+    axios.get.mockImplementation((url) => Promise.resolve({ data: /\/invites(\?|$)/.test(url) ? []
       : /\/agent-states$/.test(url) ? { agents: [{ agentName: 'scout', instanceId: 'default', state: 'reachable', isOwner: false }] } : {} }));
     renderChat(withReply());
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -968,7 +1005,7 @@ describe('second-person prompt placements', () => {
     renderChat(detail);
     await act(async () => { await Promise.resolve(); });
     expect(document.querySelector('.v2-teammate')).toBeNull();
-    expect(axios.get.mock.calls.filter(([url]) => url.endsWith('/invites'))).toHaveLength(0);
+    expect(axios.get.mock.calls.filter(([url]) => /\/invites(\?|$)/.test(url))).toHaveLength(0);
     expect(axios.post).not.toHaveBeenCalled();
   });
   // The person's own agent answering in the workspace offers the card,

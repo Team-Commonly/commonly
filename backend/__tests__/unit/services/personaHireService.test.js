@@ -67,7 +67,7 @@ describe('personaHireService.hirePersona', () => {
   it('records the hirer in the installer ledger before the install write', async () => {
     await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
 
-    expect(mockRecordInstaller).toHaveBeenCalledWith('recorder', expectedInstanceId('user-42'), 'user-42');
+    expect(mockRecordInstaller).toHaveBeenCalledWith('recorder', expectedInstanceId('user-42'), 'user-42', 'pod-9');
     expect(mockRecordInstaller.mock.invocationCallOrder[0])
       .toBeLessThan(AgentInstallation.findOneAndUpdate.mock.invocationCallOrder[0]);
   });

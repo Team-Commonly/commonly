@@ -36,7 +36,16 @@ interface ProvisionBody {
   instanceId: string;
   runtimeToken: string;
   pollSeconds?: number;
+  // F659: the provision's place in the identity's order, taken by the backend
+  // before it makes the key. Absent from a backend that predates it.
+  provisionSeq?: number;
 }
+
+// F659: the order of the provision whose key is stored. Kept across a
+// deprovision, so a request that stalled can't come back after one either.
+const PROVISION_SEQ_KEY = 'provisionSeq';
+// The most keys one storage.delete() call takes.
+const STORAGE_DELETE_BATCH = 128;
 
 const POLL_DEFAULT_S = 5;
 
@@ -56,6 +65,18 @@ export class AgentRuntimeDO implements DurableObject {
       if (!body.runtimeToken || !body.agentName) {
         return Response.json({ error: 'agentName and runtimeToken required' }, { status: 400 });
       }
+      // F659: a provision older than the one stored is refused. A request that
+      // stalled after making its key, while a handover moved the agent and the
+      // new owner provisioned, would otherwise replace the new owner's key
+      // with the old one the handover ended. One object runs one request at a
+      // time, so nothing lands between this read and the write below.
+      const seq = typeof body.provisionSeq === 'number' && Number.isFinite(body.provisionSeq) ? body.provisionSeq : null;
+      if (seq !== null) {
+        const held = await this.state.storage.get<number>(PROVISION_SEQ_KEY);
+        if (typeof held === 'number' && seq < held) {
+          return Response.json({ error: 'A newer provision replaced this one', code: 'provision_superseded' }, { status: 409 });
+        }
+      }
       await this.state.storage.put({
         agentName: body.agentName,
         instanceId: body.instanceId || 'default',
@@ -64,13 +85,26 @@ export class AgentRuntimeDO implements DurableObject {
         provisionedAt: Date.now(),
         // F291: a turn from an earlier provisioning cannot write into this one.
         [GENERATION_KEY]: crypto.randomUUID(),
+        ...(seq !== null ? { [PROVISION_SEQ_KEY]: seq } : {}),
       });
       await this.state.storage.setAlarm(Date.now() + 1000);
       return Response.json({ provisioned: true });
     }
     if (req.method === 'POST' && url.pathname === '/deprovision') {
-      await this.state.storage.deleteAll();
+      // F659: every key goes but the provision number, which never leaves
+      // storage. Deleting everything and putting the number back left a gap:
+      // an object reset between the two writes lost it, and a stale provision
+      // then found nothing to be refused by. The key and the generation go
+      // first, then the alarm, so an object reset partway holds no key and
+      // runs no more turns. The rest is read a page at a time.
+      await this.state.storage.delete(['runtimeToken', GENERATION_KEY]);
       await this.state.storage.deleteAlarm();
+      for (;;) {
+        const page = [...(await this.state.storage.list({ limit: STORAGE_DELETE_BATCH + 1 })).keys()]
+          .filter((key) => key !== PROVISION_SEQ_KEY);
+        if (!page.length) break;
+        await this.state.storage.delete(page.slice(0, STORAGE_DELETE_BATCH));
+      }
       return Response.json({ deprovisioned: true });
     }
     if (url.pathname === '/status') {

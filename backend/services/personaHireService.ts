@@ -96,7 +96,7 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
     await require('../routes/registry/tokens').revokeRuntimeTokensAfterLastUninstall(key, instanceId);
   }
   // F722: the installer ledger first, so no install lands that it missed.
-  await recordInstaller(key, instanceId, userId);
+  await recordInstaller(key, instanceId, userId, podId);
   const previousRow = await AgentInstallation.findOneAndUpdate(
     { agentName: key, podId, instanceId },
     {
@@ -107,6 +107,9 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
         scopes: ['context:read', 'messages:write', 'memory:read', 'memory:write'],
         config: installationConfig,
       },
+      // F659: a row this sets active drops any resume's stamp, so that
+      // resume's put-back, if it fails later, can't pause the row again.
+      $unset: { resumeOp: 1 },
       $setOnInsert: {
         agentName: key,
         podId,

@@ -94,6 +94,8 @@ describe('a decision card raised from a turn answering a thread is top-level (F6
   let User;
   let requestDecision;
   let chooseDecision;
+  let closeDecision;
+  let DecisionRequest;
   let human;
   let pod;
   let agentUser;
@@ -114,7 +116,8 @@ describe('a decision card raised from a turn answering a thread is top-level (F6
     ({ AgentInstallation } = require('../../models/AgentRegistry'));
     Pod = require('../../models/Pod');
     User = require('../../models/User');
-    ({ requestDecision, chooseDecision } = require('../../services/decisionRequestService'));
+    DecisionRequest = require('../../models/DecisionRequest');
+    ({ requestDecision, chooseDecision, closeDecision } = require('../../services/decisionRequestService'));
     /* eslint-enable global-require */
   });
   afterAll(async () => {
@@ -284,5 +287,95 @@ describe('a decision card raised from a turn answering a thread is top-level (F6
     expect(after.status).toBe('pending');
     // Released, so someone can rule once the pod is open again.
     expect(after.rulingLock).toBeUndefined();
+  });
+
+  // #4394: the lease is two minutes, and a stalled write can outlive it.
+  describe('a ruling whose reply is still being written when its lease runs out', () => {
+    let second;
+
+    beforeEach(async () => {
+      second = await User.create({ username: 'second', email: 'second@example.test', password: 'x'.repeat(12) });
+      await pool.query('INSERT INTO users (_id, username, is_bot) VALUES ($1, $2, false)', [String(second._id), 'second']);
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: second._id } });
+    });
+
+    const rule = (card, user, value) => chooseDecision({
+      decisionId: card.decisionId, callerUserId: String(user._id), value,
+    });
+    const expireLease = (card) => DecisionRequest.updateOne(
+      { _id: card.decisionId }, { $set: { 'rulingLock.expiresAt': new Date(Date.now() - 1000) } },
+    );
+    const replies = async (card) => (await pool.query(
+      'SELECT user_id, content FROM messages WHERE reply_to_message_id = $1 ORDER BY id', [Number(card.messageId)],
+    )).rows;
+    // Runs `meanwhile` after the first reply is stored and before its ruling is.
+    const stallFirstReply = (card, meanwhile, how = 'create') => {
+      const real = PGMessage[how].bind(PGMessage);
+      jest.spyOn(PGMessage, how).mockImplementationOnce(async (...args) => {
+        const result = await real(...args);
+        await expireLease(card);
+        await meanwhile();
+        return result;
+      });
+    };
+
+    it.each(['create', 'findById'])('stalled in %s, it loses to the person who ruled meanwhile, and leaves no reply', async (how) => {
+      const card = await raise();
+      stallFirstReply(card, () => rule(card, second, 'Wait a day'), how);
+
+      const lost = await rule(card, human, 'Ship today');
+
+      expect(lost).toMatchObject({ status: 409, body: { error: 'Decision already ruled', decision: { ruling: { value: 'Wait a day' } } } });
+      expect(await replies(card)).toEqual([{ user_id: String(second._id), content: 'Wait a day' }]);
+      const stored = await DecisionRequest.findById(card.decisionId).lean();
+      expect(stored).toMatchObject({ status: 'ruled', ruling: { value: 'Wait a day', byUserId: second._id } });
+      const wakes = await AgentEventService.list({ ...AGENT, podIds: [pod._id], limit: 50 });
+      expect(wakes.filter((event) => event.type === 'decision.ruled')).toHaveLength(1);
+    });
+
+    it('still rules the card if nobody else took it', async () => {
+      const card = await raise();
+      stallFirstReply(card, async () => {});
+
+      expect((await rule(card, human, 'Ship today')).status).toBe(200);
+      expect(await replies(card)).toEqual([{ user_id: String(human._id), content: 'Ship today' }]);
+    });
+
+    it('leaves no reply on a card closed meanwhile', async () => {
+      const card = await raise();
+      stallFirstReply(card, () => closeDecision(card.decisionId));
+
+      expect(await rule(card, human, 'Ship today')).toMatchObject({ status: 409, body: { code: 'decision_closed' } });
+      expect(await replies(card)).toEqual([]);
+    });
+
+    it('leaves no reply while another ruling is still under way', async () => {
+      const card = await raise();
+      stallFirstReply(card, () => DecisionRequest.updateOne({ _id: card.decisionId }, {
+        $set: { rulingLock: { token: 'theirs', expiresAt: new Date(Date.now() + 60_000) } },
+      }));
+
+      expect(await rule(card, human, 'Ship today')).toMatchObject({
+        status: 409, body: { error: 'Decision is being ruled; retry shortly' },
+      });
+      expect(await replies(card)).toEqual([]);
+      expect((await DecisionRequest.findById(card.decisionId).lean()).rulingLock.token).toBe('theirs');
+    });
+  });
+
+  it('a reply that was stored but could not be read back is taken back, and the card reopens', async () => {
+    const card = await raise();
+    jest.spyOn(PGMessage, 'findById').mockRejectedValueOnce(new Error('pg unavailable'));
+
+    await expect(chooseDecision({
+      decisionId: card.decisionId, callerUserId: String(human._id), value: 'Ship today',
+    })).rejects.toMatchObject({ status: 503, code: 'ruling_not_posted' });
+
+    const { rows } = await pool.query('SELECT id FROM messages WHERE reply_to_message_id = $1', [Number(card.messageId)]);
+    expect(rows).toEqual([]);
+    const again = await chooseDecision({
+      decisionId: card.decisionId, callerUserId: String(human._id), value: 'Ship today',
+    });
+    expect(again.status).toBe(200);
   });
 });

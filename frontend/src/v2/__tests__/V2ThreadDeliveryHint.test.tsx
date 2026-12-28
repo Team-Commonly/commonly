@@ -490,6 +490,118 @@ describe('V2Thread agent delivery hint', () => {
     }
   });
 
+  test('two default installs of different agents each get their own reach, whatever key the server routes', async () => {
+    // The server can route the bare `default` to one of them; the hint looks
+    // installs up by instanceId first, so that key must not stand for both.
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'sly-agent', instanceId: 'default', displayName: 'Sly', state: 'listening', isOwner: true },
+        { agentName: 'claude-code', instanceId: 'default', displayName: 'Claude Code', state: 'never-connected', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 2 }),
+        jest.fn(),
+        { agents: [
+          { agentName: 'sly-agent', instanceId: 'default', displayName: 'Sly', status: 'active', mentionKeys: ['sly-agent', 'sly'] },
+          { agentName: 'claude-code', instanceId: 'default', displayName: 'Claude Code', status: 'active', mentionKeys: ['claude-code', 'default'] },
+        ] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      await screen.findByText(/isn.t connected yet/);
+
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent('@sly');
+      expect(hint).not.toHaveTextContent('@claude-code');
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
+  test('two installs of one agent each read their own reach, even when the bare name routes to the other', async () => {
+    // @claude routes to the reviewer, which has gone dark. The default install
+    // is listening, and its reach must not be read through the bare name.
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'claude', instanceId: 'default', displayName: 'Claude', state: 'listening', isOwner: true },
+        { agentName: 'claude', instanceId: 'reviewer', displayName: 'Reviewer', state: 'never-connected', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 2 }),
+        jest.fn(),
+        { agents: [
+          { agentName: 'claude', instanceId: 'default', displayName: 'Claude', status: 'active', mentionKeys: ['claude-default'] },
+          { agentName: 'claude', instanceId: 'reviewer', displayName: 'Reviewer', status: 'active', mentionKeys: ['reviewer', 'claude'] },
+        ] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      await screen.findByText(/isn.t connected yet/);
+
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent('@claude-default');
+      expect(hint).not.toHaveTextContent('@reviewer');
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
+  test('two agents sharing an instance name: the hint names the listening one by a handle that reaches it', async () => {
+    // claude/ops listens; codex/ops never connected and wins the shared @ops.
+    // The pick is per install, so the handle must be the listening install's own.
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', state: 'listening', isOwner: true },
+        { agentName: 'codex', instanceId: 'ops', displayName: 'Ops', state: 'never-connected', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 2 }),
+        jest.fn(),
+        { agents: [
+          { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['claude-ops'] },
+          { agentName: 'codex', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['ops', 'codex-ops'] },
+        ] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      await screen.findByText(/isn.t connected yet/);
+
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent('@claude-ops');
+      expect(hint).not.toHaveTextContent(/@ops\b/);
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
+  test('a lone install keeps its instance name as the handle', async () => {
+    axios.get.mockImplementation((url) => (typeof url === 'string' && url.endsWith('/agent-states')
+      ? Promise.resolve({ data: { agents: [
+        { agentName: 'claude', instanceId: 'ops', displayName: 'Ops', state: 'listening', isOwner: true },
+      ] } })
+      : Promise.resolve({ data: {} })));
+    try {
+      renderHarness(
+        makeMessage('hello room', { enqueued: 0, implicit: [], agentsInPod: 1 }),
+        jest.fn(),
+        { agents: [{ agentName: 'claude', instanceId: 'ops', displayName: 'Ops', status: 'active', mentionKeys: ['ops', 'claude-ops'] }] },
+      );
+      await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+      sendDraft('hello room');
+      const hint = (await screen.findByText(/No agent was notified/)).closest('.v2-chat__delivery-hint');
+      expect(hint).toHaveTextContent(/@ops\b/);
+      expect(hint).not.toHaveTextContent('@claude-ops');
+    } finally {
+      axios.get.mockImplementation(() => Promise.resolve({ data: {} }));
+    }
+  });
+
   test('stays hidden when every agent in the pod was woken', async () => {
     const sendSpy = jest.fn();
     renderHarness(

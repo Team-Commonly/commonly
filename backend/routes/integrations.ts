@@ -15,7 +15,7 @@ const hostedMcpConnectRoutes = require('./hostedMcpConnect');
 // eslint-disable-next-line global-require
 const Integration = require('../models/Integration');
 // eslint-disable-next-line global-require
-const GithubGigBinding = require('../models/GithubGigBinding');
+const { upsertGithubGigBinding, removeGithubGigBinding } = require('../repositories/githubGigBindingRepository');
 // eslint-disable-next-line global-require
 const DiscordIntegration = require('../models/DiscordIntegration');
 // eslint-disable-next-line global-require
@@ -478,7 +478,7 @@ router.post('/github-app/repositories', writeIntegrationsRateLimit, auth, async 
             },
             $unset: { revokedAt: 1 },
           },
-          { new: true },
+          { returnDocument: 'after' },
         );
         if (taken) {
           await revokeConnectionGrants({ connection: taken, revokedBy: SYSTEM_REVOKER, createdBefore: takenAt });
@@ -575,11 +575,20 @@ router.put('/github-app/:id/gig-pod', writeIntegrationsRateLimit, auth, adminAut
   if (!pod.members?.some((member: unknown) => String(member) === String(req.user?.id))) {
     return res.status(403).json({ message: 'Only pod members can bind GitHub activity' });
   }
-  const binding = await GithubGigBinding.findOneAndUpdate(
-    { installationId: String(integration.installationId || integration.config?.installationId || ''), owner, repo },
-    { $set: { podId: new Types.ObjectId(podId) }, $setOnInsert: { createdBy: new Types.ObjectId(String(req.user?.id)) } },
-    { new: true, upsert: true },
-  );
+  // ADR-034: the binding's store (repositories/githubGigBindingRepository) makes
+  // the same Mongoose upsert in mongo; dual and pg-read also copy it to Postgres.
+  let binding: unknown;
+  try {
+    const installationId = String(integration.installationId || integration.config?.installationId || '');
+    binding = await upsertGithubGigBinding(
+      { installationId, owner, repo },
+      new Types.ObjectId(podId),
+      new Types.ObjectId(String(req.user?.id)),
+    );
+  } catch (error) {
+    logOutboundFailure('Error binding GitHub activity to a pod:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
   return res.json({ binding });
 });
 
@@ -591,7 +600,13 @@ router.delete('/github-app/:id/gig-pod', writeIntegrationsRateLimit, auth, admin
   const owner = String(req.body?.owner || integration.config?.owner || '').toLowerCase();
   const repo = String(req.body?.repo || integration.config?.repo || '').toLowerCase();
   if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) return res.status(400).json({ message: 'Valid owner and repo required' });
-  await GithubGigBinding.deleteOne({ installationId: String(integration.installationId || integration.config?.installationId || ''), owner, repo });
+  try {
+    const installationId = String(integration.installationId || integration.config?.installationId || '');
+    await removeGithubGigBinding({ installationId, owner, repo });
+  } catch (error) {
+    logOutboundFailure('Error unbinding GitHub activity from a pod:', error);
+    return res.status(500).json({ message: 'Server error' });
+  }
   return res.status(204).json({});
 });
 
@@ -1074,7 +1089,7 @@ router.post('/:id/connect-code', writeIntegrationsRateLimit, auth, async (req: A
     const minted = mintConnectCode();
     const updated = await Integration.findByIdAndUpdate(id, {
       $set: { 'config.connectCode': minted.connectCode, 'config.connectCodeExpiresAt': minted.connectCodeExpiresAt },
-    }, { new: true });
+    }, { returnDocument: 'after' });
     // Same gate as above admits the pod's creator: project the echo too (the
     // code itself is not routing state and is what the caller came for).
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
@@ -1117,7 +1132,7 @@ router.delete('/:id/access-token', writeIntegrationsRateLimit, auth, async (req:
     const updated = await Integration.findOneAndUpdate(
       { _id: integrationId, 'config.accessTokenRef': ref ? ref : { $exists: false } },
       { $unset: { 'config.accessTokenRef': 1 }, $set: { 'config.agentAccessEnabled': false } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!updated) return changed();
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
@@ -1357,7 +1372,7 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     }
     // The selector is the canonical ObjectId parsed at the route boundary;
     // the access check above authorises that exact document before this write.
-    const updated = await Integration.findByIdAndUpdate(integrationId, update, { new: true });
+    const updated = await Integration.findByIdAndUpdate(integrationId, update, { returnDocument: 'after' });
     // The write gate is not the read gate: canDeleteIntegration admits the pod
     // creator, so an unprojected echo here would return the routing state the
     // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer).

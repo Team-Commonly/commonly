@@ -98,7 +98,7 @@ describe('needs-you email quota repository (ADR-034 step 2)', () => {
         [{ recipientUserId: id, day: DAY }, { $setOnInsert: { count: 0 } }, { upsert: true }],
       ]);
       expect(findOneAndUpdate).toEqual([
-        [{ recipientUserId: id, day: DAY, count: { $lt: LIMIT } }, { $inc: { count: 1 } }, { new: true }],
+        [{ recipientUserId: id, day: DAY, count: { $lt: LIMIT } }, { $inc: { count: 1 } }, { returnDocument: 'after' }],
       ]);
 
       // Concurrent: any one of the three may be the one that finds the day full.

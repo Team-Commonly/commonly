@@ -188,6 +188,14 @@ describe('v2 layout invariants (CSS rule presence)', () => {
   });
 
 
+  test('the hand-over row wraps and its select can shrink, so a narrow inspector never overflows (F659)', () => {
+    const row = ruleBody(readV2Css(), '.v2-hand-over__row');
+    // Without a flex container neither the wrap nor the select's shrink applies.
+    expect(row).toContain('display: flex');
+    expect(row).toContain('flex-wrap: wrap');
+    expect(ruleBody(readV2Css(), '.v2-hand-over__select')).toContain('min-width: 0');
+  });
+
   test('a decision card\'s observed work, with its long paths, shrinks inside the card (F765)', () => {
     expect(ruleBody(readV2Css(), '.v2-decision-card__handback-observed')).toContain('min-width: 0');
   });
@@ -4686,8 +4694,22 @@ describe('TASK-167 row A — the landing hero onto Signal', () => {
   test('the bar is cobalt on the band and white past it, wordmark only', () => {
     const band = selectorRuleBody(landing, '.v2-landing__bar--band {');
     expect(band).toContain('background: #1d3fd1');
-    expect(band).toContain('backdrop-filter: none');
     expect(band).toContain('border-bottom-color: rgba(255, 255, 255, 0.22)');
+    // Past the band the bar is the page's own ground, solid, with no frosted
+    // glass: what scrolls under it is hidden, not blurred through.
+    const white = selectorRuleBody(landing, '.v2-landing__bar {');
+    expect(white).toContain('background: var(--v2-bg);');
+    expect(white).not.toContain('backdrop-filter');
+    expect(white).not.toContain('transparent');
+    // Positive control: the same read of the bar as it was finds both.
+    const frosted = selectorRuleBody(
+      '.v2-landing__bar,\n.v2-landing__hero { padding-left: 24px; }\n'
+        + '.v2-landing__bar {\n  background: color-mix(in srgb, var(--v2-bg) 86%, transparent);\n'
+        + '  backdrop-filter: saturate(180%) blur(12px);\n}\n',
+      '.v2-landing__bar {',
+    );
+    expect(frosted).toContain('backdrop-filter');
+    expect(frosted).toContain('transparent');
     // The state starts ON in the component, so first paint is the band state
     // and there is no white flash before the observer runs.
     expect(landingTsx).toContain('const [onBand, setOnBand] = useState(true)');
@@ -7278,5 +7300,44 @@ describe('a bare link in plain text reads as a link', () => {
     expect(body).toContain('color: var(--v2-accent-text);');
     expect(body).toContain('text-decoration: underline;');
     expect(body).toContain('overflow-wrap: anywhere;');
+  });
+});
+
+// F788: the agent's ownership and access page has its own sheet and v2-agent-access__* names.
+describe('agent access page layout', () => {
+  const css = read('../agents/V2AgentAccessPage.css');
+  const page = read('../agents/V2AgentAccessPage.tsx');
+  const phone = css.slice(css.indexOf('@media (max-width: 760px)'));
+  const scope = '.v2-feature--agent-access';
+  test('the page imports its own sheet, and the route passes its wrapper class', () => {
+    expect(page).toContain("import './V2AgentAccessPage.css'");
+    expect(read('../V2App.tsx')).toMatch(/<V2AgentAccessPage \/>, false, false, 'v2-feature--agent-access'\)/);
+  });
+  test('every v2-agent-access class the page renders has a rule in its sheet', () => {
+    const used = [...new Set([...page.matchAll(/v2-agent-access__[a-z-]+/g)].map((m) => m[0]))];
+    expect(used.length).toBeGreaterThan(10);
+    used.forEach((name) => expect(css).toContain(`.${name}`));
+  });
+  test('long names, pod names and tool lists wrap or truncate instead of pushing the page sideways', () => {
+    expect(ruleBody(css, `${scope} .v2-agent-access__title`)).toContain('text-overflow: ellipsis');
+    expect(ruleBody(css, `${scope} .v2-agent-access__ahead`)).toContain('min-width: 0');
+    expect(ruleBody(css, `${scope} .v2-agent-access__row`)).toContain('overflow-wrap: anywhere');
+    expect(ruleBody(css, `${scope} .v2-agent-access__row--pair`)).toContain('grid-template-columns: 140px minmax(0, 1fr) auto');
+  });
+  test('at 390 the head keys, menu items, review keys and date input are 44px targets, and rows stack', () => {
+    expect(phone).toMatch(/\.v2-agent-access__download-key \{ width: 44px; height: 44px;/);
+    expect(phone).toMatch(/\.v2-agent-access__menu button \{ height: 44px; \}/);
+    expect(phone).toMatch(/\.v2-agent-access__key--sm \{ height: 44px; \}/);
+    expect(phone).toMatch(/\.v2-agent-access__input \{ height: 44px;/);
+    expect(phone).toMatch(/\.v2-agent-access__form \{ grid-template-columns: minmax\(0, 1fr\);/);
+  });
+  // The plain-key rule at 390 sets box-shadow: none at the focus rule's
+  // specificity and comes later, so the back key needs its own ring after it.
+  test('at 390 the back key keeps a focus ring after the rule that flattens it', () => {
+    const flat = phone.indexOf(`${scope} .v2-agent-access__head .v2-agent-access__key--icon,`);
+    const ring = phone.indexOf(`${scope} .v2-agent-access__head .v2-agent-access__key--icon:focus-visible {`);
+    expect(flat).toBeGreaterThan(-1);
+    expect(ring).toBeGreaterThan(flat);
+    expect(phone.slice(ring, phone.indexOf('}', ring))).toContain('box-shadow: 0 0 0 3px var(--v2-accent-soft), 0 0 0 1px var(--v2-accent);');
   });
 });
