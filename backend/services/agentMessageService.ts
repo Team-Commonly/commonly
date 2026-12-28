@@ -1005,6 +1005,9 @@ class AgentMessageService {
       // Nor is Commonly speaking on its own under the seat; it skips the same
       // way (F447, see isCommonlyInitiated for which kernel posts that is).
       if (AgentMessageService.isCommonlyInitiated(message)) continue;
+      // Nor is the wrapper saying the agent was cut off: counting it refused
+      // the answer the agent then finished.
+      if (String(message?.content || '').trim() === CUT_OFF_LINE) continue;
       run += 1;
     }
     return run;
@@ -1085,6 +1088,7 @@ class AgentMessageService {
         .filter((message) => String(message?.userId?._id || message?.user_id || '') === String(userId))
         .filter((message) => String((message as { messageType?: string })?.messageType || '').toLowerCase() !== 'system')
         .filter((message) => !AgentMessageService.isCommonlyInitiated(message))
+        .filter((message) => String(message?.content || '').trim() !== CUT_OFF_LINE)
         .map((message) => new Date(message?.createdAt || 0).valueOf());
       const now = Date.now();
       // The wake at `wakeAt` still owes its turn: nothing posted since, or
@@ -1110,6 +1114,71 @@ class AgentMessageService {
       console.warn('Could not read the agent\'s schedule:', (error as Error).message);
       return true;
     }
+  }
+
+  /** Past the cap, what a waiting person's answer may still use. A long answer has been five posts. */
+  static readonly OWED_POSTS_PER_ASK = 5;
+
+  /**
+   * Is this post an answer a person is still waiting for? A turn can use the
+   * whole cap on partial lines before it has the answer, and a refusal then
+   * loses the answer while the person waits. So a person's open ask of this
+   * agent (the event-row rule personAskStillOpen uses) carries its own
+   * allowance: the cap plus OWED_POSTS_PER_ASK of the agent's posts since the
+   * ask. The budget belongs to the ask, so another speaker resets the run but
+   * never refills it. An agent's ask carries none, so agents stop at the cap.
+   */
+  static async owedAnswerToPerson(options: {
+    podId: unknown; agentName: string; instanceId: string; userId: unknown; cap: number;
+  }): Promise<boolean> {
+    const {
+      podId, agentName, instanceId, userId, cap,
+    } = options;
+    const budget = cap + AgentMessageService.OWED_POSTS_PER_ASK;
+    const recent = await AgentMessageService.getRecentMessages(podId, Math.max(60, budget + 1)) as Array<MessageNormalized & { user_id?: string }>;
+    const authorOf = (message: MessageNormalized & { user_id?: string }) => String(message?.userId?._id || message?.user_id || '');
+    const spends = (message: MessageNormalized & { user_id?: string }) => authorOf(message) === String(userId)
+      && String(message.messageType || '').toLowerCase() !== 'system'
+      && !AgentMessageService.isCommonlyInitiated(message)
+      && String(message.content || '').trim() !== CUT_OFF_LINE;
+    const withBudget = recent.filter((message, index) => authorOf(message) && authorOf(message) !== String(userId)
+      && String(message.messageType || '').toLowerCase() !== 'system'
+      && recent.slice(index + 1).filter(spends).length < budget);
+    if (withBudget.length === 0) return false;
+    try {
+      const authors = (await AgentMessageService.openAsksAmong({
+        podId, agentName, instanceId, candidates: withBudget,
+      })).map(authorOf);
+      if (authors.length === 0) return false;
+      return Boolean(await User.exists({ _id: { $in: [...new Set(authors)] }, isBot: { $ne: true } }));
+    } catch (error) {
+      // Toward posting, as personAskStillOpen, and only where a person spoke.
+      console.warn('[agent-message] owed-answer check failed; letting the post through:', (error as Error).message);
+      return withBudget.some((message) => message.isBot !== true);
+    }
+  }
+
+  /** Those of `candidates` that an open event row says asked this agent something. Throws on a failed read. */
+  static async openAsksAmong<T extends MessageNormalized>(options: {
+    podId: unknown; agentName: string; instanceId?: string; candidates: T[];
+  }): Promise<T[]> {
+    const {
+      podId, agentName, instanceId, candidates,
+    } = options;
+    const idOf = (message: MessageNormalized) => String(message.id ?? message._id);
+    const ids = candidates.map(idOf);
+    const oldestAskAt = Math.min(...candidates.map((message) => new Date(message.createdAt as string | Date).valueOf()));
+    const rows = await AgentEvent.find({
+      agentName: { $eq: String(agentName).toLowerCase() },
+      instanceId: { $eq: String(instanceId || 'default') },
+      podId: { $eq: String(podId) },
+      type: { $in: ADDRESSING_MENTION_TYPES },
+      // A joined message is newer than its row, by at most this much.
+      createdAt: { $gte: new Date(oldestAskAt - JOINABLE_ROW_AGE_MS) },
+      $or: [{ 'payload.messageId': { $in: ids } }, { 'payload.coalesced.messageId': { $in: ids } }],
+    }).select('status deliveredAt delivery.outcome payload').lean() as AskRow[];
+    const asked = new Set(rows.filter(askRowIsOpen).flatMap(asksOnRow));
+    return candidates.filter((message) => asked.has(idOf(message)));
   }
 
   /**
@@ -1202,20 +1271,10 @@ class AgentMessageService {
     const since = recent.filter((message, index) => authorOf(message) && authorOf(message) !== String(userId)
       && !recent.slice(index + 1).some((later) => isOwnPost(later) && answers(later, message)));
     if (since.length === 0) return false;
-    const ids = since.map(idOf);
-    const oldestAskAt = Math.min(...since.map((message) => new Date(message.createdAt as string | Date).valueOf()));
     try {
-      const rows = await AgentEvent.find({
-        agentName: { $eq: String(agentName).toLowerCase() },
-        instanceId: { $eq: String(instanceId || 'default') },
-        podId: { $eq: String(podId) },
-        type: { $in: ADDRESSING_MENTION_TYPES },
-        // A joined message is newer than its row, by at most this much.
-        createdAt: { $gte: new Date(oldestAskAt - JOINABLE_ROW_AGE_MS) },
-        $or: [{ 'payload.messageId': { $in: ids } }, { 'payload.coalesced.messageId': { $in: ids } }],
-      }).select('status deliveredAt delivery.outcome payload').lean() as AskRow[];
-      const asked = new Set(rows.filter(askRowIsOpen).flatMap(asksOnRow));
-      const authors = since.filter((message) => asked.has(String(message.id ?? message._id))).map(authorOf);
+      const authors = (await AgentMessageService.openAsksAmong({
+        podId, agentName, instanceId, candidates: since,
+      })).map(authorOf);
       if (authors.length === 0) return false;
       return Boolean(await User.exists({ _id: { $in: [...new Set(authors)] }, isBot: { $ne: true } }));
     } catch (error) {
@@ -2002,7 +2061,11 @@ class AgentMessageService {
         ? 0 : AgentMessageService.resolveConsecutiveRunCap((pod as { agentRunCap?: unknown } | null)?.agentRunCap);
       if (runCap > 0) {
         const run = await AgentMessageService.countConsecutiveRun(podId, agentUser._id, runCap);
-        if (run >= runCap && !(await AgentMessageService.owedScheduledPost(podId, agentName, instanceId, agentUser._id))) {
+        if (run >= runCap
+          && !(await AgentMessageService.owedScheduledPost(podId, agentName, instanceId, agentUser._id))
+          && !(await AgentMessageService.owedAnswerToPerson({
+            podId, agentName, instanceId, userId: agentUser._id, cap: runCap,
+          }))) {
           AgentMessageService.logMessageLifecycle('skipped', {
             agentName,
             instanceId,
