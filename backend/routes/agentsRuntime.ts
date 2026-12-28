@@ -49,7 +49,6 @@ const HostedRuntimeMeter = require('../services/hostedRuntimeService');
 const { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } = require('../services/cloudRuntimeOwnership');
 const AgentIdentityService = require('../services/agentIdentityService');
 const AgentMessageService = require('../services/agentMessageService');
-const { recordSummaryCoverage } = require('../services/summaryFreshness');
 const AgentSendFreshness = require('../services/agentSendFreshness');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
 const AgentThreadService = require('../services/agentThreadService');
@@ -3275,16 +3274,6 @@ router.post('/pods/:podId/summaries', phase4RateLimit, agentRuntimeAuth, async (
         eventId: structuredPayload.eventId || undefined,
       },
     });
-
-    // F819: how far commonly-bot has read this pod, kept past the summary's
-    // own garbage collection. A failed write costs one repeat summary.
-    if (persisted?.timeRange?.end && installation.agentName === 'commonly-bot' && source === 'pod') {
-      try {
-        await recordSummaryCoverage(podId, installation.instanceId, persisted.timeRange.end);
-      } catch (coverageError: any) {
-        console.warn('Failed to record summary coverage:', coverageError.message);
-      }
-    }
 
     return res.json({
       success: true,

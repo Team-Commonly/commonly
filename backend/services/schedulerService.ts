@@ -1381,12 +1381,10 @@ class SchedulerService {
   ): Promise<{ enqueued: number }> {
     const { trigger = 'scheduled-hourly', windowMinutes = 60, skipInstallKeys } = options;
 
-    let installations: Array<{ podId: unknown; instanceId?: string; summaryCoveredThrough?: Date }> = (
-      await AgentInstallation.find({
-        agentName: 'commonly-bot',
-        status: 'active',
-      }).select('podId instanceId summaryCoveredThrough').lean()
-    );
+    let installations: Array<{ podId: unknown; instanceId?: string }> = await AgentInstallation.find({
+      agentName: 'commonly-bot',
+      status: 'active',
+    }).select('podId instanceId').lean();
 
     if (skipInstallKeys?.size) {
       const all = installations.length;
@@ -1451,7 +1449,7 @@ class SchedulerService {
 
   // A failed check skips that pod for this hour: an hourly summary can wait,
   // and the next run asks again.
-  static async installsWithNewMessages<T extends { podId: unknown; instanceId?: string; summaryCoveredThrough?: Date }>(
+  static async installsWithNewMessages<T extends { podId: unknown }>(
     installations: T[],
     batchSize: number,
   ): Promise<T[]> {
@@ -1459,7 +1457,7 @@ class SchedulerService {
     const botUserIds = summaryBotUserIds();
     const check = async (installation: T): Promise<'fresh' | 'quiet' | 'failed'> => {
       try {
-        return await hasUnsummarisedMessages(installation, await botUserIds) ? 'fresh' : 'quiet';
+        return await hasUnsummarisedMessages(installation.podId, await botUserIds) ? 'fresh' : 'quiet';
       } catch (error) {
         logOutboundFailure(
           `Summary dispatch: new-message check failed, skipping pod ${String(installation.podId)} this hour:`,

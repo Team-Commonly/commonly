@@ -30,6 +30,10 @@ const { pool } = require('../config/db-pg');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Integration = require('../models/Integration');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const Message = require('../models/Message');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Summary = require('../models/Summary');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { HOSTED_MCP_TYPE, removeConnection, removeGithubAppRepositoryConnection } = require('./connectionRemovalService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endOwnerGrants, revokeConnectionGrants, SYSTEM_REVOKER } = require('./roomGrantService');
@@ -339,6 +343,20 @@ const anonymizeChatAuthor = async (userId: string): Promise<void> => {
   }
 };
 
+// F819: the clean-ups keep each pod's last chat recap, so one naming this
+// person would no longer age out. The recaps of the pods they wrote in go; the
+// next hourly summary reads their messages under the anonymous author.
+const deleteRecapsOfTheirPods = async (userId: string): Promise<void> => {
+  if (await AccountDeletion.exists({ _id: userId, recapsDeletedAt: { $exists: true } })) return;
+  const wrote: unknown[] = pool
+    ? (await pool.query('SELECT DISTINCT pod_id FROM messages WHERE user_id = $1', [userId]))
+      .rows.map((row: { pod_id: string }) => row.pod_id)
+    : await Message.distinct('podId', { userId });
+  const podIds = wrote.map(String).filter((id) => Types.ObjectId.isValid(id));
+  if (podIds.length) await Summary.deleteMany({ type: 'chats', podId: { $in: podIds } });
+  await AccountDeletion.updateOne({ _id: userId }, { $set: { recapsDeletedAt: new Date() } });
+};
+
 const deleteOwnedUploads = async (userId: string): Promise<void> => {
   // New keys carry an ownership namespace. This also finds bytes whose File
   // save failed after put, or whose metadata was removed during a late put.
@@ -480,6 +498,8 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // failed before its pause leaves it for a later round.
         () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId),
+        // After the anonymising, so a recap written next names no one.
+        () => deleteRecapsOfTheirPods(userId),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
         // because without it the next caller is stamped as the agent's owner.
@@ -648,6 +668,12 @@ export const deleteOwnAccount = async (
   await deleteOwnedUploads(userId);
 
   await anonymizeChatAuthor(userId);
+  // A failure here leaves the recaps to the sweep.
+  try {
+    await deleteRecapsOfTheirPods(userId);
+  } catch (error) {
+    console.warn('[account-deletion] pod recaps not deleted yet:', (error as Error)?.name || 'Error');
+  }
   // Their ids on record lines go; the lines stay, so every chain still verifies.
   await deleteOpeningsFor(userId);
   // The privacy policy says deleting the account deletes these.

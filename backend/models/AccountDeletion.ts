@@ -41,6 +41,9 @@ interface IAccountDeletion extends Document {
   memoryCleanAt?: Date;
   // When the memory pass finished, after the pods. Later rounds skip it.
   memoryCheckedAt?: Date;
+  // F819: when the recaps of the pods they wrote in were deleted. Once only, so
+  // a later round never takes a recap written since.
+  recapsDeletedAt?: Date;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -56,6 +59,7 @@ const schema = new Schema<IAccountDeletion>({
   soloPodsDeleted: { type: [String], default: undefined },
   memoryCleanAt: { type: Date },
   memoryCheckedAt: { type: Date },
+  recapsDeletedAt: { type: Date },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
 schema.index({ soloPodsCheckAt: 1, _id: 1 });

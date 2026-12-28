@@ -212,7 +212,6 @@ export interface IAgentInstallationRegistry extends Document {
   podId: Types.ObjectId;
   instanceId: string;
   waitingEmailAt?: Date;
-  summaryCoveredThrough?: Date;
   displayName?: string;
   version: string;
   config?: Map<string, unknown>;
@@ -331,9 +330,6 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // F522: when the owner was last emailed that a person is waiting on this
     // never-connected agent; at most one such email per 24h.
     waitingEmailAt: { type: Date },
-    // F819: on a commonly-bot row, the newest pod message a summary has read
-    // (services/summaryFreshness). Outlives the summary, which is deleted daily.
-    summaryCoveredThrough: { type: Date },
     usage: {
       lastUsedAt: Date,
       totalCalls: { type: Number, default: 0 },

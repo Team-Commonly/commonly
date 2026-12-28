@@ -34,6 +34,7 @@ const AgentMessageService = require('../../services/agentMessageService');
 const PodAssetService = require('../../services/podAssetService');
 const { logOutboundFailure } = require('../../utils/safeErrorLog');
 const scheduler = require('../../services/schedulerService');
+const SummarizerService = require('../../services/summarizerService').constructor;
 
 const SchedulerService = scheduler.constructor;
 const HOUR = 60 * 60 * 1000;
@@ -156,13 +157,53 @@ describe('F819 hourly pod summary dispatch', () => {
     expect(read.mock.calls[0][1].getTime()).toBe(end.getTime() + 1);
   });
 
-  it('stays quiet after the daily garbage collection deletes the summary', async () => {
-    const row = await install();
-    await say(row.podId, ago(40));
-    await AgentInstallation.updateOne({ _id: row._id }, { $set: { summaryCoveredThrough: ago(39) } });
+  describe('the clean-ups', () => {
+    const titles = async (query = {}) => (await Summary.find(query).lean()).map((row) => row.title).sort();
 
-    await SchedulerService.dispatchPodSummaryRequests();
-    expect(AgentEventService.enqueue).not.toHaveBeenCalled();
+    it('keeps a quiet pod its last recap, deletes the older ones, and it stays quiet', async () => {
+      const { podId } = await install();
+      await say(podId, ago(40));
+      await summarise(podId, ago(60), { title: 'older' });
+      await summarise(podId, ago(39), { title: 'last' });
+
+      await SummarizerService.garbageCollectForDigest();
+      expect(await titles()).toEqual(['last']);
+      await SchedulerService.dispatchPodSummaryRequests();
+      expect(AgentEventService.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('cleans the other summary types as before', async () => {
+      const podId = new mongoose.Types.ObjectId();
+      await summarise(podId, ago(30), { title: 'recap' });
+      await summarise(podId, ago(30), { title: 'posts', type: 'posts' });
+      await summarise(undefined, ago(30), { title: 'podless chats' });
+      await summarise(undefined, ago(30), { title: 'digest', type: 'daily-digest' });
+
+      await SummarizerService.garbageCollectForDigest();
+      expect(await titles()).toEqual(['digest', 'recap']);
+    });
+
+    it('keeps the recap past the 30 day clean-up too', async () => {
+      const podId = new mongoose.Types.ObjectId();
+      await summarise(podId, ago(900), { title: 'older' });
+      await summarise(podId, ago(800), { title: 'last' });
+      await summarise(undefined, ago(800), { title: 'old digest', type: 'daily-digest' });
+
+      await SummarizerService.cleanOldSummaries(30);
+      expect(await titles()).toEqual(['last']);
+    });
+
+    it('does not let an empty hour replace the recap or mark messages read', async () => {
+      const { podId } = await install();
+      await summarise(podId, ago(60), { title: 'recap' });
+      await say(podId, ago(50));
+      await summarise(podId, ago(30), { title: 'Quiet Hour', metadata: { totalItems: 0 } });
+
+      await SummarizerService.garbageCollectForDigest();
+      expect(await titles()).toEqual(['recap']);
+      await SchedulerService.dispatchPodSummaryRequests();
+      expect(sentPods()).toEqual([String(podId)]);
+    });
   });
 
   it("ignores another agent's posted summary when deciding what the bot has covered", async () => {
@@ -228,33 +269,22 @@ describe('F819 hourly pod summary dispatch', () => {
     expect(run).toHaveBeenCalledWith({ trigger: 'manual-trigger' });
   });
 
-  describe('what the bot persists', () => {
-    const post = (row, body) => {
-      global.mockRuntimeInstallation = row.toObject();
-      const app = express();
-      app.use(express.json());
-      // eslint-disable-next-line global-require
-      app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
-      return request(app).post(`/api/agents/runtime/pods/${row.podId}/summaries`).send(body);
-    };
-    const stored = async (row) => (await AgentInstallation.findById(row._id).lean()).summaryCoveredThrough;
+  it('reads the covered mark from the timeRange the bot persists', async () => {
+    const row = await install();
+    global.mockRuntimeInstallation = row.toObject();
+    const app = express();
+    app.use(express.json());
+    // eslint-disable-next-line global-require
+    app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    await request(app).post(`/api/agents/runtime/pods/${row.podId}/summaries`)
+      .send({ summary: 's', source: 'pod', timeRange: { start: ago(9), end: ago(2) } })
+      .expect(200);
 
-    it('records how far the summary read, and never moves it back', async () => {
-      const row = await install();
-      const newest = ago(2);
-      const body = (end) => ({
-        summary: 's', source: 'pod', timeRange: { start: ago(9), end },
-      });
-      await post(row, body(newest)).expect(200);
-      expect((await stored(row)).getTime()).toBe(newest.getTime());
-      await post(row, body(ago(6))).expect(200);
-      expect((await stored(row)).getTime()).toBe(newest.getTime());
-    });
-
-    it('records nothing for an integration summary', async () => {
-      const row = await install();
-      await post(row, { summary: 's', source: 'discord' }).expect(200);
-      expect(await stored(row)).toBeUndefined();
-    });
+    await say(row.podId, ago(3));
+    await SchedulerService.dispatchPodSummaryRequests();
+    expect(AgentEventService.enqueue).not.toHaveBeenCalled();
+    await say(row.podId, ago(1));
+    await SchedulerService.dispatchPodSummaryRequests();
+    expect(sentPods()).toEqual([String(row.podId)]);
   });
 });

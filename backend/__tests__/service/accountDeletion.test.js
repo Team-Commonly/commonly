@@ -249,6 +249,39 @@ describe('Self-serve account deletion', () => {
     expect(await File.countDocuments({ uploadedBy: other._id })).toBe(1);
   });
 
+  // F819: a pod's last chat recap outlives the daily clean-up, so it goes here.
+  it('removes the recaps of pods the person wrote in, once, on both delete paths (F819)', async () => {
+    const mongoose = require('mongoose');
+    const Summary = require('../../models/Summary');
+    const admin = await makeUser({ role: 'admin' });
+    const [user, other, stays] = [await makeUser(), await makeUser(), await makeUser()];
+    const [theirs, swept, elsewhere] = [0, 1, 2].map(() => String(new mongoose.Types.ObjectId()));
+    const wrote = (id, podId, author) => mockPg.query(
+      'INSERT INTO messages (id, pod_id, user_id, content) VALUES ($1, $2, $3, $4)',
+      [id, podId, String(author._id), 'hello'],
+    );
+    await wrote('m1', theirs, user);
+    await wrote('m2', swept, other);
+    await wrote('m3', elsewhere, stays);
+    const recap = (podId) => Summary.create({
+      type: 'chats', podId, title: 't', content: 'c', timeRange: { start: new Date(), end: new Date() },
+    });
+    await Promise.all([recap(theirs), recap(swept), recap(elsewhere)]);
+    const has = async (podId) => Boolean(await Summary.exists({ podId }));
+
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect([await has(theirs), await has(swept), await has(elsewhere)]).toEqual([false, true, true]);
+
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect([await has(swept), await has(elsewhere)]).toEqual([false, true]);
+
+    // A recap written afterwards names no one deleted, so later rounds keep it.
+    await recap(theirs);
+    await sweepAccountDeletions();
+    expect(await has(theirs)).toBe(true);
+  });
+
   it('deletes own bytes and legacy uploads, revokes credentials, preserves agents and other users', async () => {
     const deviceToken = 'cm_delete-device';
     const human = await makeUser({ deviceTokens: [{

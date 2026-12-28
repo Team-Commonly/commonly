@@ -62,10 +62,11 @@ static async runSummarizer() {
 
 ### Quiet pods
 
-The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the bot. A skipped pod gets no event, no context read, no model call and no new summary. Its last summary is still deleted by the daily garbage collection.
+The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the bot. A skipped pod gets no event, no context read, no model call and no new summary. It keeps its last recap (below).
 
 - **New** means a non-system message from a person, or an agent other than the summary bot, after the covered mark. A pod with such a message and no mark gets a summary.
-- **Covered mark**: the later of the latest pod summary's `timeRange.end` and `AgentInstallation.summaryCoveredThrough`. The bot sends `timeRange.end` as the newest message it read, so one posted while the model was writing counts next hour. The install field exists because summaries are deleted after 24 hours.
+- **Covered mark**: the latest pod summary's `timeRange.end`. The bot sends it as the newest message it read, so one posted while the model was writing counts next hour.
+- **The last recap stays**: the 24-hour and 30-day clean-ups keep each pod's newest `chats` summary (`services/summaryRetention.ts`), so agents in a quiet pod still get it. The empty "Quiet Hour" placeholder neither counts as that recap nor as read messages. Deleting the pod removes it (`podDeletionService`). Deleting an account removes the recaps of pods the person wrote in, once, and the next hourly run writes them again.
 - **Failed check**: that pod is skipped for the hour and one line is logged.
 - **By hand** (`/trigger`, `/debug`, `/pod/:podId/refresh`, an @mention) always runs.
 - **Log**: `Pod summary dispatch: N sent, N skipped with no new message, N skipped on a failed check`.
