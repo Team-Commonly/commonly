@@ -21,6 +21,7 @@ import { podWriteSurvivesNarrowing } from '../services/outsiderGrantNarrowingRul
 import { installationIdentityFilter } from '../services/agentInstallationIdentity';
 import { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } from '../services/cloudRuntimeOwnership';
 import { classifyRuntimeOutsiderGrantRoute } from '../services/runtimeOutsiderGrantRoutes';
+import { AGENT_MOVED } from '../services/runtimeRevokeReasons';
 
 // eslint-disable-next-line global-require
 const { hash } = require('../utils/secret') as { hash: (value: string) => string };
@@ -74,6 +75,12 @@ export const refuse = (
   tokenHash?: string,
 ): Response => {
   recordAgentAuthRefusal({ reason, route: refusalRoute(req), method: req.method, tokenHash });
+  // F782: a key revoked because its owner moved the agent says so: a code the
+  // CLI stops on, and text for whoever runs the old copy (a CLI's error line
+  // prefers `error`). `message` stays the gate's fixed string.
+  if (reason === 'agent_moved') {
+    return res.status(401).json({ message, code: AGENT_MOVED.code, error: AGENT_MOVED.text });
+  }
   return res.status(401).json({ message });
 };
 

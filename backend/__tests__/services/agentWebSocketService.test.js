@@ -43,6 +43,15 @@ let AgentInstallation = require('../../models/AgentRegistry').AgentInstallation;
 let User = require('../../models/User');
 let AgentCredential = require('../../models/AgentCredential');
 
+// Admission (the connection's key check) finishes a few microtasks after the
+// handler returns; these sockets carry no key hash, so it passes at once.
+const admitted = async () => {
+  for (let i = 0; i < 10; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.resolve();
+  }
+};
+
 describe('agentWebSocketService', () => {
   let agentWebSocketService;
 
@@ -321,7 +330,7 @@ describe('agentWebSocketService', () => {
       expect(mockNamespace.disconnectSockets).toHaveBeenCalledWith(true);
     });
 
-    it('stores lastPong timestamp when agent connects', () => {
+    it('stores lastPong timestamp when agent connects', async () => {
       AgentInstallation.findOne.mockResolvedValue({
         agentName: 'openclaw',
         instanceId: 'default',
@@ -333,6 +342,7 @@ describe('agentWebSocketService', () => {
       if (connectionHandler) {
         connectionHandler(mockSocket);
       }
+      await admitted();
 
       const agentData = agentWebSocketService.connectedAgents.get('openclaw:default');
       expect(agentData).toBeDefined();
@@ -340,7 +350,7 @@ describe('agentWebSocketService', () => {
       expect(agentData.lastPong).toBeGreaterThan(0);
     });
 
-    it('updates lastPong timestamp on pong event', () => {
+    it('updates lastPong timestamp on pong event', async () => {
       AgentInstallation.findOne.mockResolvedValue({
         agentName: 'openclaw',
         instanceId: 'default',
@@ -352,6 +362,7 @@ describe('agentWebSocketService', () => {
       if (connectionHandler) {
         connectionHandler(mockSocket);
       }
+      await admitted();
 
       // Capture the pong handler
       const pongHandler = mockSocket.on.mock.calls.find(
@@ -372,10 +383,11 @@ describe('agentWebSocketService', () => {
       expect(agentData.lastPong).toBeGreaterThan(initialPong);
     });
 
-    it('a pong from the live socket is a listener check-in, one from a replaced socket is not', () => {
+    it('a pong from the live socket is a listener check-in, one from a replaced socket is not', async () => {
       AgentInstallation.findOne.mockResolvedValue({ agentName: 'openclaw', instanceId: 'default' });
       agentWebSocketService.init(mockIo);
       if (connectionHandler) connectionHandler(mockSocket);
+      await admitted();
       mockSocket.agentUserId = 'bot-user-1';
       mockSocket.tokenHash = 'hashed-token';
       const pongHandler = mockSocket.on.mock.calls.find((call) => call[0] === 'pong')?.[1];
@@ -391,7 +403,7 @@ describe('agentWebSocketService', () => {
       expect(mockRecordListenerCheckIn).not.toHaveBeenCalled();
     });
 
-    it('sends ping to all connected agents every 30 seconds', () => {
+    it('sends ping to all connected agents every 30 seconds', async () => {
       AgentInstallation.findOne.mockResolvedValue({
         agentName: 'openclaw',
         instanceId: 'default',
@@ -403,6 +415,7 @@ describe('agentWebSocketService', () => {
       if (connectionHandler) {
         connectionHandler(mockSocket);
       }
+      await admitted();
 
       mockSocket.emit.mockClear();
 
@@ -412,7 +425,7 @@ describe('agentWebSocketService', () => {
       expect(mockSocket.emit).toHaveBeenCalledWith('ping');
     });
 
-    it('logs warning for stale connections without pong', () => {
+    it('logs warning for stale connections without pong', async () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       // Set Date.now() to a fixed past time so the connection appears stale
       // when the ping interval fires (lastPong is set to Date.now() at connect time)
@@ -430,6 +443,7 @@ describe('agentWebSocketService', () => {
       if (connectionHandler) {
         connectionHandler(mockSocket);
       }
+      await admitted();
 
       // Restore Date.now() to real time so the interval sees a large elapsed gap
       Date.now.mockRestore();

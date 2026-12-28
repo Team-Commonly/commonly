@@ -307,6 +307,17 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(others).toContain('padding-bottom: 12px');
   });
 
+  // The line that starts a moved agent on a new computer holds a ~50-character
+  // key or code and a URL with no spaces. Without these two it runs off the
+  // settings column on a phone (F782).
+  test('Agent settings: the moved agent\'s start line wraps inside the column', () => {
+    const surface = read('../agents/v2-agent-settings-surface.css');
+    const command = ruleBody(surface, '.v2-agent-settings-page__command');
+    expect(command).toContain('white-space: pre-wrap');
+    expect(command).toContain('overflow-wrap: anywhere');
+    expect(read('../components/V2AgentMoveSeat.tsx')).toContain('className="v2-agent-settings-page__command"');
+  });
+
   test('Agent settings: hover opens the note only where a pointer hovers, so a second tap can close it', () => {
     const surface = read('../agents/v2-agent-settings-surface.css');
     const hoverOnly = surface.indexOf('@media (hover: hover)');

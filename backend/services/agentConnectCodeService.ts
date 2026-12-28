@@ -36,7 +36,12 @@ const sealAad = (agentUserId: unknown, tokenHash: string): Buffer => Buffer.from
 const TAG_BYTES = 16;
 
 export const mintConnectCode = async (
-  { agentUserId, rawToken }: { agentUserId: unknown; rawToken: string },
+  { agentUserId, rawToken, replacesOnlyBefore = null }: {
+    agentUserId: unknown;
+    rawToken: string;
+    /** F782: replace only a code made before this (a move's claim time). */
+    replacesOnlyBefore?: Date | null;
+  },
 ): Promise<{ code: string; expiresAt: Date }> => {
   const code = `cmc_${crypto.randomBytes(16).toString('base64url')}`;
   const iv = crypto.randomBytes(12);
@@ -47,7 +52,7 @@ export const mintConnectCode = async (
   const now = new Date();
   const expiresAt = new Date(now.getTime() + CONNECT_CODE_TTL_MS);
   // One live code per agent: a new one replaces the older.
-  await codes.replaceForAgent({
+  const stored = await codes.replaceForAgent({
     codeHash: hash(code),
     agentUserId: String(agentUserId),
     tokenHash,
@@ -55,7 +60,10 @@ export const mintConnectCode = async (
     iv: iv.toString('base64'),
     tag: cipher.getAuthTag().toString('base64'),
     expiresAt,
-  }, now);
+  }, now, { replacesOnlyBefore });
+  if (!stored) {
+    throw Object.assign(new Error('A newer connect code is stored for this agent'), { code: 'connect_code_superseded' });
+  }
   return { code, expiresAt };
 };
 

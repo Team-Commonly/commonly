@@ -11,6 +11,7 @@ import { formatDigestFrame } from './digest-frame.js';
 import { EMPTY_OUTPUT } from './claim-outcome.js';
 import { createPollLiveness, formatStall, resolvePollLivenessMs } from './poll-liveness.js';
 import { CLI } from './cli-hint.js';
+import { agentMovedError, isAgentMoved } from './agent-moved.js';
 import { clampHoldToLiveness, longPollWaitMs as defaultLongPollWaitMs, wasHeld } from './long-poll.js';
 
 // Delivery failures that must stop a consumer rather than fall through to the
@@ -18,6 +19,9 @@ import { clampHoldToLiveness, longPollWaitMs as defaultLongPollWaitMs, wasHeld }
 // runner; a missing required nonce means this runner is misconfigured. Neither
 // can become healthy by immediately fetching and retrying more work.
 export const terminalDeliveryAckError = (ackErr, eventId, runner = 'poller') => {
+  // F782: the move can land while a turn runs, so its ack is the first request
+  // to hear it. Stop there, before the next event starts on a revoked key.
+  if (isAgentMoved(ackErr)) return agentMovedError(ackErr);
   if (ackErr?.status === 409 && ackErr?.body?.code === 'stale_delivery') {
     return Object.assign(
       new Error(`Delivery ${eventId} was superseded — stopping ${runner}.`),
@@ -190,6 +194,12 @@ export const startPoller = ({
       consecutiveErrors = 0;
       consecutiveAuthErrors = 0;
     } catch (err) {
+      // F782: the owner moved this agent to another computer; stop now.
+      if (isAgentMoved(err)) {
+        onError?.(agentMovedError(err));
+        running = false;
+        return;
+      }
       if (err?.status === 401 || err?.status === 403) {
         consecutiveAuthErrors += 1;
         if (consecutiveAuthErrors >= MAX_AUTH_ERRORS) {

@@ -58,6 +58,8 @@ const {
   revokeEveryIdentityToken,
   revokeRuntimeTokenEverywhere,
   readRuntimeTokens,
+  refuseWhileMoving,
+  runtimeKeyLive,
   revokeRuntimeTokensRead,
   ROTATION_SUPERSEDED_MESSAGE,
   issueRuntimeTokenForAgent,
@@ -245,6 +247,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       };
       const read = await readRuntimeTokens(owner);
       if (!(await stillAuthorized())) throw new MintAuthorityLost();
+      // F782: a move holding the agent owns the key there now. Refused
+      // before anything is revoked, so a move never hands back a dead key.
+      await refuseWhileMoving(agentUser?._id);
       await recordLegacyKeys(
         agentUser, installation.installedBy || userId,
         installation.agentName || name, normalizedInstanceId,
@@ -283,13 +288,51 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // `--connect` is published, the published CLI would refuse the line, so
     // the page must keep its key lines (F525).
     if (connectCode === true && issued?.token && process.env.BYO_CONNECT_CODE === '1') {
+      let minted: { code: string; expiresAt: Date } | null = null;
       try {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { mintConnectCode } = require('../../services/agentConnectCodeService');
-        const minted = await mintConnectCode({ agentUserId: agentUser._id, rawToken: issued.token });
-        return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
+        // F782: only a code made before this key. A move that claims after
+        // this mint's last look ends this key and stores its own code, later
+        // than the key; a page that stalled until then must not replace it.
+        // It falls to the catch below.
+        minted = await mintConnectCode({
+          agentUserId: agentUser._id, rawToken: issued.token, replacesOnlyBefore: issued.createdAt,
+        });
       } catch (error) {
         console.warn('Connect code mint failed:', (error as { code?: string; message?: string }).code || (error as Error).message);
+      }
+      // F782: the page gets the key, or its code, only for a key that still
+      // works, read after the code write whether it stored or not. A move can
+      // end the key before the write (a superseded code), or after the mint
+      // with no code of its own to block the write. A read that fails to
+      // answer confirms nothing. Either way the page is told to try again and
+      // gets neither: the code this request stored is removed by its own
+      // hash, and a key the read couldn't judge is ended, so the retry mints
+      // rather than finding "a key exists". A failed code store for a key
+      // confirmed live still gets the key lines.
+      const keyHash = createHash('sha256').update(issued.token).digest('hex');
+      const live = await runtimeKeyLive(keyHash).catch((error: Error) => {
+        console.warn('Key liveness read failed:', error.message);
+        return null;
+      });
+      if (live !== true) {
+        if (minted) {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const codes = require('../../repositories/agentConnectCodeRepository');
+          await Promise.resolve(codes.remove(createHash('sha256').update(minted.code).digest('hex')))
+            .catch((undo: Error) => console.warn('Removing an unreturned connect code failed:', undo.message));
+        }
+        if (live === null) {
+          await Promise.resolve(revokeRuntimeTokenEverywhere(keyHash))
+            .catch((undo: Error) => console.warn('Ending an unreturned runtime key failed:', undo.message));
+        }
+        return res.status(409).json({
+          code: 'agent_moving', error: 'This agent is being moved to another computer. Try again in a minute.',
+        });
+      }
+      if (minted) {
+        return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       }
     }
     return res.json(issued);
@@ -299,6 +342,16 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     }
     if ((error as { code?: string })?.code === 'mint_authority_lost') {
       return res.status(409).json({ code: 'mint_authority_lost', error: (error as Error).message });
+    }
+    // F782: a move holds the agent, so no key is made now. Nothing was
+    // written; the page can ask again once the move is done.
+    if ((error as { code?: string })?.code === 'agent_moving') {
+      return res.status(409).json({ code: 'agent_moving', error: (error as Error).message });
+    }
+    // F782: the key read for the "existing" answer ended under this request,
+    // and no move holds the agent. Nothing was written; a retry reads anew.
+    if ((error as { code?: string })?.code === 'token_changed') {
+      return res.status(409).json({ code: 'token_changed', error: (error as Error).message });
     }
     console.error('Error issuing agent runtime token:', error);
     return res.status(500).json({ error: 'Failed to issue runtime token' });

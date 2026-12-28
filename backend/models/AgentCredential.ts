@@ -9,6 +9,7 @@
 // untouched. New mints dual-write here; nothing migrates destructively.
 import mongoose, { Document, Schema, Types } from 'mongoose';
 import { DAEMON_REVOKED_REASONS, DaemonRevokedReason, isDaemonRevokedReason } from '../services/daemonRevokeReasons';
+import { RUNTIME_REVOKED_REASONS, RuntimeRevokedReason } from '../services/runtimeRevokeReasons';
 
 export type AgentCredentialKind = 'runtime' | 'daemon';
 export type AgentCredentialStatus = 'active' | 'revoked';
@@ -37,11 +38,12 @@ export interface IAgentCredential extends Document {
   // this, so a supervisor that never stops renewing still dies at 24h.
   maxExpiresAt?: Date | null;
   revokedAt?: Date | null;
-  // F641: why an operator revoked this DAEMON key, when the revoke said.
-  // Written on daemon keys only (never on the runtime children a cascade
-  // revokes). The daemon's 401 and the app turn it into text for the person;
-  // null means no reason given.
-  revokedReason?: DaemonRevokedReason | null;
+  // Why this key was revoked, when the revoke said; null means no reason.
+  // F641: on a DAEMON key, why an operator revoked it (never written on the
+  // runtime children a cascade revokes). F782: on a RUNTIME key,
+  // `agent_moved` when its agent was moved to another seat. The daemon's 401,
+  // the runtime auth and the app turn it into text for the person.
+  revokedReason?: DaemonRevokedReason | RuntimeRevokedReason | null;
   // F731: on a public seat's child for a turn its owner didn't wake, the
   // events that woke the turn, as the supervisor named them at the mint. A
   // hand-back plan on that turn may cite only a message among them.
@@ -63,7 +65,7 @@ const AgentCredentialSchema = new Schema<IAgentCredential>(
     expiresAt: { type: Date, default: null },
     maxExpiresAt: { type: Date, default: null },
     revokedAt: { type: Date, default: null },
-    revokedReason: { type: String, enum: [...DAEMON_REVOKED_REASONS, null], default: null },
+    revokedReason: { type: String, enum: [...DAEMON_REVOKED_REASONS, ...RUNTIME_REVOKED_REASONS, null], default: null },
     turnEventIds: { type: [String], default: undefined },
   },
   { timestamps: true, collection: 'agentcredentials' },

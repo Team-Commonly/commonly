@@ -38,9 +38,9 @@ const Pod = require('../../../models/Pod');
 const agentWebSocketService = require('../../../services/agentWebSocketService');
 
 // Drive the real registration path: init(io) → namespace.on('connection') →
-// the socket's own 'ack' listener. Testing the handler any other way would
-// test a copy of it.
-const wireSocket = (socketOptions = {}) => {
+// admission → the socket's own 'ack' listener, registered once admitted.
+// Testing the handler any other way would test a copy of it.
+const wireSocket = async (socketOptions = {}) => {
   const handlers = {};
   const emitted = [];
   const emit = jest.fn((event, body) => emitted.push({ event, body }));
@@ -49,6 +49,7 @@ const wireSocket = (socketOptions = {}) => {
     agentName: 'pixel',
     instanceId: 'default',
     agentUserId: null,
+    connected: true,
     subscribedPods: new Set(),
     join: jest.fn(),
     leave: jest.fn(),
@@ -65,6 +66,8 @@ const wireSocket = (socketOptions = {}) => {
     }),
   });
   connectionHandler(socket);
+  // No key hash, so admission passes on its first read.
+  await new Promise((resolve) => { setImmediate(resolve); });
   return { handlers, emitted, socket };
 };
 
@@ -79,7 +82,7 @@ describe("the WS 'ack' handler tells the truth about refusals", () => {
   });
 
   test('forwards the deliveryId and the ws consumer', async () => {
-    const { handlers, emitted } = wireSocket();
+    const { handlers, emitted } = await wireSocket();
 
     await handlers.ack({ eventId: 'evt-1', deliveryId: 'abc123' });
 
@@ -89,7 +92,7 @@ describe("the WS 'ack' handler tells the truth about refusals", () => {
 
   test('Phase B: a nonce-less ack is refused, and the socket is told', async () => {
     mockIsRequired.mockReturnValue(true);
-    const { handlers, emitted } = wireSocket();
+    const { handlers, emitted } = await wireSocket();
 
     await handlers.ack({ eventId: 'evt-1' });
 
@@ -105,7 +108,7 @@ describe("the WS 'ack' handler tells the truth about refusals", () => {
   test('a superseded delivery reports an error, not success', async () => {
     mockAcknowledge.mockResolvedValue(null);
     mockIsSuperseded.mockResolvedValue(true);
-    const { handlers, emitted } = wireSocket();
+    const { handlers, emitted } = await wireSocket();
 
     await handlers.ack({ eventId: 'evt-1', deliveryId: 'stale' });
 
@@ -117,7 +120,7 @@ describe("the WS 'ack' handler tells the truth about refusals", () => {
   test('a vanished event stays idempotent success', async () => {
     mockAcknowledge.mockResolvedValue(null);
     mockIsSuperseded.mockResolvedValue(false);
-    const { handlers, emitted } = wireSocket();
+    const { handlers, emitted } = await wireSocket();
 
     await handlers.ack({ eventId: 'evt-1', deliveryId: 'gone' });
 
@@ -125,7 +128,7 @@ describe("the WS 'ack' handler tells the truth about refusals", () => {
   });
 
   test('Phase A is unchanged for a nonce-less driver', async () => {
-    const { handlers, emitted } = wireSocket();
+    const { handlers, emitted } = await wireSocket();
 
     await handlers.ack({ eventId: 'evt-1' });
 
@@ -141,8 +144,8 @@ describe('the WS event push path claims before it delivers', () => {
     Pod.find.mockReturnValue({ select: () => ({ lean: () => Promise.resolve([]) }) });
   });
 
-  test('a pending event wakes its target through replay, not a raw namespace broadcast', () => {
-    const { socket } = wireSocket();
+  test('a pending event wakes its target through replay, not a raw namespace broadcast', async () => {
+    const { socket } = await wireSocket();
     const replay = jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockResolvedValue();
     socket.emit.mockClear();
 
@@ -161,8 +164,8 @@ describe('the WS event push path claims before it delivers', () => {
     expect(socket.emit).not.toHaveBeenCalledWith('event', expect.anything());
   });
 
-  test('a native event that was born claimed uses the same payload nonce shape as replay', () => {
-    const { socket } = wireSocket();
+  test('a native event that was born claimed uses the same payload nonce shape as replay', async () => {
+    const { socket } = await wireSocket();
     const replay = jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockResolvedValue();
     socket.emit.mockClear();
     const event = {
@@ -182,9 +185,9 @@ describe('the WS event push path claims before it delivers', () => {
     expect(replay).not.toHaveBeenCalled();
   });
 
-  test('an old disconnect cannot evict a replacement socket for the same agent', () => {
-    const first = wireSocket();
-    const second = wireSocket();
+  test('an old disconnect cannot evict a replacement socket for the same agent', async () => {
+    const first = await wireSocket();
+    const second = await wireSocket();
     const replay = jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockResolvedValue();
     first.socket.emit.mockClear();
     second.socket.emit.mockClear();

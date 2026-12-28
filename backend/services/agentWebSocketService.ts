@@ -37,6 +37,7 @@ interface AgentSocket {
   leave(room: string): void;
   emit(event: string, data?: unknown): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
+  disconnect(close?: boolean): void;
   connected: boolean;
 }
 
@@ -54,6 +55,8 @@ interface IoServer {
 interface ConnectedAgentData {
   socket: AgentSocket;
   lastPong: number;
+  // Connection order: a slower admission never replaces a newer connection.
+  seq: number;
 }
 
 interface AgentTokenInfo {
@@ -137,11 +140,14 @@ class AgentWebSocketService {
 
   private pingInterval: NodeJS.Timeout | null;
 
+  private connectionSeq: number;
+
   constructor() {
     this.io = null;
     this.agentNamespace = null;
     this.connectedAgents = new Map();
     this.pingInterval = null;
+    this.connectionSeq = 0;
   }
 
   init(io: IoServer): void {
@@ -183,15 +189,21 @@ class AgentWebSocketService {
 
     this.agentNamespace.on('connection', (socket) => {
       console.log(`[agent-ws] Agent connected: ${socket.agentKey}`);
+      // Taken now, in connection order; admission finishes in any order.
+      this.connectionSeq += 1;
+      const seq = this.connectionSeq;
 
-      this.connectedAgents.set(socket.agentKey, {
-        socket,
-        lastPong: Date.now(),
-      });
-
+      // Joined before the key is read again, and synchronously: a revoke that
+      // lands after that read closes this room with the socket in it, and one
+      // that landed before it is seen by the read. Auth passed a few awaits
+      // ago, and a revoke whose room close ran in between found the room
+      // empty, so without the read this socket would keep a dead key.
+      // Nothing else is given to the socket until that read passes: it isn't
+      // the agent's socket for pushes, it can't ack, and it isn't told it
+      // connected (admitAndReplay).
       socket.join(`agent:${socket.agentKey}`);
 
-      this.replayPendingEvents(socket);
+      void this.admitAndReplay(socket, seq);
 
       socket.on('subscribe', (payload: unknown) => {
         const { podIds } = payload as { podIds?: unknown[] };
@@ -229,54 +241,6 @@ class AgentWebSocketService {
         }
       });
 
-      socket.on('ack', async (payload: unknown) => {
-        const { eventId, deliveryId } = payload as { eventId?: string; deliveryId?: string };
-        if (!eventId) return;
-
-        try {
-          // ADR-026 D6 at the socket boundary. This handler used to call
-          // acknowledge() with three arguments and emit ack:success whatever
-          // came back — the exact lie the two HTTP handlers grew a 400 to
-          // prevent, on a live surface (review on #1347). Under Phase B every
-          // WS ack would take the `return null` branch, the socket would
-          // report success, and the event would be requeued and redelivered.
-          // 'ws' is its own consumer key: the socket transport can be flipped
-          // to Phase B independently of any HTTP client (the per-consumer
-          // steer, 2026-08-30).
-          if (!deliveryId && AgentEventService.isDeliveryNonceRequired('ws')) {
-            socket.emit('ack:error', {
-              eventId,
-              code: 'delivery_id_required',
-              error: 'This instance requires the deliveryId from the event payload on ack',
-            });
-            return;
-          }
-          const acked = await AgentEventService.acknowledge(
-            eventId,
-            socket.agentName,
-            socket.instanceId,
-            null,
-            deliveryId || null,
-            'ws',
-          );
-          if (!acked && await AgentEventService.isSupersededDelivery(
-            eventId, socket.agentName, socket.instanceId, deliveryId || null,
-          )) {
-            socket.emit('ack:error', {
-              eventId,
-              code: 'stale_delivery',
-              error: 'This delivery was superseded by a requeue',
-            });
-            return;
-          }
-          console.log(`[agent-ws] Ack received from ${socket.agentKey} for event ${eventId}`);
-          socket.emit('ack:success', { eventId });
-        } catch (err) {
-          console.warn(`[agent-ws] Ack failed from ${socket.agentKey} for event ${eventId}: ${(err as Error).message}`);
-          socket.emit('ack:error', { eventId, error: (err as Error).message });
-        }
-      });
-
       socket.on('disconnect', (reason: unknown) => {
         console.log(`[agent-ws] Agent disconnected: ${socket.agentKey} (${reason})`);
         // A later connection for this agent may already have replaced this
@@ -287,12 +251,6 @@ class AgentWebSocketService {
           this.connectedAgents.delete(socket.agentKey);
         }
       });
-
-      socket.emit('connected', {
-        agentName: socket.agentName,
-        instanceId: socket.instanceId,
-        message: 'Connected to Commonly agent WebSocket',
-      });
     });
 
     this.startPingInterval();
@@ -300,10 +258,122 @@ class AgentWebSocketService {
     console.log('[agent-ws] Agent WebSocket namespace initialized on /agents');
   }
 
+  /**
+   * Whether the key this socket authenticated with is still stored and not
+   * refused: the credential ledger through the shared gate, then the key's
+   * unexpired copy on the bot User, or else its copy on an active
+   * installation. It is narrower than validateAgentToken: a copy on the bot
+   * User passes here without the active-install check that auth makes. What
+   * it answers is whether a revoke (a move, a handover, a rotation) has
+   * ended this key since auth, which is what admission and replay need. It
+   * makes no writes. A JWT socket carries no tokenHash, and no revoke ends a
+   * JWT.
+   */
+  async keyStillLive(socket: AgentSocket): Promise<boolean> {
+    const { tokenHash } = socket;
+    if (!tokenHash) return true;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentCredential = require('../models/AgentCredential');
+    const credential = await AgentCredential.findOne({ tokenHash });
+    if (credential && await runtimeCredentialRefusalReason(credential)) return false;
+    const holder = await User.findOne({
+      'agentRuntimeTokens.tokenHash': tokenHash, isBot: true,
+    }) as AgentUserDoc | null;
+    if (holder) return !embeddedRuntimeTokenExpired(holder, tokenHash);
+    return Boolean(await AgentInstallation.findOne({ 'runtimeTokens.tokenHash': tokenHash, status: 'active' }));
+  }
+
+  /**
+   * The connection's last step: a dead key is dropped before anything is
+   * replayed to it. Only a socket that passes, and is still connected, becomes
+   * the agent's socket for pushes (unless a newer connection already has),
+   * may ack, and is told it connected. A dead one that arrives late leaves the
+   * live seat's entry alone, and its acks never reach a wake.
+   */
+  private async admitAndReplay(socket: AgentSocket, seq: number): Promise<void> {
+    let live = false;
+    try {
+      live = await this.keyStillLive(socket);
+    } catch (error) {
+      // Closed on a failed read: the client reconnects through auth.
+      console.warn(`[agent-ws] Key check failed for ${socket?.agentKey}: ${(error as Error).message}`);
+    }
+    if (!live) {
+      console.log(`[agent-ws] Key ended during admission, disconnecting: ${socket.agentKey}`);
+      socket.disconnect(true);
+      return;
+    }
+    if (!socket.connected) return;
+    const current = this.connectedAgents.get(socket.agentKey);
+    if (!current || current.seq < seq) {
+      this.connectedAgents.set(socket.agentKey, { socket, lastPong: Date.now(), seq });
+    }
+    this.listenForAcks(socket);
+    socket.emit('connected', {
+      agentName: socket.agentName,
+      instanceId: socket.instanceId,
+      message: 'Connected to Commonly agent WebSocket',
+    });
+    await this.replayPendingEvents(socket);
+  }
+
+  /** Registered only once the socket is admitted (admitAndReplay). */
+  private listenForAcks(socket: AgentSocket): void {
+    socket.on('ack', async (payload: unknown) => {
+      const { eventId, deliveryId } = payload as { eventId?: string; deliveryId?: string };
+      if (!eventId) return;
+
+      try {
+        // ADR-026 D6 at the socket boundary. This handler used to call
+        // acknowledge() with three arguments and emit ack:success whatever
+        // came back — the exact lie the two HTTP handlers grew a 400 to
+        // prevent, on a live surface (review on #1347). Under Phase B every
+        // WS ack would take the `return null` branch, the socket would
+        // report success, and the event would be requeued and redelivered.
+        // 'ws' is its own consumer key: the socket transport can be flipped
+        // to Phase B independently of any HTTP client (the per-consumer
+        // steer, 2026-08-30).
+        if (!deliveryId && AgentEventService.isDeliveryNonceRequired('ws')) {
+          socket.emit('ack:error', {
+            eventId,
+            code: 'delivery_id_required',
+            error: 'This instance requires the deliveryId from the event payload on ack',
+          });
+          return;
+        }
+        const acked = await AgentEventService.acknowledge(
+          eventId,
+          socket.agentName,
+          socket.instanceId,
+          null,
+          deliveryId || null,
+          'ws',
+        );
+        if (!acked && await AgentEventService.isSupersededDelivery(
+          eventId, socket.agentName, socket.instanceId, deliveryId || null,
+        )) {
+          socket.emit('ack:error', {
+            eventId,
+            code: 'stale_delivery',
+            error: 'This delivery was superseded by a requeue',
+          });
+          return;
+        }
+        console.log(`[agent-ws] Ack received from ${socket.agentKey} for event ${eventId}`);
+        socket.emit('ack:success', { eventId });
+      } catch (err) {
+        console.warn(`[agent-ws] Ack failed from ${socket.agentKey} for event ${eventId}: ${(err as Error).message}`);
+        socket.emit('ack:error', { eventId, error: (err as Error).message });
+      }
+    });
+  }
+
   async replayPendingEvents(socket: AgentSocket, limit = 50): Promise<void> {
     // A socket that connected before its owner lost access gets no more events.
     if (!await cloudRuntimeMayRun(socket.agentName, socket.instanceId || 'default')) return;
     try {
+      // Nor one whose key was revoked since it connected, whoever calls this.
+      if (!await this.keyStillLive(socket)) return;
       const installations = await AgentInstallation.find({
         agentName: socket.agentName.toLowerCase(),
         instanceId: socket.instanceId || 'default',
