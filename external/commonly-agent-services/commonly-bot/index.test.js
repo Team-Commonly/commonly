@@ -18,12 +18,13 @@ const fakeClient = (reply) => ({
   },
 });
 
-const runSummaryRequest = async (reply) => {
+const runSummaryRequest = async (reply, { rows = messages, urls = [] } = {}) => {
   const originalFetch = global.fetch;
   const writes = [];
   global.fetch = async (url, options = {}) => {
-    if (url.endsWith('/messages?limit=30')) return { ok: true, json: async () => ({ messages }) };
-    if (url.endsWith('/context')) return { ok: true, json: async () => ({ pod: { name: 'Sharpen' } }) };
+    urls.push(url);
+    if (url.endsWith('/messages?limit=30')) return { ok: true, json: async () => ({ messages: rows }) };
+    if (url.endsWith('/context?skillMode=none')) return { ok: true, json: async () => ({ pod: { name: 'Sharpen' } }) };
     if (url.endsWith('/summaries')) {
       writes.push({ url, body: JSON.parse(options.body) });
       return { ok: true, json: async () => ({}) };
@@ -68,6 +69,33 @@ test('summary.request persists a complete LLM summary before acknowledging', asy
   assert.equal(writes[0].body.summary, 'The deploy fix landed.\n\nHighlights:\n\n- Token blocker remains');
   assert.equal(writes[0].body.eventId, 'event-1');
   assert.ok(writes[1].url.endsWith('/events/event-1/ack'));
+});
+
+test('F819: both pod-context reads ask with skillMode=none', async () => {
+  const urls = [];
+  await runSummaryRequest('{"summary":"Done"}', { urls });
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    urls.push(url);
+    return { ok: true, json: async () => (url.includes('category=Social') ? [] : {}) };
+  };
+  try {
+    await handleEvent({ runtimeToken: 'test-token' }, { _id: 'curate-1', type: 'curate', podId: 'pod-1' });
+  } finally {
+    global.fetch = originalFetch;
+  }
+  const contextReads = urls.filter((url) => url.includes('/context'));
+  assert.equal(contextReads.length, 2);
+  contextReads.forEach((url) => assert.ok(url.endsWith('/pods/pod-1/context?skillMode=none'), url));
+});
+
+test('F819: a summary covers up to the newest message it read, not the time it was saved', async () => {
+  const rows = [
+    { username: 'Sam', content: 'First.', createdAt: '2026-01-01T10:00:00.000Z' },
+    { username: 'Rivet', content: 'Second.', createdAt: '2026-01-01T11:30:00.000Z' },
+  ];
+  const writes = await runSummaryRequest('{"summary":"Done"}', { rows });
+  assert.deepEqual(writes[0].body.timeRange, { start: rows[0].createdAt, end: rows[1].createdAt });
 });
 
 test('summary.request stores recovered prose when the model reply ends mid-envelope', async () => {
@@ -166,7 +194,7 @@ for (const [mode, reason] of [
       global.fetch = async (url, options = {}) => {
         calls.push({ url, body: options.body && JSON.parse(options.body) });
         let data = {};
-        if (url.endsWith('/context')) data = { pod: { name: 'Testing' } };
+        if (url.endsWith('/context?skillMode=none')) data = { pod: { name: 'Testing' } };
         else if (url.endsWith('/api/posts?category=Social')) data = [{ content: 'Testing deploy finished', source: { provider: 'x' } }];
         else if (url.endsWith('/social-policy')) data = { policy: { socialMode: 'rewrite' } };
         else if (url.endsWith('/v1/chat/completions')) {

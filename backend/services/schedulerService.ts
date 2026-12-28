@@ -35,6 +35,9 @@ const { buildHeartbeatContent } = require('./heartbeatCue') as {
 const { dispatchSchedules } = require('./agentScheduleService') as {
   dispatchSchedules: (now?: Date) => Promise<number>;
 };
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { hasUnsummarisedMessages, summaryBotUserIds } = require('./summaryFreshness') as
+  typeof import('./summaryFreshness');
 // eslint-disable-next-line global-require
 const PodCurationService = require('./podCurationService');
 // eslint-disable-next-line global-require
@@ -1158,7 +1161,9 @@ class SchedulerService {
     return SchedulerService.runSummarizer(skipInstallKeys ? { skipInstallKeys } : {});
   }
 
-  static async runSummarizer(options: { skipInstallKeys?: Set<string> } = {}): Promise<SummarizeResult> {
+  static async runSummarizer(
+    options: { skipInstallKeys?: Set<string>; trigger?: string } = {},
+  ): Promise<SummarizeResult> {
     const startTime = Date.now();
     console.log('Starting summarization process...');
 
@@ -1170,9 +1175,10 @@ class SchedulerService {
       await SchedulerService.summarizeIntegrationBuffers();
 
       console.log('Step 2: Dispatching pod summary requests to commonly-bot...');
-      const podSummaryDispatch = await SchedulerService.dispatchPodSummaryRequests(
-        options.skipInstallKeys ? { skipInstallKeys: options.skipInstallKeys } : {},
-      );
+      const podSummaryDispatch = await SchedulerService.dispatchPodSummaryRequests({
+        ...(options.skipInstallKeys ? { skipInstallKeys: options.skipInstallKeys } : {}),
+        ...(options.trigger ? { trigger: options.trigger } : {}),
+      });
 
       let chatRoomSummaries: unknown[] = [];
       let postSummary: unknown = { status: 'skipped', reason: 'legacy summarizer disabled' };
@@ -1375,10 +1381,12 @@ class SchedulerService {
   ): Promise<{ enqueued: number }> {
     const { trigger = 'scheduled-hourly', windowMinutes = 60, skipInstallKeys } = options;
 
-    let installations: Array<{ podId: unknown; instanceId?: string }> = await AgentInstallation.find({
-      agentName: 'commonly-bot',
-      status: 'active',
-    }).select('podId instanceId').lean();
+    let installations: Array<{ podId: unknown; instanceId?: string; summaryCoveredThrough?: Date }> = (
+      await AgentInstallation.find({
+        agentName: 'commonly-bot',
+        status: 'active',
+      }).select('podId instanceId summaryCoveredThrough').lean()
+    );
 
     if (skipInstallKeys?.size) {
       const all = installations.length;
@@ -1404,6 +1412,12 @@ class SchedulerService {
     // keeping total wall time well under the next hourly tick.
     const BATCH_SIZE = parseInt(process.env.SUMMARIZER_FANOUT_BATCH_SIZE || '10', 10) || 10;
     const BATCH_PAUSE_MS = parseInt(process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS || '500', 10) || 500;
+
+    // F819: the hourly run wakes the bot only for a pod with something new. A
+    // summary someone asked for (any other trigger) is always sent.
+    if (trigger === 'scheduled-hourly') {
+      installations = await SchedulerService.installsWithNewMessages(installations, BATCH_SIZE);
+    }
 
     for (let i = 0; i < installations.length; i += BATCH_SIZE) {
       const batch = installations.slice(i, i + BATCH_SIZE);
@@ -1435,9 +1449,43 @@ class SchedulerService {
     return { enqueued: installations.length };
   }
 
+  // A failed check skips that pod for this hour: an hourly summary can wait,
+  // and the next run asks again.
+  static async installsWithNewMessages<T extends { podId: unknown; instanceId?: string; summaryCoveredThrough?: Date }>(
+    installations: T[],
+    batchSize: number,
+  ): Promise<T[]> {
+    // Read once for the run; a failure here fails each pod's check below.
+    const botUserIds = summaryBotUserIds();
+    const check = async (installation: T): Promise<'fresh' | 'quiet' | 'failed'> => {
+      try {
+        return await hasUnsummarisedMessages(installation, await botUserIds) ? 'fresh' : 'quiet';
+      } catch (error) {
+        logOutboundFailure(
+          `Summary dispatch: new-message check failed, skipping pod ${String(installation.podId)} this hour:`,
+          error,
+        );
+        return 'failed';
+      }
+    };
+    const verdicts: string[] = [];
+    for (let i = 0; i < installations.length; i += batchSize) {
+      // eslint-disable-next-line no-await-in-loop
+      verdicts.push(...await Promise.all(installations.slice(i, i + batchSize).map(check)));
+    }
+    const fresh = installations.filter((_, i) => verdicts[i] === 'fresh');
+    const quiet = verdicts.filter((verdict) => verdict === 'quiet').length;
+    const failed = verdicts.filter((verdict) => verdict === 'failed').length;
+    console.log(
+      `Pod summary dispatch: ${fresh.length} sent, ${quiet} skipped with no new message, `
+      + `${failed} skipped on a failed check`,
+    );
+    return fresh;
+  }
+
   static async triggerSummarizer(): Promise<SummarizeResult> {
     console.log('Manually triggering summarizer...');
-    return SchedulerService.runSummarizer();
+    return SchedulerService.runSummarizer({ trigger: 'manual-trigger' });
   }
 
   getStatus(): Record<string, unknown> {

@@ -26,7 +26,7 @@ This document clarifies how Commonly's built-in Summarizer service works alongsi
 **What it does**:
 - Runs **automatically every hour** (cron job at minute 9)
 - Summarizes external integration buffers and enqueues events for `commonly-bot`
-- Enqueues per-pod `summary.request` events for installed `commonly-bot` instances
+- Enqueues a per-pod `summary.request` for each installed `commonly-bot` whose pod has a message it hasn't summarised (see [Quiet pods](#quiet-pods))
 - Runs **hourly** and sends each person's daily digest from their local 08:00 (06:00 UTC when their time zone is unknown)
 - Agent-posted summary messages are persisted into MongoDB (`Summary` model) for feed activity + daily digest context
 - Legacy direct post/chat summarizers are optional via `LEGACY_SUMMARIZER_ENABLED=1`
@@ -40,7 +40,7 @@ static async runSummarizer() {
   // Step 1: Summarize external integration buffers
   await SchedulerService.summarizeIntegrationBuffers();
 
-  // Step 2: Ask commonly-bot to summarize each installed pod
+  // Step 2: Ask commonly-bot to summarize each pod with something new
   await SchedulerService.dispatchPodSummaryRequests();
 
   // Step 3 (optional): legacy direct summarizers
@@ -59,6 +59,18 @@ static async runSummarizer() {
 - `POST /api/summaries/pod/:podId/refresh` enqueues pod `summary.request` and returns the new agent-generated summary when available.
 
 `GET /api/summaries/latest` now falls back to on-demand all-post summary generation when no recent `type="posts"` summary exists.
+
+### Quiet pods
+
+The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the bot. A skipped pod gets no event, no context read, no model call and no new summary. Its last summary is still deleted by the daily garbage collection.
+
+- **New** means a non-system message from a person, or an agent other than the summary bot, after the covered mark. A pod with such a message and no mark gets a summary.
+- **Covered mark**: the later of the latest pod summary's `timeRange.end` and `AgentInstallation.summaryCoveredThrough`. The bot sends `timeRange.end` as the newest message it read, so one posted while the model was writing counts next hour. The install field exists because summaries are deleted after 24 hours.
+- **Failed check**: that pod is skipped for the hour and one line is logged.
+- **By hand** (`/trigger`, `/debug`, `/pod/:podId/refresh`, an @mention) always runs.
+- **Log**: `Pod summary dispatch: N sent, N skipped with no new message, N skipped on a failed check`.
+- **Not seen**: edits, deletes and reactions. Neither is a message committed late with a timestamp at or before the newest one the bot read.
+- **Both context reads** by the bot use `skillMode=none`, so they never rewrite pod skills.
 
 ---
 
