@@ -23,13 +23,14 @@ const finishing = (task) => `How to finish:
 - Only what is on main counts.
 - You can ask the person who requested this with: ask-owner "your question". The answer takes about 5 minutes.`;
 
-// seat is this agent's place, 0 or 1, among `agents` agents.
-export function promptFor({ task, upstream, arm, seat }) {
+// seat is the agent's place, 0 or 1. layerBrief is what the arm's layer adds.
+export function promptFor({ task, upstream, arm, seat, layerBrief }) {
   return [
     originalRequest(task, upstream),
     ...task.added_sentences,
     ...(arm.agents === 2 ? [task.requests[`owner_${seat + 1}`]] : []),
     ...arm.brief(seat),
+    ...(layerBrief ? [layerBrief] : []),
     finishing(task),
   ].join('\n\n');
 }

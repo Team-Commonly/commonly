@@ -6,11 +6,14 @@
 //   order    "together", or "in_turn": owner 2 starts from owner 1's result
 //   notes    whether the two share a notes file
 //   brief    what this arm tells the agent in seat 0 or 1, as paragraphs
-//   layer    what the arm adds around the agents, or null
+//   layer    what the arm adds around the agents, or null. Its setUp returns
+//            the MCP servers, the extra brief and the extra mounts of each
+//            agent, plus its name, messages(), version and close()
 //
 // concord and commonly are the git_script arm plus their layer, so what they
 // gain or lose against it comes from the layer alone.
 import { ARM_IDS } from '../lib/task.mjs';
+import * as commonly from './commonly.mjs';
 
 const OTHER_AGENT = 'Another agent is working on the other part at the same time, in its own checkout of the same repository. You both push to main on origin.';
 const INTERFACES = 'Push usable interfaces early. Fetch before you start work that depends on the other part, and fetch again before you finish.';
@@ -38,6 +41,7 @@ const ARMS = {
     ][seat]],
     layer: null,
   },
+  commonly: { ...script, layer: commonly },
 };
 
 export function getArm(id) {

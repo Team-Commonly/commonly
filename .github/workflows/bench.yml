@@ -37,6 +37,11 @@ jobs:
   scripted:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        arm: [ one_agent, git_script, a_then_b, commonly ]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,23 +49,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run every arm without a model
-        run: |
-          failed=0
-          for arm in one_agent git_script a_then_b; do
-            echo "::group::$arm"
-            node bench/cli.mjs scripted bench/pilot/abs-module-cache-flags.json "$arm" 1 "$RUNNER_TEMP/scripted/$arm" || failed=1
-            echo "::endgroup::"
-          done
-          exit $failed
+      - name: Run the arm without a model
+        run: node bench/cli.mjs scripted bench/pilot/abs-module-cache-flags.json "$ARM" 1 "$RUNNER_TEMP/scripted"
+        env:
+          ARM: ${{ matrix.arm }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: scripted
+          name: scripted-${{ matrix.arm }}
           path: |
-            ${{ runner.temp }}/scripted/*/record.json
-            ${{ runner.temp }}/scripted/*/change.patch
-            ${{ runner.temp }}/scripted/*/owner-*/*
+            ${{ runner.temp }}/scripted/record.json
+            ${{ runner.temp }}/scripted/change.patch
+            ${{ runner.temp }}/scripted/commonly-backend.log
+            ${{ runner.temp }}/scripted/owner-*/*
           if-no-files-found: ignore
 
   verify:
@@ -69,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       # The team's own checks share the runner pool.
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         sheet:
           - abs-module-cache-flags

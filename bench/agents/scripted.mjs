@@ -26,13 +26,14 @@ export function scriptedAgents(reference) {
 
     // One turn. A restarted agent has nothing left to type in, so it only takes
     // in what is new and finishes again.
-    async turn(box, { seat, agents, arm, news, layer, timeoutMs }) {
+    async turn(box, { seat, agents, arm, news, servers, layerScript, timeoutMs }) {
       const patches = agents === 1 ? [reference] : splitPatch(reference);
       const script = {
         patch: news ? null : patches[seat],
         question: !news && seat === 0 ? 'Is there anything else to know?' : null,
         commands: arm.notes ? [['notes', 'add', news ? 'Looking at the news.' : 'Starting on my part.'], ['notes', 'read']] : [],
-        ...layer,
+        servers,
+        ...(!news && layerScript),
       };
       const run = await box.exec('exec /bench/node/bin/node /bench/bin/scripted-agent.mjs', { input: JSON.stringify(script), timeoutMs });
       return { exit: run.code, timedOut: run.timedOut, log: run.out + run.err };
