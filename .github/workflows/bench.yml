@@ -77,6 +77,7 @@ jobs:
           - effect-sse-httpapi-streaming
           - narwhals-rolling-window-suite
           - skrub-duration-encoding
+          - nodebb-getobjects-clash
     steps:
       - uses: actions/checkout@v4
         with:

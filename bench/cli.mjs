@@ -43,6 +43,7 @@ const commands = {
     const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
     const grader = makeGrader(task, upstream, work);
     const image = await prepareImage(task);
+    if (arm.layer) await arm.layer.prepare({ work });
     const agents = scriptedAgents(await grader.reference());
     // Nobody is thinking here, so the owner's five minutes would only be a wait.
     const record = await runTask({ task, image, arm, n: Number(n), agents, work, limitMin: 60, askAfterMs: 2000, log });

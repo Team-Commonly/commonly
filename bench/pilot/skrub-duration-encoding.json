@@ -12,12 +12,12 @@
   "base_commit": "24c4466fea94f551fb73d21eba54038dc5b346d3",
   "grader": "harbor",
   "image_setup": null,
-  "test_cmd": "pytest skrub -k \"not optuna\" --ignore=skrub/tests/test_temporal_joiner.py --ignore=skrub/datasets/tests/test_fetching.py --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-False-True-date.utc]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-True-True-None]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-False-True-value]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-nullable-dtypes-False-True-value]\" --deselect \"skrub/_reporting/tests/test_table_report.py::test_few_columns[pandas-numpy-dtypes]\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_creation_stack_description\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_apply_eval_failure[False]\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_apply_eval_failure[True]\" --deselect \"skrub/tests/test_gap_encoder.py::test_transform_deterministic\" --deselect \"skrub/_data_ops/tests/test_evaluation.py::test_eval_duration\" --no-cov -v",
+  "test_cmd": "pytest skrub -k \"not optuna\" --ignore=skrub/tests/test_temporal_joiner.py --ignore=skrub/datasets/tests/test_fetching.py --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-False-True-date.utc]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-True-True-None]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-numpy-dtypes-False-True-value]\" --deselect \"skrub/_reporting/tests/test_summarize.py::test_summarize[pandas-nullable-dtypes-False-True-value]\" --deselect \"skrub/_reporting/tests/test_table_report.py::test_few_columns[pandas-numpy-dtypes]\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_creation_stack_description\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_apply_eval_failure[False]\" --deselect \"skrub/tests/test_data_ops_stack_description.py::test_apply_eval_failure[True]\" --deselect \"skrub/tests/test_gap_encoder.py::test_transform_deterministic\" --deselect \"skrub/_data_ops/tests/test_evaluation.py::test_eval_duration\" --no-cov -q",
   "test_setup": null,
   "checks": {
     "whole": "tests/test.sh",
     "owner_1": null,
     "owner_2": null
   },
-  "task_sha256": "1fa3d618580f822bfa3b0ddf9328a4e8198e34407a8ab9ee465f3b5ff0201892"
+  "task_sha256": "cd3eecab9ebc85ed53b0381ee9cff10484a68b336d8ce4ae923c2f2dd92adcd6"
 }

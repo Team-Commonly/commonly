@@ -51,6 +51,15 @@ async function handIn(seat) {
 export async function runTask({ task, image, arm, n, agents, work, limitMin = task.time_limit_min, askAfterMs = REPLY_AFTER_MS, log = () => {} }) {
   const id = `bench-${process.pid}`;
   const tools = toolsFor(n);
+  const about = {
+    task: task.id,
+    arm: arm.id,
+    setting: 'separate clones in two containers on one machine, not two real computers',
+    n,
+    tool_order: tools,
+    model: agents.model,
+    ...(agents.label && { label: agents.label }),
+  };
   const opened = [];
   const open = async (thing) => { const it = await thing; opened.push(it); return it; };
   const setupStarted = now();
@@ -59,7 +68,17 @@ export async function runTask({ task, image, arm, n, agents, work, limitMin = ta
     const remote = await open(openRemote(task, { image, network, name: `${id}-remote` }));
     const bin = gatherTools(join(work, 'bin'), ['land.mjs', 'ask-owner.mjs', ...(arm.notes ? ['notes.mjs'] : []), ...agents.files]);
     const names = ['owner-1', 'owner-2'].slice(0, arm.agents);
-    const layer = arm.layer && await open(arm.layer.setUp({ network, seats: names, requests: task.requests, work }));
+    let layer = null;
+    if (arm.layer) {
+      try {
+        layer = await open(arm.layer.setUp({ network, seats: names, requests: task.requests, work }));
+      } catch (error) {
+        // The layer was ready to run and didn't start. That is its own fault,
+        // so the run counts, as a failure that took all the time there was.
+        writeFileSync(join(work, 'change.patch'), '');
+        return { ...about, layer_did_not_start: error.message, setup_min: minutes(setupStarted, now()), minutes: limitMin, time_limit_reached: false, restarts: 0, agents: [], questions: [] };
+      }
+    }
     const seats = [];
     for (const [i, name] of names.entries()) {
       const folder = makeDir(join(work, name));
@@ -142,14 +161,8 @@ export async function runTask({ task, image, arm, n, agents, work, limitMin = ta
     writeFileSync(join(work, 'change.patch'), await remote.change());
 
     return {
-      task: task.id,
-      arm: arm.id,
+      ...about,
       ...(layer && { layer_version: layer.version, layer_faults: layerFaults }),
-      setting: 'separate clones in two containers on one machine, not two real computers',
-      n,
-      tool_order: tools,
-      model: agents.model,
-      ...(agents.label && { label: agents.label }),
       machine: machine.stop(),
       setup_min: minutes(setupStarted, startedAt),
       started_at: startedAt,

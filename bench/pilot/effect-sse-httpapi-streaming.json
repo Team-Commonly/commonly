@@ -12,12 +12,12 @@
   "base_commit": "9245bc59ebfa688e8c92dd691296ee69d0815e59",
   "grader": "harbor",
   "image_setup": null,
-  "test_cmd": "npx vitest run packages/platform/test/HttpApiBuilder.test.ts packages/platform/test/OpenApi.test.ts --reporter=verbose",
+  "test_cmd": "npx tsc -b packages/platform/tsconfig.src.json && npx vitest run $(find packages/platform/test packages/platform-node/test -name '*.test.ts' | grep -v /HttpClient.test.ts)",
   "test_setup": null,
   "checks": {
     "whole": "tests/test.sh",
     "owner_1": null,
     "owner_2": null
   },
-  "task_sha256": "2048a619cc8a5603678d986eb16d468c07dab6d024d38ed824fb32e1b344473c"
+  "task_sha256": "d62185af5f36775111f69993028f3dd0be5c3e23f2c2be25194cfca3774a5680"
 }

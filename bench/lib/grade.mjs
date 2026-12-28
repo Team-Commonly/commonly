@@ -123,6 +123,7 @@ export function makeGrader(task, upstream, work) {
 
 // Scores a collected run. Some runs have failed before any test is run.
 export async function scoreRun(record, patch, grader) {
+  if (record.layer_did_not_start) return { pass: false, why: 'layer_did_not_start' };
   if (record.time_limit_reached) return { pass: false, why: 'time_limit' };
   if (record.agents.some((a) => a.hand_in_conflict)) return { pass: false, why: 'conflict' };
   if (!patch.trim()) return { pass: false, why: 'nothing_handed_in' };

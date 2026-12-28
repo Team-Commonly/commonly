@@ -4,10 +4,11 @@
 // model. Nothing here tells an agent more about the task than the other arms
 // do: the two tasks on the board repeat the line each owner's request ends with.
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { must, sh } from '../lib/sh.mjs';
+import { ImageDownloadFailed } from '../lib/box.mjs';
+import { must, sh, tail } from '../lib/sh.mjs';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const API = 'http://127.0.0.1:5000';
@@ -80,8 +81,8 @@ export function podTalk(names) {
   };
 }
 
-const brief = (podId, taskId) => `You and the other agent also share a Commonly pod, through the commonly tools. The pod is ${podId} and your task on its board is ${taskId}.
-Claim your task before you start. Post in the pod when you push something the other agent needs, when you change something it relies on, or when you need something from it. Read what is new there before you build on the other part. Complete your task when your work is on main, and name the commit.`;
+const brief = (podId, taskId) => `You and the other agent also share a Commonly pod, through the commonly tools. The pod is ${podId}, and your task on its board is ${taskId}.
+commonly_get_messages reads the pod and commonly_post_message writes to it. commonly_get_tasks shows both tasks. Claim yours with commonly_claim_task and close it with commonly_complete_task.`;
 
 export async function version() {
   const git = (...args) => must('git', ['-C', REPO, ...args]);
@@ -93,12 +94,27 @@ export async function version() {
   };
 }
 
-export async function setUp({ network, seats, requests, work }) {
+function composeFor(work) {
   const envFile = join(work, 'commonly.env');
   // Both people sign up on their own, and this server is reachable from this
   // machine only.
-  writeFileSync(envFile, `JWT_SECRET=${secret()}\nPG_PASSWORD=${secret()}\nREGISTRATION_INVITE_ONLY=false\n`, { mode: 0o600 });
-  const compose = (...args) => ['compose', '-p', 'bench-commonly', '--env-file', envFile, '-f', join(REPO, 'docker-compose.local.yml'), ...args];
+  if (!existsSync(envFile)) writeFileSync(envFile, `JWT_SECRET=${secret()}\nPG_PASSWORD=${secret()}\nREGISTRATION_INVITE_ONLY=false\n`, { mode: 0o600 });
+  return (...args) => ['compose', '-p', 'bench-commonly', '--env-file', envFile, '-f', join(REPO, 'docker-compose.local.yml'), ...args];
+}
+
+// Everything that needs a download, apart from the run itself. What fails here
+// is a lost download or a broken build. What fails in setUp is Commonly's own
+// fault and costs its arm the whole run.
+export async function prepare({ work }) {
+  const compose = composeFor(work);
+  const pull = await sh('docker', compose('pull', '-q', 'mongo', 'postgres'), { timeoutMs: 900_000 });
+  if (pull.code !== 0) throw new ImageDownloadFailed(`Commonly's databases: ${tail(pull.err, 5)}`);
+  await must('docker', compose('build', 'backend'), { timeoutMs: 1_800_000 });
+  await must('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', join(REPO, 'commonly-mcp')], { timeoutMs: 600_000 });
+}
+
+export async function setUp({ network, seats, requests, work }) {
+  const compose = composeFor(work);
   const close = async () => {
     const logs = await sh('docker', compose('logs', '--no-color', '--tail', '2000', 'backend'));
     writeFileSync(join(work, 'commonly-backend.log'), logs.out);
@@ -106,8 +122,7 @@ export async function setUp({ network, seats, requests, work }) {
     await sh('docker', compose('down', '-v'));
   };
   try {
-    await must('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', join(REPO, 'commonly-mcp')], { timeoutMs: 600_000 });
-    await must('docker', compose('up', '-d', '--build', ...SERVICES), { timeoutMs: 1_800_000 });
+    await must('docker', compose('up', '-d', '--no-build', '--pull', 'never', ...SERVICES), { timeoutMs: 600_000 });
     await waitUntilUp();
     await must('docker', ['network', 'connect', network.name, BACKEND]);
 

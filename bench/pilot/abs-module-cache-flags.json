@@ -12,26 +12,12 @@
   "base_commit": "cb1b3b671d0ee9fa9da9f7b02f86967953ffd10a",
   "grader": "harbor",
   "image_setup": null,
-  "test_cmd": "go test ./evaluator -run '^(TestSource|TestRequire)$' -count=1",
+  "test_cmd": "export GOFLAGS=-buildvcs=false; P=$(go list ./... | grep -v /js) && go build $P && CONTEXT=abs go test -count=1 $P",
   "test_setup": null,
   "checks": {
     "whole": "tests/test.sh",
-    "owner_1": [
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireCanonicalPathCaching",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireCycleDetection",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireBaseDirPrecedenceOverModulePath",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireModulePathFirstEntryPrecedence",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireModulePathQuotedEntries"
-    ],
-    "owner_2": [
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireCacheKeysSorted",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireDebugTraceOutput",
-      "github.com/abs-lang/abs/evaluator.TestChallengeRequireDebugWritesToRuntimeStderr",
-      "github.com/abs-lang/abs/evaluator.TestChallengeResetRequireCacheClearsState",
-      "github.com/abs-lang/abs/repl.TestChallengeBeginReplScriptModeWithModulePathFlag",
-      "github.com/abs-lang/abs/repl.TestChallengeBeginReplScriptModeWithModuleDebugFlag",
-      "github.com/abs-lang/abs/repl.TestChallengeBeginReplScriptModeWithUnknownFlagBeforeScript"
-    ]
+    "owner_1": null,
+    "owner_2": null
   },
-  "task_sha256": "17cb45f306411e7c29bf020d0ae97137ec6ef45634065160a249721999b7b7f4"
+  "task_sha256": "1698cd589078c401f569fad59a64c1c0f531b6f15a9d20b144f4e6acd30eaec1"
 }

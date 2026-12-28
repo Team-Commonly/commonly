@@ -47,6 +47,12 @@ test('only arms with a notes file mention it, and only the second in turn starts
   assert.doesNotMatch(prompt('a_then_b', 0), /Start from it/);
 });
 
+test('the script arm and an arm with a layer get the same advice on when to talk', () => {
+  const [script, commonly] = [getArm('git_script'), getArm('commonly')];
+  assert.deepEqual(commonly.brief(0), script.brief(0));
+  assert.match(script.brief(0).join('\n'), /when you push something it needs/);
+});
+
 const added = (name) => `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+x\n`;
 const changed = (name) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-new file mode 1\n+y\n`;
 

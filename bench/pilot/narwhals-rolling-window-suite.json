@@ -16,14 +16,8 @@
   "test_setup": null,
   "checks": {
     "whole": "tests/test.sh",
-    "owner_1": [
-      "tests.expr_and_series.rolling_min_test",
-      "tests.expr_and_series.rolling_max_test"
-    ],
-    "owner_2": [
-      "tests.expr_and_series.rolling_median_test",
-      "tests.expr_and_series.rolling_quantile_test"
-    ]
+    "owner_1": null,
+    "owner_2": null
   },
-  "task_sha256": "b72768476831c388479360a72f15706ebd12fae758d151e540e1adc64e0e565d"
+  "task_sha256": "8ec54689331fedfd527c34a8419345d5c12cc5855d4ff9aa53070cc1ffbfd9ce"
 }
