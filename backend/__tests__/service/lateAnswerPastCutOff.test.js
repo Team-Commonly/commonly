@@ -45,6 +45,7 @@ let pod;
 let seat;
 let seatToken;
 let other;
+let otherToken;
 
 const manifest = (name) => ({
   agentName: name, displayName: name, description: 'late answer agent',
@@ -124,7 +125,7 @@ beforeEach(async () => {
   await User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } });
   pod = await Pod.create({ name: 'Shared', type: 'chat', createdBy: person._id, members: [person._id] });
   seatToken = await install('alice');
-  await install('bob');
+  otherToken = await install('bob');
   seat = await User.findOne({ isBot: true, 'botMetadata.agentName': 'alice' });
   other = await User.findOne({ isBot: true, 'botMetadata.agentName': 'bob' });
   await AgentEvent.deleteMany({});
@@ -139,10 +140,10 @@ const CUT_OFF_NOTICE = fs.readFileSync(
 const CAPPED = { refused: true, reason: 'consecutive_run_cap' };
 const ANSWER_POSTS = AgentMessageService.OWED_POSTS_PER_ASK;
 
-const postAll = async (lines) => {
+const postAll = async (lines, token = seatToken) => {
   for (const line of lines) {
     // eslint-disable-next-line no-await-in-loop
-    expect((await post(seatToken, line)).body).toMatchObject({ success: true });
+    expect((await post(token, line)).body).toMatchObject({ success: true });
   }
 };
 const lines = (label, n) => Array.from({ length: n }, (_, i) => `${label} ${i + 1}.`);
@@ -239,5 +240,38 @@ describe('the cap still stops agents', () => {
     await claim();
     await postAll(['Part 1.', 'Part 2.', CUT_OFF_NOTICE, 'Part 3.']);
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
+  // A person asks alice, alice hands to bob, and the two go back and forth
+  // while the person's ask is still open.
+  test('a hand-off lends the person\'s allowance to nobody else', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    await postAll(['@bob please check the second plan.']);
+    await claim(otherToken);
+    expect(await AgentEvent.findOne({ agentName: 'bob', type: 'chat.mention', status: 'delivered' }).lean()).toBeTruthy();
+    await postAll(lines('@alice finding', 3), otherToken);
+    expect((await post(otherToken, '@alice one more.')).body).toMatchObject(CAPPED);
+  });
+
+  test('two agents going back and forth use the allowance up once, and it never restarts', async () => {
+    await say(person, '@alice compare the three plans');
+    await claim();
+    for (let n = 1; n <= 3 + ANSWER_POSTS; n += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await postAll([`@bob question ${n}.`]);
+      // eslint-disable-next-line no-await-in-loop
+      await postAll([`@alice reply ${n}.`], otherToken);
+    }
+    for (const round of ['First', 'Second']) {
+      // eslint-disable-next-line no-await-in-loop
+      await postAll(lines(`${round} run`, 3));
+      // eslint-disable-next-line no-await-in-loop
+      expect((await post(seatToken, `${round} run, one more.`)).body).toMatchObject(CAPPED);
+      // eslint-disable-next-line no-await-in-loop
+      await postAll([`@alice after the ${round.toLowerCase()} run.`], otherToken);
+    }
+    const asked = await AgentEvent.findOne({ agentName: 'alice', 'payload.senderIsHuman': true }).lean();
+    expect(asked.status).toBe('delivered');
   });
 });
