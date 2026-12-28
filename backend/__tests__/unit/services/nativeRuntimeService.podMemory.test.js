@@ -222,7 +222,7 @@ describe('the pod\'s MEMORY.md in a native turn', () => {
 
   test.each([
     ['offered commonly_read_context', ['commonly_read_context', 'commonly_post_message'],
-      `(cut at 4000 characters; the whole file is ${NATIVE_POD_MEMORY_POINTER})`],
+      `(cut at 4000 characters; the rest is in ${NATIVE_POD_MEMORY_POINTER}, which is marked if that read cuts it too)`],
     ['not offered it', ['commonly_post_message'], '(cut at 4000 characters)'],
   ])('a file past 4000 characters is cut; a turn %s gets the cut line for it', async (_label, tools, cutLine) => {
     mockMemory.rows = [memoryRow(`${'a'.repeat(4000)}TAIL-NOT-SHOWN`)];

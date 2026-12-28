@@ -52,7 +52,7 @@ describe('formatPodMemoryFrame', () => {
     const memory = { text: 'd'.repeat(POD_MEMORY_FRAME_MAX_CODE_POINTS + 1), updatedAt: null };
     const [cliFrame] = cliFrames([{ memory, options: {} }]).frames;
     const native = formatPodMemoryFrame(memory, { pointer: NATIVE_POD_MEMORY_POINTER });
-    expect(native).toContain(`(cut at 4000 characters; the whole file is ${NATIVE_POD_MEMORY_POINTER})`);
+    expect(native).toContain(`(cut at 4000 characters; the rest is in ${NATIVE_POD_MEMORY_POINTER}, which is marked if that read cuts it too)`);
     expect(native).not.toContain('commonly_get_context');
     expect(native.replace(NATIVE_POD_MEMORY_POINTER, CLI_POINTER)).toBe(cliFrame);
   });
