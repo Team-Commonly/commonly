@@ -16,8 +16,9 @@ const en = locale('en.json');
 const zh = locale('zh-CN.json');
 const placeholders = (text) => Array.from(String(text).matchAll(/{{\s*([A-Za-z]+)\s*}}/g), (m) => m[1]).sort();
 // The keys a line can carry: one per fixed line, plus the hosted model failure,
-// whose English names the model.
-const keys = [...KERNEL_LINE_KEYS.values(), 'hostedModelFailed'];
+// whose English names the model, and the message service's cut answer (its text
+// is checked in service/lateAnswerPastCutOff.test.js).
+const keys = [...KERNEL_LINE_KEYS.values(), 'hostedModelFailed', 'answerCut'];
 
 describe('kernel line keys', () => {
   test('every fixed line has one key of its own', () => {

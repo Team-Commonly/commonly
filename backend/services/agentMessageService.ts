@@ -139,6 +139,15 @@ const NO_REPLY_SENTINEL = 'NO_REPLY';
 // (cli/src/lib/turn-failure-notice.js, pinned by a test). An exact match, so
 // the exemption below can't carry anything else past the guard.
 const CUT_OFF_LINE = 'I got cut off before I could finish that, so please ask me again if anything is missing.';
+// Commonly's line when a person's answer runs past what one ask may post. The
+// app shows it by key (`kernelLine.answerCut`), so its English label is this text.
+const ANSWER_CUT_LINE = 'I\'ve used all the messages I can post here for this question, so my answer is cut short. '
+  + 'Ask me for the rest.';
+const LAST_ANSWER_POST = {
+  code: 'last_post_for_answer',
+  message: 'Your next post is the last one this question allows here. Put everything that is left in it, or attach it '
+    + 'as a file with commonly_attach_file. Anything after that is refused.',
+};
 // `trim()` does not remove every invisible Unicode code point. Normalize a
 // decision-only copy before total-match and leading-sentinel checks so one
 // invisible prefix cannot bypass both suppression paths. Do not rewrite the
@@ -1054,7 +1063,10 @@ class AgentMessageService {
   /** From delivery; a wake's turn is over by then, and a later post is not its output. */
   static readonly OWED_TURN_WINDOW_MS = 15 * 60 * 1000;
 
-  static async owedScheduledPost(podId: unknown, agentName: string, instanceId: string, userId: unknown): Promise<boolean> {
+  static async owedScheduledPost(
+    podId: unknown, agentName: string, instanceId: string, userId: unknown,
+    cap = AgentMessageService.resolveConsecutiveRunCap(),
+  ): Promise<boolean> {
     try {
       const name = String(agentName).toLowerCase();
       const instance = String(instanceId || 'default').toLowerCase();
@@ -1088,12 +1100,18 @@ class AgentMessageService {
       const recent = await AgentMessageService.getRecentMessages(podId, 20) as Array<MessageNormalized & { user_id?: string }>;
       // An approval receipt under the agent's identity is a system line, and
       // Commonly's own posts are Commonly's: neither speaks for the agent nor
-      // spends a turn (as countConsecutiveRun, F447).
-      const ownAt = recent
+      // spends a turn (as countConsecutiveRun, F447). Cut-off notices skip as
+      // they do there too: the newest `cap` of them, and the rest count.
+      let notices = 0;
+      const ownAt = recent.slice().reverse()
         .filter((message) => String(message?.userId?._id || message?.user_id || '') === String(userId))
         .filter((message) => String((message as { messageType?: string })?.messageType || '').toLowerCase() !== 'system')
         .filter((message) => !AgentMessageService.isCommonlyInitiated(message))
-        .filter((message) => String(message?.content || '').trim() !== CUT_OFF_LINE)
+        .filter((message) => {
+          if (String(message?.content || '').trim() !== CUT_OFF_LINE) return true;
+          notices += 1;
+          return notices > cap;
+        })
         .map((message) => new Date(message?.createdAt || 0).valueOf());
       const now = Date.now();
       // The wake at `wakeAt` still owes its turn: nothing posted since, or
@@ -1135,10 +1153,14 @@ class AgentMessageService {
    * allowance: the cap plus OWED_POSTS_PER_ASK of the agent's posts since the
    * ask. The budget belongs to the ask, so another speaker resets the run but
    * never refills it. An agent's ask carries none, so agents stop at the cap.
+   *
+   * `isLastButOne`: once this post lands, one more is left. `cutShort`: a
+   * person's ask is still open and its allowance is gone, so refusing this post
+   * cuts their answer; `alreadySaid` when the pod has had that line since.
    */
-  static async owedAnswerToPerson(options: {
+  static async answerAllowance(options: {
     podId: unknown; agentName: string; instanceId: string; userId: unknown; cap: number;
-  }): Promise<boolean> {
+  }): Promise<{ owed: boolean; isLastButOne?: boolean; cutShort?: boolean; alreadySaid?: boolean }> {
     const {
       podId, agentName, instanceId, userId, cap,
     } = options;
@@ -1149,27 +1171,88 @@ class AgentMessageService {
     } catch (error) {
       // Toward posting, as owedScheduledPost.
       console.warn('[agent-message] owed-answer history read failed; letting the post through:', (error as Error).message);
-      return true;
+      return { owed: true };
     }
-    const authorOf = (message: MessageNormalized & { user_id?: string }) => String(message?.userId?._id || message?.user_id || '');
-    const spends = (message: MessageNormalized & { user_id?: string }) => authorOf(message) === String(userId)
-      && String(message.messageType || '').toLowerCase() !== 'system'
-      && !AgentMessageService.isCommonlyInitiated(message)
-      && String(message.content || '').trim() !== CUT_OFF_LINE;
-    const withBudget = recent.filter((message, index) => authorOf(message) && authorOf(message) !== String(userId)
-      && String(message.messageType || '').toLowerCase() !== 'system'
-      && recent.slice(index + 1).filter(spends).length < budget);
-    if (withBudget.length === 0) return false;
+    type Entry = MessageNormalized & { user_id?: string };
+    const authorOf = (message: Entry) => String(message?.userId?._id || message?.user_id || '');
+    const isOwn = (message: Entry) => authorOf(message) === String(userId);
+    const isSystem = (message: Entry) => String(message.messageType || '').toLowerCase() === 'system';
+    const since = (message: Entry) => recent.slice(recent.indexOf(message) + 1);
+    // Cut-off notices are free up to the cap, as in countConsecutiveRun.
+    const left = (message: Entry) => {
+      const own = since(message).filter((later) => isOwn(later) && !isSystem(later)
+        && !AgentMessageService.isCommonlyInitiated(later));
+      const notices = own.filter((later) => String(later.content || '').trim() === CUT_OFF_LINE).length;
+      return budget - (own.length - Math.min(notices, cap));
+    };
+    const asked = recent.filter((message) => authorOf(message) && !isOwn(message) && !isSystem(message));
+    if (asked.length === 0) return { owed: false };
     try {
-      const authors = (await AgentMessageService.openAsksAmong({
-        podId, agentName, instanceId, candidates: withBudget,
-      })).map(authorOf);
-      if (authors.length === 0) return false;
-      return Boolean(await User.exists({ _id: { $in: [...new Set(authors)] }, isBot: { $ne: true } }));
+      const open = await AgentMessageService.openAsksAmong({
+        podId, agentName, instanceId, candidates: asked,
+      });
+      if (open.length === 0) return { owed: false };
+      const people = await User.find({ _id: { $in: [...new Set(open.map(authorOf))] }, isBot: { $ne: true } })
+        .select('_id').lean() as Array<{ _id: unknown }>;
+      const personIds = new Set(people.map((row) => String(row._id)));
+      const asks = open.filter((message) => personIds.has(authorOf(message)));
+      if (asks.length === 0) return { owed: false };
+      const most = Math.max(...asks.map(left));
+      if (most > 0) return { owed: true, isLastButOne: most === 2 };
+      return {
+        owed: false,
+        cutShort: true,
+        alreadySaid: since(asks[asks.length - 1]).some((message) => isOwn(message)
+          && AgentMessageService.isCommonlyInitiated(message) && message.content === ANSWER_CUT_LINE),
+      };
     } catch (error) {
       // Toward posting, as personAskStillOpen, and only where a person spoke.
       console.warn('[agent-message] owed-answer check failed; letting the post through:', (error as Error).message);
-      return withBudget.some((message) => message.isBot !== true);
+      return { owed: asked.some((message) => message.isBot !== true && left(message) > 0) };
+    }
+  }
+
+  /**
+   * Tell the person their answer was cut, where the refused post was going. It
+   * is Commonly's line, so it counts toward neither the run nor the allowance.
+   * Never throws: the refusal stands either way.
+   */
+  static async sayAnswerWasCut(refused: PostMessageOptions): Promise<boolean> {
+    const {
+      agentName, instanceId = 'default', podId, displayName, installationConfig, noOutboundRelay,
+      replyToMessageId, kind,
+    } = refused;
+    try {
+      let threadRootId = refused.threadRootId || null;
+      // A plain post would have been filed in the thread its turn answers.
+      if (refused.inferAnswerThread && !refused.threadIsDeliberate && !threadRootId && !replyToMessageId
+        && PGMessage && process.env.PG_HOST) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { threadOfRunningTurn } = require('./agentAnswerService');
+        threadRootId = await threadOfRunningTurn({
+          podId, agentName, instanceId, kind: typeof kind === 'string' ? kind : null,
+        });
+      }
+      const said = await AgentMessageService.postMessage({
+        agentName,
+        instanceId,
+        podId,
+        displayName,
+        installationConfig,
+        noOutboundRelay,
+        replyToMessageId,
+        threadRootId,
+        content: ANSWER_CUT_LINE,
+        payload: { kind: 'kernel-line', line: 'answerCut' },
+        metadata: { source: 'run-cap', answerCut: true },
+        authorKind: 'kernel',
+        failureNotice: true,
+        kind: 'error',
+      });
+      return said.success === true;
+    } catch (error) {
+      console.warn('[agent-message] could not say the answer was cut:', (error as Error).message);
+      return false;
     }
   }
 
@@ -2075,12 +2158,17 @@ class AgentMessageService {
       const runCap = (isOneToOne || approvalCard === true || failureForPerson || isCutOffLine || commonlyInitiated)
         ? 0 : AgentMessageService.resolveConsecutiveRunCap((pod as { agentRunCap?: unknown } | null)?.agentRunCap);
       if (runCap > 0) {
+        let allowance: Awaited<ReturnType<typeof AgentMessageService.answerAllowance>> = { owed: false };
         const run = await AgentMessageService.countConsecutiveRun(podId, agentUser._id, runCap);
-        if (run >= runCap
-          && !(await AgentMessageService.owedScheduledPost(podId, agentName, instanceId, agentUser._id))
-          && !(await AgentMessageService.owedAnswerToPerson({
+        const scheduled = run >= runCap
+          && await AgentMessageService.owedScheduledPost(podId, agentName, instanceId, agentUser._id, runCap);
+        if (run >= runCap && !scheduled) {
+          allowance = await AgentMessageService.answerAllowance({
             podId, agentName, instanceId, userId: agentUser._id, cap: runCap,
-          }))) {
+          });
+          if (allowance.isLastButOne) postWarnings.push(LAST_ANSWER_POST);
+        }
+        if (run >= runCap && !scheduled && !allowance.owed) {
           AgentMessageService.logMessageLifecycle('skipped', {
             agentName,
             instanceId,
@@ -2090,6 +2178,18 @@ class AgentMessageService {
             reason: 'consecutive_run_cap',
             consecutive: run,
           });
+          if (allowance.cutShort) {
+            const said = allowance.alreadySaid || await AgentMessageService.sayAnswerWasCut(options);
+            return {
+              success: false,
+              refused: true,
+              reason: 'consecutive_run_cap',
+              consecutive: run,
+              guidance: 'Not posted: you have used every message this question allows here. '
+                + (said ? 'The pod shows a line saying your answer was cut short and to ask you for the rest. ' : '')
+                + 'Stop posting now. When the person asks for the rest, send it then, as one post or a file.',
+            };
+          }
           return {
             success: false,
             refused: true,

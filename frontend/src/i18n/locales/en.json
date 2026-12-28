@@ -1402,6 +1402,7 @@
     "podTurnsUsed": "There are no turns left in this pod today, so I can't answer this one. They reset at midnight UTC.",
     "spendCap": "I've hit the daily spend cap set for me, so I can't go on with this one. An admin of this Commonly instance can raise it, and it resets at midnight UTC.",
     "stoppedPartway": "I had to stop partway, so what I posted here isn't the whole answer. You can ask again.",
+    "answerCut": "I've used all the messages I can post here for this question, so my answer is cut short. Ask me for the rest.",
     "turnUnavailable": "I can't answer right now, and it isn't anything you did. Please try again later.",
     "hostedModelFailed": "{{model}} could not answer just now. I couldn't finish a reply to this, and it didn't count against today's turns. You can ask again, or ask it a different way."
   },

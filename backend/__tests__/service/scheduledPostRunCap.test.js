@@ -92,6 +92,18 @@ describe('a scheduled post and the run cap', () => {
     expect((await post('Count for today.')).success).toBe(true);
   });
 
+  it('counts cut-off notices past the cap as the turn\'s posts', async () => {
+    const notice = 'I got cut off before I could finish that, so please ask me again if anything is missing.';
+    await tick();
+    await firedAt(new Date());
+    await tick();
+    for (const line of [notice, notice, notice, notice, 'Count for today.', 'The detail.']) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await post(line)).success).toBe(true);
+    }
+    expect((await post('One past the limit.')).reason).toBe('consecutive_run_cap');
+  });
+
   it('finds the wake on a row from before instance ids were stored', async () => {
     await AgentInstallation.collection.updateOne({ agentName: 'daily' }, { $unset: { instanceId: '' } });
     await tick();
