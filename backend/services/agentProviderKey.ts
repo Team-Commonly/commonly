@@ -49,6 +49,16 @@ const context = async (ownerUserId: string, agentName: string, instanceId: strin
   return seat ? { bot, seat, capability: ownKeyCapability(seat.runtime, seat.environment) } : null;
 };
 
+/** Takes the owner's saved model key off an agent, and deletes the key itself. */
+export const removeProviderKey = async (filter: { agentUserId: unknown; ownerUserId: unknown }): Promise<void> => {
+  // Decided on Mongo whatever the read store: a remove never trusts a
+  // Postgres read that may not show the binding yet. No binding, no write.
+  const removed = await clearProviderKey(filter);
+  // The atomic pre-image names exactly the removed generation. Each set
+  // owns an immutable secret, so delayed cleanup cannot delete its successor.
+  if (removed?.secretRef) await ConnectorSecret.deleteOne({ _id: removed.secretRef });
+};
+
 export const manageProviderKey = async (req: Request, res: Response): Promise<Response> => {
   res.set('Cache-Control', 'no-store');
   const owner = String((req as any).user?.id || '');
@@ -59,12 +69,7 @@ export const manageProviderKey = async (req: Request, res: Response): Promise<Re
   const filter = { agentUserId: target.bot._id, ownerUserId: owner };
   if (req.method === 'GET') return res.json(metadata(await findProviderKey(filter)));
   if (req.method === 'DELETE') {
-    // Decided on Mongo whatever the read store: a remove never trusts a
-    // Postgres read that may not show the binding yet. No binding, no write.
-    const removed = await clearProviderKey(filter);
-    // The atomic pre-image names exactly the removed generation. Each set
-    // owns an immutable secret, so delayed cleanup cannot delete its successor.
-    if (removed?.secretRef) await ConnectorSecret.deleteOne({ _id: removed.secretRef });
+    await removeProviderKey(filter);
     return res.json(metadata(null));
   }
   if (!target.capability.available) return res.status(422).json({ code: 'own_key_requires_confined_provider' });

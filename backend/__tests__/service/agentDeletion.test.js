@@ -1,0 +1,561 @@
+/**
+ * F818: an owner deletes their agent in one action.
+ *
+ * Real Mongo and the real registry router. The handover records are in an
+ * in-memory Postgres, as in ownershipTransfer.test.js. Only `auth` is replaced,
+ * by a header naming the caller.
+ */
+jest.mock('../../middleware/auth', () => {
+  const mw = (req, res, next) => {
+    const id = req.headers['x-test-user'];
+    if (!id) return res.status(401).json({ message: 'no user' });
+    req.user = { id: String(id) };
+    req.userId = String(id);
+    if (req.headers['x-test-bot']) req.botCaller = { username: String(id) };
+    return next();
+  };
+  mw.touchLastActive = () => {};
+  return mw;
+});
+const mockDbPg = { pool: null };
+jest.mock('../../config/db-pg', () => mockDbPg);
+
+// See ownershipTransfer.test.js: the mirror models bind their pool when they load.
+const tierPgHost = process.env.PG_HOST;
+delete process.env.PG_HOST;
+
+const express = require('express');
+const request = require('supertest');
+const mongoose = require('mongoose');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const Message = require('../../models/Message');
+const Machine = require('../../models/Machine');
+const AgentCredential = require('../../models/AgentCredential');
+const AgentEvent = require('../../models/AgentEvent');
+const AgentMemory = require('../../models/AgentMemory');
+const AgentProfile = require('../../models/AgentProfile');
+const AgentProviderKey = require('../../models/AgentProviderKey');
+const ConnectorSecret = require('../../models/ConnectorSecret');
+const AuditLog = require('../../models/AuditLog');
+const RoomGrant = require('../../models/RoomGrant');
+const transferRepo = require('../../repositories/ownershipTransferRepository');
+const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentEventService = require('../../services/agentEventService');
+const { appendLongTermMemory } = require('../../services/agentMemoryService');
+const { autoJoinAgentToPod } = require('../../services/agentMentionService');
+const tokens = require('../../routes/registry/tokens');
+const { hash } = require('../../utils/secret');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore');
+
+jest.setTimeout(60_000);
+
+describe('an owner deletes their agent (F818)', () => {
+  let app;
+  let seq = 0;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    mockDbPg.pool = await startOwnershipTransferStore();
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', require('../../routes/registry'));
+    app.use('/api/ownership-transfers', require('../../routes/ownershipTransfers'));
+  });
+  afterAll(async () => {
+    await closeMongoDb();
+    if (tierPgHost !== undefined) process.env.PG_HOST = tierPgHost;
+  });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await clearMongoDb();
+    await mockDbPg.pool.query('DELETE FROM ownership_transfers');
+    await mockDbPg.pool.query('DELETE FROM agent_installers');
+    await mockDbPg.pool.query('DELETE FROM agent_install_pods');
+  });
+
+  const as = (user) => ({ 'x-test-user': String(user._id) });
+  const person = async (name, extra = {}) => {
+    seq += 1;
+    return User.create({
+      username: `${name}-${seq}`, email: `${name}-${seq}@example.com`, password: 'unused', ...extra,
+    });
+  };
+  const teamPod = (creator, members, extra = {}) => Pod.create({
+    name: `Team ${seq += 1}`, type: 'team', createdBy: creator._id, members: members.map((m) => m._id), ...extra,
+  });
+  const dmPod = (someone, bot, type = 'agent-room') => Pod.create({
+    name: `DM ${seq += 1}`, type, createdBy: bot._id, members: [bot._id, someone._id],
+  });
+  const agent = async (owner, { name = 'scout', instanceId = 'default', recorded = true } = {}) => {
+    const username = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);
+    seq += 1;
+    const machineId = `mach-${seq}`;
+    const bot = await User.create({
+      username,
+      email: `${username}@agents.commonly.local`,
+      password: 'unused',
+      isBot: true,
+      apiTokenHash: hash(`cm_user_${seq}`),
+      botMetadata: {
+        agentName: name, instanceId, displayName: 'Scout', machineId, ...(recorded ? { ownerUserId: owner._id } : {}),
+      },
+    });
+    await Machine.create({ ownerUserId: owner._id, machineId, name: `Mac ${seq}` });
+    const runtime = await AgentCredential.create({
+      tokenHash: hash(`cm_agent_${String(seq).padStart(40, '0')}`), kind: 'runtime',
+      ownerUserId: owner._id, agentUserId: bot._id, scopes: ['agent:runtime'],
+    });
+    await AgentMemory.create({
+      agentName: name,
+      instanceId,
+      content: 'what it learned',
+      sections: { long_term: { content: 'what it learned', history: [{ content: 'older', replacedAt: new Date() }] } },
+    });
+    return { bot, name, instanceId, runtime };
+  };
+  const install = (seat, pod, installer, { status = 'active', config = {} } = {}) => AgentInstallation.create({
+    agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: installer._id,
+    version: '1.0.0', status, config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' }, ...config },
+  });
+  const waiting = (seat, pod, type = 'chat.mention') => AgentEvent.create({
+    agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, type, payload: { content: 'hi' },
+  });
+
+  /** Ana's Scout: two team pods (one paused), her DM and Ben's with it, and work waiting in three of them. */
+  const scene = async (options = {}) => {
+    const ana = await person('ana');
+    const ben = await person('ben');
+    const seat = await agent(ana, options);
+    const podA = await teamPod(ana, [ana, ben, seat.bot]);
+    const podB = await teamPod(ben, [ben, ana, seat.bot]);
+    const dm = await dmPod(ana, seat.bot);
+    const benDm = await dmPod(ben, seat.bot);
+    await install(seat, podA, ana);
+    await install(seat, podB, ana, { status: 'paused' });
+    await install(seat, dm, ana, { config: { autoJoinSource: 'agent-room-create' } });
+    await install(seat, benDm, ben, { config: { autoJoinSource: 'agent-room-create' } });
+    await waiting(seat, podA);
+    await waiting(seat, podB, 'first_contact');
+    await waiting(seat, benDm);
+    return { ana, ben, seat, podA, podB, dm, benDm };
+  };
+  const look = (user, seat) => request(app).get(`/api/registry/agents/${seat.name}/deletion`)
+    .query({ instanceId: seat.instanceId }).set(as(user));
+  const remove = (user, seat, body = {}, headers = {}) => request(app).post(`/api/registry/agents/${seat.name}/delete`)
+    .set({ ...as(user), ...headers }).send({ instanceId: seat.instanceId, ...body });
+  const rowsOf = (seat) => AgentInstallation.find({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+  const statusesOf = async (seat) => [...new Set((await rowsOf(seat)).map((row) => row.status))];
+  const memoryOf = (seat) => AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
+  const liveKeys = (seat) => AgentCredential.countDocuments({ agentUserId: seat.bot._id, status: 'active' });
+  const waitingFor = (seat) => AgentEvent.countDocuments({ agentName: seat.name, status: { $in: ['pending', 'delivered'] } });
+  const isMember = async (pod, seat) => Boolean(await Pod.exists({ _id: pod._id, members: seat.bot._id }));
+
+  describe('who can', () => {
+    test('the owner reads what it would touch', async () => {
+      const { ana, seat } = await scene();
+      const res = await look(ana, seat);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ agentName: 'scout', instanceId: 'default', pods: 2, dms: 2 });
+    });
+
+    test.each([
+      ['someone in its pod', async ({ ben }) => ben],
+      ['an instance admin who does not own it', async () => person('root', { role: 'admin' })],
+    ])('%s can neither read nor delete, and nothing changes', async (_label, pick) => {
+      const s = await scene();
+      const caller = await pick(s);
+      expect((await look(caller, s.seat)).status).toBe(403);
+      const res = await remove(caller, s.seat, { clearMemory: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('not_owner');
+      expect((await rowsOf(s.seat)).map((row) => row.status).sort()).toEqual(['active', 'active', 'active', 'paused']);
+      expect(await liveKeys(s.seat)).toBe(1);
+      expect(await waitingFor(s.seat)).toBe(3);
+      expect(await memoryOf(s.seat)).toBeTruthy();
+    });
+
+    test('an agent holding its owner\'s kind of token is refused', async () => {
+      const { ana, seat } = await scene();
+      const res = await remove(ana, seat, {}, { 'x-test-bot': '1' });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('agent_caller_refused');
+      expect(await liveKeys(seat)).toBe(1);
+    });
+
+    test('an agent someone else also put in a pod is refused, and says why', async () => {
+      const { ana, ben, seat } = await scene();
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      await install(seat, bens, ben);
+      expect((await look(ana, seat)).body.blocked).toBe('another_installer');
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('another_installer');
+      expect(await isMember(bens, seat)).toBe(true);
+      expect(await liveKeys(seat)).toBe(1);
+    });
+
+    test('a pod someone only mentioned it into does not count as theirs', async () => {
+      const { ana, ben, seat } = await scene();
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      await install(seat, bens, ben, { config: { autoJoinSource: 'mention-resolution' } });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await isMember(bens, seat)).toBe(false);
+    });
+
+    test('with no owner on record, the only person who installed it is its owner', async () => {
+      const { ana, ben, seat } = await scene({ recorded: false });
+      expect((await remove(ben, seat)).status).toBe(403);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await liveKeys(seat)).toBe(0);
+      // On record from here on, so the name and what it keeps stay Ana's.
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('a built-in agent with no owner on record is nobody\'s to delete, even with one installer', async () => {
+      const { ana, seat } = await scene({ recorded: false, name: 'claude-code' });
+      expect((await remove(ana, seat)).status).toBe(403);
+      expect(await statusesOf(seat)).toContain('active');
+      expect(await liveKeys(seat)).toBe(1);
+    });
+
+    test('an unknown agent is a 404', async () => {
+      const ana = await person('ana');
+      expect((await remove(ana, { name: 'nobody', instanceId: 'default' })).status).toBe(404);
+    });
+  });
+
+  describe('what goes', () => {
+    test('it leaves every pod, its DMs end, its keys and computer go, and nothing waits for it', async () => {
+      const {
+        ana, seat, podA, podB, dm, benDm,
+      } = await scene();
+      await AgentProfile.create({
+        agentId: 'scout:default', agentName: 'scout', instanceId: 'default', podId: podA._id, name: 'Scout', purpose: 'help', createdBy: ana._id,
+      });
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        deleted: true, agentName: 'scout', instanceId: 'default', pods: 2, dms: 2, memoryCleared: false,
+      });
+
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await isMember(podA, seat)).toBe(false);
+      expect(await isMember(podB, seat)).toBe(false);
+      // A DM keeps its two people, so it stays readable and can come back.
+      expect(await isMember(dm, seat)).toBe(true);
+      expect(await isMember(benDm, seat)).toBe(true);
+      expect(await AgentProfile.countDocuments({ podId: podA._id, agentName: 'scout' })).toBe(0);
+
+      expect(await liveKeys(seat)).toBe(0);
+      const bot = await User.findById(seat.bot._id).select('+apiTokenHash +retiringUntil').lean();
+      expect(bot.apiTokenHash).toBeUndefined();
+      expect(bot.botMetadata.machineId).toBeNull();
+      expect(bot.retiringUntil).toBeUndefined();
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('a pod it is still listed in without an install is left too', async () => {
+      const { ana, ben, seat } = await scene();
+      const leftover = await teamPod(ben, [ben, seat.bot]);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await isMember(leftover, seat)).toBe(false);
+    });
+
+    test('a model key saved for it is deleted, because nothing could remove it afterwards', async () => {
+      const { ana, seat } = await scene();
+      const secret = await ConnectorSecret.create({
+        integrationId: new mongoose.Types.ObjectId(), kind: 'agent_provider_key', provider: 'agent',
+        ciphertext: 'c', iv: 'i', tag: 't', keyId: 'k',
+      });
+      await AgentProviderKey.create({
+        agentUserId: seat.bot._id, ownerUserId: ana._id, providerId: 'openrouter', baseURL: 'https://example.com/v1',
+        generation: 1, secretRef: String(secret._id), setAt: new Date(), setBy: ana._id,
+      });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await ConnectorSecret.countDocuments({ _id: secret._id })).toBe(0);
+      expect((await AgentProviderKey.findOne({ agentUserId: seat.bot._id }).lean()).secretRef).toBeNull();
+    });
+
+    test('its admin channel is left, and counts with its DMs', async () => {
+      const { ana, seat } = await scene();
+      const channel = await dmPod(ana, seat.bot, 'agent-admin');
+      await install(seat, channel, ana);
+      expect((await look(ana, seat)).body).toMatchObject({ pods: 2, dms: 3 });
+      expect((await remove(ana, seat)).body).toMatchObject({ pods: 2, dms: 3 });
+      expect(await isMember(channel, seat)).toBe(false);
+    });
+
+    test('a hosted agent goes too, and its DMs carry no mark that would bring them back by themselves', async () => {
+      const {
+        ana, seat, podA, dm, benDm,
+      } = await scene();
+      await AgentInstallation.updateMany(
+        { agentName: 'scout' },
+        { $set: { 'config.runtime': { runtimeType: 'hosted' }, installedBy: ana._id } },
+      );
+      expect((await remove(ana, seat)).body).toMatchObject({ deleted: true, pods: 2, dms: 2 });
+      expect(await isMember(podA, seat)).toBe(false);
+      const rows = await AgentInstallation.find({ podId: { $in: [dm._id, benDm._id] } }).lean();
+      expect(rows.map((row) => [row.status, row.retiredWithAgentAt])).toEqual([['uninstalled', undefined], ['uninstalled', undefined]]);
+    });
+
+    test('access its owner gave it alone ends; what other agents share, or others gave, stays', async () => {
+      const {
+        ana, ben, seat, podA,
+      } = await scene();
+      const grant = (owner, audience) => RoomGrant.create({
+        grantId: `grant_${new mongoose.Types.ObjectId().toString()}`,
+        connectionId: new mongoose.Types.ObjectId().toString(),
+        installationId: 'install-1',
+        target: { kind: 'pod', id: String(podA._id) },
+        tools: ['github.list_issues'],
+        writeMode: 'read',
+        audience: audience.map(String),
+        expiresAt: new Date(Date.now() + 3_600_000),
+        brokerId: 'github-app',
+        ownerId: String(owner._id),
+      });
+      const alone = await grant(ana, [seat.bot._id]);
+      const shared = await grant(ana, [seat.bot._id, new mongoose.Types.ObjectId()]);
+      const bens = await grant(ben, [seat.bot._id]);
+      expect((await remove(ana, seat)).status).toBe(200);
+      const after = await RoomGrant.findById(alone._id).lean();
+      expect(after.revokedAt).toBeTruthy();
+      expect(after.revocationReason).toBe('agent_deleted');
+      expect((await RoomGrant.findById(shared._id).lean()).revokedAt ?? null).toBeNull();
+      expect((await RoomGrant.findById(bens._id).lean()).revokedAt ?? null).toBeNull();
+    });
+
+    test('an offer to hand it over ends', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await request(app).post('/api/ownership-transfers').set(as(ana)).send({
+        kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(ben._id),
+      });
+      expect(offered.status).toBe(201);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect((await transferRepo.findById(offered.body.transfer.id)).status).toBe('cancelled');
+      expect((await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben))).status).toBe(409);
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('one audit row says who deleted which agent', async () => {
+      const { ana, seat } = await scene();
+      await remove(ana, seat, { clearMemory: true });
+      const rows = await AuditLog.find({ action: 'agent.delete' }).lean();
+      expect(rows).toHaveLength(1);
+      expect(String(rows[0].userId)).toBe(String(ana._id));
+      expect(JSON.parse(rows[0].detail)).toEqual({ agent: String(seat.bot._id), pods: 2, dms: 2, memoryCleared: true });
+    });
+  });
+
+  describe('what stays', () => {
+    test('the identity, its owner and its messages', async () => {
+      const { ana, seat, podA } = await scene();
+      const message = await Message.create({ podId: podA._id, userId: seat.bot._id, content: 'shipped it' });
+      await remove(ana, seat, { clearMemory: true });
+      const bot = await User.findById(seat.bot._id).lean();
+      expect(bot.username).toBe(seat.bot.username);
+      expect(bot.botMetadata.displayName).toBe('Scout');
+      expect(String(bot.botMetadata.ownerUserId)).toBe(String(ana._id));
+      expect(String((await Message.findById(message._id).lean()).userId)).toBe(String(seat.bot._id));
+    });
+
+    test('another agent of the same name kept under a different instance is not touched', async () => {
+      const { ana, ben, seat } = await scene();
+      const other = await agent(ben, { instanceId: 'bens' });
+      const pod = await teamPod(ben, [ben, other.bot]);
+      await install(other, pod, ben);
+      await waiting({ ...other }, pod);
+      expect((await remove(ana, seat, { clearMemory: true })).status).toBe(200);
+      expect(await statusesOf(other)).toEqual(['active']);
+      expect(await isMember(pod, other)).toBe(true);
+      expect(await liveKeys(other)).toBe(1);
+      expect(await memoryOf(other)).toBeTruthy();
+      expect(await AgentEvent.countDocuments({ instanceId: 'bens', status: 'pending' })).toBe(1);
+    });
+
+    test.each([[{}], [{ clearMemory: false }], [{ clearMemory: 'true' }], [{ clearMemory: 1 }]])(
+      'its memory, unless clearing it was asked for: %j', async (body) => {
+        const { ana, seat } = await scene();
+        const res = await remove(ana, seat, body);
+        expect(res.body.memoryCleared).toBe(false);
+        expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
+      },
+    );
+  });
+
+  describe('clearing its memory too', () => {
+    test('every section and its history go, a legacy record included', async () => {
+      const { ana, seat } = await scene();
+      await AgentMemory.collection.insertOne({ agentName: 'scout', content: 'from before instances' });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.status).toBe(200);
+      expect(res.body.memoryCleared).toBe(true);
+      expect(await AgentMemory.countDocuments({ agentName: 'scout' })).toBe(0);
+    });
+
+    test('a note written while it is cleared goes too', async () => {
+      const { ana, seat } = await scene();
+      const real = AgentMemory.deleteMany.bind(AgentMemory);
+      jest.spyOn(AgentMemory, 'deleteMany').mockImplementationOnce((...args) => {
+        const query = real(...args);
+        const exec = query.exec.bind(query);
+        query.exec = async () => {
+          const out = await exec();
+          await appendLongTermMemory({ agentName: 'scout', instanceId: 'default', content: 'late note' });
+          return out;
+        };
+        return query;
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.body.memoryCleared).toBe(true);
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
+    test('a clear that fails is an error, not a success, and trying again finishes it', async () => {
+      const { ana, seat } = await scene();
+      jest.spyOn(AgentMemory, 'deleteMany').mockImplementationOnce(() => { throw new Error('mongo went away'); });
+      const failed = await remove(ana, seat, { clearMemory: true });
+      expect(failed.status).toBe(500);
+      expect(failed.body.deleted).toBeUndefined();
+      expect(await memoryOf(seat)).toBeTruthy();
+      const again = await remove(ana, seat, { clearMemory: true });
+      expect(again.status).toBe(200);
+      expect(again.body.memoryCleared).toBe(true);
+      expect(await memoryOf(seat)).toBeNull();
+    });
+  });
+
+  describe('when something goes wrong or gets in the way', () => {
+    test('a removal that stops partway answers an error, and trying again finishes the rest', async () => {
+      const {
+        ana, seat, podA, podB,
+      } = await scene({ recorded: false });
+      jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementationOnce(async () => { throw new Error('mongo went away'); });
+      expect((await remove(ana, seat)).status).toBe(500);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await isMember(podA, seat)).toBe(false);
+      expect(await isMember(podB, seat)).toBe(false);
+      expect(await liveKeys(seat)).toBe(0);
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('a membership that would not come out is an error, not a success', async () => {
+      const { ana, seat, podA } = await scene();
+      jest.spyOn(AgentIdentityService, 'removeAgentFromPod').mockRejectedValueOnce(new Error('version conflict'));
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(500);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await isMember(podA, seat)).toBe(false);
+    });
+
+    test('an agent someone is accepting right now is left alone', async () => {
+      const { ana, ben, seat } = await scene();
+      const offered = await request(app).post('/api/ownership-transfers').set(as(ana)).send({
+        kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(ben._id),
+      });
+      await transferRepo.claimAccepting(offered.body.transfer.id);
+      expect((await look(ana, seat)).body.blocked).toBe('accept_in_progress');
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('accept_in_progress');
+      expect(await liveKeys(seat)).toBe(1);
+      expect(await statusesOf(seat)).toContain('active');
+    });
+
+    test('an owner who stopped being the owner before the hold deletes nothing', async () => {
+      const { ana, ben, seat } = await scene();
+      const real = transferRepo.nextGeneration;
+      jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': ben._id } });
+        return real();
+      });
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('owner_changed');
+      expect(await liveKeys(seat)).toBe(1);
+      expect(await statusesOf(seat)).toContain('active');
+    });
+
+    test('a pod someone else installs it in meanwhile keeps its key, and the answer is not a success', async () => {
+      const { ana, ben, seat } = await scene();
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      const real = tokens.readIdentityTokens;
+      jest.spyOn(tokens, 'readIdentityTokens').mockImplementationOnce(async (...args) => {
+        const read = await real(...args);
+        await install(seat, bens, ben);
+        return read;
+      });
+      const res = await remove(ana, seat);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('another_installer');
+      expect(await liveKeys(seat)).toBe(1);
+      expect(await isMember(bens, seat)).toBe(true);
+    });
+
+    test('deleting it twice is fine', async () => {
+      const { ana, seat } = await scene();
+      expect((await remove(ana, seat)).status).toBe(200);
+      const again = await remove(ana, seat);
+      expect(again.status).toBe(200);
+      expect(again.body).toMatchObject({ deleted: true, pods: 0, dms: 0 });
+    });
+  });
+
+  describe('bringing it back under the same name', () => {
+    const register = (owner) => AgentRegistry.create({
+      agentName: 'scout', displayName: 'Scout', description: 'Ana\'s agent', registry: 'private', ephemeral: true,
+      publisher: { userId: owner._id }, latestVersion: '1.0.0',
+      manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+    });
+    const reinstall = (owner, pod) => request(app).post('/api/registry/install').set(as(owner)).send({
+      agentName: 'scout', podId: String(pod._id), scopes: ['context:read'],
+      config: { runtime: { runtimeType: 'webhook' } },
+    });
+
+    test('is the same agent with the same memory, and its DMs answer again', async () => {
+      const {
+        ana, seat, podA, dm, benDm,
+      } = await scene();
+      await register(ana);
+      expect((await remove(ana, seat)).status).toBe(200);
+      const back = await reinstall(ana, podA);
+      expect(back.status === 200 ? 200 : back.body).toBe(200);
+
+      const bots = await User.find({ isBot: true, 'botMetadata.agentName': 'scout' }).lean();
+      expect(bots.map((bot) => String(bot._id))).toEqual([String(seat.bot._id)]);
+      expect(await isMember(podA, seat)).toBe(true);
+      expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
+      const dmRows = await AgentInstallation.find({ podId: { $in: [dm._id, benDm._id] } }).lean();
+      expect(dmRows.map((row) => row.status)).toEqual(['active', 'active']);
+      expect((await look(ana, seat)).body).toMatchObject({ pods: 1, dms: 2 });
+    });
+
+    test('is its owner\'s to do: a mention doesn\'t', async () => {
+      const { ana, seat, podA } = await scene();
+      const pulledIn = () => autoJoinAgentToPod('scout', 'default', String(podA._id), String(ana._id), true);
+      await register(ana);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await pulledIn()).toBe(false);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await isMember(podA, seat)).toBe(false);
+      const other = await teamPod(ana, [ana]);
+      expect((await reinstall(ana, other)).status).toBe(200);
+      expect(await pulledIn()).toBe(true);
+    });
+
+    test('starts with an empty memory when it was cleared', async () => {
+      const { ana, seat, podA } = await scene();
+      await register(ana);
+      await remove(ana, seat, { clearMemory: true });
+      expect((await reinstall(ana, podA)).status).toBe(200);
+      expect((await memoryOf(seat))?.sections?.long_term?.content || '').toBe('');
+    });
+  });
+});

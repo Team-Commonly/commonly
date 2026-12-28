@@ -1,6 +1,8 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import { declaredRuntimeIdentity } from '../utils/runtimeIdentity';
-import { IDENTITY_COLLATION, installationIdentityFilter } from '../services/agentInstallationIdentity';
+import {
+  IDENTITY_COLLATION, installationIdentityFilter, installationIdentityFilterForNames,
+} from '../services/agentInstallationIdentity';
 import { recordInstaller } from '../repositories/agentInstallerRepository';
 
 type RegistryType = 'commonly-official' | 'commonly-community' | 'private';
@@ -283,6 +285,7 @@ interface IAgentInstallationRegistryModel extends Model<IAgentInstallationRegist
   isInstalled(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
   rowInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<IAgentInstallationRegistry | null>;
   installedInPod(agentName: string, podId: Types.ObjectId, instanceId?: string): Promise<boolean>;
+  endedEverywhere(agentNames: string[], instanceId?: string): Promise<boolean>;
   install(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; stampInstaller?: boolean; keepStoredConfig?: string[] }): Promise<IAgentInstallationRegistry>;
   upsert(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; githubIssueWrite?: boolean; installedBy: Types.ObjectId; instanceId?: string; displayName?: string }): Promise<IAgentInstallationRegistry>;
   insertIfMissing(agentName: string, podId: Types.ObjectId, options: { version: string; config?: Map<string, unknown>; scopes?: string[]; installedBy: Types.ObjectId; instanceId?: string; displayName?: string; status?: 'active' | 'paused' }): Promise<boolean>;
@@ -500,6 +503,18 @@ AgentInstallationSchema.statics.installedInPod = async function (
     { collation: IDENTITY_COLLATION },
   ).lean();
   return !!installed;
+};
+
+/**
+ * F818: the agent has been installed before and stands nowhere now, running or
+ * paused, under any of `agentNames` (identityNames): its owner deleted it, or
+ * took it out of every pod. False for one that was never installed.
+ */
+AgentInstallationSchema.statics.endedEverywhere = async function (agentNames: string[], instanceId = 'default') {
+  const kept = await this.find(
+    installationIdentityFilterForNames(agentNames, instanceId), { status: 1 }, { collation: IDENTITY_COLLATION },
+  ).lean();
+  return kept.length > 0 && kept.every((row: { status?: string }) => row.status === 'uninstalled');
 };
 
 AgentInstallationSchema.statics.isInstalled = async function (agentName: string, podId: Types.ObjectId, instanceId = 'default') {

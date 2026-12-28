@@ -21,6 +21,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     find: jest.fn(),
     findOne: jest.fn(),
     rowInPod: jest.fn(),
+    endedEverywhere: jest.fn(),
     upsert: jest.fn(),
   },
 }));

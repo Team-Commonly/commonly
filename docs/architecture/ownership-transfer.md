@@ -262,7 +262,9 @@ about the owner rather than "you" (F788).
      after the check. Its live connections drop only while the agent is still
      the old owner's and this run's.
    - The old owner's connector grants to it end (`RoomGrant` reason
-     `ownership_transferred`).
+     `ownership_transferred`). An owner deleting the agent ends the grants made
+     to it alone as `agent_deleted`; see
+     [agent-deletion.md](agent-deletion.md).
    - The runtime endpoint and keys on every non-DM row are cleared:
      `config.runtime.webhookUrl`, `webhookSecret`, `authProfiles` and
      `skillEnv`. Webhook delivery only checks for an active row with a
