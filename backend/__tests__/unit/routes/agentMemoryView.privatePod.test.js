@@ -29,6 +29,9 @@ jest.mock('../../../models/Pod', () => ({
   find: (...args) => mockPodFind(...args),
 }));
 
+// F775: the view counts the agent's pod notes; none here.
+jest.mock('../../../models/PodAsset', () => ({ aggregate: async () => [] }));
+
 const mockFindMostRecentPodActivity = jest.fn();
 const mockFindLastMessageByUserPerPod = jest.fn();
 jest.mock('../../../models/pg/Message', () => ({
