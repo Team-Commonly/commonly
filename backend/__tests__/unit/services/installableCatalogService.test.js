@@ -168,11 +168,12 @@ describe('installable catalog service', () => {
   it('does not read projections when the caller has no live parent', async () => {
     mockInstallables([]);
     InstallableInstallation.find.mockReturnValue(lean([]));
+    Integration.find.mockReturnValue(lean([]));
 
     const catalog = await catalogFor(userId);
 
     expect(catalog.installables).toHaveLength(2);
-    expect(Integration.find).not.toHaveBeenCalled();
+    expect(Integration.find).not.toHaveBeenCalledWith(expect.objectContaining({ installationId: expect.anything() }));
   });
 
   it('per-repository GitHub rows (F172) are offered by their row id, never by the installation they share', async () => {
@@ -200,7 +201,7 @@ describe('installable catalog service', () => {
     process.env.GITHUB_APP_PRIVATE_KEY = 'pem';
     mockInstallables([], [githubTool()]);
     InstallableInstallation.find.mockReturnValue(lean([]));
-    Integration.find.mockReturnValue(lean([{
+    Integration.find.mockImplementation((query) => lean(query.type === 'hosted-mcp' ? [] : [{
       _id: 'conn-object-id',
       installationId: 'gh-install-1',
       type: 'github-app',
@@ -434,13 +435,95 @@ it('hides an instance-listed hosted entry from offerings while keeping its conne
       revokePage: 'https://airtable.com/account',
     }]);
     expect(Integration.find).toHaveBeenCalledWith(expect.objectContaining({
-      createdBy: userId, 'config.entryId': { $in: ['airtable'] },
+      type: 'hosted-mcp', createdBy: userId, 'config.entryId': { $nin: ['linear'] },
     }));
     expect(JSON.stringify(catalog)).not.toContain('private-credential-ref');
   } finally {
     if (prior === undefined) delete process.env.HOSTED_MCP_HIDDEN_ENTRIES;
     else process.env.HOSTED_MCP_HIDDEN_ENTRIES = prior;
   }
+});
+
+// An entry is code, so it can be deleted while connections naming it live on.
+// The person still has to see theirs, and to be able to remove it.
+describe('a connection whose connector is gone from the code', () => {
+  const goneRow = (config = {}) => ({
+    _id: 'gone-connection', type: 'hosted-mcp', status: 'connected', createdBy: userId,
+    config: { entryId: 'gone-vendor', credentialRef: 'private-credential-ref', ...config },
+  });
+  // Answers as Mongo would for the one filter these arms turn on.
+  const onDisk = (rows) => Integration.find.mockImplementation((query) => lean(rows.filter((row) => {
+    const byEntry = query['config.entryId'];
+    if (byEntry?.$in) return byEntry.$in.includes(row.config.entryId);
+    if (byEntry?.$nin) return !byEntry.$nin.includes(row.config.entryId);
+    return true;
+  })));
+  const linear = () => HOSTED_MCP_ENTRIES.find((entry) => entry.id === 'linear');
+
+  beforeEach(() => InstallableInstallation.find.mockReturnValue(lean([])));
+
+  it('is listed under the name its catalogue row still has, with the page copied when it was connected', async () => {
+    mockInstallables([], [
+      buildHostedMcpToolInstallable(linear()),
+      { ...buildHostedMcpToolInstallable(linear()), installableId: 'gone-vendor', name: 'Gone Vendor' },
+    ]);
+    onDisk([goneRow({ revokePage: 'https://gone.example/apps' })]);
+
+    const catalog = await catalogFor(userId);
+
+    expect(catalog.hiddenToolConnections).toEqual([{
+      connectionId: 'gone-connection', entryId: 'gone-vendor', label: 'Gone Vendor', status: 'connected',
+      revokePage: 'https://gone.example/apps',
+    }]);
+    expect(catalog.installables.filter((entry) => entry.list === 'tools').map((entry) => entry.installableId))
+      .toEqual(['linear']);
+    expect(JSON.stringify(catalog)).not.toContain('private-credential-ref');
+  });
+
+  it('is listed by its id once the catalogue row is gone too', async () => {
+    mockInstallables([], [buildHostedMcpToolInstallable(linear())]);
+    onDisk([goneRow()]);
+
+    expect((await catalogFor(userId)).hiddenToolConnections).toEqual([{
+      connectionId: 'gone-connection', entryId: 'gone-vendor', label: 'gone-vendor', status: 'connected', revokePage: null,
+    }]);
+  });
+
+  it('is listed when the catalogue holds no tool row at all', async () => {
+    mockInstallables([], []);
+    onDisk([goneRow()]);
+
+    const catalog = await catalogFor(userId);
+
+    expect(catalog.hiddenToolConnections).toHaveLength(1);
+    expect(catalog.installables.filter((entry) => entry.list === 'tools')).toEqual([]);
+  });
+
+  it('leaves an offered connector\'s own connection on its tile, and out of this list', async () => {
+    mockInstallables([], [buildHostedMcpToolInstallable(linear())]);
+    onDisk([{ ...goneRow(), _id: 'linear-connection', config: { entryId: 'linear' } }]);
+
+    const catalog = await catalogFor(userId);
+
+    expect(catalog.hiddenToolConnections).toEqual([]);
+    expect(catalog.installables.find((entry) => entry.installableId === 'linear').connections)
+      .toEqual([expect.objectContaining({ connectionId: 'linear-connection' })]);
+  });
+
+  it('a hidden list that still names it changes nothing for the others', async () => {
+    const prior = process.env.HOSTED_MCP_HIDDEN_ENTRIES;
+    process.env.HOSTED_MCP_HIDDEN_ENTRIES = '["gone-vendor", "airtable"]';
+    try {
+      const airtable = HOSTED_MCP_ENTRIES.find((entry) => entry.id === 'airtable');
+      mockInstallables([], [buildHostedMcpToolInstallable(linear()), buildHostedMcpToolInstallable(airtable)]);
+      onDisk([]);
+      expect((await catalogFor(userId)).installables.filter((entry) => entry.list === 'tools')
+        .map((entry) => entry.installableId)).toEqual(['linear']);
+    } finally {
+      if (prior === undefined) delete process.env.HOSTED_MCP_HIDDEN_ENTRIES;
+      else process.env.HOSTED_MCP_HIDDEN_ENTRIES = prior;
+    }
+  });
 });
 
 it('omits an unconfigured hosted entry instead of offering a not-enabled row', async () => {

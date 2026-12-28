@@ -11,8 +11,8 @@ const {
   OPERATOR_KEY_REFUSED_SCOPES,
 } = require('../../../services/hostedMcpOperatorKeyIntake');
 
-const KEY_ENTRY = { id: 'latchkey', credentialMode: 'operator_key', resource: 'https://latchkey.dev/mcp' };
-const SECRET = 'lk_live_THE_SECRET_VALUE';
+const KEY_ENTRY = { id: 'keyvendor', credentialMode: 'operator_key', resource: 'https://keyvendor.example/mcp' };
+const SECRET = 'kv_live_THE_SECRET_VALUE';
 const TOOLS = [{ name: 'list_jobs' }];
 const fetcher = jest.fn();
 
