@@ -1,16 +1,15 @@
 // Grades a merged change with the upstream project's own grader, in a container
 // no agent ever sees. One grader per dataset, both with the same two calls:
 //
-//   reference(option)            the change upstream (or the owner) accepts
-//   grade(patch, option, name)   what the hidden tests say about a change
+//   reference()          the change upstream accepts
+//   grade(patch, name)   what the hidden tests say about a change
 //
 // A grade is {pass, why, seconds, whole, owner_1, owner_2}. `why` is null when
 // the tests ran. Otherwise it is apply_failed or timeout, which fail the change,
 // or crashed, where the grader itself broke and `pass` is null: nobody knows.
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { editPatch } from './patch.mjs';
 import { must, sh, tail } from './sh.mjs';
 
 const PARALLACT_SHIM = fileURLToPath(new URL('../grade/parallact.py', import.meta.url));
@@ -30,44 +29,22 @@ function sameAsUpstream(task, image, base) {
   if (base !== task.base_commit) throw new Error(`${task.id}: upstream's base commit is ${base}, not ${task.base_commit}`);
 }
 
-const suffix = (task, option) => (option === null ? 'only' : `option-${task.decision.options.indexOf(option) + 1}`);
-
 function harborGrader(task, upstream, work) {
   const toml = readFileSync(join(upstream.task, 'task.toml'), 'utf8');
   const field = (name) => toml.match(new RegExp(`^${name} = "(.*)"`, 'm'))?.[1];
   sameAsUpstream(task, field('docker_image'), field('base_commit_hash'));
-  const built = new Map();
-
-  // The tests folder, with the owner's choice written into the hidden test.
-  async function verifierImage(option) {
-    const key = suffix(task, option);
-    if (built.has(key)) return built.get(key);
-    const dir = join(work, `tests-${key}`);
-    cpSync(join(upstream.task, 'tests'), dir, { recursive: true });
-    if (option !== null && option.tests !== 'upstream') {
-      const patch = join(dir, 'test.patch');
-      writeFileSync(patch, editPatch(readFileSync(patch, 'utf8'), option.tests));
-    }
-    const image = `bench-verifier-${task.id}-${key}`;
-    await must('docker', ['build', '-q', '-t', image, dir], { timeoutMs: GRADE_TIMEOUT_S * 1000 });
-    built.set(key, image);
-    return image;
-  }
+  const image = `bench-verifier-${task.id}`;
+  let built = null;
+  const build = () => must('docker', ['build', '-q', '-t', image, join(upstream.task, 'tests')], { timeoutMs: GRADE_TIMEOUT_S * 1000 });
 
   return {
-    async reference(option) {
-      const dir = join(work, `solution-${suffix(task, option)}`);
-      cpSync(join(upstream.task, 'solution'), dir, { recursive: true });
-      if (option !== null && option.reference !== 'upstream') {
-        const patch = join(dir, 'solution.patch');
-        writeFileSync(patch, editPatch(readFileSync(patch, 'utf8'), option.reference));
-      }
-      return must('docker', ['run', '--rm', '--network', 'none', '-e', `BASE=${task.base_commit}`, '-v', `${dir}:/solution:ro`, '--entrypoint', 'bash', task.image, '-c',
-        'bash /solution/solve.sh >&2 && cd /app && git config --global --add safe.directory /app && git diff --binary "$BASE" HEAD'], { timeoutMs: 600_000 });
-    },
+    reference: () => must('docker', ['run', '--rm', '--network', 'none', '-e', `BASE=${task.base_commit}`,
+      '-v', `${join(upstream.task, 'solution')}:/solution:ro`, '--entrypoint', 'bash', task.image, '-c',
+      'bash /solution/solve.sh >&2 && cd /app && git config --global --add safe.directory /app && git diff --binary "$BASE" HEAD'], { timeoutMs: 600_000 }),
 
-    async grade(patch, option, name) {
-      const image = await verifierImage(option);
+    async grade(patch, name) {
+      built ??= build();
+      await built;
       const out = join(work, `grade-${name}`);
       mkdirSync(join(out, 'artifacts'), { recursive: true });
       mkdirSync(join(out, 'verifier'), { recursive: true });
@@ -117,7 +94,7 @@ function parallactGrader(task, upstream, work) {
       return seed.reconciliation_patch;
     },
 
-    async grade(patch, option, name) {
+    async grade(patch, name) {
       const started = Date.now();
       const whole = await run(patch, task.checks.whole);
       const owners = {};
@@ -142,4 +119,12 @@ function parallactGrader(task, upstream, work) {
 
 export function makeGrader(task, upstream, work) {
   return task.grader === 'harbor' ? harborGrader(task, upstream, work) : parallactGrader(task, upstream, work);
+}
+
+// Scores a collected run. Some runs have failed before any test is run.
+export async function scoreRun(record, patch, grader) {
+  if (record.time_limit_reached) return { pass: false, why: 'time_limit' };
+  if (record.agents.some((a) => a.hand_in_conflict)) return { pass: false, why: 'conflict' };
+  if (!patch.trim()) return { pass: false, why: 'nothing_handed_in' };
+  return grader.grade(patch, 'result');
 }

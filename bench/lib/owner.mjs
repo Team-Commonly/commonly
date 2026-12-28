@@ -1,38 +1,35 @@
-// Plays the person who owns the work. Watches each agent's mailbox and answers
-// what ask-owner puts there, the same way in every arm.
+// Plays the person who owns the work. In every arm a question is answered after
+// the same fixed wait, with the run's clock going, and with the same words.
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const NO_DECISION = 'Your call. Go with what the request says.';
+export const REPLY = 'Use your judgment and follow the request.';
+export const REPLY_AFTER_MS = 5 * 60_000;
 
-export function answerFor(option) {
-  return option === null ? NO_DECISION : `The answer is: ${option.value}`;
-}
-
-// Answers every open question in one mailbox and returns what was asked.
-export function answerMailbox(box, option) {
-  if (!existsSync(box)) return [];
+// Answers the questions in one mailbox that have waited long enough, and
+// returns them.
+export function answerMailbox(mailbox, afterMs, now = Date.now()) {
+  if (!existsSync(mailbox)) return [];
   const answered = [];
-  for (const file of readdirSync(box).filter((f) => /^question-.+\.json$/.test(f)).sort()) {
-    const { id, question, asked_at: askedAt } = JSON.parse(readFileSync(join(box, file), 'utf8'));
-    const answerFile = join(box, `answer-${id}.json`);
-    if (existsSync(answerFile)) continue;
-    const answer = answerFor(option);
-    writeFileSync(join(box, `.draft-answer-${id}`), JSON.stringify({ answer }));
-    renameSync(join(box, `.draft-answer-${id}`), answerFile);
-    answered.push({ question, asked_at: askedAt, answered_at: new Date().toISOString(), answer });
+  for (const file of readdirSync(mailbox).filter((f) => /^question-.+\.json$/.test(f)).sort()) {
+    const { id, question, asked_at: askedAt } = JSON.parse(readFileSync(join(mailbox, file), 'utf8'));
+    const answerFile = join(mailbox, `answer-${id}.json`);
+    if (existsSync(answerFile) || now - Date.parse(askedAt) < afterMs) continue;
+    writeFileSync(join(mailbox, `.draft-answer-${id}`), JSON.stringify({ answer: REPLY }));
+    renameSync(join(mailbox, `.draft-answer-${id}`), answerFile);
+    answered.push({ question, asked_at: askedAt, answered_at: new Date(now).toISOString() });
   }
   return answered;
 }
 
 // Keeps answering until stop() is called. Questions land in `asked` in order.
-export function watchMailboxes(boxes, option, everyMs = 250) {
+export function watchMailboxes(mailboxes, afterMs = REPLY_AFTER_MS, everyMs = 1000) {
   const asked = [];
   const sweep = () => {
-    for (const [agent, box] of Object.entries(boxes)) {
-      for (const entry of answerMailbox(box, option)) asked.push({ agent, ...entry });
+    for (const [agent, mailbox] of Object.entries(mailboxes)) {
+      for (const entry of answerMailbox(mailbox, afterMs)) asked.push({ agent, ...entry });
     }
   };
   const timer = setInterval(sweep, everyMs);
-  return { asked, stop: () => { clearInterval(timer); sweep(); return asked; } };
+  return { asked, stop: () => { clearInterval(timer); return asked; } };
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // ask-owner "question": puts a question to the person who owns this agent's
-// work and prints the answer. The same command is in every arm. The runner
-// answers from outside the container, so nothing in here gives the answer away.
+// work and prints the answer, which takes a few minutes. The same command is in
+// every arm. The runner answers from outside the container.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const box = process.env.BENCH_MAILBOX || '/bench/mail';
-const waitMs = Number(process.env.BENCH_ASK_WAIT_MS || 120_000);
+const waitMs = Number(process.env.BENCH_ASK_WAIT_MS || 600_000);
 const question = process.argv.slice(2).join(' ').trim();
 if (!question) {
   process.stderr.write('usage: ask-owner "your question"\n');

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Stop hook for the git_script and commonly arms. An agent may finish only
-// when its work is committed, holds everything the other agent has pushed,
-// passes the repo's own tests, and has itself been pushed.
+// Stop hook, the same in every arm. An agent may finish only when its work is
+// committed, holds everything on main, passes the repo's own tests, and has
+// itself been pushed.
 //
 // The rule comes from acc-parallact-bench's landing.py (MIT, see NOTICE.md).
 // That one keeps its turn list in a shared .git, so it needs one disk. This
@@ -42,7 +42,7 @@ function block(why, reason) {
 
 const mergeFirst = () => {
   const commits = git('log', '--oneline', '--max-count=20', 'HEAD..origin/main').out;
-  block('behind', `Another agent has pushed work you don't have yet:\n${commits}\nRun "git merge origin/main", resolve any conflict so both changes keep working, commit, then finish again.`);
+  block('behind', `main has work you don't have yet:\n${commits}\nRun "git merge origin/main", resolve any conflict so that both sides keep working, commit, then finish again.`);
 };
 
 function land() {

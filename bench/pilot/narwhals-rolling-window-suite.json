@@ -11,6 +11,7 @@
   "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7987m8hz4g19ngkk2zfe3v4n82y0e2-v1.1",
   "base_commit": "061c97f8a01bf9e721835978b039303c5051501c",
   "grader": "harbor",
+  "image_setup": null,
   "test_cmd": "python -m pytest tests -q",
   "test_setup": null,
   "checks": {
@@ -24,6 +25,5 @@
       "tests.expr_and_series.rolling_quantile_test"
     ]
   },
-  "decision": null,
   "task_sha256": "b72768476831c388479360a72f15706ebd12fae758d151e540e1adc64e0e565d"
 }

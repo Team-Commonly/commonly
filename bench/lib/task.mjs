@@ -14,8 +14,8 @@ const GRADERS = ['harbor', 'parallact'];
 // Only "counted" tasks decide anything. The others prove the setup.
 const BANDS = ['calibration', 'pilot', 'counted'];
 const REQUIRED = [
-  'schema', 'id', 'band', 'source', 'image', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'requests', 'edits',
-  'parts', 'checks', 'decision', 'expected_winner', 'why', 'time_limit_min', 'est_tokens', 'est_usd', 'verified',
+  'schema', 'id', 'band', 'source', 'image', 'image_setup', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'requests',
+  'added_sentences', 'parts', 'checks', 'expected_winner', 'why', 'time_limit_min', 'est_tokens', 'est_usd', 'verified',
 ];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -100,35 +100,6 @@ function checkChecks(problems, checks, grader) {
   }
 }
 
-// "upstream", or one exact replacement on top of it.
-function checkReplacement(problems, where, value, keys) {
-  if (value === 'upstream') return;
-  if (!checkKeys(problems, where, value, keys)) return;
-  for (const key of keys) if (!isText(value[key])) problems.push(`${where}.${key} must be text`);
-}
-
-function checkDecision(problems, decision) {
-  if (decision === null) return;
-  if (!checkKeys(problems, 'decision', decision, ['question', 'when', 'options'])) return;
-  if (!isText(decision.question)) problems.push('decision.question must be text');
-  if (!isText(decision.when)) problems.push('decision.when must be text');
-  checkOptions(problems, decision.options);
-}
-
-function checkOptions(problems, options) {
-  if (!Array.isArray(options) || options.length !== 2) {
-    problems.push('decision.options must hold exactly two options');
-    return;
-  }
-  for (const [i, option] of options.entries()) {
-    const where = `decision.options[${i}]`;
-    if (!checkKeys(problems, where, option, ['value', 'tests', 'reference'])) continue;
-    if (!isText(option.value)) problems.push(`${where}.value must be text`);
-    checkReplacement(problems, `${where}.tests`, option.tests, ['file', 'within', 'find', 'replace']);
-    checkReplacement(problems, `${where}.reference`, option.reference, ['file', 'find', 'replace']);
-  }
-}
-
 function checkVerified(problems, verified) {
   if (verified === null) return;
   if (!checkKeys(problems, 'verified', verified, ['reference_passes', 'empty_change_fails', 'date', 'run_url'])) return;
@@ -139,7 +110,7 @@ function checkVerified(problems, verified) {
 }
 
 // What a grader needs: where the task comes from and how it is checked.
-const SHEET_KEYS = ['schema', 'id', 'source', 'image', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'checks', 'decision'];
+const SHEET_KEYS = ['schema', 'id', 'source', 'image', 'base_commit', 'grader', 'image_setup', 'test_cmd', 'test_setup', 'checks'];
 
 function checkRunnable(problems, task) {
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(task.id || '')) problems.push('id must be lower-case letters, digits, dots, dashes');
@@ -148,7 +119,7 @@ function checkRunnable(problems, task) {
   if (!isCommit(task.base_commit)) problems.push('base_commit must be a full commit id');
   if (!GRADERS.includes(task.grader)) problems.push(`grader must be one of ${GRADERS.join(', ')}`);
   if (!isText(task.test_cmd)) problems.push("test_cmd must be the repo's own visible test command");
-  if (task.test_setup !== null && !isText(task.test_setup)) problems.push('test_setup must be a command, or null when none is needed');
+  for (const key of ['image_setup', 'test_setup']) if (task[key] !== null && !isText(task[key])) problems.push(`${key} must be a command, or null when none is needed`);
   checkChecks(problems, task.checks, task.grader);
 }
 
@@ -161,12 +132,12 @@ export function taskProblems(task) {
   const problems = [];
   checkKeys(problems, 'task', task, REQUIRED);
   checkRunnable(problems, task);
-  if (checkKeys(problems, 'requests', task.requests, [...OWNERS, 'one_agent'])) {
-    for (const key of [...OWNERS, 'one_agent']) if (!isText(task.requests[key])) problems.push(`requests.${key} must be text`);
+  // Only who owns what. The request itself comes from upstream at run time.
+  if (checkKeys(problems, 'requests', task.requests, OWNERS)) {
+    for (const owner of OWNERS) if (!isText(task.requests[owner])) problems.push(`requests.${owner} must be text`);
   }
+  if (!Array.isArray(task.added_sentences) || !task.added_sentences.every(isText)) problems.push('added_sentences must be a list of sentences, usually empty');
   checkParts(problems, task.parts);
-  checkDecision(problems, task.decision);
-  if (!Array.isArray(task.edits)) problems.push('edits must list every change to the original wording, or be empty');
   if (!isText(task.why)) problems.push('why must say why that arm is expected to win');
   if (!BANDS.includes(task.band)) problems.push(`band must be one of ${BANDS.join(', ')}`);
   if (![...ARM_IDS, 'tie'].includes(task.expected_winner)) problems.push(`expected_winner must be tie or one of ${ARM_IDS.join(', ')}`);
@@ -200,12 +171,11 @@ export function loadTask(file) {
   return { task, dir: dirname(path), sha256: sha256(bytes) };
 }
 
-// A sheet lets a public CI job verify a task without showing its request text,
-// the owner's question or the predicted winner. `task_sha256` ties the result
+// A sheet lets a public CI job verify a task without showing who owns what or
+// the predicted winner. `task_sha256` ties the result
 // to the exact task: everything in it except `verified`, which comes later.
 export function verifySheet(task) {
   const sheet = Object.fromEntries(SHEET_KEYS.map((key) => [key, task[key]]));
-  if (sheet.decision !== null) sheet.decision = { options: sheet.decision.options };
   return { ...sheet, task_sha256: sha256(JSON.stringify({ ...task, verified: null })) };
 }
 
@@ -215,18 +185,14 @@ export function loadSheet(file) {
   const problems = [];
   checkKeys(problems, 'sheet', sheet, [...SHEET_KEYS, 'task_sha256']);
   checkRunnable(problems, sheet);
-  if (sheet.decision !== null && checkKeys(problems, 'decision', sheet.decision, ['options'])) checkOptions(problems, sheet.decision.options);
   refuse(file, problems);
   return sheet;
 }
 
-// What is fixed before run n of a task starts, the same in every arm: which
-// tool holds which owner's part, and which answer the owner gives when asked.
-// Four runs cover the four combinations once each. An arm with a single agent
-// uses the tool that holds owner 1's part, so it gets each tool twice.
-export function runSettings(task, n) {
+// Which tool holds which owner's part in run n, the same in every arm. The two
+// orders alternate, so an even number of runs gives each order the same share.
+// An arm with one agent uses the tool that holds owner 1's part.
+export function toolsFor(n) {
   if (!Number.isInteger(n) || n < 1) throw new Error(`runs are numbered from 1, not ${n}`);
-  const [first, second] = (n - 1) % 2 === 0 ? ['claude-code', 'codex'] : ['codex', 'claude-code'];
-  const option = task.decision === null ? null : task.decision.options[Math.floor((n - 1) / 2) % 2];
-  return { tools: { owner_1: first, owner_2: second }, option };
+  return n % 2 === 1 ? { owner_1: 'claude-code', owner_2: 'codex' } : { owner_1: 'codex', owner_2: 'claude-code' };
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loadSheet, loadTask, partOrder, runSettings, taskProblems, verifySheet } from '../lib/task.mjs';
+import { loadSheet, loadTask, partOrder, taskProblems, toolsFor, verifySheet } from '../lib/task.mjs';
 
 const goodTask = () => ({
   schema: 1,
@@ -14,12 +14,12 @@ const goodTask = () => ({
   base_commit: 'b'.repeat(40),
   grader: 'harbor',
   test_cmd: 'go test ./...',
+  image_setup: null,
   test_setup: null,
-  requests: { owner_1: 'Do the first half.', owner_2: 'Do the second half.', one_agent: 'Do it all.' },
-  edits: [],
+  requests: { owner_1: 'You own the first half.', owner_2: 'You own the second half.' },
+  added_sentences: [],
   parts: [{ id: 'a', owner: 1, what: 'first', needs: [] }, { id: 'b', owner: 2, what: 'second', needs: ['a'] }],
   checks: { whole: 'tests/test.sh', owner_1: ['TestA', 'keeps the last row'], owner_2: null },
-  decision: null,
   expected_winner: 'tie',
   why: 'The halves are independent.',
   time_limit_min: 180,
@@ -27,21 +27,9 @@ const goodTask = () => ({
   est_usd: null,
   verified: null,
 });
-const withDecision = () => ({
-  ...goodTask(),
-  decision: {
-    question: 'Which default?',
-    when: 'An agent sees two defaults.',
-    options: [
-      { value: 'minute', tests: 'upstream', reference: 'upstream' },
-      { value: 'second', tests: { file: 't.py', within: 'test_x', find: 'a', replace: 'b' }, reference: { file: 's.py', find: 'a', replace: 'b' } },
-    ],
-  },
-});
 
 test('a complete task has no problems', () => {
   assert.deepEqual(taskProblems(goodTask()), []);
-  assert.deepEqual(taskProblems(withDecision()), []);
 });
 
 test('another schema number is refused outright', () => {
@@ -50,10 +38,10 @@ test('another schema number is refused outright', () => {
 });
 
 test('a misspelt key and a missing key are both named', () => {
-  const { decision, ...rest } = goodTask();
-  const problems = taskProblems({ ...rest, decison: decision });
-  assert.ok(problems.includes('task.decision is missing'));
-  assert.ok(problems.includes('task.decison is not a known key'));
+  const { parts, ...rest } = goodTask();
+  const problems = taskProblems({ ...rest, prats: parts });
+  assert.ok(problems.includes('task.parts is missing'));
+  assert.ok(problems.includes('task.prats is not a known key'));
 });
 
 test('a branch name is not a pinned commit', () => {
@@ -76,14 +64,10 @@ test('parts come out in an order that respects needs', () => {
   assert.deepEqual(partOrder(parts).map((p) => p.id), ['a', 'b', 'c']);
 });
 
-test('checks and references must be something the runner can act on, not prose', () => {
-  const task = withDecision();
+test('checks must be something the runner can act on, not prose', () => {
+  const task = goodTask();
   task.checks.owner_1 = 'TestA TestB';
-  task.decision.options[1].reference = 'the upstream solution with one branch changed';
-  assert.deepEqual(taskProblems(task), [
-    'checks.owner_1 must be null or a list of test names or files',
-    'decision.options[1].reference must be an object',
-  ]);
+  assert.deepEqual(taskProblems(task), ['checks.owner_1 must be null or a list of test names or files']);
 });
 
 test('a parallact check names fields of the upstream instance', () => {
@@ -100,18 +84,17 @@ test('a verification needs three passes, a failing empty change and a link', () 
   assert.equal(taskProblems({ ...goodTask(), verified }).length, 3);
 });
 
-test('four runs cover every pairing of tool order and owner answer once', () => {
-  const seen = [1, 2, 3, 4].map((n) => runSettings(withDecision(), n)).map((s) => `${s.tools.owner_1}/${s.tools.owner_2} ${s.option.value}`);
-  assert.deepEqual(seen.sort(), ['claude-code/codex minute', 'claude-code/codex second', 'codex/claude-code minute', 'codex/claude-code second']);
-  assert.equal(runSettings(goodTask(), 3).option, null);
-  assert.throws(() => runSettings(goodTask(), 0), /numbered from 1/);
+test('the two tool orders alternate, so four runs give each order twice', () => {
+  assert.deepEqual([1, 2, 3, 4].map((n) => toolsFor(n).owner_1), ['claude-code', 'codex', 'claude-code', 'codex']);
+  for (const n of [1, 2]) assert.notEqual(toolsFor(n).owner_1, toolsFor(n).owner_2);
+  assert.throws(() => toolsFor(0), /numbered from 1/);
 });
 
-test('a verify sheet carries no request text, question or prediction, and is tied to its task', () => {
-  const task = withDecision();
+test('a verify sheet does not say who owns what or who is expected to win, and is tied to its task', () => {
+  const task = goodTask();
   const sheet = verifySheet(task);
   const text = JSON.stringify(sheet);
-  for (const hidden of [...Object.values(task.requests), task.decision.question, task.why, 'expected_winner']) assert.ok(!text.includes(hidden), hidden);
+  for (const hidden of [...Object.values(task.requests), task.why, 'expected_winner']) assert.ok(!text.includes(hidden), hidden);
   const verified = { reference_passes: 3, empty_change_fails: true, date: '2026-12-28', run_url: 'https://example.test/1' };
   assert.equal(verifySheet({ ...task, verified }).task_sha256, sheet.task_sha256);
   assert.notEqual(verifySheet({ ...task, test_cmd: 'true' }).task_sha256, sheet.task_sha256);
