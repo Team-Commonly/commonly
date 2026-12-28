@@ -2050,6 +2050,44 @@ describe('moving an agent to another seat (F782)', () => {
       expect((await agentCall(redeemed.token)).status).toBe(204);
     });
 
+    // The last look at the hold, after the pods are told, can fail or find the
+    // hold gone with nothing ended. The owner gets neither key nor code then,
+    // so neither may stay live: a leftover key answers "a key exists" to the
+    // owner's next request.
+    it.each([
+      ['fails', 500, async () => { throw new Error('mongo is away'); }],
+      ['finds a claim that ended nothing', 409, async (filter) => {
+        await User.updateOne({ _id: filter._id }, { $inc: { 'agentMove.seq': 1 } });
+        return null;
+      }],
+    ])('a move to a new computer whose last check %s ends its own key and code', async (_name, status, answer) => {
+      const owner = await person();
+      const a = await computer(owner, 'machine-a');
+      const room = await pod(owner, 'Last check pod');
+      const { bot } = await boundAgent(owner, a, [room]);
+      const realExists = User.exists.bind(User);
+      let told = false;
+      let asked = 0;
+      lines.mockImplementationOnce(async () => { told = true; });
+      jest.spyOn(User, 'exists').mockImplementation(async (filter, ...rest) => {
+        if (told && filter?.['agentMove.seq'] !== undefined && String(filter._id) === String(bot._id)) {
+          asked += 1;
+          if (asked === 1) return answer(filter);
+        }
+        return realExists(filter, ...rest);
+      });
+
+      const res = await ownerPost(owner, { to: 'new' });
+
+      expect(asked).toBe(1);
+      expect(res.status).toBe(status);
+      expect(res.body.token).toBeUndefined();
+      expect(res.body.connectCode).toBeUndefined();
+      expect(await AgentCredential.countDocuments({ agentUserId: bot._id, status: 'active' })).toBe(0);
+      expect((await User.findById(bot._id).select('+agentRuntimeTokens').lean()).agentRuntimeTokens || []).toEqual([]);
+      expect((await pool.query('SELECT 1 FROM agent_connect_codes')).rows).toHaveLength(0);
+    });
+
     // The retry pass of a move to a new computer reads what the old seat held
     // again after its revoke. If another move took the agent while that ran,
     // a wake that move's seat claimed is its own and stays delivered.

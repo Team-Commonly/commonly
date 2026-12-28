@@ -248,6 +248,8 @@ export const moveAgentSeat = async ({
   const seq = await claimSeatHold(agentUser, to);
   if (seq === null) throw lostHold();
   const mine = { _id: agentUser._id, 'agentMove.seq': seq };
+  // Ends the key and code this move stored, and only those. Set once they exist.
+  let endOwnSeatOrWarn: () => Promise<void> = async () => {};
   const stillMine = async () => Boolean(await User.exists(mine));
 
   // 3. Revoke every key the agent holds, under each name it goes by, saying
@@ -418,7 +420,7 @@ export const moveAgentSeat = async ({
       // On a refusal, a cleanup that fails is logged, so the answer stays the
       // refusal (409), not a 500. What it left behind is ended by the next
       // move or a forced rotation.
-      const endOwnSeatOrWarn = () => endOwnSeat()
+      endOwnSeatOrWarn = () => endOwnSeat()
         .catch((undo: Error) => console.warn('[agent-move] ending the new key failed:', undo.message));
       let held: boolean;
       try {
@@ -484,6 +486,21 @@ export const moveAgentSeat = async ({
   // pods were told, ended this key and replaced this code. It answers with its
   // own. (A move to a computer answers as it did: that computer's daemon may
   // already have taken the agent, which moves the seq on too.)
-  if (result.token && !(await User.exists(mine))) throw tookOver();
+  // Either way out ends this move's own key and code, as every check above
+  // does: a read that fails (500), or a hold taken by something that ended
+  // nothing, would leave a key nobody was given.
+  if (result.token) {
+    let last: boolean;
+    try {
+      last = !!(await User.exists(mine));
+    } catch (error) {
+      await endOwnSeatOrWarn();
+      throw error;
+    }
+    if (!last) {
+      await endOwnSeatOrWarn();
+      throw tookOver();
+    }
+  }
   return result;
 };
