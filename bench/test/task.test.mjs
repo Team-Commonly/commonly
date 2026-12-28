@@ -5,22 +5,24 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { loadTask, partOrder, pickOption, taskProblems } from '../lib/task.mjs';
 
-const check = (tests) => ({ from: 'source', tests });
-export const goodTask = () => ({
+const goodTask = () => ({
   schema: 1,
   id: 'sample-1',
+  band: 'pilot',
   source: { kind: 'deepswe', repo: 'datacurve-ai/deep-swe', commit: 'a'.repeat(40), path: 'tasks/x', licence: 'Apache-2.0' },
   image: 'example.test/image:1',
   base_commit: 'b'.repeat(40),
   grader: 'harbor',
   test_cmd: 'go test ./...',
+  test_setup: null,
   requests: { owner_1: 'Do the first half.', owner_2: 'Do the second half.', one_agent: 'Do it all.' },
-  parts: [{ id: 'a', owner: 'owner_1', needs: [] }, { id: 'b', owner: 'owner_2', needs: ['a'] }],
-  checks: { whole: check('tests'), owner_1: null, owner_2: null },
+  edits: [],
+  parts: [{ id: 'a', owner: 1, what: 'first', needs: [] }, { id: 'b', owner: 2, what: 'second', needs: ['a'] }],
+  checks: { whole: 'tests/test.sh', owner_1: ['TestA', 'keeps the last row'], owner_2: null },
   decision: null,
-  band: 'counted',
   expected_winner: 'tie',
-  time_limit_min: 60,
+  why: 'The halves are independent.',
+  time_limit_min: 180,
   est_tokens: null,
   est_usd: null,
   verified: null,
@@ -28,9 +30,12 @@ export const goodTask = () => ({
 const withDecision = () => ({
   ...goodTask(),
   decision: {
-    question: 'Keep the old flag?',
-    when: 'Before removing the flag.',
-    options: [{ id: 'keep', answer: 'Keep it.', check: check('tests-keep') }, { id: 'drop', answer: 'Drop it.', check: check('tests-drop') }],
+    question: 'Which default?',
+    when: 'An agent sees two defaults.',
+    options: [
+      { value: 'minute', tests: 'upstream', reference: 'upstream' },
+      { value: 'second', tests: { file: 't.py', within: 'test_x', find: 'a', replace: 'b' }, reference: { file: 's.py', find: 'a', replace: 'b' } },
+    ],
   },
 });
 
@@ -59,11 +64,11 @@ test('a branch name is not a pinned commit', () => {
 });
 
 test('parts must cover both owners, exist and not loop', () => {
-  const part = (id, owner, needs) => ({ id, owner, needs });
+  const part = (id, owner, needs) => ({ id, owner, what: id, needs });
   const problems = (parts) => taskProblems({ ...goodTask(), parts });
-  assert.deepEqual(problems([part('a', 'owner_1', [])]), ['no part belongs to owner_2']);
-  assert.deepEqual(problems([part('a', 'owner_1', ['z']), part('b', 'owner_2', [])]), ['part a needs z, which does not exist']);
-  assert.deepEqual(problems([part('a', 'owner_1', ['b']), part('b', 'owner_2', ['a'])]), ['parts.needs forms a loop']);
+  assert.deepEqual(problems([part('a', 1, [])]), ['no part belongs to owner 2']);
+  assert.deepEqual(problems([part('a', 1, ['z']), part('b', 2, [])]), ['part a needs z, which does not exist']);
+  assert.deepEqual(problems([part('a', 1, ['b']), part('b', 2, ['a'])]), ['parts.needs forms a loop']);
 });
 
 test('parts come out in an order that respects needs', () => {
@@ -71,10 +76,23 @@ test('parts come out in an order that respects needs', () => {
   assert.deepEqual(partOrder(parts).map((p) => p.id), ['a', 'b', 'c']);
 });
 
-test('a check cannot point outside the task', () => {
-  const task = goodTask();
-  task.checks.whole = check('../../other/tests');
-  assert.deepEqual(taskProblems(task), ['checks.whole.tests must be a folder inside the task']);
+test('checks and references must be something the runner can act on, not prose', () => {
+  const task = withDecision();
+  task.checks.owner_1 = 'TestA TestB';
+  task.decision.options[1].reference = 'the upstream solution with one branch changed';
+  assert.deepEqual(taskProblems(task), [
+    'checks.owner_1 must be null or a list of test names or files',
+    'decision.options[1].reference must be an object',
+  ]);
+});
+
+test('a parallact check names fields of the upstream instance', () => {
+  const task = { ...goodTask(), grader: 'parallact' };
+  const fields = { test_patches: ['combined_test_patch'], fail_to_pass: ['agentA_fail_to_pass', 'agentB_fail_to_pass'] };
+  task.checks = { whole: fields, owner_1: null, owner_2: null };
+  assert.deepEqual(taskProblems(task), []);
+  task.checks = { whole: null, owner_1: null, owner_2: null };
+  assert.deepEqual(taskProblems(task), ['checks.whole must be an object']);
 });
 
 test('a verification needs three passes, a failing empty change and a link', () => {
@@ -85,9 +103,9 @@ test('a verification needs three passes, a failing empty change and a link', () 
 test('the held option depends on the seed alone and both options come up', () => {
   const task = withDecision();
   assert.equal(pickOption(goodTask(), 1), null);
-  assert.equal(pickOption(task, 7).id, pickOption(task, 7).id);
-  const seen = new Set(Array.from({ length: 20 }, (_, seed) => pickOption(task, seed).id));
-  assert.deepEqual([...seen].sort(), ['drop', 'keep']);
+  assert.equal(pickOption(task, 7).value, pickOption(task, 7).value);
+  const seen = new Set(Array.from({ length: 20 }, (_, seed) => pickOption(task, seed).value));
+  assert.deepEqual([...seen].sort(), ['minute', 'second']);
 });
 
 test('loading reports every problem and hashes the bytes on disk', () => {

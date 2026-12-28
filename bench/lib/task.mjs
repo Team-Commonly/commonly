@@ -7,14 +7,15 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 export const SCHEMA = 1;
-export const OWNERS = ['owner_1', 'owner_2'];
-export const ARM_IDS = ['one-agent', 'merge-script', 'turns', 'concord', 'commonly'];
-const SOURCE_KINDS = ['parallact', 'deepswe', 'terminal-bench', 'cooperbench', 'own'];
+export const ARM_IDS = ['one_agent', 'git_script', 'a_then_b', 'concord', 'commonly'];
+const OWNERS = ['owner_1', 'owner_2'];
+const SOURCE_KINDS = ['deepswe', 'parallact', 'terminal-bench', 'cooperbench', 'own'];
 const GRADERS = ['harbor', 'parallact'];
-const BANDS = ['calibration', 'counted'];
+// Only "counted" tasks decide anything. The others prove the setup.
+const BANDS = ['calibration', 'pilot', 'counted'];
 const REQUIRED = [
-  'schema', 'id', 'source', 'image', 'base_commit', 'grader', 'test_cmd', 'requests', 'parts',
-  'checks', 'decision', 'band', 'expected_winner', 'time_limit_min', 'est_tokens', 'est_usd', 'verified',
+  'schema', 'id', 'band', 'source', 'image', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'requests', 'edits',
+  'parts', 'checks', 'decision', 'expected_winner', 'why', 'time_limit_min', 'est_tokens', 'est_usd', 'verified',
 ];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -49,14 +50,14 @@ function checkParts(problems, parts) {
   }
   const ids = new Set();
   for (const [i, part] of parts.entries()) {
-    if (!checkKeys(problems, `parts[${i}]`, part, ['id', 'owner', 'needs'])) return;
+    if (!checkKeys(problems, `parts[${i}]`, part, ['id', 'owner', 'what', 'needs'])) return;
     if (!isText(part.id) || ids.has(part.id)) problems.push(`parts[${i}].id must be text and used once`);
     ids.add(part.id);
-    if (!OWNERS.includes(part.owner)) problems.push(`parts[${i}].owner must be one of ${OWNERS.join(', ')}`);
+    if (![1, 2].includes(part.owner)) problems.push(`parts[${i}].owner must be 1 or 2`);
     if (!Array.isArray(part.needs)) problems.push(`parts[${i}].needs must be a list`);
   }
   if (problems.length > 0) return;
-  for (const owner of OWNERS) if (!parts.some((p) => p.owner === owner)) problems.push(`no part belongs to ${owner}`);
+  for (const owner of [1, 2]) if (!parts.some((p) => p.owner === owner)) problems.push(`no part belongs to owner ${owner}`);
   for (const part of parts) {
     for (const need of part.needs) if (!ids.has(need)) problems.push(`part ${part.id} needs ${need}, which does not exist`);
   }
@@ -76,23 +77,37 @@ export function partOrder(parts) {
   return ordered;
 }
 
-function checkCheck(problems, where, check, grader) {
+const isTextList = (v) => Array.isArray(v) && v.length > 0 && v.every(isText);
+
+// Which tests decide. For harbor, `whole` is upstream's own test script and an
+// owner's check picks tests out of its report. For parallact, both name fields
+// of the upstream instance.
+function checkChecks(problems, checks, grader) {
+  if (!checkKeys(problems, 'checks', checks, ['whole', ...OWNERS])) return;
   if (grader === 'harbor') {
-    if (!checkKeys(problems, where, check, ['from', 'tests'])) return;
-    if (!['source', 'task'].includes(check.from)) problems.push(`${where}.from must be source or task`);
-    if (!isText(check.tests) || check.tests.split('/').includes('..') || check.tests.startsWith('/')) {
-      problems.push(`${where}.tests must be a folder inside the task`);
+    if (checks.whole !== 'tests/test.sh') problems.push('checks.whole must be tests/test.sh, the script upstream grades with');
+    for (const owner of OWNERS) {
+      if (checks[owner] !== null && !isTextList(checks[owner])) problems.push(`checks.${owner} must be null or a list of test names or files`);
     }
     return;
   }
-  if (!checkKeys(problems, where, check, ['test_patches', 'fail_to_pass'])) return;
-  if (!Array.isArray(check.test_patches) || !check.test_patches.every(isText) || check.test_patches.length === 0) {
-    problems.push(`${where}.test_patches must list field names of the upstream instance`);
+  for (const key of ['whole', ...OWNERS]) {
+    if (key !== 'whole' && checks[key] === null) continue;
+    if (!checkKeys(problems, `checks.${key}`, checks[key], ['test_patches', 'fail_to_pass'])) continue;
+    for (const field of ['test_patches', 'fail_to_pass']) {
+      if (!isTextList(checks[key][field])) problems.push(`checks.${key}.${field} must list field names of the upstream instance`);
+    }
   }
-  if (!isText(check.fail_to_pass)) problems.push(`${where}.fail_to_pass must name a field of the upstream instance`);
 }
 
-function checkDecision(problems, decision, grader) {
+// "upstream", or one exact replacement on top of it.
+function checkReplacement(problems, where, value, keys) {
+  if (value === 'upstream') return;
+  if (!checkKeys(problems, where, value, keys)) return;
+  for (const key of keys) if (!isText(value[key])) problems.push(`${where}.${key} must be text`);
+}
+
+function checkDecision(problems, decision) {
   if (decision === null) return;
   if (!checkKeys(problems, 'decision', decision, ['question', 'when', 'options'])) return;
   if (!isText(decision.question)) problems.push('decision.question must be text');
@@ -102,10 +117,11 @@ function checkDecision(problems, decision, grader) {
     return;
   }
   for (const [i, option] of decision.options.entries()) {
-    if (!checkKeys(problems, `decision.options[${i}]`, option, ['id', 'answer', 'check'])) continue;
-    if (!isText(option.id)) problems.push(`decision.options[${i}].id must be text`);
-    if (!isText(option.answer)) problems.push(`decision.options[${i}].answer must be text`);
-    checkCheck(problems, `decision.options[${i}].check`, option.check, grader);
+    const where = `decision.options[${i}]`;
+    if (!checkKeys(problems, where, option, ['value', 'tests', 'reference'])) continue;
+    if (!isText(option.value)) problems.push(`${where}.value must be text`);
+    checkReplacement(problems, `${where}.tests`, option.tests, ['file', 'within', 'find', 'replace']);
+    checkReplacement(problems, `${where}.reference`, option.reference, ['file', 'find', 'replace']);
   }
 }
 
@@ -134,13 +150,11 @@ export function taskProblems(task) {
     for (const key of [...OWNERS, 'one_agent']) if (!isText(task.requests[key])) problems.push(`requests.${key} must be text`);
   }
   checkParts(problems, task.parts);
-  if (checkKeys(problems, 'checks', task.checks, ['whole', ...OWNERS])) {
-    checkCheck(problems, 'checks.whole', task.checks.whole, task.grader);
-    for (const owner of OWNERS) {
-      if (task.checks[owner] !== null) checkCheck(problems, `checks.${owner}`, task.checks[owner], task.grader);
-    }
-  }
-  checkDecision(problems, task.decision, task.grader);
+  checkChecks(problems, task.checks, task.grader);
+  checkDecision(problems, task.decision);
+  if (!Array.isArray(task.edits)) problems.push('edits must list every change to the original wording, or be empty');
+  if (!isText(task.why)) problems.push('why must say why that arm is expected to win');
+  if (task.test_setup !== null && !isText(task.test_setup)) problems.push('test_setup must be a command, or null when none is needed');
   if (!BANDS.includes(task.band)) problems.push(`band must be one of ${BANDS.join(', ')}`);
   if (![...ARM_IDS, 'tie'].includes(task.expected_winner)) problems.push(`expected_winner must be tie or one of ${ARM_IDS.join(', ')}`);
   if (!(isCount(task.time_limit_min) && task.time_limit_min > 0)) problems.push('time_limit_min must be more than 0');
