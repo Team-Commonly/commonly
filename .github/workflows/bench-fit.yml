@@ -1,0 +1,49 @@
+name: Benchmark fit check
+
+# Measures whether the benchmark's task images fit a GitHub-hosted runner: disk,
+# memory, and the time to grade. It calls no model and holds no key.
+
+on:
+  push:
+    branches: [ bench-runner ]
+    paths:
+      - 'bench/ci/fit.sh'
+      - '.github/workflows/bench-fit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # The team's own checks share the runner pool.
+      max-parallel: 3
+      matrix:
+        task:
+          # The largest images first, then the head of the seeded draw.
+          - goreleaser-retry-publish-auditing
+          - arcane-drift-detection-baselines
+          - wasmi-trap-coredumps
+          - go-git-worktree-merge-conflicts
+          - mnamer-daemon-watch-lifecycle
+          - ytt-jsonpath-query-api
+          - skrub-duration-encoding
+          - ts-pattern-match-each
+          - sqlite-utils-safe-import-checkpoints
+          - go-critic-doc-link-checker
+          - koota-pair-relation-tracking
+          - dateutil-rfc5545-timezone-interop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bench/ci/fit.sh "$TASK"
+        env:
+          TASK: ${{ matrix.task }}
