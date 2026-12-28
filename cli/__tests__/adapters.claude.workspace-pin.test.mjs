@@ -608,6 +608,11 @@ describe('a bwrap workspace seat\'s folder is held to the realpath it was first 
       fs.rmSync(link);
       fs.symlinkSync(keys, link);
     };
+    // What the check records of the folder it compared.
+    const checked = (folder = hooks) => {
+      const { dev, ino } = fs.statSync(folder, { bigint: true });
+      return { originalHooksSource: folder, originalHooksIdentity: `${dev}:${ino}` };
+    };
     const hookBinds = (args) => bindTriples(args).filter(([, , dest]) => dest === link);
 
     test('mounts the folder the check compared at the hooks path, though the link now points elsewhere', async () => {
@@ -643,7 +648,7 @@ describe('a bwrap workspace seat\'s folder is held to the realpath it was first 
         const opened = [];
         const { impl, calls } = recorder();
         await fdTurn(impl, {
-          originalHooksSource: hooks,
+          ...checked(),
           _fdPath: (fd) => { const named = fdPathOf(fd); opened.push(named); return named; },
         });
         expect(calls).toHaveLength(1);
@@ -686,10 +691,103 @@ describe('a bwrap workspace seat\'s folder is held to the realpath it was first 
       test('a folder that opens as somewhere other than the checked one refuses the turn too', async () => {
         const { impl, calls } = recorder();
         await expect(fdTurn(impl, {
-          originalHooksSource: hooks,
+          ...checked(),
           _fdPath: (fd) => (fdPathOf(fd) === hooks ? keys : fdPathOf(fd)),
         })).rejects.toThrow(/changed after it was checked, .*\(bind_source_moved\)$/);
         expect(calls).toHaveLength(0);
+      });
+
+      // CodeRabbit on #4551: the path alone can't tell a second real folder put
+      // at the checked one's path. The path word would also have put the
+      // refusal on the billing backoff; its code decides instead.
+      test('another real folder at the checked path refuses the turn as a quick retry, with nothing left open', async () => {
+        const folder = path.join(root, 'billing', 'hooks');
+        fs.mkdirSync(folder, { recursive: true });
+        const before = checked(folder);
+        fs.renameSync(folder, path.join(root, 'billing', 'hooks-checked'));
+        fs.renameSync(keys, folder);
+        const opened = [];
+        const { impl, calls } = recorder();
+        const refusal = await fdTurn(impl, {
+          ...before,
+          _fdPath: (fd) => { opened.push(fd); return opened.length === 3 ? folder : fdPathOf(fd); },
+        }).catch((error) => error);
+        expect(refusal.message).toMatch(/the git hooks folder .* changed after it was checked, before the sandbox could hold it/);
+        expect(calls).toHaveLength(0);
+        expect(opened).toHaveLength(3);
+        for (const fd of opened) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
+        expect(classifySpawnFailure(refusal)).toBe(SPAWN_FAILURE_CLASS.RUNTIME);
+        expect(refusal.code).toBe('hooks_folder_changed');
+      });
+
+      test('a folder the check could not identify is refused if one is there by the time it is held', async () => {
+        const { impl, calls } = recorder();
+        await expect(fdTurn(impl, { originalHooksSource: hooks, originalHooksIdentity: undefined }))
+          .rejects.toThrow(/changed after it was checked/);
+        expect(calls).toHaveLength(0);
+      });
+
+      // CodeRabbit on #4551: a public seat's credential goes before Claude
+      // starts when no server names a ready file. A delete that fails then ends
+      // the turn after the hooks folder was opened, and before the spawn that
+      // would have closed it.
+      describe('a credential that can\'t be deleted before the spawn', () => {
+        // Deletes work until `failFrom`, counted per attempt.
+        const publicTurn = (impl, { failFrom, opened, ...extra }) => {
+          let deletes = 0;
+          return fdTurn(impl, {
+            ...checked(),
+            runtimeToken: 'cm_agent_not_real',
+            instanceUrl: 'https://api.example.test',
+            env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: 'sk-ant-not-real' },
+            environment: {
+              model: 'test-model',
+              sandbox: { mode: 'bwrap', trust: 'public' },
+              mcp: [{
+                name: 'tool', transport: 'stdio', command: ['node', 'x.js'],
+                env: { COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' },
+              }],
+            },
+            _startProviderProxy: async () => ({
+              baseURL: 'http://127.0.0.1:41555/', token: 'per-turn', port: 41555, close: async () => {},
+            }),
+            _credentialRelease: {
+              fs: {
+                existsSync: () => true,
+                rmSync: () => {
+                  deletes += 1;
+                  if (deletes >= failFrom) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+                },
+              },
+            },
+            _fdPath: (fd) => { opened.push(fd); return fdPathOf(fd); },
+            ...extra,
+          });
+        };
+
+        test('closes the hooks folder on the first attempt', async () => {
+          const opened = [];
+          const { impl, calls } = recorder();
+          await expect(publicTurn(impl, { failFrom: 1, opened })).rejects.toThrow(/could not delete its runtime credential/);
+          expect(calls).toHaveLength(0);
+          expect(opened).toHaveLength(1);
+          expect(() => fs.fstatSync(opened[0])).toThrow(/EBADF/);
+        });
+
+        test('closes it on the fresh-session attempt too', async () => {
+          const opened = [];
+          const calls = [];
+          const impl = (...call) => {
+            calls.push(call);
+            // Emitted as stdout, which the failure's message carries too.
+            return fakeChild({ stdout: 'Error: Session ID abc-123 is already in use.', code: 1 });
+          };
+          await expect(publicTurn(impl, { failFrom: 2, opened, sessionId: 'abc-123' }))
+            .rejects.toThrow(/could not delete its runtime credential/);
+          expect(calls).toHaveLength(1);
+          expect(opened).toHaveLength(2);
+          for (const fd of opened) expect(() => fs.fstatSync(fd)).toThrow(/EBADF/);
+        });
       });
     });
   });

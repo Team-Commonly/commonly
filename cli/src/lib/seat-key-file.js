@@ -1,4 +1,6 @@
-import { constants as fsConstants, mkdirSync, realpathSync } from 'node:fs';
+import {
+  constants as fsConstants, lstatSync, mkdirSync, realpathSync,
+} from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import {
@@ -9,6 +11,7 @@ import { resolveProviderKeyFile } from './provider-proxy.js';
 import { claudeJailBinaryFolders } from './adapters/claude.js';
 import { resolveOriginalHooksPath } from './commit-attribution.js';
 import { publicClaudeStateRoot } from './sandbox/seatbelt.js';
+import { fileIdentity } from './sandbox/bind-fd.js';
 
 /**
  * A Claude Code or Codex agent's own API key, kept in a file (F784).
@@ -147,6 +150,8 @@ export const keyInsideTurnHooks = (args) => {
  * seat's key file is inside it. `agent run` hands the same `folder` to the
  * adapter, which mounts exactly that folder (F793): a link on the hooks path
  * retargeted after this check can't move the mount onto the key's folder.
+ * `identity` is that folder's device and inode, so a different folder put at
+ * the same path afterwards is refused; absent when it couldn't be read.
  */
 export const checkTurnHooks = ({
   keyFile, adapterName, environment, hooksPath, platform = process.platform, realpath = realpathSync,
@@ -161,10 +166,17 @@ export const checkTurnHooks = ({
   } catch {
     // Compared as given.
   }
-  if (!keyFile) return { folder, holdsKey: false };
+  let identity;
+  try {
+    // lstat: a link put at the resolved path is not the folder compared.
+    identity = fileIdentity(lstatSync(folder, { bigint: true }));
+  } catch {
+    // Gone since git named it; the adapter refuses whatever is there later.
+  }
+  if (!keyFile) return { folder, identity, holdsKey: false };
   const inside = relative(folder, keyFile);
   const outside = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
-  return { folder, holdsKey: !outside };
+  return { folder, identity, holdsKey: !outside };
 };
 
 /**

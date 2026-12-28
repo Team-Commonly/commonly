@@ -435,9 +435,14 @@ describe('the hooks folder each confined turn binds', () => {
       const check = (over = {}) => checkTurnHooks({
         keyFile, adapterName: 'claude', environment: spec('public'), hooksPath: link, platform: 'linux', ...over,
       });
-      expect(check()).toEqual({ folder: hooks, holdsKey: false });
-      expect(check({ keyFile: null })).toEqual({ folder: hooks, holdsKey: false });
-      expect(check({ keyFile: path.join(hooks, 'seat.key') })).toEqual({ folder: hooks, holdsKey: true });
+      // The folder's own device and inode, not the link's: the adapter
+      // compares them with the folder it opens.
+      const { dev, ino } = fs.statSync(hooks, { bigint: true });
+      const identity = `${dev}:${ino}`;
+      expect(check()).toEqual({ folder: hooks, identity, holdsKey: false });
+      expect(check({ keyFile: null })).toEqual({ folder: hooks, identity, holdsKey: false });
+      expect(check({ keyFile: path.join(hooks, 'seat.key') })).toEqual({ folder: hooks, identity, holdsKey: true });
+      expect(check({ hooksPath: path.join(base, 'gone') }).identity).toBeUndefined();
       expect(check({ platform: 'darwin' })).toEqual({ folder: null, holdsKey: false });
       expect(check({ adapterName: 'codex' })).toEqual({ folder: null, holdsKey: false });
       expect(check({ hooksPath: 'relative/hooks' })).toEqual({ folder: null, holdsKey: false });
@@ -580,6 +585,25 @@ describe('the hooks folder each confined turn binds', () => {
     expect(acks[0][1].result).toMatchObject({ outcome: 'error', reason: KEY_IN_HOOKS_REASON });
   });
 
+  // CodeRabbit on #4551: an answer that never arrived must not be acked away.
+  test('a refused ask whose private answer fails stays unacked for the retry, and the pod hears nothing', async () => {
+    const spawn = jest.fn(async () => ({ text: 'done' }));
+    const { acks, posts, errors } = await runOneTurn({
+      id: 'evt-hooks-ask-503',
+      agentName: 'ask-seat-503',
+      spawn,
+      event: { type: 'agent.ask', payload: { requestId: 'req-3', question: 'still there?', fromAgent: 'peer' } },
+      seatKeyFile: path.join(keysDir, 'loaded.key'),
+      checkTurnHooksImpl: () => ({ folder: '/hooks/that/hold/the/key', holdsKey: true }),
+      respondError: Object.assign(new Error('respond failed upstream'), { status: 503 }),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(posts.filter(([url]) => url === '/api/agents/runtime/asks/req-3/respond')).toHaveLength(1);
+    expect(acks).toHaveLength(0);
+    expect(posts.filter(([url]) => url.endsWith('/messages'))).toHaveLength(0);
+    expect(errors).toEqual([expect.stringMatching(/processing failed \(runtime; 1 consecutive\).*respond failed upstream/)]);
+  });
+
   // CodeRabbit on #4539 (Minor): the wiring from `agent run` to the check, run
   // for real. A repository whose core.hooksPath is the key's folder, the real
   // commit attribution reading it, and the real check (as Linux) comparing it.
@@ -632,7 +656,22 @@ describe('the hooks folder each confined turn binds', () => {
       const ctx = spawn.mock.calls[0][1];
       expect(fs.realpathSync(ctx.commitAttributionEnv.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH)).toBe(safeHooks);
       expect(ctx.originalHooksSource).toBe(safeHooks);
+      const { dev, ino } = fs.statSync(safeHooks, { bigint: true });
+      expect(ctx.originalHooksIdentity).toBe(`${dev}:${ino}`);
       expect(lines.join('\n')).not.toContain('the key file is inside');
+    });
+
+    // git runs no hooks from a folder that isn't there, and it holds no key,
+    // so the turn runs with none mounted, not refused as "removed".
+    test('a core.hooksPath naming a folder that was never there runs the turn with no hooks folder', async () => {
+      git('config', 'core.hooksPath', path.join(base, 'never-made'));
+      const spawn = jest.fn(async () => ({ text: 'done' }));
+      const { errors } = await wired('evt-wired-absent', spawn);
+      expect(errors).toEqual([]);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const ctx = spawn.mock.calls[0][1];
+      expect(ctx.commitAttributionEnv).not.toHaveProperty('COMMONLY_AGENT_ORIGINAL_HOOKS_PATH');
+      expect(ctx).not.toHaveProperty('originalHooksSource');
     });
 
     test('on a host where no jail binds the folder, the agent is handed none', async () => {

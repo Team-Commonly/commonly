@@ -25,6 +25,9 @@ import {
 
 export const BIND_SOURCE_MOVED = 'bind_source_moved';
 
+/** Which folder a bigint stat describes, as a string: a path can be reused, this can't while the folder exists. */
+export const fileIdentity = ({ dev, ino }) => `${dev}:${ino}`;
+
 const procFdPath = (fd) => readlinkSync(`/proc/self/fd/${fd}`);
 
 /**
@@ -32,10 +35,13 @@ const procFdPath = (fd) => readlinkSync(`/proc/self/fd/${fd}`);
  * names exactly `path`, a folder or a regular file. Returns the descriptor;
  * the caller closes it once the child has it. Throws the open's own error
  * (ENOENT, ELOOP, ENOTDIR, EACCES) or a `bind_source_moved` error, with
- * nothing left open.
+ * nothing left open. With `identity` (a `fileIdentity`), the descriptor must
+ * also be that very folder, not another one put at the same path; null, a
+ * checked folder nobody could identify, matches nothing.
  */
 export const openHeldPath = (path, {
   directory = false,
+  identity,
   open = openSync,
   close = closeSync,
   stat = fstatSync,
@@ -48,7 +54,7 @@ export const openHeldPath = (path, {
     | (directory ? constants.O_DIRECTORY : 0);
   const fd = open(path, flags);
   try {
-    const kind = stat(fd);
+    const kind = stat(fd, { bigint: true });
     if (!kind.isDirectory() && !kind.isFile()) {
       throw Object.assign(
         new Error(`refusing a workspace turn: ${path} is neither a folder nor a file`),
@@ -56,7 +62,7 @@ export const openHeldPath = (path, {
       );
     }
     const actual = fdPath(fd);
-    if (actual !== path) {
+    if (actual !== path || (identity !== undefined && fileIdentity(kind) !== identity)) {
       throw Object.assign(
         new Error(`refusing a workspace turn: ${path} moved while it was being opened for the sandbox`),
         { code: BIND_SOURCE_MOVED },

@@ -191,11 +191,15 @@ const errorText = (error) => [
 // sandbox could hold it (adapters/claude.js). The next attempt finds no folder
 // and runs, so it retries as a runtime fault, whatever words its path holds.
 export const HOOKS_FOLDER_REMOVED = 'hooks_folder_removed';
+// The same folder, replaced or unreadable by then. The next turn checks again.
+export const HOOKS_FOLDER_CHANGED = 'hooks_folder_changed';
 
 export const classifySpawnFailure = (error) => {
   // Before any text is read: the refusal names the folder, and a path can hold
   // a quota, billing or configuration word (CodeRabbit on #4551).
-  if (error?.code === HOOKS_FOLDER_REMOVED) return SPAWN_FAILURE_CLASS.RUNTIME;
+  if (error?.code === HOOKS_FOLDER_REMOVED || error?.code === HOOKS_FOLDER_CHANGED) {
+    return SPAWN_FAILURE_CLASS.RUNTIME;
+  }
   const text = errorText(error);
   // A public seat's withheld turn (TASK-256) quotes the tool's own error, which
   // is vendor text: the code decides, so the event stays unacked for retry and

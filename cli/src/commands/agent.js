@@ -3803,7 +3803,7 @@ export const performRun = ({
         commitAttributionEnv: commitAttribution?.sandboxEnv || null,
         // F793: the hooks folder the check above compared, which the jail
         // mounts at the hooks path. Only set where that jail binds one.
-        ...(hooks.folder ? { originalHooksSource: hooks.folder } : {}),
+        ...(hooks.folder ? { originalHooksSource: hooks.folder, originalHooksIdentity: hooks.identity } : {}),
         memoryLongTerm,
         memoryWithheld,
         // A public seat's Commonly server writes nothing once Commonly is
