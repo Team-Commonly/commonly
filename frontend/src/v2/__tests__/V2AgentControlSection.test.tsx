@@ -122,13 +122,13 @@ describe('a never-connected agent on Settings', () => {
       if (url === '/api/registry/pods/pod-9/agents') return Promise.resolve({ data: { agents: [{
         name: 'maple', instanceId: 'default', runtime: { runtimeType: 'webhook' },
         connection: { state: 'never', lastSeenAt: null },
-        fixCommand: 'npx -y @commonlyai/cli@latest agent run maple', noSavedKey: true,
+        fixCommand: 'npx -y @commonlyai/cli@latest agent run maple', noSavedKey: true, connectPodId: 'shared-pod',
       }] } });
       return Promise.reject(new Error('Unexpected request'));
     });
     render(<MemoryRouter><AgentControlLoader agentName="maple" instanceId="default" actionsOnly /></MemoryRouter>);
     expect(await screen.findByRole('link', { name: 'Connect' }))
-      .toHaveAttribute('href', '/v2/agents/byo?pod=pod-9&name=maple&instanceId=default&reconnect=1');
+      .toHaveAttribute('href', '/v2/agents/byo?pod=shared-pod&name=maple&instanceId=default&reconnect=1');
     expect(screen.queryByTestId('agent-connect-command')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument();
     expect(screen.getByTestId('agent-control-section')).toHaveTextContent('Not connected yet');

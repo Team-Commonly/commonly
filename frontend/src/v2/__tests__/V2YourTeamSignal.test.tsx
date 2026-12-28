@@ -147,12 +147,13 @@ describe('Your Team (direction C)', () => {
     renderPage({ p1Agents: [
       { name: 'local', instanceId: 'default', displayName: 'Local', userId: 'local-user', installedBy: 'u1', podId: 'p1',
         runtime: { runtimeType: 'webhook' }, connection: { state: 'never', lastSeenAt: null },
-        fixCommand: 'npx -y @commonlyai/cli@latest agent run local', noSavedKey: true },
+        fixCommand: 'npx -y @commonlyai/cli@latest agent run local', noSavedKey: true, connectPodId: 'shared-pod' },
     ] });
     await waitFor(() => expect(screen.getByText('Local')).toBeInTheDocument());
     expect(within(cardOf('Local')).queryByTestId('team-card-fix-command')).toBeNull();
     fireEvent.click(within(cardOf('Local')).getByTestId('team-card-connect'));
-    expect(mockNavigate).toHaveBeenCalledWith('/v2/agents/byo?pod=p1&name=local&instanceId=default&reconnect=1');
+    // The row can come from a DM, where Connect can't work: open the pod the server named.
+    expect(mockNavigate).toHaveBeenCalledWith('/v2/agents/byo?pod=shared-pod&name=local&instanceId=default&reconnect=1');
   });
 
   test('a never-connected card links to the page that hands out its key, keeping the agent\'s name', async () => {

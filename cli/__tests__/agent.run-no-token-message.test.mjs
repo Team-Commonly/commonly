@@ -26,7 +26,7 @@ describe('agent run: the message when no token is set (F548)', () => {
   // first thing named is where to get a line that carries one.
   it.each([['win32'], ['darwin'], ['linux']])('on %s, sends the person to Connect on Your Team first', (platform) => {
     const message = noRunTokenMessage({ name: 'scout', platform });
-    expect(message).toContain('Open Your Team, press Connect on this agent, and paste the whole line it gives you.');
+    expect(message).toContain('Open Your Team, press Connect or Reconnect on this agent, and paste the whole line it gives you.');
     expect(message.indexOf('press Connect')).toBeLessThan(message.indexOf('COMMONLY_API_URL'));
   });
 
