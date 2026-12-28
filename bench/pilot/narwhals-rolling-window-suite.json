@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "narwhals-rolling-window-suite",
+  "source": {
+    "kind": "deepswe",
+    "repo": "datacurve-ai/deep-swe",
+    "commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea",
+    "path": "tasks/narwhals-rolling-window-suite",
+    "licence": "Apache-2.0; upstream code keeps its own licence"
+  },
+  "image": "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7987m8hz4g19ngkk2zfe3v4n82y0e2-v1.1",
+  "base_commit": "061c97f8a01bf9e721835978b039303c5051501c",
+  "grader": "harbor",
+  "test_cmd": "python -m pytest tests -q",
+  "test_setup": null,
+  "checks": {
+    "whole": "tests/test.sh",
+    "owner_1": [
+      "tests.expr_and_series.rolling_min_test",
+      "tests.expr_and_series.rolling_max_test"
+    ],
+    "owner_2": [
+      "tests.expr_and_series.rolling_median_test",
+      "tests.expr_and_series.rolling_quantile_test"
+    ]
+  },
+  "decision": null,
+  "task_sha256": "b72768476831c388479360a72f15706ebd12fae758d151e540e1adc64e0e565d"
+}

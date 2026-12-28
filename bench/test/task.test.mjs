@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loadTask, partOrder, pickOption, taskProblems } from '../lib/task.mjs';
+import { loadSheet, loadTask, partOrder, runSettings, taskProblems, verifySheet } from '../lib/task.mjs';
 
 const goodTask = () => ({
   schema: 1,
@@ -100,12 +100,33 @@ test('a verification needs three passes, a failing empty change and a link', () 
   assert.equal(taskProblems({ ...goodTask(), verified }).length, 3);
 });
 
-test('the held option depends on the seed alone and both options come up', () => {
+test('four runs cover every pairing of tool order and owner answer once', () => {
+  const seen = [1, 2, 3, 4].map((n) => runSettings(withDecision(), n)).map((s) => `${s.tools.owner_1}/${s.tools.owner_2} ${s.option.value}`);
+  assert.deepEqual(seen.sort(), ['claude-code/codex minute', 'claude-code/codex second', 'codex/claude-code minute', 'codex/claude-code second']);
+  assert.equal(runSettings(goodTask(), 3).option, null);
+  assert.throws(() => runSettings(goodTask(), 0), /numbered from 1/);
+});
+
+test('a verify sheet carries no request text, question or prediction, and is tied to its task', () => {
   const task = withDecision();
-  assert.equal(pickOption(goodTask(), 1), null);
-  assert.equal(pickOption(task, 7).value, pickOption(task, 7).value);
-  const seen = new Set(Array.from({ length: 20 }, (_, seed) => pickOption(task, seed).value));
-  assert.deepEqual([...seen].sort(), ['minute', 'second']);
+  const sheet = verifySheet(task);
+  const text = JSON.stringify(sheet);
+  for (const hidden of [...Object.values(task.requests), task.decision.question, task.why, 'expected_winner']) assert.ok(!text.includes(hidden), hidden);
+  const verified = { reference_passes: 3, empty_change_fails: true, date: '2026-12-28', run_url: 'https://example.test/1' };
+  assert.equal(verifySheet({ ...task, verified }).task_sha256, sheet.task_sha256);
+  assert.notEqual(verifySheet({ ...task, test_cmd: 'true' }).task_sha256, sheet.task_sha256);
+
+  const file = join(mkdtempSync(join(tmpdir(), 'bench-sheet-')), 'sheet.json');
+  writeFileSync(file, text);
+  assert.deepEqual(loadSheet(file), sheet);
+  writeFileSync(file, JSON.stringify({ ...sheet, requests: task.requests }));
+  assert.throws(() => loadSheet(file), /requests is not a known key/);
+});
+
+test('a source path cannot leave its repository', () => {
+  const task = goodTask();
+  task.source.path = 'tasks/../../x';
+  assert.deepEqual(taskProblems(task), ['source.path must be a path inside the repository']);
 });
 
 test('loading reports every problem and hashes the bytes on disk', () => {

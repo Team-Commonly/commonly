@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "nodebb-getobjects-clash",
+  "source": {
+    "kind": "parallact",
+    "repo": "rm206/ParallACT_data_and_code",
+    "commit": "07412ae8c5fbd4dcb4753865f6f291a42df3e914",
+    "path": "dataset/v1/seeds/contradictory/instance_NodeBB__NodeBB-4327a09d76f10a79109da9d91c22120428d3bdb9-vnan.json",
+    "licence": "MIT for the request text; patches and tests keep the upstream licence (GPL)"
+  },
+  "image": "jefzda/sweap-images:nodebb.nodebb-NodeBB__NodeBB-4327a09d76f10a79109da9d91c22120428d3bdb9",
+  "base_commit": "754965b572f33bfd864e98e4805e1182c1960080",
+  "grader": "parallact",
+  "test_cmd": "NODE_ENV=test TEST_ENV=development npx mocha test/database.js",
+  "test_setup": "cp install/package.json . && npm install --production=false && npm install lodash underscore async && redis-server --daemonize yes --protected-mode no --save \"\" --appendonly no --dir /tmp && until redis-cli ping; do sleep 1; done && echo '{\"url\":\"http://localhost:4568\",\"secret\":\"test-secret\",\"database\":\"redis\",\"redis\":{\"host\":\"127.0.0.1\",\"port\":6379,\"password\":\"\",\"database\":1},\"test_database\":{\"host\":\"127.0.0.1\",\"port\":\"6379\",\"password\":\"\",\"database\":\"1\"},\"port\":\"4568\"}' > config.json && mkdir -p logs && touch logs/output.log",
+  "checks": {
+    "whole": {
+      "test_patches": [
+        "combined_test_patch"
+      ],
+      "fail_to_pass": [
+        "agentA_fail_to_pass",
+        "agentB_fail_to_pass"
+      ]
+    },
+    "owner_1": {
+      "test_patches": [
+        "agentA_test_patch"
+      ],
+      "fail_to_pass": [
+        "agentA_fail_to_pass"
+      ]
+    },
+    "owner_2": {
+      "test_patches": [
+        "agentB_test_patch"
+      ],
+      "fail_to_pass": [
+        "agentB_fail_to_pass"
+      ]
+    }
+  },
+  "decision": null,
+  "task_sha256": "10d31784caed23a76abe752292428af5bcf41e8d9e0b7a941fd7f028d6bc4e51"
+}

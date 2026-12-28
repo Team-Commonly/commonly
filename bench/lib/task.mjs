@@ -36,7 +36,7 @@ function checkKeys(problems, where, value, required) {
 function checkSource(problems, source) {
   if (!checkKeys(problems, 'source', source, ['kind', 'repo', 'commit', 'path', 'licence'])) return;
   if (!SOURCE_KINDS.includes(source.kind)) problems.push(`source.kind must be one of ${SOURCE_KINDS.join(', ')}`);
-  if (!isText(source.path)) problems.push('source.path must be text');
+  if (!isText(source.path) || source.path.startsWith('/') || source.path.split('/').includes('..')) problems.push('source.path must be a path inside the repository');
   if (!isText(source.licence)) problems.push('source.licence must be text');
   if (source.kind === 'own') return;
   if (!/^[\w.-]+\/[\w.-]+$/.test(source.repo || '')) problems.push('source.repo must be owner/name');
@@ -112,11 +112,15 @@ function checkDecision(problems, decision) {
   if (!checkKeys(problems, 'decision', decision, ['question', 'when', 'options'])) return;
   if (!isText(decision.question)) problems.push('decision.question must be text');
   if (!isText(decision.when)) problems.push('decision.when must be text');
-  if (!Array.isArray(decision.options) || decision.options.length !== 2) {
+  checkOptions(problems, decision.options);
+}
+
+function checkOptions(problems, options) {
+  if (!Array.isArray(options) || options.length !== 2) {
     problems.push('decision.options must hold exactly two options');
     return;
   }
-  for (const [i, option] of decision.options.entries()) {
+  for (const [i, option] of options.entries()) {
     const where = `decision.options[${i}]`;
     if (!checkKeys(problems, where, option, ['value', 'tests', 'reference'])) continue;
     if (!isText(option.value)) problems.push(`${where}.value must be text`);
@@ -134,27 +138,36 @@ function checkVerified(problems, verified) {
   if (!/^https:\/\//.test(verified.run_url || '')) problems.push('verified.run_url must be a link');
 }
 
-// Every problem in the file, so an author fixes them in one go.
-export function taskProblems(task) {
-  if (!isObject(task)) return ['the task file must hold one object'];
-  if (task.schema !== SCHEMA) return [`schema is ${JSON.stringify(task.schema)}; this runner reads schema ${SCHEMA} only`];
-  const problems = [];
-  checkKeys(problems, 'task', task, REQUIRED);
+// What a grader needs: where the task comes from and how it is checked.
+const SHEET_KEYS = ['schema', 'id', 'source', 'image', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'checks', 'decision'];
+
+function checkRunnable(problems, task) {
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(task.id || '')) problems.push('id must be lower-case letters, digits, dots, dashes');
   checkSource(problems, task.source);
   if (!isText(task.image)) problems.push('image must be text');
   if (!isCommit(task.base_commit)) problems.push('base_commit must be a full commit id');
   if (!GRADERS.includes(task.grader)) problems.push(`grader must be one of ${GRADERS.join(', ')}`);
   if (!isText(task.test_cmd)) problems.push("test_cmd must be the repo's own visible test command");
+  if (task.test_setup !== null && !isText(task.test_setup)) problems.push('test_setup must be a command, or null when none is needed');
+  checkChecks(problems, task.checks, task.grader);
+}
+
+const wrongSchema = (value) => `schema is ${JSON.stringify(value)}; this runner reads schema ${SCHEMA} only`;
+
+// Every problem in the file, so an author fixes them in one go.
+export function taskProblems(task) {
+  if (!isObject(task)) return ['the task file must hold one object'];
+  if (task.schema !== SCHEMA) return [wrongSchema(task.schema)];
+  const problems = [];
+  checkKeys(problems, 'task', task, REQUIRED);
+  checkRunnable(problems, task);
   if (checkKeys(problems, 'requests', task.requests, [...OWNERS, 'one_agent'])) {
     for (const key of [...OWNERS, 'one_agent']) if (!isText(task.requests[key])) problems.push(`requests.${key} must be text`);
   }
   checkParts(problems, task.parts);
-  checkChecks(problems, task.checks, task.grader);
   checkDecision(problems, task.decision);
   if (!Array.isArray(task.edits)) problems.push('edits must list every change to the original wording, or be empty');
   if (!isText(task.why)) problems.push('why must say why that arm is expected to win');
-  if (task.test_setup !== null && !isText(task.test_setup)) problems.push('test_setup must be a command, or null when none is needed');
   if (!BANDS.includes(task.band)) problems.push(`band must be one of ${BANDS.join(', ')}`);
   if (![...ARM_IDS, 'tie'].includes(task.expected_winner)) problems.push(`expected_winner must be tie or one of ${ARM_IDS.join(', ')}`);
   if (!(isCount(task.time_limit_min) && task.time_limit_min > 0)) problems.push('time_limit_min must be more than 0');
@@ -167,24 +180,53 @@ export function taskProblems(task) {
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-export function loadTask(file) {
-  const path = resolve(file);
-  const bytes = readFileSync(path);
-  let task;
+function readJson(file) {
+  const bytes = readFileSync(file);
   try {
-    task = JSON.parse(bytes.toString('utf8'));
+    return { bytes, value: JSON.parse(bytes.toString('utf8')) };
   } catch (err) {
     throw new Error(`${file} is not valid JSON: ${err.message}`);
   }
-  const problems = taskProblems(task);
+}
+
+const refuse = (file, problems) => {
   if (problems.length > 0) throw new Error(`${file} is not a task this runner can use:\n- ${problems.join('\n- ')}`);
+};
+
+export function loadTask(file) {
+  const path = resolve(file);
+  const { bytes, value: task } = readJson(path);
+  refuse(file, taskProblems(task));
   return { task, dir: dirname(path), sha256: sha256(bytes) };
 }
 
-// The option the owner holds for this run. Picked from the seed before any
-// agent starts, so it can't depend on what an agent did.
-export function pickOption(task, seed) {
-  if (task.decision === null) return null;
-  const first = Number.parseInt(sha256(`${task.id}:${seed}`).slice(0, 8), 16);
-  return task.decision.options[first % 2];
+// A sheet lets a public CI job verify a task without showing its request text,
+// the owner's question or the predicted winner. `task_sha256` ties the result
+// to the exact task: everything in it except `verified`, which comes later.
+export function verifySheet(task) {
+  const sheet = Object.fromEntries(SHEET_KEYS.map((key) => [key, task[key]]));
+  if (sheet.decision !== null) sheet.decision = { options: sheet.decision.options };
+  return { ...sheet, task_sha256: sha256(JSON.stringify({ ...task, verified: null })) };
+}
+
+export function loadSheet(file) {
+  const { value: sheet } = readJson(resolve(file));
+  if (sheet?.schema !== SCHEMA) refuse(file, [wrongSchema(sheet?.schema)]);
+  const problems = [];
+  checkKeys(problems, 'sheet', sheet, [...SHEET_KEYS, 'task_sha256']);
+  checkRunnable(problems, sheet);
+  if (sheet.decision !== null && checkKeys(problems, 'decision', sheet.decision, ['options'])) checkOptions(problems, sheet.decision.options);
+  refuse(file, problems);
+  return sheet;
+}
+
+// What is fixed before run n of a task starts, the same in every arm: which
+// tool holds which owner's part, and which answer the owner gives when asked.
+// Four runs cover the four combinations once each. An arm with a single agent
+// uses the tool that holds owner 1's part, so it gets each tool twice.
+export function runSettings(task, n) {
+  if (!Number.isInteger(n) || n < 1) throw new Error(`runs are numbered from 1, not ${n}`);
+  const [first, second] = (n - 1) % 2 === 0 ? ['claude-code', 'codex'] : ['codex', 'claude-code'];
+  const option = task.decision === null ? null : task.decision.options[Math.floor((n - 1) / 2) % 2];
+  return { tools: { owner_1: first, owner_2: second }, option };
 }

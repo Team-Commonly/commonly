@@ -1,0 +1,62 @@
+name: Benchmark task check
+
+# Proves each benchmark task before it is used: its test command passes on the
+# untouched base, the reference passes the hidden tests three times, and an
+# empty change fails them. It calls no model and holds no key.
+
+on:
+  push:
+    branches: [ bench-runner ]
+    paths:
+      - 'bench/pilot/**'
+      - '.github/workflows/bench-verify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      sheets: ${{ steps.list.outputs.sheets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "sheets=$(cd bench/pilot && ls ./*.json | jq -Rnc '[inputs | ltrimstr("./") | rtrimstr(".json")]')" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # The team's own checks share the runner pool.
+      max-parallel: 3
+      matrix:
+        sheet: ${{ fromJSON(needs.list.outputs.sheets) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs verify "bench/pilot/$SHEET.json" "$RUNNER_TEMP/verify"
+        env:
+          SHEET: ${{ matrix.sheet }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-${{ matrix.sheet }}
+          path: |
+            ${{ runner.temp }}/verify/verify.json
+            ${{ runner.temp }}/verify/grade-*/log.txt
+            ${{ runner.temp }}/verify/grade-*.json
+          if-no-files-found: ignore
