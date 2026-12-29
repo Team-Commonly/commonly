@@ -443,13 +443,14 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // re-render the whole transcript for one new message.
   const messagesRef = useRef(messages);
   useLayoutEffect(() => { messagesRef.current = messages; }, [messages]);
-  const { dropDeletedMessage, deletionOf } = detail;
+  const { dropDeletedMessage, checkDeleted, deletionOf } = detail;
   const onMessageDeleted = useCallback((messageId: string, left?: import('../hooks/useV2PodDetail').V2Message | null) => {
     dropDeletedMessage?.(messageId, left);
   }, [dropDeletedMessage]);
   const { deleteMessage, dialog: deleteDialog } = useDeleteMessage({
     podId: pod?._id || null,
     onDeleted: onMessageDeleted,
+    checkDeleted,
     report: setComposerError,
   });
   // The composer can't stay aimed at a message that was deleted. A thread whose

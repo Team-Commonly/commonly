@@ -1386,6 +1386,7 @@
       "fileUsed": "Its file, {{name}}, stays in the pod because it's used somewhere else.",
       "filesUsed": "{{count}} of its files stay in the pod because they're used somewhere else.",
       "fileUnknown": "{{name}} stays in the pod because we couldn't check whether it's used somewhere else.",
+      "fileEarlier": "{{name}} stays in the pod because it was uploaded earlier.",
       "fileRetrying": "The message was deleted, but {{name}} couldn't be deleted yet. We'll keep trying.",
       "fileWentToo": "Its file, {{name}}, was deleted too.",
       "confirm": "Delete",

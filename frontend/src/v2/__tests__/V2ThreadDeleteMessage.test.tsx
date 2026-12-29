@@ -11,6 +11,7 @@ beforeAll(() => { Element.prototype.scrollIntoView = jest.fn(); });
 
 let mockDeletion;
 let mockDelete;
+let mockCheck;
 const mockApi = {
   get: jest.fn((url) => (url.endsWith('/deletion') ? mockDeletion(url) : Promise.resolve({ podId: 'p1', threads: [] }))),
   post: jest.fn(() => Promise.resolve({})),
@@ -42,13 +43,18 @@ const Harness = ({ podId = 'p1', start = rows(), onDrop = () => {} }) => {
     gone.current.add(id);
     setMessages((held) => held.filter((row) => row.id !== id));
   }, [onDrop]);
+  const checkDeleted = React.useCallback(async (id) => {
+    const deleted = await mockCheck(id);
+    if (deleted) dropDeletedMessage(id);
+    return deleted;
+  }, [dropDeletedMessage]);
   const deletionOf = React.useCallback((id) => (gone.current.has(id) ? 'removed' : undefined), []);
   const pod = React.useMemo(() => ({ _id: podId, name: 'Pod', type: 'chat' }), [podId]);
   const [members] = React.useState([{ _id: 'ana', username: 'ana', isBot: false }]);
   const [agents] = React.useState([]);
   return (
     <V2Thread detail={{
-      pod, members, agents, messages, dropDeletedMessage, deletionOf,
+      pod, members, agents, messages, dropDeletedMessage, checkDeleted, deletionOf,
       sendMessage: jest.fn(), loading: false, error: null, sendError: null, hasMore: false, loadingOlder: false,
       loadOlder: jest.fn(), refresh: jest.fn(),
     }} />
@@ -77,6 +83,7 @@ beforeEach(() => {
   mockApi.del.mockClear();
   mockDeletion = () => Promise.resolve({ files: [] });
   mockDelete = () => Promise.resolve({ msg: 'ok', files: [] });
+  mockCheck = jest.fn(() => Promise.resolve(true));
 });
 afterEach(async () => { await i18n.changeLanguage('en'); });
 
@@ -84,6 +91,7 @@ describe('what the dialog says', () => {
   const goes = (name) => ({ name, stays: null });
   const used = (name) => ({ name, stays: 'used' });
   const unknown = (name) => ({ name, stays: 'unknown' });
+  const earlier = (name) => ({ name, stays: 'earlier' });
   test.each([
     ['no file', [], []],
     ['one file', [goes('plan.pdf')], ['Its file, plan.pdf, will be deleted too.']],
@@ -91,10 +99,15 @@ describe('what the dialog says', () => {
     ['a file in use', [used('plan.pdf')], ["Its file, plan.pdf, stays in the pod because it's used somewhere else."]],
     ['several in use', [used('a.png'), used('b.png')], ["2 of its files stay in the pod because they're used somewhere else."]],
     ['a file it could not check', [unknown('plan.pdf')], ["plan.pdf stays in the pod because we couldn't check whether it's used somewhere else."]],
-    ['a mix', [goes('a.png'), used('b.png'), unknown('c.png')], [
+    ['files uploaded earlier', [earlier('a.png'), earlier('b.png')], [
+      'a.png stays in the pod because it was uploaded earlier.',
+      'b.png stays in the pod because it was uploaded earlier.',
+    ]],
+    ['a mix', [goes('a.png'), used('b.png'), unknown('c.png'), earlier('d.png')], [
       'Its file, a.png, will be deleted too.',
       "Its file, b.png, stays in the pod because it's used somewhere else.",
       "c.png stays in the pod because we couldn't check whether it's used somewhere else.",
+      'd.png stays in the pod because it was uploaded earlier.',
     ]],
   ])('%s', async (_name, files, sentences) => {
     mockDeletion = () => Promise.resolve({ files });
@@ -180,15 +193,31 @@ describe('asking and answering', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  test.each([['question'], ['delete']])('a 404 on the %s removes it quietly', async (step) => {
-    if (step === 'question') mockDeletion = () => Promise.reject(httpError(404));
-    else mockDelete = () => Promise.reject(httpError(404));
-    render(tree());
-    await pick();
-    if (step === 'delete') await confirm();
-    await waitFor(() => expect(rowNode('2')).toBeNull());
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  describe.each([['question'], ['delete']])('a 404 on the %s', (step) => {
+    const run = async () => {
+      if (step === 'question') mockDeletion = () => Promise.reject(httpError(404));
+      else mockDelete = () => Promise.reject(httpError(404));
+      render(tree());
+      await pick();
+      if (step === 'delete') await confirm();
+      expect(mockCheck).toHaveBeenCalledWith('2');
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    };
+    test('takes out a message somebody already deleted, without an error', async () => {
+      await run();
+      await waitFor(() => expect(rowNode('2')).toBeNull());
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      await waitFor(() => expect(rowNode('3')).toHaveFocus());
+    });
+    test.each([
+      ['the check fails', () => Promise.reject(httpError(503))],
+      ['the server does not call it deleted', () => Promise.resolve(false)],
+    ])('keeps the message and says so when %s', async (_name, check) => {
+      mockCheck = jest.fn(check);
+      await run();
+      expect(await screen.findByRole('alert')).toHaveTextContent(FAILED);
+      expect(rowNode('2')).toBeInTheDocument();
+    });
   });
 
   test('a slow answer opens nothing over the next pod', async () => {
@@ -213,6 +242,7 @@ describe('a file that ended differently', () => {
   test.each([
     [null, 'used', "Its file, plan.pdf, stays in the pod because it's used somewhere else."],
     [null, 'unknown', "plan.pdf stays in the pod because we couldn't check whether it's used somewhere else."],
+    [null, 'earlier', 'plan.pdf stays in the pod because it was uploaded earlier.'],
     [null, 'retrying', "The message was deleted, but plan.pdf couldn't be deleted yet. We'll keep trying."],
     ['used', 'deleted', 'Its file, plan.pdf, was deleted too.'],
   ])('said %s, ended %s', async (stays, outcome, text) => {
@@ -220,7 +250,7 @@ describe('a file that ended differently', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(text);
     expect(rowNode('2')).toBeNull();
   });
-  test.each([[null, 'deleted'], ['used', 'used'], ['unknown', 'used']])('said %s, ended %s: nothing to add', async (stays, outcome) => {
+  test.each([[null, 'deleted'], ['used', 'used'], ['unknown', 'used'], ['earlier', 'earlier']])('said %s, ended %s: nothing to add', async (stays, outcome) => {
     await run(stays, outcome);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

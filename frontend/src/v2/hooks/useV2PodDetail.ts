@@ -276,6 +276,8 @@ export interface UseV2PodDetailResult {
   ) => Promise<V2Message | null>;
   /** Takes a message the person just deleted out of the list, as `messageDeleted` does. */
   dropDeletedMessage?: (messageId: string, left?: V2Message | null) => void;
+  /** Asks the server whether a message is deleted. If so, it goes as `messageDeleted` would take it. */
+  checkDeleted?: (messageId: string) => Promise<boolean>;
   /** What a deletion left of a message: a placeholder row, or nothing. */
   deletionOf?: (messageId: string) => 'placeholder' | 'removed' | undefined;
 }
@@ -334,16 +336,13 @@ const mergeReconnectPage = (
   return chronologicalMessages([...byId.values()]);
 };
 
-const timeOf = (m: V2Message): number => new Date(m.created_at || m.createdAt || 0).getTime();
+/** `message` is the row that takes the deleted one's place, or null for none. */
+interface MessageDeletion { messageId: string; message?: V2Message | null }
 
-// The rows deleted while the tab was disconnected: held before the catch-up was
-// asked for, inside the stretch of time its page covers, and not on it. A full
-// page covers what is newer than its oldest row; a short one covers the pod.
-const missingFromPage = (heldBefore: V2Message[], page: V2Message[]): V2Message[] => {
-  const onPage = new Set(page.map((m) => String(m.id)));
-  const oldest = page.length < PAGE_SIZE ? Number.NEGATIVE_INFINITY : timeOf(page[0]);
-  return heldBefore.filter((m) => !onPage.has(String(m.id)) && timeOf(m) > oldest);
-};
+/** The most ids the server takes in one question. */
+const DELETED_IDS_PER_CALL = 500;
+
+const timeOf = (m: V2Message): number => new Date(m.created_at || m.createdAt || 0).getTime();
 
 const normalizeMessage = (raw: V2Message): V2Message => {
   const rawUserId = raw.userId;
@@ -495,7 +494,6 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     const touched: TouchedFields = new Map();
     const reconnectSequence = reconnect ? ++reconnectSequenceRef.current : 0;
     if (reconnect) inFlightTouchedRef.current = touched;
-    const heldBefore = messagesRef.current;
     try {
       const data = await api.get<V2Message[]>(
         `/api/messages/${id}?limit=${PAGE_SIZE}`,
@@ -508,9 +506,6 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
       if (reconnect && reconnectSequence !== reconnectSequenceRef.current) return 'superseded';
       const normalized = chronologicalMessages(list.map(normalizeMessage));
       learnDeleted(normalized, messagesRef.current, deletedRef.current);
-      const missing = new Set(reconnect && Array.isArray(data)
-        ? missingFromPage(heldBefore, normalized).map((m) => String(m.id)) : []);
-      missing.forEach((messageId) => deletedRef.current.set(messageId, null));
       // A catch-up page cannot establish whether earlier history exists.
       if (!reconnect) setInitialMessagesLoaded(true);
       if (reconnect) {
@@ -518,8 +513,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
         // while the catch-up request is in flight. Keep those rows and dedupe.
         setMessages((previous) => {
           if (activePodIdRef.current !== id) return previous;
-          const kept = previous.filter((m) => !missing.has(String(m.id)));
-          const merged = applyDeleted(mergeReconnectPage(normalized, kept, touched), deletedRef.current);
+          const merged = applyDeleted(mergeReconnectPage(normalized, previous, touched), deletedRef.current);
           messagesRef.current = merged;
           return merged;
         });
@@ -815,28 +809,6 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    const state = connectionRef.current;
-    if (state.podId !== podId) {
-      connectionRef.current = { podId, wasConnected: connected, hasConnected: connected };
-      return;
-    }
-    const reconnected = connected && !state.wasConnected && state.hasConnected;
-    state.wasConnected = connected;
-    if (connected) state.hasConnected = true;
-    if (!reconnected || !podId) return;
-    fetchMessages(podId, true).then((outcome) => {
-      if (outcome === 'superseded') return;
-      if (activePodIdRef.current === podId) {
-        setError((current) => current === RECONNECT_ERROR ? null : current);
-      }
-    }).catch(() => {
-      if (activePodIdRef.current === podId) {
-        setError(RECONNECT_ERROR);
-      }
-    });
-  }, [podId, connected, fetchMessages]);
-
   /** One deletion: `standIn` takes the row's place, or nothing does. */
   const forgetMessage = useCallback((messageId: string, standIn: V2Message | null) => {
     deletedRef.current.set(messageId, standIn);
@@ -855,6 +827,71 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
       return next;
     });
   }, []);
+
+  /** One deletion as the server tells it, in a socket event or in an answer. */
+  const applyDeletion = useCallback(({ messageId, message }: MessageDeletion) => {
+    forgetMessage(String(messageId), message ? normalizeMessage(message) : null);
+  }, [forgetMessage]);
+
+  /** Which of these the server says are deleted. Each is applied, unless `stale` by then. */
+  const askWhichDeleted = useCallback(async (id: string, ids: string[], stale: () => boolean): Promise<string[]> => {
+    const answer = await api.post<{ deleted?: MessageDeletion[] }>(
+      `/api/messages/${id}/deleted`, { ids }, { timeout: REQUEST_TIMEOUT_MS },
+    );
+    const deletions = Array.isArray(answer?.deleted) ? answer.deleted : [];
+    if (!stale()) deletions.forEach(applyDeletion);
+    return deletions.map(({ messageId }) => String(messageId));
+  }, [api, applyDeletion]);
+
+  // The catch-up page shows only the newest rows, so it can't say whether an
+  // older one held here was deleted while the tab was disconnected.
+  const askDeleted = useCallback(async (id: string): Promise<'applied' | 'superseded'> => {
+    const reconnectSequence = reconnectSequenceRef.current;
+    const superseded = () => activePodIdRef.current !== id || reconnectSequence !== reconnectSequenceRef.current;
+    const held = messagesRef.current.map((m) => String(m.id));
+    const calls: string[][] = [];
+    for (let at = 0; at < held.length; at += DELETED_IDS_PER_CALL) calls.push(held.slice(at, at + DELETED_IDS_PER_CALL));
+    const ask = async (ids: string[]) => {
+      try {
+        await askWhichDeleted(id, ids, superseded);
+      } catch (err) {
+        // A server from before this route answers 404 and has nothing to say.
+        const { response } = err as { response?: { status?: number } };
+        if (response?.status !== 404 && !superseded()) throw err;
+      }
+    };
+    await Promise.all(calls.map(ask));
+    return superseded() ? 'superseded' : 'applied';
+  }, [askWhichDeleted]);
+
+  const checkDeleted = useCallback(async (messageId: string): Promise<boolean> => {
+    if (!podId) return false;
+    const deleted = await askWhichDeleted(podId, [messageId], () => activePodIdRef.current !== podId);
+    return deleted.includes(messageId);
+  }, [podId, askWhichDeleted]);
+
+  useEffect(() => {
+    const state = connectionRef.current;
+    if (state.podId !== podId) {
+      connectionRef.current = { podId, wasConnected: connected, hasConnected: connected };
+      return;
+    }
+    const reconnected = connected && !state.wasConnected && state.hasConnected;
+    state.wasConnected = connected;
+    if (connected) state.hasConnected = true;
+    if (!reconnected || !podId) return;
+    // The page is asked for first: it opens the catch-up the question belongs to.
+    Promise.all([fetchMessages(podId, true), askDeleted(podId)]).then((outcomes) => {
+      if (outcomes.includes('superseded')) return;
+      if (activePodIdRef.current === podId) {
+        setError((current) => current === RECONNECT_ERROR ? null : current);
+      }
+    }).catch(() => {
+      if (activePodIdRef.current === podId) {
+        setError(RECONNECT_ERROR);
+      }
+    });
+  }, [podId, connected, fetchMessages, askDeleted]);
 
   const dropDeletedMessage = useCallback((messageId: string, left?: V2Message | null) => {
     // The server's event got here first, and it knows whether a row still stands.
@@ -959,10 +996,10 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
         return next;
       });
     };
-    const handleMessageDeleted = (update: { messageId: string; podId?: string; message?: V2Message | null }) => {
+    const handleMessageDeleted = (update: MessageDeletion & { podId?: string }) => {
       if (!update || !update.messageId) return;
       if (update.podId && update.podId !== podId) return;
-      forgetMessage(String(update.messageId), update.message ? normalizeMessage(update.message) : null);
+      applyDeletion(update);
     };
     socket.on('newMessage', handleNewMessage);
     socket.on('messageReaction', handleReactionChange);
@@ -977,7 +1014,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
       socket.off('messageDeleted', handleMessageDeleted);
       leavePod(podId);
     };
-  }, [podId, socket, connected, joinPod, leavePod, currentUser?._id, touchInFlight, forgetMessage]);
+  }, [podId, socket, connected, joinPod, leavePod, currentUser?._id, touchInFlight, applyDeletion]);
 
   const sendMessage = useCallback(async (
     content: string,
@@ -1076,6 +1113,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     refreshAgents,
     sendMessage,
     dropDeletedMessage,
+    checkDeleted,
     deletionOf,
   };
 };

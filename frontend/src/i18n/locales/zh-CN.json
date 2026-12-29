@@ -1376,6 +1376,7 @@
       "fileUsed": "文件{{name, gap}}还在其他地方使用，会继续保留。",
       "filesUsed": "有{{count}}个文件还在其他地方使用，会继续保留。",
       "fileUnknown": "无法确认文件{{name, gap}}是否还在其他地方使用，因此会继续保留。",
+      "fileEarlier": "文件{{name, gap}}之前就已上传，会继续保留。",
       "fileRetrying": "消息已删除，但文件{{name, gap}}暂时无法删除，我们会继续尝试。",
       "fileWentToo": "文件{{name, gap}}也已一并删除。",
       "confirm": "删除",
