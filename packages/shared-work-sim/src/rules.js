@@ -169,13 +169,17 @@ function check(history, limits) {
   for (const task of tasks.values()) {
     const [first, ...more] = task.ends.filter((call) => call.op === 'complete');
     // The board may have shown the task done before that. Then one that got no answer
-    // had landed, and this one finished nothing.
+    // had landed, after the last board that didn't show it yet.
     const shown = first && boards.find((board) => board.end < first.start
       && board.answer.tasks.some((one) => one.task === task.id && one.state === 'done'));
     const by = shown?.answer.tasks.find((one) => one.task === task.id).notesBy;
-    const earlier = shown && task.mayEnd.find((call) => call.op === 'complete' && call.end < shown.start && call.who === by);
+    const since = shown && boards.findLast((board) => board.end < shown.start)?.start;
+    const landed = shown ? task.mayEnd.filter((call) => call.op === 'complete' && call.end < shown.start && !(call.end < since)) : [];
+    const earlier = landed.find((call) => call.who === by);
     if (earlier) {
       task.finish = earlier;
+      // Another may have finished it, and this agent have written the notes.
+      task.surely = landed.every((call) => call.who === by);
       continue;
     }
     const together = more.filter((call) => overlapping(call, first));
@@ -307,10 +311,12 @@ function check(history, limits) {
     && (call.who === held.agent || call.who === task.maker));
   /**
    * Whether the hold that `held` gave can have come after this claim, though the claim
-   * was answered last: the two were under way together, and its agent let go in between.
+   * was answered last: the two were under way together, and its agent, or the one that
+   * made the task, let go in between. When `held` may be over too, the board tells.
    */
-  const cameFirst = (task, claim, held) => overlapping(claim, held.call) && task.mayEnd.some((call) => call.who === claim.who
-    && call.end > claim.start && call.start < held.call.end);
+  const cameFirst = (task, claim, held, live) => overlapping(claim, held.call)
+    && task.mayEnd.some((call) => [claim.who, task.maker].includes(call.who) && call.end > claim.start && call.start < held.call.end)
+    && (live || boards.find((board) => board.start > claim.end)?.answer.tasks.find((one) => one.task === task.id)?.holder !== claim.who);
   const inHand = (agent, claim) => new Set([...events.values()].flatMap((event) => {
     const latest = event.deliveries.filter((one) => one.call.end < claim.start).at(-1);
     if (!latest || event.to !== agent || handedBack(event.id, latest.id, claim)) return [];
@@ -427,7 +433,7 @@ function check(history, limits) {
         }
         return waiting;
       };
-      if (call.op === 'claim' && ok && live && !mine && !(done && done.end < call.start) && cameFirst(task, call, held)) {
+      if (call.op === 'claim' && ok && held && held.until > call.time && !mine && !(done && done.end < call.start) && cameFirst(task, call, held, live)) {
         // The other agent holds it now, and this claim is judged by the wait alone.
         const override = call.args.override || task.holders.findLast((one) => one.agent === call.who)?.override;
         task.holders.splice(-1, 0, { agent: call.who, call, until: call.answer.until, override });
@@ -473,7 +479,7 @@ function check(history, limits) {
         }
       }
       // What the task's maker has to hear about. A second copy changes nothing.
-      if (ok && task && call.who !== task.maker && STATE_AFTER[call.op]) {
+      if ((ok || (task?.surely && call === done)) && task && call.who !== task.maker && STATE_AFTER[call.op]) {
         const alone = !calls.some((one) => one !== call && one.args.task === task.id && outcome.get(one) !== 'no' && overlapping(one, call)
           && ['claim', 'complete', 'release', 'block'].includes(one.op) && one.request !== call.request);
         const wasHeld = held && mine && held.call.end < call.start && held.until > call.time
@@ -573,8 +579,10 @@ function check(history, limits) {
     }
     for (const call of task.changes) {
       const state = STATE_AFTER[call.op];
+      // Finishing it again is no other news, unless its maker does: then it knows.
       const next = calls.find((one) => one.args.task === task.id && outcome.get(one) !== 'no' && one.start > call.end
-        && ['claim', 'complete', 'release', 'block'].includes(one.op));
+        && ['claim', 'complete', 'release', 'block'].includes(one.op)
+        && !(state === 'done' && one.op === 'complete' && one.who !== task.maker));
       // It had a turn while this was still the news. One that is held may come later.
       const hadTurn = of('poll').some((one) => one.who === task.maker && one.answer.ok && one.step > call.step
         && one.time >= call.time + 60000 && (!next || (one.end < next.start && !call.answer.held?.includes(task.maker))));

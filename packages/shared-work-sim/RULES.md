@@ -64,6 +64,7 @@ Some plants are reported by other promises too, and that is right:
 - **6:** it never sends a finish from an agent that has had nothing to do with the task.
 - **7:** it never gives a reason for reopening, creates the same task again or checks that the finisher is told.
 - **S1:** a yes that changed nothing is seen only when nothing else happened to the task between two looks at the board. If the same request was carried out before, its yes is taken as that first answer.
+- **9:** an agent that claimed a waiting task because it meant to go ahead, and lost that claim, has to say so again. That is judged only when its first claim got no answer and the board has shown the task open since.
 - **11:** news joining an event is judged for messages, new tasks, settled tasks, tasks that can start and any other news the adapter names. Commonly's adapter names the line that says what moved on the board.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
@@ -72,7 +73,7 @@ Some plants are reported by other promises too, and that is right:
 - **13:** two timers can each have started one of the events in a look. E2 still excuses only one, so it could count one wake too many.
 - **13:** in the loop an agent makes a new task when it is woken for a new one, not when it is reminded of an old one.
 - **4, 5:** once the agent that took the task over has let go too, a late release, block or new notes are reported only when the board shows that they landed and nothing else in between can have done it. A release next to a pass of the server's timer isn't.
-- **7, 14:** when two agents finish a task at the same moment, the notes on the board tell whose finish counted. C4 stays silent when they are neither finisher's.
+- **7, 14:** when two agents finish a task at the same moment, the notes on the board tell whose finish counted. When they are neither finisher's, C4 doesn't say that it was finished twice, only that the notes were replaced.
 - **7, 14:** a finish that is sent again by the same agent, or by the agent that made the task, is judged by what it does to others, not by the answer. It is reported when the notes change. A change of the finisher alone doesn't show on the board, so it isn't seen.
 - **14:** creating the same task twice isn't judged, only finishing it twice. Commonly's adapter sends no source, so there every create makes a task.
 - **21:** only for agents, and only for a release that the holder asked for, not a claim that ran out. That a person sees it in their activity isn't judged.

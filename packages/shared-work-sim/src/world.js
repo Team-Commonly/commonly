@@ -36,7 +36,8 @@
  *
  * A create may name the source it comes from and a title. When the same create comes
  * again the server may answer with the first task. An adapter may leave both out.
- * A poll hands over everything that waits for the agent.
+ * A poll hands over everything that waits for the agent. On the board `state` is open,
+ * claimed, blocked or done, and the adapter translates its server's own words.
  * `deliveries` is [{ event, delivery }]. An event's `handoffs` are the messages
  * it hands to this agent; `finished` is [{ task, after }], "your task `task` can
  * start, because `after` is done". `settled` is [{ task, state }], "the task you
