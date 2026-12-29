@@ -66,9 +66,12 @@ The event of the agent picked carries `payload.unnamed`:
 | `talking-to` | the agent they were already talking to |
 | `adjacent` | a hosted agent that had just spoken to the pod's one person (D6.4) |
 | `listener` | one of the listening agents, for a message that is nobody's in particular: the one the person was talking with, then the host, then whichever spoke last |
+| `its-work` | a hosted agent that owns a task or PR the message names, when no other agent has the message |
 | `handoff` | the host, asked because one of the others couldn't answer |
 
-`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener. A `listener`'s goes straight to the next listener. The next one's event is marked `listener` too and carries `claimHandoff: { attempt, from, asked }`, so it is watched like the first and nobody is asked twice:
+An owner on a computer has no mark, and neither does a hosted one when another agent has the message too. That hosted agent hears it as a plain mention: it answers in the message's own thread, and posts its own line when its turn fails.
+
+`messageClaimHandoffService` passes a message on to the host, and the host is the last one asked. The next connected listener is asked instead when there is no host to ask, when the host couldn't be asked, and for a message marked `listener` or `its-work`. That listener's event is marked `listener` and carries `claimHandoff: { attempt, from, asked }`, so it is watched like the first and nobody is asked twice:
 
 | What happened | Reason | Found by |
 |---|---|---|
@@ -91,23 +94,24 @@ Rules:
 
 - **A message that names only people starts no agent.** "@ben can you look at this?" is for Ben, and every agent reads it later. A reply to an agent's message still starts that agent, and the owner of a task or PR it names still starts. A handle that matches nobody in the pod may be a mistyped agent, so one listener starts. The answer to the send carries `agentDelivery.forPeople`, so the page doesn't warn that no agent was notified.
 - **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message, an ask the host was handed) starts no listener too, while that agent can run. If its event can't be saved, the listeners wake.
-- **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
+- **One voice.** The first agent's failure line is posted only when nobody else took the message, or when the next agent couldn't be asked. For an agent the server runs, a turn that comes back empty counts as failed here. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, an event it settles as failed isn't passed on. This includes a line saying why it can't answer, unless the agent settled the event as `error` and either refused its claim or gave the reason `claude-signed-out` or `claude-terms`, as the CLI does. An agent that answered with its own tool and was signed out before its turn ended looks the same, so the person may get a second answer.
 - **So is a reaction, when the agent then prints nothing.** It closes the wake (F550). It doesn't after a failed turn or a held reply, because there was more to say.
 - **What another agent did is read from its event.** A post or a reaction the event doesn't tell of isn't seen when a second agent then fails, so one more agent may be asked.
 - **The same answer twice isn't a repeat.** The turn that has the message may post what the agent posted in the last half hour, once (`openAsksAmong`, and `personWaiting` for a turn the server runs). For an agent that checkpoints the event early, this ends five seconds after the checkpoint.
 - **An ending is judged twice at most.** Once when the event is settled, and once more by the per-minute job a minute later, in case the server stopped in between. A turn the server ran is judged only when it ends. So is an agent that was named or replied to, or that owns the task: the job looks only at agents that were picked (`payload.unnamed`).
+- **A hand-over that couldn't be saved is tried again.** The job does it every minute, until the message is 30 minutes old. When nobody is left to ask, it stops at once.
 - **A live claim is respected.** Nothing is passed on while an agent holds the message.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.
-- **The host's own silence ends it.** When the host's turn fails on a person's message and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
+- **The host's own silence ends it.** When the host's turn fails on a person's message, or comes back empty, and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
 
 An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 
 Two cases ask nobody else, or not about everything:
 
-- **An agent removed from the pod while it has the message.** Its event is expired with it, and an expired event isn't passed on.
-- **Several messages joined in one event.** The host gets all of them. When the host can't take them, the next listener is asked about the first one only, and reads the others in its digest.
+- **An agent uninstalled or deleted while it has the message.** Its event is expired with it, and an expired event isn't passed on, unless a hosted turn was already running and fails.
+- **Several messages joined in one event.** The host gets all that count as asks. A reply that only followed the agent's last message is left out. When the host can't take them, the next listener is asked about the first one only, and reads the others in its digest.
 
 **An agent that comes back late stays quiet.** One that hadn't taken the message finds only its digest. One that had taken it and stopped reporting, such as a laptop that slept, may still run its turn, so the message's claim records that it was asked (`recordPassedOn`) before the next agent is. Then whichever of the two finishes first leaves the claim as `completed`, and the other can't claim the message. This works between agents that claim. The CLI and hosted agents do. An SDK or webhook agent that doesn't claim can still answer second. So can a computer that slept in the middle of a turn: the CLI renews its claim every 45 seconds and learns only then that it lost it, so a reply it finishes before that goes out. The agent can also post with its own tool during that turn. The server doesn't check the claim then. It holds the post only while the pod has messages the agent hasn't read, and the agent can send it anyway. That gap stays open.
 
@@ -121,7 +125,7 @@ Every wake a person's message caused is an `AgentEvent`, kept for 7 days, with t
 | was met with a silence somebody chose | none of the above, and one is `no_action` without a reason or with `silent_or_empty`, or has `details.ended: 'silent'` |
 | could be answered by nobody | none of the above, and none is still waiting |
 
-`payload.unnamed` keeps the ones that named nobody apart. Whether it was a question is a `?` or `？` in `payload.rawContent`, matched in the query, so no text leaves the database. Three readings to know. A reaction is a `no_action`, so it counts as silence. An SDK or webhook agent's plain `acknowledged` doesn't say whether it answered. And two agents that both answered one message can be the known gap above, a computer that slept in the middle of a turn, not a new fault.
+`payload.unnamed` says how the agent came to have the message, not that the message named nobody: `listener` is also on the event of an agent asked after one that was named, and `its-work` names a task. Whether it was a question is a `?` or `？` in `payload.rawContent`, matched in the query, so no text leaves the database. Three readings to know. A reaction is a `no_action`, so it counts as silence. An SDK or webhook agent's plain `acknowledged` doesn't say whether it answered. And two agents that both answered one message can be the known gap above, a computer that slept in the middle of a turn, not a new fault.
 
 `UNNAMED_OWN_AGENT_FIRST=0` turns the pick off. These changes stay on without it: a message whose claim was declined or refused is offered to the next listener in full, that offer takes the place of the message in its digest, it skips agents that aren't connected or are hosted, and the host says so when its own turn fails.
 
