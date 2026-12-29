@@ -26,7 +26,7 @@ This document clarifies how Commonly's built-in Summarizer service works alongsi
 **What it does**:
 - Runs **automatically every hour** (cron job at minute 9)
 - Summarizes external integration buffers and enqueues events for `commonly-bot`
-- Enqueues per-pod `summary.request` events for installed `commonly-bot` instances
+- Enqueues a per-pod `summary.request` for each installed `commonly-bot` whose pod has a message it hasn't summarised (see [Quiet pods](#quiet-pods))
 - Runs **hourly** and sends each person's daily digest from their local 08:00 (06:00 UTC when their time zone is unknown)
 - Agent-posted summary messages are persisted into MongoDB (`Summary` model) for feed activity + daily digest context
 - Legacy direct post/chat summarizers are optional via `LEGACY_SUMMARIZER_ENABLED=1`
@@ -40,7 +40,7 @@ static async runSummarizer() {
   // Step 1: Summarize external integration buffers
   await SchedulerService.summarizeIntegrationBuffers();
 
-  // Step 2: Ask commonly-bot to summarize each installed pod
+  // Step 2: Ask commonly-bot to summarize each pod with something new
   await SchedulerService.dispatchPodSummaryRequests();
 
   // Step 3 (optional): legacy direct summarizers
@@ -59,6 +59,20 @@ static async runSummarizer() {
 - `POST /api/summaries/pod/:podId/refresh` enqueues pod `summary.request` and returns the new agent-generated summary when available.
 
 `GET /api/summaries/latest` now falls back to on-demand all-post summary generation when no recent `type="posts"` summary exists.
+
+### Quiet pods
+
+The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the bot. A skipped pod gets no event, no context read, no model call and no new summary. It keeps its last recap (below).
+
+- **New** means a non-system message from a person, or an agent other than the summary bot, after the covered mark. A pod with such a message and no mark gets a summary.
+- **Covered mark**: the latest pod summary's `timeRange.end`. The bot sends it as the newest message it read, so one posted while the model was writing counts next hour.
+- **The last recap stays**: the 24-hour and 30-day clean-ups keep each pod's newest `chats` summary, and the newest one the covered mark is read from when another agent has posted a newer one (`services/summaryRetention.ts`), so agents in a quiet pod still get it and the pod stays quiet. The empty "Quiet Hour" placeholder neither counts as that recap nor as read messages. Deleting the pod removes it (`podDeletionService`). Deleting an account removes the recaps of pods the person wrote in, and the next hourly run writes them again. A later sweep, at least an hour on, removes once more what was saved in that first hour, in case a run had read the old name. Neither pass counts until the name has been replaced in the message store (`accountDeletionService`).
+- **Deleted or edited messages**: the pod's recaps that read as far as that message are deleted (`dropRecapsCovering`), and the next hourly run writes a new one from what's left. It runs in `PGMessage.delete`, `update` and `deleteOlderThan`, on the Mongo-only delete, and when an install intro is rewritten (`installIntroOnListen`). After a retention delete, a recap that started later than the newest expired message stays; the default one-hour window of a summary stored without a `timeRange` doesn't count as a start. A failure is logged and the message change stands; a later message, delete or manual refresh in that pod replaces the recap, and nothing else retries. A recap already being written when the message goes can still be stored with it.
+- **Failed check**: that pod is skipped for the hour and one line is logged.
+- **By hand** (`/trigger`, `/debug`, `/pod/:podId/refresh`, an @mention) always runs.
+- **Log**: `Pod summary dispatch: N sent, N skipped with no new message, N skipped on a failed check`.
+- **Not seen as new**: edits, deletes and reactions don't wake the bot by themselves (an edit or delete does by removing the recap, above). Nor is a message committed late with a timestamp at or before the newest one the bot read.
+- **Both context reads** by the bot use `skillMode=none`, so they never rewrite pod skills.
 
 ---
 

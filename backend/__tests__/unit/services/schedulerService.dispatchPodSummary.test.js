@@ -13,6 +13,11 @@ jest.mock('../../../models/AgentRegistry', () => ({
   },
 }));
 
+jest.mock('../../../services/summaryFreshness', () => ({
+  summaryBotUserIds: jest.fn(async () => new Set()),
+  hasUnsummarisedMessages: jest.fn(async () => true),
+}));
+
 const AgentEventService = require('../../../services/agentEventService');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 // schedulerService is exported as `new SchedulerService()` instance via

@@ -425,9 +425,10 @@ litellm:
   # minted 2026-10-25 and stored in Secret Manager.
   serviceKeys:
     fromSecret: true
-  # The base image pin must match the shared boot script. v1.106.2 includes
+  # The base image pin must match the shared boot script. v1.106.2 and later include
   # spend-log tool-index retention and the headless device-login guard;
-  # BerriAI/litellm#48153 tracks the remaining ChatGPT Responses input patch.
+  # BerriAI/litellm#41522 (merged upstream, not in v1.108.35) replaces the
+  # remaining ChatGPT Responses input patch.
   # All Codex traffic goes via LiteLLM's chatgpt/ bridge and the rotator below
   # handles 429-driven account swaps.
   # Re-enable the codex-auth-rotator sidecar — swaps /chatgpt-auth/auth.json
@@ -526,9 +527,6 @@ hostedMcp:
     # Added by #2429. Hidden until each is walked end to end.
     - gitlab
     - supabase
-    # F73 (11-03): operator-key entry, hidden until the F07 walk passes: a hosted
-    # agent, the walk key, a pinned read, and a write parked for the owner.
-    - latchkey
     # Airtable passed a live prod walk on 10-31 (TASK-307: connect, a list_bases call,
     # grant revoke, disconnect), so it is offered. Its allowlist key left the overlay secret too.
     # GitHub (github-mcp) passed TASK-290's non-admin walk on 11-04 as growth-ops

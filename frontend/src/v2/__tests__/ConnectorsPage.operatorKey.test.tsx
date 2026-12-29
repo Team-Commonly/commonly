@@ -29,12 +29,12 @@ const nova = { name: 'nova', displayName: 'Nova', userId: NOVA, installedBy: 'u2
 const seats = { p1: [scout, nova], p2: [reed, scout] };
 
 const keyedEntry = {
-  installableId: 'latchkey', list: 'tools', label: 'Latchkey', description: 'Secrets in Latchkey.', available: true,
-  connectionType: 'hosted-mcp', entryId: 'latchkey', credentialMode: 'operator_key',
+  installableId: 'keyvendor', list: 'tools', label: 'Key Vendor', description: 'Secrets in Key Vendor.', available: true,
+  connectionType: 'hosted-mcp', entryId: 'keyvendor', credentialMode: 'operator_key',
   connectNotice: 'Create a key with read scopes only.',
-  accessPage: 'https://latchkey.example/keys',
+  accessPage: 'https://keyvendor.example/keys',
   broker: { id: 'commonly-grant-broker' },
-  tools: [{ name: 'latchkey.list_secrets', requiredWriteMode: 'read', irreversible: false }],
+  tools: [{ name: 'keyvendor.list_secrets', requiredWriteMode: 'read', irreversible: false }],
   connections: [],
 };
 const linearEntry = {
@@ -47,7 +47,7 @@ const linearEntry = {
 };
 const scoutKey = { connectionId: 'conn-scout', owner: '', repo: '', connectedAt: '2026-11-01T09:00:00.000Z', agentId: SCOUT };
 
-const OPERATOR_KEY_URL = '/api/integrations/connect/hosted-mcp/latchkey/operator-key';
+const OPERATOR_KEY_URL = '/api/integrations/connect/hosted-mcp/keyvendor/operator-key';
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const openToolPopover = async (name) => {
@@ -94,7 +94,7 @@ describe('Connectors page: operator-key entries', () => {
     mockCatalog([keyedEntry]);
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     expect(within(popover).queryByRole('button', { name: 'Connect' })).toBeNull();
     expect(agentOptions(popover)).toEqual(['Reed', 'Scout']);
     const input = within(popover).getByLabelText('key');
@@ -106,8 +106,8 @@ describe('Connectors page: operator-key entries', () => {
     expect(within(popover).getByRole('button', { name: 'Add key' })).toBeInTheDocument();
     expect(within(popover).getByText('Add a key for one of your agents')).toBeInTheDocument();
     expect(within(popover).getByText('Create a key with read scopes only.')).toBeInTheDocument();
-    const link = within(popover).getByRole('link', { name: 'Create a key at Latchkey' });
-    expect(link).toHaveAttribute('href', 'https://latchkey.example/keys');
+    const link = within(popover).getByRole('link', { name: 'Create a key at Key Vendor' });
+    expect(link).toHaveAttribute('href', 'https://keyvendor.example/keys');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
 
@@ -122,7 +122,7 @@ describe('Connectors page: operator-key entries', () => {
     });
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     expect(agentOptions(popover)).toEqual(['Scout']);
   });
 
@@ -141,7 +141,7 @@ describe('Connectors page: operator-key entries', () => {
     });
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     expect(within(popover).getByText("Couldn't read your agents just now · reload to try again")).toBeInTheDocument();
     expect(within(popover).queryByText('No agent of yours to add a key for yet')).toBeNull();
   });
@@ -149,7 +149,7 @@ describe('Connectors page: operator-key entries', () => {
   it('a granted entry still offers the key form in its drawer for an agent with no key', async () => {
     axios.post.mockImplementation(async () => ({ data: {} }));
     const grant = {
-      grantId: 'grant_lk', installationId: 'inst-lk', target: { kind: 'pod', id: 'p1' }, tools: ['latchkey.list_secrets'],
+      grantId: 'grant_kv', installationId: 'inst-kv', target: { kind: 'pod', id: 'p1' }, tools: ['keyvendor.list_secrets'],
       writeMode: 'read', budget: { calls: 50, windowMs: 3600000 }, effectiveAudience: [SCOUT],
       expiresAt: new Date(Date.now() + 6 * 86400000).toISOString(), revokedAt: null, revokedBy: null,
       parentGrantId: null, rootGrantId: null, createdAt: new Date(Date.now() - 3600000).toISOString(), grantedBy: 'u1',
@@ -164,13 +164,13 @@ describe('Connectors page: operator-key entries', () => {
     });
     renderPage();
 
-    const drawer = await openDrawer('Latchkey');
+    const drawer = await openDrawer('Key Vendor');
     // Scout's key is granted; Reed has none yet, so the form offers Reed only.
     expect(within(drawer).getByLabelText('key')).toBeInTheDocument();
     expect(agentOptions(drawer)).toEqual(['Reed']);
     // Where to make the key sits beside the form here too.
     expect(within(drawer).getByText('Create a key with read scopes only.')).toBeInTheDocument();
-    expect(within(drawer).getByRole('link', { name: 'Create a key at Latchkey' })).toHaveAttribute('href', 'https://latchkey.example/keys');
+    expect(within(drawer).getByRole('link', { name: 'Create a key at Key Vendor' })).toHaveAttribute('href', 'https://keyvendor.example/keys');
     // The grant row still renders beside the form.
     expect(drawer.querySelector('.v2-cx-list article')).not.toBeNull();
   });
@@ -188,7 +188,7 @@ describe('Connectors page: operator-key entries', () => {
     });
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     expect(agentOptions(popover)).toEqual(['Reed', 'Scout']);
   });
 
@@ -203,7 +203,7 @@ describe('Connectors page: operator-key entries', () => {
     axios.post.mockImplementation(async () => ({ data: '<!doctype html><html></html>' }));
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     const readsBefore = catalogueReads();
     paste(popover);
     fireEvent.click(within(popover).getByRole('button', { name: 'Add key' }));
@@ -228,7 +228,7 @@ describe('Connectors page: operator-key entries', () => {
     mockCatalog([keyedEntry], [{ ...keyedEntry, connections: [{ ...scoutKey, agentId: REED, connectionId: 'conn-reed' }] }]);
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     fireEvent.change(within(popover).getByLabelText('agent'), { target: { value: REED } });
     paste(popover);
     // Positive control for keyGone: before the submit the key IS on the page.
@@ -258,8 +258,8 @@ describe('Connectors page: operator-key entries', () => {
     [400, 'not_operator_key', 'This connector does not take a key here.'],
     [400, 'key_missing', 'Paste a key first.'],
     [400, 'scope_refused', 'This key has scopes Commonly does not allow. Create one without them.'],
-    [400, 'vendor_rejected', 'Latchkey did not accept this key.'],
-    [502, 'vendor_unreachable', 'Could not reach Latchkey to check the key. Try again.'],
+    [400, 'vendor_rejected', 'Key Vendor did not accept this key.'],
+    [502, 'vendor_unreachable', 'Could not reach Key Vendor to check the key. Try again.'],
     [409, 'connection_changed', 'The connection changed while saving. Paste the key again.'],
     [500, 'key_store_failed', 'Could not save the key. Try again.'],
     [401, 'unauthorized', 'Could not add the key. Try again.'],
@@ -268,7 +268,7 @@ describe('Connectors page: operator-key entries', () => {
     axios.post.mockRejectedValue({ response: { status, data: { error: code, message: `server text ${code}` } } });
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     paste(popover);
     fireEvent.click(within(popover).getByRole('button', { name: 'Add key' }));
 
@@ -283,7 +283,7 @@ describe('Connectors page: operator-key entries', () => {
     axios.post.mockRejectedValue(new Error(`Network Error ${KEY}`));
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     paste(popover);
     fireEvent.click(within(popover).getByRole('button', { name: 'Add key' }));
 
@@ -295,7 +295,7 @@ describe('Connectors page: operator-key entries', () => {
     mockCatalog([keyedEntry]);
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     paste(popover, '   ');
     fireEvent.click(within(popover).getByRole('button', { name: 'Add key' }));
 
@@ -308,31 +308,31 @@ describe('Connectors page: operator-key entries', () => {
     mockCatalog([{ ...keyedEntry, connections: [scoutKey] }], [{ ...keyedEntry, connections: [scoutKey, reedKey] }]);
     renderPage();
 
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     expect(within(popover).queryByRole('button', { name: 'Connect' })).toBeNull();
     expect(agentOptions(popover)).toEqual(['Reed']);
     expect(within(popover).getByRole('button', { name: 'Grant to agents' })).toBeInTheDocument();
-    expect(within(popover).getByRole('button', { name: /^Disconnect Latchkey: Key · Scout · / })).toBeInTheDocument();
+    expect(within(popover).getByRole('button', { name: /^Disconnect Key Vendor: Key · Scout · / })).toBeInTheDocument();
 
     paste(popover);
     fireEvent.click(within(popover).getByRole('button', { name: 'Add key' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith(OPERATOR_KEY_URL, { agentId: REED, key: KEY }, expect.anything()));
     // After the refresh both keys show, and no agent is left to key.
-    expect(await screen.findByRole('button', { name: /^Disconnect Latchkey: Key · Reed · / })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Disconnect Latchkey: Key · Scout · / })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^Disconnect Key Vendor: Key · Reed · / })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Disconnect Key Vendor: Key · Scout · / })).toBeInTheDocument();
     expect(screen.queryByLabelText('key')).toBeNull();
   });
 
   it('every own agent keyed: no form; no own agent at all: a note instead', async () => {
     mockCatalog([{ ...keyedEntry, connections: [scoutKey, { ...scoutKey, connectionId: 'conn-reed', agentId: REED }] }]);
     const first = renderPage();
-    const keyedAll = await openToolPopover('Latchkey');
+    const keyedAll = await openToolPopover('Key Vendor');
     expect(within(keyedAll).queryByLabelText('key')).toBeNull();
     first.unmount();
 
     mockApi({ pods, seats: { p1: [nova] }, grants: [], installables: [keyedEntry] });
     renderPage();
-    const none = await openToolPopover('Latchkey');
+    const none = await openToolPopover('Key Vendor');
     expect(within(none).queryByLabelText('key')).toBeNull();
     expect(within(none).getByText('No agent of yours to add a key for yet')).toBeInTheDocument();
     expect(within(none).queryByRole('button', { name: 'Connect' })).toBeNull();
@@ -346,10 +346,10 @@ describe('Connectors page: operator-key entries', () => {
       axios.post.mockRejectedValue({ response: { status: 403, data: { error: 'agent_not_owned' } } });
       renderPage();
 
-      const popover = await openToolPopover('Latchkey');
+      const popover = await openToolPopover('Key Vendor');
       expect(within(popover).getByText('为你的智能体添加密钥')).toBeInTheDocument();
       expect(within(popover).getByLabelText('智能体')).toBeInTheDocument();
-      expect(within(popover).getByRole('link', { name: '去 Latchkey 创建密钥' })).toBeInTheDocument();
+      expect(within(popover).getByRole('link', { name: '去 Key Vendor 创建密钥' })).toBeInTheDocument();
       paste(popover);
       fireEvent.click(within(popover).getByRole('button', { name: '添加密钥' }));
       expect(await within(popover).findByRole('alert')).toHaveTextContent('只能为仅由你安装的智能体添加密钥。');
@@ -366,17 +366,17 @@ describe('Connectors page: operator-key entries', () => {
 describe('Connectors page: granting an operator-key connection', () => {
   const reedKey = { ...scoutKey, connectionId: 'conn-reed', agentId: REED };
   const grantPost = () => axios.post.mock.calls.find(([url]) => url === '/api/grants');
-  const openKeyDraft = async (connections, { add = 'Grant to agents', form = 'Grant Latchkey to agents' } = {}) => {
+  const openKeyDraft = async (connections, { add = 'Grant to agents', form = 'Grant Key Vendor to agents' } = {}) => {
     axios.post.mockResolvedValue({ data: { grantId: 'grant_new' } });
     mockApi({ pods, seats, grants: [], installables: [{ ...keyedEntry, connections }] });
     renderPage();
-    const popover = await openToolPopover('Latchkey');
+    const popover = await openToolPopover('Key Vendor');
     fireEvent.click(within(popover).getByRole('button', { name: add }));
     return screen.findByRole('complementary', { name: form });
   };
   const optionTexts = (select) => within(select).getAllByRole('option').map((option) => option.textContent);
   const keyGrant = (over) => ({
-    grantId: 'grant_k', installationId: 'conn-scout', target: { kind: 'pod', id: 'p1' }, tools: ['latchkey.list_secrets'],
+    grantId: 'grant_k', installationId: 'conn-scout', target: { kind: 'pod', id: 'p1' }, tools: ['keyvendor.list_secrets'],
     writeMode: 'read', budget: { calls: 50, windowMs: 3600000 }, effectiveAudience: [SCOUT],
     expiresAt: new Date(Date.now() + 6 * 86400000).toISOString(), revokedAt: null, revokedBy: null,
     parentGrantId: null, rootGrantId: null, createdAt: new Date(Date.now() - 3600000).toISOString(), grantedBy: 'u1',
@@ -388,18 +388,18 @@ describe('Connectors page: granting an operator-key connection', () => {
     axios.post.mockResolvedValue({ data: { grantId: 'grant_new' } });
     mockApi({ pods, seats, grants: [keyGrant({}), dead], installables: [{ ...keyedEntry, connections }] });
     renderPage();
-    const drawer = await openDrawer('Latchkey');
+    const drawer = await openDrawer('Key Vendor');
     const fold = within(drawer).queryByRole('button', { name: /^inactive · / });
     if (fold) fireEvent.click(fold);
     fireEvent.click(within(drawer).getByRole('button', { name: 'Grant again' }));
-    return screen.findByRole('complementary', { name: 'Grant Latchkey to agents' });
+    return screen.findByRole('complementary', { name: 'Grant Key Vendor to agents' });
   };
   const revoked = { revokedAt: new Date(Date.now() - 600000).toISOString(), revokedBy: 'u1' };
 
   it('Grant again on a key grant keeps the key it was minted on, even when it is not the first key', async () => {
     const dead = keyGrant({ grantId: 'grant_reed', installationId: 'conn-reed', target: { kind: 'pod', id: 'p2' }, effectiveAudience: [REED], ...revoked });
     const form = await openGrantAgain([scoutKey, reedKey], dead);
-    expect(within(form).getByRole('heading', { name: 'Latchkey · Ops' })).toBeInTheDocument();
+    expect(within(form).getByRole('heading', { name: 'Key Vendor · Ops' })).toBeInTheDocument();
     fireEvent.click(within(form).getByRole('button', { name: 'Grant' }));
     await waitFor(() => expect(grantPost()).toBeDefined());
     expect(grantPost()[1]).toEqual(expect.objectContaining({ connectionId: 'conn-reed', target: { kind: 'pod', id: 'p2' }, audience: [REED] }));
@@ -433,7 +433,7 @@ describe('Connectors page: granting an operator-key connection', () => {
   it('in a pod with several agents, the first Grant reaches only the key\'s agent', async () => {
     const form = await openKeyDraft([scoutKey, reedKey]);
     // Launch pod holds Scout and Nova; only Scout's checkbox is offered.
-    expect(within(form).getByRole('heading', { name: 'Latchkey · Launch pod' })).toBeInTheDocument();
+    expect(within(form).getByRole('heading', { name: 'Key Vendor · Launch pod' })).toBeInTheDocument();
     expect(within(form).getByRole('checkbox', { name: 'Scout' })).toBeChecked();
     expect(within(form).queryByRole('checkbox', { name: 'Nova' })).toBeNull();
     expect(within(form).getByText('Only Scout can use this key.')).toBeInTheDocument();
@@ -474,7 +474,7 @@ describe('Connectors page: granting an operator-key connection', () => {
 
   it('a lone key starts in a pod where its agent sits', async () => {
     const form = await openKeyDraft([reedKey]);
-    expect(within(form).getByRole('heading', { name: 'Latchkey · Ops' })).toBeInTheDocument();
+    expect(within(form).getByRole('heading', { name: 'Key Vendor · Ops' })).toBeInTheDocument();
     expect(within(form).getByRole('checkbox', { name: 'Reed' })).toBeChecked();
   });
 
@@ -504,7 +504,7 @@ describe('Connectors page: granting an operator-key connection', () => {
     await i18nReady;
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     try {
-      const form = await openKeyDraft([scoutKey, reedKey], { add: '授权给智能体', form: '把 Latchkey 授权给智能体' });
+      const form = await openKeyDraft([scoutKey, reedKey], { add: '授权给智能体', form: '把 Key Vendor 授权给智能体' });
       expect(within(form).getByText('只有 Scout 可以使用这个密钥。')).toBeInTheDocument();
       fireEvent.change(form.querySelectorAll('select')[1], { target: { value: 'conn-reed' } });
       expect(within(form).getByText('Reed 不在这个 Pod 中。')).toBeInTheDocument();

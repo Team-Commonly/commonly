@@ -77,7 +77,9 @@ can't tell us whether it's wrong or whether we are.
 - **The press checks too.** Before pressing, the operator counts the threads
   that are unresolved, not outdated, and have no in-thread reply from anyone
   but CodeRabbit. The `coderabbit-threads` status on the PR head counts the
-  same way. If any are left, the PR goes back to the writer.
+  same way. It updates on a push, a CodeRabbit review with a summary, a reply in
+  a thread, a deleted comment, and when CodeRabbit marks a thread as addressed.
+  Other events show a skipped `count` check, which is normal. If any are left, the PR goes back to the writer.
 - **One review round per change** (amended 2026-10-31; replaces the
   one-week tier trial that began 2026-10-24). Every PR gets one review: the
   writer's own subagent review of the diff, filed before it asks for the

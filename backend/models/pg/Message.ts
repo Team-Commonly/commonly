@@ -538,7 +538,12 @@ class Message {
       RETURNING *
     `;
     const result = await (pool as PgPool).query(query, [content, pgId]);
-    return withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    const edited = withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    // F819: a recap that read the old text must not keep it.
+    // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    await dropRecapsCovering(edited?.pod_id, edited?.created_at);
+    return edited;
   }
 
   /**
@@ -582,6 +587,9 @@ class Message {
     const query = `DELETE FROM messages WHERE id = $1 RETURNING *`;
     const result = await (pool as PgPool).query(query, [pgId]);
     const deleted = withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    await dropRecapsCovering(deleted?.pod_id, deleted?.created_at);
     // eslint-disable-next-line global-require
     const { resolve } = require('../../services/attentionItemService');
     await resolve('message', pgId);
@@ -728,8 +736,8 @@ class Message {
     const fromEnv = Message.retentionExemptPodIds();
     const exempt = [...new Set([...fromEnv, ...protectedPodIds.map(String).filter(Boolean)])];
     const query = exempt.length > 0
-      ? `DELETE FROM messages WHERE created_at < NOW() - $1::interval AND pod_id != ALL($2) RETURNING id`
-      : `DELETE FROM messages WHERE created_at < NOW() - $1::interval RETURNING id`;
+      ? `DELETE FROM messages WHERE created_at < NOW() - $1::interval AND pod_id != ALL($2) RETURNING id, pod_id, created_at`
+      : `DELETE FROM messages WHERE created_at < NOW() - $1::interval RETURNING id, pod_id, created_at`;
     const params: unknown[] = exempt.length > 0
       ? [`${Math.trunc(days)} days`, exempt]
       : [`${Math.trunc(days)} days`];
@@ -740,6 +748,21 @@ class Message {
     // eslint-disable-next-line global-require
     const { resolveMany } = require('../../services/attentionItemService');
     await resolveMany('message', (result.rows || []).map((row) => row.id));
+
+    // F819: once per pod, with the span of what it lost.
+    const lost = new Map<string, { oldest: Date; newest: Date }>();
+    ((result.rows || []) as unknown as Array<{ pod_id: string; created_at: Date }>).forEach((row) => {
+      const span = lost.get(row.pod_id) || { oldest: row.created_at, newest: row.created_at };
+      if (row.created_at < span.oldest) span.oldest = row.created_at;
+      if (row.created_at > span.newest) span.newest = row.created_at;
+      lost.set(row.pod_id, span);
+    });
+    // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    for (const [podId, span] of lost) {
+      // eslint-disable-next-line no-await-in-loop
+      await dropRecapsCovering(podId, span.oldest, span.newest);
+    }
 
     // Repair before returning. Deleting a thread root orphans everything below
     // it (see reRootOrphanedChains), and the caller has no way to know it
