@@ -8,7 +8,8 @@
  *
  *   1. the agent the person is already talking to, Scout included;
  *   2. their own agent in this pod, when it can run now;
- *   3. nobody in particular: the pod's listening agents, as before.
+ *   3. nobody in particular: one of the agents that hear every message here,
+ *      the pod's guide before the others.
  *
  * This only picks. agentMentionService delivers, and messageClaimHandoffService
  * passes the message on when the picked agent stays silent or fails. The caller
@@ -16,6 +17,7 @@
  */
 import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 import { classifyRuntime } from './agentStateService';
+import { HOST_AGENT_NAME } from './askFallbackService';
 import { cloudRuntimeMayRun } from './cloudRuntimeOwnership';
 import { hostedRunsNative, hostedStoppedAt } from './hostedEngine';
 import { agentReach } from './neverConnectedMentionService';
@@ -49,6 +51,10 @@ const keyOf = (install: Install): string => (
   `${String(install.agentName || '').toLowerCase()}:${String(install.instanceId || 'default').toLowerCase()}`
 );
 
+const wakeSetting = (install: Install): unknown => (
+  (install.config as { wakeOnMessage?: { enabled?: unknown } } | undefined)?.wakeOnMessage?.enabled
+);
+
 const canRunNow = async (podId: string, install: Install): Promise<boolean> => {
   if (hostedStoppedAt(install)) return false;
   const agentName = String(install.agentName || '');
@@ -59,6 +65,11 @@ const canRunNow = async (podId: string, install: Install): Promise<boolean> => {
   const reach = await agentReach({ podId, agentName, instanceId });
   return reach?.state === 'reachable' || reach?.state === 'listening';
 };
+
+/** Whether an agent this message already went to can take it now. */
+export const anyCanRunNow = async (podId: string, installs: Install[]): Promise<boolean> => (
+  (await Promise.all(installs.map((install) => canRunNow(podId, install)))).some(Boolean)
+);
 
 const isOwnedBy = async (install: Install, userId: string): Promise<boolean> => (
   (!joinedByMention(install) && String(install.installedBy || '') === userId)
@@ -142,52 +153,94 @@ const ownAgent = async ({
 }: UnnamedMessage): Promise<Install | null> => {
   const candidates = targets.filter((install) => (
     !holdsReservedLabel(String(install.agentName || ''))
-    && (install.config as { wakeOnMessage?: { enabled?: unknown } } | undefined)?.wakeOnMessage?.enabled !== false
+    && wakeSetting(install) !== false
   ));
   const checked = await Promise.all(candidates.map(async (install) => (
     await isOwnedBy(install, userId) && await canRunNow(podId, install) ? install : null
   )));
-  const own = checked.filter((install): install is Install => Boolean(install));
-  if (own.length < 2) return own[0] || null;
+  const own = await latestFirst(checked.filter((install): install is Install => Boolean(install)), podId, botIdOf);
+  return own[0] || null;
+};
+
+/** Agents by when they last spoke here, latest first; the rest in install order. */
+async function latestFirst(
+  installs: Install[], podId: string, botIdOf: UnnamedMessage['botIdOf'],
+): Promise<Install[]> {
+  if (installs.length < 2) return installs;
 
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const PGMessage = require('../models/pg/Message') as {
     findLastMessagePerUserInPod: (podId: string, userIds: string[]) => Promise<Array<{ userId: string; createdAt: unknown }>>;
   };
-  const ids = await Promise.all(own.map((install) => botIdOf(keyOf(install))));
+  const ids = await Promise.all(installs.map((install) => botIdOf(keyOf(install))));
   const last = await PGMessage.findLastMessagePerUserInPod(podId, ids.filter((id): id is string => Boolean(id)));
-  const spokeAt = (index: number): number => {
+  const spokeAt = new Map(installs.map((install, index) => {
     const row = last.find((entry) => String(entry.userId) === ids[index]);
-    return row ? new Date(row.createdAt as string | number | Date).getTime() || 0 : 0;
+    return [install, row ? new Date(row.createdAt as string | number | Date).getTime() || 0 : 0];
+  }));
+  // `targets` is in creation order and the sort is stable, so equals stay that way.
+  return [...installs].sort((x, y) => (spokeAt.get(y) || 0) - (spokeAt.get(x) || 0));
+}
+
+/**
+ * One of the agents that hear every message here, for a message that is nobody's
+ * in particular. They all used to start on it, and more than one could answer.
+ * The one this person was talking to comes first, then the pod's guide, then
+ * whichever spoke here last.
+ *
+ * Null leaves them all their wake: with fewer than two there is nothing to
+ * choose, and when none can run now the first to come back has it.
+ */
+export const oneListener = async (
+  { podId, userId, targets, botIdOf }: Pick<UnnamedMessage, 'podId' | 'userId' | 'targets' | 'botIdOf'>,
+  talkingKey: string | null = null,
+): Promise<Install | null> => {
+  // A hosted agent takes no ambient wake, whatever its setting says.
+  const listening = targets.filter((install) => wakeSetting(install) === true && !hostedRunsNative(install));
+  if (listening.length < 2) return null;
+  // Several people's guides can share a pod: the asker's own, else the lowest id,
+  // the order the hand-off uses (askFallbackService.hostInstallFor).
+  const rank = (install: Install): number => {
+    if (keyOf(install) === talkingKey) return 0;
+    if (String(install.agentName || '').toLowerCase() !== HOST_AGENT_NAME) return 3;
+    return String(install.installedBy || '') === userId ? 1 : 2;
   };
-  // `targets` is in creation order, so the first of equals is the oldest install.
-  let best = 0;
-  own.forEach((_install, index) => { if (spokeAt(index) > spokeAt(best)) best = index; });
-  return own[best];
+  const known = listening.filter((install) => rank(install) < 3).sort((x, y) => rank(x) - rank(y)
+    || String(x.instanceId || 'default').localeCompare(String(y.instanceId || 'default')));
+  /* eslint-disable no-await-in-loop -- in order, and the first is nearly always the answer */
+  for (const install of known) if (await canRunNow(podId, install)) return install;
+  const others = await latestFirst(listening.filter((install) => rank(install) === 3), podId, botIdOf);
+  for (const install of others) if (await canRunNow(podId, install)) return install;
+  /* eslint-enable no-await-in-loop */
+  return null;
 };
 
 /**
- * The one agent that hears this message first, or null for the old fan-out.
+ * The one agent that hears this message first, or null to leave every listening
+ * agent its wake.
  *
  * An agent that asked this person something is their conversation whoever owns
  * it. Short of that, an agent running on someone else's machine isn't picked:
- * nobody named it, and its turn is on its owner's account.
+ * nobody named it, and its turn is on its owner's account. It can still be the
+ * one listener, because its owner has it hear every message here.
  */
 export async function pickFirstListener(
   message: UnnamedMessage,
-): Promise<{ install: Install; via: 'talking-to' | 'own' } | null> {
+): Promise<{ install: Install; via: 'talking-to' | 'own' | 'listener' } | null> {
   const { podId, userId, targets, askedKey } = message;
   const talking = askedKey ? { key: askedKey } : await talkingTo(message);
-  if (talking === 'someone-else') return null;
-  if (talking) {
-    // Out of reach, or not theirs to wake: the pod's listeners hear it, as
-    // before. Their own agent doesn't step into a conversation held elsewhere.
+  if (talking && talking !== 'someone-else') {
     const install = targets.find((target) => keyOf(target) === talking.key);
-    if (!install || !await canRunNow(podId, install)) return null;
-    const runsElsewhere = !classifyRuntime(install as Parameters<typeof classifyRuntime>[0]).isNative;
-    if (!askedKey && runsElsewhere && !await isOwnedBy(install, userId)) return null;
-    return { install, via: 'talking-to' };
+    if (install && await canRunNow(podId, install)) {
+      const runsElsewhere = !classifyRuntime(install as Parameters<typeof classifyRuntime>[0]).isNative;
+      if (askedKey || !runsElsewhere || await isOwnedBy(install, userId)) return { install, via: 'talking-to' };
+    }
+  } else if (!talking) {
+    const install = await ownAgent(message);
+    if (install) return { install, via: 'own' };
   }
-  const install = await ownAgent(message);
-  return install ? { install, via: 'own' } : null;
+  // Their own agent doesn't step into a conversation held elsewhere, so a
+  // conversation nobody above could take is a listener's too.
+  const listener = await oneListener(message, talking && talking !== 'someone-else' ? talking.key : null);
+  return listener ? { install: listener, via: 'listener' } : null;
 }

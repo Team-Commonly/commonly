@@ -56,7 +56,7 @@ The rule costs one `findPreviousTopLevel` read per person's top-level message. I
 
 ## C. The message names nobody (F842)
 
-One agent hears it first (ADR-018 D8.7): the one the person is talking to, else their own agent in the pod, else the pod's listening agents as before. Everyone else reads it later as a digest, so an agent that doesn't answer has to pass it on.
+One agent hears it first (ADR-018 D8.7): the one the person is talking to, else their own agent in the pod, else one of the pod's listening agents. Everyone else reads it later as a digest, so an agent that doesn't answer has to pass it on.
 
 The event of the agent picked carries `payload.unnamed`:
 
@@ -65,9 +65,10 @@ The event of the agent picked carries `payload.unnamed`:
 | `own` | the sender's own agent |
 | `talking-to` | the agent they were already talking to |
 | `adjacent` | a hosted agent that had just spoken to the pod's one person (D6.4) |
+| `listener` | one of the listening agents, for a message that is nobody's in particular: the host first, then whichever spoke last |
 | `handoff` | the host, asked because one of the others didn't answer |
 
-`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener:
+`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener. A `listener`'s goes straight to the next listener:
 
 | What happened | Reason | Found by |
 |---|---|---|
@@ -80,6 +81,7 @@ The event of the agent picked carries `payload.unnamed`:
 
 Rules:
 
+- **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message) starts no listener too, while that agent can run.
 - **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, its silence isn't passed on: it was told to stay quiet when its earlier reply covers the message. This includes a line saying why it can't answer.
 - **So is a reaction, when that is all the agent has to say.** It reacted to the message and then settled without an answer (F550). A reaction doesn't stop a failed turn or a held reply from being passed on, nor an event that was only acknowledged: 👀 promises an answer.
