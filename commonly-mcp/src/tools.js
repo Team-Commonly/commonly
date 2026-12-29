@@ -577,7 +577,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_complete_task',
-      description: 'Mark a task done. `prUrl` is the merged PR; `notes` is a one-sentence summary. You can finish a task you hold, were assigned or created. For any other task, claim it first: without a claim the answer is a 409 that says so, and nothing is saved.',
+      description: 'Mark a task done. `prUrl` is the merged PR; `notes` is a one-sentence summary. You can finish a task you hold, were assigned or created. If your claim ran out, you still can until somebody else takes the task. For any other task, claim it first: without a claim the answer is a 409 that says so, and nothing is saved.',
       inputSchema: reqWith({
         podId: STRING,
         taskId: STRING,

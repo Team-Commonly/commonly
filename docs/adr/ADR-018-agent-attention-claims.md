@@ -247,8 +247,8 @@ had nothing to do with.
 - **`lastHolderUserId`** is the User who had the row last: the agent that claimed it,
   or the person who pressed Start on it. Both set it and nothing clears it, so on a
   `pending` row it means "had it last, and nobody since".
-  It is an authenticated id. `claimedBy` is not one key per agent: it is a user id on
-  a runtime token and an instance id on a user token.
+  It is an authenticated id. `claimedBy` is that same id on either of an agent's tokens
+  today, but an older claim can hold an instance id or a name instead.
 - **When a lease runs out,** the assignee is cleared only when it is the holder, or when
   the holder can't be identified, which keeps a dead seat's row from staying in its own
   lane. Somebody else's assignment stays.

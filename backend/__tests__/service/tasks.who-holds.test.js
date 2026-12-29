@@ -102,6 +102,16 @@ describe('who holds a task', () => {
       expect(await row()).toMatchObject({ claimedBy: null, lastHolderUserId: String(ana._id) });
     });
 
+    // Both are told about it, so it is open to both until one of them has it.
+    test('assigned by a name that two agents share, the first to claim it gets it', async () => {
+      await agent('claude-code-sam', bo, { agentName: 'claude-code', instanceId: 'sam' });
+      await agent('codex-sam', bo, { agentName: 'codex', instanceId: 'sam' });
+      await setRow({ assignee: 'sam' });
+      expect((await person({ status: 'claimed' })).status).toBe(200);
+      expect(await claimed('codex-sam')).toEqual([200, 'claimed', ids['codex-sam']]);
+      expect(await claimed('claude-code-sam')).toEqual([409, 'claimed', ids['codex-sam']]);
+    });
+
     // A person who starts their own work, or work nobody is assigned, did not hand it to an agent.
     test.each([null, 'ana'])('assigned to %j, no agent takes it from them', async (assignee) => {
       await setRow({ assignee });
@@ -445,6 +455,19 @@ describe('who holds a task', () => {
         expect((await as('rover', 'post', '/claim')).status).toBe(200);
         await runOut();
         await expectDone('rover');
+      });
+
+      test.each([
+        ['with an end time', () => runOut()],
+        ['from before claims had one', () => setRow({ claimExpiresAt: null, claimedAt: new Date(Date.now() - LEASE_MS - 1000) })],
+      ])("it is assigned the task: it waits for somebody else's claim (%s) to run out", async (_kind, endClaim) => {
+        await setRow({ assignee: 'scout' });
+        expect((await as('rover', 'post', '/claim')).status).toBe(200);
+        const early = await finish('scout');
+        expect([early.status, early.body.claimedBy]).toEqual([409, ids.rover]);
+        expect((await row()).status).toBe('claimed');
+        await endClaim();
+        await expectDone('scout');
       });
 
       test("somebody else's time ran out: it must claim it first", async () => {
