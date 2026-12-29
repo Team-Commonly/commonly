@@ -696,9 +696,10 @@ class AgentIdentityService {
     }
 
     // An agent has one owner on record, so of two people asking at once only
-    // the first is written. This is the only write of the owner on a row that is
-    // already there: the metadata saves below never include it, so one that read
+    // the first is written. This is the only write of the owner here on a row
+    // that is already there: the metadata saves below never include it, so one that read
     // the row before a handover can't put the last owner back.
+    let ownerJustNamed = false;
     if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
       if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
         throw new AgentUsernameConflictError(username, String(agentUser._id));
@@ -712,6 +713,7 @@ class AgentIdentityService {
       if (String(agentUser?.botMetadata?.ownerUserId) !== String(options.ownerUserId)) {
         throw new AgentIdentityConflictError(username);
       }
+      ownerJustNamed = true;
     }
 
     // Determine if this is an official (default instance) agent
@@ -814,6 +816,12 @@ class AgentIdentityService {
       const existingMeta = agentUser.botMetadata || {};
       const hasStoredDisplayName = typeof existingMeta.displayName === 'string'
         && existingMeta.displayName.trim().length > 0;
+      const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
+        ? existingMeta.capabilities : null;
+      // The call that names the owner may also bring what the row lacks.
+      const ownerFillsAGap = ownerJustNamed && Boolean(
+        (!existingMeta.description && options.description) || (!storedCapabilities && options.capabilities?.length),
+      );
       // `displayName` is supplied by an AgentInstallation on normal CAP
       // requests. Installations are pod-scoped; this User row is the
       // portable principal for (agentName, instanceId). Letting a routine
@@ -830,7 +838,8 @@ class AgentIdentityService {
       const needsUpdate = !existingMeta.agentName
         || existingMeta.agentName !== resolvedType
         || existingMeta.instanceId !== instanceId
-        || !hasStoredDisplayName;
+        || !hasStoredDisplayName
+        || ownerFillsAGap;
       if (needsUpdate) {
         // A stored label is kept exactly as written; only a row without one is
         // named here, against the pods it is in. A stored description or
@@ -842,8 +851,6 @@ class AgentIdentityService {
               || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || resolvedType,
             instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
           );
-        const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
-          ? existingMeta.capabilities : null;
         if (!agentUser.botMetadata) agentUser.botMetadata = {};
         // Field by field, so only what this fills in is written back.
         Object.assign(agentUser.botMetadata, {
