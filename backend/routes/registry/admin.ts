@@ -1,7 +1,8 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
 import { recordInstaller } from '../../repositories/agentInstallerRepository';
-import { logAdminPodAccess, logAdminPodRemoval } from '../../services/auditService';
+import { logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue } from '../../services/auditService';
+import { adminKeyCheck, adminKeyRefusal } from '../../services/runtimeIdentityOwnership';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
 const express = require('express');
 const auth = require('../../middleware/auth');
@@ -401,6 +402,13 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (await runsInProcess(null, { agentName: 'claude-code', instanceId })) {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: new InProcessAgentTokenRefused().message });
     }
+    // An instance named here can be an agent there already is, so its key
+    // follows the token routes' rule for an admin. A new one is theirs.
+    const keyCheck = await adminKeyCheck(getUserId(req), 'claude-code', instanceId);
+    if (!keyCheck.allowed) {
+      return res.status(403).json({ code: keyCheck.failure, error: adminKeyRefusal[keyCheck.failure] });
+    }
+    if (!keyCheck.owner) await logAdminTokenIssue(getUserId(req), 'claude-code', instanceId);
 
     // Default to Commonly's existing `<Primary> (Context)` parenthetical naming
     // pattern — see live DB examples like 'Backend Engineer (Nova)', 'Dev PM (Theo)'.

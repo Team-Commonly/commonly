@@ -42,7 +42,10 @@ const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
 const { isPlatformAgent } = require('../../services/agentNames');
-const { ownsRuntimeIdentity, runtimeCredentialRefusal } = require('../../services/runtimeIdentityOwnership');
+const { logAdminTokenIssue } = require('../../services/auditService');
+const {
+  adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity, runtimeCredentialRefusal,
+} = require('../../services/runtimeIdentityOwnership');
 
 // Inlined per-route limiter on this DB-touching handler. The previous version
 // of this comment credited the clean CodeQL status to the query "only
@@ -191,13 +194,20 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     }
 
     // Provisioning mints (and with force, rotates) the identity's runtime token,
-    // which acts in every pod the identity is installed in: the same
-    // sole-installer rule as the token routes, admins exempt.
+    // which acts in every pod the identity is installed in: the same rules as
+    // the token routes, for an admin and for anyone else.
     const callerIsAdmin = await isGlobalAdminUser(userId);
+    const adminCheck = () => adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
     // F659: read again once each key is stored (see issueRuntimeTokenForAgent).
-    const stillAuthorized = callerIsAdmin ? undefined
-      : async () => (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true;
-    if (!callerIsAdmin) {
+    const stillAuthorized = async () => (callerIsAdmin
+      ? (await adminCheck()).allowed
+      : (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true);
+    let keyNotTheirs = false;
+    if (callerIsAdmin) {
+      const check = await adminCheck();
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      keyNotTheirs = !check.owner;
+    } else {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json({ code: ownership.failure, error: runtimeCredentialRefusal[ownership.failure] });
@@ -212,6 +222,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       });
       return res.status(410).json(RUNTIME_RETIRED_BODY);
     }
+    if (keyNotTheirs) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
 
     let agentUser = await AgentIdentityService.getOrCreateAgentUser(name.toLowerCase(), {
       instanceId: normalizedInstanceId,

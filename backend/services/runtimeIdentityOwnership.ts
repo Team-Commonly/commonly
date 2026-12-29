@@ -34,18 +34,19 @@
  * every question here covers each name the identity goes by (identityNames),
  * the same names a key acts under. A row a mention wrote names whoever typed
  * it, so it is never that person's claim. The platform's own agent belongs to
- * no installer at all (isPlatformAgent); admins are exempt where the callers
- * exempt them.
+ * no installer at all (isPlatformAgent). An admin has their own rule, below
+ * (adminKeyCheck).
  *
  * Moved here from routes/agentBinding.ts on 2026-10-14, so the daemon routes
  * and the token routes share one rule. Setting a push webhook URL (install and
- * agent-config routes) applies it too, admins exempt.
+ * agent-config routes) applies it too.
  */
 
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { installationIdentityFilter, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { identityNames, isPlatformAgent, resolveAgentType } from './agentNames';
+import { PERSONAL_POD_TYPES } from './podTypePolicyService';
 
 export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent';
 
@@ -830,6 +831,80 @@ export const willSolelyInstallRuntimeIdentity = async (
 ): Promise<OwnershipCheck> => {
   const failure = await otherInstallerFailure(ownerUserId, agentName, instanceId);
   return failure ? { owned: false, failure } : { owned: true };
+};
+
+export type AdminKeyRefusal = 'owned_by_another' | 'another_installer' | 'unknown_installer' | 'in_direct_chat';
+
+type AdminKeyCheck =
+  | { allowed: true; owner: boolean }
+  | { allowed: false; failure: AdminKeyRefusal };
+
+/**
+ * Whether an instance admin may have this agent's key, or say where its posts
+ * come from (a webhook URL). Either one reads and posts as the agent wherever
+ * it is, so the admin role alone doesn't open it:
+ *   - the owner on record always may;
+ *   - with no owner on record (or one whose account is gone), an admin may
+ *     while nobody else has it installed and it is in no personal pod without
+ *     them;
+ *   - the platform's own agents are every admin's.
+ * `owner` says whether the agent is theirs: for one that isn't, the caller
+ * logs what the admin was given. Ending a key gives nobody anything, so it
+ * doesn't ask this.
+ */
+export const adminKeyCheck = async (
+  adminId: unknown, agentName: string, instanceId: string,
+): Promise<AdminKeyCheck> => {
+  if (isPlatformAgent(agentName)) return { allowed: true, owner: false };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const User = require('../models/User');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const Pod = require('../models/Pod');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AgentIdentityService = require('./agentIdentityService');
+  const bot = await User.findOne({
+    username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
+    isBot: true,
+  }).select('_id botMetadata.ownerUserId').lean();
+  const recorded = bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
+  if (recorded === String(adminId)) return { allowed: true, owner: true };
+  if (recorded && !(await goneInstallers([recorded])).has(recorded)) {
+    return { allowed: false, failure: 'owned_by_another' };
+  }
+
+  // Paused rows too: a paused agent acts there again once it is resumed, and
+  // resuming asks nothing about keys.
+  const { installations, dmPodTypes } = await identityRows(agentName, instanceId, PLACED_ROWS);
+  const inPods = installations.filter((row) => !dmPodTypes.has(String(row.podId)));
+  const others = inPods.filter((row) => String(row.installedBy) !== String(adminId));
+  if (others.some((row) => !row.installedBy)) return { allowed: false, failure: 'unknown_installer' };
+  const gone = await goneInstallers(others.map((row) => row.installedBy));
+  if (others.some((row) => !gone.has(String(row.installedBy)))) return { allowed: false, failure: 'another_installer' };
+
+  // By membership and by row: a key opens a pod its agent is installed in.
+  const personal = await Pod.find({
+    type: { $in: [...PERSONAL_POD_TYPES] },
+    $or: [
+      { _id: { $in: installations.map((row) => row.podId).filter(Boolean) } },
+      ...(bot ? [{ members: bot._id }] : []),
+    ],
+  }).select('members').lean();
+  const without = personal.some((pod: { members?: unknown[] }) => (
+    !(pod.members || []).some((member) => String(member) === String(adminId))
+  ));
+  if (without) return { allowed: false, failure: 'in_direct_chat' };
+  // An agent nobody has yet is about to be this admin's.
+  return { allowed: true, owner: !bot || inPods.some((row) => String(row.installedBy) === String(adminId)) };
+};
+
+/** User-facing refusal for an admin, for a key and for a webhook URL. */
+export const adminKeyRefusal: Record<AdminKeyRefusal, string> = {
+  owned_by_another: 'This agent belongs to someone else, so only they can get its key or set its webhook URL.',
+  another_installer: 'Someone else has this agent installed, so an administrator can\'t get its key or set its webhook URL.',
+  unknown_installer:
+    'An installation of this agent has no recorded installer, so an administrator can\'t get its key or set its webhook URL.',
+  in_direct_chat:
+    'This agent is in a direct chat you are not in, so an administrator can\'t get its key or set its webhook URL.',
 };
 
 /** User-facing refusal for the token routes. */

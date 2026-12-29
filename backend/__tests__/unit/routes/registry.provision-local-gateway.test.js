@@ -38,6 +38,12 @@ jest.mock('../../../routes/registry/helpers', () => ({
   userHasPodAccess: jest.fn(),
 }));
 
+// Who may be given a key has its own suite: service/adminAgentKey.test.js.
+jest.mock('../../../services/runtimeIdentityOwnership', () => ({
+  adminKeyCheck: jest.fn(async () => ({ allowed: true, owner: true })),
+  adminKeyRefusal: {},
+}));
+
 const Pod = require('../../../models/Pod');
 const AgentIdentityService = require('../../../services/agentIdentityService');
 const provisionRouter = require('../../../routes/registry/provision');

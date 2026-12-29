@@ -21,6 +21,7 @@ const {
   getRequestedInstanceId,
   resolveAuthorizedInstallation,
 } = require('./helpers');
+const { adminKeyCheck } = require('../../services/runtimeIdentityOwnership');
 
 const runtimeRouter = express.Router({ mergeParams: true });
 const runtimeRouteLimit = rateLimit({
@@ -81,7 +82,7 @@ const resolveRuntimeTarget = async (req: any, res: any) => {
     res.status(410).json(RUNTIME_RETIRED_BODY);
     return null;
   }
-  return { runtimeType, instanceId: installation.instanceId };
+  return { runtimeType, instanceId: installation.instanceId, installedBy: installation.installedBy };
 };
 
 const sendRuntimeError = (res: any, error: unknown, label: string, fallback: string) => {
@@ -164,6 +165,14 @@ runtimeRouter.get('/pods/:podId/agents/:name/runtime-logs',
       ? Math.min(1000, Math.max(1, Math.trunc(requestedLines))) : 200;
     const target = await resolveRuntimeTarget(req, res);
     if (!target) return undefined;
+    // An agent's log can hold what it was sent, wherever that was. So an admin
+    // let in by the role alone needs what its key would take (adminKeyCheck).
+    if (String(target.installedBy || '') !== String(getUserId(req))) {
+      const check = await adminKeyCheck(getUserId(req), String(req.params.name).toLowerCase(), target.instanceId);
+      if (!check.allowed) {
+        return res.status(403).json({ code: check.failure, error: 'An administrator can\'t read this agent\'s log.' });
+      }
+    }
     const logs = await getAgentRuntimeLogs(target.runtimeType, target.instanceId, lines);
     return res.json({ runtimeType: target.runtimeType, ...logs });
   } catch (error: unknown) {

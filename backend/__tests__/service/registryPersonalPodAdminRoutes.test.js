@@ -17,6 +17,7 @@ const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 // installed agent: the token routes, uninstall, the single-agent read, the
 // config PATCH and the per-pod settings writes. On a team or chat pod an
 // admin who is not a member keeps the access each route gave admins before.
+// Being given a key has its own rule there: adminAgentKey.test.js.
 // Real routers and real models; nothing here calls out of the process.
 const SECRET = 'registry-personal-pod-admin-routes-test';
 const AGENT = 'codex';
@@ -27,8 +28,6 @@ const SCHEDULE = { enabled: true, time: '07:47', timezone: 'America/Los_Angeles'
 const operations = [
   ['list runtime tokens', 'get', (f, podId) => `/api/registry/pods/${podId}/agents/${AGENT}/runtime-tokens`,
     () => ({ instanceId: INSTANCE }), 'Access denied'],
-  ['mint a runtime token', 'post', (f, podId) => `/api/registry/pods/${podId}/agents/${AGENT}/runtime-tokens`,
-    () => ({ instanceId: INSTANCE, label: 'minted' }), 'Access denied'],
   ['revoke a runtime token', 'delete',
     (f, podId) => `/api/registry/pods/${podId}/agents/${AGENT}/runtime-tokens/${f.tokenId}`,
     () => ({ instanceId: INSTANCE }), 'Access denied'],

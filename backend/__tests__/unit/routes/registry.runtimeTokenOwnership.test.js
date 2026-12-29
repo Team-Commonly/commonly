@@ -1,6 +1,7 @@
 /**
- * Only the sole installer of an agent identity (or an admin) may mint, rotate or
- * revoke its runtime tokens, or issue or revoke its user token.
+ * Only the sole installer of an agent identity may mint, rotate or revoke its
+ * runtime tokens, or issue or revoke its user token. An admin may revoke them,
+ * and is given one under their own rule (service/adminAgentKey.test.js).
  *
  * A runtime token authorizes its identity in every pod where that identity is
  * actively installed (agentRuntimeAuth), whoever installed it. So the token and
@@ -177,12 +178,14 @@ describe('minting a runtime token needs the sole-installer rule, not pod members
     );
   });
 
-  test('an admin can mint for a shared identity (operators renew fleet seats)', async () => {
+  test('an admin cannot mint for an agent somebody else has installed', async () => {
     mockIsAdmin.mockResolvedValue(true);
-    mockInstalls = [install('user-b', 'pod-a'), install('user-c', 'pod-c')];
-    const res = await mint();
-    expect(res.status).toBe(200);
-    expect(mockIssue).toHaveBeenCalledTimes(1);
+    mockInstalls = [install('user-a', 'pod-a'), install('user-c', 'pod-c')];
+    const res = await mint({ force: true });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('another_installer');
+    expect(mockRevoke).not.toHaveBeenCalled();
+    expect(mockIssue).not.toHaveBeenCalled();
   });
 
   test('an installation with no recorded installer blocks minting until repaired', async () => {
@@ -251,12 +254,13 @@ describe('the agent user token takes the same rule', () => {
     expect(mockIssueUser).toHaveBeenCalledTimes(1);
   });
 
-  test('an admin is given it for a shared identity', async () => {
+  test('an admin is not given it for an agent somebody else has installed', async () => {
     mockIsAdmin.mockResolvedValue(true);
     mockInstalls = [install('user-b', 'pod-a'), install('user-c', 'pod-c')];
     const res = await issueUserToken();
-    expect(res.status).toBe(200);
-    expect(mockIssueUser).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('another_installer');
+    expect(mockIssueUser).not.toHaveBeenCalled();
   });
 
   test('a pod member who does not own the identity cannot revoke it', async () => {

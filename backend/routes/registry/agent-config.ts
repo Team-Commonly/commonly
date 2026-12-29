@@ -1,7 +1,7 @@
 // Agent configuration update route — extracted from registry.js (GH#112)
 // Handles: PATCH /pods/:podId/agents/:name
 const express = require('express');
-const { logAdminPodAccess } = require('../../services/auditService');
+const { logAdminPodAccess, logAdminTokenIssue } = require('../../services/auditService');
 const { randomUUID } = require('crypto');
 const auth = require('../../middleware/auth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
@@ -25,6 +25,8 @@ const {
 } = require('./tokens');
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
 const {
+  adminKeyCheck,
+  adminKeyRefusal,
   goneInstallers,
   heldTokenOnRowRefusal,
   identityHoldsRuntimeToken,
@@ -317,10 +319,14 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // somewhere new. The webhook's replies are posted as the agent identity, so
     // setting or changing `config.runtime.webhookUrl` takes the sole-installer
     // rule the runtime-token routes apply (services/runtimeIdentityOwnership),
-    // admins exempt. Clearing it, or resending the stored value, does not.
+    // and an admin theirs. Clearing it, or resending the stored value, does not.
     const requestedWebhookUrl = config?.runtime?.webhookUrl;
     const storedWebhookUrl = normalizeConfigMap(installation.config)?.runtime?.webhookUrl;
-    if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
+    if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && isInstanceAdmin) {
+      const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      if (!check.owner) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
+    } else if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });

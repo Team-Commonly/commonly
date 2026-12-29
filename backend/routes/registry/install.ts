@@ -70,6 +70,8 @@ const {
 } = require('./tokens');
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
 const {
+  adminKeyCheck,
+  adminKeyRefusal,
   identityHoldsRuntimeToken,
   identityIsDormant,
   RUNTIME_TOKEN_HELD,
@@ -77,6 +79,7 @@ const {
   willSolelyInstallRuntimeIdentity,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { logAdminTokenIssue } = require('../../services/auditService');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { personAgentWakeDefault } = require('../../services/wakeDefaultService');
 const { logAgentInstallRefusal } = require('../../middleware/logAgentInstallRefusal');
@@ -663,11 +666,15 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     }
     // A push webhook's replies are posted as the agent identity, so supplying
     // one takes the sole-installer rule the runtime-token routes apply
-    // (services/runtimeIdentityOwnership), admins exempt. This install creates
+    // (services/runtimeIdentityOwnership), and an admin theirs. This install creates
     // the caller's installation, so the rule here is that no one else holds an
     // active one. Checked before any write below.
     const requestedWebhookUrl = (installConfig.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl;
-    if (requestedWebhookUrl && !isAdminInstaller) {
+    if (requestedWebhookUrl && isAdminInstaller) {
+      const check = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId);
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      if (!check.owner) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+    } else if (requestedWebhookUrl) {
       const ownership = await willSolelyInstallRuntimeIdentity(userId, safeAgentName, normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });

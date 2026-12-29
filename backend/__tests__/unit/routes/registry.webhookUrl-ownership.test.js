@@ -1,6 +1,7 @@
 /**
  * Setting an agent's push webhook (`config.runtime.webhookUrl`) takes the
- * sole-installer rule the runtime-token routes apply, admins exempt.
+ * sole-installer rule the runtime-token routes apply. An admin has their own
+ * (service/adminAgentKey.test.js).
  *
  * What the webhook returns with `outcome: 'posted'` is posted as the agent
  * identity, so the URL is a credential for that identity. Both writers are
@@ -55,8 +56,9 @@ jest.mock('../../../models/AgentRegistry', () => ({
     findOne: jest.fn((filter) => queryResult(
       'installedBy' in filter ? (mockInstalls.find((doc) => matches(doc, filter)) || null) : mockPrimary,
     )),
+    // The admin's rule counts paused rows too, so its read isn't `active`.
     find: jest.fn((filter) => (
-      filter.status === 'active' ? queryResult(mockInstalls) : queryResult([mockPrimary])
+      filter.status === 'active' || filter.status?.$ne ? queryResult(mockInstalls) : queryResult([mockPrimary])
     )),
     install: jest.fn(),
   },
@@ -189,16 +191,30 @@ describe('PATCH /pods/:podId/agents/:name — setting the webhook URL', () => {
     expect(storedUrlOf(mockPrimary)).toBe(STORED_URL);
   });
 
-  test('an admin can change it on a shared agent', async () => {
+  test('an admin cannot change it on an agent somebody else has installed', async () => {
     mockCaller = ADMIN;
     setCallerRole('admin');
     mockPrimary = row();
-    mockInstalls = [activeInstall(INSTALLER, '6a00000000000000000000a1'), activeInstall(OTHER, 'pod-9')];
+    mockInstalls = [activeInstall(INSTALLER, '6a00000000000000000000a1')];
 
     const res = await patch({ runtime: { runtimeType: 'webhook', webhookUrl: NEW_URL } });
 
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('another_installer');
+    expect(mockPrimary.save).not.toHaveBeenCalled();
+    expect(storedUrlOf(mockPrimary)).toBe(STORED_URL);
+  });
+
+  test('an admin can still clear it there', async () => {
+    mockCaller = ADMIN;
+    setCallerRole('admin');
+    mockPrimary = row();
+    mockInstalls = [activeInstall(INSTALLER, '6a00000000000000000000a1')];
+
+    const res = await patch({ runtime: { runtimeType: 'webhook', webhookUrl: '' } });
+
     expect(res.status).toBe(200);
-    expect(storedUrlOf(mockPrimary)).toBe(NEW_URL);
+    expect(storedUrlOf(mockPrimary)).toBeFalsy();
   });
 
   test('resending the stored URL is not a change, so a shared agent\'s installer can still patch its config', async () => {
@@ -297,15 +313,16 @@ describe('POST /install — supplying a webhook URL', () => {
     expect(AgentInstallation.install).toHaveBeenCalledTimes(1);
   });
 
-  test('an admin can supply one while another user has the agent installed', async () => {
+  test('an admin cannot supply one while another user has the agent installed', async () => {
     mockCaller = ADMIN;
     setCallerRole('admin');
     mockInstalls = [activeInstall(OTHER, 'pod-9')];
 
     const res = await install(webhookConfig);
 
-    expect(res.status).toBe(200);
-    expect(AgentInstallation.install).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('another_installer');
+    expect(AgentInstallation.install).not.toHaveBeenCalled();
   });
 });
 
@@ -326,7 +343,7 @@ describe('an http webhook URL at registration', () => {
     // replaced implementation, so put back the one the module mock declares.
     beforeEach(() => {
       AgentInstallation.find.mockImplementation((filter) => (
-        filter.status === 'active' ? queryResult(mockInstalls) : queryResult([mockPrimary])
+        filter.status === 'active' || filter.status?.$ne ? queryResult(mockInstalls) : queryResult([mockPrimary])
       ));
     });
     const row = (storedUrl) => ({
@@ -359,7 +376,7 @@ describe('an http webhook URL at registration', () => {
       mockCaller = ADMIN;
       setCallerRole('admin');
       mockPrimary = row(STORED_URL);
-      mockInstalls = [activeInstall(INSTALLER, '6a00000000000000000000a1')];
+      mockInstalls = [activeInstall(ADMIN, '6a00000000000000000000a1')];
 
       const res = await patch({ runtime: { runtimeType: 'webhook', webhookUrl: HTTP_URL } });
 

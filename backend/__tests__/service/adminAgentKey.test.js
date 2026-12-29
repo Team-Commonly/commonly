@@ -1,0 +1,243 @@
+process.env.PG_HOST = '';
+
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const request = require('supertest');
+const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const AgentCredential = require('../../models/AgentCredential').default || require('../../models/AgentCredential');
+const AuditLog = require('../../models/AuditLog');
+const Pod = require('../../models/Pod');
+const User = require('../../models/User');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const { adminKeyCheck } = require('../../services/runtimeIdentityOwnership');
+
+// docs/architecture/pod-read-access.md, "An agent's key": when the admin role
+// gives one, on every route that does. Real models, auth and routes.
+const SECRET = 'admin-agent-key-test';
+const NAME = 'maya-seat';
+const HOOK = 'https://hooks.example.test/new';
+
+jest.setTimeout(60000);
+
+describe('when an admin is given an agent\'s key', () => {
+  let app;
+  let admin;
+  let owner;
+  let team;
+  let seq = 0;
+  let previousSecret;
+  let previousPlatform;
+
+  const person = (extra = {}) => {
+    seq += 1;
+    return User.create({
+      username: `key-${seq}`, email: `key-${seq}@example.test`, password: 'password123', ...extra,
+    });
+  };
+  const pod = (members, extra = {}) => Pod.create({
+    name: 'pod', type: 'team', createdBy: members[0]._id, members: members.map((m) => m._id), ...extra,
+  });
+  const bot = (name = NAME, ownerUserId = undefined, instanceId = 'default') => AgentIdentityService
+    .getOrCreateAgentUser(name, { instanceId, ...(ownerUserId ? { ownerUserId: String(ownerUserId) } : {}) });
+  const row = (where, installedBy, extra = {}) => AgentInstallation.create({
+    agentName: NAME, instanceId: 'default', podId: where._id, installedBy: installedBy._id, version: '1.0.0',
+    status: 'active', config: { runtime: { runtimeType: 'webhook' } }, ...extra,
+  });
+  const send = (method, path, body = {}, who = admin) => request(app)[method](`/api/registry${path}`)
+    .set('Authorization', `Bearer ${jwt.sign({ id: String(who._id) }, SECRET)}`).send(body);
+  const mint = (where, name = NAME) => send('post', `/pods/${where._id}/agents/${name}/runtime-tokens`, { label: 'x' });
+  const attach = (where, instanceId) => send('post', '/admin/agents/claude-code/session-token', {
+    podId: String(where._id), instanceId,
+  });
+  const check = () => adminKeyCheck(admin._id, NAME, 'default');
+  const logged = () => AuditLog.find({ action: 'agent_token.admin_issue' }).lean();
+  const keys = async (name = NAME) => ((await User.findOne({ username: name, isBot: true }).lean())
+    ?.agentRuntimeTokens || []).length;
+
+  beforeAll(async () => {
+    previousSecret = process.env.JWT_SECRET;
+    previousPlatform = process.env.COMMONLY_PLATFORM_AGENTS;
+    process.env.JWT_SECRET = SECRET;
+    await setupMongoDb();
+    app = express();
+    app.use(express.json());
+    app.use('/api/registry', require('../../routes/registry'));
+  });
+
+  beforeEach(async () => {
+    await clearMongoDb();
+    delete process.env.COMMONLY_PLATFORM_AGENTS;
+    admin = await person({ role: 'admin' });
+    owner = await person();
+    team = await pod([owner]);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  afterAll(async () => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = previousSecret;
+    if (previousPlatform === undefined) delete process.env.COMMONLY_PLATFORM_AGENTS;
+    else process.env.COMMONLY_PLATFORM_AGENTS = previousPlatform;
+    await clearMongoDb();
+    await closeMongoDb();
+  });
+
+  describe('the rule', () => {
+    it('gives the owner on record theirs, whoever else has it and wherever it is', async () => {
+      const agent = await bot(NAME, admin._id);
+      await row(team, owner);
+      await row(await pod([owner, agent], { type: 'agent-dm' }), owner);
+      expect(await check()).toEqual({ allowed: true, owner: true });
+    });
+
+    it('refuses an agent on record as somebody else\'s, even one only the admin has installed', async () => {
+      await bot(NAME, owner._id);
+      await row(await pod([admin]), admin);
+      expect(await check()).toEqual({ allowed: false, failure: 'owned_by_another' });
+    });
+
+    it.each(['active', 'paused'])('refuses an unowned agent somebody else has installed, %s', async (status) => {
+      await bot();
+      await row(await pod([admin]), admin);
+      await row(team, owner, { status });
+      expect(await check()).toEqual({ allowed: false, failure: 'another_installer' });
+    });
+
+    it('doesn\'t count an uninstalled row, or an installer or owner whose account is gone', async () => {
+      const leaver = await person();
+      await bot(NAME, leaver._id);
+      await row(await pod([admin]), admin);
+      await row(await pod([leaver]), leaver);
+      await row(team, owner, { status: 'uninstalled' });
+      await User.deleteOne({ _id: leaver._id });
+      expect(await check()).toEqual({ allowed: true, owner: true });
+    });
+
+    it('refuses a row with no recorded installer', async () => {
+      await bot();
+      await AgentInstallation.collection.insertOne({
+        agentName: NAME, instanceId: 'default', podId: team._id, version: '1.0.0', status: 'active', createdAt: new Date(),
+      });
+      expect(await check()).toEqual({ allowed: false, failure: 'unknown_installer' });
+    });
+
+    it.each(['agent-room', 'agent-dm', 'agent-admin'])('refuses an unowned agent that sits in an %s without the admin', async (type) => {
+      const agent = await bot();
+      await row(await pod([admin]), admin);
+      const chat = await pod([owner, agent], { type });
+      expect(await check()).toEqual({ allowed: false, failure: 'in_direct_chat' });
+      await Pod.updateOne({ _id: chat._id }, { $set: { members: [admin._id, agent._id] } });
+      expect(await check()).toEqual({ allowed: true, owner: true });
+    });
+
+    it('refuses by the row in a direct chat too, when the agent isn\'t in its member list', async () => {
+      await bot();
+      await row(await pod([admin]), admin);
+      await row(await pod([owner], { type: 'agent-room' }), admin);
+      expect(await check()).toEqual({ allowed: false, failure: 'in_direct_chat' });
+    });
+  });
+
+  describe('the routes', () => {
+    const provision = (where) => send('post', `/pods/${where._id}/agents/${NAME}/provision`);
+    const webhook = (where, url = HOOK) => send('patch', `/pods/${where._id}/agents/${NAME}`, {
+      config: { runtime: { webhookUrl: url } },
+    });
+
+    it('refuse one for somebody else\'s agent, and make and log nothing', async () => {
+      await bot(NAME, owner._id);
+      await row(team, owner);
+      const answers = [
+        await mint(team),
+        await send('post', `/pods/${team._id}/agents/${NAME}/user-token`, { scopes: [] }),
+        await provision(team),
+        await webhook(team),
+      ];
+      expect(answers.map((res) => [res.status, res.body.code])).toEqual(answers.map(() => [403, 'owned_by_another']));
+      expect(await keys()).toBe(0);
+      expect((await User.findOne({ username: NAME }).select('+apiTokenHash').lean()).apiTokenHash).toBeFalsy();
+      expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.runtime.webhookUrl).toBeUndefined();
+      expect(await logged()).toEqual([]);
+    });
+
+    it('still let an admin list and end its keys there', async () => {
+      await bot(NAME, owner._id);
+      await row(team, owner);
+      expect((await send('post', `/pods/${team._id}/agents/${NAME}/runtime-tokens`, {}, owner)).status).toBe(200);
+      const listed = await send('get', `/pods/${team._id}/agents/${NAME}/runtime-tokens`);
+      expect(listed.body.tokens).toHaveLength(1);
+      expect((await send('delete', `/pods/${team._id}/agents/${NAME}/tokens`)).status).toBe(200);
+      expect(await keys()).toBe(0);
+    });
+
+    it('give an admin their own agent\'s without a log row', async () => {
+      await bot(NAME, admin._id);
+      const home = await pod([admin]);
+      await row(home, admin);
+      expect((await mint(home)).body.token).toMatch(/^cm_agent_/);
+      expect((await webhook(home)).status).toBe(200);
+      expect(await logged()).toEqual([]);
+    });
+
+    it('give one for an agent nobody here has any more, and log it', async () => {
+      const leaver = await person();
+      await bot(NAME, leaver._id);
+      const left = await pod([owner, leaver]);
+      await row(left, leaver);
+      await User.deleteOne({ _id: leaver._id });
+      expect((await mint(left)).status).toBe(200);
+      const rows = await logged();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ target: `${NAME}:default` });
+      expect(String(rows[0].userId)).toBe(String(admin._id));
+    });
+
+    it('take back a key made while somebody else installed the agent', async () => {
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin);
+      // The credential row is written between the first check and the key.
+      const realCreate = AgentCredential.create.bind(AgentCredential);
+      jest.spyOn(AgentCredential, 'create').mockImplementationOnce(async (...args) => {
+        await row(team, owner);
+        return realCreate(...args);
+      });
+      const res = await mint(home);
+      expect([res.status, res.body.code]).toEqual([409, 'mint_authority_lost']);
+      expect(await keys()).toBe(0);
+    });
+  });
+
+  it('gives an existing Claude Code session\'s key only under the same rule', async () => {
+    const home = await pod([admin]);
+    expect((await attach(home, 'mine')).status).toBe(200);
+    expect((await attach(home, 'mine')).status).toBe(200);
+    await bot('claude-code', owner._id, 'theirs');
+    const refused = await attach(home, 'theirs');
+    expect([refused.status, refused.body.code]).toEqual([403, 'owned_by_another']);
+    expect(await AgentInstallation.countDocuments({ instanceId: 'theirs' })).toBe(0);
+    expect(await logged()).toEqual([]);
+  });
+
+  describe('the platform\'s own agents', () => {
+    const support = (where, installedBy) => row(where, installedBy, { agentName: 'support-desk' });
+
+    it('are named by the setting, and an admin\'s key for one is logged', async () => {
+      await bot('support-desk');
+      await support(team, owner);
+      expect((await mint(team, 'support-desk')).body.code).toBe('another_installer');
+      process.env.COMMONLY_PLATFORM_AGENTS = 'other-one, Support-Desk';
+      expect((await mint(team, 'support-desk')).status).toBe(200);
+      expect((await logged()).map((entry) => entry.target)).toEqual(['support-desk:default']);
+    });
+
+    it('never belong to whoever installed them', async () => {
+      process.env.COMMONLY_PLATFORM_AGENTS = 'support-desk';
+      await bot('support-desk');
+      await support(team, owner);
+      const res = await send('post', `/pods/${team._id}/agents/support-desk/runtime-tokens`, {}, owner);
+      expect([res.status, res.body.code]).toEqual([403, 'platform_agent']);
+    });
+  });
+});
