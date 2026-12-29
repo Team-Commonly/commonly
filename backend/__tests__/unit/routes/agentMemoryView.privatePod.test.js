@@ -193,13 +193,15 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
 
     expect(res.status).toBe(200);
     expect(mockFindMostRecentPodActivity).toHaveBeenCalledWith([SHARED_POD], expect.any(Date));
-    expect(mockFindLastMessageByUserPerPod).toHaveBeenCalledWith(BOT_ID, [SHARED_POD]);
+    // Listed by name, but the admin isn't in it: its last message isn't looked up.
+    expect(mockFindLastMessageByUserPerPod).not.toHaveBeenCalled();
     expect(res.body.pods.map((p) => p.id)).toEqual([SHARED_POD]);
     expect(JSON.stringify(res.body)).not.toContain(ROOM_POD);
     expect(JSON.stringify(res.body)).not.toContain('Alice <> Scout');
     expect(JSON.stringify(res.body)).not.toContain(ADMIN_POD);
     expect(JSON.stringify(res.body)).not.toContain('Scout <> Helper');
     expect(res.body.pods[0].name).toBe('Team Beta');
+    expect(res.body.pods[0].lastMessage).toBeNull();
     expect(DMService.canViewPod.mock.calls.map(([, pod]) => pod.type)).toEqual(['agent-room', 'agent-dm']);
   });
 
