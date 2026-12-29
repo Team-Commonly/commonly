@@ -172,7 +172,7 @@ export async function resolveExpiringAuthorIds(podIds: string[]): Promise<string
     throw new Error(`PG_RETENTION_TEAM_USER_IDS names ${team.length} accounts, found ${found.length}`);
   }
 
-  const { rows } = await pool.query('SELECT DISTINCT user_id FROM messages WHERE pod_id = ANY($1)', [podIds]);
+  const { rows } = await pool.query('SELECT DISTINCT user_id FROM messages WHERE lower(pod_id) = ANY($1)', [podIds]);
   const others = rows.map((r) => String(r.user_id)).filter((id) => OBJECT_ID.test(id) && !team.includes(id));
   if (others.length === 0) return [];
 

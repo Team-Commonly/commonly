@@ -731,10 +731,12 @@ class Message {
     let keep = '';
     if (exempt.length > 0) {
       params.push(exempt);
-      keep = ' AND pod_id != ALL($2)';
+      // An id in a request can be stored in capitals, as it was typed. The list
+      // is lowercase, so both sides have to be.
+      keep = ' AND lower(pod_id) != ALL($2)';
       if (expiringAuthorIds.length > 0) {
         params.push(expiringAuthorIds);
-        keep = ' AND (pod_id != ALL($2) OR user_id = ANY($3))';
+        keep = ' AND (lower(pod_id) != ALL($2) OR user_id = ANY($3))';
       }
     }
     const query = `DELETE FROM messages WHERE created_at < NOW() - $1::interval${keep} RETURNING id, pod_id, created_at`;

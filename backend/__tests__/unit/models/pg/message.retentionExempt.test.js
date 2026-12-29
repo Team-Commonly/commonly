@@ -40,7 +40,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     const res = await Message.deleteOlderThan(30);
     expect(res).toEqual({ deleted: 3, reRooted: 0 });
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).not.toMatch(/pod_id != ALL/);
+    expect(sql).not.toMatch(/!= ALL/);
     expect(params).toEqual(['30 days']);
   });
 
@@ -48,7 +48,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     process.env.PG_RETENTION_EXEMPT_POD_IDS = `${SHOWCASE},${HQ}`;
     await Message.deleteOlderThan(30);
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).toMatch(/pod_id != ALL\(\$2\)/);
+    expect(sql).toMatch(/lower\(pod_id\) != ALL\(\$2\)/);
     expect(params).toEqual(['30 days', [SHOWCASE, HQ]]);
   });
 
@@ -67,7 +67,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     process.env.PG_RETENTION_EXEMPT_POD_IDS = ' , ,, ';
     await Message.deleteOlderThan(30);
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).not.toMatch(/pod_id != ALL/);
+    expect(sql).not.toMatch(/!= ALL/);
     expect(params).toEqual(['30 days']);
   });
 
@@ -122,14 +122,14 @@ describe('Message.deleteOlderThan retention exemption', () => {
       process.env.PG_RETENTION_EXEMPT_POD_IDS = SHOWCASE;
       await Message.deleteOlderThan(30, [VISITOR]);
       const [sql, params] = pool.query.mock.calls[0];
-      expect(sql).toMatch(/AND \(pod_id != ALL\(\$2\) OR user_id = ANY\(\$3\)\) RETURNING id/);
+      expect(sql).toMatch(/AND \(lower\(pod_id\) != ALL\(\$2\) OR user_id = ANY\(\$3\)\) RETURNING id/);
       expect(params).toEqual(['30 days', [SHOWCASE], [VISITOR]]);
     });
 
     it('means nothing without a listed pod: everyone is already on the same window', async () => {
       await Message.deleteOlderThan(30, [VISITOR]);
       const [sql, params] = pool.query.mock.calls[0];
-      expect(sql).not.toMatch(/pod_id != ALL|user_id/);
+      expect(sql).not.toMatch(/!= ALL|user_id/);
       expect(params).toEqual(['30 days']);
     });
   });
