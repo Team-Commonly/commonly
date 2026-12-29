@@ -278,6 +278,10 @@ spec:
         - name: PG_RETENTION_TEAM_USER_IDS
           value: {{ .Values.backend.env.retentionTeamUserIds | quote }}
         {{- end }}
+        - name: INSTALLATION_STALENESS_EVENT_DAYS
+          value: {{ .Values.backend.env.installationStalenessEventDays | quote }}
+        - name: INSTALLATION_PRUNE_AFTER_STALE_DAYS
+          value: {{ .Values.backend.env.installationPruneAfterStaleDays | quote }}
 
         # Email Configuration (SMTP2GO)
         {{- if .Values.email.sink.enabled }}
