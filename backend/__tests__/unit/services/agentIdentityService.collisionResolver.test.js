@@ -88,6 +88,10 @@ jest.mock('../../../models/User', () => {
   });
   User.updateOne = jest.fn(async (filter, update) => {
     mockUserUpdates.push({ filter, update });
+    const owner = update.$set?.['botMetadata.ownerUserId'];
+    if (owner && mockUpdateMatches && mockExisting) {
+      mockExisting = { ...mockExisting, botMetadata: { ...mockExisting.botMetadata, ownerUserId: owner } };
+    }
     return { matchedCount: mockUpdateMatches ? 1 : 0, modifiedCount: mockUpdateMatches ? 1 : 0 };
   });
   User.find = (query) => ({
@@ -259,8 +263,8 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     await AgentIdentityService.getOrCreateAgentUser('scout-3', { instanceId: 'scout', displayName: 'Scout' });
     expect(mockSaved[0].botMetadata.description).toBe('');
     reset();
-    // F739: the repair arm runs only when something needs repair; here, an owner to record.
-    mockExisting = { _id: 'bot-id', username: 'scout-4-scout', isBot: true, botMetadata: { agentName: 'scout-4', instanceId: 'scout', displayName: 'Scout' } };
+    // F739: the repair arm runs only when something needs repair; here, an instance to record.
+    mockExisting = { _id: 'bot-id', username: 'scout-4-scout', isBot: true, botMetadata: { agentName: 'scout-4', displayName: 'Scout' } };
     await AgentIdentityService.getOrCreateAgentUser('scout-4', {
       instanceId: 'scout', displayName: 'Scout', ownerUserId: 'owner-1',
     });
@@ -712,8 +716,13 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     };
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
     expect(mockSaved).toHaveLength(0);
-    // A repair (an owner to record) keeps the label as written too.
+    // Recording an owner writes the owner alone.
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ownerUserId: 'owner-1' });
+    expect(mockSaved).toHaveLength(0);
+    expect(mockUserUpdates.map(({ update }) => update)).toEqual([{ $set: { 'botMetadata.ownerUserId': 'owner-1' } }]);
+    // A repair (an instance to record) keeps the label as written too.
+    delete mockExisting.botMetadata.instanceId;
+    await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
     expect(mockSaved).toHaveLength(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('My Scout');
   });
@@ -745,9 +754,8 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     });
     expect(mockSaved.length).toBe(0);
     // A repair keeps the suffixed name exactly, never "Pixel (Pixel-Demo) (Pixel-Demo)".
-    await AgentIdentityService.getOrCreateAgentUser('openclaw', {
-      instanceId: 'pixel-demo', displayName: 'Pixel', ownerUserId: 'owner-1',
-    });
+    delete mockExisting.botMetadata.instanceId;
+    await AgentIdentityService.getOrCreateAgentUser('openclaw', { instanceId: 'pixel-demo', displayName: 'Pixel' });
     expect(mockSaved.length).toBe(1);
     expect(mockSaved[0].botMetadata.displayName).toBe('Pixel (Pixel-Demo)');
   });

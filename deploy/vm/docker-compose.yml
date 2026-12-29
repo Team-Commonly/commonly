@@ -125,6 +125,11 @@ services:
       # Mounted below from the chart's own copy.
       - MARKETPLACE_MANIFEST_PATH=/app/packages/commonly-marketplace/marketplace.json
       - SENTRY_RELEASE=${COMMONLY_IMAGE_TAG:?set COMMONLY_IMAGE_TAG in .env}
+      # Records about a person made from this moment end after 90 days
+      # (services/personRecordRetention.ts); older ones are only counted. Blank
+      # deletes nothing. It moves to an earlier date only after the one-time
+      # delete:old-person-records has run, so the two never overlap.
+      - PERSON_RECORDS_END_FROM=2026-12-31T00:00:00Z
       # Where the non-Kubernetes provisioner writes commonly-bot's accounts
       # (the image's default path, stated so the mount below can't drift).
       - COMMONLY_BOT_CONFIG_PATH=/app/external/commonly-bot-state/runtime.json
@@ -220,6 +225,11 @@ services:
       # Mounted below from the chart's own copy.
       - MARKETPLACE_MANIFEST_PATH=/app/packages/commonly-marketplace/marketplace.json
       - SENTRY_RELEASE=${COMMONLY_IMAGE_TAG:?set COMMONLY_IMAGE_TAG in .env}
+      # Records about a person made from this moment end after 90 days
+      # (services/personRecordRetention.ts); older ones are only counted. Blank
+      # deletes nothing. It moves to an earlier date only after the one-time
+      # delete:old-person-records has run, so the two never overlap.
+      - PERSON_RECORDS_END_FROM=2026-12-31T00:00:00Z
       # Where the non-Kubernetes provisioner writes commonly-bot's accounts
       # (the image's default path, stated so the mount below can't drift).
       - COMMONLY_BOT_CONFIG_PATH=/app/external/commonly-bot-state/runtime.json

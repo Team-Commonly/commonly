@@ -686,7 +686,8 @@ describe('Connectors page: tools', () => {
     const gone = await screen.findByRole('complementary', { name: 'Grant details' });
     expect(within(gone).queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
     expect(within(gone).getByText(/Revoked by sam 10m ago\./)).toBeInTheDocument();
-    await waitFor(() => expect(within(gone).getByText('No calls yet.')).toBeInTheDocument());
+    await waitFor(() => expect(within(gone).getByText('No calls in the last 90 days.')).toBeInTheDocument());
+    expect(within(gone).getByText('trail, last 90 days')).toBeInTheDocument();
   });
 
   // Atlassian walk, launch day: the card kept saying "granted" after Revoke until a

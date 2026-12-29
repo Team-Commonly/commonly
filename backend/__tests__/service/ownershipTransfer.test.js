@@ -2857,7 +2857,29 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
     const userTokenOf = async (seat) => (await User.findById(seat.bot._id).select('+apiTokenHash').lean()).apiTokenHash;
 
-    test('keys the last owner makes from the browser while the pod rows change hands end with the handover', async () => {
+    test('keys the last owner makes from the browser once the earlier ones ended, and before the owner moves, end with the handover', async () => {
+      const { ana, ben, seat, podA } = await scene();
+      const offered = await offerTo(ana, seat, ben);
+      const grants = require('../../services/roomGrantService');
+      const realEndGrants = grants.endOwnerGrantsToAgent;
+      const asked = {};
+      // The step after the keys end; the owner on record is still Ana.
+      jest.spyOn(grants, 'endOwnerGrantsToAgent').mockImplementationOnce(async (...args) => {
+        asked.key = await browserKey(ana, podA);
+        asked.user = await browserUserToken(ana, podA);
+        return realEndGrants(...args);
+      });
+      expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
+      expect(asked.key.status).toBe(200);
+      expect(asked.key.body.token).toMatch(/^cm_agent_/);
+      expect(asked.user.status).toBe(200);
+      expect(asked.user.body.token).toBeTruthy();
+      expect(await activeKeysOf(seat, ana)).toBe(0);
+      expect(await userTokenOf(seat)).toBeUndefined();
+      expect((await browserKey(ana, podA)).status).toBe(403);
+    });
+
+    test('the last owner gets no key from the browser once the owner has moved, while the pod rows still name them', async () => {
       const { ana, ben, seat, podA } = await scene();
       const offered = await offerTo(ana, seat, ben);
       const realUpdateMany = AgentInstallation.updateMany.bind(AgentInstallation);
@@ -2868,21 +2890,16 @@ describe('handing an agent or a pod to another person (F659)', () => {
         if (!update?.$set?.installedBy || fired) return realUpdateMany(filter, update, ...rest);
         fired = true;
         return (async () => {
-          // The keys revoked, the owner moved, the rows not yet the recipient's.
           asked.key = await browserKey(ana, podA);
           asked.user = await browserUserToken(ana, podA);
           return realUpdateMany(filter, update, ...rest);
         })();
       });
       expect((await post(ben, `/${offered.id}/accept`)).status).toBe(200);
-      expect(asked.key.status).toBe(200);
-      expect(asked.key.body.token).toMatch(/^cm_agent_/);
-      expect(asked.user.status).toBe(200);
-      expect(asked.user.body.token).toBeTruthy();
+      expect(asked.key.status).toBe(403);
+      expect(asked.user.status).toBe(403);
       expect(await activeKeysOf(seat, ana)).toBe(0);
       expect(await userTokenOf(seat)).toBeUndefined();
-      // Once the rows are Ben's, Ana is refused outright.
-      expect((await browserKey(ana, podA)).status).toBe(403);
     });
 
     // The runtime issuer reads the caller's rule only once its key is stored,
@@ -3277,7 +3294,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ana', await rowInA(), { ownerUserId: ana._id });
       const offered = await offerTo(ana, seat, ben);
       // The rotation reads the keys there are, then asks again whether Ana
-      // may hold one. That last check reads the rows as hers; the handover,
+      // may hold one. That last check reads the rows, then the owner, as hers; the handover,
       // and Ben's first key, land right after it.
       const realCredentialFind = AgentCredential.find.bind(AgentCredential);
       let snapshotRead = false;
@@ -3285,23 +3302,23 @@ describe('handing an agent or a pod to another person (F659)', () => {
         if (filter?.kind === 'runtime' && filter?.status === 'active' && filter?.agentUserId) snapshotRead = true;
         return realCredentialFind(filter, ...rest);
       });
-      const realFind = AgentInstallation.find.bind(AgentInstallation);
+      const realFindOne = User.findOne.bind(User);
       let fired = false;
       let accepted;
       let bens;
-      jest.spyOn(AgentInstallation, 'find').mockImplementation((...args) => {
-        const query = realFind(...args);
+      jest.spyOn(User, 'findOne').mockImplementation((...args) => {
+        const query = realFindOne(...args);
         const { select } = query;
         query.select = (fields, ...rest) => {
           const selected = select.call(query, fields, ...rest);
-          if (!String(fields).startsWith('installedBy podId') || !snapshotRead || fired) return selected;
+          if (fields !== 'botMetadata.ownerUserId' || !snapshotRead || fired) return selected;
           fired = true;
           const { lean } = selected;
           selected.lean = async (...a) => {
-            const rows = await lean.apply(selected, a);
+            const owner = await lean.apply(selected, a);
             accepted = await post(ben, `/${offered.id}/accept`);
             bens = await tokens.issueRuntimeTokenForAgent(await User.findById(seat.bot._id), 'Ben', await rowInA(), { ownerUserId: ben._id });
-            return rows;
+            return owner;
           };
           return selected;
         };

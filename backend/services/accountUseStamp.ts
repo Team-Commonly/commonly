@@ -164,8 +164,8 @@ const buildStamps = async (
   agentUser: Row | null | undefined,
   credential: Row | null | undefined,
 ): Promise<AccountUse[]> => {
-  // botMetadata.ownerUserId is written only for ephemeral installs; issuing a
-  // runtime key records the owner on the AgentCredential row, which agent auth
+  // botMetadata.ownerUserId is written when a person installs an agent they run,
+  // so an older account may have none; issuing a runtime key records the owner on the AgentCredential row, which agent auth
   // has already loaded (req.agentCredential), so the fallback costs no query.
   const ownerUserId = asId(agentUser?.botMetadata?.ownerUserId) || asId(credential?.ownerUserId);
 

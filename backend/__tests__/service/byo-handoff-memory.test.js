@@ -256,7 +256,7 @@ describe('hosted memory copied into a local agent', () => {
       .toMatchObject({ runtimeType: 'webhook', adapter: 'codex', host: 'byo' });
   });
 
-  it('records the residual memory when a real human username blocks identity creation', async () => {
+  it('copies no memory when a real human username blocks identity creation', async () => {
     const name = 'identity-refusal-handoff';
     await User.create({ username: name, email: `${name}@test.com`, password: 'password123' });
     await AgentRegistry.create({ agentName: name, displayName: name, description: 'Identity refusal fixture',
@@ -271,7 +271,7 @@ describe('hosted memory copied into a local agent', () => {
     expect(result.body.code).toBe('agent_username_conflict');
     expect(await AgentInstallation.countDocuments({ agentName: name })).toBe(0);
     expect(post).not.toHaveBeenCalled();
-    expect((await AgentMemory.findOne({ agentName: name }).lean()).content).toContain('remember-X-468');
+    expect(await AgentMemory.countDocuments({ agentName: name })).toBe(0);
     expect((await User.findOne({ username: name }).lean()).isBot).toBe(false);
   });
 
@@ -340,7 +340,7 @@ describe('hosted memory copied into a local agent', () => {
     await AgentInstallation.deleteOne({ agentName: 'local-handoff' });
     await User.updateOne({ username: 'local-handoff' }, { $set: { 'botMetadata.ownerUserId': outsider._id } });
     try {
-      expect((await attach()).status).toBe(403);
+      expect((await attach()).status).toBe(409);
       expect(await AgentMemory.findOne({ agentName: 'local-handoff' })).toBeNull();
       expect(await AgentInstallation.countDocuments({ agentName: 'local-handoff' })).toBe(0);
     } finally {

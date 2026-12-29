@@ -14,14 +14,15 @@ jest.mock('../../config/db-pg', () => ({
 }));
 
 const { createRealPgSchema } = require('../utils/realPgSchema');
+const { tombstoneSqlFor } = require('../utils/personRecordTombstones');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const NeedsYouEmailQuota = require('../../models/NeedsYouEmailQuota');
 const { claimEmailSlot, emailQuotaStore } = require('../../repositories/needsYouEmailQuotaRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
-const MIGRATION = fs.readFileSync(
-  path.join(__dirname, '../../config/migrations/0020_needs_you_email_quotas.sql'), 'utf8',
-);
+// With 0051's part for this table (F850): its stores delete through tombstones.
+const MIGRATION = `${fs.readFileSync(path.join(__dirname, '../../config/migrations/0020_needs_you_email_quotas.sql'), 'utf8')}
+${tombstoneSqlFor('needs_you_email_quotas')}`;
 const ENV = 'STORE_MODE_NEEDS_YOU_EMAIL_QUOTA';
 const LIMIT = 3;
 const DAY = '2026-11-25';
@@ -71,6 +72,7 @@ real('NeedsYouEmailQuota on real PostgreSQL (ADR-034 step 2)', () => {
     const { rows } = await database.pool.query('SELECT * FROM needs_you_email_quotas');
     expect(rows).toEqual([{
       id: String(doc._id), recipient_user_id: String(recipient), day: DAY, count: LIMIT, pg_version: LIMIT + 1,
+      pg_deleted: false, deleted_at: null,
     }]);
     const verified = await emailQuotaStore().verify();
     expect(verified).toMatchObject({

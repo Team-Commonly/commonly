@@ -153,6 +153,9 @@ describe('#529 hosted-agent entitlement gate', () => {
   });
 
   it('allows an admin to install a CLOUD runtime', async () => {
+    // Each installs an agent nobody has yet: an agent a person runs has one owner.
+    await AgentInstallation.deleteMany({ agentName: 'cloud-gate-bot' });
+    await User.deleteMany({ isBot: true });
     const res = await installAs(adminToken, {
       agentName: 'cloud-gate-bot',
       podId: pod._id.toString(),
@@ -164,6 +167,9 @@ describe('#529 hosted-agent entitlement gate', () => {
   });
 
   it('allows an entitled (cloudAgents) user to install a CLOUD runtime', async () => {
+    // Each installs an agent nobody has yet: an agent a person runs has one owner.
+    await AgentInstallation.deleteMany({ agentName: 'cloud-gate-bot' });
+    await User.deleteMany({ isBot: true });
     const res = await installAs(entitledToken, {
       agentName: 'cloud-gate-bot',
       podId: pod._id.toString(),

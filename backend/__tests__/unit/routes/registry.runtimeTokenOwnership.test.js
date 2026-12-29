@@ -47,7 +47,10 @@ jest.mock('../../../models/Pod', () => ({
   findById: jest.fn(),
   find: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve([]) }) })),
 }));
-jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn() }));
+jest.mock('../../../models/User', () => ({
+  findById: jest.fn(),
+  findOne: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve(null) }) })),
+}));
 jest.mock('../../../models/AgentCredential', () => ({ updateOne: jest.fn().mockResolvedValue({}) }));
 
 jest.mock('../../../services/agentIdentityService', () => ({
@@ -114,6 +117,11 @@ afterAll(() => new Promise((resolve) => { server.close(resolve); }));
 
 const install = (installedBy, podId) => ({ agentName: 'quire', instanceId: 'default', status: 'active', installedBy, podId });
 
+// The routes await the row itself; the owner on record is read off it with select and lean.
+const botIs = (row) => User.findOne.mockImplementation(() => Object.assign(Promise.resolve(row), {
+  select: () => ({ lean: () => Promise.resolve(row) }),
+}));
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockCaller = 'user-a';
@@ -121,7 +129,7 @@ beforeEach(() => {
   mockIsAdmin.mockResolvedValue(false);
   // The caller is a member of the pod in every case: membership is not the question.
   Pod.findById.mockReturnValue({ lean: () => Promise.resolve({ _id: 'pod-a', createdBy: 'user-a', members: ['user-a'] }) });
-  User.findOne.mockResolvedValue({ _id: 'bot-1', agentRuntimeTokens: [{ _id: 'tok-1', tokenHash: 'hash-1' }], save: jest.fn() });
+  botIs({ _id: 'bot-1', agentRuntimeTokens: [{ _id: 'tok-1', tokenHash: 'hash-1' }], save: jest.fn() });
 });
 
 const mint = (body = {}) => request(server).post('/api/registry/pods/pod-a/agents/quire/runtime-tokens').send(body);
@@ -261,7 +269,7 @@ describe('the agent user token takes the same rule', () => {
   test('the sole installer can revoke it, and only on the agent row', async () => {
     mockInstalls = [install('user-a', 'pod-a')];
     const agentRow = { revokeApiToken: jest.fn(), save: jest.fn().mockResolvedValue(true) };
-    User.findOne.mockResolvedValue(agentRow);
+    botIs(agentRow);
     const res = await revokeUserToken();
     expect(res.status).toBe(200);
     expect(User.findOne).toHaveBeenCalledWith(expect.objectContaining({ isBot: true }));

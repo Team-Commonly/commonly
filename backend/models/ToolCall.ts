@@ -201,7 +201,7 @@ export const reserveBudget = async (
 ): Promise<boolean> => reserveBudgetLineage([{ grantId, calls, windowMs }]);
 
 class ToolCall {
-  static countsForGrant: (grantId: string) => Promise<ToolCallCounts>;
+  static countsForGrant: (grantId: string, since?: Date) => Promise<ToolCallCounts>;
 
   static async create(record: ToolCallRecord): Promise<void> {
     const db = ensurePool();
@@ -291,7 +291,7 @@ class ToolCall {
     }));
   }
 
-  static async listForGrant(grantId: string, limit = 100): Promise<ToolCallListRecord[]> {
+  static async listForGrant(grantId: string, limit = 100, since = new Date(0)): Promise<ToolCallListRecord[]> {
     const db = ensurePool();
     const result = await db.query(
       `SELECT tc.call_id, tc.grant_id, tc.pod_id, tc.installation_id, tc.agent_user_id,
@@ -302,9 +302,9 @@ class ToolCall {
        FROM tool_calls tc
        LEFT JOIN ${RESOLVED_SIBLINGS}
          ON resolved.grant_id = tc.grant_id AND resolved.approval_id = tc.approval_id
-      WHERE tc.grant_id = $1
+      WHERE tc.grant_id = $1 AND tc.occurred_at >= $3
       ORDER BY tc.occurred_at DESC LIMIT $2`,
-      [grantId, Math.max(1, Math.min(500, Math.trunc(limit)))],
+      [grantId, Math.max(1, Math.min(500, Math.trunc(limit))), since],
     );
     return result.rows.map((row) => ({
       callId: String(row.call_id),
@@ -352,7 +352,9 @@ interface ToolCallListRecord extends Omit<ToolCallRecord, 'outcome'> {
  * call and is not awaiting anyone, so it is in neither `total` nor
  * `pending_approval`. The row that resolved it is counted instead, so
  * `ok + refused + failed + pending_approval === total`. */
-ToolCall.countsForGrant = async function countsForGrant(grantId: string): Promise<ToolCallCounts> {
+ToolCall.countsForGrant = async function countsForGrant(
+  grantId: string, since = new Date(0),
+): Promise<ToolCallCounts> {
   const db = ensurePool();
   const result = await db.query(
     `SELECT outcome, COUNT(*) AS n FROM (
@@ -360,9 +362,9 @@ ToolCall.countsForGrant = async function countsForGrant(grantId: string): Promis
          FROM tool_calls tc
          LEFT JOIN ${RESOLVED_SIBLINGS}
            ON resolved.grant_id = tc.grant_id AND resolved.approval_id = tc.approval_id
-        WHERE tc.grant_id = $1) derived
+        WHERE tc.grant_id = $1 AND tc.occurred_at >= $2) derived
       GROUP BY outcome`,
-    [grantId],
+    [grantId, since],
   );
   const counts: ToolCallCounts = { total: 0, ok: 0, refused: 0, pending_approval: 0, failed: 0 };
   for (const row of result.rows) {
