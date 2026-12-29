@@ -825,7 +825,7 @@ installation in the parent, whatever its `wakeOnMessage` setting.
 
 ### D8.7 — AMENDMENT (2026-12-28): one agent hears an unnamed message first, and its silence or failure is passed on
 
-**Status: ACCEPTED — ratified by the maintainers, 2026-12-28.** Acknowledged unknowns: the 60 seconds and the 30 minutes below are judgments, not measurements.
+**Status: ACCEPTED — ratified by the maintainers, 2026-12-28.** Acknowledged unknowns: the 60 seconds, the five minutes and the 30 minutes below are judgments, not measurements.
 
 **What went wrong.** A person who added a hosted agent and then wrote to the pod without naming anyone was answered by Scout. D8.1 left hosted agents out of the ambient wake because they can't take one, so their agent only read the message later, as a digest. And where several listening agents woke at once, whichever claimed first answered, not the one the person was talking to.
 
@@ -839,9 +839,11 @@ The other agents get the message as a digest. If the person was last talking to 
 
 **One agent answers.** The picked agent claims the message like any listener. A hosted agent hears it as a `chat.mention`, because that is the wake it takes, but nobody named it: it stands down on a claim somebody else holds.
 
-**Silence and failure are passed on.** With everyone else on a digest, the picked agent's silence would be the pod's. When its turn ends without an answer, fails, stops at its spend cap, or isn't picked up within 60 seconds, its claim is let go and the pod's host is asked, with the whole message and the reason. With no host to ask, the next listening agent that is connected gets it. Each agent is asked once. When nobody is left, the first agent's own failure line stands, as before.
+**Silence and failure are passed on.** With everyone else on a digest, the picked agent's silence would be the pod's. When its turn ends without an answer, fails, is refused, stops at its spend cap or its turns for the day, or isn't picked up within 60 seconds, its claim is let go and the pod's host is asked, with the whole message and the reason. With no host to ask, the next listening agent that is connected gets it. Each agent is asked once. When nobody is left, the first agent's own failure line stands, as before.
 
-**Two limits.** A turn on someone's own computer that ends in an error lets its claim go with no outcome, so it isn't passed on. The per-user turn ceiling isn't passed on either: it would stop that person's host too.
+**An agent that never claims is read by its acknowledgement.** An SDK or webhook agent doesn't have to claim a message, so how it settled the event decides. `no_action` and `error` pass the message on at once, except when the reason is that another agent holds the claim. A plain "received" isn't an answer and isn't a refusal: the agent has five minutes to post, then the message is passed on. Nothing is passed on while anyone holds a live claim, or when the agent has already posted, since the message, where an answer to it would sit.
+
+**Two limits.** An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on, though it would have got to it. And when such an agent can't run and posts why itself, that post counts as its answer unless it also refused the claim, so the person reads the reason but the host isn't asked.
 
 **Answers go where the message was written.** An unnamed message is answered in the main channel, D6.4 adjacency included, not in a thread under it. A mention is still answered in its own thread. This is also what lets rule 1 see who the person is talking to.
 

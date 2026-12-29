@@ -12,7 +12,7 @@ import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
-import { heardItFirst } from './unnamedMessage';
+import { CLAIM_HELD_REASON, heardItFirst } from './unnamedMessage';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -515,6 +515,24 @@ const webhookFailureOutcome = (err: unknown): WebhookDeliveryOutcome => {
   return { ok: false, failure: 'network' };
 };
 
+/**
+ * F842: the agent that heard an unnamed message first says how its turn ended
+ * only in the event's outcome, unless it also claimed the message. An outcome
+ * that isn't an answer passes the message on. `acknowledged` is only "I have it",
+ * so it waits for messageClaimHandoffService.passOnUnheard. Never throws: the
+ * event is settled either way.
+ */
+const passOnIfDeclined = (event: EventDoc, delivery: DeliveryMeta | null | undefined): void => {
+  if (!heardItFirst(event.payload) || delivery?.reason === CLAIM_HELD_REASON) return;
+  const ended = ({ no_action: 'silent', error: 'failed' } as Record<string, string>)[String(delivery?.outcome || '')];
+  if (!ended) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { passDeclinedOn } = require('./messageClaimHandoffService');
+  Promise.resolve(passDeclinedOn(event, ended)).catch((err: Error) => {
+    console.warn('[agent-event] unnamed message not passed on:', err?.message || err);
+  });
+};
+
 const deliverEventViaWebhook = async (installation: InstallationDoc, event: EventDoc): Promise<void> => {
   const runtimeConfig = (normalizeConfig(installation.config)?.runtime || {}) as Record<string, unknown>;
   const { webhookUrl, webhookSecret } = runtimeConfig as { webhookUrl?: string; webhookSecret?: string };
@@ -602,11 +620,9 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     // whole webhook driver class, not queue hygiene — and it is exactly the
     // at-least-once behaviour ADR-004 permits, arriving for a reason the
     // driver has no way to distinguish from a real retry.
-    await AgentEvent.findByIdAndUpdate(event._id, {
-      status: 'acked',
-      deliveredAt: new Date(),
-      delivery: AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason }),
-    });
+    const settled = AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason });
+    await AgentEvent.findByIdAndUpdate(event._id, { status: 'acked', deliveredAt: new Date(), delivery: settled });
+    passOnIfDeclined(event, settled);
     if (digestConsumedBy(recordedOutcome, recordedReason)) {
       await AgentEventService.settleLegacyDigest(event).catch((err: Error) => {
         console.warn('[webhook] digest settle failed:', err.message);
@@ -3602,6 +3618,9 @@ class AgentEventService {
       },
       { returnDocument: 'after' },
     ) as EventDoc | null;
+
+    // A hosted turn passed its message on before it settled (runAgent).
+    if (result && safeConsumer !== 'native') passOnIfDeclined(result, normalizedDelivery);
 
     const consumedDigest = !normalizedDelivery
       || digestConsumedBy(normalizedDelivery.outcome, normalizedDelivery.reason);

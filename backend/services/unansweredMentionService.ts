@@ -203,10 +203,14 @@ const answeringIds = (event: RetiredEvent): number[] => {
  * newest message was sent. Ids of the rows to mark; empty without Postgres or
  * when the agent has no user. A failed read throws, and the caller delivers
  * unmarked: a lost turn is worse than a missing mark.
+ *
+ * `answersOnly` counts only a post where an answer to the row's messages would
+ * sit, as `answering` does above (F842).
  */
 export async function rowsPostedSince(
   agentName: string, instanceId: string,
-  rows: Array<{ _id?: unknown; podId?: unknown; since: Date }>,
+  rows: Array<{ _id?: unknown; podId?: unknown; since: Date; payload?: Record<string, unknown> }>,
+  { answersOnly = false }: { answersOnly?: boolean } = {},
 ): Promise<Set<string>> {
   const marked = new Set<string>();
   if (rows.length === 0) return marked;
@@ -221,7 +225,9 @@ export async function rowsPostedSince(
   if (!agent) return marked;
   for (const row of rows) {
     // eslint-disable-next-line no-await-in-loop -- one delivered page, bounded by its limit
-    if (await agentPostedSince(pool, agent._id, row.podId, row.since, { excludeKernel: true })) {
+    if (await agentPostedSince(pool, agent._id, row.podId, row.since, {
+      excludeKernel: true, answering: answersOnly ? answeringIds({ payload: row.payload }) : null,
+    })) {
       marked.add(String(row._id));
     }
   }

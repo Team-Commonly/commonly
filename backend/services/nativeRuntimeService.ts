@@ -2770,14 +2770,6 @@ export async function runAgent(
       `runtimeType is '${runtimeType || 'unset'}', expected 'native'`,
     );
   }
-  // A native agent runs on Commonly's model account, so it runs only while
-  // the account that installed it may (cloudRuntimeOwnership). A hosted agent
-  // is metered per owner instead, and never gated here.
-  if (!hostedNative && !(await cloudRuntimeMayRun(installation.agentName, installation.instanceId || 'default'))) {
-    return {
-      runId: '', status: 'succeeded', totalTurns: 0, totalTokens: 0, noActionReason: CLOUD_RUN_REFUSED_REASON,
-    };
-  }
   const cfg = hostedNative
     ? normalizeConfig(hostedNativeRunConfig(installation, hostedTurnsPerDay, {
       searches: MAX_WEB_SEARCHES_PER_TURN, pages: MAX_WEB_FETCHES_PER_TURN,
@@ -2833,7 +2825,8 @@ export async function runAgent(
     // partial answer (F695); otherwise the trigger's own thread.
     opts: { lasting?: boolean; threadRootId?: number | null } = {},
   ): Promise<void> => {
-    if (!await personAddressedThisTurn(trigger)) return;
+    // Nobody else heard an unnamed message this agent heard first (F842).
+    if (!heardItFirst(trigger.payload) && !await personAddressedThisTurn(trigger)) return;
     const threadRootId = opts.threadRootId !== undefined ? opts.threadRootId : (threadRootOfTrigger(trigger.payload) ?? null);
     const asker = String((trigger.payload as { userId?: unknown } | null)?.userId || '');
     const saidKey = [agentName, instanceId, podId, threadRootId ?? 'root', asker, content].join(':');
@@ -2866,6 +2859,18 @@ export async function runAgent(
     }
   };
 
+  // A native agent runs on Commonly's model account, so it runs only while
+  // the account that installed it may (cloudRuntimeOwnership). A hosted agent
+  // is metered per owner instead, and never gated here. A refusal is said in the
+  // pod only for a message nobody was named in, because no other agent has it.
+  if (!hostedNative && !(await cloudRuntimeMayRun(installation.agentName, instanceId))) {
+    if (singleAnswerWake(trigger.payload) && !await passOn('failed')) {
+      await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    }
+    return {
+      runId: '', status: 'succeeded', totalTurns: 0, totalTokens: 0, noActionReason: CLOUD_RUN_REFUSED_REASON,
+    };
+  }
   if (hostedNative) {
     const triggerType = String(trigger?.type || '');
     if (hostedNativeDecline(triggerType, hostedTurnsPerDay)) {
@@ -2881,7 +2886,7 @@ export async function runAgent(
     }
   }
   if (!isNativeRuntimeAvailable()) {
-    await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    if (!await passOn('failed')) await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
     return failedResult(
       '',
       'config',
@@ -2939,10 +2944,14 @@ export async function runAgent(
           `[native-runtime] ${agentName}:${instanceId} daily run cap (${dailyRunCap}) reached `
           + `in pod ${podId} — declining until UTC midnight`,
         );
-        await tellAddressedPerson(hostedNative ? HOSTED_TURNS_USED_LINE : ROOM_TURNS_USED_LINE, { lasting: true });
+        const passedOn = await passOn('turns-used');
+        if (!passedOn) {
+          await tellAddressedPerson(hostedNative ? HOSTED_TURNS_USED_LINE : ROOM_TURNS_USED_LINE, { lasting: true });
+        }
         // F390: the person still gets an answer, from the pod's host. Not on
         // the per-user ceiling below: it is the owner's, and stops the host too.
-        if (await personAddressedThisTurn(trigger)) {
+        // An unnamed message was passed on above instead.
+        if (!heardItFirst(trigger.payload) && await personAddressedThisTurn(trigger)) {
           try {
             // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
             const { handOffToHost } = require('./askFallbackService') as typeof import('./askFallbackService');
@@ -3008,11 +3017,12 @@ export async function runAgent(
             `[native-runtime] user ${installedBy} hit the per-user daily ceiling `
             + `(${userCeiling}) — declining ${agentName}:${instanceId} until UTC midnight`,
           );
-          await tellAddressedPerson(HOSTED_TURNS_USED_LINE, { lasting: true });
+          // The host may be someone else's, or have its own line to say.
+          if (!await passOn('turns-used')) await tellAddressedPerson(HOSTED_TURNS_USED_LINE, { lasting: true });
           return failedResult('', 'user_ceiling', `per-user daily ceiling (${userCeiling}) reached`);
         }
       } catch (err) {
-        await tellAddressedPerson(HOSTED_RUN_FAILED_LINE);
+        if (!await passOn('failed')) await tellAddressedPerson(HOSTED_RUN_FAILED_LINE);
         return failedResult(
           '',
           'user_ceiling_check_failed',
@@ -3335,8 +3345,10 @@ export async function runAgent(
     if (hostedNative) run.metered = false;
     run.completedAt = new Date();
     await run.save();
+    // Before emitStop, which lets the claim go without a word.
+    const passedOn = await passOn('failed');
     emitStop();
-    await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    if (!passedOn) await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
     return failedResult(runId, 'config', run.errorMessage);
   }
 

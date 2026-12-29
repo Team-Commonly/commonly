@@ -36,7 +36,10 @@ real('a message that names nobody (F842)', () => {
   let asked;
 
   const person = async (username) => {
-    const row = await models.User.create({ username, email: `${username}@example.test`, password: 'x'.repeat(12) });
+    // Scout runs on Commonly's model account, so its installer needs the plan for it.
+    const row = await models.User.create({
+      username, email: `${username}@example.test`, password: 'x'.repeat(12), entitlements: { cloudAgents: true },
+    });
     await pool.query('INSERT INTO users (_id, username, is_bot) VALUES ($1, $2, false)', [String(row._id), username]);
     return row;
   };

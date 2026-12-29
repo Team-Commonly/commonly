@@ -98,8 +98,11 @@ describe('isCoalescibleMention', () => {
 // F842: the two are answered in different places, and only the unnamed one is
 // passed on when nobody answers it.
 describe('an unnamed message and a mention keep separate rows', () => {
-  test('a row joins only rows that reached the agent the same way', () => {
-    expect(samePlaceFilter({ unnamed: 'own' })).toMatchObject({ 'payload.unnamed': 'own' });
+  test('a row joins only rows of its own kind', () => {
+    // Why the agent heard them first can change from one message to the next.
+    const heardFirst = { $in: ['own', 'talking-to', 'adjacent'] };
+    expect(samePlaceFilter({ unnamed: 'own' })).toMatchObject({ 'payload.unnamed': heardFirst });
+    expect(samePlaceFilter({ unnamed: 'adjacent' })).toMatchObject({ 'payload.unnamed': heardFirst });
     expect(samePlaceFilter({})).toMatchObject({ 'payload.unnamed': null });
     expect(samePlaceFilter({ unnamed: { $ne: null } })).toMatchObject({ 'payload.unnamed': null });
   });

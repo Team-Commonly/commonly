@@ -17,8 +17,10 @@
  * then the same chain of listeners as before.
  */
 import { hostedRunsNative } from './hostedEngine';
+import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
-import { HEARD_FIRST } from './unnamedMessage';
+import { CLAIM_HELD_REASON, HEARD_FIRST } from './unnamedMessage';
+import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -39,7 +41,7 @@ type HandoffResult = {
   queued: boolean;
   agentName?: string;
   instanceId?: string;
-  reason?: 'no_remaining_wake_target' | 'enqueue_failed';
+  reason?: 'no_remaining_wake_target' | 'enqueue_failed' | 'already_answered';
 };
 
 const identityKey = (agentName: unknown, instanceId: unknown): string => (
@@ -144,12 +146,34 @@ async function enqueueNextDeclineHandoff({
 }
 
 type UnnamedRow = {
-  _id: unknown; agentName?: string; instanceId?: string; podId?: unknown; payload?: Record<string, unknown>;
+  _id: unknown; agentName?: string; instanceId?: string; podId?: unknown; createdAt?: unknown; attempts?: number;
+  payload?: Record<string, unknown>;
+};
+
+/**
+ * Whether the agent has posted, where an answer would sit, since this message
+ * arrived. A message that arrives during a turn, or after a post, is delivered
+ * with "if your reply covers this, return NO_REPLY" (midTurnFrame,
+ * postedSinceFrame), so silence after a post is an answer already given. Unknown
+ * reads as no answer: a person answered twice is better off than one nobody
+ * answers.
+ */
+const alreadyAnswered = async (row: UnnamedRow): Promise<boolean> => {
+  try {
+    const posted = await rowsPostedSince(String(row.agentName || ''), String(row.instanceId || 'default'), [{
+      _id: row._id, podId: String(row.podId), since: newestCarriedAt(row.createdAt, row.payload), payload: row.payload,
+    }], { answersOnly: true });
+    return posted.has(String(row._id));
+  } catch (err) {
+    console.warn('[unnamed-message] earlier answer not looked up:', (err as Error).message);
+    return false;
+  }
 };
 
 /**
  * Pass an unnamed message on after the agent that heard it first didn't answer:
- * to the pod's host, else to the next listener.
+ * to the pod's host, else to the next listener. Every way of not answering comes
+ * through here, so this is where a message is kept from being passed on twice.
  */
 const passRowOn = async (
   row: UnnamedRow, reason: UnansweredReason, declinedBy: string[], label?: string,
@@ -158,15 +182,22 @@ const passRowOn = async (
   const payload = row.payload || {};
   const agentName = String(row.agentName || '').toLowerCase();
   const instanceId = String(row.instanceId || 'default');
+  if (reason === 'silent' && await alreadyAnswered(row)) return { queued: false, reason: 'already_answered' };
   try {
     /* eslint-disable global-require, @typescript-eslint/no-require-imports */
     const { handOffToHost, HOST_AGENT_NAME } = require('./askFallbackService') as typeof import('./askFallbackService');
     const { isOnlyPerson } = require('./unnamedListenerService') as typeof import('./unnamedListenerService');
     const AgentIdentityService = require('./agentIdentityService');
     /* eslint-enable global-require, @typescript-eslint/no-require-imports */
-    // Already with the host: a turn can fail again after it was passed on.
+    // Already with the host or the next listener: a turn can fail again after it
+    // was passed on, and a declined claim is followed by the event's own ack.
     if (await AgentEvent.exists({
-      podId, 'payload.messageId': String(payload.messageId), 'payload.handoffFrom': `${agentName}:${instanceId}`.toLowerCase(),
+      podId,
+      'payload.messageId': String(payload.messageId),
+      $or: [
+        { 'payload.handoffFrom': `${agentName}:${instanceId}`.toLowerCase() },
+        { 'payload.claimHandoff': { $exists: true } },
+      ],
     })) return { queued: true, agentName: HOST_AGENT_NAME };
     const [sender, pod, agent] = await Promise.all([
       User.findById(payload.userId).select('isBot botMetadata').lean() as Promise<{ isBot?: boolean; botMetadata?: unknown } | null>,
@@ -243,23 +274,28 @@ async function passUnnamedOn({
   return row ? (await passRowOn(row, reason, declinedBy, label)).queued : false;
 }
 
+/**
+ * F842: the agent that heard this message first has ended its turn without an
+ * answer, as far as its event says, and it may never have claimed the message:
+ * an SDK or webhook agent doesn't have to. True when somebody else has it now.
+ */
+async function passDeclinedOn(row: UnnamedRow, reason: 'silent' | 'failed'): Promise<boolean> {
+  // Whoever holds the message is answering it, another turn of this agent too.
+  if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) return false;
+  // passRowOn asks this about a silent turn. A turn can also fail after its answer.
+  if (reason === 'failed' && await alreadyAnswered(row)) return false;
+  return (await passRowOn(row, reason, [identityKey(row.agentName, row.instanceId)])).queued;
+}
+
 /** An agent on someone's computer that is checking in takes a wake within seconds. */
 const UNHEARD_AFTER_MS = 60 * 1000;
 const UNHEARD_WINDOW_MS = 30 * 60 * 1000;
 
-/**
- * F842: an agent on a computer was picked to hear an unnamed message first and
- * hasn't taken it. Everyone else has it as a digest, so nobody would answer.
- * The wake becomes a digest row for that agent, in one conditional write (a
- * poll that takes it first wins, and so does one of two replicas), and the
- * message is passed on. With nobody to pass it to, the wake is put back.
- */
-async function passOnUnheard(now: Date = new Date()): Promise<{ due: number; passedOn: number }> {
+/** A wake its agent hasn't taken, or took and lost: the event is waiting again. */
+const passWaitingOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
   const waiting = {
     type: 'message.posted',
     status: 'pending',
-    // A redelivered row was taken once, and that turn may still be answering.
-    attempts: 0,
     deliveryMode: 'wake',
     'payload.unnamed': { $in: HEARD_FIRST },
   };
@@ -271,7 +307,11 @@ async function passOnUnheard(now: Date = new Date()): Promise<{ due: number; pas
   for (const row of rows) {
     const payload = row.payload || {};
     try {
-      // eslint-disable-next-line no-await-in-loop -- one hand-off at a time; this is rare
+      /* eslint-disable no-await-in-loop -- one hand-off at a time; this is rare */
+      // A row that was taken before came back because its turn stopped reporting.
+      // That turn may have answered first, or still hold the message.
+      if ((await MessageClaimService.holder(String(payload.messageId)))?.claimed) continue;
+      if (Number(row.attempts) > 0 && await alreadyAnswered(row)) continue;
       const taken = await AgentEvent.updateOne({ ...waiting, _id: row._id }, {
         $set: {
           deliveryMode: 'digest',
@@ -281,22 +321,75 @@ async function passOnUnheard(now: Date = new Date()): Promise<{ due: number; pas
       });
       if (!taken?.modifiedCount) continue;
       const declinedBy = [identityKey(row.agentName, row.instanceId)];
-      // eslint-disable-next-line no-await-in-loop
       const result = await passRowOn(row, 'not-picked-up', declinedBy)
         .catch((): HandoffResult => ({ queued: false, reason: 'enqueue_failed' }));
       if (result.queued) {
         passedOn += 1;
       } else {
-        // eslint-disable-next-line no-await-in-loop
         await AgentEvent.updateOne({ _id: row._id, status: 'pending', deliveryMode: 'digest' }, {
           $set: { deliveryMode: 'wake', 'payload.content': payload.content, 'payload.unnamed': payload.unnamed },
         });
       }
+      /* eslint-enable no-await-in-loop */
     } catch (err) {
       console.warn('[unnamed-message] unheard wake not passed on:', (err as Error).message);
     }
   }
   return { due: rows.length, passedOn };
+};
+
+/** How long an agent that only said it has the message gets to answer it. */
+const QUIET_AFTER_MS = 5 * 60 * 1000;
+const QUIET_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * A wake its agent acknowledged with no answer after it. "Received" is all an
+ * acknowledgement has to say (it is the SDK's and a webhook's default), and the
+ * answer may follow as its own post, so this waits before it asks anyone else.
+ * Each event is looked at once.
+ */
+const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
+  const unchecked = { 'payload.silenceChecked': { $exists: false } };
+  const rows = await AgentEvent.find({
+    type: 'message.posted',
+    status: 'acked',
+    deliveryMode: 'wake',
+    createdAt: { $gte: new Date(now.getTime() - QUIET_WINDOW_MS) },
+    // Set again by the acknowledgement.
+    deliveredAt: { $lte: new Date(now.getTime() - QUIET_AFTER_MS) },
+    'delivery.outcome': { $nin: ['posted', 'skipped'] },
+    'delivery.reason': { $ne: CLAIM_HELD_REASON },
+    'payload.unnamed': { $in: HEARD_FIRST },
+    ...unchecked,
+  }).sort({ createdAt: 1 }).limit(100).lean() as UnnamedRow[];
+  let passedOn = 0;
+  for (const row of rows) {
+    try {
+      /* eslint-disable no-await-in-loop -- one hand-off at a time; this is rare */
+      // A turn that is still working on it renews its claim.
+      if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) continue;
+      const taken = await AgentEvent.updateOne({ _id: row._id, ...unchecked }, { $set: { 'payload.silenceChecked': true } });
+      if (taken?.modifiedCount && await passDeclinedOn(row, 'silent')) passedOn += 1;
+      /* eslint-enable no-await-in-loop */
+    } catch (err) {
+      console.warn('[unnamed-message] quiet wake not passed on:', (err as Error).message);
+    }
+  }
+  return { due: rows.length, passedOn };
+};
+
+/**
+ * F842: an agent on a computer, or behind a webhook, was picked to hear an
+ * unnamed message first and hasn't answered. Everyone else has it as a digest,
+ * so nobody would. A wake it never took becomes a digest row for that agent, in
+ * one conditional write (a poll that takes it first wins, and so does one of two
+ * replicas), and the message is passed on. With nobody to pass it to, the wake
+ * is put back.
+ */
+async function passOnUnheard(now: Date = new Date()): Promise<{ due: number; passedOn: number }> {
+  const waiting = await passWaitingOn(now);
+  const quiet = await passQuietOn(now);
+  return { due: waiting.due + quiet.due, passedOn: waiting.passedOn + quiet.passedOn };
 }
 
 /**
@@ -346,6 +439,7 @@ module.exports = {
   release,
   enqueueNextDeclineHandoff,
   passUnnamedOn,
+  passDeclinedOn,
   passOnUnheard,
 };
 export {};

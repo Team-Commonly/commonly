@@ -18,13 +18,17 @@ const viaOf = (payload: unknown): string => String((payload as { unnamed?: unkno
 /** The marks of an agent that heard the message before the rest of the pod. */
 export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacent'];
 
+/** How the CLI acknowledges a message another agent claimed: that agent has it. */
+export const CLAIM_HELD_REASON = 'claim-held';
+
 /** Nobody else woke on this message, so this agent's silence has to be passed on. */
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));
 
 /**
  * A hosted agent hears an unnamed message as a mention, because that is the wake
  * it takes, but nobody named it. One agent answers such a message, so it stands
- * down on a claim somebody else holds, as an ambient listener does. An agent
- * answering the pod's one person ('adjacent') is addressed.
+ * down on a claim somebody else holds, as an ambient listener does: while it
+ * holds one of these marks, another agent can only have the message because it
+ * was passed on.
  */
-export const singleAnswerWake = (payload: unknown): boolean => ['own', 'talking-to', 'handoff'].includes(viaOf(payload));
+export const singleAnswerWake = (payload: unknown): boolean => heardItFirst(payload) || viaOf(payload) === 'handoff';

@@ -71,19 +71,25 @@ The event of the agent picked carries `payload.unnamed`:
 
 | What happened | Reason | Found by |
 |---|---|---|
-| the turn ended without an answer | `silent` | `nativeRuntimeService`, or a claim released as `declined` |
-| the turn failed or threw, or hosted turns are off | `failed` | same, or a claim released as `refused` |
+| the turn ended without an answer | `silent` | `nativeRuntimeService`, a claim released as `declined`, or an event settled as `no_action` |
+| the turn failed or threw, hosted turns are off, or the installer's account may not run it | `failed` | same, with `refused` and `error` |
 | the agent is at its spend cap | `spend-cap` | `nativeRuntimeService` |
-| an agent on a computer hasn't taken it in 60 seconds | `not-picked-up` | the per-minute `passOnUnheard` job |
+| the agent, or the person it runs for, has no turns left today | `turns-used` | `nativeRuntimeService` |
+| an agent on a computer hasn't taken it in 60 seconds, or took it and lost it | `not-picked-up` | the per-minute `passOnUnheard` job |
+| the event was only acknowledged, and nothing was posted in five minutes | `silent` | the same job |
 
 Rules:
 
 - **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
+- **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, its silence isn't passed on: it was told to stay quiet when its earlier reply covers the message. This includes a line saying why it can't answer.
+- **A live claim is respected.** Nothing is passed on while an agent holds the message, and `claim-held` as the reason for `no_action` means another agent has it.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.
 - **The host's own silence ends it.** When the host's turn fails on a person's message and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
 
-`UNNAMED_OWN_AGENT_FIRST=0` turns the pick off.
+An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too.
+
+`UNNAMED_OWN_AGENT_FIRST=0` turns the pick off. Three changes stay on without it: a declined message is offered to the next listener in full, that offer skips agents that aren't connected or are hosted, and the host says so when its own turn fails.
 
 ## Tests
 
@@ -92,4 +98,6 @@ Rules:
 - `agentMentionService.answersQuestion.test.js`: part B.
 - `agentMentionService.ownAgentFirst.test.js`: part C, who hears it first.
 - `messageClaimHandoffService.unnamed.test.js` and `nativeRuntimeService.unnamedHandoff.test.js`: part C, passing it on.
+- `agentEventService.unnamedAck.test.js`: part C, an agent that settles its event without claiming.
+- `unansweredMentionService.test.js`: which posts count as an answer.
 - `backend/__tests__/service/unnamedMessageFallback.realPg.test.js`: part C from the message to the stored answer.
