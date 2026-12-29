@@ -1054,6 +1054,7 @@
       "agentPaused": "{{name}} 已暂停，不会回复这条消息。",
       "runRequestRefused": "{{name}} 处理别人的请求前要先问所有者，这条请求没能送到所有者那里，所以不会运行。",
       "runRequestDeclined": "{{name}} 拒绝了 {{requester}} 的请求，{{agent}} 不会运行它。",
+      "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -2359,7 +2360,8 @@
       "waiting": "等待 {{agent}} 的所有者决定。",
       "approved": "已批准，{{agent}} 已收到请求。",
       "approvedNarrowed": "已按此批准：{{text}}",
-      "declined": "已拒绝，{{agent}} 不会运行它。"
+      "declined": "已拒绝，{{agent}} 不会运行它。",
+      "ended": "此请求没有得到答复，现已结束。{{requester}} 可以重新提出。"
     }
   },
   "byoHandoff": {

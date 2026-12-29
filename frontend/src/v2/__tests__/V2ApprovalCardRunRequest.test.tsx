@@ -1,7 +1,8 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2ApprovalCard from '../components/V2ApprovalCard';
+import i18n from '../../i18n';
 import en from '../../i18n/locales/en.json';
 import zhCN from '../../i18n/locales/zh-CN.json';
 
@@ -163,6 +164,52 @@ describe('a held run request', () => {
     const declined = { ...base, status: 'resolved', decision: 'declined' };
     rerender(<MemoryRouter><V2ApprovalCard message={{ id: 'm1', pod_id: 'pod-1', content: '', payload: declined } as never} authorLabel="Nova" time={null} /></MemoryRouter>);
     expect(screen.getByText("Declined. Nova won't run it.")).toBeInTheDocument();
+  });
+
+  const ENDED = 'This request has ended without an answer. Ben can ask again.';
+  const ENDED_ZH = '此请求没有得到答复，现已结束。Ben 可以重新提出。';
+  const lateAnswer = {
+    response: { status: 409, data: { error: 'Already expired', approval: { ...base, status: 'expired' } } },
+  };
+
+  test('a request that ended with its card says so, in both languages, and never as a decline', async () => {
+    renderCard({ ...base, status: 'expired' });
+    expect(screen.getByText(ENDED)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText("Declined. Nova won't run it.")).not.toBeInTheDocument();
+    try {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      expect(screen.getByText(ENDED_ZH)).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
+  test.each([
+    ['Approve', () => fireEvent.click(screen.getByRole('button', { name: en.approvalCard.approve }))],
+    ['Narrow', () => {
+      fireEvent.click(screen.getByRole('button', { name: rr.narrow }));
+      fireEvent.click(screen.getByRole('button', { name: rr.narrowApprove }));
+    }],
+    ['Decline', () => fireEvent.click(screen.getByRole('button', { name: en.approvalCard.decline }))],
+  ])('a late %s on an old page says the request ended and takes the answers away', async (_name, answer) => {
+    mockPost.mockRejectedValue(lateAnswer);
+    renderCard(base);
+    answer();
+    expect(await screen.findByText(ENDED)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByText(en.approvalCard.errors.failed)).not.toBeInTheDocument();
+  });
+
+  test('a late answer to a request someone already answered is still an error, not an ending', async () => {
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { error: 'Already decided', approval: { ...base, status: 'resolved', decision: 'approved' } } },
+    });
+    renderCard(base);
+    fireEvent.click(screen.getByRole('button', { name: en.approvalCard.approve }));
+    expect(await screen.findByText(en.approvalCard.errors.failed)).toBeInTheDocument();
+    expect(screen.queryByText(ENDED)).not.toBeInTheDocument();
   });
 
   test('zh-CN carries every run-request string', () => {

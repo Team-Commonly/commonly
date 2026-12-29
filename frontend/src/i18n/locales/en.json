@@ -1062,6 +1062,7 @@
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",
+      "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
@@ -2378,7 +2379,8 @@
       "waiting": "Waiting for {{agent}}'s owner to decide.",
       "approved": "Approved. {{agent}} has the request.",
       "approvedNarrowed": "Approved as: {{text}}",
-      "declined": "Declined. {{agent}} won't run it."
+      "declined": "Declined. {{agent}} won't run it.",
+      "ended": "This request has ended without an answer. {{requester}} can ask again."
     }
   },
   "byoHandoff": {
