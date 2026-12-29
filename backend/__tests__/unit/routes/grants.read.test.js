@@ -318,7 +318,10 @@ describe('GET /api/grants/:grantId/calls', () => {
     const granter = await request(app).get(`/api/grants/${row.grantId}/calls`).set('x-test-user', OWNER);
     expect(granter.body.calls[0]).toMatchObject({ vendorStatus: 400, vendorError: 'session required' });
     expect(member.body.calls[1]).toHaveProperty('credentialOwnerId', null);
-    expect(ToolCall.listForGrant).toHaveBeenCalledWith(row.grantId, 100);
+    expect(ToolCall.listForGrant).toHaveBeenCalledWith(row.grantId, 100, expect.any(Date));
+    // The trail shows 90 days (F850): older calls keep their row and leave the page.
+    const since = ToolCall.listForGrant.mock.calls[0][2];
+    expect(Math.abs(Date.now() - 90 * 24 * 60 * 60 * 1000 - since.getTime())).toBeLessThan(60 * 1000);
 
     // The seat the pod grant covers reads it too, on its runtime token.
     const seat = await request(app).get(`/api/grants/${row.grantId}/calls`).set('Authorization', 'Bearer cm_agent_x').set('x-test-agent', SEAT);
@@ -413,7 +416,7 @@ describe('GET /api/grants/:grantId/calls', () => {
     expect((await request(app).get('/api/grants/grant_nope/calls').set('x-test-user', MEMBER)).status).toBe(404);
     const row = await RoomGrant.create(grant());
     await request(app).get(`/api/grants/${row.grantId}/calls?limit=9999`).set('x-test-user', MEMBER);
-    expect(ToolCall.listForGrant).toHaveBeenLastCalledWith(row.grantId, 500);
+    expect(ToolCall.listForGrant).toHaveBeenLastCalledWith(row.grantId, 500, expect.any(Date));
   });
 });
 

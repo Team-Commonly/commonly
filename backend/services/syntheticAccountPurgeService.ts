@@ -344,7 +344,9 @@ const purgeSyntheticAccountsUnlocked = async (
     await remove('users', User, { _id: human._id });
     // As the admin delete: the sweep re-clears an id a late line brings back.
     if (apply) {
-      await AccountDeletion.updateOne({ _id: human._id }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+      await AccountDeletion.updateOne({ _id: human._id }, {
+        $setOnInsert: { createdAt: new Date(), personRecordsDue: true },
+      }, { upsert: true });
     }
   }
   return report;

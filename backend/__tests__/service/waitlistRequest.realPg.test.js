@@ -15,6 +15,7 @@ jest.mock('../../config/db-pg', () => ({
 }));
 
 const { createRealPgSchema } = require('../utils/realPgSchema');
+const { tombstoneSqlFor } = require('../utils/personRecordTombstones');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const Model = require('../../models/WaitlistRequest');
 const InvitationCode = require('../../models/InvitationCode');
@@ -26,7 +27,9 @@ const {
 } = require('../../repositories/waitlistRequestRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0028_waitlist_requests.sql'), 'utf8');
+// With 0051's part for this table (F850): its stores delete through tombstones.
+const MIGRATION = `${fs.readFileSync(path.join(__dirname, '../../config/migrations/0028_waitlist_requests.sql'), 'utf8')}
+${tombstoneSqlFor('waitlist_requests')}`;
 const ENV = 'STORE_MODE_WAITLIST_REQUEST';
 const MARKERS = ['__v', 'pgVersion', 'pgPending', 'pgDeleted'];
 const unmarked = (doc) => Object.fromEntries(Object.entries(doc).filter(([k]) => !MARKERS.includes(k)));
@@ -71,20 +74,20 @@ real('WaitlistRequest on real PostgreSQL (ADR-034 step 2)', () => {
     'SELECT * FROM waitlist_requests WHERE id = $1', [String(id)],
   )).rows[0];
 
-  it('0028 is a no-op on a second run: every column but id and pg_version nullable, no unique index', async () => {
+  it('0028 is a no-op on a second run: every payload column nullable, no unique index', async () => {
     await database.pool.query(MIGRATION);
     const { rows } = await database.pool.query(
       `SELECT column_name, is_nullable FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = 'waitlist_requests' ORDER BY column_name`,
     );
-    expect(rows.map((r) => r.column_name)).toEqual(['created_at', 'email', 'id', 'invitation_code',
-      'invitation_sent_at', 'invited_at', 'invited_by', 'name', 'note', 'organization', 'pg_version', 'status',
+    expect(rows.map((r) => r.column_name)).toEqual(['created_at', 'deleted_at', 'email', 'id', 'invitation_code',
+      'invitation_sent_at', 'invited_at', 'invited_by', 'name', 'note', 'organization', 'pg_deleted', 'pg_version', 'status',
       'updated_at', 'use_case']);
-    expect(rows.filter((r) => r.is_nullable === 'NO').map((r) => r.column_name)).toEqual(['id', 'pg_version']);
+    expect(rows.filter((r) => r.is_nullable === 'NO').map((r) => r.column_name)).toEqual(['id', 'pg_deleted', 'pg_version']);
     const indexes = (await database.pool.query(
       "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'waitlist_requests' ORDER BY indexname",
     )).rows;
-    expect(indexes.map((i) => i.indexname)).toEqual(['waitlist_requests_created_at', 'waitlist_requests_email_status',
+    expect(indexes.map((i) => i.indexname)).toEqual(['waitlist_requests_created_at', 'waitlist_requests_deleted', 'waitlist_requests_email_status',
       'waitlist_requests_pkey']);
     expect(indexes.filter((i) => /UNIQUE/.test(i.indexdef)).map((i) => i.indexname)).toEqual(['waitlist_requests_pkey']);
   });

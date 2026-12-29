@@ -28,6 +28,7 @@ import {
 import type { RoomGrantCreateInput } from '../services/roomGrantService';
 import { resolveBrokerFor } from '../services/installable/toolInstallables';
 import { grantBrokerRefusal } from '../services/grantBrokerConfinement';
+import { personRecordCutoff } from '../services/personRecordRetention';
 import { projectSeatEnvironments, seatEnvironmentKey } from '../services/seatEnvironmentProjection';
 import { outsiderGrantPodRefusal, outsiderGrantRefusalMessage } from '../services/outsiderGrantPodEligibility';
 import {
@@ -670,9 +671,11 @@ router.get('/:grantId/calls', dualGrantCredential, grantRateLimit, dualAuth, asy
 
     const limitRaw = Number(req.query.limit);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, Math.trunc(limitRaw)) : 100;
+    // The page says "last 90 days", which is as long as a call is kept (F850).
+    const since = personRecordCutoff();
     const [rows, counts] = await Promise.all([
-      ToolCall.listForGrant(grant.grantId, limit),
-      ToolCall.countsForGrant(grant.grantId),
+      ToolCall.listForGrant(grant.grantId, limit, since),
+      ToolCall.countsForGrant(grant.grantId, since),
     ]);
     // What the vendor answered goes only to the people answerable for the
     // connection: whose credential ran, who granted it, and the pod's creator.
