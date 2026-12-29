@@ -1,6 +1,6 @@
 /**
- * A built-in agent's heartbeat runs on this server's own model, and no person
- * turned it on. It must not send a pod's messages to a model when no person has
+ * A built-in agent's heartbeat runs on this server's own model. Unless a person
+ * set it in Settings, it must not send a pod's messages to a model when no person has
  * written there since the last one that worked.
  */
 jest.mock('jsonwebtoken', () => ({ sign: jest.fn(), verify: jest.fn(), decode: jest.fn() }));
@@ -32,8 +32,8 @@ const install = (runtimeType, extra = {}) => AgentInstallation.collection.insert
   config: { heartbeat: { enabled: true, everyMinutes: 360 }, runtime: { runtimeType } },
   ...extra,
 });
-const heartbeat = (hours, status = 'acked') => AgentEvent.collection.insertOne({
-  agentName: 'pod-summarizer', instanceId: 'default', podId, type: 'heartbeat', status, createdAt: hoursAgo(hours),
+const heartbeat = (hours, status = 'acked', delivery = undefined) => AgentEvent.collection.insertOne({
+  agentName: 'pod-summarizer', instanceId: 'default', podId, type: 'heartbeat', status, delivery, createdAt: hoursAgo(hours),
 });
 const dispatch = (options = {}) => SchedulerService.dispatchAgentHeartbeats({ respectIntervals: true, now, ...options });
 const since = () => mockAuthors.mock.calls[0][1];
@@ -86,6 +86,31 @@ describe('scheduled heartbeat of a built-in agent', () => {
     await heartbeat(7, status);
     await dispatch();
     expect(since()).toEqual(hoursAgo(20));
+  });
+
+  test.each(['native-no-turn', 'spend_cap', 'user_ceiling', 'cloud_agents_not_entitled'])('neither does one stopped before it ran (%s)', async (reason) => {
+    await install('native');
+    await heartbeat(20);
+    await heartbeat(7, 'acked', { outcome: 'no_action', reason });
+    await dispatch();
+    expect(since()).toEqual(hoursAgo(20));
+  });
+
+  test('one that ran and had its post refused does use it up', async () => {
+    await install('native');
+    await heartbeat(20);
+    await heartbeat(7, 'acked', { outcome: 'no_action', reason: 'consecutive_run_cap' });
+    await dispatch();
+    expect(since()).toEqual(hoursAgo(7));
+  });
+
+  test('a built-in agent whose heartbeat a person set runs as they set it', async () => {
+    await install('native', {
+      config: { heartbeat: { enabled: true, everyMinutes: 360, setByPerson: true }, runtime: { runtimeType: 'native' } },
+    });
+    await heartbeat(7);
+    expect((await dispatch()).enqueued).toBe(1);
+    expect(mockAuthors).not.toHaveBeenCalled();
   });
 
   test('with no heartbeat on record, looks back the week they are kept for', async () => {

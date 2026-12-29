@@ -326,7 +326,7 @@ describe('per-installation agent settings', () => {
     ]);
     expect(config(a).wakeOnMessage).toEqual({ enabled: false, humanOnly: false });
     expect(config(a).boardWake).toEqual({ enabled: true });
-    expect(config(a).heartbeat).toEqual({ enabled: true, everyMinutes: 90 });
+    expect(config(a).heartbeat).toEqual({ enabled: true, everyMinutes: 90, setByPerson: true });
     expect(config(a).runtime).toEqual({ runtimeType: 'wrapper' });
     expect(config(b).wakeOnMessage).toEqual({ enabled: false });
     expect(config(b).heartbeat).toBeUndefined();
@@ -343,6 +343,23 @@ describe('per-installation agent settings', () => {
     expect(malformed.status).toBe(400);
     const unchanged = await AgentInstallation.findOne({ podId: podA._id, agentName: 'settings-agent' });
     expect(config(unchanged).wakeOnMessage).toEqual({ enabled: true, humanOnly: true });
+  });
+
+  // The scheduler holds back the timer a built-in agent came with, not one a person set.
+  it.each([
+    ['saving another setting leaves it the agent\'s own', { enabled: true, everyMinutes: 360 }, 360, undefined],
+    ['changing the interval makes it theirs', { enabled: true, everyMinutes: 360 }, 60, true],
+    ['turning it on makes it theirs', undefined, 60, true],
+    ['saving again keeps it theirs', { enabled: true, everyMinutes: 60, setByPerson: true }, 60, true],
+  ])('records who set a heartbeat: %s', async (_name, stored, heartbeatMinutes, setByPerson) => {
+    const row = { podId: podA._id, agentName: 'settings-agent' };
+    await AgentInstallation.updateOne(row, stored ? { $set: { 'config.heartbeat': stored } } : { $unset: { 'config.heartbeat': 1 } });
+    const response = await request(app)
+      .patch(`/api/registry/agents/settings-agent/manage-settings/pods/${podA._id}?instanceId=same`)
+      .set('Authorization', `Bearer ${token(owner)}`)
+      .send({ wakeOnMessage: true, humanOnly: true, boardWake: false, heartbeatEnabled: true, heartbeatMinutes });
+    expect(response.status).toBe(200);
+    expect(config(await AgentInstallation.findOne(row)).heartbeat.setByPerson).toBe(setByPerson);
   });
 
   it('turns the heartbeat off without an interval and keeps the stored one', async () => {
@@ -503,7 +520,7 @@ describe('per-installation agent settings', () => {
         heartbeatEnabled: true, heartbeatMinutes: 120 });
     expect(saved.status).toBe(200);
     expect(config(await AgentInstallation.findOne({ podId: podB._id, agentName: 'settings-agent' })).heartbeat)
-      .toEqual({ enabled: true, everyMinutes: 120 });
+      .toEqual({ enabled: true, everyMinutes: 120, setByPerson: true });
   });
 
   it('removes one pod installation while keeping the agent identity and memory', async () => {

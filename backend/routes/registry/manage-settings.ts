@@ -311,12 +311,18 @@ router.patch('/agents/:name/manage-settings/pods/:podId', settingsRateLimit, aut
       && !isOwner && !isAdmin) {
       return res.status(403).json({ error: 'Only the agent\'s owner can change this', field: 'askBeforeOthers' });
     }
+    // Every save resends the heartbeat, so only a changed one is a person's
+    // choice. The scheduler holds back a built-in agent's own timer, not theirs.
+    const before = settings(installation, '');
+    const heartbeatChosen = heartbeatEnabled && (!before.heartbeatEnabled
+      || (heartbeatMinutes !== undefined && heartbeatMinutes !== before.heartbeatMinutes));
     installation.config = new Map(Object.entries({
       ...config,
       wakeOnMessage: { ...config.wakeOnMessage, enabled: wakeOnMessage, humanOnly },
       boardWake: { ...config.boardWake, enabled: boardWake },
       heartbeat: { ...config.heartbeat, enabled: heartbeatEnabled,
-        ...(heartbeatMinutes === undefined ? {} : { everyMinutes: heartbeatMinutes }) },
+        ...(heartbeatMinutes === undefined ? {} : { everyMinutes: heartbeatMinutes }),
+        ...(heartbeatChosen ? { setByPerson: true } : {}) },
       ...(askBeforeOthers === undefined ? {} : { askBeforeOthers: { ...config.askBeforeOthers, enabled: askBeforeOthers } }),
     }));
     await installation.save();

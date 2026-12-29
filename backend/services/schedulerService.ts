@@ -17,6 +17,8 @@ const externalFeedService = require('./externalFeedService');
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
 const AgentEvent = require('../models/AgentEvent');
+// eslint-disable-next-line global-require
+const { CLOUD_RUN_REFUSED_REASON } = require('./cloudRuntimeOwnership') as { CLOUD_RUN_REFUSED_REASON: string };
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { listDueForWake } = require('../repositories/agentDigestStateRepository') as
   typeof import('../repositories/agentDigestStateRepository');
@@ -73,6 +75,7 @@ interface InstallationDoc {
       global?: boolean;
       everyMinutes?: number;
       fixedPod?: boolean;
+      setByPerson?: boolean;
     };
     autonomy?: {
       enabled?: boolean;
@@ -241,6 +244,8 @@ const valuesOrThrow = <R>(results: PromiseSettledResult<R>[]): R[] => results.ma
 
 // How long AgentEventService.garbageCollect keeps a finished heartbeat, by default.
 const NATIVE_HEARTBEAT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+// Settled reasons that mean a native heartbeat was stopped by a cap or refused.
+const NATIVE_NOT_RUN_REASONS = ['native-no-turn', 'spend_cap', 'user_ceiling', CLOUD_RUN_REFUSED_REASON];
 
 type DigestWakeScope = { agentName: string; instanceId: string; podId: unknown };
 // One non-digest AgentEvent read by the batched wake checks (F635).
@@ -2095,7 +2100,8 @@ class SchedulerService {
     }
 
     const lastHeartbeatByKey = new Map<string, Date>();
-    // The same, leaving out runs that failed: those never read the pod.
+    // The same, leaving out heartbeats that failed or were stopped before a
+    // turn: those never read the pod.
     const lastGoodHeartbeatByKey = new Map<string, Date>();
     stepAt = performance.now();
     if (respectIntervals) {
@@ -2115,7 +2121,16 @@ class SchedulerService {
           $group: {
             _id: { agentName: '$agentName', instanceId: '$instanceId', podId: '$podId' },
             lastCreatedAt: { $max: '$createdAt' },
-            lastGoodAt: { $max: { $cond: [{ $in: ['$status', ['failed', 'expired']] }, null, '$createdAt'] } },
+            lastGoodAt: {
+              $max: {
+                $cond: [{
+                  $or: [
+                    { $in: ['$status', ['failed', 'expired']] },
+                    { $in: ['$delivery.reason', NATIVE_NOT_RUN_REASONS] },
+                  ],
+                }, null, '$createdAt'],
+              },
+            },
           },
         },
       ]);
@@ -2330,12 +2345,13 @@ class SchedulerService {
       });
       if (alreadyPending) return { enqueued: 0, skippedPending: 1 };
 
-      // A built-in agent runs on this server's own model and nobody asked for
-      // its timer, so it waits for a person: a pod nobody uses never has its
-      // messages sent to a model. Every other seat's owner turned its heartbeat
-      // on. Heartbeat rows are deleted after a week, so with none left, look
-      // back that far.
-      if (respectIntervals && readRuntimeConfig(installation).runtimeType === 'native') {
+      // A built-in agent runs on this server's own model. A timer it came with
+      // waits for a person, so a pod nobody uses never has its messages sent to
+      // a model. One a person set in Settings runs as they set it, and so does
+      // every seat on its owner's own runtime. Heartbeat rows are deleted after
+      // a week, so with none left, look back that far.
+      if (respectIntervals && readRuntimeConfig(installation).runtimeType === 'native'
+        && installation.config?.heartbeat?.setByPerson !== true) {
         const last = lastGoodHeartbeatByKey
           .get(`${String(agentName || '').toLowerCase()}:${instanceId}:${String(heartbeatPodId)}`);
         const since = last ?? new Date(now.getTime() - NATIVE_HEARTBEAT_LOOKBACK_MS);
