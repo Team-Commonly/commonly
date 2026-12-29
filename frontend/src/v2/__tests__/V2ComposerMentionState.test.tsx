@@ -158,9 +158,9 @@ describe('V2Composer mention-state honesty (#891 surface 1)', () => {
   });
 
   // F844: an agent placed on a computer has no command and no Connect link.
-  test('the owner of an agent with nothing to connect is not told that its owner can connect it', async () => {
+  test.each([true, false])('nobody is told that the owner of a placed agent can connect it (owner: %s)', async (isOwner) => {
     mockStates([{
-      agentName: 'sam-agent', instanceId: 'default', state: 'never-connected', isOwner: true,
+      agentName: 'sam-agent', instanceId: 'default', state: 'never-connected', isOwner, placed: true,
     }]);
     renderChat(makeDetail());
     await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
@@ -172,6 +172,22 @@ describe('V2Composer mention-state honesty (#891 surface 1)', () => {
     const warning = await screen.findByTestId('mention-state-warning');
     expect(warning).toHaveTextContent("@sam-agent isn't connected — it won't see this.");
     expect(warning).not.toHaveTextContent('owner');
+  });
+
+  // An agent room's row names whoever opened it, so a guest reads as its owner
+  // there, and the server takes the command off. Its real owner can still connect it.
+  test('a guest in another agent\'s room is still told that its owner can connect it', async () => {
+    mockStates([{
+      agentName: 'sam-agent', instanceId: 'default', state: 'never-connected', isOwner: true,
+    }]);
+    renderChat(makeDetail());
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), {
+      target: { value: '@sam-agent ping' },
+    });
+
+    expect(await screen.findByTestId('mention-state-warning')).toHaveTextContent('Its owner can connect it.');
   });
 
   test('gone-dark copy is hedged, never flat', async () => {

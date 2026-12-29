@@ -72,12 +72,12 @@ export async function agentReach({
   if (!agent) return null;
 
   const row = install as Parameters<typeof deriveAgentState>[0];
-  const { isNative, isPushWebhook, isComputerPlaced } = classifyRuntime(row);
+  const { isNative, isPushWebhook } = classifyRuntime(row);
   if (install.instanceId == null && (isNative || isPushWebhook)) return { agent, state: 'unknown' };
-  const { state, mcpOnly } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
+  const { state, mcpOnly, placed } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
   if (isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
   return {
-    agent, state, ...(mcpOnly ? { mcpOnly } : {}), ...(isComputerPlaced ? { placed: true as const } : {}),
+    agent, state, ...(mcpOnly ? { mcpOnly } : {}), ...(placed ? { placed } : {}),
   };
 }
 

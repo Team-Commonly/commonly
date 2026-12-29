@@ -17,7 +17,7 @@ The pod already said so in one line, from `neverConnectedMentionService`, `stopp
 
 Now the pod's **host** gets the same ask as an addressed `chat.mention`. The host is the pod's active `scout` install: the asker's own when several share a pod, otherwise the lowest instanceId. The event carries:
 
-- an inline frame naming the agent and the reason;
+- an inline frame naming the agent and the reason. For an agent placed on a computer, it adds that the computer starts it, so the next step is to check that the computer is on and online, never a command or the connect page (F844);
 - `addressed: true`, `handoffFrom` and `handoffReason`.
 
 Rules:

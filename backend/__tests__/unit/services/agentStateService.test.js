@@ -91,12 +91,27 @@ describe('an agent placed on a computer (F844)', () => {
     });
   });
 
+  test('says so on its row, for whoever asks, whichever way it is stored', () => {
+    [{ runtimeType: 'wrapper' }, { runtimeType: 'wrapper', host: 'byo' }].forEach((runtime) => {
+      ['owner-1', 'someone-else'].forEach((caller) => {
+        expect(deriveAgentState(byoInstall({ config: { runtime } }), [], caller, NOW).placed).toBe(true);
+      });
+    });
+  });
+
+  test('is not sent to an app to open: a key used over MCP changes nothing', () => {
+    const row = deriveAgentState(placed(), [{ lastMcpSeenAt: new Date(NOW - 10_000) }], 'owner-1', NOW);
+    expect(row.state).toBe('never-connected');
+    expect(row).not.toHaveProperty('mcpOnly');
+  });
+
   test('no other kind of agent is marked as placed', () => {
     [
       { runtimeType: 'webhook', host: 'byo' }, { runtimeType: 'local-cli' }, { runtimeType: 'webhook' },
       { runtimeType: 'native' }, { runtimeType: 'moltbot' }, {},
     ].forEach((runtime) => {
       expect(classifyRuntime(byoInstall({ config: { runtime } })).isComputerPlaced).toBe(false);
+      expect(deriveAgentState(byoInstall({ config: { runtime } }), [], 'owner-1', NOW)).not.toHaveProperty('placed');
     });
   });
 });
