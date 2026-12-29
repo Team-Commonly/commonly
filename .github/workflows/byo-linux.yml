@@ -53,9 +53,9 @@ on:
         options: [claude, codex]
         default: claude
       runner:
-        description: 'the Ubuntu the walk runs on'
+        description: 'the computer the walk runs on (macos-latest: private-codex only)'
         type: choice
-        options: [ubuntu-22.04, ubuntu-24.04]
+        options: [ubuntu-22.04, ubuntu-24.04, macos-latest]
         default: ubuntu-22.04
       bwrap_profile:
         description: "load Ubuntu's own bwrap-userns-restrict AppArmor profile before the walk (24.04)"
@@ -70,6 +70,11 @@ on:
         description: 'the Codex the private-codex walk installs'
         type: string
         default: '0.164.0'
+      codex_from:
+        description: "how the two Codex walks install it: npm, or OpenAI's own installer, which keeps the binary in ~/.codex and links it from ~/.local/bin (F829). With installer, public-codex-temp-home runs its control turn only, on any cli_version"
+        type: choice
+        options: [npm, installer]
+        default: npm
       cli_version:
         description: 'private-codex: probe a published @commonlyai/cli (e.g. 0.1.334) instead of this checkout'
         type: string
@@ -168,6 +173,7 @@ jobs:
           CODEX_VERSION: ${{ inputs.codex_version }}
           CLI_VERSION: ${{ inputs.cli_version }}
           WALK: ${{ inputs.walk }}
+          CODEX_FROM: ${{ inputs.codex_from }}
         run: |
           set -o pipefail
           case "$CODEX_VERSION" in (*[!0-9.]*|'') echo "::error::codex_version must be a version number"; exit 1;; esac
@@ -177,12 +183,20 @@ jobs:
           fi
           # This checkout's adapter refuses a home under /tmp itself (F186), so
           # the F470 walk needs a published CLI from before that to reach Codex.
-          if [ "$WALK" = public-codex-temp-home ] && [ -z "$CLI_VERSION" ]; then
+          if [ "$WALK" = public-codex-temp-home ] && [ "$CODEX_FROM" = npm ] && [ -z "$CLI_VERSION" ]; then
             echo "::error::walk=public-codex-temp-home needs cli_version 0.1.357 or older"; exit 1
           fi
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
-          npm i -g "@openai/codex@$CODEX_VERSION"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bubblewrap
+          fi
+          if [ "$CODEX_FROM" = installer ]; then
+            curl -fsSL https://chatgpt.com/codex/install.sh -o "$RUNNER_TEMP/codex-install.sh"
+            echo "PROBE_CODEX_INSTALLER=$RUNNER_TEMP/codex-install.sh" >> "$GITHUB_ENV"
+            echo "PROBE_CODEX_VERSION=$CODEX_VERSION" >> "$GITHUB_ENV"
+          else
+            npm i -g "@openai/codex@$CODEX_VERSION"
+          fi
           (cd cli && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
           # A published CLI goes in a prefix of its own; the probe loads its adapter.
           if [ -n "$CLI_VERSION" ]; then
@@ -206,7 +220,7 @@ jobs:
         run: node cli/scripts/codex-public-temp-home-probe.mjs
 
   sandbox-report:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.runner != 'macos-latest'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
