@@ -486,9 +486,9 @@ test('E3: a task that its finisher put back has to be finished again, and so has
     claimed(w);
     const rows = (state) => [row(state, null, 0, 'a0'), ...(after ? [row('open', null, 0, null, 't2')] : [])];
     if (after) w.add([1, 0], 'createTask', 'person', { after, to: null }, { ok: true, task: 't2', held: [] });
-    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK, { request: 1 });
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK);
     w.board([2, 1], rows('done'));
-    w.add([3, 2], 'release', who, { task: 't1' }, OK, { request: 2 });
+    w.add([3, 2], 'release', who, { task: 't1' }, OK);
     w.board([3, 2], rows('open'));
     w.end([4, 3]);
   }));
