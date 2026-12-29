@@ -9,8 +9,14 @@ jest.mock('../../config/socket', () => ({ getIO: () => null }));
 
 const PGMessage = require('../../models/pg/Message');
 const Summary = require('../../models/Summary');
-const { composeInstallIntro } = require('../../routes/registry/helpers');
+const { snapshotPointer } = require('../../services/installIntroCopy');
 const { settleInstallIntroOnFirstListen } = require('../../services/installIntroOnListen');
+
+// What installs wrote before F651, which stopped posting it. Rows like it stay
+// in pods, and the first listen still rewrites them.
+const NEVER_CONNECTED = "As I post this, nothing is running me yet, so mentioning me won't reach anyone. "
+  + "If I'm meant to answer mentions, whoever installed me can start me with `npx x agent run rivet` on the machine "
+  + 'where I should live — then @rivet will get through.';
 
 const d = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 
@@ -59,9 +65,7 @@ d('recaps and the messages they read, against a real database', () => {
   it('an intro rewrite drops the recap that read the old text', async () => {
     const podId = await pod();
     const agent = hex();
-    const content = composeInstallIntro({
-      displayName: 'Rivet', blurb: 'I review pull requests.', handle: 'rivet', state: 'never-connected',
-    });
+    const content = `Hi all — I'm Rivet. I review pull requests. ${NEVER_CONNECTED} ${snapshotPointer('rivet')}`;
     await pool.query(
       `INSERT INTO messages (pod_id, user_id, content, author_kind, payload, created_at)
        VALUES ($1,$2,$3,'kernel',$4,$5)`,
