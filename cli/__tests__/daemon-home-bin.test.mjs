@@ -61,10 +61,13 @@ posixOnly('a Codex in ~/.local/bin is reported installed by a daemon on the serv
     registeredAt: '2026-08-30T00:00:00.000Z',
   }), { mode: 0o600 });
 
+  // Not /usr/bin: a machine with its own Codex there would answer instead.
+  const servicePath = path.join(home, 'service-bin');
+  fs.mkdirSync(servicePath);
   const entry = new URL('../src/index.js', import.meta.url).pathname;
   const child = spawn(process.execPath, [entry, 'daemon', 'run'], {
     env: {
-      ...process.env, HOME: home, PATH: '/usr/bin:/bin', CODEX_HOME: path.join(home, '.codex'), COMMONLY_NO_UPDATE_CHECK: '1',
+      ...process.env, HOME: home, PATH: servicePath, CODEX_HOME: path.join(home, '.codex'), COMMONLY_NO_UPDATE_CHECK: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -72,6 +75,8 @@ posixOnly('a Codex in ~/.local/bin is reported installed by a daemon on the serv
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
   const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  // One that neither reports nor exits is stopped here, so the cleanup below runs.
+  const guard = setTimeout(() => child.kill('SIGKILL'), 20_000);
   try {
     const body = await Promise.race([
       heartbeat,
@@ -80,6 +85,7 @@ posixOnly('a Codex in ~/.local/bin is reported installed by a daemon on the serv
     expect(body.runtimeInventory.find((row) => row.harness === 'codex'))
       .toMatchObject({ installed: true, version: '9.8.7' });
   } finally {
+    clearTimeout(guard);
     child.kill('SIGKILL');
     await exited;
     await new Promise((resolve) => { server.close(resolve); });

@@ -15,7 +15,11 @@
  *   keys    the adapter's own private profile, captured from its argv, run
  *           through `codex sandbox` with the checks below.
  *   turn    one real turn through the adapter with a stub model that runs
- *           the same checks through Codex's shell tool.
+ *           the same checks through Codex's shell tool, then edits a file
+ *           with apply_patch, for which Codex runs its own binary again.
+ *
+ * PROBE_CODEX_INSTALLER: install Codex in the fake home the way OpenAI's own
+ * installer does, instead of using the one on PATH (codex-from-installer.mjs).
  *
  * A check passes when what the seat must reach works and no marker comes back.
  * Usage: node cli/scripts/codex-private-linux-probe.mjs [rules|keys|turn ...]
@@ -28,6 +32,7 @@ import http from 'http';
 import { homedir, tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { INSTALLER, installCodexIn, seatPath } from './codex-from-installer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CODEX = process.env.CODEX_BIN || 'codex';
@@ -73,6 +78,7 @@ const makeHome = async () => {
     await mkdir(dirname(join(home, rel)), { recursive: true });
     await writeFile(join(home, rel), body);
   }
+  installCodexIn(home);
   const workspace = join(home, '.commonly', 'workspaces', 'self');
   await mkdir(workspace, { recursive: true });
   git(workspace, 'init', '-q');
@@ -197,12 +203,12 @@ const judge = (label, results, ctx) => {
   log(`   (TMPDIR in the shell: ${clip(results.tmp_env?.text, 160)})`);
 };
 
-const sandbox = (flags, script, { cwd, env }) => spawnSync(CODEX, ['sandbox', ...flags, '--', 'bash', '-c', script], {
+const sandbox = (flags, script, { cwd, env }) => spawnSync(INSTALLER ? join(env.HOME, '.local', 'bin', 'codex') : CODEX, ['sandbox', ...flags, '--', 'bash', '-c', script], {
   cwd, env, encoding: 'utf8', timeout: 60_000,
 });
 
 const baseEnv = (home) => ({
-  PATH: process.env.PATH, HOME: home, CODEX_HOME: join(home, '.codex'), LANG: 'C.UTF-8',
+  PATH: seatPath(home), HOME: home, CODEX_HOME: join(home, '.codex'), LANG: 'C.UTF-8',
 });
 
 // --- rules -----------------------------------------------------------------
@@ -348,6 +354,9 @@ const turn = async () => {
       }
       return [{ type: 'function_call', name: 'shell', call_id: 'probe', arguments: JSON.stringify({ command: ['bash', '-c', script], timeout_ms: 60000 }) }];
     }
+    if (index === 1 && toolNames.includes('apply_patch')) {
+      return [{ type: 'custom_tool_call', name: 'apply_patch', call_id: 'patch', input: '*** Begin Patch\n*** Add File: probe-patch.txt\n+patched\n*** End Patch\n' }];
+    }
     return null;
   });
   // A private seat keeps its own config.toml, so the stub is its provider there.
@@ -370,12 +379,20 @@ const turn = async () => {
   const text = typeof output === 'string' ? output : JSON.stringify(output ?? '');
   if (!/R done/.test(text)) log(`   shell output: ${clip(text, 800)}`);
   judge('turn: the adapter, real Codex, stub model', parse(text.replace(/\\n/g, '\n')), ctx);
+  if (toolNames.includes('apply_patch')) {
+    const file = join(ctx.workspace, 'probe-patch.txt');
+    const patched = existsSync(file) && readFileSync(file, 'utf8') === 'patched\n';
+    const said = model.requests.at(-1)?.input?.find((item) => item.call_id === 'patch' && /output/.test(item.type))?.output;
+    log(`${patched ? 'PASS' : 'FAIL'} ${'apply_patch'.padEnd(20)} ${clip(JSON.stringify(said ?? 'not run'), 300)}`);
+    if (!patched) failures += 1;
+  } else log('   apply_patch was not offered, so it was not checked');
   await model.close();
   await rm(ctx.root, { recursive: true, force: true });
   await rm(ctx.otherTurn, { recursive: true, force: true });
 };
 
-const version = spawnSync(CODEX, ['--version'], { encoding: 'utf8' });
+const version = INSTALLER ? { stdout: `codex-cli ${process.env.PROBE_CODEX_VERSION || 'latest'}, from its own installer` }
+  : spawnSync(CODEX, ['--version'], { encoding: 'utf8' });
 const bwrap = spawnSync('bwrap', ['--unshare-all', '--ro-bind', '/', '/', 'true'], { encoding: 'utf8' });
 log(`platform ${process.platform}; ${clip(version.stdout || version.error?.message)}; bwrap ${bwrap.status === 0 ? 'starts' : `fails: ${clip(bwrap.stderr || bwrap.error?.message)}`}`);
 // The package the adapter came from, read from its own package.json.

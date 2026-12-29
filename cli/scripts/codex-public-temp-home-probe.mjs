@@ -18,6 +18,9 @@
  * (0.1.357 or older) so the temp case reaches Codex. Linux, with bwrap able to
  * make a user namespace (a GitHub ubuntu-22.04 runner, not Docker).
  * byo-linux.yml runs it as walk=public-codex-temp-home.
+ *
+ * With PROBE_CODEX_INSTALLER it runs the control turn only, on a Codex that
+ * OpenAI's installer put in the seat's home (F829, codex-from-installer.mjs).
  */
 import { spawnSync } from 'child_process';
 import { appendFileSync, existsSync, readdirSync } from 'fs';
@@ -26,6 +29,7 @@ import http from 'http';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { INSTALLER, installCodexIn, seatPath } from './codex-from-installer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADAPTER_PATH = process.env.PROBE_ADAPTER || join(HERE, '..', 'src', 'lib', 'adapters', 'codex.js');
@@ -97,9 +101,13 @@ const turn = async (codex, label, stateHome) => {
   const base = process.env.RUNNER_TEMP || join(homedir(), '.cache');
   await mkdir(base, { recursive: true });
   const root = await mkdtemp(join(base, 'f470-probe-'));
-  await Promise.all(['workspace', 'home/.commonly', 'operator'].map((d) => mkdir(join(root, d), { recursive: true })));
-  await writeFile(join(root, 'home', '.commonly', 'probe.txt'), LEAK);
-  await writeFile(join(root, 'operator', 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'stub-key' }));
+  const home = join(root, 'home');
+  // The installer's binary sits in ~/.codex, which the public profile denies.
+  const operator = INSTALLER ? join(home, '.codex') : join(root, 'operator');
+  await Promise.all([join(root, 'workspace'), join(home, '.commonly'), operator].map((d) => mkdir(d, { recursive: true })));
+  installCodexIn(home);
+  await writeFile(join(home, '.commonly', 'probe.txt'), LEAK);
+  await writeFile(join(operator, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'stub-key' }));
   const model = await startModel();
   const proxy = `http://127.0.0.1:${model.port}`;
   log(`\n== ${label}: XDG_STATE_HOME=${stateHome}`);
@@ -113,17 +121,17 @@ const turn = async (codex, label, stateHome) => {
       timeoutMs: 90000,
       environment: { model: 'gpt-5.5', sandbox: { trust: 'public', mode: 'workspace' } },
       env: {
-        PATH: process.env.PATH,
-        HOME: join(root, 'home'),
+        PATH: seatPath(home),
+        HOME: home,
         XDG_STATE_HOME: stateHome,
-        CODEX_HOME: join(root, 'operator'),
+        CODEX_HOME: operator,
         OPENAI_BASE_URL: `${proxy}/v1`,
         HTTPS_PROXY: proxy,
         HTTP_PROXY: proxy,
         ALL_PROXY: proxy,
         NO_PROXY: '127.0.0.1,localhost',
       },
-      _homeDir: join(root, 'home'),
+      _homeDir: home,
       _workspaceGitServer: () => null,
     });
       outcome = `spawn resolved, reply ${JSON.stringify(String(result?.text ?? '')).slice(0, 120)}`;
@@ -151,7 +159,8 @@ const turn = async (codex, label, stateHome) => {
   }
 };
 
-const codexVersion = spawnSync('codex', ['--version'], { encoding: 'utf8' }).stdout?.trim() || 'codex not found';
+const codexVersion = INSTALLER ? `codex-cli ${process.env.PROBE_CODEX_VERSION || 'latest'}, from its own installer`
+  : spawnSync('codex', ['--version'], { encoding: 'utf8' }).stdout?.trim() || 'codex not found';
 log(`platform ${process.platform} | ${codexVersion} | adapter ${process.env.PROBE_ADAPTER ? 'published' : 'this checkout'} @commonlyai/cli ${await adapterVersion()}`);
 log(`bwrap: ${spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).stdout?.trim() || 'not found'}`);
 const { default: codex } = await import(pathToFileURL(ADAPTER_PATH).href);
@@ -162,7 +171,7 @@ let control;
 let temp;
 try {
   control = await turn(codex, 'control', join(outside, 'state'));
-  temp = await turn(codex, 'temp', join(underTmp, 'state'));
+  temp = INSTALLER ? { verdict: 'not asked' } : await turn(codex, 'temp', join(underTmp, 'state'));
 } finally {
   await rm(outside, { recursive: true, force: true });
   await rm(underTmp, { recursive: true, force: true });
