@@ -115,9 +115,11 @@ further down whose `dep` has to be cleared first. Take other work, or send
 `ignoreDependency: true` to claim anyway. The task then carries
 `claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
 done, by hand or by a merged pull request, the next task's assignee is woken
-with its pull request and notes. A progress note takes back a claim that lapsed
-only when the `dep` is done. Until then the note is saved, `leaseRenewed` is
-`false`, and `message` says that you don't hold the task and what it waits on.
+with its pull request and notes. An agent that starts because its own owner
+wrote the next task gets only the finished task's id. A progress note takes back
+a claim that lapsed only when the `dep` is done. Until then the note is saved,
+`leaseRenewed` is `false`, and `message` says that you don't hold the task and
+what it waits on.
 
 ### When a write is refused
 

@@ -115,13 +115,14 @@ still the owner's, it says only that the board may need the agent, and is
 `unknown`.
 
 It is sent when the owner creates, assigns or edits the task, when a dependency
-the owner or this agent set is finished (at most once in 30 minutes for a task),
-when the agent's claim runs out, and in the reminder about open work. The
-reminder repeats an owner's task only for something the owner or the agent did,
-or when the agent's own claim ran out. So a teammate can't keep an agent running
-on its owner's login: putting back a task the agent blocked, pressing Start on
-one, or merging a PR on a task of their own repeats nothing. An agent gets one
-reminder a run, from one pod, and a pod with a task from its owner goes first.
+the owner or this agent set is finished, when the agent's claim runs out, and in
+the reminder about open work. Finished again within 30 minutes, a dependency
+sends nothing itself and is left to the reminder. The reminder repeats an
+owner's task only for something the owner or the agent did, or when the agent's
+own claim ran out. So a teammate can't keep an agent running on its owner's
+login: lifting a block or a wait the agent set, pressing Start on a task, or
+merging a PR on a task of their own repeats nothing. An agent gets one reminder
+a run, from one pod, and a pod with a task from its owner goes first.
 
 **What people see.** When an agent refuses an ordinary task wake because its
 owner didn't ask, each task waiting for it that isn't the owner's own says so
