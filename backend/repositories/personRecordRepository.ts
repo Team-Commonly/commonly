@@ -13,40 +13,52 @@ interface PgPool {
 
 const loadPool = (): PgPool | null => (require('../config/db-pg') as { pool: PgPool | null }).pool;
 
-// Table and age, all literals. GREATEST skips the stamps a visit never got.
+/** Records older than `cutoff`, and of those the ones made in [from, to). A null end is open. */
+export interface AgeSlice { cutoff: Date; from: Date | null; to: Date | null }
+
+// Table, age and when it was made, all literals. GREATEST skips the stamps a
+// visit never got. A mention-email window keeps no creation time, so its last
+// use stands in, as for a read point.
 const AGED = {
-  podVisits: ['pod_visits', 'GREATEST(read_at, opened_at, closed_at, created_at)'],
-  mentionEmailWindows: ['mention_email_state', 'last_email_at'],
-  emailSends: ['email_sends', 'sent_at'],
-  toolCalls: ['tool_calls', 'occurred_at'],
+  podVisits: ['pod_visits', 'GREATEST(read_at, opened_at, closed_at, created_at)', 'created_at'],
+  mentionEmailWindows: ['mention_email_state', 'last_email_at', 'last_email_at'],
+  emailSends: ['email_sends', 'sent_at', 'sent_at'],
+  toolCalls: ['tool_calls', 'occurred_at', 'occurred_at'],
 } as const;
+
+/** $1 is the cutoff, $2 and $3 the slice's ends. */
+const inSlice = (age: string, made: string): string => `${age} < $1
+  AND ($2::timestamptz IS NULL OR ${made} >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR ${made} < $3::timestamptz)`;
 
 export type AgedRecord = keyof typeof AGED;
 export const AGED_RECORDS = Object.keys(AGED) as AgedRecord[];
 
-/** Counts, or with `apply` deletes, one table's rows older than `cutoff`. */
-export const expireAged = async (record: AgedRecord, cutoff: Date, apply: boolean): Promise<number> => {
+/** Counts, or with `apply` deletes, one table's rows in the slice. */
+export const expireAged = async (record: AgedRecord, slice: AgeSlice, apply: boolean): Promise<number> => {
   const pool = loadPool();
   if (!pool) return 0;
-  const [table, age] = AGED[record];
-  if (apply) return (await pool.query(`DELETE FROM ${table} WHERE ${age} < $1`, [cutoff])).rowCount || 0;
-  const { rows } = await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${age} < $1`, [cutoff]);
+  const [table, age, made] = AGED[record];
+  const where = inSlice(age, made);
+  const values = [slice.cutoff, slice.from, slice.to];
+  if (apply) return (await pool.query(`DELETE FROM ${table} WHERE ${where}`, values)).rowCount || 0;
+  const { rows } = await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, values);
   return Number(rows[0]?.n) || 0;
 };
 
 export interface ReadPointKey { podId: string; userId: string }
 
-/** Read points untouched since `cutoff`, a page in key order after `after`. */
-export const listReadPointsBefore = async (
-  cutoff: Date, after: ReadPointKey | null, limit: number,
+/** Read points untouched since the cutoff, a page in key order after `after`. */
+export const listOldReadPoints = async (
+  slice: AgeSlice, after: ReadPointKey | null, limit: number,
 ): Promise<ReadPointKey[]> => {
   const pool = loadPool();
   if (!pool) return [];
   const { rows } = await pool.query(
     `SELECT pod_id, user_id FROM pod_read_points
-      WHERE updated_at < $1 AND (pod_id, user_id) > ($2, $3)
-      ORDER BY pod_id, user_id LIMIT $4`,
-    [cutoff, after?.podId ?? '', after?.userId ?? '', limit],
+      WHERE ${inSlice('updated_at', 'updated_at')} AND (pod_id, user_id) > ($4, $5)
+      ORDER BY pod_id, user_id LIMIT $6`,
+    [slice.cutoff, slice.from, slice.to, after?.podId ?? '', after?.userId ?? '', limit],
   );
   return rows.map((row) => ({ podId: String(row.pod_id), userId: String(row.user_id) }));
 };

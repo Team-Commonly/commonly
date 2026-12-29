@@ -445,8 +445,8 @@ and `HostedMcpDcrRegistration` has a delete path (and neither `AgentTaskRowWakeS
 - `NeedsYouEmailQuota`, `NeedsYouEmail`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog`: the
   90-day end of records about a person, and the deletion of that person's account
   (`services/personRecordRetention.ts`). `0051` gave their tables the tombstone shape, so **their backfill
-  reset is `DELETE FROM <table> WHERE NOT pg_deleted`, never `TRUNCATE`.** The daily 90-day pass only counts
-  until `PERSON_RECORD_RETENTION_APPLY` is exactly `true`; an account's deletion always deletes.
+  reset is `DELETE FROM <table> WHERE NOT pg_deleted`, never `TRUNCATE`.** The daily 90-day pass deletes
+  records made since `PERSON_RECORDS_END_FROM` and only counts older ones; an account's deletion always deletes.
 
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a

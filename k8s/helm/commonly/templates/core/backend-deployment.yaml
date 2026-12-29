@@ -774,14 +774,6 @@ spec:
           value: {{ .Values.backend.env.syntheticAccountPurge | quote }}
         {{- end }}
 
-        # F850: records about a person end after 90 days
-        # (services/personRecordRetention.ts). The daily pass only logs what it
-        # would delete unless this is "true".
-        {{- if .Values.backend.env.personRecordRetentionApply }}
-        - name: PERSON_RECORD_RETENTION_APPLY
-          value: {{ .Values.backend.env.personRecordRetentionApply | quote }}
-        {{- end }}
-
         {{- if .Values.backend.env.pgMirrorRepair }}
         # F183: the scheduler repairs the PG mirror (pods, pod_members, users)
         # from Mongo at 03:30 UTC (services/pgMirrorRepairService.ts). Opt-in;

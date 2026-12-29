@@ -316,7 +316,7 @@ export async function findWaitlistRequestPopulated(id: unknown): Promise<Doc | n
 }
 
 /** One address's requests, or every request older than a date. */
-export type WaitlistExpiry = { email: string } | { createdAt: { $lt: Date } };
+export type WaitlistExpiry = { email: string } | { createdAt: { $lt: Date; $gte?: Date } };
 
 /**
  * Counts, or with `apply` deletes, the records `filter` matches (F850,

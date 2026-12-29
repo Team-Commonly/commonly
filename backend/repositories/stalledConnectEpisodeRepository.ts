@@ -391,11 +391,11 @@ export async function expireStalledConnectEpisodes(filter: StalledConnectExpiry,
   return apply ? stalledConnectEpisodeStore().removeManyWhere(filter) : stalledConnectEpisodeStore().countMongo(filter);
 }
 
-/** Episodes resolved before `cutoff`, a page in `_id` order after `after`: id and installation only. */
+/** Episodes resolved before `cutoff` and matching `made`, a page in `_id` order after `after`: id and installation only. */
 export async function listEpisodesResolvedBefore(
-  cutoff: Date, after: unknown, limit: number,
+  cutoff: Date, made: { createdAt?: Record<string, Date> }, after: unknown, limit: number,
 ): Promise<Array<{ _id: unknown; installationId: unknown }>> {
-  const old = { status: 'resolved', resolvedAt: { $lt: cutoff } };
+  const old = { status: 'resolved', resolvedAt: { $lt: cutoff }, ...made };
   const rows = await stalledConnectEpisodeStore().findPageMongo(
     after == null ? old : { $and: [old, { _id: { $gt: after } }] },
     { sort: { _id: 1 }, limit, fields: ['installationId'] },

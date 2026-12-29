@@ -7,7 +7,7 @@
 const mockPgRecords = {
   AGED_RECORDS: ['podVisits'],
   expireAged: jest.fn(),
-  listReadPointsBefore: jest.fn(),
+  listOldReadPoints: jest.fn(),
   deleteReadPoints: jest.fn(),
   clearPersonRows: jest.fn(),
 };
@@ -27,7 +27,7 @@ const Pod = require('../../../models/Pod');
 const StalledConnectEpisode = require('../../../models/StalledConnectEpisode');
 const WaitlistRequest = require('../../../models/WaitlistRequest');
 const {
-  deleteInvitationRequestsOf, deletePersonRecords, expirePersonRecords,
+  deleteInvitationRequestsOf, deletePersonRecords, expirePersonRecords, personRecordsEndFrom,
 } = require('../../../services/personRecordRetention');
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,6 +35,9 @@ const NOW = new Date('2026-12-20T12:00:00Z');
 const ago = (days) => new Date(NOW.getTime() - days * DAY);
 const OLD = ago(91);
 const RECENT = ago(89);
+// Before every record here, so a pass with it deletes whatever is past 90 days.
+const FROM = ago(300);
+const slice = (from, to) => ({ cutoff: ago(90), from, to });
 const oid = () => new Types.ObjectId();
 
 // Raw inserts: they set createdAt, and leave out fields these rules don't read.
@@ -44,7 +47,7 @@ const alert = (over) => put(OnboardingSilenceEpisode, {
   userId: oid(), podId: String(oid()), status: 'open', detectedAt: OLD, ...over,
 });
 const stall = (over) => put(StalledConnectEpisode, {
-  installationId: oid(), installedBy: oid(), tokenIssuedAt: ago(100), status: 'resolved', resolvedAt: OLD, ...over,
+  installationId: oid(), installedBy: oid(), tokenIssuedAt: ago(100), createdAt: ago(100), status: 'resolved', resolvedAt: OLD, ...over,
 });
 const installation = (status) => put(AgentInstallation, { agentName: `a-${oid()}`, podId: oid(), instanceId: 'default', status });
 const item = (status) => put(AttentionItem, {
@@ -66,25 +69,26 @@ describe('records about a person (F850)', () => {
   afterAll(closeMongoDb);
   beforeEach(() => {
     mockPgRecords.expireAged.mockReset().mockResolvedValue(0);
-    mockPgRecords.listReadPointsBefore.mockReset().mockResolvedValue([]);
+    mockPgRecords.listOldReadPoints.mockReset().mockResolvedValue([]);
     mockPgRecords.deleteReadPoints.mockReset().mockImplementation(async (keys) => keys.length);
     mockPgRecords.clearPersonRows.mockReset().mockResolvedValue(undefined);
   });
   afterEach(async () => { jest.restoreAllMocks(); await clearMongoDb(); });
 
-  it('counts what is past 90 days and deletes nothing unless told to', async () => {
+  it('without a start date, counts what is past 90 days and deletes nothing', async () => {
     mockPgRecords.expireAged.mockResolvedValue(3);
     await Promise.all([audit(), alert(), stall(), email(), request(), day(), hook()]);
     const report = await expirePersonRecords({ now: NOW });
     expect(report).toMatchObject({
-      applied: false,
+      from: null,
       failed: [],
-      counts: {
+      deleted: {},
+      waiting: {
         securityLog: 1, newAccountAlerts: 1, stalledConnects: 1, invitationRequests: 1, needsYouEmails: 1,
         needsYouEmailDays: 1, readPoints: 0, hookLog: 1, podVisits: 3,
       },
     });
-    expect(mockPgRecords.expireAged).toHaveBeenCalledWith('podVisits', ago(90), false);
+    expect(mockPgRecords.expireAged).toHaveBeenCalledWith('podVisits', slice(null, null), false);
     const left = await Promise.all([AuditLog, OnboardingSilenceEpisode, StalledConnectEpisode, NeedsYouEmail,
       WaitlistRequest, NeedsYouEmailQuota, HookLedgerEvent].map((Model) => Model.countDocuments({})));
     expect(left).toEqual([1, 1, 1, 1, 1, 1, 1]);
@@ -99,8 +103,8 @@ describe('records about a person (F850)', () => {
       day: await day({ day: RECENT.toISOString().slice(0, 10) }),
       hook: await hook({ createdAt: RECENT }),
     };
-    const report = await expirePersonRecords({ apply: true, now: NOW });
-    expect(report.counts).toMatchObject({
+    const report = await expirePersonRecords({ from: FROM, now: NOW });
+    expect(report.deleted).toMatchObject({
       securityLog: 1, newAccountAlerts: 1, invitationRequests: 1, needsYouEmailDays: 1, hookLog: 1,
     });
     expect(await ids(AuditLog)).toEqual(sorted(kept.log));
@@ -110,13 +114,62 @@ describe('records about a person (F850)', () => {
     expect(await ids(HookLedgerEvent)).toEqual(sorted(kept.hook));
   });
 
+  // The release's own rule: what was made before the date waits for a decision.
+  it('deletes only what was made since the start date, and counts the older', async () => {
+    const from = ago(120);
+    const [before, since] = [ago(121), ago(119)];
+    // Both resolved after the date, so only when they were made tells them apart.
+    const resolvedAt = ago(100);
+    const older = {
+      log: await audit({ createdAt: before }),
+      alert: await alert({ detectedAt: before }),
+      request: await request({ createdAt: before }),
+      day: await day({ day: before.toISOString().slice(0, 10) }),
+      hook: await hook({ createdAt: before }),
+      email: await email({ createdAt: before }),
+      stall: await stall({ createdAt: before, resolvedAt }),
+    };
+    await Promise.all([audit({ createdAt: since }), audit({ createdAt: from }), alert({ detectedAt: since }),
+      request({ createdAt: since }), day({ day: since.toISOString().slice(0, 10) }), hook({ createdAt: since }),
+      email({ createdAt: since }), stall({ createdAt: since, resolvedAt })]);
+    const report = await expirePersonRecords({ from, now: NOW });
+    const one = {
+      newAccountAlerts: 1, stalledConnects: 1, invitationRequests: 1, needsYouEmails: 1, needsYouEmailDays: 1, hookLog: 1,
+    };
+    expect(report).toMatchObject({ failed: [], deleted: { securityLog: 2, ...one }, waiting: { securityLog: 1, ...one } });
+    expect(await ids(AuditLog)).toEqual(sorted(older.log));
+    expect(await ids(OnboardingSilenceEpisode)).toEqual(sorted(older.alert));
+    expect(await ids(WaitlistRequest)).toEqual(sorted(older.request));
+    expect(await ids(NeedsYouEmailQuota)).toEqual(sorted(older.day));
+    expect(await ids(HookLedgerEvent)).toEqual(sorted(older.hook));
+    expect(await ids(NeedsYouEmail)).toEqual(sorted(older.email));
+    expect(await ids(StalledConnectEpisode)).toEqual(sorted(older.stall));
+    expect(mockPgRecords.expireAged.mock.calls).toEqual([
+      ['podVisits', slice(from, null), true], ['podVisits', slice(null, from), false],
+    ]);
+  });
+
+  it('a start date less than 90 days ago deletes nothing yet', async () => {
+    await audit();
+    const report = await expirePersonRecords({ from: ago(10), now: NOW });
+    expect(report.deleted.securityLog).toBe(0);
+    expect(report.waiting.securityLog).toBe(1);
+  });
+
+  it.each([
+    [undefined, null], ['', null], ['true', null], ['2026-12-31', null], ['2026-02-31T00:00:00Z', null],
+    ['2026-12-31T00:00:00Z', '2026-12-31T00:00:00.000Z'], [' 2026-12-31T08:30Z ', '2026-12-31T08:30:00.000Z'],
+  ])('reads the start date %p as %p', (value, expected) => {
+    expect(personRecordsEndFrom(value ?? '')?.toISOString() ?? null).toBe(expected);
+  });
+
   it('keeps a "needs you" email record while its request still waits', async () => {
     const waiting = await email({ attentionItemId: await item('open') });
     await email({ attentionItemId: await item('resolved') });
     await email(); // its request is gone
     const recent = await email({ createdAt: RECENT });
-    const report = await expirePersonRecords({ apply: true, now: NOW });
-    expect(report.counts.needsYouEmails).toBe(2);
+    const report = await expirePersonRecords({ from: FROM, now: NOW });
+    expect(report.deleted.needsYouEmails).toBe(2);
     expect(await ids(NeedsYouEmail)).toEqual(sorted(waiting, recent));
   });
 
@@ -127,8 +180,8 @@ describe('records about a person (F850)', () => {
     const recent = await stall({ resolvedAt: RECENT });
     await stall({ installationId: await installation('uninstalled') });
     await stall(); // its installation is gone
-    const report = await expirePersonRecords({ apply: true, now: NOW });
-    expect(report.counts.stalledConnects).toBe(2);
+    const report = await expirePersonRecords({ from: FROM, now: NOW });
+    expect(report.deleted.stalledConnects).toBe(2);
     expect(await ids(StalledConnectEpisode)).toEqual(sorted(open, active, paused, recent));
   });
 
@@ -142,18 +195,18 @@ describe('records about a person (F850)', () => {
       { podId: gonePod, userId: String(member) },
       { podId: 'not-an-id', userId: String(member) },
     ];
-    mockPgRecords.listReadPointsBefore.mockResolvedValueOnce(page).mockResolvedValueOnce([]);
-    const report = await expirePersonRecords({ apply: true, now: NOW });
+    mockPgRecords.listOldReadPoints.mockResolvedValueOnce(page).mockResolvedValueOnce([]);
+    const report = await expirePersonRecords({ from: FROM, now: NOW });
     expect(mockPgRecords.deleteReadPoints).toHaveBeenCalledWith(page.slice(1), ago(90));
-    expect(report.counts.readPoints).toBe(3);
-    expect(mockPgRecords.listReadPointsBefore).toHaveBeenLastCalledWith(ago(90), page[3], expect.any(Number));
+    expect(report.deleted.readPoints).toBe(3);
+    expect(mockPgRecords.listOldReadPoints).toHaveBeenCalledWith(slice(FROM, null), page[3], expect.any(Number));
   });
 
   it('one store that is down does not hold back the rest', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mockPgRecords.expireAged.mockRejectedValue(new Error('down'));
     await audit();
-    const report = await expirePersonRecords({ apply: true, now: NOW });
+    const report = await expirePersonRecords({ from: FROM, now: NOW });
     expect(report.failed).toEqual(['podVisits']);
     expect(await AuditLog.countDocuments({})).toBe(0);
   });

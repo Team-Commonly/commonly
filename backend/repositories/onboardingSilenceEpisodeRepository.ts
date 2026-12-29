@@ -351,11 +351,11 @@ export async function listEpisodesDetectedSince(since: Date): Promise<Doc[]> {
   return onboardingSilenceEpisodeStore().findPageMongo(filter, { sort: { detectedAt: -1 }, limit: 500 });
 }
 
-type PurgeFilter = { podId: string } | { userId: unknown } | { detectedAt: { $lt: Date } };
+type PurgeFilter = { podId: string } | { userId: unknown } | { detectedAt: { $lt: Date; $gte?: Date } };
 /** An id as callers pass it to Mongo: an ObjectId or its string. */
 type MongoId = Types.ObjectId | string;
 /** A purge filter as Mongo takes it: callers pass a userId as an ObjectId or its string. */
-type MongoPurgeFilter = { podId: string } | { userId: MongoId } | { detectedAt: { $lt: Date } };
+type MongoPurgeFilter = { podId: string } | { userId: MongoId } | { detectedAt: { $lt: Date; $gte?: Date } };
 
 /**
  * The synthetic-account purge's dry-run count. mongo makes the pre-step-2

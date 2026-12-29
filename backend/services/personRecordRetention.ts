@@ -13,7 +13,8 @@
  * from the last 24 hours, and a mention email looks back two hours, so a
  * missing old row can't raise either again.
  *
- * The daily pass only counts unless PERSON_RECORD_RETENTION_APPLY is 'true'.
+ * The daily pass deletes only records made since PERSON_RECORDS_END_FROM. It
+ * counts older ones, and with the setting missing or malformed it only counts.
  */
 import AccountDeletion from '../models/AccountDeletion';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -23,10 +24,10 @@ import InvitationCode from '../models/InvitationCode';
 import Pod from '../models/Pod';
 import { expireAuditLogs } from '../repositories/auditLogRepository';
 import { expireEmailQuotas } from '../repositories/needsYouEmailQuotaRepository';
-import { expireNeedsYouEmails, listNeedsYouEmailsBefore } from '../repositories/needsYouEmailRepository';
+import { expireNeedsYouEmails, listNeedsYouEmailsMade } from '../repositories/needsYouEmailRepository';
 import { countEpisodesForPurge, removeEpisodesForPurge } from '../repositories/onboardingSilenceEpisodeRepository';
 import {
-  AGED_RECORDS, clearPersonRows, deleteReadPoints, expireAged, listReadPointsBefore, type ReadPointKey,
+  AGED_RECORDS, clearPersonRows, deleteReadPoints, expireAged, listOldReadPoints, type AgeSlice, type ReadPointKey,
 } from '../repositories/personRecordRepository';
 import { expireStalledConnectEpisodes, listEpisodesResolvedBefore } from '../repositories/stalledConnectEpisodeRepository';
 import { expireWaitlistRequests } from '../repositories/waitlistRequestRepository';
@@ -40,12 +41,26 @@ const LATE_WRITE_MS = DAY_MS;
 
 export const personRecordCutoff = (now = new Date()): Date => new Date(now.getTime() - PERSON_RECORD_DAYS * DAY_MS);
 
-const expireNeedsYou = async (cutoff: Date, apply: boolean): Promise<number> => {
+/** PERSON_RECORDS_END_FROM, or null unless it is a full UTC time such as 2026-01-31T00:00:00Z. */
+export const personRecordsEndFrom = (value = process.env.PERSON_RECORDS_END_FROM): Date | null => {
+  const text = (value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/.test(text)) return null;
+  const at = new Date(text);
+  // The same day back: Node turns February 31 into a day in March.
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text.slice(0, 10) ? at : null;
+};
+
+const earlier = (a: Date, b: Date | null): Date => (b && b < a ? b : a);
+/** A slice of a record whose age runs from when it was made. */
+const madeBefore = ({ cutoff, from, to }: AgeSlice): { $lt: Date; $gte?: Date } => (
+  { $lt: earlier(cutoff, to), ...(from && { $gte: from }) });
+
+const expireNeedsYou = async (slice: AgeSlice, apply: boolean): Promise<number> => {
   let total = 0;
   let after: unknown = null;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- pages, each after the last
-    const page = await listNeedsYouEmailsBefore(cutoff, after, PAGE);
+    const page = await listNeedsYouEmailsMade(madeBefore(slice), after, PAGE);
     if (!page.length) return total;
     after = page[page.length - 1]._id;
     // eslint-disable-next-line no-await-in-loop
@@ -59,12 +74,13 @@ const expireNeedsYou = async (cutoff: Date, apply: boolean): Promise<number> => 
   }
 };
 
-const expireStalledConnects = async (cutoff: Date, apply: boolean): Promise<number> => {
+const expireStalledConnects = async ({ cutoff, from, to }: AgeSlice, apply: boolean): Promise<number> => {
+  const made = from || to ? { createdAt: { ...(from && { $gte: from }), ...(to && { $lt: to }) } } : {};
   let total = 0;
   let after: unknown = null;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- pages, each after the last
-    const page = await listEpisodesResolvedBefore(cutoff, after, PAGE);
+    const page = await listEpisodesResolvedBefore(cutoff, made, after, PAGE);
     if (!page.length) return total;
     after = page[page.length - 1]._id;
     // eslint-disable-next-line no-await-in-loop
@@ -78,12 +94,12 @@ const expireStalledConnects = async (cutoff: Date, apply: boolean): Promise<numb
   }
 };
 
-const expireReadPoints = async (cutoff: Date, apply: boolean): Promise<number> => {
+const expireReadPoints = async (slice: AgeSlice, apply: boolean): Promise<number> => {
   let total = 0;
   let after: ReadPointKey | null = null;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- pages, each after the last
-    const page: ReadPointKey[] = await listReadPointsBefore(cutoff, after, PAGE);
+    const page: ReadPointKey[] = await listOldReadPoints(slice, after, PAGE);
     if (!page.length) return total;
     after = page[page.length - 1];
     // A pod id from before Mongo ids can't be looked up, and no such pod exists.
@@ -93,43 +109,57 @@ const expireReadPoints = async (cutoff: Date, apply: boolean): Promise<number> =
     const members = new Map(pods.map((pod) => [String(pod._id), new Set((pod.members || []).map(String))]));
     const left = page.filter((key) => !members.get(key.podId)?.has(key.userId));
     // eslint-disable-next-line no-await-in-loop
-    total += apply ? await deleteReadPoints(left, cutoff) : left.length;
+    total += apply ? await deleteReadPoints(left, slice.cutoff) : left.length;
   }
 };
 
-interface PersonRecordReport { cutoff: Date; applied: boolean; counts: Record<string, number>; failed: string[] }
+interface PersonRecordReport {
+  cutoff: Date; from: Date | null; deleted: Record<string, number>; waiting: Record<string, number>; failed: string[];
+}
 
-/** One pass over every record. `apply: false` (the default) only counts what would go. */
+const RECORDS: Array<[string, (slice: AgeSlice, apply: boolean) => Promise<number>]> = [
+  ['securityLog', (slice, apply) => expireAuditLogs({ createdAt: madeBefore(slice) }, apply)],
+  ['newAccountAlerts', (slice, apply) => (apply ? removeEpisodesForPurge : countEpisodesForPurge)(
+    { detectedAt: madeBefore(slice) },
+  )],
+  ['stalledConnects', expireStalledConnects],
+  ['invitationRequests', (slice, apply) => expireWaitlistRequests({ createdAt: madeBefore(slice) }, apply)],
+  ['needsYouEmails', expireNeedsYou],
+  ['needsYouEmailDays', (slice, apply) => {
+    const { $lt, $gte } = madeBefore(slice);
+    const day = (at: Date) => at.toISOString().slice(0, 10);
+    return expireEmailQuotas({ day: { $lt: day($lt), ...($gte && { $gte: day($gte) }) } }, apply);
+  }],
+  ['readPoints', expireReadPoints],
+  ['hookLog', async (slice, apply) => {
+    const old = { createdAt: madeBefore(slice) };
+    return apply ? (await HookLedgerEvent.deleteMany(old)).deletedCount : HookLedgerEvent.countDocuments(old);
+  }],
+  ...AGED_RECORDS.map((record): [string, (slice: AgeSlice, apply: boolean) => Promise<number>] => (
+    [record, (slice, apply) => expireAged(record, slice, apply)])),
+];
+
+/** One pass over every record: what was made since `from` goes, and what is older is counted. */
 export const expirePersonRecords = async (
-  { apply = false, now = new Date() }: { apply?: boolean; now?: Date } = {},
+  { from = null, now = new Date() }: { from?: Date | null; now?: Date } = {},
 ): Promise<PersonRecordReport> => {
   const cutoff = personRecordCutoff(now);
-  const old = { createdAt: { $lt: cutoff } };
-  const steps: Array<[string, () => Promise<number>]> = [
-    ['securityLog', () => expireAuditLogs(old, apply)],
-    ['newAccountAlerts', () => (apply ? removeEpisodesForPurge : countEpisodesForPurge)({ detectedAt: { $lt: cutoff } })],
-    ['stalledConnects', () => expireStalledConnects(cutoff, apply)],
-    ['invitationRequests', () => expireWaitlistRequests(old, apply)],
-    ['needsYouEmails', () => expireNeedsYou(cutoff, apply)],
-    ['needsYouEmailDays', () => expireEmailQuotas({ day: { $lt: cutoff.toISOString().slice(0, 10) } }, apply)],
-    ['readPoints', () => expireReadPoints(cutoff, apply)],
-    ['hookLog', async () => (apply
-      ? (await HookLedgerEvent.deleteMany(old)).deletedCount : HookLedgerEvent.countDocuments(old))],
-    ...AGED_RECORDS.map((record): [string, () => Promise<number>] => [record, () => expireAged(record, cutoff, apply)]),
-  ];
-  const counts: Record<string, number> = {};
-  const failed: string[] = [];
-  for (const [name, step] of steps) {
+  const report: PersonRecordReport = {
+    cutoff, from, deleted: {}, waiting: {}, failed: [],
+  };
+  for (const [name, step] of RECORDS) {
     // Each is its own attempt: one store that is down doesn't hold back the rest.
     try {
       // eslint-disable-next-line no-await-in-loop
-      counts[name] = await step();
+      if (from) report.deleted[name] = await step({ cutoff, from, to: null }, true);
+      // eslint-disable-next-line no-await-in-loop
+      report.waiting[name] = await step({ cutoff, from: null, to: from }, false);
     } catch (error) {
-      failed.push(name);
+      report.failed.push(name);
       console.error('[person-records] %s failed:', name, (error as Error)?.name || 'Error');
     }
   }
-  return { cutoff, applied: apply, counts, failed };
+  return report;
 };
 
 /** Everything here about one person, except an invitation request, which only their email finds. */

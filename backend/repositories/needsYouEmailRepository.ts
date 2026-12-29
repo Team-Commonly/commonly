@@ -244,11 +244,11 @@ export async function expireNeedsYouEmails(filter: NeedsYouExpiry, apply: boolea
   return apply ? needsYouEmailStore().removeManyWhere(filter) : needsYouEmailStore().countMongo(filter);
 }
 
-/** Records made before `cutoff`, a page in `_id` order after `after`: id and attention item only. */
-export async function listNeedsYouEmailsBefore(
-  cutoff: Date, after: unknown, limit: number,
+/** Records made when `createdAt` says, a page in `_id` order after `after`: id and attention item only. */
+export async function listNeedsYouEmailsMade(
+  createdAt: { $lt: Date; $gte?: Date }, after: unknown, limit: number,
 ): Promise<Array<{ _id: unknown; attentionItemId: unknown }>> {
-  const old = { createdAt: { $lt: cutoff } };
+  const old = { createdAt };
   const rows = await needsYouEmailStore().findPageMongo(
     after == null ? old : { $and: [old, { _id: { $gt: after } }] },
     { sort: { _id: 1 }, limit, fields: ['attentionItemId'] },

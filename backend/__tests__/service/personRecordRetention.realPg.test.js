@@ -25,7 +25,7 @@ const { waitlistRequestStore, createWaitlistRequest } = require('../../repositor
 const {
   stalledConnectEpisodeStore, claimStalledConnectEpisode, resolveStalledConnectEpisode,
 } = require('../../repositories/stalledConnectEpisodeRepository');
-const { clearPersonRows, listReadPointsBefore } = require('../../repositories/personRecordRepository');
+const { clearPersonRows, listOldReadPoints } = require('../../repositories/personRecordRepository');
 const { expirePersonRecords } = require('../../services/personRecordRetention');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
@@ -76,9 +76,17 @@ real('records about a person on real PostgreSQL (F850)', () => {
       VALUES ($1, $2, $3, $3), ($1, $4, $3, $3), ($5, $4, $6, $6)`, [pod, person, ago(91), left, id(), ago(5)]);
 
     const expected = { podVisits: 1, mentionEmailWindows: 1, emailSends: 1, toolCalls: 1, readPoints: 1 };
-    expect(await expirePersonRecords({ now: NOW })).toMatchObject({ counts: expected, failed: [] });
+    expect(await expirePersonRecords({ now: NOW })).toMatchObject({ deleted: {}, waiting: expected, failed: [] });
     expect((await q('SELECT 1 FROM pod_visits')).length).toBe(2);
-    expect(await expirePersonRecords({ apply: true, now: NOW })).toMatchObject({ counts: expected, failed: [] });
+    // Made before the start date: counted, and still there. The visit was made 200 days ago.
+    expect(await expirePersonRecords({ from: ago(90.5), now: NOW }))
+      .toMatchObject({ deleted: { podVisits: 0, emailSends: 0, readPoints: 0 }, waiting: expected, failed: [] });
+    expect(await expirePersonRecords({ from: ago(150), now: NOW })).toMatchObject({
+      deleted: { ...expected, podVisits: 0 },
+      waiting: { podVisits: 1, mentionEmailWindows: 0, emailSends: 0, toolCalls: 0, readPoints: 0 },
+      failed: [],
+    });
+    expect(await expirePersonRecords({ from: ago(300), now: NOW })).toMatchObject({ deleted: { podVisits: 1 }, failed: [] });
     expect((await q('SELECT 1 FROM pod_visits')).length).toBe(1);
     expect((await q('SELECT 1 FROM mention_email_state')).length).toBe(2);
     expect(await q('SELECT send_id FROM email_sends')).toEqual([{ send_id: 's2' }]);
@@ -96,7 +104,7 @@ real('records about a person on real PostgreSQL (F850)', () => {
     let after = null;
     for (;;) {
       // eslint-disable-next-line no-await-in-loop
-      const page = await listReadPointsBefore(ago(90), after, 2);
+      const page = await listOldReadPoints({ cutoff: ago(90), from: null, to: null }, after, 2);
       if (!page.length) break;
       seen.push(...page.map((key) => key.podId + key.userId));
       after = page[page.length - 1];
@@ -167,9 +175,9 @@ real('records about a person on real PostgreSQL (F850)', () => {
       tokenIssuedAt: ago(1), tokenSource: null, producer: 'timer', nudgedAt: NOW, status: 'open',
     });
     await resolveStalledConnectEpisode(episode._id, { status: 'resolved', resolvedAt: NOW });
-    const report = await expirePersonRecords({ apply: true, now: new Date(Date.now() + 91 * DAY) });
+    const report = await expirePersonRecords({ from: new Date('2019-01-01T00:00:00Z'), now: new Date(Date.now() + 91 * DAY) });
     expect(report.failed).toEqual([]);
-    expect(report.counts).toMatchObject({
+    expect(report.deleted).toMatchObject({
       securityLog: 1, needsYouEmails: 1, needsYouEmailDays: 1, invitationRequests: 1, stalledConnects: 1,
     });
     for (const [table, store] of [['audit_logs', auditLogStore()], ['needs_you_emails', needsYouEmailStore()],

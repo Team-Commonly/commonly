@@ -98,7 +98,7 @@ export async function claimEmailSlot(
 }
 
 /** One person's day counts, or every count before a day (YYYY-MM-DD). */
-export type QuotaExpiry = { recipientUserId: string } | { day: { $lt: string } };
+export type QuotaExpiry = { recipientUserId: string } | { day: { $lt: string; $gte?: string } };
 
 /**
  * Counts, or with `apply` deletes, the records `filter` matches (F850,

@@ -947,18 +947,19 @@ class SchedulerService {
     );
 
     // F850: records about a person end after 90 days
-    // (services/personRecordRetention.ts). It logs what it would delete until
-    // PERSON_RECORD_RETENTION_APPLY is 'true'.
+    // (services/personRecordRetention.ts). It deletes only what
+    // was made since PERSON_RECORDS_END_FROM, and logs how much older is waiting.
     const personRecordJob: CronJob = cron.schedule(
       '37 4 * * *',
       async () => {
         try {
           // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-          const { expirePersonRecords } = require('./personRecordRetention');
-          const report = await expirePersonRecords({ apply: process.env.PERSON_RECORD_RETENTION_APPLY === 'true' });
-          console.log(`[person-records] ${report.applied ? 'deleted' : 'would delete'} `
-            + `${Object.entries(report.counts).map(([name, n]) => `${name}=${n}`).join(' ')} `
-            + `failed=${report.failed.join(',') || 'none'} cutoff=${report.cutoff.toISOString()}`);
+          const { expirePersonRecords, personRecordsEndFrom } = require('./personRecordRetention');
+          const report = await expirePersonRecords({ from: personRecordsEndFrom() });
+          const list = (counts: Record<string, number>) => (
+            Object.entries(counts).map(([name, n]) => `${name}=${n}`).join(' ') || 'nothing');
+          console.log(`[person-records] deleted ${list(report.deleted)}; older, only counted ${list(report.waiting)}; `
+            + `from=${report.from?.toISOString() || 'not set'} failed=${report.failed.join(',') || 'none'} cutoff=${report.cutoff.toISOString()}`);
         } catch (error) {
           logOutboundFailure('[person-records] pass failed:', error);
         }

@@ -117,7 +117,7 @@ export async function recordAudit(fields: AuditFields): Promise<void> {
 }
 
 /** One person's entries, or every entry older than a date. */
-export type AuditLogExpiry = { userId: string } | { createdAt: { $lt: Date } };
+export type AuditLogExpiry = { userId: string } | { createdAt: { $lt: Date; $gte?: Date } };
 
 /**
  * Counts, or with `apply` deletes, the records `filter` matches (F850,
