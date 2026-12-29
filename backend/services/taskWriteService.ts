@@ -26,7 +26,6 @@ export interface TaskBefore {
   claimedBy?: string | null;
   lapsedFrom?: string | null;
   settledByUserId?: string | null;
-  lastHolderUserId?: string | null;
 }
 
 // How long the writer has to send a wake itself before the job does
@@ -51,7 +50,6 @@ export const oweWake = (
     actor: actor ? { ...actor, userId: actor.userId ? String(actor.userId) : undefined } : null,
     before: before && {
       status: before.status, assignee: before.assignee, claimedBy: before.claimedBy, settledByUserId: before.settledByUserId,
-      lastHolderUserId: before.lastHolderUserId,
     },
     dependentsOnly,
     at,
@@ -129,7 +127,7 @@ export const updateTaskWithRevisionSnapshot = async (
   if (!admitted) await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < REVISION_TRIES; attempt += 1) {
     const current = await Task.findOne(key)
-      .select('updatedAt claimedBy lapsedFrom assignee status settledByUserId lastHolderUserId').lean() as TaskBefore | null;
+      .select('updatedAt claimedBy lapsedFrom assignee status settledByUserId').lean() as TaskBefore | null;
     if (!current) return null;
     const at = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
     const change = typeof update === 'function' ? update(current, at) : update;
