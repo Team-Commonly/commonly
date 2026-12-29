@@ -1136,7 +1136,7 @@ const V2ActivityPage: React.FC = () => {
     .filter((item) => podId === 'all' || item.podId === podId)
     .filter((item) => !visibleQueue.some((open) => open.id === item.id)), [podId, visibleQueue, settledQueueDecisions]);
 
-  const openPod = (targetPodId: string | null, messageId?: number | string) => {
+  const openPod = (targetPodId: string | null, messageId?: number | string, askId?: string) => {
     if (!targetPodId) return;
     try {
       const active = document.activeElement?.closest<HTMLElement>('[data-activity-item-id]');
@@ -1164,7 +1164,7 @@ const V2ActivityPage: React.FC = () => {
     const target = messageId === undefined || messageId === null || messageId === ''
       ? ''
       : `#message-${String(messageId)}`;
-    navigate(`/v2/pods/${targetPodId}${target}`);
+    navigate(`/v2/pods/${targetPodId}${askId ? `?ask=${encodeURIComponent(askId)}` : target}`);
   };
 
 
@@ -1448,6 +1448,16 @@ const V2ActivityPage: React.FC = () => {
         disabled: acknowledgingAttentionId === item.id,
       }, openAct(item)];
     }
+    // A request to the person's own agent: its key opens it, so handling it without asking sits here.
+    if (item.sourceType === 'owner_ask') {
+      return [{
+        key: 'handled',
+        label: acknowledgingAttentionId === item.id ? t('activity.handoff.working') : t('activity.handoff.markHandled'),
+        glyph: <ActGlyph name="handled" />,
+        onSelect: () => { void markHandoffHandled(item); },
+        disabled: acknowledgingAttentionId === item.id,
+      }, openAct(item)];
+    }
     if (item.kind === 'handoff' || item.kind === 'blocked') return [openAct(item)];
     return [];
   };
@@ -1472,6 +1482,13 @@ const V2ActivityPage: React.FC = () => {
       return (
         <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => setReplyOpenIds((current) => new Set(current).add(item.id))}>
           {t('activity.reply.open')}
+        </button>
+      );
+    }
+    if (item.sourceType === 'owner_ask') {
+      return (
+        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => openPod(item.podId, undefined, item.id)} disabled={!item.podId}>
+          {t('podChat.ownerAsk.button')}
         </button>
       );
     }

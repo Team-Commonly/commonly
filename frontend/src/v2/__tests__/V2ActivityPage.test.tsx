@@ -1657,6 +1657,27 @@ describe('V2ActivityPage', () => {
     expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument();
   });
 
+  test("a request for the person's own agent opens as a draft in its pod, and can still be marked handled", async () => {
+    const items = [{
+      id: 'ask-1', attentionItemId: 'attention-ask-1', kind: 'handoff', sourceType: 'owner_ask',
+      title: 'Ben asked Nova', detail: 'Summarize the launch notes.',
+      podId: 'pod-1', podName: 'Launch pod', messageId: '70', createdAt: '2026-12-28T11:00:00.000Z',
+    }];
+    mockGet.mockImplementation((url: string) => Promise.resolve({
+      data: url === '/api/activity/decision-queue'
+        ? { items, count: 1, countsByPod: { 'pod-1': 1 }, countsByKind: { handoff: 1 }, composePodId: 'pod-1' }
+        : { ...recap, needsYou: [] },
+    }));
+    mockPost.mockResolvedValue({ data: { success: true } });
+    renderPage();
+
+    const row = (await screen.findByText('Ben asked Nova')).closest('article') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Mark handled' }));
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/activity/attention-ask-1/acknowledge', {}, expect.anything()));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask it yourself' }));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/v2/pods/pod-1?ask=ask-1');
+  });
+
   test('keeps a failed handoff acknowledgement and retry beside its row', async () => {
     const handoffQueue = {
       items: [{
