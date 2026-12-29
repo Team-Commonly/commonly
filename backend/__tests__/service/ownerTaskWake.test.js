@@ -331,16 +331,16 @@ describe("someone else's words", () => {
     expect(started(await poll())).toHaveLength(0);
   });
 
-  it('starts nothing when a teammate presses Start and an earlier claim runs out', async () => {
+  it('starts nothing when a teammate presses Start, which takes the earlier claim off', async () => {
     const task = await create(as(ana));
     await claim(task);
     await listen();
     await edit(asSeat(novaToken), task, { status: 'blocked' });
     await clear();
     await edit(as(ben), task, { status: 'claimed' });
-    await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000) } });
-    await KernelWorkSweepService.rescueLapsed(new Date());
-    expect((await stored(task)).rescueDeferrals).toBe(1);
+    expect(await stored(task)).toMatchObject({ status: 'claimed', claimedBy: null, claimExpiresAt: null });
+    await KernelWorkSweepService.rescueLapsed(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    expect((await stored(task)).status).toBe('claimed');
     expect(started(await poll())).toHaveLength(0);
   });
 

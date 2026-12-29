@@ -52,6 +52,8 @@ const { BOARD_ACTOR } = require('./recordService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { recordTaskTransition } = require('./taskRecordService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+const { assigneeNamesSeat, isAssignedTo } = require('./taskAssigneeService');
+// eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { logOutboundFailure } = require('../utils/safeErrorLog');
 
 const KERNEL_ACTOR = 'kernel-sweep';
@@ -105,6 +107,7 @@ interface TaskRow {
   claimedBy?: string | null;
   claimedByUserId?: string | null;
   authorship?: TaskAuthorship;
+  lastHolderUserId?: string | null;
   rescueDeferrals?: number;
   lapsedFrom?: string | null;
 }
@@ -173,6 +176,24 @@ const resolveHolder = async (
   }
 };
 
+/**
+ * Whether the row keeps its assignee when its holder's time runs out (F841).
+ * Somebody else's assignment stands: only the holder was late. The holder's own
+ * is cleared, or the row returns to the lane of the seat that died holding it,
+ * where no other seat's assignee-scoped fetch will ever see it (#1023). So is
+ * one that can't be told apart from the holder's: a deleted account, or a claim
+ * older than `lastHolderUserId` that is keyed by a name.
+ */
+const keepsAssignee = async (t: TaskRow): Promise<boolean> => {
+  const holderId = t.lastHolderUserId || t.claimedBy;
+  if (!t.assignee || !holderId || !/^[0-9a-f]{24}$/i.test(holderId)) return false;
+  const holder = await User.findById(holderId).select('username botMetadata').lean();
+  if (!holder || assigneeNamesSeat({ agentName: holder.username }, t.assignee)) return false;
+  return !await isAssignedTo(String(t.podId), t.assignee, {
+    agentName: holder.botMetadata?.agentName, instanceId: holder.botMetadata?.instanceId, username: holder.username,
+  });
+};
+
 class KernelWorkSweepService {
   /**
    * The lapsed-lease predicate, matching the claim CAS's two expiry branches
@@ -193,18 +214,15 @@ class KernelWorkSweepService {
   }
 
   /**
-   * Rescue every lapsed lease back to `pending`, one CAS per task.
-   *
-   * Clearing the assignee is NOT optional (@pod-architect, #1023): status
-   * alone returns the task to the lane of the seat that died holding it,
-   * where no other seat's assignee-scoped fetch will ever see it.
+   * Rescue every lapsed lease back to `pending`, one CAS per task. The holder's
+   * own assignment goes with it, somebody else's stays (`keepsAssignee`).
    */
   static async rescueLapsed(now: Date): Promise<{ rescued: TaskRow[]; deferred: TaskRow[] }> {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { notifyLeaseWarning } = require('./taskEventService');
 
     const candidates = await Task.find({ $or: KernelWorkSweepService.lapsedConditions(now) })
-      .select('_id podId taskId title status assignee claimedBy claimedByUserId rescueDeferrals authorship.lapsedBy')
+      .select('_id podId taskId title status assignee claimedBy claimedByUserId lastHolderUserId rescueDeferrals authorship.lapsedBy')
       .lean() as TaskRow[];
 
     const rescued: TaskRow[] = [];
@@ -262,27 +280,37 @@ class KernelWorkSweepService {
       const why = holder && LIVE_STATES.has(holder.state)
         ? ` after ${MAX_RESCUE_DEFERRALS} deferrals`
         : '';
+      let keep: boolean;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        keep = await keepsAssignee(t);
+      } catch (err) {
+        // Guessing would drop somebody's assignment. The next pass asks again.
+        console.warn(`[kernel-sweep] assignee check failed for ${t.taskId}:`, (err as Error).message);
+        continue;
+      }
       // eslint-disable-next-line no-await-in-loop
       const won = await Task.findOneAndUpdate(
         // The lapsed predicate travels INTO the filter: if the holder renewed
         // after our find, no branch matches and this is a no-op. The server
         // arbitrates, not our snapshot.
-        { _id: t._id, $or: KernelWorkSweepService.lapsedConditions(now) },
+        // So does the assignee we decided on: one set since is not cleared, and
+        // the next pass reads the row again.
+        { _id: t._id, assignee: t.assignee ?? null, $or: KernelWorkSweepService.lapsedConditions(now) },
         {
           $set: {
             status: 'pending',
-            assignee: null,
+            ...(keep ? {} : { assignee: null }),
             claimedBy: null,
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
             claimedOverDep: null,
             rescueDeferrals: 0,
-            // #1080 part 3: provenance always. The three fields that named the
-            // owner are all cleared on the next four lines, which is what makes
-            // the row findable again AND what made two reviewers hand-warn the
-            // room that a finished PR was being re-advertised as unclaimed.
-            // This field is the record that survives the clearing.
+            // #1080 part 3: provenance always. The fields that named the holder
+            // are cleared here, which made two reviewers hand-warn the room that
+            // a finished PR was being re-advertised as unclaimed. This field is
+            // the record that survives the clearing.
             lapsedFrom: provenance,
             // Which account's claim it was, for the owner's record of the task
             // (taskAuthorship.ts). `lapsedFrom` is a label.

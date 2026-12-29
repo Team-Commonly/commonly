@@ -255,7 +255,10 @@ describe('POST /complete refuses a peer\'s live lease', () => {
     // exists", a dead claimant's row would be stuck forever. It keys on an
     // UNEXPIRED lease, so a lapsed row is writable — and claimable, by the same
     // predicate the CAS uses.
+    // F841: the caller is linked to the row; one that isn't claims it first
+    // (tasks.who-holds.test.js).
     await leasedByPeer({
+      createdByUserId: 'me-seat',
       claimedAt: new Date(Date.now() - 90 * MIN),
       claimExpiresAt: new Date(Date.now() - 60 * MIN),
     });
@@ -263,7 +266,10 @@ describe('POST /complete refuses a peer\'s live lease', () => {
     const res = await complete('me-seat');
 
     expect(res.status).toBe(200);
-    expect((await Task.findOne({ taskId: 'TASK-001' }).lean()).status).toBe('done');
+    const row = await Task.findOne({ taskId: 'TASK-001' }).lean();
+    expect(row.status).toBe('done');
+    // A creator closes over a live claim too, and that note says so.
+    expect(row.updates[0].text).toBe('Completed by tester');
   });
 
   it('a legacy claim with no expiry is live, and reports a real instant', async () => {
@@ -283,16 +289,18 @@ describe('POST /complete refuses a peer\'s live lease', () => {
 
   it('a legacy claim older than one lease is not live', async () => {
     await leasedByPeer({
+      createdByUserId: 'me-seat',
       claimedAt: new Date(Date.now() - 90 * MIN),
       claimExpiresAt: null,
     });
 
     expect((await complete('me-seat')).status).toBe(200);
+    expect((await Task.findOne({ taskId: 'TASK-001' }).lean()).updates[0].text).toBe('Completed by tester');
   });
 
   it('an unclaimed pending row is unaffected', async () => {
     await leasedByPeer({
-      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null,
+      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null, createdByUserId: 'me-seat',
     });
 
     expect((await complete('me-seat')).status).toBe(200);
@@ -526,8 +534,9 @@ describe('the write filter closes a claim race after the advisory read', () => {
   };
 
   it.each(['complete', 'patch'])('refuses a %s when a peer claims between read and write', async (operation) => {
+    // The caller held it last, so it may finish it until somebody takes it.
     await leasedByPeer({
-      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null,
+      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null, lastHolderUserId: 'me-seat',
     });
     const spy = claimDuringWrite();
     try {
@@ -561,7 +570,7 @@ describe('the refusal performs no side effect, which is how it composes with #17
 
   it('an allowed completion still closes them', async () => {
     await leasedByPeer({
-      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null,
+      status: 'pending', claimedBy: null, claimedAt: null, claimExpiresAt: null, createdByUserId: 'me-seat',
     });
 
     expect((await complete('me-seat')).status).toBe(200);
