@@ -602,6 +602,25 @@ test('C3: after both let go, the first may claim it again and finish it at once'
   assert.deepEqual(round(false), ['C3']);
 });
 
+test('C2, C3: what the first finishes in a later round says nothing about who claimed last', () => {
+  const later = (maker) => rules(write((w) => {
+    claimed(w, maker);
+    w.add([2, 1], 'claim', 'a0', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.1, end: 8.8 });
+    w.add([2, 1], 'release', maker, { task: 't1' }, OK, { start: 8.3, end: 8.6 });
+    w.add([2, 1], 'claim', 'a1', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.2, end: 8.7 });
+    w.board([2, 1], [row('claimed', 'a1', 31)]);
+    w.add([3, 2], 'release', 'a1', { task: 't1' }, OK);
+    w.board([3, 2], [row('open')]);
+    w.add([4, 3], 'claim', 'a0', { task: 't1' }, { ok: true, until: 33 * M, claimedAt: 3 * M });
+    w.board([4, 3], [row('claimed', 'a0', 33)]);
+    w.add([5, 4], 'complete', 'a0', { task: 't1' }, OK);
+    w.board([5, 4], [row('done', null, 0, 'a0')]);
+    w.end([6, 5]);
+  }));
+  assert.deepEqual(later('a0'), []);
+  assert.deepEqual(later('a2'), []);
+});
+
 test('C4: a finish that got no answer counts only if it can have landed when the board showed it', () => {
   const rounds = (first) => rules(write((w) => {
     claimed(w);
