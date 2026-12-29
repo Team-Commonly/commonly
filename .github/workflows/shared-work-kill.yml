@@ -24,7 +24,7 @@ on:
         description: 'Only actions whose name contains this'
         default: ''
       kills:
-        description: 'Random mode: how many kills must land'
+        description: 'Random mode: how many kills must come after something was saved'
         default: '300'
       seed:
         description: 'Random mode: the same seed draws the same kills'
@@ -53,15 +53,16 @@ jobs:
     name: ${{ matrix.mode }} (${{ matrix.shard }} of 4)
     needs: unit
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Room for a full random part in which few kills count.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       # The runners are shared with everyone's pull requests.
       max-parallel: 4
       matrix:
-        # A change to the test runs every mode with the full numbers: every gap three
-        # times, and 300 random kills under load, shared by the four parts. A random
-        # part is expected to take about 50 minutes.
+        # A pull request that changes the test runs every mode with small numbers: every
+        # gap once, 40 random kills, all planted faults. The full numbers are the defaults
+        # of a manual start, one mode at a time. A full random part takes about 50 minutes.
         mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","faults","random"]') }}
         shard: [1, 2, 3, 4]
     steps:
@@ -85,9 +86,9 @@ jobs:
       - name: Run
         env:
           MODE: ${{ matrix.mode }}
-          REPEATS: ${{ inputs.repeats || '3' }}
+          REPEATS: ${{ inputs.repeats || '1' }}
           ONLY: ${{ inputs.only || '' }}
-          KILLS: ${{ inputs.kills || '300' }}
+          KILLS: ${{ inputs.kills || '40' }}
           SEED: ${{ inputs.seed || '1' }}
           MONGO_URI: mongodb://127.0.0.1:27017/commonly?replicaSet=rs0
           PG_HOST: 127.0.0.1
