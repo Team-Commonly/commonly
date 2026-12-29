@@ -10,7 +10,7 @@ const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentMessageService = require('./agentMessageService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { emitTaskUpdated } = require('./taskEventService');
+const { emitTaskUpdated, wakeDependents } = require('./taskEventService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { recordTaskTransition } = require('./taskRecordService');
 
@@ -84,23 +84,34 @@ export const buildGithubGigCard = (eventType: string, payload: any, location: No
 
 export const completeTaskForMergedPull = async (podId: string, href: string): Promise<void> => {
   const at = new Date();
+  const closed: Array<Record<string, unknown>> = [];
   // Every open task linked to the PR gets its own merge record: initiative
   // status requires one per done task (initiativeStatus.ts). One atomic update
   // per task, so each emits its own board event and a retry finishes the rest.
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const task = await Task.findOneAndUpdate(
-      { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
-      { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
-        text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
-      } } },
-      { returnDocument: 'after' },
-    );
-    if (!task) return;
-    recordTaskTransition({ podId, task, from: null, to: 'done', at });
-    // eslint-disable-next-line no-await-in-loop
-    await onTaskClosed(task);
-    emitTaskUpdated(podId, task, 'updated');
+  try {
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      const task = await Task.findOneAndUpdate(
+        { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
+        { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
+          text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
+        } } },
+        { returnDocument: 'after' },
+      );
+      if (!task) return;
+      closed.push(task as unknown as Record<string, unknown>);
+      recordTaskTransition({ podId, task, from: null, to: 'done', at });
+      // eslint-disable-next-line no-await-in-loop
+      await onTaskClosed(task);
+      emitTaskUpdated(podId, task, 'updated');
+    }
+  } finally {
+    // F822: wake whoever waited on these. A second delivery of the merge finds
+    // nothing open to close, so it wakes nobody. After the loop, so a row this
+    // same pull request also closed isn't announced as ready to start; and in
+    // `finally`, because a retry would not close, or announce, these again.
+    // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
+    for (const task of closed) await wakeDependents(podId, task);
   }
 };
 

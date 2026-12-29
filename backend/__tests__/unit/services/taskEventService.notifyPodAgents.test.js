@@ -31,6 +31,7 @@ jest.mock('../../../models/User', () => ({
 const mockTaskUpdateOne = jest.fn();
 jest.mock('../../../models/Task', () => ({
   updateOne: (...args) => mockTaskUpdateOne(...args),
+  updateMany: jest.fn().mockResolvedValue({}),
   aggregate: jest.fn().mockResolvedValue([]),
   find: jest.fn(),
   exists: jest.fn(),
@@ -702,5 +703,6 @@ describe('board wakes name their pod', () => {
     AgentEvent.findOneAndUpdate.mockResolvedValueOnce(null);
     await notifyLeaseWarning(POD_ID, { agentName: 'scout', instanceId: 'default', label: 'scout' }, { taskId: 'TASK-042', title: 't' }, 0, 2);
     expectBoardLine(AgentEventService.enqueue.mock.calls[0][0].payload.content);
+    expect(AgentEventService.enqueue.mock.calls[0][0].payload.content).toContain('claim it with ignoreDependency:true');
   });
 });
