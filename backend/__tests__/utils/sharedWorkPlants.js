@@ -289,7 +289,19 @@ const PLANTS = {
         }
       }
     }
-    const outcomes = await Promise.all(installs.map(`, 0]],
+    const outcomes = await Promise.all(installs.map(`, 0],
+    // Nobody waits for these wakes, so two of them would count at the same moment, and both go out.
+    [WAKES, 'export async function notifyPodAgents(', `export async function notifyPodAgents(...args: any[]): Promise<any> {
+  const now = notifyPodAgentsNow as any;
+  if (!${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')}) return now(...args);
+  const before = (global as any).sharedWorkLine;
+  let next: any;
+  (global as any).sharedWorkLine = new Promise((resolve) => { next = resolve; });
+  await before;
+  try { return await now(...args); } finally { next(); }
+}
+
+async function notifyPodAgentsNow(`]],
   },
   tellMakerTwice: {
     says: 'the agent that made a task is told twice',
