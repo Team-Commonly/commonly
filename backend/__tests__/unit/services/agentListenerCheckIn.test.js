@@ -25,7 +25,10 @@ describe('recordListenerCheckIn', () => {
 
     expect(User.updateOne).toHaveBeenCalledWith(
       { _id: 'agent-1', 'agentRuntimeTokens.tokenHash': 'hash-1' },
-      { $set: { 'agentRuntimeTokens.$.lastListenedAt': new Date('2026-10-31T12:00:00.000Z') } },
+      {
+        $set: { 'agentRuntimeTokens.$.lastListenedAt': new Date('2026-10-31T12:00:00.000Z') },
+        $unset: { 'botMetadata.listenBlocked': '', 'botMetadata.harnessMissing': '' },
+      },
     );
   });
 
@@ -46,6 +49,17 @@ describe('recordListenerCheckIn', () => {
     expect(AgentInstallation.updateMany).toHaveBeenCalledWith(
       { 'runtimeTokens.tokenHash': 'hash-1' },
       { $set: { 'runtimeTokens.$.lastListenedAt': new Date('2026-10-31T12:00:00.000Z') } },
+    );
+  });
+
+  it('clears the stop reasons of an agent whose key is only on the installation (F840)', async () => {
+    User.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
+    recordListenerCheckIn('agent-1', 'hash-1');
+    await Promise.resolve(); await Promise.resolve();
+
+    expect(User.updateOne).toHaveBeenLastCalledWith(
+      { _id: 'agent-1' },
+      { $unset: { 'botMetadata.listenBlocked': '', 'botMetadata.harnessMissing': '' } },
     );
   });
 

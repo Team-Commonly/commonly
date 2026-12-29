@@ -78,6 +78,8 @@ The backend writes `seat-registered` itself; the browser cannot post it (the rou
 
 `daemon setup --code` (F693) is a second CLI write without a key, but it isn't a `byo_telemetry` row: it reports setup stages against a code the page minted, in the Postgres tables `daemon_setup_codes` and `daemon_setup_reports` (`backend/repositories/daemonSetupCodeRepository.ts`), and the page reads them back. See [`daemon-setup.md`](../cli/daemon-setup.md#telling-the-page-how-far-setup-got-f693).
 
+`agent run --connect` (F840) is a third, and not a `byo_telemetry` row either: it reports that the pasted line started, and why it stopped before first contact, in the Postgres table `agent_run_reports`, kept 90 days. See [`connect-code.md`](../agents/connect-code.md#what-the-line-reports-f840).
+
 Read back `step`, `userId` and `at` (server time). The field is `at`, not `createdAt`; a count on `createdAt` sees nothing. Rows from the browser have a Mongo-generated `_id`.
 
 Before TASK-483, the client never emitted `page-viewed` or `seat-created`.

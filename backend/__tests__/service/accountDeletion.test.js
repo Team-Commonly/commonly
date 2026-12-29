@@ -95,6 +95,7 @@ describe('Self-serve account deletion', () => {
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
       // A person's turn usage rows go with their account.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0049_agent_turn_usage.sql'), 'utf8'));
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0050_agent_run_reports.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
@@ -236,6 +237,71 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await reviews.getReview('agent-b')).toMatchObject({ reviewBy: '2099-02-02', setBy: null });
     await mockPg.query('DELETE FROM agent_reviews');
+  });
+
+  it('clears why their agents stopped on both delete paths, and leaves another owner\'s (F840)', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const agent = async (name, fields) => {
+      const row = await User.create({ username: name, email: `${name}@example.test`, password, isBot: true, botType: 'agent' });
+      await User.updateOne({ _id: row._id }, { $set: {
+        'botMetadata.agentName': name,
+        'botMetadata.listenBlocked': { reason: 'node-too-old', harness: null, at: new Date() },
+        'botMetadata.harnessMissing': { harness: 'claude', at: new Date() },
+        ...fields,
+      } });
+      return row._id;
+    };
+    const installs = (agentName, installedBy) => AgentInstallation.create({
+      agentName, instanceId: 'default', podId: new (require('mongoose').Types.ObjectId)(), installedBy, version: '1.0.0', status: 'active',
+    });
+    const reasons = async (id) => {
+      const row = await User.findById(id).lean();
+      return [row.botMetadata.listenBlocked, row.botMetadata.harnessMissing].filter(Boolean).length;
+    };
+    const owned = await agent('stop-owned', { 'botMetadata.ownerUserId': String(user._id) });
+    const installed = await agent('stop-installed', {});
+    await installs('stop-installed', user._id);
+    const handedOver = await agent('stop-handed', { 'botMetadata.ownerUserId': String(other._id) });
+    await installs('stop-handed', user._id);
+    // Nobody is on record as its owner, and someone else still has it placed.
+    const shared = await agent('stop-shared', {});
+    await installs('stop-shared', user._id);
+    await installs('stop-shared', other._id);
+
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await reasons(owned)).toBe(0);
+    expect(await reasons(installed)).toBe(0);
+    expect(await reasons(handedOver)).toBe(2);
+    expect(await reasons(shared)).toBe(2);
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await reasons(handedOver)).toBe(0);
+    expect(await reasons(shared)).toBe(0);
+  });
+
+  it('deletes what the person\'s connect lines reported on both delete paths, and nobody else\'s (F840)', async () => {
+    const reports = require('../../services/agentRunReportService');
+    const user = await makeUser();
+    const other = await makeUser();
+    const report = async (owner, letter) => {
+      const code = `cmc_${letter.repeat(22)}`;
+      await reports.rememberRunCode({ code, agentUserId: `agent-${letter}`, ownerUserId: owner._id });
+      await reports.recordRunReport(code, { stage: 'started', at: new Date() });
+    };
+    await report(user, 'a');
+    await report(other, 'b');
+    const owners = async () => Promise.all(['agent_run_codes', 'agent_run_reports'].map(async (table) => (
+      (await mockPg.query(`SELECT owner_user_id FROM ${table}`)).rows.map((row) => row.owner_user_id))));
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await owners()).toEqual([[String(other._id)], [String(other._id)]]);
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await owners()).toEqual([[], []]);
   });
 
   it('takes the person\'s ids off record lines on both delete paths, and nobody else\'s (F265)', async () => {

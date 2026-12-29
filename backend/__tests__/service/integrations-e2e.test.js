@@ -95,6 +95,8 @@ describe('Integrations E2E Tests', () => {
       username: 'integrationadmin',
       email: 'integrationadmin@test.com',
       password: 'password123',
+      // Only an admin holds a key for commonly-bot.
+      role: 'admin',
       // commonly-bot is a cloud (internal) agent — entitle the installer so the
       // hosted-agent gate passes.
       entitlements: { cloudAgents: true },

@@ -59,7 +59,8 @@ const beforeExit = (start) => {
 describe('agent run wires each early exit to its report (F571)', () => {
   test('a refused token at first run sends run-stopped token-refused, after the terminal line', () => {
     const block = beforeExit('record = await bootstrapAgentRecordFromEnv(');
-    expect(block).toMatch(/if \(err\.code === TOKEN_REFUSED_CODE\) \{\s*await reportRunStopped\(\{ agentName: agentArg, reason: 'token-refused' \}\);/);
+    // A connect line's own first call reports by its code instead (F840).
+    expect(block).toMatch(/if \(err\.code === TOKEN_REFUSED_CODE && !firstCallFailed\) \{\s*await reportRunStopped\(\{ agentName: agentArg, reason: 'token-refused' \}\);/);
     expect(block.indexOf('console.error(')).toBeLessThan(block.indexOf('reportRunStopped'));
   });
 

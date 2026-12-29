@@ -546,6 +546,59 @@ DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
 Rolling forward again re-applies 0031 from scratch. Codes and reports are
 lost.
 
+## Postgres-only tables: connect line codes and reports (0050)
+
+`0050_agent_run_reports.sql` adds two tables for what `agent run --connect`
+reports (F840, [connect-code.md](../agents/connect-code.md#what-the-line-reports-f840)).
+New state, so no Mongo model and no store mode (ADR-034 D4).
+
+- `agent_run_codes`: `code_hash` (the primary key), `agent_user_id`,
+  `owner_user_id`, `created_at`. Indexes: `(created_at)` and `(owner_user_id)`.
+- `agent_run_reports`: `id` (`BIGSERIAL`), `code_hash`, `agent_user_id`,
+  `owner_user_id`, `stage`, `reason`, `platform`, `node_major`, `at`. Indexes:
+  `(code_hash, at, id)`, `(owner_user_id, at DESC)` and `(at)`.
+
+No foreign key: each table is swept of rows past 90 days by its own age, in the
+03:00 UTC retention job. Only `repositories/agentRunReportRepository.ts` reads
+and writes them. With no PostgreSQL, the mint and the page carry on without
+them and a report answers 204 and writes nothing. `0050` merges after `0049`.
+
+**Rollback across 0050.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. Before rolling back, run:
+
+```sql
+DROP TABLE IF EXISTS agent_run_reports;
+DROP TABLE IF EXISTS agent_run_codes;
+DELETE FROM schema_migrations WHERE version = '0050_agent_run_reports.sql';
+```
+
+Rolling forward again re-applies 0050 from scratch. Codes and reports are lost.
+
+## Tombstones for records about a person (0051)
+
+`0051_person_record_tombstones.sql` lets rows leave five dual-store tables
+(`audit_logs`, `needs_you_emails`, `needs_you_email_quotas`,
+`waitlist_requests`, `stalled_connect_episodes`) after 90 days or with the
+account (F850, `services/personRecordRetention.ts`). Each gains `pg_deleted` and
+`deleted_at`, and a partial index on `deleted_at`. Payload columns that were
+`NOT NULL` become nullable, and a `CHECK` keeps them set on every live row.
+`0051` merges after `0050`.
+
+**Rollback across 0051.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. The added columns can stay, but the older
+image doesn't know that a row with `pg_deleted` is gone. Before rolling back, run:
+
+```sql
+DELETE FROM audit_logs WHERE pg_deleted;
+DELETE FROM needs_you_emails WHERE pg_deleted;
+DELETE FROM needs_you_email_quotas WHERE pg_deleted;
+DELETE FROM waitlist_requests WHERE pg_deleted;
+DELETE FROM stalled_connect_episodes WHERE pg_deleted;
+DELETE FROM schema_migrations WHERE version = '0051_person_record_tombstones.sql';
+```
+
+Rolling forward again re-applies 0051, which changes nothing that is already there.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

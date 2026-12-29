@@ -1,4 +1,5 @@
 import { boundAgentRun } from '../services/agentRunLimits';
+import { RUN_ERROR_CODES, runErrorCode, type RunErrorCode } from '../services/agentRunErrorCode';
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 
 /**
@@ -142,6 +143,8 @@ interface IAgentRun extends Document {
   startedAt: Date;
   completedAt?: Date;
   errorKind?: AgentRunErrorKind;
+  /** F853: why it failed, in one short code that outlives errorMessage. Failed runs only. */
+  errorCode?: RunErrorCode;
   errorMessage?: string;
   contentRedactedAt?: Date;
   createdAt: Date;
@@ -221,6 +224,7 @@ const AgentRunSchema = new Schema<IAgentRun>(
       enum: ['turn_cap', 'token_cap', 'timeout', 'tool_error', 'llm_error', 'guardrail_blocked', 'config', 'spend_cap',
         'spend_cap_check_failed', 'unknown'],
     },
+    errorCode: { type: String, enum: RUN_ERROR_CODES },
     errorMessage: { type: String },
     // Set when the content window unset this run's text and tool args/results
     // (services/agentRunContentWindow.ts).
@@ -233,6 +237,9 @@ const AgentRunSchema = new Schema<IAgentRun>(
 AgentRunSchema.pre('validate', function capTrace() {
   const bounded = boundAgentRun(this.toObject());
   this.set(bounded);
+  // F853: every failed run says why, whichever path failed it. The model-call
+  // path sets its own first, because it sees more than errorMessage keeps.
+  if (this.status === 'failed' && !this.errorCode) this.errorCode = runErrorCode(this.errorKind, this.errorMessage);
 });
 
 AgentRunSchema.index({ podId: 1, agentName: 1, instanceId: 1, startedAt: -1 });

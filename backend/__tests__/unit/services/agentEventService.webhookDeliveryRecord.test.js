@@ -22,7 +22,12 @@ jest.mock('../../../services/agentDigestFoldService', () => ({
   settleFoldedDigest: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('../../../services/starterTaskService', () => ({
+  completeConnectAgentStarterTask: jest.fn().mockResolvedValue(undefined),
+}));
+
 const AgentEvent = require('../../../models/AgentEvent');
+const { completeConnectAgentStarterTask } = require('../../../services/starterTaskService');
 const { postToPublicAddress } = require('../../../services/outboundUrlGuard');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentEventService = require('../../../services/agentEventService');
@@ -62,6 +67,20 @@ describe('webhook delivery outcome', () => {
     expect(Object.keys(update.$set).sort()).toEqual(['webhookDelivery.lastAttemptAt', 'webhookDelivery.lastOkAt']);
   });
 
+  // F840: it never listens, and its URL can be set after its key's first use.
+  test('the first answer closes the "Connect your first agent" card; a failure or a later answer does not', async () => {
+    postToPublicAddress.mockResolvedValue({ ok: false, status: 502, text: '' });
+    await AgentEventService.deliverEventViaWebhook({ ...installation, podId: 'pod_1' }, event);
+    expect(completeConnectAgentStarterTask).not.toHaveBeenCalled();
+    postToPublicAddress.mockResolvedValue({ ok: true, status: 200, text: '{}' });
+    await AgentEventService.deliverEventViaWebhook({ ...installation, podId: 'pod_1' }, event);
+    expect(completeConnectAgentStarterTask).toHaveBeenCalledWith({ podIds: ['pod_1'], agentLabel: 'echo-agent' });
+    await AgentEventService.deliverEventViaWebhook(
+      { ...installation, podId: 'pod_1', webhookDelivery: { lastOkAt: new Date() } }, event,
+    );
+    expect(completeConnectAgentStarterTask).toHaveBeenCalledTimes(1);
+  });
+
   test('a non-2xx answer is a failure with its HTTP status', async () => {
     postToPublicAddress.mockResolvedValue({ ok: false, status: 502, text: '' });
     await AgentEventService.deliverEventViaWebhook(installation, event);
@@ -96,6 +115,7 @@ describe('webhook delivery outcome', () => {
     postToPublicAddress.mockRejectedValueOnce(tooLarge(200));
     await AgentEventService.deliverEventViaWebhook(installation, event);
     expect(sets()[0].update.$set['webhookDelivery.lastOkAt']).toBeInstanceOf(Date);
+    expect(completeConnectAgentStarterTask).toHaveBeenCalledTimes(1);
     AgentInstallation.updateOne.mockClear();
     postToPublicAddress.mockRejectedValueOnce(tooLarge(500));
     await AgentEventService.deliverEventViaWebhook(installation, event);

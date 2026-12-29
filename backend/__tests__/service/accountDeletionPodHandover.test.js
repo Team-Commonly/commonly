@@ -32,6 +32,11 @@ jest.mock('../../repositories/personRecordRepository', () => ({
   ...jest.requireActual('../../repositories/personRecordRepository'),
   clearPersonRows: jest.fn().mockResolvedValue(undefined),
 }));
+// Nor F840's two connect-line tables.
+jest.mock('../../repositories/agentRunReportRepository', () => ({
+  ...jest.requireActual('../../repositories/agentRunReportRepository'),
+  removeForOwner: jest.fn().mockResolvedValue(undefined),
+}));
 // The turn usage delete needs agent_turn_usage, which isn't there either.
 jest.mock('../../repositories/agentTurnUsageRepository', () => ({
   ...jest.requireActual('../../repositories/agentTurnUsageRepository'),

@@ -885,6 +885,31 @@ router.post('/connect-code', connectCodeIpRateLimit, async (req: any, res: any) 
   }
 });
 
+// F840: the connect page's line says it started, and why it stopped, before it
+// has a key. Fixed values only, against the code in the line. It answers 204
+// to everything, before the lookup and the write, so neither the answer nor
+// its timing says whether a code exists, whose it is or which agent it's for.
+const runReportIpRateLimit = rateLimit({
+  store: new SharedRateLimitStore({ name: 'agents-runtime-run-report' }),
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) => cloudflareIpRateLimitKeyGenerator(req),
+  handler: (_req: any, res: any) => res.status(429).json({ code: 'rate_limited' }),
+});
+router.post('/run-report', runReportIpRateLimit, async (req: any, res: any) => {
+  res.status(204).end();
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { normalizeRunReport, recordRunReport } = require('../services/agentRunReportService');
+    const parsed = normalizeRunReport(req.body);
+    if (parsed) await recordRunReport(parsed.code, parsed.report);
+  } catch (error) {
+    console.warn('[run-report] write failed:', (error as Error)?.message);
+  }
+});
+
 router.patch('/configuration', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   try {
     return await patchAgentRuntimeConfiguration(req, res);

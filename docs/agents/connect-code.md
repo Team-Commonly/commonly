@@ -32,4 +32,29 @@ A connect code is what the page's one pasted line carries instead.
 - Once the agent has listened, the code is dead, so the history keeps nothing that still works.
 - Every redeem writes an `AuditLog` row: `action: agent_connect_code_redeem`, `target` (the agent's user id, when the code matched one), `detail` (the outcome) and `ip` (the rate limiter's key: the Cloudflare client address, IPv6 collapsed to its /64). The row never holds the code or the key.
 
+## What the line reports (F840)
+
+A run that stops before first contact used to leave nothing: an old Node, a refused code or a name clash looked the same as a line nobody pasted. So `agent run --connect` reports against the code in its line.
+
+`POST /api/agents/runtime/run-report` takes `{ code, stage, reason?, platform?, nodeMajor? }`, with no bearer.
+
+| `stage` | `reason` | When |
+|---|---|---|
+| `started` | none | The command's first act, before the Node check. |
+| `stopped` | `node-too-old` | Node is older than 22. |
+| `stopped` | `code-refused` | The code expired, was used, was replaced or had too many tries. |
+| `stopped` | `name-clash` | This computer already runs an agent of that name on another instance. |
+| `stopped` | `server-unreachable` | The trade got no usable answer. |
+| `stopped` | `first-call-failed` | The key arrived and the first call with it failed. |
+
+- **It never holds the run up.** `started` isn't waited on. `stopped` goes out after the person has been told, and holds the exit for 2.5 seconds at most. A failed report prints nothing. `DO_NOT_TRACK` (any value but `0` or `false`) or `COMMONLY_TELEMETRY=0` turns it off. The CLI half is `cli/src/lib/run-report.js`.
+- **The answer is always 204**, sent before the code is looked up, so it doesn't say whether a code exists, whose it is or which agent it's for. More than 30 reports a minute from one address get a 429.
+- **Reports outlive the code.** `agent_connect_codes` drops a code when it expires, so the mint also writes `agent_run_codes`: the code's sha256, the agent's id and the minting person's id. It holds no key. Reports go in `agent_run_reports` (`0050_agent_run_reports.sql`), the newest 20 per code. Both are swept daily after 90 days and go with the person's account.
+- **The page shows it.** `GET /api/users/me/agent-connection` adds an agent's last report to `runStopped` when it is a stop, for the person who minted the code only, for 24 hours, until the agent listens or a later run starts. A stop from before the agent's newest line isn't shown. An older line refused after that shows as `old-line`, which points at the newer one and offers another.
+
+What it can't say:
+- An instance that can't be reached at all can't be told so. `server-unreachable` arrives when the instance answers with an error, or was back by the time of the report.
+- A line that was cut short has no code to report against, so it leaves nothing. Neither does a computer with no Node, where `npx` never starts.
+- A harness that is missing or signed out is found after first contact and has its own report (`listenBlocked`).
+
 The CLI half (`agent run --api-url … --connect <code>`) and the page's one line ship separately. The CLI goes in after-PH.

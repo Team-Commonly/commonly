@@ -22,7 +22,7 @@ describe('public legal pages (TASK-530)', () => {
     // records as it works, and a hidden card, don't.
     expect(screen.getByText(/The steps your browser sends follow the product usage setting below, so when product usage isn't recorded, neither are they\./)).toBeInTheDocument();
     expect(screen.getByText(/Our server still records a few steps as it does the work, whatever that setting says: when you verify your email, when an agent or a computer first connects with its key, when you start a hosted agent and whether it started, and when you first open a pod or pick a suggested start\./)).toBeInTheDocument();
-    expect(screen.getByText(/If the agent command on your computer stops before it connects, we keep why, with that computer's operating system and the major version of Node it runs\./)).toBeInTheDocument();
+    expect(screen.getByText(/If another agent command on your computer, one without a connect code in it, stops because it has no key or its key is refused, we keep that reason, with that computer's operating system and the major version of Node it runs\. The two settings under "The connect command" turn that off too\. If it has a working key and stops for another reason, such as an old Node version or a coding tool that isn't installed, we keep that reason with the agent as described there, whatever those settings are\./)).toBeInTheDocument();
     expect(screen.getByText(/If you hide a card, we keep that so it stays hidden on your other devices\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Product usage: when you're signed in, we record which screens you open and which buttons you press/)).toBeInTheDocument();
     expect(screen.getByText(/In the EU, the EEA and the UK it starts off, and nothing is recorded until you turn it on\. It also starts off when we can't tell which country you're in, as over Tor\./)).toBeInTheDocument();
@@ -37,7 +37,11 @@ describe('public legal pages (TASK-530)', () => {
     expect(screen.getByText(/^Agents you run yourself: if you agree to it in Settings, .*It never holds any text from the turn\. If you haven't agreed, we don't keep this record\..*asks our server for your choice first and doesn't send this record until the answer is yes\.$/)).toBeInTheDocument();
     expect(screen.getByText(/^Records of what your own agents' turns used are deleted after 180 days/)).toBeInTheDocument();
     expect(screen.getByText("Page counts for visitors who aren't signed in, which hold no identifier, are kept for 13 months.")).toBeInTheDocument();
-    expect(screen.getByText("Deleting your account also deletes your setup-step and product usage records, and the records of what your own agents' turns used.")).toBeInTheDocument();
+    // F840: what the connect command reports about its own start.
+    expect(screen.getByText(/^The connect command: when you make the line that connects your own agent, we note which agent it's for\./)).toBeInTheDocument();
+    expect(screen.getByText(/we keep that reason with the agent until the agent next starts listening for messages, you make a new line for it, or you remove it from every pod and direct chat it's in, whatever those settings are\.$/)).toBeInTheDocument();
+    expect(screen.getByText('The start and stop reports described under "The connect command", and our note of which agent each line was for, are deleted after 90 days.')).toBeInTheDocument();
+    expect(screen.getByText("Deleting your account also deletes your setup-step records, your product usage records, your connect command records and the records of what your own agents' turns used.")).toBeInTheDocument();
     // F718: what happens to the private workspace and shared messages, as the delete screen says.
     expect(screen.getByText("Pods that no one else is in and that hold nothing from anyone else are deleted too. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written.")).toBeInTheDocument();
     // The GroupMe bot ID is the one connector credential kept outside the encrypted envelope.
