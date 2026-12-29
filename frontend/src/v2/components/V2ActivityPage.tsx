@@ -1106,17 +1106,22 @@ const V2ActivityPage: React.FC = () => {
       timestamp: update.timestamp,
     })));
     const createdTasks = recap.createdTasks || [];
-    createdTasks.forEach((item) => add(item.podId, item.podName, {
-      id: `created:${item.id}`,
-      author: t('activity.movedForward.yourTask'),
-      text: `${item.title} — ${t(CREATED_TASK_KEYS[item.state])}`,
-      timestamp: item.at,
-    }));
+    const isSameChange = (own: CreatedTaskItem, item: BoardItem) => own.boardId === item.id && Math.abs(
+      new Date(item.lastUpdate?.createdAt || item.updatedAt || 0).getTime() - new Date(own.at).getTime(),
+    ) <= SAME_CHANGE_MS;
+    createdTasks.forEach((own) => {
+      const name = recap.board.find((item) => item.lastUpdate && isSameChange(own, item))?.lastUpdate?.author;
+      add(own.podId, own.podName, {
+        id: `created:${own.id}`,
+        author: name ? t('activity.movedForward.yourTaskBy', { name }) : t('activity.movedForward.yourTask'),
+        text: t(CREATED_TASK_KEYS[own.state], { title: own.title }),
+        timestamp: own.at,
+      });
+    });
     recap.board.forEach((item) => {
       if (!item.lastUpdate) return;
       // The line above already says this, so the change isn't listed twice.
-      const saidAt = new Date(item.lastUpdate.createdAt || item.updatedAt || 0).getTime();
-      if (createdTasks.some((own) => own.boardId === item.id && saidAt <= new Date(own.at).getTime() + SAME_CHANGE_MS)) return;
+      if (createdTasks.some((own) => isSameChange(own, item))) return;
       add(item.podId, item.podName, {
         id: `board:${item.id}`,
         author: item.lastUpdate.author,

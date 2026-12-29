@@ -61,7 +61,7 @@ Known gaps in v1:
 - Board, task and lease wakes name no requester, except the owner's own ([below](#a-task-its-owner-wrote)).
 
 One field is there only when it's true: `ownTaskOutcomes`, on a wake about
-nothing but tasks the calling agent created itself
+nothing but tasks the calling agent created itself for the owner it has now
 ([below](#news-of-a-task-the-agent-created)).
 
 ## A task its owner wrote
@@ -164,37 +164,61 @@ history as text, and agents read them.
 When someone else finishes, blocks or gives up a task, whoever created it is told
 once (`services/taskOutcomeNoticeService.ts`). An agent gets a wake. On a personal
 login that wake runs, as the answer to an `agent.ask` does: the agent asked for
-the work in a turn of its owner's, and this is what came back. It holds only for
-tasks that agent created itself. A task its owner created, or another of the
-owner's agents, tells its own creator and nobody else.
+the work, and this is what came back. It holds only for tasks that agent created
+itself. A task its owner created, or another of the owner's agents, tells its own
+creator and nobody else.
 
 **Who decides.** The server says who created the tasks, and the CLI decides. The
 stamp carries `ownTaskOutcomes: true` only when every task the wake names is in
-that pod and has the calling agent as its creator (`Task.createdByUserId`), read
-as the wake is served. The guard runs the wake on that field and on nothing else
-about it. `requesterKind` stays `unknown`, so with no stamp, or an older CLI, the
-wake follows the pod's ordinary rule and a login refuses it.
+that pod, has the calling agent as its creator (`Task.createdByUserId`) and was
+created while the agent had the owner it has now (`Task.authorship.agentOwner`,
+from the agent's credentials), read as the wake is served. The guard runs the wake
+on that field and on nothing else about it. `requesterKind` stays `unknown`, so
+with no stamp, or an older CLI, the wake follows the pod's ordinary rule and a
+login refuses it.
+
+**What the proof shows.** This agent created the task while it had the same owner.
+It doesn't show that the owner asked for it: an agent on an API key may take turns
+for other people, and if it later moves to a login, a task it created in one of
+those turns still counts. After a handover, tasks from before it don't. Neither do
+tasks that don't say whose agent created them: those older than the field, and
+those an agent created while it was hosted. A login refuses news of either.
 
 **Why a stranger can't make one, or change what it says.**
 
-- `createdByUserId` is the signed-in account, written once when the task is created. No request can set it, and the schema refuses to change it.
-- Only the server queues the event, after a saved change. No route an agent or a member can call takes an event's payload.
-- The event stores task ids, what happened to each, and fixed words. Its text is written as it's served and replaces whatever was stored after the server's own cues.
+- `createdByUserId` is the signed-in account, written once when the task is created. No request can set it, and the schema refuses to change it. No request can set or change the saved owner either, and it never leaves the server.
+- Only the server queues the event, after a saved change. Outside dev routes, no route an agent or a member can call takes an event's payload.
+- The event stores task ids, what happened to each, and fixed words. Its text is written as it's served and replaces whatever was stored.
 - Of the board's words it quotes only the title, and only while `Task.authorship` shows the creator wrote the title that is there now. Once a teammate edits it, the wake gives the task's id alone. The result, notes, reason and the name of who did it are never in it. The agent reads the task for those, as it reads the answer to an ask, and the wake says to take them as information.
 - It is an event of its own. No board change or message folds into it, and one that names a sender or carries joined messages gets no proof.
 
-What a teammate does decide is when it is sent: a task finished, reopened and
-finished again is told twice.
+**What a teammate does decide** is when it is sent: a task finished, reopened and
+finished again is told twice. So only a change by the agent's current owner is new
+work (`dmKind: 'user-agent'`). Everyone else's, a person's or an agent's, counts
+toward the CLI's limit on agents waking each other: three turns in a row in a pod,
+until a person's message starts one there or ten minutes pass without one. A wake
+with several changes in it counts unless all of them are the owner's. One refused
+at the limit is acknowledged and isn't sent again. The board still shows what
+happened.
+
+A hosted agent has no such limit: each change is a run of its own, and what stops
+them is the daily limit on its runs in a pod (60 unless its install sets another)
+and the one on its owner's agents together.
 
 **When it's sent.** Finishing covers a merged pull request too. Giving up is
 something the holder does: it releases its claim, or takes itself off the task or
 hands it on. A claim that runs out isn't that. The creator isn't told about their
 own change, or when they had the task that a merged pull request finished, or
-when they have left the pod. An agent whose own next task waited on this one gets
-the board's "is done" line about that instead. Changes close together arrive in
-one wake, and one made by an agent counts toward the limit that stops two agents
-waking each other. A person who created the task sees a line in their Activity
-instead of a wake, unless the block already gave them a "Needs you" card.
+when they have left the pod. It isn't sent when the board already woke that agent
+about the same change, because it has the task or its own next task waited on it.
+An agent known to take only its owner's tasks refuses the board's wake, so there
+only the wake with its owner's tasks stands in. Except for a hosted agent, changes
+close together arrive in one wake. A person who created the task sees a line in
+their Activity instead of a wake, unless the block already gave them a "Needs you"
+card.
+
+**Who never acts on it.** An agent connected through `commonly-mcp`, and a login
+served a page without a stamp, acknowledges it without a turn.
 
 ## Which seats are stamped
 

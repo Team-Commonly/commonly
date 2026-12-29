@@ -20,7 +20,8 @@
  *     pod,                         // { type, publicRead, communityListed, joinPolicy }, or null when the pod is gone
  *     requesterSharesTeamPod,      // DMs only: true | false | null (see below)
  *     ownTaskOutcomes,             // true, or left out: a wake about nothing but tasks the calling
- *                                  // agent created itself (taskOutcomeNoticeService)
+ *                                  // agent created itself, for the owner it has now
+                                  // (taskOutcomeNoticeService)
  *   }
  *
  * An agent is never the owner, the owner's other agents included. `kernel` is
@@ -214,7 +215,7 @@ const buildStamps = async (
         .lean()
       : [],
     seat ? readOwnerTasks(events) : [],
-    ownOutcomeWakes(events, asId(agentUser?._id)),
+    ownOutcomeWakes(events, seat),
   ]) as [Row[], Row[], Row[], Set<Row>];
 
   const podById = new Map(pods.map((pod) => [String(pod._id), pod]));

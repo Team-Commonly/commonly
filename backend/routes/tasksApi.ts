@@ -9,6 +9,7 @@ import type { ITask } from '../models/Task';
 import {
   AUTHORSHIP_CHANGE_FIELDS, authorshipOnChange, authorshipOnCreate, replacedWords, wordsRemoved,
 } from '../services/taskAuthorship';
+import { ownedSeatOf } from '../services/ownerTaskWakeService';
 import type { SeenTask } from '../services/taskAuthorship';
 import {
   LIST_ROW_WORDS, REPLACED_WORDS_KEPT, removableParts, withReplacedWords,
@@ -126,6 +127,8 @@ interface AuthReq {
   header?: (name: string) => string | undefined;
   // A bot holding a cm_ user token rides the human branch (middleware/auth.ts).
   botCaller?: { username?: unknown; botMetadata?: unknown };
+  // The runtime key an agent called with (middleware/agentRuntimeAuth.ts).
+  agentCredential?: { ownerUserId?: unknown } | null;
   // Set by requireTaskWriter for an outside assignee (F127): always a seat.
   outsideAssigneeCaller?: boolean;
 }
@@ -765,12 +768,16 @@ router.post('/:podId', rateLimit({
       ? 'agent'
       : source || 'human';
     const owed = oweWake('created', actorOf(req));
+    // An agent can change hands, and news of this task is only the business of the
+    // owner it has now (taskOutcomeNoticeService.ts).
+    const bot = req.agentUser || (req.botCaller && { ...req.botCaller, _id: userId });
+    const agentOwner = ownedSeatOf(bot, req.agentCredential?.ownerUserId)?.ownerUserId;
     let task;
     try {
       task = await createTask({ podId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate],
         // A source ref marks a task the caller was offered (a suggested first
         // task, a message turned into one), so its title isn't their own words.
-        authorship: authorshipOnCreate({ title, assignee, dep, depMockOk }, userId, { suggested: Boolean(sourceRef) }) }, owed);
+        authorship: authorshipOnCreate({ title, assignee, dep, depMockOk }, userId, { suggested: Boolean(sourceRef), agentOwner }) }, owed);
       // `select: false` covers reads, not the document a create returns.
       task.authorship = undefined;
     } catch (createErr) {

@@ -87,7 +87,7 @@ const giveUp = async (task: Row, owed: OwedWake, now: Date): Promise<void> => {
       $pull: { owedWakes: { id: owed.id } },
       $push: {
         updates: {
-          text: `Not every agent could be told about ${change}. The server tried for a day and has stopped. Mention whoever should act on it.`,
+          text: `Not everyone could be told about ${change}. The server tried for a day and has stopped. Mention whoever should act on it.`,
           author: 'kernel-sweep',
           authorId: null,
           createdAt: now,
