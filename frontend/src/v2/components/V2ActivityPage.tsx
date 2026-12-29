@@ -816,6 +816,9 @@ const V2ActivityPage: React.FC = () => {
         pendingRefreshFocusRef.current = null;
         if (pendingFocus) {
           globalThis.window.requestAnimationFrame(() => {
+            // Only when the refresh dropped the focus. A live refresh can land
+            // while the person types in the row, and must not take the caret.
+            if (document.activeElement && document.activeElement !== document.body) return;
             document.querySelector<HTMLElement>(`[data-activity-item-id="${CSS.escape(pendingFocus)}"]`)?.focus();
           });
         }
