@@ -1050,6 +1050,8 @@
       "button": "我来问",
       "heading": "{{asker, gap(side: end)}}的原话：",
       "note": "写下你想让{{agent, gap}}做什么。{{asker, gap(side: end)}}的原话会作为引用保留在下面。",
+      "taskHeading": "来自 {{task}}：",
+      "taskNote": "写下你想让{{agent, gap}}做什么。任务内容会作为引用保留在下面。",
       "sent": "你已经把这条请求发给{{agent, gap}}了。",
       "gone": "这条请求已被删除。",
       "failed": "无法打开这条请求。"

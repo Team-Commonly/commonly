@@ -149,11 +149,33 @@ const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<voi
 };
 
 /**
- * Requests they made of someone's agent, or were asked to make of their own. A
- * notice of one quotes the asker, so it leaves the owner's Activity with it.
+ * The agents that are this person's alone, by the owner on the agent or, where
+ * none is recorded, on its keys. Those keys are revoked by now, so any status
+ * counts, but not when someone else holds a live one.
+ */
+const agentsOwnedBy = async (userId: string): Promise<string[]> => {
+  const keyed = await AgentCredential.distinct('agentUserId', { ownerUserId: userId, kind: 'runtime' });
+  const shared = keyed.length ? await AgentCredential.distinct('agentUserId', {
+    agentUserId: { $in: keyed }, ownerUserId: { $ne: userId }, kind: 'runtime', status: 'active',
+  }) : [];
+  const agents = await User.find({
+    isBot: true,
+    $or: [
+      { 'botMetadata.ownerUserId': userId },
+      { _id: { $in: keyed, $nin: shared }, 'botMetadata.ownerUserId': { $in: [null, ''] } },
+    ],
+  } as never).select('_id').lean();
+  return agents.map((agent) => String(agent._id));
+};
+
+/**
+ * Requests they or their agents made of someone's agent, or were asked to make
+ * of their own. A notice of one quotes the asker, so it leaves the owner's
+ * Activity with it.
  */
 const removeOwnerAsks = async (userId: string): Promise<void> => {
-  const asks = await ownerAsks.listForUser(userId);
+  const accounts = [userId, ...await agentsOwnedBy(userId)];
+  const asks = await ownerAsks.listForAccounts(accounts);
   if (!asks.length) return;
   // The rows first: a run that stops here still finds the asks that name them.
   await AttentionItem.deleteMany({
@@ -161,7 +183,7 @@ const removeOwnerAsks = async (userId: string): Promise<void> => {
     'source.type': 'owner_ask',
     'source.id': { $in: asks.map((ask) => ask.id) },
   });
-  await ownerAsks.deleteForUser(userId);
+  await ownerAsks.deleteForAccounts(accounts);
 };
 
 const revokeOwnedAccess = async (userId: string): Promise<void> => {

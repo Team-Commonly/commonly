@@ -219,7 +219,17 @@ The card in the pod still shows it, like any card that asks first.
 words, assignee or status change. The ask goes by the same record: while the
 agent isn't refusing the task as it is now, the list and Activity leave it out,
 the draft answers 409, and the task's row has no `canAskAgent`. If the agent
-refuses it again, the same ask is back.
+refuses it again, the same ask is back, and if the owner had already sent it, it
+is `open` again. That takes a refusal later than their message: of the task after
+it changed, or of a wake sent after it that names the task. The owner is told
+again, with a line, an Activity item and an email, only if an hour has passed
+since they were last told about that asker, agent and pod. Within the hour the
+ask opens without a word, on the board and on its old line.
+
+**When the agent is gone.** Uninstalling an agent from a pod, or the cleanup of
+stale installs, removes the asks of it in that pod and closes the owner's
+Activity items for them. Asks it made of other agents stay. Deleting an account
+removes every ask the person or an agent of theirs is on, on either side.
 
 **The routes** (`routes/ownerAsks.ts`), for people only:
 
@@ -229,11 +239,21 @@ refuses it again, the same ask is back.
 | `GET /api/owner-asks/:id/draft` | The whole request as it is now. 404 unless the caller owns the ask and is still a member; 410 `request_gone` once the message, comment or task is deleted; 409 `not_waiting` for a task the agent isn't refusing now |
 | `POST /api/owner-asks/task` | The same draft for a task assigned to the caller's agent, from the board, when the agent refused it (409 `not_waiting` otherwise). It tells nobody |
 
-**The quote wakes nobody.** The draft drops the `@` from every handle that
-reaches an agent or a person in the pod, by the map mentions are routed with.
-While a message carries an `ownerAskId`, a task named in its `>` lines doesn't
-wake that task's agent either. The rest of the pod's delivery rules apply as
-always: in a thread, an agent that wrote there still hears the owner's message.
+**The quote wakes nobody.** Its first line is "Ben asked:", or "From TASK-012:"
+for a task, whose notes can be anyone's. So the name the asker chose is inside
+the quote with their words. The server takes control and format characters out of
+the name and turns every kind of line break in the request into `\n`, so no part
+of either can stand outside the `>` lines. The draft also drops the `@` from every
+handle that reaches an agent or a person in the pod, by the map mentions are
+routed with.
+
+A handle can start to exist after the draft opened. So when a message carries an
+`ownerAskId`, the route takes the text outside its `>` lines once (`ownWords`),
+and everything that asks whom the message addresses reads that: who is woken, who
+is recorded as mentioned, whose question it answers, and the notices back to the
+sender. Only agents the owner names there get a turn. Everyone else, agents that
+wrote in the thread and the agent replied to included, gets a digest at most, as
+for a message that names nobody. The stored message is whole.
 
 **When it counts as asked.** The client sends `ownerAskId` with the message. Once
 the message is stored, the ask becomes `sent` only if the author is the ask's

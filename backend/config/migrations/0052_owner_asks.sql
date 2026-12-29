@@ -8,8 +8,12 @@
 -- The row points at the request and never copies its words: they are read when
 -- the owner opens the draft, so an edit or a deletion counts.
 --
--- status: open, then sent once the owner's own message asked for it. Nothing
--- expires an open row and nothing chases it.
+-- status: open, then sent once the owner's own message asked for it. A task the
+-- agent refuses again after that is open again. Nothing expires an open row and
+-- nothing chases it.
+--
+-- created_at moves when the owner is told about the row again, so the hour below
+-- counts from the last time.
 --
 -- notice_key is `pod:agent:asker` while this row is the one the owner was told
 -- about in the last hour, else null. It is unique, so two refusals at the same
@@ -36,10 +40,12 @@ CREATE TABLE IF NOT EXISTS owner_asks (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS owner_asks_pod ON owner_asks (pod_id, agent_user_id, asker_user_id, created_at);
+-- An owner's asks in a pod, newest first, and every row of a pod being deleted.
+CREATE INDEX IF NOT EXISTS owner_asks_pod ON owner_asks (pod_id, owner_user_id, created_at);
 -- Account deletion finds the rows a person is on, on either side.
 CREATE INDEX IF NOT EXISTS owner_asks_owner ON owner_asks (owner_user_id);
 CREATE INDEX IF NOT EXISTS owner_asks_asker ON owner_asks (asker_user_id);
+-- Also finds an agent's rows, for when it leaves a pod or is deleted.
 -- pod_id is in the key because a task id is unique only in its pod, and one agent can sit in several.
 CREATE UNIQUE INDEX IF NOT EXISTS owner_asks_source ON owner_asks (agent_user_id, pod_id, source_type, source_id);
 CREATE UNIQUE INDEX IF NOT EXISTS owner_asks_notice ON owner_asks (notice_key);

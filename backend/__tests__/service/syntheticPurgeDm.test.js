@@ -39,6 +39,9 @@ describe('Synthetic purge DM preservation', () => {
     await pool.query('CREATE TABLE record_openings (subject varchar(128))');
     await pool.query('CREATE TABLE message_claims (pod_id varchar(24))');
     await pool.query('CREATE TABLE agent_turn_usage (pod_id TEXT)');
+    await pool.query(require('fs').readFileSync(
+      require('path').join(__dirname, '../../config/migrations/0052_owner_asks.sql'), 'utf8',
+    ));
   });
   afterEach(async () => { await clearMongoDb(); await pool.end();
     if (adminPool) { await adminPool.query(`DROP SCHEMA ${schema} CASCADE`); await adminPool.end(); adminPool = null; } });
@@ -101,6 +104,40 @@ describe('Synthetic purge DM preservation', () => {
         name: 'Deleted user', mention: '', isAgent: false, self: false,
       }]));
     });
+  it('takes the requests its account and its agents made or were given, and their Activity rows', async () => {
+    const human = await insertUser({
+      username: 'eng-smoke-journey-1015124709', email: 'journey@ops.commonly.invalid', isBot: false,
+    });
+    const scout = await insertUser({
+      username: `scout-${require('../../services/personaHireService').perUserInstanceId(String(human._id))}`, isBot: true,
+    });
+    const [ana, ben, nova] = [id(), id(), id()];
+    const ownerAsks = require('../../repositories/ownerAskRepository');
+    const AttentionItem = require('../../models/AttentionItem');
+    const ask = async (title, ownerUserId, askerUserId, agentUserId = nova) => {
+      const podId = id();
+      const row = await ownerAsks.create({
+        podId: String(podId), agentUserId: String(agentUserId), agentKey: 'nova:default', ownerUserId: String(ownerUserId),
+        askerUserId: String(askerUserId), askerIsAgent: false, source: { type: 'message', id: '41' }, threadRootId: null,
+      }, { notice: false });
+      await AttentionItem.create({
+        recipientUserId: ownerUserId, podId, kind: 'handoff', source: { type: 'owner_ask', id: row.id }, title,
+      });
+    };
+    await ask('by the account', ana, human._id);
+    await ask('of the account', human._id, ben);
+    await ask('by its agent', ana, scout._id);
+    await ask('of its agent', ana, ben, scout._id);
+    await ask('between others', ana, ben);
+
+    const dry = await purgeSyntheticAccounts({ now: NOW, pool });
+    expect(dry.counts).toMatchObject({ 'pg.owner_asks': 4, attentionitems: 4 });
+    const done = await purgeSyntheticAccounts({ apply: true, now: NOW, pool });
+    expect(done.counts).toMatchObject({ 'pg.owner_asks': 4, attentionitems: 4 });
+    expect((await pool.query('SELECT owner_user_id FROM owner_asks')).rows).toEqual([{ owner_user_id: String(ana) }]);
+    expect((await AttentionItem.find({}).lean()).map((row) => row.title)).toEqual(['between others']);
+  });
+
   // F675: a purged account leaves its pods the way a person leaving does, so a
   // card that named it as decider falls back to the people still there.
   it('re-asks a shared pod\'s pending card that named the purged account', async () => {
