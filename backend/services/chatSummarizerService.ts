@@ -7,10 +7,13 @@ const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
+const { forgetStaleRecap } = require('./recapCopies');
+// eslint-disable-next-line global-require
 const { generateText } = require('./llmService');
 const { logOutboundFailure } = require('../utils/safeErrorLog');
 
 interface MessageRow {
+  id: number;
   content?: string;
   message_type?: string;
   created_at?: Date;
@@ -164,6 +167,7 @@ Focus on extracting meaningful insights, notable quotes, discussion pivots, and 
 
       const query = `
         SELECT
+          m.id,
           m.content,
           m.message_type,
           m.created_at,
@@ -232,11 +236,18 @@ Focus on extracting meaningful insights, notable quotes, discussion pivots, and 
         },
       });
 
+      const read = {
+        from: messages[0].created_at,
+        to: messages[messages.length - 1].created_at,
+        ids: messages.map((message) => String(message.id)),
+        at: endTime,
+      };
       try {
-        await PodAssetService.createChatSummaryAsset({ podId, summary });
+        await PodAssetService.createChatSummaryAsset({ podId, summary, read });
       } catch (assetError) {
         console.error('Failed to persist pod asset for chat summary:', assetError);
       }
+      if (await forgetStaleRecap(podId, summary, read)) return null;
 
       return summary;
     } catch (error) {
@@ -264,7 +275,7 @@ Focus on extracting meaningful insights, notable quotes, discussion pivots, and 
     });
 
     try {
-      await PodAssetService.createChatSummaryAsset({ podId, summary });
+      await PodAssetService.createChatSummaryAsset({ podId, summary, read: { from: null, to: null } });
     } catch (assetError) {
       console.error('Failed to persist pod asset for empty summary:', assetError);
     }

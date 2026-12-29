@@ -599,6 +599,24 @@ const removeAsset = async (podId: unknown, assetId: string): Promise<void> => {
   return service.removeAsset(assetId);
 };
 
+/**
+ * Take deleted pod memory out of the search index, which keeps its own copy of
+ * the text. A pod that was never indexed has no file, and gets none here.
+ * Never throws: the memory itself is already gone.
+ */
+const dropFromIndex = async (assets: Array<{ podId: unknown; assetId: string }>): Promise<void> => {
+  const indexed = new Set([...new Set(assets.map(({ podId }) => String(podId)))]
+    .filter((podId) => fs.existsSync(path.join(VECTORS_DIR, `${podId}.sqlite`))));
+  for (const { podId, assetId } of assets.filter((asset) => indexed.has(String(asset.podId)))) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await removeAsset(podId, assetId);
+    } catch (error) {
+      console.warn('[vector-search] pod=%s asset=%s not removed: %s', String(podId), assetId, (error as Error)?.message);
+    }
+  }
+};
+
 const search = async (
   podId: unknown,
   query: string,
@@ -656,6 +674,7 @@ export {
   VectorSearchService,
   indexAsset,
   removeAsset,
+  dropFromIndex,
   search,
   getStats,
   resetIndex,

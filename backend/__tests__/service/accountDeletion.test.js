@@ -344,10 +344,12 @@ describe('Self-serve account deletion', () => {
     expect(await File.countDocuments({ uploadedBy: other._id })).toBe(1);
   });
 
-  // F819: a pod's last chat recap outlives the daily clean-up, so it goes here.
-  it('removes the recaps of pods the person wrote in, once, on both delete paths (F819)', async () => {
+  // F819: a pod's last chat recap outlives the daily clean-up, so it goes here,
+  // with the copies pod memory keeps of every recap.
+  it('removes the recaps of pods the person wrote in and their copies, once, on both delete paths (F819)', async () => {
     const mongoose = require('mongoose');
     const Summary = require('../../models/Summary');
+    const PodAsset = require('../../models/PodAsset');
     const admin = await makeUser({ role: 'admin' });
     const [user, other, stays] = [await makeUser(), await makeUser(), await makeUser()];
     const [theirs, swept, elsewhere] = [0, 1, 2].map(() => String(new mongoose.Types.ObjectId()));
@@ -362,11 +364,28 @@ describe('Self-serve account deletion', () => {
     await wrote('1', theirs, user);
     await wrote('2', swept, other);
     await wrote('3', elsewhere, stays);
-    const recap = (podId) => Summary.create({
-      type: 'chats', podId, title: 't', content: 'c', timeRange: { start: new Date(), end: new Date() },
-    });
+    const recap = (podId) => Promise.all([
+      Summary.create({
+        type: 'chats', podId, title: 't', content: 'c', timeRange: { start: new Date(), end: new Date() },
+      }),
+      PodAsset.create({
+        type: 'summary', sourceType: 'chat-summary', podId, title: 't', content: 'c', metadata: { summaryType: 'chats', read: null },
+      }),
+    ]);
+    const [note, before] = await PodAsset.create([
+      { type: 'memory', podId: theirs, title: 'A note they chose to keep' },
+      // A copy saved before the rule has no `read`. Only the script takes those.
+      {
+        type: 'summary', sourceType: 'chat-summary', podId: theirs, title: 'before', content: 'c', metadata: { summaryType: 'chats' },
+      },
+    ]);
     await Promise.all([recap(theirs), recap(swept), recap(elsewhere)]);
-    const has = async (podId) => Boolean(await Summary.exists({ podId }));
+    const has = async (podId) => {
+      const kept = await Promise.all([Summary.exists({ podId }), PodAsset.exists({ podId, type: 'summary', title: 't' })]);
+      // A recap and its copy go together.
+      expect(Boolean(kept[0])).toBe(Boolean(kept[1]));
+      return Boolean(kept[0]);
+    };
 
     await deletion(app, issueSessionToken(user)).expect(204);
     expect([await has(theirs), await has(swept), await has(elsewhere)]).toEqual([false, true, true]);
@@ -388,6 +407,7 @@ describe('Self-serve account deletion', () => {
     await recap(theirs);
     await sweepAccountDeletions();
     expect(await has(theirs)).toBe(true);
+    expect(await PodAsset.countDocuments({ _id: { $in: [note._id, before._id] } })).toBe(2);
   });
 
   it('counts a recap pass only once the name is gone (F819)', async () => {

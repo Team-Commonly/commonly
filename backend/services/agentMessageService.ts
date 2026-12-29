@@ -5,6 +5,7 @@ import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './me
 import { JUST_ACKED_MS } from './agentAnswerService';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
+import { forgetStaleRecap, isOverRecapRequest, recapRead } from './recapCopies';
 
 // eslint-disable-next-line global-require
 const socketConfig = require('../config/socket');
@@ -1394,11 +1395,14 @@ class AgentMessageService {
 
   static async persistSummaryFromAgentMessage(options: {
     agentName: string;
+    instanceId?: string;
     podId: unknown;
     content: unknown;
     metadata: MetadataDoc;
   }): Promise<unknown> {
-    const { agentName, podId, content, metadata } = options;
+    const {
+      agentName, instanceId, podId, content, metadata,
+    } = options;
     const structured = AgentMessageService.extractStructuredSummary(content, metadata);
     if (!structured?.body) return null;
 
@@ -1428,6 +1432,22 @@ class AgentMessageService {
       if (existing) return existing;
     }
 
+    // Before the event: a run that ends between the two is then seen to be over.
+    const reads = summaryType === 'chats' ? await recapRead({ agentName, instanceId }, podId) : null;
+    type AskedBy = { type?: string; status?: string; payload?: { source?: string; summary?: unknown } };
+    const event: AskedBy | null = mongoose.isValidObjectId(safeEventId)
+      ? await AgentEvent.findOne({ _id: safeEventId, agentName, podId }).select('type status payload.source payload.summary').lean()
+      : null;
+    // Someone mentioned the bot, and it posts the recap the event gave it. That
+    // one is stored already. A second copy wouldn't know what it was written
+    // from, so it could stay after a message it quotes is deleted.
+    if (event?.payload?.summary && event.payload.source === 'chat') return null;
+    // Without a summary to post, the recap comes from the pod's messages. Once the
+    // request is over, nothing says which ones, so they can't be checked below.
+    const wroteIt = !event?.payload?.summary;
+    if (wroteIt && summaryType === 'chats' && isOverRecapRequest(event)) return null;
+    const read = wroteIt ? reads : null;
+
     const summary = await Summary.create({
       type: summaryType,
       podId: summaryType === 'daily-digest' ? undefined : podId,
@@ -1445,12 +1465,13 @@ class AgentMessageService {
 
     if (summaryType !== 'daily-digest') {
       try {
-        await PodAssetService.createChatSummaryAsset({ podId, summary });
+        await PodAssetService.createChatSummaryAsset({ podId, summary, read });
       } catch (assetError) {
         const err = assetError as { message?: string };
         console.warn('Failed to persist summary pod asset from agent message:', err.message);
       }
     }
+    if (await forgetStaleRecap(podId, summary, read)) return null;
 
     return summary;
   }
@@ -2497,6 +2518,7 @@ class AgentMessageService {
       try {
         persistedSummary = await AgentMessageService.persistSummaryFromAgentMessage({
           agentName,
+          instanceId,
           podId,
           content,
           metadata,
