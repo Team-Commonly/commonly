@@ -197,7 +197,8 @@ export async function handOffToHost({
   if (await approverFor(host as Parameters<typeof approverFor>[0], sender as Parameters<typeof approverFor>[1], askerId)) {
     return null;
   }
-  if (!firstHandoff(`${podId}:${messageId}`, now.getTime())) return null;
+  const handoffKey = `${podId}:${messageId}`;
+  if (!firstHandoff(handoffKey, now.getTime())) return null;
   const first = typeof payload.rawContent === 'string' ? payload.rawContent : String(payload.content || '');
   // A joined row carries later messages, and joined messages can be other
   // people's (mentionCoalesce.carriesOtherAuthors). From the stored row, the
@@ -253,6 +254,10 @@ export async function handOffToHost({
       handoffFrom: fromKey,
       handoffReason: reason,
     },
+  }).catch((err: Error) => {
+    // Never saved, so a second attempt may ask the host again.
+    handedOff.delete(handoffKey);
+    throw err;
   });
   return hostKey;
 }
