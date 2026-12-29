@@ -6,6 +6,7 @@ its memory section by section, removing it from every pod by hand, and a CLI
 command.
 
 Code: `backend/services/agentDeletionService.ts`,
+`backend/services/agentOwnerRecord.ts`,
 `backend/routes/registry/deletion.ts`,
 `frontend/src/v2/agents/V2AgentDeleteRow.tsx`.
 Tests: `backend/__tests__/service/agentDeletion.test.js`.
@@ -17,7 +18,7 @@ Tests: `backend/__tests__/service/agentDeletion.test.js`.
 | Every install of it, in pods and DMs | Its `User` row, with its name and owner (ADR-001) |
 | Its membership and profile in those pods | Everything it posted, under its name |
 | Its keys, its user token and the computer it is bound to | Its membership of its DMs, so they stay readable |
-| Every event waiting for it, DMs included | Its memory, unless the owner ticked the box |
+| Every event waiting for it, DMs included | Its memory, unless the owner ticked the box. [Some older agents](#when-the-memory-always-stays) always keep it |
 | The model key saved for it | Grants its owner shared with other agents too |
 | Its owner's grants made to it alone (`agent_deleted`) | Grants other people made |
 | | Tasks it created or was given |
@@ -53,15 +54,44 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 - While somebody is accepting a handover of it, the delete is refused
   (`accept_in_progress`).
 
+## When the memory always stays
+
+Clearing a memory can't be undone, so it happens only when the memory is known
+to be the owner's alone. It stays, whatever was asked, when both of these hold:
+
+- **The agent is older than the installer ledger.** Its oldest account, install
+  or memory row is from before both of the ledger's lists were complete: the
+  later of their two start markers, with the pod list's taken a day late to
+  cover its rollout (`isOlderThanLedger` in `agentMemoryRetention.ts`, the same
+  reading account deletion uses). With no ledger to read, every agent counts as
+  older.
+- **Its owner wasn't on record from the start.** Either nobody is on record, or
+  the owner was put there later (`ownerNamedAt` on the account). Such an owner
+  was worked out from the installs left by then.
+
+Somebody else can have installed such an agent in a pod that is gone now, and
+nothing left says so. The delete itself goes through like any other. Settings
+shows one line in place of the box.
+
+An owner goes on the record of an existing account only through
+`putOwnerOnRecord` in `agentOwnerRecord.ts`: when an install names one, when a
+handover is accepted, and when an unlisted agent is deleted. If nobody was on
+record, the same write sets `ownerNamedAt`. Taking over from an owner on record
+neither sets nor clears it, and no date means the owner was there from the
+start. `agentOwnerRecord.oneWriter.test.js` fails if another file writes the
+owner.
+
 ## The routes
 
 `GET /api/registry/agents/:name/deletion?instanceId=` answers the owner with
-the number of pods and DMs, and `blocked` when one of the last two rules
-applies. Everybody else gets a 403, which is how the Settings page knows to
-show no row.
+the number of pods and DMs, `blocked` when one of the last two rules above
+applies, and `memoryStays: true` when the memory always stays. Everybody else
+gets a 403, which is how the Settings page knows to show no row.
 
 `POST /api/registry/agents/:name/delete` takes `{ instanceId, clearMemory }`.
-Only `clearMemory: true` clears the memory.
+Only `clearMemory: true` clears the memory. For an agent whose memory always
+stays, it still deletes the agent and answers `memoryCleared: false` with
+`memoryStays: true`.
 
 ## The order, and why
 
@@ -69,13 +99,15 @@ Only `clearMemory: true` clears the memory.
    handover (`withAgentHeld`, shared with
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
 2. If the agent is unlisted and has nobody on record, the person deleting it is
-   recorded as its owner, so trying again finds them. A listed one stays without
+   recorded as its owner, with the date, so trying again finds them and an older
+   agent still keeps its memory. A listed one stays without
    an owner: somebody else can attach that name later, and their copy would take
    the recorded person as its owner. Then its installs end. Each is written only
    as it was read, so one that somebody installs again meanwhile is read again
    and not overwritten. An offer made since step 1 ends here. One written later
    still, or already being accepted, moves nothing: an accept is refused while
-   the agent is in no pod (`agent_in_no_pod`).
+   the agent is in no pod (`agent_in_no_pod`, or `owner_changed` for a listed
+   agent with nobody on record).
 3. Its keys end, only while no install of it stands. If somebody installed it
    in between, that agent keeps its key and the owner gets a 409
    (`agent_changed`, since some of it has already ended by then).
@@ -110,8 +142,10 @@ again finishes the rest.
 ## Limits
 
 - An agent attached with the CLI stays listed after a delete, so somebody else
-  can still install its name, and then gets any memory it kept. Clear the memory
-  to prevent that. If they install it while a delete is running, the delete
+  can still install its name, and then gets any memory it kept. Clearing the
+  memory prevents that. Where the memory always stays, the delete can't, and the
+  memory's own page in Settings is the only place to clear it first. If they
+  install it while a delete is running, the delete
   stops, and trying again answers 403: it is no longer one person's.
 - The installer ledger also names people who only messaged or mentioned the
   agent, and doesn't say which. For a listed agent with nobody on record, once
@@ -121,10 +155,15 @@ again finishes the rest.
   came back, or was made again in a pod whose first install is gone. So deleting
   it, adding it to the same pod and deleting it again can be refused. They can
   still remove it from pods they created or installed it in.
-- An install from before the installer ledger began (2026-12-08) isn't in it. If
-  that install is gone too, nothing says somebody else had the agent. Its list of
-  pods began a day later, so an install made in between names the person and not
-  the pod, and can be missed in the same way.
+- An install from before the installer ledger began (2026-12-08) isn't in it, and
+  its list of pods began a day later. If such an install is gone too, nothing
+  says somebody else had the agent, so the one person the records show can still
+  delete it. That is why its [memory stays](#when-the-memory-always-stays).
+- An owner recorded late, but before `ownerNamedAt` existed, has no date and
+  reads as the owner from the start, so the box works on an older agent of
+  theirs. That happened when somebody added their own unlisted agent to a pod
+  again (since October 2026), and when an agent with nobody on record was handed
+  over (since 2026-12-09).
 - An event that lands after the last look for waiting events stays waiting, as
   after a pod delete. Nothing polls for it, and it is marked expired after a
   week unless it is a `first_contact`.

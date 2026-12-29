@@ -25,6 +25,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const ledger = require('../../repositories/agentInstallerRepository');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { agentNameHeldByAnother } = require('../../services/agentHolder');
+const { ownerWritten } = require('../utils/ownerWrite');
 
 const JWT_SECRET = 'test-jwt-secret-one-owner-per-agent';
 jest.setTimeout(60000);
@@ -61,7 +62,7 @@ describe('an agent a person runs has one owner', () => {
     const real = User.updateOne.bind(User);
     const waiting = [];
     jest.spyOn(User, 'updateOne').mockImplementation((filter, update, ...rest) => {
-      if (!update?.$set?.['botMetadata.ownerUserId']) return real(filter, update, ...rest);
+      if (!ownerWritten(update)) return real(filter, update, ...rest);
       return new Promise((resolve) => { waiting.push(resolve); if (waiting.length === count) waiting.forEach((go) => go()); })
         .then(() => real(filter, update, ...rest));
     });
@@ -368,8 +369,24 @@ describe('an agent a person runs has one owner', () => {
     it('is its installer\'s, and an install by them records it', async () => {
       await row(mayaPod, maya, { status: 'uninstalled' });
       expect((await install(devon, devonPod)).status).toBe(409);
+      const before = Date.now();
       expect((await install(maya, await podOf(maya))).status).toBe(200);
       expect(await owner()).toBe(String(maya._id));
+      // And says when, as its account was there first with nobody on record.
+      const { ownerNamedAt } = await User.findById(bot._id).select('+ownerNamedAt').lean();
+      expect(ownerNamedAt.getTime()).toBeGreaterThanOrEqual(before);
+      expect(await User.findById(bot._id).lean()).not.toHaveProperty('ownerNamedAt');
+      // Installing it again leaves both as they are.
+      expect((await install(maya, await podOf(maya))).status).toBe(200);
+      expect((await User.findById(bot._id).select('+ownerNamedAt').lean()).ownerNamedAt).toEqual(ownerNamedAt);
+    });
+
+    it('has no such date when its account is made by its owner\'s install', async () => {
+      await User.deleteOne({ _id: bot._id });
+      expect((await install(maya, mayaPod)).status).toBe(200);
+      const made = await User.findOne({ username: 'quire' }).select('+ownerNamedAt').lean();
+      expect(made.botMetadata.ownerUserId).toBe(String(maya._id));
+      expect(made.ownerNamedAt).toBeUndefined();
     });
 
     it('takes back someone who shared it and uninstalled it', async () => {
@@ -443,7 +460,7 @@ describe('an agent a person runs has one owner', () => {
       const real = User.updateOne.bind(User);
       jest.spyOn(User, 'updateOne').mockImplementation(async (...args) => {
         const claimed = await real(...args);
-        if (args[1]?.$set?.['botMetadata.ownerUserId']) await real({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
+        if (ownerWritten(args[1])) await real({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
         return claimed;
       });
       expect((await install(maya, mayaPod)).status).toBe(409);
@@ -470,7 +487,7 @@ describe('an agent a person runs has one owner', () => {
     it('is not installed when its owner can\'t be written', async () => {
       const real = User.updateOne.bind(User);
       const writes = jest.spyOn(User, 'updateOne').mockImplementation((filter, update, ...rest) => (
-        update?.$set?.['botMetadata.ownerUserId'] ? Promise.reject(new Error('the database is away')) : real(filter, update, ...rest)));
+        ownerWritten(update) ? Promise.reject(new Error('the database is away')) : real(filter, update, ...rest)));
       expect((await install(maya, mayaPod)).status).toBe(503);
       expect(await AgentInstallation.countDocuments({})).toBe(0);
       writes.mockRestore();

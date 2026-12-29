@@ -88,7 +88,7 @@ jest.mock('../../../models/User', () => {
   });
   User.updateOne = jest.fn(async (filter, update) => {
     mockUserUpdates.push({ filter, update });
-    const owner = update.$set?.['botMetadata.ownerUserId'];
+    const owner = Array.isArray(update) && update[0].$set['botMetadata.ownerUserId'].$literal;
     if (owner && mockUpdateMatches && mockExisting) {
       mockExisting = { ...mockExisting, botMetadata: { ...mockExisting.botMetadata, ownerUserId: owner } };
     }
@@ -716,10 +716,12 @@ describe('inline displayName collision resolver (sticky dedup)', () => {
     };
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });
     expect(mockSaved).toHaveLength(0);
-    // Recording an owner writes the owner alone.
+    // Recording an owner writes the owner alone, and when.
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout', ownerUserId: 'owner-1' });
     expect(mockSaved).toHaveLength(0);
-    expect(mockUserUpdates.map(({ update }) => update)).toEqual([{ $set: { 'botMetadata.ownerUserId': 'owner-1' } }]);
+    expect(mockUserUpdates.map(({ update }) => update)).toEqual([[{
+      $set: { 'botMetadata.ownerUserId': { $literal: 'owner-1' }, ownerNamedAt: expect.anything() },
+    }]]);
     // A repair (an instance to record) keeps the label as written too.
     delete mockExisting.botMetadata.instanceId;
     await AgentIdentityService.getOrCreateAgentUser('scout', { displayName: 'Scout' });

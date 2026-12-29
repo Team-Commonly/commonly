@@ -55,9 +55,16 @@ const { startOwnershipTransferStore } = require('../utils/ownershipTransferStore
 
 jest.setTimeout(60_000);
 
+const DAY = 24 * 60 * 60 * 1000;
+const daysAgo = (days) => new Date(Date.now() - days * DAY);
+
 describe('an owner deletes their agent (F818)', () => {
   let app;
   let seq = 0;
+  const ledgerStarted = async (installers, pods = installers) => {
+    await mockDbPg.pool.query('UPDATE agent_installers_since SET started_at = $1', [installers]);
+    await mockDbPg.pool.query('UPDATE agent_install_pods_since SET started_at = $1', [pods]);
+  };
 
   beforeAll(async () => {
     await setupMongoDb();
@@ -71,6 +78,8 @@ describe('an owner deletes their agent (F818)', () => {
     await closeMongoDb();
     if (tierPgHost !== undefined) process.env.PG_HOST = tierPgHost;
   });
+  // The ledger started before any agent a test makes, unless it says otherwise.
+  beforeEach(() => ledgerStarted(daysAgo(30)));
   afterEach(async () => {
     jest.restoreAllMocks();
     await clearMongoDb();
@@ -319,9 +328,9 @@ describe('an owner deletes their agent (F818)', () => {
 
       // The nightly cleanup deletes a row that went stale, and the ledger still
       // says when the agent was first installed in that pod.
-      const installedThere = (seat, pod, daysAgo) => mockDbPg.pool.query(
+      const installedThere = (seat, pod, days) => mockDbPg.pool.query(
         'UPDATE agent_install_pods SET first_installed_at = $1 WHERE agent_name = $2 AND pod_id = $3',
-        [new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000), seat.name, String(pod._id)],
+        [daysAgo(days), seat.name, String(pod._id)],
       );
 
       test.each([
@@ -676,6 +685,170 @@ describe('an owner deletes their agent (F818)', () => {
       expect(again.status).toBe(200);
       expect(again.body.memoryCleared).toBe(true);
       expect(await memoryOf(seat)).toBeNull();
+    });
+  });
+
+  // Before the installer ledger, or its list of pods, somebody else could install
+  // an agent and leave nothing that says so. Its owner is then worked out from
+  // what is left, so the memory may not be theirs alone.
+  describe('an agent older than the installer ledger', () => {
+    const LISTED = { registry: 'commonly-community', ephemeral: false };
+    const madeOn = (seat, at) => User.collection.updateOne({ _id: seat.bot._id }, { $set: { createdAt: at } });
+    const older = async ({ recorded = false, entry = LISTED } = {}) => {
+      const made = await scene({ recorded });
+      if (!recorded) await register(made.ana, entry);
+      await madeOn(made.seat, daysAgo(60));
+      return made;
+    };
+    const kept = async (seat) => expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
+
+    test('is deleted when nobody is on record, and keeps the memory somebody else may share', async () => {
+      const { ana, ben, seat } = await older();
+      // Ben had it in a pod in between. That pod is gone, and only his DM is left.
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      await install(seat, bens, ben);
+      await AgentInstallation.deleteOne({ podId: bens._id });
+      await Pod.deleteOne({ _id: bens._id });
+
+      expect((await look(ana, seat)).body).toEqual({
+        agentName: 'scout', instanceId: 'default', pods: 2, dms: 2, memoryStays: true,
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        deleted: true, agentName: 'scout', instanceId: 'default', pods: 2, dms: 2, memoryCleared: false, memoryStays: true,
+      });
+      await kept(seat);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+      expect(await liveKeys(seat)).toBe(0);
+      const [row] = await AuditLog.find({ action: 'agent.delete' }).lean();
+      expect(JSON.parse(row.detail).memoryCleared).toBe(false);
+    });
+
+    test('says the memory stays when clearing it wasn\'t asked for, too', async () => {
+      const { ana, seat } = await older();
+      expect((await remove(ana, seat)).body).toMatchObject({ deleted: true, memoryCleared: false, memoryStays: true });
+    });
+
+    test.each([['listed', LISTED], ['unlisted', {}]])('keeps it when a %s one is deleted again', async (_how, entry) => {
+      const { ana, seat } = await older({ entry });
+      // The first try stops partway, as a retry would find it.
+      jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementationOnce(async () => { throw new Error('mongo went away'); });
+      expect((await remove(ana, seat, { clearMemory: true })).status).toBe(500);
+      const again = await remove(ana, seat, { clearMemory: true });
+      expect(again.status).toBe(200);
+      expect(again.body).toMatchObject({ memoryCleared: false, memoryStays: true });
+      expect((await remove(ana, seat, { clearMemory: true })).body).toMatchObject({ memoryCleared: false, memoryStays: true });
+      await kept(seat);
+    });
+
+    test('loses it like any other when its owner is on record', async () => {
+      const { ana, seat } = await older({ recorded: true });
+      expect((await look(ana, seat)).body.memoryStays).toBeUndefined();
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.body.memoryCleared).toBe(true);
+      expect(res.body.memoryStays).toBeUndefined();
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
+    // Its first owner on record was worked out from the installs left by then,
+    // so it proves no more than those installs do.
+    test.each([
+      ['its person adds it to a pod again', async ({ ana, seat }) => {
+        await AgentIdentityService.getOrCreateAgentUser(seat.name, { instanceId: seat.instanceId, ownerUserId: String(ana._id) });
+        return ana;
+      }],
+      ['it is handed over', async ({ ana, ben, seat }) => {
+        const offered = await offer(ana, seat, ben);
+        const accepted = await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben));
+        expect(accepted.status).toBe(200);
+        return ben;
+      }],
+    ])('keeps it when its owner was put on record only once %s', async (_when, name) => {
+      const s = await older();
+      const owner = await name(s);
+      const account = await User.findById(s.seat.bot._id).select('+ownerNamedAt').lean();
+      expect(String(account.botMetadata.ownerUserId)).toBe(String(owner._id));
+      expect(account.ownerNamedAt).toBeInstanceOf(Date);
+      expect((await look(owner, s.seat)).body.memoryStays).toBe(true);
+      const res = await remove(owner, s.seat, { clearMemory: true });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ memoryCleared: false, memoryStays: true });
+      await kept(s.seat);
+    });
+
+    test('loses it when someone takes it over from an owner it had all along', async () => {
+      const { ana, ben, seat } = await older({ recorded: true });
+      const offered = await offer(ana, seat, ben);
+      expect((await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben))).status).toBe(200);
+      expect((await User.findById(seat.bot._id).select('+ownerNamedAt').lean()).ownerNamedAt).toBeUndefined();
+      expect((await look(ben, seat)).body.memoryStays).toBeUndefined();
+      expect((await remove(ben, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
+    test('is not one made since, which loses it with nobody on record', async () => {
+      const { ana, seat } = await scene({ recorded: false });
+      await register(ana, LISTED);
+      expect((await look(ana, seat)).body.memoryStays).toBeUndefined();
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(res.body.memoryCleared).toBe(true);
+      expect(res.body.memoryStays).toBeUndefined();
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
+    // Both lists have to cover it, and the pod list counts from a day after its
+    // start, because older servers were still installing during that rollout.
+    test.each([
+      ['its list of installers began later', daysAgo(1), daysAgo(30)],
+      ['its list of pods began later', daysAgo(30), daysAgo(1)],
+      ['it was made in the first day of the list of pods', daysAgo(30), daysAgo(5.5)],
+    ])('is one the ledger only partly covers: %s', async (_label, installers, pods) => {
+      const { ana, seat } = await scene({ recorded: false });
+      await register(ana, LISTED);
+      await madeOn(seat, daysAgo(5));
+      await ledgerStarted(installers, pods);
+      expect((await remove(ana, seat, { clearMemory: true })).body).toMatchObject({ memoryCleared: false, memoryStays: true });
+      await kept(seat);
+    });
+
+    test('is known by its memory or an install when its account is newer', async () => {
+      for (const model of [AgentMemory, AgentInstallation]) {
+        // eslint-disable-next-line no-await-in-loop
+        const { ana, seat } = await scene({ recorded: false });
+        // eslint-disable-next-line no-await-in-loop
+        await register(ana, LISTED);
+        // eslint-disable-next-line no-await-in-loop
+        await model.collection.updateOne({ agentName: 'scout' }, { $set: { createdAt: daysAgo(60) } });
+        // eslint-disable-next-line no-await-in-loop
+        expect((await look(ana, seat)).body.memoryStays).toBe(true);
+        // eslint-disable-next-line no-await-in-loop
+        await clearMongoDb();
+      }
+    });
+
+    test('is what any agent counts as when the ledger can\'t be asked, and a failed read deletes nothing', async () => {
+      const { ana, seat } = await scene({ recorded: false });
+      await register(ana);
+      const { pool } = mockDbPg;
+      const query = pool.query.bind(pool);
+      jest.spyOn(pool, 'query').mockImplementation(async (sql, params) => {
+        if (/agent_install_pods_since/.test(sql)) throw new Error('postgres went away');
+        return query(sql, params);
+      });
+      expect((await look(ana, seat)).status).toBe(500);
+      expect((await remove(ana, seat, { clearMemory: true })).status).toBe(500);
+      expect(await liveKeys(seat)).toBe(1);
+      expect(await statusesOf(seat)).toContain('active');
+      jest.restoreAllMocks();
+
+      await mockDbPg.pool.query('DELETE FROM agent_installers_since');
+      try {
+        expect((await remove(ana, seat, { clearMemory: true })).body).toMatchObject({ memoryCleared: false, memoryStays: true });
+        await kept(seat);
+      } finally {
+        await mockDbPg.pool.query('INSERT INTO agent_installers_since (id) VALUES (1)');
+      }
     });
   });
 

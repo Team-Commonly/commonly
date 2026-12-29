@@ -70,6 +70,33 @@ describe('an owner deletes their agent from its settings (F818)', () => {
     expect(client.post).toHaveBeenCalledWith('/api/registry/agents/scout/delete', { instanceId: 'default', clearMemory: true });
   });
 
+  test('says so in place of the box when its memory stays, and never asks to clear it', async () => {
+    client.get.mockResolvedValue(answer({ memoryStays: true }));
+    client.post.mockResolvedValue({ data: { deleted: true, memoryCleared: false, memoryStays: true } });
+    const onDeleted = jest.fn();
+    render(row({ onDeleted }));
+    expect(await screen.findByTestId('agent-delete-memory-stays')).toHaveTextContent(i18n.t('deleteAgent.memoryStays'));
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    press();
+    const dialog = await accept();
+    expect(dialog).toHaveTextContent('Its memory is kept.');
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith(false));
+    expect(client.post).toHaveBeenCalledWith('/api/registry/agents/scout/delete', { instanceId: 'default', clearMemory: false });
+  });
+
+  test('a box ticked before the memory was known to stay asks for nothing', async () => {
+    client.get.mockResolvedValueOnce(answer()).mockResolvedValue(answer({ memoryStays: true }));
+    client.post.mockResolvedValue({ data: { deleted: true, memoryCleared: false, memoryStays: true } });
+    const { rerender } = render(row({ refreshKey: 0 }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Also clear its memory/ }));
+    rerender(row({ refreshKey: 1 }));
+    await screen.findByTestId('agent-delete-memory-stays');
+    press();
+    expect(await accept()).toHaveTextContent('Its memory is kept.');
+    await waitFor(() => expect(client.post).toHaveBeenCalledTimes(1));
+    expect(client.post).toHaveBeenCalledWith('/api/registry/agents/scout/delete', { instanceId: 'default', clearMemory: false });
+  });
+
   test('cancelling the question sends nothing', async () => {
     client.get.mockResolvedValue(answer());
     render(row());
@@ -173,6 +200,11 @@ describe('an owner deletes their agent from its settings (F818)', () => {
     expect(screen.getByTestId('agent-delete-blocked')).toHaveTextContent(text);
     // They can finish it from here once the reason is gone.
     expect(screen.getByRole('button', { name: 'Delete agent' })).toBeEnabled();
+    // While that runs, the panel says it is deleting, not only the old reason.
+    client.post.mockReturnValue(new Promise(() => {}));
+    press();
+    await accept();
+    expect(await screen.findByRole('button', { name: 'Deleting…' })).toBeDisabled();
   });
 
   test('a delete stopped partway by somebody adding it says both', async () => {

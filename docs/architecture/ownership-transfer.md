@@ -385,6 +385,8 @@ about the owner rather than "you" (F788).
    conversations.
 4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
    clears the binding again in case the old owner bound a computer meanwhile.
+   If nobody was on record, it notes the date too (`ownerNamedAt`), because
+   [deleting the agent](agent-deletion.md#when-the-memory-always-stays) reads it.
    If the owner changed since the offer, it is cancelled, unless another run
    of this accept already moved it to the recipient; then this run carries on.
 5. The old owner's rows that are still installed get `installedBy` set to the

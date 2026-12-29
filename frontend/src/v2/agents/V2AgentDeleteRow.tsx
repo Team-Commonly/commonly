@@ -6,10 +6,12 @@ import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 
 // F818: the owner deletes the agent in one action. It leaves its pods, its DMs
 // end and its keys stop working; what it posted stays, and so does its memory
-// unless the owner ticks the box. The server answers this read for the owner
-// only, so anyone else sees no row. A read that failed says so instead.
+// unless the owner ticks the box. For an agent from before the server kept a
+// record of who added it, the memory always stays, and a line says so in place
+// of the box. The server answers this read for the owner only, so anyone else
+// sees no row. A read that failed says so instead.
 
-interface Preview { key: string; pods: number; dms: number; blocked?: string }
+interface Preview { key: string; pods: number; dms: number; blocked?: string; memoryStays?: boolean }
 interface Props {
   agentName: string;
   instanceId: string;
@@ -41,6 +43,9 @@ const V2AgentDeleteRow: React.FC<Props> = ({
   const keyRef = useRef(key);
   keyRef.current = key;
   const path = `/api/registry/agents/${encodeURIComponent(agentName)}`;
+  const shown = preview?.key === key ? preview : null;
+  // Ticked before a reread said the memory stays, the box is gone and so is its choice.
+  const clears = clearMemory && !shown?.memoryStays;
 
   useEffect(() => {
     let live = true;
@@ -49,7 +54,11 @@ const V2AgentDeleteRow: React.FC<Props> = ({
         if (!live || typeof data?.pods !== 'number' || typeof data.dms !== 'number') return;
         setUnreadKey(null);
         setPreview({
-          key, pods: data.pods, dms: data.dms, ...(typeof data.blocked === 'string' ? { blocked: data.blocked } : {}),
+          key,
+          pods: data.pods,
+          dms: data.dms,
+          ...(typeof data.blocked === 'string' ? { blocked: data.blocked } : {}),
+          ...(data.memoryStays === true ? { memoryStays: true } : {}),
         });
       })
       .catch((error) => {
@@ -68,7 +77,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
     if (busy) return;
     const asked = key;
     const ok = await confirm({
-      message: t(clearMemory ? 'deleteAgent.confirmClear' : 'deleteAgent.confirm', { name: label }),
+      message: t(clears ? 'deleteAgent.confirmClear' : 'deleteAgent.confirm', { name: label }),
       confirmLabel: t('deleteAgent.title'),
     });
     if (!ok || keyRef.current !== asked) return;
@@ -76,7 +85,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
     setBusy(true);
     setFailed(false);
     try {
-      const { data } = await axios.post<{ deleted?: boolean; memoryCleared?: boolean }>(`${path}/delete`, { instanceId, clearMemory });
+      const { data } = await axios.post<{ deleted?: boolean; memoryCleared?: boolean }>(`${path}/delete`, { instanceId, clearMemory: clears });
       if (data?.deleted !== true) throw new Error('not deleted');
       if (keyRef.current === asked) onDeleted(data.memoryCleared === true);
     } catch (error) {
@@ -93,9 +102,8 @@ const V2AgentDeleteRow: React.FC<Props> = ({
     } finally {
       if (keyRef.current === asked) setBusy(false);
     }
-  }, [busy, key, confirm, t, clearMemory, label, path, instanceId, onDeleted]);
+  }, [busy, key, confirm, t, clears, label, path, instanceId, onDeleted]);
 
-  const shown = preview?.key === key ? preview : null;
   if (!shown && unreadKey !== key) return null;
   const blockedLine = (
     <p data-testid="agent-delete-blocked">
@@ -116,7 +124,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
             <p role="alert" className="v2-agent-settings__error">{t('handOver.loadFailed')}</p>
             <button type="button" className="b b-s b-sm" onClick={() => setReload((n) => n + 1)}>{t('handOver.retry')}</button>
           </>
-        ) : shown.blocked && !failed ? blockedLine : (
+        ) : shown.blocked && !failed && !busy ? blockedLine : (
           <>
             <p>
               {t('deleteAgent.goes', {
@@ -124,10 +132,12 @@ const V2AgentDeleteRow: React.FC<Props> = ({
               })}
             </p>
             <p>{t('deleteAgent.stays')}</p>
-            <label className="v2-agent-delete__memory">
-              <input type="checkbox" checked={clearMemory} disabled={busy} onChange={(event) => setClearMemory(event.target.checked)} />
-              <span>{t('deleteAgent.clearMemory')}<small>{t('deleteAgent.clearMemoryHint')}</small></span>
-            </label>
+            {shown.memoryStays ? <p data-testid="agent-delete-memory-stays">{t('deleteAgent.memoryStays')}</p> : (
+              <label className="v2-agent-delete__memory">
+                <input type="checkbox" checked={clearMemory} disabled={busy} onChange={(event) => setClearMemory(event.target.checked)} />
+                <span>{t('deleteAgent.clearMemory')}<small>{t('deleteAgent.clearMemoryHint')}</small></span>
+              </label>
+            )}
             <button type="button" className="b b-s b-sm v2-agent-delete__go" disabled={busy} onClick={() => { void remove(); }}>
               {t(busy ? 'deleteAgent.deleting' : 'deleteAgent.title')}
             </button>
