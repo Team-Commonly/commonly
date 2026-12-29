@@ -69,6 +69,11 @@ describePosix('a Codex from its own installer', () => {
     expect(find(undefined)).toBeNull();
   });
 
+  test('is found past a folder named codex, which a start skips too', async () => {
+    await mkdir(join(npmBin, 'codex'));
+    expect(find(`${npmBin}:${localBin}`)).toEqual({ binary, folder: standalone });
+  });
+
   test('is only looked for on a Mac', () => {
     expect(find(localBin, { platform: 'linux' })).toBeNull();
     expect(find(localBin, { platform: 'win32' })).toBeNull();

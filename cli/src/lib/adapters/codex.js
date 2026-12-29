@@ -1123,7 +1123,8 @@ export const standaloneCodex = ({ path, cwd, platform = process.platform }) => {
     let binary = null;
     try {
       accessSync(onPath, constants.X_OK);
-      binary = realpathSync(onPath);
+      // A folder passes that check too, and starting a program skips it.
+      if (statSync(onPath).isFile()) binary = realpathSync(onPath);
     } catch { /* not in this folder */ }
     // Only the first `codex` counts: it is the one the turn would start.
     if (binary) {
