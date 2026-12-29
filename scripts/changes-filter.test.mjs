@@ -25,9 +25,9 @@ function extractPatterns(text) {
   while ((m = re.exec(text)) !== null) out[m[2]] = new RegExp(m[1]);
   return out;
 }
-// The self-test override: a tests.yml edit forces every suite to run.
+// The self-test override: an edit of the test pipeline forces every suite to run.
 function extractSelfTest(text) {
-  const m = text.match(/grep -qE '(\^\\\.github\/workflows\/tests\\\.yml\$)'/);
+  const m = text.match(/grep -qE '([^']+)'; then\n\s+backend=true; frontend=true; chart=true/);
   assert.ok(m, 'self-test grep pattern not found in workflow');
   return new RegExp(m[1]);
 }
@@ -117,8 +117,9 @@ test('chart filter: k8s/, helm/, the chart-lint script/doc inputs', () => {
   assert.equal(classify(['backend/x.ts']).chart, false);
 });
 
-test('a tests.yml edit forces the full matrix (self-test)', () => {
+test('an edit of the test pipeline forces the full matrix (self-test)', () => {
   assert.deepEqual(classify(['.github/workflows/tests.yml']), { backend: true, frontend: true, chart: true });
+  assert.deepEqual(classify(['scripts/run-service-tests.sh']), { backend: true, frontend: true, chart: true });
 });
 
 test('README anchor is exact — a nested README path does not match frontend', () => {

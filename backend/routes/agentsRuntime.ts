@@ -7,6 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { noteRequestNotTaken } from '../services/requestNotTakenService';
+import { renewTaskClaims } from '../services/taskClaimRenewalService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
@@ -1996,8 +1997,22 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
       const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
-      return { eventId: entry.eventId, renewedOne, owned };
+      let checkpointed = false;
+      if (!renewedOne && owned) {
+        // Only the task claims need this, so failing to read it must not cost
+        // the delivery renewals or the check-in.
+        try {
+          checkpointed = await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId);
+        } catch (error) {
+          console.warn('[events-renew] checkpoint unreadable; its task claims not renewed:', (error as Error).message);
+        }
+      }
+      return { ...entry, renewedOne, owned, checkpointed };
     }));
+    // F820: the tasks claimed under these deliveries are kept. Best effort: the
+    // response doesn't say what was renewed, and a failure costs this one tick.
+    await renewTaskClaims(req.agentUser?._id, results.filter((r) => r.renewedOne || r.checkpointed))
+      .catch((error: Error) => console.warn('[events-renew] task claims not renewed:', error.message));
     if (results.some((r) => r.owned)) {
       recordListenerCheckIn(req.agentUser?._id, req.agentTokenHash);
       await settleIntroOnRequestCheckIn(req); // F576, as on /events

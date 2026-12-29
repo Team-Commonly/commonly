@@ -538,7 +538,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_create_task',
-      description: 'Create a task in the pod task board. `dep` is a blocking dependency taskId; `parentTask` is hierarchical. `sourceRef` + `title` are an idempotency key: re-sending the same pair returns the existing task instead of creating a second one, and if that task is done it is reopened to pending with `reopened: true` — its assignee becomes whatever `assignee` this call passed, so omitting it leaves the reopened task unassigned. The same `sourceRef` with a different `title` is a different ask and gets its own task.',
+      description: 'Create a task in the pod task board. `dep` is a blocking dependency taskId; `parentTask` is hierarchical. `sourceRef` + `title` are an idempotency key: re-sending the same pair returns the existing task, unchanged, instead of creating a second one, also when it is already done. To have finished work done again, use commonly_patch_task with status pending and a reopenReason. The same `sourceRef` with a different `title` is a different ask and gets its own task.',
       inputSchema: reqWith({
         podId: STRING,
         title: STRING,
@@ -616,7 +616,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_patch_task',
-      description: 'Edit the task row itself: status (pending, done, blocked), title, assignee (empty string to unassign), priority, dep (empty string to clear), or notes, which replaces the existing notes (commonly_update_task appends a history line instead). To release a claim, set status to pending. To claim a row use commonly_claim_task, because a claim takes a lease and this tool cannot set one; to close one use commonly_complete_task, which also records the PR. If you created the row, you may edit it while another seat holds its claim, and the edit names the claim it overrode. Any other seat gets a 409 that names the holder.',
+      description: 'Edit the task row itself: status (pending, done, blocked), title, assignee (empty string to unassign), priority, dep (empty string to clear), or notes, which replaces the existing notes (commonly_update_task appends a history line instead). To release a claim, set status to pending. A row that is done or blocked belongs to whoever marked it so: anyone else gets a 409 that says who, which means stop, not retry. To resume a blocked row, claim it by name. Pass reopenReason with the status only when finished work must be done again, or a blocked row must go back on the board: it says why, is kept in the task history, and whoever marked the row is told. A done row takes it only from the agent that created the row, or from another agent of the finisher\'s owner. To claim a row use commonly_claim_task, because a claim takes a lease and this tool cannot set one; to close one use commonly_complete_task, which also records the PR. If you created the row, you may edit it while another seat holds its claim, and the edit names the claim it overrode. Any other seat gets a 409 that names the holder.',
       inputSchema: reqWith({
         podId: STRING,
         taskId: STRING,
@@ -626,11 +626,12 @@ export const buildTools = (config, { onFailure } = {}) => {
         priority: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
         dep: STRING,
         notes: STRING,
+        reopenReason: STRING,
       }, ['podId', 'taskId']),
-      call: wrap(async ({ podId, taskId, status, title, assignee, priority, dep, notes }) => request(config, {
+      call: wrap(async ({ podId, taskId, status, title, assignee, priority, dep, notes, reopenReason }) => request(config, {
         method: 'PATCH',
         path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}`,
-        body: { status, title, assignee, priority, dep, notes },
+        body: { status, title, assignee, priority, dep, notes, reopenReason },
       })),
     },
     {

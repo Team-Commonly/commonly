@@ -212,7 +212,7 @@ describe('the proxy closes and the credential file goes on every ending', () => 
   test('a non-zero exit before any line (the bridge never ran)', async () => {
     const seen = {};
     const { proxy, result } = run(() => [(proc) => { seen.path = credentialPathOf(proc); }], { childOpts: { code: 1 } });
-    await expect(result).rejects.toThrow(/pi exited 1/);
+    await expect(result).rejects.toThrow(/pi exited with code 1 before it answered/);
     ended(proxy, seen.path);
   });
 

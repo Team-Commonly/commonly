@@ -1,3 +1,5 @@
+import { escapeRegExp } from '../utils/escape';
+
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
@@ -1185,12 +1187,17 @@ class ActivityService {
     } = options;
     const actorId = actor?.id ? String(actor.id) : '';
     const lowerContent = `${content || ''} ${target?.description || ''}`.toLowerCase();
-    const lowerUsername = (username || '').toLowerCase();
-    const mentionNeedle = lowerUsername ? `@${lowerUsername}` : '';
+    const lowerUsername = (username || '').trim().toLowerCase();
+    // Whole-handle match (#1278): require non-handle boundaries on both sides so
+    // `@sammy`, `@sam-local`, `@sam.xu`, and `bob@sam` do not flag `sam`, while
+    // trailing sentence punctuation (`@sam.`, `@sam,`) still matches.
+    const mentionPattern = lowerUsername
+      ? new RegExp(`(^|[^a-z0-9_-])@${escapeRegExp(lowerUsername)}(?![a-z0-9_-]|\\.[a-z0-9_-])`)
+      : null;
 
     return {
       isAgentAction: actor?.type === 'agent' || actor?.type === 'system' || type === 'agent_action',
-      isMention: Boolean(mentionNeedle && lowerContent.includes(mentionNeedle)),
+      isMention: Boolean(mentionPattern && mentionPattern.test(lowerContent)),
       isFollowing: Boolean(actorId && followingIds.has(actorId)),
       isThreadUpdate: action === 'thread_comment' || action === 'thread_followed' || type === 'thread_update',
     };

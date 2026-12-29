@@ -66,12 +66,19 @@ const asPayload = (payload: unknown): Record<string, unknown> => {
   return payload && typeof payload === 'object' ? { ...(payload as Record<string, unknown>) } : {};
 };
 
+// F819: a pod's recap that read the old sentence must not keep saying it.
+const dropStaleRecaps = async (podId: unknown, postedAt: unknown): Promise<void> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { dropRecapsCovering } = require('./summaryRetention');
+  await dropRecapsCovering(podId, postedAt);
+};
+
 // Each guarded write is announced the moment it lands, so a later row's
 // failure cannot leave an earlier rewrite unannounced.
 const rewritePg = async (pool: any, agentUserId: string, podIds: string[]): Promise<number> => {
   const placeholders = podIds.map((_, i) => `$${i + 2}`).join(', ');
   const found = await pool.query(
-    `SELECT id, pod_id, content, payload FROM messages
+    `SELECT id, pod_id, content, payload, created_at FROM messages
      WHERE user_id = $1 AND author_kind = 'kernel' AND payload->>'kind' = '${INTRO_KIND}'
        AND pod_id IN (${placeholders})
      ORDER BY id DESC LIMIT ${INTRO_SCAN_LIMIT}`,
@@ -94,6 +101,8 @@ const rewritePg = async (pool: any, agentUserId: string, podIds: string[]): Prom
     if (updated.rows?.length) {
       emitUpdated({ messageId: String(row.id), podId: String(row.pod_id), content, payload: next });
       done += 1;
+      // eslint-disable-next-line no-await-in-loop
+      await dropStaleRecaps(row.pod_id, row.created_at);
     }
   }
   return done;
@@ -102,7 +111,7 @@ const rewritePg = async (pool: any, agentUserId: string, podIds: string[]): Prom
 const rewriteMongo = async (agentUserId: string, podIds: string[]): Promise<number> => {
   const rows = await MongoMessage.find({
     userId: agentUserId, authorKind: 'kernel', 'payload.kind': INTRO_KIND, podId: { $in: podIds },
-  }).select('_id podId content payload').lean();
+  }).select('_id podId content payload createdAt').lean();
   let done = 0;
   for (const row of rows || []) {
     const payload = asPayload(row.payload);
@@ -118,6 +127,8 @@ const rewriteMongo = async (agentUserId: string, podIds: string[]): Promise<numb
     if (result?.modifiedCount) {
       emitUpdated({ messageId: String(row._id), podId: String(row.podId), content, payload: next });
       done += 1;
+      // eslint-disable-next-line no-await-in-loop
+      await dropStaleRecaps(row.podId, row.createdAt);
     }
   }
   return done;

@@ -40,7 +40,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     const res = await Message.deleteOlderThan(30);
     expect(res).toEqual({ deleted: 3, reRooted: 0 });
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).not.toMatch(/pod_id/);
+    expect(sql).not.toMatch(/!= ALL/);
     expect(params).toEqual(['30 days']);
   });
 
@@ -48,7 +48,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     process.env.PG_RETENTION_EXEMPT_POD_IDS = `${SHOWCASE},${HQ}`;
     await Message.deleteOlderThan(30);
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).toMatch(/pod_id != ALL\(\$2\)/);
+    expect(sql).toMatch(/lower\(pod_id\) != ALL\(\$2\)/);
     expect(params).toEqual(['30 days', [SHOWCASE, HQ]]);
   });
 
@@ -67,7 +67,7 @@ describe('Message.deleteOlderThan retention exemption', () => {
     process.env.PG_RETENTION_EXEMPT_POD_IDS = ' , ,, ';
     await Message.deleteOlderThan(30);
     const [sql, params] = pool.query.mock.calls[0];
-    expect(sql).not.toMatch(/pod_id/);
+    expect(sql).not.toMatch(/!= ALL/);
     expect(params).toEqual(['30 days']);
   });
 
@@ -115,41 +115,21 @@ describe('Message.deleteOlderThan retention exemption', () => {
     });
   });
 
-  /*
-   * The Pro tier sells "Unlimited message history — nothing expires at 30
-   * days". These pin the mechanism that makes that sentence true.
-   */
-  describe('Pro-protected pods', () => {
-    const PRO_A = '6b111111111111111111111a';
-    const PRO_B = '6b222222222222222222222b';
+  describe('authors whose messages expire in a listed pod too', () => {
+    const VISITOR = '6b111111111111111111111a';
 
-    it('protected pods are excluded even with no env list', async () => {
-      await Message.deleteOlderThan(30, [PRO_A, PRO_B]);
-      const [sql, params] = pool.query.mock.calls[0];
-      expect(sql).toMatch(/pod_id != ALL\(\$2\)/);
-      expect(params[1]).toEqual([PRO_A, PRO_B]);
-    });
-
-    // Operator-pinned and paid pods are exempt for different reasons; one
-    // must never silently replace the other.
-    it('unions with the env list rather than replacing it', async () => {
-      process.env.PG_RETENTION_EXEMPT_POD_IDS = `${SHOWCASE},${HQ}`;
-      await Message.deleteOlderThan(30, [PRO_A]);
-      const [, params] = pool.query.mock.calls[0];
-      expect(params[1]).toEqual([SHOWCASE, HQ, PRO_A]);
-    });
-
-    it('a pod in both lists is exempted once, not twice', async () => {
+    it('deletes their messages from listed pods and keeps the rest', async () => {
       process.env.PG_RETENTION_EXEMPT_POD_IDS = SHOWCASE;
-      await Message.deleteOlderThan(30, [SHOWCASE, PRO_A]);
-      const [, params] = pool.query.mock.calls[0];
-      expect(params[1]).toEqual([SHOWCASE, PRO_A]);
+      await Message.deleteOlderThan(30, [VISITOR]);
+      const [sql, params] = pool.query.mock.calls[0];
+      expect(sql).toMatch(/AND \(lower\(pod_id\) != ALL\(\$2\) OR user_id = ANY\(\$3\)\) RETURNING id/);
+      expect(params).toEqual(['30 days', [SHOWCASE], [VISITOR]]);
     });
 
-    it('no protected pods and no env is still the unconditional delete', async () => {
-      await Message.deleteOlderThan(30, []);
+    it('means nothing without a listed pod: everyone is already on the same window', async () => {
+      await Message.deleteOlderThan(30, [VISITOR]);
       const [sql, params] = pool.query.mock.calls[0];
-      expect(sql).not.toMatch(/pod_id/);
+      expect(sql).not.toMatch(/!= ALL|user_id/);
       expect(params).toEqual(['30 days']);
     });
   });

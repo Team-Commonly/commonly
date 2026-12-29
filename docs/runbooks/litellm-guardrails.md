@@ -233,7 +233,7 @@ turns** (P0, surfaced as `guardrail_blocked`). #3284 was the narrow hotfix
 (rephrase our two prompts); this is the durable fix.
 
 `injection-guard` sets `skip_system_message_in_guardrail: true`. The guardrail
-registry (`guardrail_registry.py`, pinned litellm v1.106.2) reads this from
+registry (`guardrail_registry.py`, checked on litellm v1.106.2) reads this from
 `litellm_params` onto the guardrail instance, and the translation layer
 (`base_llm/guardrail_translation/utils.py:role_out_of_guardrail_scope`) drops
 `role=="system"` messages **before** the content_filter sees any text. **`user`

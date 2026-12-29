@@ -108,19 +108,11 @@ export const applySubscriptionState = async ({
   const wasPro = user.entitlements?.pro === true;
 
   /*
-   * When Pro ends, the FEATURES stop immediately but the DATA gets a grace
-   * window — see pgRetentionService.PRO_DATA_GRACE_DAYS.
-   *
-   * `proEndedAt` is the clock for that. Without it, a single failed card
-   * payment flips status to `past_due`, and the retention cron that night
-   * permanently deletes everything older than 30 days — before the customer
-   * has even seen the dunning email, and with no way back if they fix the card
-   * the next morning.
+   * When Pro last ended. Message retention does not read it: that window is
+   * the same on every plan (pgRetentionService).
    *
    * Stamped only on a true -> false EDGE, so repeated `past_due` webhooks (and
-   * Stripe's three-day retries) do not keep pushing the deadline outward.
-   * Cleared on re-subscribe so a later cancellation gets a fresh window rather
-   * than an expired one.
+   * Stripe's three-day retries) do not keep moving it. Cleared on re-subscribe.
    */
   const proEndedAt = (() => {
     if (pro) return undefined;

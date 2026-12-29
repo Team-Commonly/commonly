@@ -1,3 +1,8 @@
+// isolatedModules turns each file into JavaScript on its own, without checking
+// its types again in every worker. `npm run tsc:check` checks the same sources
+// once, and every TypeScript test file opts out with @ts-nocheck.
+const tsJestOptions = { allowJs: true, checkJs: false, isolatedModules: true };
+
 module.exports = {
   testEnvironment: 'node',
   // Cap worker fan-out on LOCAL runs only. A shared dev host (24 GB,
@@ -38,8 +43,8 @@ module.exports = {
     '/node_modules/mongodb/lib/runtime_adapters\\.js$': '<rootDir>/__tests__/utils/mongodbOsImportTransform.js',
     // The vendored record-v1 closure is ESM (byte-identical to
     // packages/seats/src); ts-jest down-levels it to CommonJS like tsc does.
-    '/vendor/seats/.+\\.js$': ['ts-jest', { tsconfig: { allowJs: true, checkJs: false } }],
-    '^.+\\.tsx?$': ['ts-jest', { tsconfig: { allowJs: true, checkJs: false } }],
+    '/vendor/seats/.+\\.js$': ['ts-jest', { tsconfig: tsJestOptions }],
+    '^.+\\.tsx?$': ['ts-jest', { tsconfig: tsJestOptions }],
     '^.+\\.jsx?$': 'babel-jest',
   },
   // Jest's default, with one exception: the driver file the transform above rewrites.

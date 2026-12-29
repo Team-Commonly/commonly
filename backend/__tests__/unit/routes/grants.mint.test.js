@@ -578,13 +578,13 @@ describe('task-bound mint', () => {
  * mint, so the test goes red if the grants.ts call is removed.
  */
 describe('POST /api/grants on an operator-key hosted connection', () => {
-  const KEY_ENTRY = { ...ENTRY, id: 'latchkey', title: 'Latchkey', credentialMode: 'operator_key' };
+  const KEY_ENTRY = { ...ENTRY, id: 'keyvendor', title: 'Key Vendor', credentialMode: 'operator_key' };
   const KEY_ID = 'eeeeeeeeeeeeeeeeeeeeee02';
   const keyRow = (config = {}) => ({
     _id: KEY_ID, type: 'hosted-mcp', status: 'connected', createdBy: OWNER,
-    config: { entryId: 'latchkey', agentId: SEAT, credentialRef: 'secret-ref-key', ...config },
+    config: { entryId: 'keyvendor', agentId: SEAT, credentialRef: 'secret-ref-key', ...config },
   });
-  const keyMint = (body = {}) => mint({ connectionId: KEY_ID, tools: ['latchkey.list_issues'], ...body });
+  const keyMint = (body = {}) => mint({ connectionId: KEY_ID, tools: ['keyvendor.list_issues'], ...body });
 
   beforeEach(() => {
     Integration.findById.mockResolvedValue(keyRow());

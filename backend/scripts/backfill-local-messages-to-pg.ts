@@ -42,10 +42,10 @@
  * they never fail the run. `orphanedPending` reports how many of the pending
  * rows are orphans before anything is written, dry run included.
  *
- * A row older than the message retention window, in a pod the Pro tier does
- * not protect, is not copied: the nightly retention run (pgRetentionService)
- * would delete it on arrival. It stays in Mongo, counted as `expiredPending`
- * in the report and `expired` when an `--apply` run passes it. `toCopy` is
+ * A row older than the message retention window, in a pod
+ * PG_RETENTION_EXEMPT_POD_IDS doesn't list, is not copied: the nightly
+ * retention run (pgRetentionService) would delete it on arrival. It stays in
+ * Mongo, counted as `expiredPending` in the report and `expired` when an `--apply` run passes it. `toCopy` is
  * what is left once orphans and expired rows are set aside, so a report-only
  * run showing `toCopy: 0` means the instance has nothing more to copy
  * (ADR-034 D6).
@@ -306,20 +306,15 @@ export const productionDeps = (
   };
   // The retention delete's own rule (PGMessage.deleteOlderThan): older than
   // the run's window (retentionWindowDays: whole days, at least one) by the
-  // Postgres clock, in a pod
-  // neither the Pro tier nor PG_RETENTION_EXEMPT_POD_IDS protects. No valid
-  // window means nothing expires, as the run then skips. A protected-pod lookup
-  // that fails throws, so the backfill stops rather than skipping rows a paying
-  // pod should keep.
+  // Postgres clock, in a pod PG_RETENTION_EXEMPT_POD_IDS doesn't list. No valid
+  // window means nothing expires, as the run then skips. A row the delete would
+  // take from a listed pod by its author is copied; the next run removes it.
   let rule: Promise<{ cutoff: Date | null; protectedPods: Set<string> }> | null = null;
   const expiryRule = () => {
     rule ??= (async () => {
       const days = retention.resolveRetentionDays();
       if (!Number.isFinite(days) || days <= 0) return { cutoff: null, protectedPods: new Set<string>() };
-      const protectedPods = new Set<string>([
-        ...PGMessage.retentionExemptPodIds(),
-        ...(await retention.resolveProtectedPodIds()).map(String),
-      ]);
+      const protectedPods = new Set<string>(PGMessage.retentionExemptPodIds());
       const window = `${retention.retentionWindowDays(days)} days`;
       const { rows } = await pool.query('SELECT NOW() - $1::interval AS cutoff', [window]);
       return { cutoff: new Date(rows[0].cutoff as Date), protectedPods };

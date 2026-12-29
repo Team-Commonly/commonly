@@ -596,7 +596,8 @@ describe('performRun', () => {
 
     const refusalLine = lines.find((line) => line.includes('upstream refused'));
     expect(refusalLine).toContain('upstream refused 429');
-    expect(refusalLine).toContain('Budget has been exceeded!');
+    expect(refusalLine).toContain('(quota)');
+    expect(lines.join('\n')).not.toContain('12.34');
     // The old line must be GONE for this case, not merely accompanied: a reader
     // grepping for `no wrapper-post` should find only genuine silence.
     expect(lines.some((line) => line.includes('no wrapper-post'))).toBe(false);
@@ -615,7 +616,7 @@ describe('performRun', () => {
         result: {
           outcome: 'no_action',
           reason: 'upstream-refused-429',
-          details: { status: 429, detail: 'Budget has been exceeded! Current cost: 12.34, Max budget: 10.00' },
+          details: { status: 429 },
         },
       },
     );
@@ -5345,7 +5346,7 @@ describe('performRun — ADR-018 enforcement', () => {
         result: {
           outcome: 'no_action',
           reason: 'upstream-refused-429',
-          details: { status: 429, detail: 'Budget has been exceeded!' },
+          details: { status: 429 },
         },
       },
     );

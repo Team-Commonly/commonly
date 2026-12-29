@@ -538,7 +538,12 @@ class Message {
       RETURNING *
     `;
     const result = await (pool as PgPool).query(query, [content, pgId]);
-    return withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    const edited = withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    // F819: a recap that read the old text must not keep it.
+    // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    await dropRecapsCovering(edited?.pod_id, edited?.created_at);
+    return edited;
   }
 
   /**
@@ -583,6 +588,9 @@ class Message {
     const result = await (pool as PgPool).query(query, [pgId]);
     const deleted = withoutActor(result.rows[0] as unknown as MessageRow | undefined);
     // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    await dropRecapsCovering(deleted?.pod_id, deleted?.created_at);
+    // eslint-disable-next-line global-require
     const { resolve } = require('../../services/attentionItemService');
     await resolve('message', pgId);
     return deleted;
@@ -603,7 +611,9 @@ class Message {
    * (pgRetentionService) to enforce the 30-day message retention window on
    * the PostgreSQL chat store.
    *
-   * Pods named in PG_RETENTION_EXEMPT_POD_IDS (comma-separated) are skipped.
+   * Pods named in PG_RETENTION_EXEMPT_POD_IDS (comma-separated) are skipped,
+   * except for messages by `expiringAuthorIds`: people outside the team, whose
+   * window is the same everywhere (pgRetentionService.resolveExpiringAuthorIds).
    * The exemption exists because the delete used to be unconditional and, on
    * 2026-08-05, was discovered to have silently emptied the public showcase
    * pod the landing page points at — the room the product uses to prove
@@ -611,18 +621,9 @@ class Message {
    * anywhere said so. A showroom, or any publicly-linked pod, must not be on
    * a rolling 30-day self-destruct.
    *
-   * Env-var rather than a pod flag, deliberately, for now: the paid tier
-   * being designed makes retention a per-account entitlement, and THAT
-   * mechanism should own per-pod retention when it lands. An env list is the
-   * smallest honest stopgap that cannot drift into being a second tier
-   * system — it names specific operator-owned pods, nothing more.
-   */
-  /*
-   * `protectedPodIds` is the entitlement half the comment above anticipated.
-   * The caller resolves it (retention policy is not this model's business, and
-   * the answer lives in Mongo), and it is UNIONED with the env list rather
-   * than replacing it — operator-pinned pods and paid pods are both exempt,
-   * for different reasons.
+   * An env list rather than a pod flag, deliberately: it names specific
+   * operator-owned pods and cannot drift into a paid tier. Retention is the
+   * same on every plan.
    */
   /**
    * Re-root chains an ancestor's deletion orphaned (TASK-043).
@@ -714,25 +715,31 @@ class Message {
   static retentionExemptPodIds(env: NodeJS.ProcessEnv = process.env): string[] {
     return String(env.PG_RETENTION_EXEMPT_POD_IDS || '')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
   }
 
   static async deleteOlderThan(
     days: number,
-    protectedPodIds: string[] = [],
+    expiringAuthorIds: string[] = [],
   ): Promise<{ deleted: number; reRooted: number | null }> {
     if (!Number.isFinite(days) || days <= 0) {
       return { deleted: 0, reRooted: 0 };
     }
-    const fromEnv = Message.retentionExemptPodIds();
-    const exempt = [...new Set([...fromEnv, ...protectedPodIds.map(String).filter(Boolean)])];
-    const query = exempt.length > 0
-      ? `DELETE FROM messages WHERE created_at < NOW() - $1::interval AND pod_id != ALL($2) RETURNING id`
-      : `DELETE FROM messages WHERE created_at < NOW() - $1::interval RETURNING id`;
-    const params: unknown[] = exempt.length > 0
-      ? [`${Math.trunc(days)} days`, exempt]
-      : [`${Math.trunc(days)} days`];
+    const exempt = [...new Set(Message.retentionExemptPodIds())];
+    const params: unknown[] = [`${Math.trunc(days)} days`];
+    let keep = '';
+    if (exempt.length > 0) {
+      params.push(exempt);
+      // An id in a request can be stored in capitals, as it was typed. The list
+      // is lowercase, so both sides have to be.
+      keep = ' AND lower(pod_id) != ALL($2)';
+      if (expiringAuthorIds.length > 0) {
+        params.push(expiringAuthorIds);
+        keep = ' AND (lower(pod_id) != ALL($2) OR user_id = ANY($3))';
+      }
+    }
+    const query = `DELETE FROM messages WHERE created_at < NOW() - $1::interval${keep} RETURNING id, pod_id, created_at`;
     const result = await (pool as PgPool).query(query, params);
     const deleted = typeof result.rowCount === 'number'
       ? result.rowCount
@@ -740,6 +747,21 @@ class Message {
     // eslint-disable-next-line global-require
     const { resolveMany } = require('../../services/attentionItemService');
     await resolveMany('message', (result.rows || []).map((row) => row.id));
+
+    // F819: once per pod, with the span of what it lost.
+    const lost = new Map<string, { oldest: Date; newest: Date }>();
+    ((result.rows || []) as unknown as Array<{ pod_id: string; created_at: Date }>).forEach((row) => {
+      const span = lost.get(row.pod_id) || { oldest: row.created_at, newest: row.created_at };
+      if (row.created_at < span.oldest) span.oldest = row.created_at;
+      if (row.created_at > span.newest) span.newest = row.created_at;
+      lost.set(row.pod_id, span);
+    });
+    // eslint-disable-next-line global-require
+    const { dropRecapsCovering } = require('../../services/summaryRetention');
+    for (const [podId, span] of lost) {
+      // eslint-disable-next-line no-await-in-loop
+      await dropRecapsCovering(podId, span.oldest, span.newest);
+    }
 
     // Repair before returning. Deleting a thread root orphans everything below
     // it (see reRootOrphanedChains), and the caller has no way to know it

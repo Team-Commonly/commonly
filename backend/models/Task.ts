@@ -44,10 +44,20 @@ export interface ITask extends Document {
   claimedByUserId?: string | null;
   /** The seat that created the row (TASK-669). Stamped once, at create; never a PATCH field. */
   createdByUserId?: string | null;
+  /**
+   * F838: who moved the row into the `done` or `blocked` state it is in now.
+   * Null when a system rule did (a merged PR); absent on rows settled before it.
+   * It says nothing about a row in any other status.
+   */
+  settledByUserId?: string | null;
   claimedAt?: Date | null;
   // ADR-018 D4: a claim is a lease, never permanent. Null on legacy claims —
   // readers derive their effective expiry from claimedAt + the route's lease.
   claimExpiresAt?: Date | null;
+  // F820: the event deliveries (`<eventId>:<nonce>`) this claim was made under.
+  // A live turn renewing one of them renews the lease (taskClaimRenewalService).
+  // Never selected by default: the nonces are the holder's, not the pod's.
+  claimDeliveries?: string[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -107,8 +117,10 @@ const TaskSchema = new Schema<ITask>(
     // The creator override reads this stamp alone. `immutable` makes Mongoose drop any
     // update to it, so a PATCH or a note cannot move it. A row without one is not overridable.
     createdByUserId: { type: String, default: null, immutable: true },
+    settledByUserId: { type: String },
     claimedAt: { type: Date, default: null },
     claimExpiresAt: { type: Date, default: null },
+    claimDeliveries: { type: [String], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
@@ -134,6 +146,8 @@ TaskSchema.index({ podId: 1, status: 1 });
 TaskSchema.index({ watchers: 1, podId: 1, updatedAt: -1 });
 TaskSchema.index({ watcherDeliveryPendingAt: 1, _id: 1 }, { partialFilterExpression: { watcherDeliveryPendingAt: { $type: 'date' } } });
 TaskSchema.index({ podId: 1, assignee: 1, status: 1 });
+// F820: every running turn looks up its own live claims once a minute.
+TaskSchema.index({ claimedByUserId: 1 }, { partialFilterExpression: { status: 'claimed' }, name: 'live_claims_by_holder' });
 // F127: GET /assigned-to-me reads an agent's outside rows across pods.
 TaskSchema.index({ 'outsideAssignee.userId': 1, status: 1 }, { partialFilterExpression: { 'outsideAssignee.userId': { $type: 'string' } } });
 TaskSchema.index(

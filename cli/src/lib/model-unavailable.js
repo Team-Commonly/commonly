@@ -27,6 +27,7 @@
  */
 import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-tool-error.js';
 import { CLI } from './cli-hint.js';
+import { failureMessage, isWithheld } from './provider-text.js';
 
 /** How long one model's hint stays posted before the seat may post it again. */
 export const MODEL_UNAVAILABLE_HINT_WINDOW_MS = 60 * 60 * 1000;
@@ -86,7 +87,7 @@ const MODEL_NAME_RES = [
 const ID_LIKE_RE = /[\d.:/-]/;
 const SAFE_MODEL_RE = /^(?=.*[A-Za-z])[\w.:/@-]{1,100}$/;
 
-const failureText = (error) => [error?.message, error?.stderr, error?.body?.error, error?.body?.message]
+const failureText = (error) => [failureMessage(error), error?.stderr, error?.body?.error, error?.body?.message]
   .filter((value) => typeof value === 'string' && value)
   .join('\n');
 
@@ -119,13 +120,14 @@ export const modelUnavailableFailure = (error, { fallbackModel = null } = {}) =>
   // The attached status reads the message, so its model shape must be on the
   // message's own first line, not in what later stderr happens to mention.
   const notFound = attached !== null
-    ? attached === 404 && (modelShaped(String(error.message).split('\n')[0]) || jsonBody404(text))
+    ? attached === 404 && (modelShaped(String(failureMessage(error)).split('\n')[0]) || jsonBody404(text))
     : sameLine404(text) || jsonBody404(text);
   const matched = keyScope
     || (error.providerCode === 'model_not_found' && !(attached >= 500))
     || notFound;
   if (!matched) return null;
-  for (const pattern of MODEL_NAME_RES) {
+  // Withheld text lends the pod no words, a model's name included.
+  for (const pattern of isWithheld(error) ? [] : MODEL_NAME_RES) {
     const named = safeModelName(pattern.exec(text)?.[1]);
     if (named && ID_LIKE_RE.test(named)) return { model: named };
   }

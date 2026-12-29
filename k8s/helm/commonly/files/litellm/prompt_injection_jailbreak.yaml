@@ -1,6 +1,6 @@
 # Commonly's copy of LiteLLM's prompt_injection_jailbreak category (v1.106.2,
-# litellm/proxy/guardrails/content_filter_data/categories/, MIT licence,
-# Copyright (c) 2023 Berri AI). Loaded through category_file in
+# unchanged in v1.108.35; litellm/proxy/guardrails/content_filter_data/categories/,
+# MIT licence, Copyright (c) 2023 Berri AI). Loaded through category_file in
 # templates/configmaps/litellm-config.yaml.
 #
 # Two changes from upstream. The identifier word "enter" is removed:

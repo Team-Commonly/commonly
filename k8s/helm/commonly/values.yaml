@@ -243,6 +243,14 @@ backend:
     # Comma-separated pod ids the PG message-retention cron skips (publicly
     # linked rooms whose history is a product surface). Empty = no exemptions.
     retentionExemptPodIds: ""
+    # Comma-separated account ids of the instance's own team. When set, those pods
+    # keep only messages by these people and by agents they own; everyone else's
+    # go on the normal schedule. Empty = those pods keep everything.
+    retentionTeamUserIds: ""
+    # "0" = never mark a quiet agent stale, and never remove one. An agent whose
+    # laptop is closed for a few weeks must still work when it comes back.
+    installationStalenessEventDays: "0"
+    installationPruneAfterStaleDays: "0"
     # Base URL presented to OAuth providers as the redirect_uri origin.
     # Empty = derive from the request host (fine when the API has one host).
     oauthCallbackBaseUrl: ""
@@ -729,7 +737,7 @@ litellm:
   image:
     repository: ghcr.io/berriai/litellm
     # The shared boot script targets this image's ChatGPT Responses transform.
-    tag: v1.106.2
+    tag: v1.108.35
   port: 4000
   resources:
     requests:

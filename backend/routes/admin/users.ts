@@ -214,9 +214,8 @@ router.patch('/:userId/entitlements', adminWriteLimiter, auth, adminAuth, async 
     const { cloudAgents, pro } = req.body || {};
 
     // Partial update: send either key, or both. `pro` is the paid tier — it
-    // gates Community listing today (POST /api/pods/:id/visibility) and
-    // unlimited message history next. Until billing exists this route IS the
-    // subscription: an admin grants and revokes by hand.
+    // gates Community listing (POST /api/pods/:id/visibility). Until billing
+    // exists this route IS the subscription: an admin grants and revokes by hand.
     const patch: Record<string, boolean> = {};
     if (cloudAgents !== undefined) {
       if (typeof cloudAgents !== 'boolean') {
