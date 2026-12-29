@@ -396,9 +396,9 @@ Practical consequences:
 
   | Axis | Who declares it | What it costs you if you forget |
   |---|---|---|
-  | `branches:` | `Package Version Guard`, `PR Base Freshness` (`main`); `Release Safety` (`v1.0.x`) | a **stacked** PR based on another feature branch loses both guards legitimately — #1279 draws 5 checks where a main-based PR draws 11 |
+  | `branches:` | `Package Version Guard` (`main`); `Release Safety` (`v1.0.x`) | a **stacked** PR based on another feature branch loses that guard legitimately, and `PR Guards` runs only its first step there |
   | `paths:` | `Deploy Docs`, `Playwright Tests`, `Smoke Tests` | see below — this is the one most often mis-enumerated |
-  | `types:` | `Package Version Guard`, `PR Base Freshness`, `Release Safety` | no key defaults to `[opened, synchronize, reopened]`; one pinning `[opened, synchronize]` would never return from a reopen and would read as permanently missing |
+  | `types:` | `Package Version Guard`, `PR Guards`, `Release Safety` | no key defaults to `[opened, synchronize, reopened]`; one pinning `[opened, synchronize]` would never return from a reopen and would read as permanently missing |
   | `event:` | `Release Safety` also declares `pull_request_review` | **`branches:` does not filter that event.** Measured on #1338: three `Release Safety` runs at one unmoved head, `event=pull_request_review`, each dispatched by a submitted review and each stopped by the job-level `if` — so they land as `SKIPPED` rollup rows, not absent ones |
 
   Read the `paths:` lists from the file, in full, every time. `Playwright Tests`

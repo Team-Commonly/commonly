@@ -6,8 +6,8 @@ This guide describes the two backend test tiers introduced by **[ADR-009](../doc
 
 | Tier | Location | What it exercises | `INTEGRATION_TEST` | Runs on |
 |---|---|---|---|---|
-| **0 — Unit** | `__tests__/unit/`, `__tests__/services/`, route-handler tests with mocks | In-memory / mocked everything | unset | every push (CI job `Test & Coverage`) |
-| **1 — Service** | `__tests__/service/` | Real MongoDB + PostgreSQL from service containers | `true` | every push (CI job `Service Tests (Tier 1 — real DBs)`) |
+| **0 — Unit** | `__tests__/unit/`, route-handler tests with mocks | In-memory / mocked everything | unset | every backend PR, the merge queue, main (CI job `Backend tests`) |
+| **1 — Service** | `__tests__/service/`, `__tests__/services/` | Real MongoDB + PostgreSQL from service containers | `true` | every backend PR, main (CI job `Service Tests (Tier 1 — real DBs)`) |
 
 Higher tiers (1.5 chart-lint, 2 cluster smoke, 3 dev-env smoke) are out of scope for this doc — see ADR-009.
 
@@ -33,7 +33,7 @@ Run locally against Docker Compose:
 ./dev.sh test:integration          # INTEGRATION_TEST=true npm --prefix backend test
 ```
 
-Run only the service directory (matches CI):
+Run only the service directories, one file after the other:
 
 ```bash
 cd backend && INTEGRATION_TEST=true \
@@ -42,6 +42,8 @@ cd backend && INTEGRATION_TEST=true \
   PG_USER=postgres PG_PASSWORD=postgres PG_SSL_ENABLED=false \
   npx jest --testPathPattern="__tests__/service" --forceExit --runInBand
 ```
+
+The suites in one jest process share a database and clean up after each other, so they can't run side by side in it. CI gets its speed from `scripts/run-service-tests.sh <groups>`, which starts several jest processes, each with its own share of the files and its own Mongo and Postgres database.
 
 Schema source: ordered files in `backend/config/migrations/`. `testUtils.setupPgDb()` runs the boot migration runner after `CREATE EXTENSION IF NOT EXISTS pgcrypto`. `config/schema.sql` aliases the frozen first migration for older fixtures. See [the migration contract](../docs/database/schema-migrations.md).
 
@@ -212,7 +214,11 @@ Suites with no jwt in their graph are unaffected — `mongoose` and
 
 `.github/workflows/tests.yml` defines both tiers:
 
-- `test` job → Tier 0 (unit + coverage) on every push
-- `service-test` job → Tier 1 with `mongo:7` and `postgres:16` service containers, depends on `test`
+- `backend-tests` → everything in `__tests__` on an in-memory Mongo, with no Postgres. On a PR it leaves out the service folders, because `service-test` runs those files in the same run. The merge queue, main and the nightly run take them all, so the in-memory mode is still checked before a change lands. The nightly run collects coverage.
+- `service-test` → Tier 1 with `mongo:7` and `postgres:16` service containers, on a PR, on main and nightly, but not in the merge queue.
 
-Both are required checks on `main` via branch protection.
+`scripts/ci-split.test.mjs` fails if a test file is in neither set. After a merge, main skips the backend tests when the merge queue passed them on that same commit.
+
+Jest turns TypeScript into JavaScript without checking types (`isolatedModules` in `jest.config.js`). The `backend-checks` job checks the backend sources once, with `npm run tsc:check`.
+
+`Test & Coverage` is the one required check on `main`. It passes only when every job in the file passed or was left out on purpose.

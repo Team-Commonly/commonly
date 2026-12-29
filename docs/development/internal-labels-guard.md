@@ -2,7 +2,7 @@
 
 This repo is public. A comment such as `// per D215` or "ruled by the Cofounder" points the reader at a record they can't open, so it explains nothing. Say the reason in plain words instead.
 
-`.github/workflows/internal-labels-guard.yml` runs `scripts/check-internal-labels.mjs` on every PR that touches `backend/`, `cli/src/`, `frontend/src/`, `packages/` or `docs/`. It reads only the lines the PR adds, so labels already on main fail no one; those are being removed separately, one directory per PR.
+`.github/workflows/pr-guards.yml` runs `scripts/check-internal-labels.mjs` on every PR into main. It reads only the lines the PR adds under `backend/`, `cli/src/`, `frontend/src/`, `packages/` and `docs/`, so labels already on main fail no one; those are being removed separately, one directory per PR.
 
 ## What it refuses
 
