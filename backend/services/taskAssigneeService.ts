@@ -51,6 +51,19 @@ export async function resolveAssigneeAgent(podId: string, typed: unknown): Promi
   return resolveAmong(await podMembers(podId), typed);
 }
 
+/**
+ * Whether a stored assignee is this agent: its board name, or another name that
+ * picks out this agent alone in the pod (a row stored before `canonicalAssignee`).
+ */
+export async function isAssignedTo(
+  podId: string, assignee: unknown, seat: { agentName?: string; instanceId?: string; username?: string },
+): Promise<boolean> {
+  if (typeof assignee !== 'string' || typedName(assignee) === '') return false;
+  if (seat.agentName && assigneeNamesSeat(seat, assignee)) return true;
+  const named = await resolveAssigneeAgent(podId, assignee);
+  return Boolean(named?.username) && lower(named?.username) === lower(seat.username);
+}
+
 function resolveAmong(
   { agents, people }: { agents: AssigneeAgent[]; people: Set<string> }, typed: unknown,
 ): AssigneeAgent | null {

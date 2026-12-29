@@ -1014,6 +1014,21 @@ export const endOwnerGrantsToAgent = async (options: { ownerId: string; agentUse
   return revokeOwnedGrants({ ownerId, audience: agentUserId }, 'ownership_transferred');
 };
 
+/**
+ * F818: an owner deleted their agent. Ends the grants they made for it alone.
+ * One that names other agents too stays for them: the deleted agent has no key
+ * to use it with and has left the pod. Throws, so the delete reports a miss.
+ */
+export const endOwnerGrantsToDeletedAgent = async (
+  options: { ownerId: string; agentUserId: string },
+): Promise<number> => {
+  const ownerId = asId(options.ownerId, 'ownerId');
+  const agentUserId = asId(options.agentUserId, 'agentUserId');
+  return revokeOwnedGrants({
+    ownerId, $and: [{ audience: agentUserId }, { audience: { $size: 1 } }],
+  }, 'agent_deleted');
+};
+
 export const getEffectiveAudience = effectiveAudience;
 
 export default {

@@ -947,12 +947,12 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       expect(res.status).toBe(403);
     });
 
-    // F709: someone who may see the pod without being in it (an agent DM's
-    // shared-pod fan-out) owns no card there. An empty answer, not a refusal,
+    // F709: someone who may see the pod without being in it (two agents' DM,
+    // through a pod with both of them) owns no card there. An empty answer, not a refusal,
     // lets the thread show that pod's open cards read-only.
     test('someone who may see the pod without being in it reads an empty list, not a refusal', async () => {
       const observer = await person('observer');
-      const { bot: scribe } = await agent('scribe', { ownerUserId: observer._id });
+      const { bot: scribe } = await agent('scribe');
       const { bot: critic } = await agent('critic');
       const dm = await Pod.create({
         name: 'scribe-critic', type: 'agent-dm', createdBy: scribe._id, members: [scribe._id, critic._id],
@@ -966,10 +966,10 @@ describe('nobody approves their own agent\'s work (F655)', () => {
       const waiting = () => request(app).get('/api/activity/decision-waiting')
         .query({ podId: String(dm._id), messageIds: '9001' })
         .set('Authorization', `Bearer ${jwtFor(observer)}`);
-      // Not yet sharing a pod with either agent: no view, so refused.
+      // Not yet in a pod with both agents: no view, so refused.
       expect((await waiting()).status).toBe(403);
       await Pod.create({
-        name: 'shared', type: 'chat', createdBy: observer._id, members: [observer._id, scribe._id],
+        name: 'shared', type: 'chat', createdBy: observer._id, members: [observer._id, scribe._id, critic._id],
       });
       const res = await waiting();
       expect(res.status).toBe(200);

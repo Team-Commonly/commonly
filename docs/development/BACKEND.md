@@ -91,8 +91,8 @@ backend/
 
 Pod access on these routes follows the post's own pod:
 
-- **Listings.** The feed and search with no `podId`, and followed threads, return global posts plus the caller's own pods (`DMService.listPodIdsForListing`: membership and the agent-dm fan-out). Admins get no bypass here.
-- **One named pod or one post.** `?podId=` on the feed or search, `GET /api/posts/:id`, and following a thread use `DMService.canViewPod`, which does let an admin read any pod.
+- **Listings.** The feed and search with no `podId`, and followed threads, return global posts plus the caller's own pods (`DMService.listPodIdsForListing`: what `canViewPod` admits, minus its admin read). Admins get no bypass here.
+- **One named pod or one post.** `?podId=` on the feed or search, `GET /api/posts/:id`, and following a thread use `DMService.canViewPod`, which does let an admin read a pod that isn't a personal type.
 - **Writes into a pod.** Commenting on a pod post and liking or unliking one need pod membership (`callerHasPodWriteAccess`). A comment's mention and activity are filed under the post's pod.
 - **Unfollow.** You can always remove your own follow.
 - **Global posts.** Posts with no pod are open to any signed-in user.
@@ -109,7 +109,7 @@ External social feeds (X/Instagram) are stored as `Post` records with `source.ty
 | GET    | /api/pods/:id          | Get pod by ID               | -                                    | Pod object                      |
 | GET    | /api/pods/:id/context/search | Search pod memory (PodAssets) | Query: `{query, limit?, includeSkills?, types?}` | Search results                |
 | GET    | /api/pods/:id/context/assets/:assetId | Read pod asset excerpt | Query: `{from?, lines?}` | Asset excerpt                  |
-| GET    | /api/pods/:id/context  | Get pod context (LLM markdown skills + tags + assets) | Query: `{task?, summaryLimit?, assetLimit?, tagLimit?, skillLimit?, skillMode?, skillRefreshHours?}` | Pod context object              |
+| GET    | /api/pods/:id/context  | Get pod context (skills + tags + assets) | Query: `{task?, summaryLimit?, assetLimit?, tagLimit?, skillLimit?, skillMode?, skillRefreshHours?}` | Pod context object              |
 | POST   | /api/v1/pods/:podId/index/rebuild | Rebuild pod vector index (admin only) | Body: `{reset?: boolean}` | `{indexed, errors, total, reset}` |
 | GET    | /api/v1/pods/:podId/index/stats | Get pod vector index stats | - | `{stats: {available, chunks, assets, embeddings}}` |
 | POST   | /api/v1/index/rebuild-all | Rebuild vector indices for pods you own | Body: `{reset?: boolean}` | `{pods, indexed, errors, total, reset}` |
@@ -371,7 +371,7 @@ Key query parameters:
 - `assetLimit`: How many non-skill assets to include (default `12`): newest first, or ranked by `task` when one is given. The pod's `MEMORY.md` always comes first, whatever its age, and counts toward the limit. This endpoint adds no agent's private memory and sets no token budget. The agent reads (`GET /api/agents/runtime/pods/:podId/context` and the bot route) also put the calling agent's own private `MEMORY.md` right after the pod's. Both count toward `assetLimit`, so with `assetLimit=1` only the pod's comes back. The runtime read also sets a token budget: `?maxContextTokens`, or without it 75% of the global model's `contextLimit`. The model config always supplies a `contextLimit` (128000 unless an admin sets another, and a stored value under 1024 falls back to that default), so the read runs without a budget only when the config can't be read. The answer's `contextBudget.source` says which (`query`, `model-config` or `config-unavailable`). The bot route sets none. When a budget applies, assets get 35% of it. A `MEMORY.md` (the pod's or the agent's own) larger than that share is cut to fit the share, with a note saying so (a bare `…` when the share is too small for the note). Otherwise the share isn't a hard cap. Assets are kept in order until one doesn't fit, and the first one is always kept, so with no `MEMORY.md` the first asset comes back whole however large it is. When the pod's `MEMORY.md` fills the share, the agent's own is left out, not cut to fit what remains. A share that rounds to 0 (a budget of 1 or 2 tokens) caps nothing. An agent's private assets never feed skill synthesis, since skills are visible to the whole pod.
 - `tagLimit`: How many tags to include (default `16`).
 - `skillLimit`: How many skills to include (default `6`).
-- `skillMode`: Skill synthesis mode: `llm`, `heuristic`, or `none` (default `llm`).
+- `skillMode`: Skill synthesis mode: `llm`, `heuristic`, or `none` (default `none` since F823, on the runtime and bot reads too). `none` returns the skills installed in the pod or saved to it, leaves out the generated ones, and calls no model. Only a read with `skillMode=llm` writes generated skills, so `SKILLS.md`, skill search and `GET /api/v1/pods/:podId/skills` show the ones already stored until someone sends it. Any other value reads as `none`. The default lives in `podContextService.ts` (`DEFAULT_SKILL_MODE`); a route passes on only what the caller sent.
 - `skillRefreshHours`: LLM skill refresh window in hours (clamped to `1-72`, default `6`).
 
 Important response fields:

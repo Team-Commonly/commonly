@@ -17,6 +17,13 @@ const lazyPool = {
 
 type Doc = Record<string, unknown>;
 
+/** A seat as this state names it. */
+export const seatKey = (name: unknown, instance: unknown): string => JSON.stringify([
+  String(name || '').toLowerCase(), String(instance || 'default').toLowerCase(),
+]);
+/** One seat's state for one task. */
+export const rowWakeKey = (seat: string, taskDocumentId: unknown): string => `${seat}|${String(taskDocumentId)}`;
+
 const dateOrNull = (value: unknown): Date | null => (value == null ? null : new Date(value as string));
 const hexOrNull = (value: unknown): string | null => (value == null ? null : String(value));
 const objectIdOrNull = (value: unknown): Types.ObjectId | null => (

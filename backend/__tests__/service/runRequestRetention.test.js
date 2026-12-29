@@ -35,6 +35,7 @@ const Pod = require('../../models/Pod');
 const ApprovalAction = require('../../models/ApprovalAction');
 const AttentionItem = require('../../models/AttentionItem');
 const AgentEvent = require('../../models/AgentEvent');
+const SystemSetting = require('../../models/SystemSetting');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { run: heldCopies } = require('../../scripts/held-request-copies');
 
@@ -442,6 +443,7 @@ describe('a held request, its card and its copy of the message', () => {
     const res = await resolveApproval({ approvalId: String(row._id), callerUserId: String(owner._id), decision: 'approved' });
     expect(res.status).toBe(409);
     expect(await openItems(row)).toBe(0);
+    expect(await AttentionItem.findOne({ 'source.id': String(row._id) }).lean()).not.toHaveProperty('detail');
   });
 
   test('a shorter window, when the disk is full, ends the requests whose cards it takes', async () => {
@@ -621,6 +623,98 @@ describe('a held request, its card and its copy of the message', () => {
       const stored = await AgentEvent.find({}).lean();
       expect(stored.map((event) => String(event._id))).toEqual([String(earlier._id)]);
       expect(stored[0].payload.coalesced).toEqual([expect.objectContaining({ messageId, rawContent: WORDS })]);
+    });
+
+    describe('in the owner\'s inbox item', () => {
+      const itemOf = (row) => AttentionItem.findOne({ 'source.id': String(row._id) }).lean();
+      const expectNoWords = async (row, was) => {
+        const { detail, status, resolvedAt, updatedAt, ...rest } = await itemOf(row);
+        expect(detail).toBeUndefined();
+        expect(status).toBe('resolved');
+        const { detail: words, status: before, updatedAt: then, ...same } = was;
+        expect([words, before]).toEqual([WORDS, 'open']);
+        expect(rest).toEqual(same);
+      };
+
+      test.each([
+        ['approved', { decision: 'approved' }],
+        ['declined', { decision: 'declined' }],
+      ])('%s: it goes with the answer, and who asked, when and the card stay', async (_how, how) => {
+        const { row } = await hold(nova);
+        const was = await itemOf(row);
+        await answer(row, how);
+        await expectNoWords(row, was);
+      });
+
+      test('ended with its card, or after its card was gone: it goes', async () => {
+        const visitor = await User.create({ username: 'cy', email: 'cy@example.test', password: 'x'.repeat(12) });
+        const [withCard, without] = [(await hold(nova)).row, (await hold(nova, visitor)).row];
+        const was = [await itemOf(withCard), await itemOf(without)];
+        await dropCard(without);
+        await ageRow(without, 31);
+        await age(31);
+        await runMessageRetention();
+        await expectNoWords(withCard, was[0]);
+        await expectNoWords(without, was[1]);
+      });
+
+      test('made before the clean-up took text along: it stays when the card ages out, and on a late answer', async () => {
+        const { row } = await hold(nova);
+        await AttentionItem.updateOne({ 'source.id': String(row._id) }, { $unset: { textExpires: '' } });
+        await age(31);
+        await runMessageRetention();
+        expect(await itemOf(row)).toMatchObject({ status: 'resolved', detail: WORDS });
+        expect((await answer(row, { decision: 'approved' })).status).toBe(409);
+        expect(await itemOf(row)).toMatchObject({ status: 'resolved', detail: WORDS });
+      });
+
+      test('made before then, and its card is already gone: it stays when the request ends', async () => {
+        const { row } = await hold(nova);
+        await AttentionItem.updateOne({ 'source.id': String(row._id) }, { $unset: { textExpires: '' } });
+        await dropCard(row);
+        await ageRow(row, 31);
+        await runMessageRetention();
+        expect((await reread(row)).status).toBe('expired');
+        expect(await itemOf(row)).toMatchObject({ status: 'resolved', detail: WORDS });
+      });
+
+      test('the setting cannot be read: the card stays, and the next run finishes', async () => {
+        const { row } = await hold(nova);
+        await age(31);
+        const settings = jest.spyOn(SystemSetting, 'findOne').mockImplementation(() => { throw new Error('settings down'); });
+        await runMessageRetention();
+        expect(await ids()).toContain(row.messageId);
+        expect(await itemOf(row)).toMatchObject({ status: 'open', detail: WORDS });
+        settings.mockRestore();
+        await runMessageRetention();
+        expect(await ids()).not.toContain(row.messageId);
+        expect(await itemOf(row)).toMatchObject({ status: 'resolved' });
+        expect(await itemOf(row)).not.toHaveProperty('detail');
+      });
+
+      test('closed earlier, when the owner left the pod: it still goes with the answer', async () => {
+        const { row } = await hold(nova);
+        await AttentionItem.updateOne({ 'source.id': String(row._id) }, { $set: { status: 'resolved', resolvedBy: 'membership' } });
+        await answer(row, { decision: 'declined' });
+        expect(await itemOf(row)).toMatchObject({ resolvedBy: 'membership' });
+        expect(await itemOf(row)).not.toHaveProperty('detail');
+      });
+
+      test('while the request waits, it stays, even once the message has aged out', async () => {
+        const { row, messageId } = await hold(nova);
+        const was = await itemOf(row);
+        await age(31, [messageId]);
+        await runMessageRetention();
+        expect(await ids()).not.toContain(messageId);
+        expect(await itemOf(row)).toEqual(was);
+      });
+
+      test('another kind of approval keeps its own text', async () => {
+        const { row } = await hold(nova);
+        await ApprovalAction.updateOne({ _id: row._id }, { $set: { actionType: 'create_pod' } });
+        await answer(row, { decision: 'declined' });
+        expect(await itemOf(row)).toMatchObject({ status: 'resolved', detail: WORDS });
+      });
     });
 
     test('approved but not queued: the row keeps it', async () => {

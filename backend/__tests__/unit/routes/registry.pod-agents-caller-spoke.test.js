@@ -30,6 +30,7 @@ jest.mock('../../../models/User', () => ({
 }));
 jest.mock('../../../services/dmService', () => ({ canViewPod: jest.fn().mockResolvedValue(true) }));
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   buildAgentUsername: jest.fn((agentName, instanceId) => `${agentName}-${instanceId}`),
   default: { getAgentTypeConfig: jest.fn().mockReturnValue(null) },
 }));

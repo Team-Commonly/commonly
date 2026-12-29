@@ -121,12 +121,13 @@ describe('integration routing state', () => {
     expect(config).not.toHaveProperty('accessToken');
   });
 
-  it('shows an instance administrator the routing state', async () => {
+  it('shows an instance administrator how it is wired, not the lines it stored', async () => {
     const res = await get(admin._id);
     expect(res.status).toBe(200);
     const { config } = res.body[0];
     expect(config.chatId).toBe('-1004444');
-    expect(config.relayMap).toHaveLength(1);
+    expect(config).not.toHaveProperty('relayMap');
+    expect(config).not.toHaveProperty('messageBuffer');
     expect(config).not.toHaveProperty('accessToken');
   });
 
@@ -184,7 +185,8 @@ describe('integration routing state', () => {
       status: 'pending',
       createdBy: creator._id,
       isActive: true,
-      config: { chatTitle: 'Ops', chatType: 'private', linkedUserId: String(creator._id), liveRelay: true },
+      // Linked to the caller: only the linked person mints the code.
+      config: { chatTitle: 'Ops', chatType: 'private', linkedUserId: String(member._id), liveRelay: true },
     });
     const res = await request(app)
       .post(`/api/integrations/${unbound._id}/connect-code`)
@@ -195,6 +197,128 @@ describe('integration routing state', () => {
     expect(res.body.config.linked).toBe(false);
     expect(res.body.config.chatTitle).toBe('Ops');
     expect(res.body.config).not.toHaveProperty('linkedUserId');
+  });
+
+  describe('who manages a connector that belongs to one person', () => {
+    const personal = (over = {}) => Integration.create({
+      podId: memberPod._id,
+      scope: 'user',
+      type: 'telegram',
+      status: 'pending',
+      createdBy: creator._id,
+      isActive: true,
+      config: { linkedUserId: String(creator._id), liveRelay: true },
+      ...over,
+    });
+    const as = (user, method, path) => request(app)[method](`/api/integrations/${path}`).set('x-test-user', String(user._id));
+
+    it('refuses a connect code to the pod\'s creator and to an admin, and leaves the row as it was', async () => {
+      const row = await personal();
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await as(admin, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await Integration.findById(row._id).lean()).config.connectCode).toBeUndefined();
+
+      const own = await as(creator, 'post', `${row._id}/connect-code`);
+      expect(own.status).toBe(200);
+      expect(own.body.config.connectCode).toHaveLength(32);
+    });
+
+    it('refuses a connect code for a pod connector linked to someone else', async () => {
+      const row = await personal({ scope: 'pod' });
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await as(admin, 'post', `${row._id}/connect-code`)).status).toBe(403);
+    });
+
+    it('still lets the pod\'s creator mint a code for a pod connector linked to nobody', async () => {
+      const row = await personal({ scope: 'pod', config: {} });
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
+    });
+
+    it('leaves a live connect code out of the echo of an edit', async () => {
+      const row = await personal({
+        scope: 'pod',
+        config: { linkedUserId: String(creator._id), liveRelay: true, connectCode: 'live-code', connectCodeExpiresAt: new Date(Date.now() + 60000) },
+      });
+      for (const user of [member, admin, creator]) {
+        const res = await as(user, 'patch', String(row._id)).send({});
+        expect(res.status).toBe(200);
+        expect(JSON.stringify(res.body)).not.toContain('live-code');
+      }
+      expect((await Integration.findById(row._id).lean()).config.connectCode).toBe('live-code');
+    });
+
+    it('ends the last person\'s code when someone else is linked, and shows theirs to them alone', async () => {
+      const row = await personal({
+        scope: 'pod',
+        config: { linkedUserId: String(creator._id), liveRelay: true, connectCode: 'old-code', connectCodeExpiresAt: new Date(Date.now() + 60000) },
+      });
+      const mine = async () => (await as(creator, 'get', 'user/all')).body.find((entry) => entry._id === String(row._id));
+      expect((await mine()).config.connectCode).toBe('old-code');
+
+      expect((await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      const saved = (await Integration.findById(row._id).lean()).config;
+      expect(saved.linkedUserId).toBe(String(member._id));
+      expect(saved.connectCode).toBeUndefined();
+
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
+      expect((await mine()).config.connectCode).toBeUndefined();
+    });
+
+    it('keeps no code when someone else is linked while it is being made', async () => {
+      // Lands after the route has read and checked the row, before its write.
+      const race = (method, change) => {
+        const real = Integration[method].bind(Integration);
+        return jest.spyOn(Integration, method).mockImplementationOnce(async (...args) => {
+          await change();
+          return real(...args);
+        });
+      };
+      const row = await personal({ scope: 'pod', config: { linkedUserId: String(creator._id), liveRelay: true } });
+      const set = (config) => Integration.collection.updateOne({ _id: row._id }, { $set: config });
+      const codeOf = async () => (await Integration.findById(row._id).lean()).config.connectCode;
+
+      let spy = race('findOneAndUpdate', () => set({ 'config.linkedUserId': String(member._id) }));
+      expect((await as(creator, 'post', `${row._id}/connect-code`)).status).toBe(409);
+      spy.mockRestore();
+      expect(await codeOf()).toBeUndefined();
+
+      await set({ 'config.linkedUserId': String(creator._id) });
+      spy = race('findByIdAndUpdate', () => set({ 'config.connectCode': 'just-made' }));
+      expect((await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      spy.mockRestore();
+      expect(await codeOf()).toBeUndefined();
+    });
+
+    it('keeps a linked chat with its person: nobody else can relay it as themselves', async () => {
+      const chat = { chatId: '42', chatType: 'private' };
+      const linked = await personal({ scope: 'pod', status: 'connected', config: { ...chat, linkedUserId: String(creator._id), liveRelay: true } });
+      const unlinked = await personal({ scope: 'pod', status: 'connected', config: chat });
+      for (const row of [linked, unlinked]) {
+        const refused = await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } });
+        expect(refused.status).toBe(403);
+        expect(refused.body.code).toBe('chat_linked_by_someone_else');
+        expect((await Integration.findById(row._id).lean()).config.linkedUserId).not.toBe(String(member._id));
+        expect((await as(creator, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      }
+    });
+
+    it('lets only its owner make a key or push into it, while whoever may remove it can end a key', async () => {
+      const row = await personal();
+      const push = (user) => as(user, 'post', 'ingest').send({
+        integrationId: String(row._id), messages: [{ messageId: 'm1', authorName: 'a', content: 'hello', timestamp: new Date().toISOString() }],
+      });
+      for (const other of [member, admin]) {
+        expect((await as(other, 'post', `${row._id}/ingest-tokens`)).status).toBe(403);
+        expect((await push(other)).status).toBe(403);
+      }
+      const made = await as(creator, 'post', `${row._id}/ingest-tokens`);
+      expect(made.status).toBe(200);
+      const listed = await as(member, 'get', `${row._id}/ingest-tokens`);
+      expect(listed.status).toBe(200);
+      expect(JSON.stringify(listed.body)).not.toContain(made.body.token);
+      expect((await as(member, 'delete', `${row._id}/ingest-tokens/${listed.body.tokens[0].id}`)).status).toBe(200);
+      expect((await push(creator)).status).toBe(200);
+    });
   });
 
   const groupmeConfig = () => ({

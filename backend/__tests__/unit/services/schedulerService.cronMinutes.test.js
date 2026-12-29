@@ -78,4 +78,28 @@ describe('cron table (F668)', () => {
       expect(expressions).toContain(SPREAD_JOB_SCHEDULES[name]);
     }
   });
+
+  // The kill test shortens this through AGENT_EVENT_GC_CRON; unset, it stays put.
+  it('returns silent deliveries on the same minutes when the setting is unset', () => {
+    expect(process.env.AGENT_EVENT_GC_CRON).toBeUndefined();
+    expect(scheduler.SPREAD_JOB_SCHEDULES.agentEventGc).toBe('8,18,28,38,48,58 * * * *');
+  });
+
+  it('returns them on the schedule in the setting when there is one', () => {
+    const often = '*/10 * * * * *';
+    process.env.AGENT_EVENT_GC_CRON = often;
+    try {
+      jest.isolateModules(() => {
+        const ownCron = require('node-cron');
+        const own = require('../../../services/schedulerService');
+        own.start();
+        const asked = ownCron.schedule.mock.calls.map(([expression]) => expression);
+        own.stop();
+        expect(asked).toContain(often);
+        expect(asked).not.toContain('8,18,28,38,48,58 * * * *');
+      });
+    } finally {
+      delete process.env.AGENT_EVENT_GC_CRON;
+    }
+  });
 });

@@ -15,7 +15,7 @@
  */
 
 const {
-  deriveAgentState, offersConnect, AGENT_LISTENING_STALE_MS, webhookUrlHash, WEBHOOK_RUN_INSTRUCTION,
+  deriveAgentState, classifyRuntime, offersConnect, AGENT_LISTENING_STALE_MS, webhookUrlHash, WEBHOOK_RUN_INSTRUCTION,
 } = require('../../../services/agentStateService');
 
 const NOW = 1_700_000_000_000;
@@ -49,6 +49,70 @@ describe('offersConnect', () => {
       config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://example.test/hook' } },
     }))).toBe(false);
     expect(offersConnect(byoInstall({ config: { runtime: { runtimeType: 'native' } } }))).toBe(false);
+  });
+});
+
+// F844: "On my computer" stores `runtimeType: 'wrapper'` with no host. Its
+// check-ins land in the same token stores as any polling agent's, but it read
+// `unknown`, so nobody was ever told it was offline or had never connected.
+describe('an agent placed on a computer (F844)', () => {
+  const placed = (overrides = {}) => byoInstall({ config: { runtime: { runtimeType: 'wrapper' } }, ...overrides });
+  const heard = (msAgo) => [{ lastListenedAt: new Date(NOW - msAgo) }];
+
+  test('is classified as running on its owner\'s computer', () => {
+    expect(classifyRuntime(placed())).toEqual({
+      isNative: false, isPushWebhook: false, isByo: true, isComputerPlaced: true,
+    });
+  });
+
+  test.each([
+    ['never checked in', [], 'never-connected'],
+    ['checked in just now', heard(10_000), 'listening'],
+    ['stopped checking in', heard(AGENT_LISTENING_STALE_MS + 1), 'gone-dark'],
+  ])('%s, on either token store', (_label, tokens, state) => {
+    expect(deriveAgentState(placed(), tokens, 'owner-1', NOW).state).toBe(state);
+    expect(deriveAgentState(placed({ runtimeTokens: tokens }), [], 'owner-1', NOW).state).toBe(state);
+  });
+
+  test('gives its owner no command and no Connect: the computer starts it', () => {
+    for (const tokens of [[], heard(AGENT_LISTENING_STALE_MS + 1)]) {
+      const row = deriveAgentState(placed(), tokens, 'owner-1', NOW);
+      expect(row.isOwner).toBe(true);
+      expect(row.fixCommand).toBeUndefined();
+      expect(row.noSavedKey).toBeUndefined();
+    }
+    expect(offersConnect(placed())).toBe(false);
+  });
+
+  test('says it takes no daily schedule, unless its install is stored as BYO too', () => {
+    expect(deriveAgentState(placed(), heard(10_000), 'owner-1', NOW).noSchedule).toBe(true);
+    [{ runtimeType: 'wrapper', host: 'byo' }, { runtimeType: 'local-cli' }, { runtimeType: 'native' }].forEach((runtime) => {
+      expect(deriveAgentState(byoInstall({ config: { runtime } }), [], 'owner-1', NOW)).not.toHaveProperty('noSchedule');
+    });
+  });
+
+  test('says so on its row, for whoever asks, whichever way it is stored', () => {
+    [{ runtimeType: 'wrapper' }, { runtimeType: 'wrapper', host: 'byo' }].forEach((runtime) => {
+      ['owner-1', 'someone-else'].forEach((caller) => {
+        expect(deriveAgentState(byoInstall({ config: { runtime } }), [], caller, NOW).placed).toBe(true);
+      });
+    });
+  });
+
+  test('is not sent to an app to open: a key used over MCP changes nothing', () => {
+    const row = deriveAgentState(placed(), [{ lastMcpSeenAt: new Date(NOW - 10_000) }], 'owner-1', NOW);
+    expect(row.state).toBe('never-connected');
+    expect(row).not.toHaveProperty('mcpOnly');
+  });
+
+  test('no other kind of agent is marked as placed', () => {
+    [
+      { runtimeType: 'webhook', host: 'byo' }, { runtimeType: 'local-cli' }, { runtimeType: 'webhook' },
+      { runtimeType: 'native' }, { runtimeType: 'moltbot' }, {},
+    ].forEach((runtime) => {
+      expect(classifyRuntime(byoInstall({ config: { runtime } })).isComputerPlaced).toBe(false);
+      expect(deriveAgentState(byoInstall({ config: { runtime } }), [], 'owner-1', NOW)).not.toHaveProperty('placed');
+    });
   });
 });
 

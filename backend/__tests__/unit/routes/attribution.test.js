@@ -13,9 +13,9 @@ const handler = (() => {
   const layer = router.stack.find((entry) => entry.route?.path === '/attribution/visit' && entry.route.methods.post);
   return layer.route.stack[layer.route.stack.length - 1].handle;
 })();
-const send = async (body) => {
+const send = async (body, headers = {}) => {
   const res = { status: jest.fn().mockReturnThis(), end: jest.fn(), json: jest.fn() };
-  await handler({ body }, res);
+  await handler({ body, headers }, res);
   return res;
 };
 
@@ -38,6 +38,13 @@ it('counts each arrival for the ref on today', async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ day: new Date().toISOString().slice(0, 10), ref: 'x', count: 2 });
   expect(Object.keys(rows[0]).sort()).toEqual(['__v', '_id', 'count', 'createdAt', 'day', 'ref', 'updatedAt']);
+});
+
+it('counts nothing for a browser that sends Do Not Track or Global Privacy Control', async () => {
+  await send({ ref: 'x' }, { dnt: '1' });
+  const res = await send({ ref: 'x' }, { 'sec-gpc': '1' });
+  expect(res.status).toHaveBeenCalledWith(204);
+  expect(await AttributionVisit.countDocuments()).toBe(0);
 });
 
 // Review on #2281: the table is bounded. A day holds at most

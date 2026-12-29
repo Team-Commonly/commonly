@@ -9,6 +9,10 @@
  * no room, no joinedPods entry, no open stamp. Otherwise the stamp, taken
  * before the wait, could read a mention as seen by someone who never saw it.
  *
+ * Access is asked for again once the socket is in the room. A change that ends
+ * it (sessionSocketService) takes out the sockets it finds in the room, so one
+ * that lands between the first answer and the join would miss this socket.
+ *
  * pendingJoins maps a pod to the attempt now waiting on it. A quick A -> B -> A
  * switch starts a second attempt on A while the first still waits; each
  * attempt touches only its own entry, so the first finishing never cancels the
@@ -52,6 +56,17 @@ export const joinPodRoom = async <Pod>(
   if (!pod || !stillWanted) return null;
   socket.join(`pod_${podId}`);
   socket.data.joinedPods.add(podId);
+  let still: Pod | null | undefined;
+  try {
+    still = await authorize();
+  } finally {
+    if (!still) {
+      socket.leave(`pod_${podId}`);
+      socket.data.joinedPods.delete(podId);
+    }
+  }
+  // Left or disconnected during the second check: as for the first.
+  if (!still || socket.connected === false || !socket.data.joinedPods.has(podId)) return null;
   void stamps.stampPodOpened(socket.userId, podId, joinedAt);
   return pod;
 };

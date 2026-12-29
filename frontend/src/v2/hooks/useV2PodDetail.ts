@@ -114,11 +114,17 @@ export interface V2Message {
     agentKey?: string;
     /** On agent-not-connected: the agent was used only over MCP, so it reads when opened in its app. */
     mcpOnly?: boolean;
+    /** On agent-not-connected: placed on a computer, which starts it, so nobody has to connect it. */
+    placed?: boolean;
     /** On an install intro the agent's first listen rewrote: 'listening' (F576). */
     introState?: string;
     /** On a run-request-declined or -ended line: who asked, and the agent's label (F449). */
     requesterName?: string;
     agentLabel?: string;
+    /** On a request-not-taken line: the agent that asked, the refusing agent's owner, and whether the pod is open (F837). */
+    askerName?: string;
+    ownerName?: string | null;
+    open?: boolean;
     taskId?: string;
     elements?: unknown[];
     v?: number;

@@ -295,6 +295,16 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(surface, '.v2-agent-settings-page .sel.v2-agent-wake-pods__interval svg.i')).toContain('pointer-events: none');
   });
 
+  // Without these the long hint squeezes the checkbox, or drops below it.
+  test('Agent settings: the clear-memory box keeps its size beside its text', () => {
+    const surface = read('../agents/v2-agent-settings-surface.css');
+    expect(ruleBody(surface, '.v2-agent-settings-page .v2-agent-delete__memory')).toContain('display: flex');
+    const box = ruleBody(surface, '.v2-agent-settings-page .v2-agent-delete__memory input');
+    expect(box).toContain('flex: none');
+    expect(box).toContain('width: 16px');
+    expect(box).toContain('height: 16px');
+  });
+
   // The count of other people's direct rooms is one text cell that is both the
   // first and last cell of its row. Without this rule it took the last
   // column's 44px right-aligned width, and at 390 it collapsed to 21px tall.
@@ -516,6 +526,13 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(primary).toContain('color: var(--v2-on-fill)');
     expect(ruleBody(profile, '.v2-aprofile .v2-aprofile__btn--primary:hover'))
       .toContain('background: var(--v2-ink-hover)');
+  });
+
+  test('the BYO phone notice stacks, and the new-line action keeps its own row and width', () => {
+    const notice = ruleBody(byoCss, '.v2-feature--byo .v2-byo__phone');
+    expect(notice).toContain('display: flex; flex-direction: column; align-items: flex-start;');
+    const newLine = ruleBody(byoCss, '.v2-feature--byo .v2-byo__stopped .v2-byo__line-new, .v2-feature--byo .v2-byo__listen-note .v2-byo__line-new');
+    expect(newLine).toContain('display: flex; width: fit-content;');
   });
 
   test('BYO hints do not add paragraph margins to flex gaps', () => {

@@ -1,4 +1,4 @@
-import { classifyRuntime } from './agentStateService';
+import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
 import { isHostedInstallation } from './hostedRuntimeService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -80,10 +80,17 @@ export const invalidScheduleField = (body: Record<string, unknown>) => {
   return null;
 };
 
-/** Agents you run yourself. Commonly runs the others, under their own limits. */
+/**
+ * Agents you run yourself. Commonly runs the others, under their own limits.
+ *
+ * One placed on a computer (`keepsPlacedLimits`, F844) takes none. An admin may
+ * set a schedule on an agent they don't own, and the wake is a heartbeat, which
+ * the computer's login guard runs without asking who it's for (cli
+ * account-use-guard). So on a personal login it would run someone else's prompt.
+ */
 export const takesSchedule = (installation: any): boolean => {
   const { isByo, isNative } = classifyRuntime(installation);
-  return isByo && !isNative && !isHostedInstallation(installation);
+  return isByo && !isNative && !isHostedInstallation(installation) && !keepsPlacedLimits(installation);
 };
 
 const localClock = (now: Date, timeZone: string) => {
@@ -150,10 +157,10 @@ export const dispatchSchedules = async (now: Date = new Date()): Promise<number>
   let enqueued = 0;
   for (const row of rows) {
     const schedule = row.config?.schedule as AgentSchedule | undefined;
-    if (!schedule || !takesSchedule(row) || row.config?.autonomy?.enabled === false) continue;
+    if (!schedule || row.config?.autonomy?.enabled === false) continue;
     let day: string | null = null;
     try {
-      day = dueDay(schedule, now);
+      if (takesSchedule(row)) day = dueDay(schedule, now);
     } catch (error) {
       console.warn(`[agent-schedule] ${row.agentName}: ${(error as Error).message}`);
     }

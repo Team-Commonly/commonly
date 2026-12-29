@@ -20,6 +20,7 @@ const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
+import { recheckDirectChatViewers } from './sessionSocketService';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
@@ -471,7 +472,7 @@ const drainPostgres = async (
   if (!pool) return 0;
   const client = await pool.connect();
   let removed = 0;
-  let messageIds: number[] = [];
+  let messageIds: unknown[] = [];
   try {
     await client.query('BEGIN');
     if (withPodRow) {
@@ -510,7 +511,7 @@ const drainPostgres = async (
       if (rows.length) {
         // Taken before the copy, which may change the rows it's handed.
         removed += rows.length;
-        if (table === 'messages') messageIds = rows.map((row: { id: number }) => row.id);
+        if (table === 'messages') messageIds = rows.flatMap((row: { id: number; legacy_mongo_id?: string }) => [row.id, row.legacy_mongo_id]);
         // eslint-disable-next-line no-await-in-loop
         await copy(table, rows);
       }
@@ -523,10 +524,10 @@ const drainPostgres = async (
     client.release();
   }
   if (messageIds.length) {
-    // As PGMessage.deleteByPodId does: what a deleted message raised is resolved.
+    // As PGMessage.deleteByPodId does: what a deleted message raised closes, without its words.
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { resolveMany } = require('./attentionItemService');
-    await resolveMany('message', messageIds);
+    const { dropMessageExcerpts } = require('./attentionItemService');
+    await dropMessageExcerpts(messageIds);
   }
   return removed;
 };
@@ -712,6 +713,14 @@ const withMirrorRowGone = async (
   return gone;
 };
 
+// Read before the pod goes, for the re-check after it. A failed read stops the
+// delete before anything is removed: without the members, the re-check would
+// miss people who could read a direct chat only through this pod.
+const membersOf = async (podId: string): Promise<unknown[]> => {
+  const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+  return pod?.members || [];
+};
+
 /**
  * Deletes a pod and what's keyed to it. The rows go in passes, each removing
  * whatever is there, until a pass finds nothing: a write admitted before the
@@ -762,6 +771,7 @@ export const deletePodCascade = async (
   // if a revoke throws, the rows are still here and a retried delete finds
   // them again. The helper counts active installs, so an agent installed in
   // another pod keeps its token.
+  const formerMembers = await membersOf(podId);
   const installedAgents = await AgentInstallation.find({ podId })
     .select('agentName instanceId installedBy').lean();
   await AgentInstallation.updateMany({ podId }, { $set: { status: 'uninstalled' } });
@@ -832,6 +842,8 @@ export const deletePodCascade = async (
     await holdOrStop();
     throw new DeleteClaimLost();
   }
+  // Two agents' direct chat may have been open to someone through this pod.
+  await recheckDirectChatViewers({ agentIds: formerMembers });
   // F659: a pending offer of this pod ends with it. Best effort: one that
   // stays is refused at Accept (the pod is gone) and ends at its date.
   try {

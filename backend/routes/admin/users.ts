@@ -22,6 +22,7 @@ const { HOSTED_MCP_TYPE } = require('../../services/connectionRemovalService');
 const { deleteOpeningsFor } = require('../../repositories/recordChainRepository');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { candidatePodIdsOf } = require('../../services/soloPodService');
+const { deleteInvitationRequestsOf } = require('../../services/personRecordRetention');
 const { logOutboundFailure, smtp2goReason } = require('../../utils/safeErrorLog');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { cancelSubscriptionForDeletion } = require('../../services/billingService');
@@ -194,6 +195,12 @@ router.patch('/:userId/role', adminWriteLimiter, auth, adminAuth, async (req: an
       });
 
     });
+    // Someone who is no longer an admin stops watching pods they aren't in.
+    // After the lock, so a slow check never holds up another admin's change.
+    if (result.status === 200 && String(req.body?.role || '').trim().toLowerCase() !== 'admin') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      await require('../../services/sessionSocketService').leaveUnviewablePodRooms(String(req.params.userId));
+    }
     return res.status(result.status).json(result.body);
   } catch (error) {
     if (error instanceof AdminUserMutationError) {
@@ -439,12 +446,18 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
         // them and no membership is removed before they're saved.
         const soloPodIds = await candidatePodIdsOf(String(target._id));
         await AccountDeletion.updateOne({ _id: target._id },
-          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } },
+          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
           { upsert: true });
       } catch (error) {
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
         throw error;
       }
+      // F850: only their email finds an invitation request, so it goes while the
+      // row is still here. The receipt decided the deletion, so a failure from
+      // here on keeps the claim, and the sweep finishes. Handing the account
+      // back would let the sweep clear a live person's records. The sweep takes
+      // the rest too (personRecordsDue).
+      await deleteInvitationRequestsOf(target.email);
       const deleted = await User.findOneAndDelete({ _id: target._id, accountDeletionRequestedAt: claimedAt });
       if (!deleted) return changed();
       // Their record lines stay and still verify (ADR-033 D7). The person is gone
@@ -693,7 +706,8 @@ router.post('/waitlist/:requestId/send-invitation', auth, adminAuth, async (req:
 
       invitation = await InvitationCode.create({
         code,
-        note: `waitlist:${waitlistRequest.email}`,
+        // Not their email: a code outlives the request it answers (F850).
+        note: 'waitlist',
         maxUses: parsedMaxUses,
         useCount: 0,
         isActive: true,

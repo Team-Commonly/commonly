@@ -291,7 +291,7 @@ describe('holding a request', () => {
   });
 
   test('an admin owner outside the pod still gets the card', async () => {
-    mockPodFindById.mockReturnValue(lean({ name: 'Launch', members: ['user-b'] }));
+    mockPodFindById.mockReturnValue(lean({ name: 'Launch', type: 'chat', members: ['user-b'] }));
     mockUserFindById.mockReturnValue(lean({ isBot: false, role: 'admin' }));
     postMessage.mockResolvedValue({ success: true, message: { _id: 'card-9' } });
     expect(await hold()).toBe(true);

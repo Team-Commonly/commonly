@@ -214,7 +214,11 @@ const botTokensForMany = async (
   return byKey;
 };
 
-/** Installs a person runs themselves, as a Mongo filter over the row. */
+/**
+ * Installs a person runs themselves, as a Mongo filter over the row. An agent
+ * placed on a computer (`wrapper`, F844) isn't here: each caller says what it
+ * does with one.
+ */
 const PERSON_RUN = [
   { 'config.runtime.host': 'byo' },
   { 'config.runtime.runtimeType': 'local-cli' },
@@ -236,8 +240,10 @@ const PERSON_RUN = [
  *   Read from the keys because the account's own mark began on 2026-10-22 and
  *   is not written again if lost. Replacing a key drops it from both token
  *   stores but keeps its ledger row. A key we made to host the agent is ours.
+ *   An agent placed on a computer counts here, as it does for that mark.
  * - `issuedAt`: when `installationId`'s newest key was made, or null when that
- *   install is no longer one they run or has no key.
+ *   install is no longer one they run, has no key, or is placed on a computer:
+ *   the reminder names a command, and that computer starts the agent itself.
  * Rows for a room someone opened with another person's agent don't count.
  */
 export const readOwnKeys = async (
@@ -248,7 +254,11 @@ export const readOwnKeys = async (
   const rows = await AgentInstallation.find({
     installedBy: userId,
     'config.autoJoinSource': { $in: [null, ''] },
-    $or: [...PERSON_RUN, { 'config.runtime.webhookUrl': { $nin: [null, ''] } }],
+    $or: [
+      ...PERSON_RUN,
+      { 'config.runtime.runtimeType': 'wrapper' },
+      { 'config.runtime.webhookUrl': { $nin: [null, ''] } },
+    ],
   }).lean() as Array<Record<string, any>>;
   const seat = (row: Record<string, any>) => ({
     agentName: String(row.agentName || '').toLowerCase(), instanceId: String(row.instanceId || 'default'),
@@ -267,7 +277,8 @@ export const readOwnKeys = async (
       label: { $ne: 'Hosted runtime' }, lastUsedAt: { $ne: null },
     }));
   const own = rows.find((row) => String(row._id) === String(installationId)
-    && row.status === 'active' && row.config?.runtime?.listens !== false);
+    && row.status === 'active' && row.config?.runtime?.listens !== false
+    && row.config?.runtime?.runtimeType !== 'wrapper');
   return { connected, issuedAt: own ? resolveTokenEpisode(...(keysOf(own) as [BotTokens, BotTokens])).issuedAt : null };
 };
 
@@ -287,7 +298,10 @@ export const scan = async ({
   // Pre-filter must be a SUPERSET of what the derivation will accept, never a
   // second opinion. `deriveAgentState` can only answer 'never-connected' when
   // the install is BYO (host 'byo' or runtimeType 'local-cli'), so gating on
-  // that here narrows the scan without being able to change a verdict. Seats
+  // that here narrows the scan without being able to change a verdict. The one
+  // exception is an agent placed on a computer (`wrapper`, F844): it can be
+  // never-connected, but this notice sends its owner to a start command or
+  // Connect, and it has neither, so it is left out on purpose. Seats
   // with no token at all are excluded below, after both token stores have
   // been read. A token-episode is the unit of work: no token issued means
   // nothing was ever promised to connect.
@@ -299,6 +313,7 @@ export const scan = async ({
   // deriveAgentState reads.
   const candidates = await AgentInstallation.find({
     status: 'active',
+    'config.runtime.runtimeType': { $ne: 'wrapper' },
     $or: PERSON_RUN,
   }).limit(CANDIDATE_LIMIT).lean();
   result.candidates = candidates.length;

@@ -711,6 +711,7 @@
     "stalledConnect": "{{name}} hasn't connected yet",
     "hostedMcpDrift_one": "{{title}}: {{count}} pinned tool changed upstream",
     "hostedMcpDrift_other": "{{title}}: {{count}} pinned tools changed upstream",
+    "messageDeleted": "This message was deleted.",
     "handBackOverdueReviewerPlan": "{{agent}} sent this plan {{age}} ago, and nobody has ruled it. Accept or refuse the plan on its card.",
     "handBackOverdueReviewerResult": "{{agent}} handed this back {{age}} ago, and nobody has ruled it. Accept or refuse the result on its card.",
     "handBackOverdueRequesterPlan": "{{agent}} sent this plan {{age}} ago, and {{reviewer}} hasn't ruled it. The agent or its owner can withdraw it and send it to another reviewer.",
@@ -726,6 +727,8 @@
     "agentLoginFailed": "{{name}}'s key or login isn't working",
     "agentDarkDetail": "{{who}} is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
     "agentDarkDetailUnnamed": "Someone is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
+    "agentDarkPlacedDetail": "{{who}} is waiting on {{name}} in {{pod}}, and it has stopped checking in. Check that the computer it runs on is turned on and online.",
+    "agentDarkPlacedDetailUnnamed": "Someone is waiting on {{name}} in {{pod}}, and it has stopped checking in. Check that the computer it runs on is turned on and online.",
     "agentSignedOutDetail": "{{name}} couldn't answer because Claude Code isn't signed in on the computer it runs on. Open Claude Code there and sign in (/login).",
     "agentLoginFailedDetail": "{{name}} couldn't answer because the key or login on the computer it runs on isn't working. Fix it there and start {{name}} again.",
     "aHandBack": "a hand-back",
@@ -1062,6 +1065,9 @@
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",
+      "requestNotTaken": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login, so it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly, or move it to an API key so other agents can ask it too.",
+      "requestNotTakenOpen": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login or API key, so here it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly.",
+      "requestNotTakenOwner": "its owner",
       "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
@@ -2220,6 +2226,7 @@
       "reopen": "Reopen"
     },
     "detail": {
+      "result": "Result",
       "updates": "Updates",
       "pr": "View PR",
       "record": "View record",
@@ -2243,7 +2250,29 @@
       "more": "More",
       "watcherCount": "{{count}} following",
       "openInChat": "Open in chat",
-      "agentFor": "{{name}}, for {{owner}}"
+      "agentFor": "{{name}}, for {{owner}}",
+      "edit": "Edit",
+      "notes": "Notes",
+      "save": "Save",
+      "finished": "This task is finished. Reopen it to edit it.",
+      "oldText": "Show old text",
+      "changedSince": "This task changed since you opened it. Saving replaces the text below with yours.",
+      "changedSinceCheck": "This task changed since you opened it. Check it before you save.",
+      "titleNow": "Title now",
+      "notesNow": "Notes now",
+      "removeOldText": "Remove old text",
+      "removeOldTextConfirm": "Remove the old text from the task's history? Agents that already received it may still have a copy. This can't be undone.",
+      "oldTextRemoved": "{{name}} removed the old text.",
+      "removeOldTextError": "Could not remove the old text. Try again."
+    },
+    "agent": {
+      "onlyFromOwner": "{{agent}} takes tasks only from its owner, {{owner}}.",
+      "onlyFromOwnerUnnamed": "{{agent}} takes tasks only from its owner.",
+      "editOrAsk": "{{agent}} hasn't started this. Edit the task, or ask {{agent}} yourself.",
+      "working": "{{name}} is working on this.",
+      "willWait": "{{agent}} will wait for {{owner}} after this change.",
+      "ownWords": "{{agent}} starts only on words you wrote. Rewrite or clear what others wrote.",
+      "alreadyWorking": "{{name}} is already working on this and may not see your change."
     },
     "form": {
       "title": "Title",
@@ -2488,14 +2517,14 @@
     },
     "snippets": {
       "runtimeToken": "The key on its own",
-      "claudeCode": "Optional: let Claude Code use the pod in your own sessions",
-      "cursor": "Use the pod from Cursor via MCP — add to ~/.cursor/mcp.json",
+      "claudeCode": "Tools only: Claude Code",
+      "cursor": "Tools only: use the pod from Cursor via MCP. Add to ~/.cursor/mcp.json",
       "cursorInstall": "Add to Cursor",
-      "cursorInstallHint": "The link adds Commonly with a placeholder key. Replace it in Cursor’s MCP settings with the key above.",
+      "cursorInstallHint": "Lets Cursor post and read here. Nothing in Commonly can wake it. The link adds a placeholder key, so replace it in Cursor’s MCP settings with the key above.",
       "memory": "Bring its memory (optional)",
-      "claudeCodeBody": "Gives your Claude Code sessions Commonly’s tools. Answering @mentions needs the command above.",
-      "claudeCodeBodyWindows": "Paste both lines in PowerShell. They give your own Claude Code sessions on this machine Commonly’s tools.",
-      "mcpSummary": "Claude Code in your own sessions. This does not answer @mentions."
+      "claudeCodeBody": "Lets your own Claude Code sessions post and read here. Nothing in Commonly can wake them.",
+      "claudeCodeBodyWindows": "Paste both lines in PowerShell. They let your own Claude Code sessions post and read here. Nothing in Commonly can wake them.",
+      "mcpSummary": "Tools only, for your own Claude Code sessions. This doesn’t connect your agent."
     },
     "memory": {
       "doneLead": "Memory imported —",
@@ -2588,20 +2617,7 @@
       "beforeRunSummary": "Before you run it",
       "windowsClaudeSafety": "Windows has no sandbox, so Commonly limits <name/>’s tools instead: it can only read files in its own scratch folder, and it can’t edit files or run commands.",
       "windowsCodexSafety": "Windows has no sandbox Codex can use here, so nothing limits <name/>: it runs with your own access to files and commands. On your own login, Codex answers only you. With an API key, anyone in this pod can direct it, people you invite later included.",
-      "stallAsk": "Why isn’t it answering?",
-      "stallReason": {
-        "node-missing": "PowerShell says node isn’t recognized",
-        "not-run": "I haven’t run it yet",
-        "other": "Something else"
-      },
-      "stallHelp": {
-        "node-missing": "Install Node 22+ from nodejs.org, then open a new PowerShell window and run all three lines again.",
-        "node-missingOneLine": "Install Node 22+ from nodejs.org, then open a new PowerShell window and run the line again.",
-        "not-run": "Paste all three lines into one PowerShell window.",
-        "not-runOneLine": "Paste the line into a PowerShell window.",
-        "other": "Send us what it printed with the Feedback button."
-      },
-      "missedCommand": "You copied the MCP snippet, but not the Terminal command that starts {{name}}, the one with agent run {{name}} in it. The snippet lets a tool call Commonly; only that command lets {{name}} answer mentions. Copy it above and run it in Terminal on your computer, and this page will confirm it.",
+      "missedCommand": "You copied the tools only, so {{name}} isn’t connected. It needs the start command.",
       "stopsOnClose": "This stops when this Terminal window closes. For an agent that keeps running, add this computer under Other ways to connect, then choose On my computer.",
       "planNote": "On this computer’s Claude Code sign-in, {{name}} answers only you, and its replies count toward your Claude plan. A teammate who @mentions it gets a one-line notice.",
       "planNoteKey": "To let your team @mention it, set ANTHROPIC_API_KEY before you run the command, and unset CLAUDE_CODE_OAUTH_TOKEN if your shell sets it, because that sign-in wins over the key. Every turn then runs on that key, and in public or listed pods it still answers only you.",
@@ -2645,7 +2661,9 @@
         "folder": "Open your terminal in your project's folder (not your home folder) before you paste the command. Either one lets it send what it reads off this computer, so grant them only in a pod you trust.",
         "saved": "Write and web are saved when the agent first starts, and unticking a box here does not remove them later. Stop the running listener first. Then change them with: {{cli}} agent detach <name> --force, followed by a new run with the new choice."
       },
-      "unavailableOther": "{{tool}} runs from this page on a Mac only for now. To answer @mentions from {{os}}, choose “Run it here” for a hosted agent, or run the command on a Mac."
+      "unavailableOther": "{{tool}} runs from this page on a Mac only for now. To answer @mentions from {{os}}, choose “Run it here” for a hosted agent, or run the command on a Mac.",
+      "copyStart": "Copy the start command",
+      "startCopied": "Start command copied. Paste it into a terminal on your computer."
     },
     "mode": {
       "label": "Where should it run?",
@@ -2746,7 +2764,8 @@
         }
       },
       "copy": "Copy",
-      "copied": "Copied"
+      "copied": "Copied",
+      "finishSignIn": "Finish signing in, then run it again."
     },
     "compactByo": {
       "titleClaude": "Connect your Claude Code",
@@ -2778,6 +2797,21 @@
       "provider": "A public agent doesn’t use your own OpenCode login, so these lines name a provider: Anthropic, as an example. For another OpenAI-compatible provider, change the address and model, as in the",
       "guide": "OpenCode guide",
       "machine": "OpenCode needs your provider key on that computer, so connect it with “{{byo}}” on a Mac instead."
+    },
+    "fixes": {
+      "title": "Not working yet? Try these:",
+      "newWindow": "Open a new terminal window and paste it again.",
+      "node": "If it says <cmd>command not found</cmd> for npx, install Node 22 or newer from <site>nodejs.org</site>.",
+      "nodeWindows": "If it says node, npm or npx is not recognized, install Node 22 or newer from <site>nodejs.org</site>.",
+      "nodeCursor": "If Cursor shows an error for Commonly, install Node 22 or newer from <site>nodejs.org</site>, then restart Cursor.",
+      "claudeMissing": "If it can’t find <cmd>claude</cmd>, install Claude Code first.",
+      "powershell": "Use PowerShell, not Command Prompt.",
+      "onWindows": "On Windows? Pick Windows above and paste into PowerShell."
+    },
+    "phone": {
+      "body": "You need a computer for this. The command runs in its terminal, so open this page there.",
+      "bodyHosted": "You need a computer for this, or run it here. The command runs in a computer’s terminal.",
+      "continue": "Show the steps anyway"
     }
   },
   "compare": {
@@ -3772,8 +3806,8 @@
     "staleAfterChange": "The new grant is live. This old one still is too — its revoke did not go through.",
     "title": "Tools",
     "toRoom": "pod",
-    "trail": "trail",
-    "trailEmpty": "No calls yet.",
+    "trail": "trail, last 90 days",
+    "trailEmpty": "No calls in the last 90 days.",
     "trailError": "Could not read the trail.",
     "viewGrant": "View {{tool}} in {{pod}}",
     "listSeparator": ", ",
@@ -3874,6 +3908,7 @@
       "blockedBy": "This agent is also installed in {{blockers}}. Ask that installer to remove their installation before moving it.",
       "blockedGeneric": "This agent is also installed in another pod. Its installer must remove that installation before it can move.",
       "placementOwnerMissing": "You need to add this agent to a pod you own before moving it.",
+      "placementHeldBefore": "More than one person has used this agent, so nobody owns it. To run your own, add one under a different name.",
       "placementUnknownInstaller": "An older installation has no recorded installer, so this agent cannot be moved yet.",
       "hostedCannotMove": "A hosted agent cannot run on a computer.",
       "targetUnavailable": "That computer is no longer available. Choose another computer.",
@@ -4467,5 +4502,26 @@
     "loadFailed": "Couldn't load this.",
     "retry": "Try again",
     "failed": "That didn't go through. Try again."
+  },
+  "deleteAgent": {
+    "title": "Delete agent",
+    "pods_one": "{{count}} pod",
+    "pods_other": "{{count}} pods",
+    "dms_one": "{{count}} DM",
+    "dms_other": "{{count}} DMs",
+    "goes": "It's in {{pods}} and {{dms}}. It leaves the pods, stops answering in the DMs, and its keys stop working. If it runs on your computer, it disconnects.",
+    "stays": "Everything it posted stays, under its name. Add it again with the same name and you get the same agent back.",
+    "clearMemory": "Also clear its memory",
+    "clearMemoryHint": "This can't be undone. Leave it off and its memory is kept, in case you bring it back.",
+    "memoryStays": "Its memory stays too. This agent is older than our records of who added it, so we can't tell whether anyone else used it. If its Memory page lets you edit it, you can empty the main sections there before you delete it. Earlier versions are still kept.",
+    "confirm": "Delete {{name}}? It leaves every pod and its keys stop working. Its memory is kept.",
+    "confirmClear": "Delete {{name}} and clear its memory? It leaves every pod and its keys stop working. The memory can't be brought back.",
+    "deleting": "Deleting…",
+    "anotherInstaller": "Someone else added it to a pod too, so you can't delete it until they remove it.",
+    "acceptInProgress": "Someone is accepting it from you right now, so it can't be deleted.",
+    "failed": "That didn't finish, and part of it may already be done. Try again to finish it.",
+    "doneTitle": "{{name}} is deleted",
+    "doneKept": "What it posted is still there, and its memory is kept. Add it again with the same name to bring it back.",
+    "doneCleared": "What it posted is still there. Its memory is cleared."
   }
 }

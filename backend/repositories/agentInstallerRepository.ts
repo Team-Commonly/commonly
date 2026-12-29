@@ -56,10 +56,13 @@ export const recordInstaller = async (
 
 /**
  * Who the ledger says installed the identity, every pod it was installed in,
- * and since when both have been keeping count: the later of their two starts,
- * the pod list's taken a rollout margin late (POD_LIST_ROLLOUT_MARGIN_MS).
+ * when it was first installed in each, and since when both have been keeping
+ * count: the later of their two starts, the pod list's taken a rollout margin
+ * late (POD_LIST_ROLLOUT_MARGIN_MS).
  */
-export type InstallerLedger = { since: Date | null; installers: string[]; pods: string[] };
+export type InstallerLedger = {
+  since: Date | null; installers: string[]; pods: string[]; firstInstalledAt: Map<string, Date>;
+};
 
 const startOf = async (pool: PgPool, table: 'agent_installers_since' | 'agent_install_pods_since'): Promise<Date | null> => {
   const started = (await pool.query(`SELECT MIN(started_at) AS started_at FROM ${table}`)).rows[0];
@@ -90,7 +93,7 @@ export const installersOf = async (agentNames: unknown[], instanceId: unknown): 
   // Either list missing a start means neither can vouch for the whole life.
   const since = installersSince && podsSince
     ? new Date(Math.max(installersSince.getTime(), podsSince.getTime() + POD_LIST_ROLLOUT_MARGIN_MS)) : null;
-  if (!names.length) return { since, installers: [], pods: [] };
+  if (!names.length) return { since, installers: [], pods: [], firstInstalledAt: new Map() };
   const placeholders = names.map((_name, index) => `$${index + 2}`).join(', ');
   const params = [instanceOf(instanceId), ...names];
   const { rows } = await pool.query(
@@ -98,13 +101,15 @@ export const installersOf = async (agentNames: unknown[], instanceId: unknown): 
     params,
   );
   const pods = await pool.query(
-    `SELECT DISTINCT pod_id FROM agent_install_pods WHERE instance_id = $1 AND agent_name IN (${placeholders})`,
+    `SELECT pod_id, MIN(first_installed_at) AS first_at FROM agent_install_pods
+     WHERE instance_id = $1 AND agent_name IN (${placeholders}) GROUP BY pod_id`,
     params,
   );
   return {
     since,
     installers: rows.map((row) => String(row.user_id)),
     pods: pods.rows.map((row) => String(row.pod_id)),
+    firstInstalledAt: new Map(pods.rows.map((row) => [String(row.pod_id), new Date(row.first_at as string)])),
   };
 };
 

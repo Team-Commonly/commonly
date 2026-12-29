@@ -133,6 +133,7 @@ const isGlobalAdminUser = async (userId: unknown): Promise<boolean> => {
 const filterSummariesToViewable = async (
   userId: unknown,
   summaries: unknown[],
+  shown = Infinity,
 ): Promise<unknown[]> => {
   const list = (summaries || []).filter(Boolean) as Array<{
     podId?: unknown;
@@ -140,18 +141,22 @@ const filterSummariesToViewable = async (
     metadata?: { userId?: string };
   }>;
   const podIds = [...new Set(list.filter((s) => s.podId).map((s) => String(s.podId)))];
-  const allowed = new Set<string>();
+  const allowed = new Map<string, unknown>();
   if (podIds.length > 0) {
     const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members type').lean() as Array<{ _id: unknown; members?: unknown[]; type?: string }>;
     await Promise.all(pods.map(async (pod) => {
-      if (await DMService.canViewPod(userId, pod)) allowed.add(String(pod._id));
+      if (await DMService.canViewPod(userId, pod)) allowed.set(String(pod._id), pod);
     }));
   }
-  return list.filter((s) => {
+  const result = list.filter((s) => {
     if (s.podId) return allowed.has(String(s.podId));
     if (s.type === 'daily-digest') return String(s.metadata?.userId || '') === String(userId);
     return isFeedOnlySummary(s);
-  });
+  }).slice(0, shown);
+  // Only the pods whose summaries go out were opened.
+  await Promise.all([...new Set(result.filter((s) => s.podId).map((s) => String(s.podId)))]
+    .map((podId) => DMService.canViewPod(userId, allowed.get(podId), { opening: true })));
+  return result;
 };
 
 router.get('/', summariesReadRateLimit, auth, async (req: AuthReq, res: Res) => {
@@ -177,7 +182,7 @@ router.get('/latest', summariesReadRateLimit, auth, async (req: AuthReq, res: Re
         console.warn('Failed to build on-demand all-posts summary:', (allPostsError as Error).message);
       }
     }
-    const viewableChats = await filterSummariesToViewable(userId, chatSummaries);
+    const viewableChats = await filterSummariesToViewable(userId, chatSummaries, 1);
     res.json({ posts, chats: viewableChats[0] || null });
   } catch (error) {
     logOutboundFailure('Error fetching latest summaries:', error);
@@ -238,7 +243,7 @@ router.get('/chat-rooms/latest', summariesReadRateLimit, auth, async (req: AuthR
   try {
     const userId = req.userId || req.user?.id;
     const recentChatSummaries = await ChatSummarizerService.getRecentChatSummariesByPodType('chat', 20);
-    const viewable = await filterSummariesToViewable(userId, recentChatSummaries);
+    const viewable = await filterSummariesToViewable(userId, recentChatSummaries, 1);
     res.json(viewable[0] || null);
   } catch (error) {
     logOutboundFailure('Error fetching latest chat room summary:', error);
@@ -305,7 +310,7 @@ router.get('/pod/:podId', summariesReadRateLimit, auth, async (req: AuthReq, res
     const pod = await Pod.findById(podId).select('_id members type').lean();
     if (!pod) return res.status(404).json({ error: 'Pod not found' });
     const userId = req.userId || req.user?.id;
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
     if (!canView) return res.status(403).json({ error: 'Not authorized to view this pod summary' });
     const podSummary = await ChatSummarizerService.getLatestPodSummary(podId);
     res.json(podSummary);
@@ -327,7 +332,7 @@ router.get('/pods', summariesReadRateLimit, auth, async (req: AuthReq, res: Res)
     const pods = await Pod.find({ _id: { $in: podIdArray } }).select('_id members type').lean() as Array<{ _id: unknown; members?: unknown[]; type?: string }>;
     const viewablePodIds: string[] = [];
     await Promise.all(pods.map(async (pod) => {
-      if (await DMService.canViewPod(userId, pod)) viewablePodIds.push(String(pod._id));
+      if (await DMService.canViewPod(userId, pod, { opening: true })) viewablePodIds.push(String(pod._id));
     }));
     if (viewablePodIds.length === 0) return res.json({});
     const podSummaries = await chatSummarizerService.getMultiplePodSummaries(viewablePodIds);
@@ -347,7 +352,7 @@ router.post('/pod/:podId/refresh', summariesTriggerRateLimit, auth, async (req: 
     const pod = await Pod.findById(podId).select('_id members type').lean();
     if (!pod) return res.status(404).json({ error: 'Pod not found' });
     const callerId = req.userId || req.user?.id;
-    if (!(await DMService.canViewPod(callerId, pod))) return res.status(403).json({ error: 'Not authorized to refresh this pod summary' });
+    if (!(await DMService.canViewPod(callerId, pod, { opening: true }))) return res.status(403).json({ error: 'Not authorized to refresh this pod summary' });
     const windowMinutes = Math.max(5, Math.min(240, parseInt((req.body?.windowMinutes as string) || '60', 10) || 60));
     const installations = await getActiveSummaryInstallationsForPod(podId || '') as Array<{ instanceId?: string }>;
     if (!installations.length) {

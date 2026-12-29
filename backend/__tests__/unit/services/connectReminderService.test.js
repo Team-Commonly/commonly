@@ -127,6 +127,7 @@ test.each([
   ['listened', { runtimeTokens: [key(5000, { lastListenedAt: ago(1) })] }],
   ['called from an MCP client', { runtimeTokens: [key(5000, { lastMcpSeenAt: ago(4000) })] }],
   ['listened, and was removed since', { status: 'uninstalled', runtimeTokens: [key(5000, { lastListenedAt: ago(4000) })] }],
+  ['listened on a computer it was placed on', { runtimeTokens: [key(5000, { lastListenedAt: ago(1) })], config: { runtime: { runtimeType: 'wrapper' } } }],
   ['answers at a web address', { runtimeTokens: [], config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://agent.example/hook' } } }],
 ])('sends nothing to someone with no mark whose other agent has %s', async (_what, row) => {
   const { owner } = await setup();
@@ -181,6 +182,7 @@ test.each([
   ['an agent that was removed', { row: { status: 'uninstalled' } }],
   ['someone already told a teammate is waiting on it', { row: { waitingEmailAt: ago(1) } }],
   ['an agent we run by now', { row: { config: { runtime: { runtimeType: 'native' } } } }],
+  ['an agent placed on a computer by now', { row: { config: { runtime: { runtimeType: 'wrapper' } } } }],
   ['a key that was revoked', { row: { runtimeTokens: [] } }],
 ])('sends nothing to or about %s', async (_who, options) => {
   const { owner } = await setup(options);

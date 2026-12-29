@@ -45,6 +45,8 @@ const { revokeConnectionGrants } = require('../../../services/roomGrantService')
 const { HOSTED_MCP_ENTRIES } = require('../../../integrations/hostedMcp/entries');
 const auth = require('../../../middleware/auth');
 const { writeIntegrationsRateLimit } = require('../../../middleware/integrationRateLimit');
+// Loaded here as at boot: it checks the shipped entries once, before a test swaps in its own.
+require('../../../services/agentIdentityService');
 const connectRoutes = require('../../../routes/hostedMcpConnect');
 
 const OWNER = 'bbbbbbbbbbbbbbbbbbbbbb01';

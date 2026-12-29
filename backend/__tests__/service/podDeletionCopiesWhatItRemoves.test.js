@@ -72,6 +72,26 @@ describe("a pod's delete takes what lands while it runs, and copies what it remo
   afterEach(() => { jest.restoreAllMocks(); });
 
   describe('a pod delete', () => {
+    test('asks again who may watch the direct chats of the agents that were in it', async () => {
+      const recheck = jest.spyOn(require('../../services/sessionSocketService'), 'recheckDirectChatViewers');
+      const pod = await makePod();
+
+      await deletePodCascade(String(pod._id));
+
+      expect(JSON.parse(JSON.stringify(recheck.mock.calls))).toEqual([[{ agentIds: [String(personId)] }]]);
+    });
+
+    test('stops before removing anything when the pod\'s members can\'t be read', async () => {
+      const pod = await makePod();
+      await say(pod, 'still here');
+      jest.spyOn(Pod, 'findById').mockImplementationOnce(() => { throw new Error('db down'); });
+
+      await expect(deletePodCascade(String(pod._id))).rejects.toThrow('db down');
+
+      expect(await Pod.exists({ _id: pod._id })).not.toBeNull();
+      expect(await Message.countDocuments({ podId: pod._id })).toBe(1);
+    });
+
     test('a message that lands during the delete goes with the pod', async () => {
       const pod = await makePod();
       await say(pod, 'before the delete');

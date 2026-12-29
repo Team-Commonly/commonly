@@ -127,11 +127,12 @@ describe('projectIntegrationForViewer', () => {
     }
   });
 
-  it('gives the connector creator and an admin the row whole, `linked` included', () => {
+  it('gives the connector creator the row whole, and an admin all but the stored lines', () => {
     for (const viewer of [{ requesterId: CREATOR, isAdmin: false }, { requesterId: 'someone-else', isAdmin: true }]) {
       const out = projectIntegrationForViewer(connector(), viewer);
       expect(out.config.chatId).toBe('-1004444');
-      expect(out.config.relayMap).toHaveLength(1);
+      expect('relayMap' in out.config).toBe(!viewer.isAdmin);
+      expect('messageBuffer' in out.config).toBe(!viewer.isAdmin);
       expect(out.config.linked).toBe(true);
     }
   });

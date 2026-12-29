@@ -14,7 +14,9 @@
 // something we can't check ('unclear'). Runtime-side files (a runtime's own
 // MEMORY.md, files on someone's computer) are out of reach either way.
 // Account deletion acts on it (deleteMemoryThatGoes); the backfill of earlier
-// deletions only counts it.
+// deletions only counts it. Deleting one agent (agentDeletionService) asks only
+// whether the ledger covers its whole life (isOlderThanLedger).
+import { Types } from 'mongoose';
 import User from '../models/User';
 import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { installersOf, identitiesInstalledBy } from '../repositories/agentInstallerRepository';
@@ -72,10 +74,20 @@ const timeOf = (value: unknown): number => {
   return Number.isNaN(at.getTime()) ? NaN : at.getTime();
 };
 
+/**
+ * True when one of these dates is from before the ledger, or none can be read:
+ * an identity with no date at all can't be shown to postdate it.
+ */
+const bornBefore = (since: Date, dates: unknown[]): boolean => {
+  const born = dates.map(timeOf).filter((at) => !Number.isNaN(at));
+  return !born.length || Math.min(...born) < since.getTime();
+};
+
 type MemoryRow = {
   _id?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  ownershipFence?: number;
   sections?: {
     system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
     cycles?: { entries?: { podId?: unknown }[] };
@@ -108,7 +120,10 @@ const judge = async (
   // the same argument.
   const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
     .collation(IDENTITY_COLLATION)
-    .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+    .select([
+      '_id createdAt updatedAt ownershipFence',
+      'sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId',
+    ].join(' '))
     .lean() as Promise<MemoryRow[]>);
   const [ledger, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
@@ -125,13 +140,7 @@ const judge = async (
   if (!ledger || !ledger.since) {
     block('ledger unavailable');
   } else {
-    const born = [
-      ...memories.map((memory) => memory.createdAt), ...rows.map((row) => row.createdAt),
-      ...bots.map((bot) => bot.createdAt),
-    ]
-      .map(timeOf).filter((at) => !Number.isNaN(at));
-    // An identity with no date at all can't be shown to postdate the ledger.
-    const before = !born.length || Math.min(...born) < ledger.since.getTime();
+    const before = bornBefore(ledger.since, [...memories, ...rows, ...bots].map((row) => row.createdAt));
     if (before) block('before the ledger');
     if (ledger.installers.some((id) => id !== person)) block('another installer');
     // Only news for an identity the ledger covers: one from before it has
@@ -166,6 +175,33 @@ const judge = async (
   return { verdict: stays ? 'stays' : 'unclear', blockers, memories };
 };
 
+/**
+ * True when the ledger can't say who has had this identity its whole life: it
+ * is older than the ledger, or there is no ledger to read. Somebody else may
+ * have installed it then, with no record left that they did.
+ *
+ * `accountId` is the agent's own account, read by its id: an old one can store
+ * no agent name to find it by, or no date, which its id then gives.
+ */
+export const isOlderThanLedger = async (identity: AgentIdentity, accountId: unknown): Promise<boolean> => {
+  const instanceId = identity.instanceId || 'default';
+  const names = namesOf(identity.agentName);
+  const ledger = await installersOf(names, instanceId);
+  if (!ledger?.since) return true;
+  const ofIdentity = { agentName: { $in: names }, ...instanceFilter(instanceId) };
+  const found = await Promise.all([
+    AgentMemory.find(ofIdentity).collation(IDENTITY_COLLATION).select('createdAt').lean(),
+    AgentInstallation.find(ofIdentity).collation(IDENTITY_COLLATION).select('createdAt').lean(),
+    User.find({ isBot: true, 'botMetadata.agentName': { $in: names }, ...botInstanceFilter(instanceId) })
+      .collation(IDENTITY_COLLATION).select('createdAt').lean(),
+    User.find({ _id: String(accountId) }).select('createdAt').lean(),
+  ]) as { createdAt?: unknown }[][];
+  return bornBefore(ledger.since, [
+    ...found.flat().map((row) => row.createdAt),
+    new Types.ObjectId(String(accountId)).getTimestamp(),
+  ]);
+};
+
 /** Whether this identity's memory goes with `personId`'s account. Read-only. */
 export const memoryVerdict = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
@@ -183,8 +219,9 @@ export type MemoryOutcome = 'deleted' | 'kept' | 'changed';
 
 /**
  * Deletes the identity's memory when the verdict is 'goes'. Only the records
- * as judged go: one written after the read (a later updatedAt, or a record
- * that's new) stays, and the outcome says so, so the caller can judge again.
+ * as judged go: one written after the read (a later updatedAt, the number of a
+ * handover since, or a record that's new) stays, and the outcome says so, so
+ * the caller can judge again.
  */
 export const deleteMemoryThatGoes = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
@@ -193,7 +230,9 @@ export const deleteMemoryThatGoes = async (
   if (verdict !== 'goes') return 'kept';
   // A record without a stored updatedAt can't be matched as read; it stays.
   if (memories.some((memory) => !(memory.updatedAt instanceof Date))) return 'kept';
-  const asJudged = memories.map((memory) => ({ _id: memory._id, updatedAt: memory.updatedAt }));
+  const asJudged = memories.map((memory) => ({
+    _id: memory._id, updatedAt: memory.updatedAt, ownershipFence: memory.ownershipFence ?? null,
+  }));
   if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
   const left = await AgentMemory.exists({
     agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),

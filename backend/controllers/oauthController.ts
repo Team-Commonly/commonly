@@ -5,6 +5,8 @@ const User = require('../models/User');
 const OAuthLoginState = require('../models/OAuthLoginState');
 const { cleanSignupRef } = require('../utils/signupRef');
 const { cleanSignupTouch, signupSourceFields } = require('../utils/signupSource');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { usageAllowed } = require('../services/usageEvents');
 const AgentIdentityService = require('../services/agentIdentityService');
 const {
   isInvitationRequired,
@@ -242,6 +244,8 @@ exports.startOAuth = async (req: any, res: any) => {
       return res.status(404).json({ error: 'Unknown or unconfigured OAuth provider.' });
     }
 
+    // As at registration: how they found us is kept only where usage data is on.
+    const keepSource = usageAllowed(req, undefined);
     const state = crypto.randomBytes(24).toString('hex');
     const browserNonce = crypto.randomBytes(32).toString('hex');
     const pkceVerifier = crypto.randomBytes(32).toString('base64url');
@@ -252,11 +256,11 @@ exports.startOAuth = async (req: any, res: any) => {
       pkceVerifier,
       invitationCode: String(input.invite || '').trim(),
       next: safeNextPath(input.next),
-      signupRef: cleanSignupRef(input.ref) || '',
+      signupRef: (keepSource && cleanSignupRef(input.ref)) || '',
       locale: normalizeScoutLocale(input.locale),
       // Attribution arrives in a form body, stays in this server-side state,
       // and is never copied into a provider or completion URL.
-      ...(req.method === 'POST' ? { signupSource: cleanSignupTouch(input.signupSource, input.ref) } : {}),
+      ...(keepSource && req.method === 'POST' ? { signupSource: cleanSignupTouch(input.signupSource, input.ref) } : {}),
       expiresAt: new Date(Date.now() + STATE_TTL_MS),
     });
 

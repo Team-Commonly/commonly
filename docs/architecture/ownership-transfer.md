@@ -176,8 +176,9 @@ before then.
 The agent rules refuse with `another_installer` when someone other than the
 owner installed it in a pod (multi-installer agents are out of scope for v1;
 at accept, a pod row the recipient added after the offer counts too),
-`agent_in_no_pod`, `owner_not_in_every_pod`, `recipient_not_in_every_pod` (with
-a `pods` count), `recipient_not_eligible`, `transfer_pending` and `not_owner`.
+`agent_in_no_pod` (at accept too), `owner_not_in_every_pod`,
+`recipient_not_in_every_pod` (with a `pods` count), `recipient_not_eligible`,
+`transfer_pending` and `not_owner`.
 
 Why every pod: the new owner's runtime reads every pod the agent is in, so the
 recipient must be in each of them when they take it. It is a check at the
@@ -239,8 +240,9 @@ about the owner rather than "you" (F788).
    the handover on.
 2. The checks run again: the owner is still the one who offered it, nobody
    else installed it (the recipient included: their own row would lose its
-   keys below), and the recipient is in every pod it's in. A refusal here
-   cancels the offer, and nothing has moved.
+   keys below), it is still in a pod (its owner may have
+   [deleted it](agent-deletion.md) since), and the recipient is in every pod
+   it's in. A refusal here cancels the offer, and nothing has moved.
 3. The old owner's access ends, before the owner moves. Before each of these
    steps the run checks that it still holds the record and that the agent is
    still the old owner's. A run that outlived its lease stops
@@ -262,7 +264,9 @@ about the owner rather than "you" (F788).
      after the check. Its live connections drop only while the agent is still
      the old owner's and this run's.
    - The old owner's connector grants to it end (`RoomGrant` reason
-     `ownership_transferred`).
+     `ownership_transferred`). An owner deleting the agent ends the grants made
+     to it alone as `agent_deleted`; see
+     [agent-deletion.md](agent-deletion.md).
    - The runtime endpoint and keys on every non-DM row are cleared:
      `config.runtime.webhookUrl`, `webhookSecret`, `authProfiles` and
      `skillEnv`. Webhook delivery only checks for an active row with a
@@ -381,6 +385,10 @@ about the owner rather than "you" (F788).
    conversations.
 4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
    clears the binding again in case the old owner bound a computer meanwhile.
+   Just before it, each of the agent's memory records takes this accept's
+   generation (`ownershipFence`, hidden) and a new `updatedAt`, so a
+   [delete by the old owner](agent-deletion.md#clearing-the-memory) that is still
+   on its way can't clear a memory that comes along.
    If the owner changed since the offer, it is cancelled, unless another run
    of this accept already moved it to the recipient; then this run carries on.
 5. The old owner's rows that are still installed get `installedBy` set to the

@@ -46,6 +46,10 @@ interface IAccountDeletion extends Document {
   // round takes a recap written since.
   recapsDeletedAt?: Date;
   recapsSweptAt?: Date;
+  // F850: set only on receipts written since F850, whose records elsewhere
+  // (personRecordRetention.ts) go with the account. Removed once a pass has
+  // succeeded a day after the receipt.
+  personRecordsDue?: boolean;
 }
 const schema = new Schema<IAccountDeletion>({
   _id: { type: Schema.Types.ObjectId, required: true },
@@ -63,6 +67,7 @@ const schema = new Schema<IAccountDeletion>({
   memoryCheckedAt: { type: Date },
   recapsDeletedAt: { type: Date },
   recapsSweptAt: { type: Date },
+  personRecordsDue: { type: Boolean },
 });
 schema.index({ lastSweptAt: 1, _id: 1 });
 schema.index({ soloPodsCheckAt: 1, _id: 1 });

@@ -460,7 +460,7 @@ class ActivityService {
    * may rule it now: false with `viewerReason: 'owner'` while a teammate
    * decides, true once nobody else in the pod could. Null when the viewer may
    * not see the pod. Empty for someone who may see it without being in it (an
-   * agent DM's shared-pod fan-out, an admin): they own no card there, and a
+   * agent DM's reader from outside it, an admin): they own no card there, and a
    * refusal would keep the thread from showing the pod's cards read-only
    * (F709). Shaped like a decision-queue row.
    */
@@ -471,6 +471,7 @@ class ActivityService {
     if (!pod || !userId) return null;
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
+    // Not an opening: only a member is shown anything here.
     if (!(await DMService.canViewPod(String(userId), pod))) return null;
     if (!isListedPodMember(pod, String(userId))) return [];
     if (!options.messageIds.length) return [];
@@ -690,7 +691,7 @@ class ActivityService {
     const pod = await Pod.findById(podId).select('_id type members').lean();
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    if (!pod || !(await DMService.canViewPod(userId, pod))) throw new Error('Access denied');
+    if (!pod || !(await DMService.canViewPod(userId, pod, { opening: true }))) throw new Error('Access denied');
     const ids = [...new Set(messageIds.map((id) => String(id).trim()).filter(Boolean))];
     if (!ids.length) return { items: [] };
     // eslint-disable-next-line global-require

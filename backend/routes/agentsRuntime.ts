@@ -6,6 +6,7 @@ import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
+import { noteRequestNotTaken } from '../services/requestNotTakenService';
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
@@ -37,6 +38,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
+import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -51,6 +53,7 @@ const { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } = require('../services/cl
 const AgentIdentityService = require('../services/agentIdentityService');
 const AgentMessageService = require('../services/agentMessageService');
 const AgentSendFreshness = require('../services/agentSendFreshness');
+const { noteRecapRead } = require('../services/recapCopies');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
 const AgentThreadService = require('../services/agentThreadService');
 const PodContextService = require('../services/podContextService');
@@ -94,6 +97,7 @@ const {
   runtimeTypeFromConfig,
 } = require('../services/outsiderGrantAgentJoinPolicy');
 const { hostedEngineInEffect } = require('../services/hostedEngine');
+const { restsInPod } = require('../services/quietInstallationService');
 const { launchProviderKey } = require('../services/agentProviderKey');
 const { recordRuntimeObservation } = require('../services/agentRuntimeObservation');
 const { patchAgentRuntimeConfiguration } = require('../services/agentRuntimeConfiguration');
@@ -2210,6 +2214,15 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // TASK-784: a seat on a daemon machine answered a person; the machine
     // keeps the first time it did. Never fails the ack.
     if (acked) await noteMachineAnswered(agentUser, acked);
+    // F837: it refused another agent because it works only for its owner, so
+    // both people hear it once. Never fails the ack.
+    if (acked) {
+      await noteRequestNotTaken({
+        event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
+      });
+    }
+    // The board says whose tasks this agent takes, and why one didn't start. Never fails the ack.
+    if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,
@@ -2272,7 +2285,7 @@ router.get(
         assetLimit: parseLimit(req.query.assetLimit, 12, 40),
         tagLimit: parseLimit(req.query.tagLimit, 16, 40),
         skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
         skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       });
 
@@ -2330,6 +2343,7 @@ router.get(
           messages.map((message: Record<string, unknown>) => String(message.id || message._id || '')),
         );
       }
+      await noteRecapRead(installation, podId, messages, readStartedAt.at);
       return res.json({ messages });
     } catch (error: any) {
       logOutboundFailure('Error fetching bot messages:', error);
@@ -2619,7 +2633,7 @@ router.get('/pods/:podId/context', phase4RateLimit, agentRuntimeAuth, async (req
       assetLimit: parseLimit(req.query.assetLimit, 12, 40),
       tagLimit: parseLimit(req.query.tagLimit, 16, 40),
       skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
       skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       maxContextTokens,
     });
@@ -2810,6 +2824,8 @@ router.get('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (re
         page.map((message: Record<string, unknown>) => String(message.id || message._id || '')),
       );
     }
+
+    await noteRecapRead(installation, podId, page, readStartedAt.at);
 
     // `mention`: the @handle routing resolves for the author, so a reply can
     // address them without guessing from `username`, which is a label for an
@@ -3387,6 +3403,7 @@ router.post('/pods/:podId/summaries', phase4RateLimit, agentRuntimeAuth, async (
 
     const persisted = await AgentMessageService.persistSummaryFromAgentMessage({
       agentName: installation.agentName,
+      instanceId: installation.instanceId,
       podId,
       content: `[BOT_MESSAGE]${JSON.stringify(structuredPayload)}`,
       metadata: {
@@ -4615,6 +4632,12 @@ router.post('/pods/:podId/self-install', phase4RateLimit, agentRuntimeAuth, asyn
     if (alreadyInstalled) {
       return res.json({ message: 'Already installed', podId, alreadyInstalled: true });
     }
+    if (await restsInPod(sourceInstall.agentName, sourceInstall.instanceId || 'default', podId)) {
+      return res.status(403).json({
+        code: 'self_install_place_paused',
+        message: 'This agent is already in the pod, but it is paused there. A person has to resume it.',
+      });
+    }
 
     const mergedConfig = {
       ...sourceConfig,
@@ -5384,7 +5407,15 @@ router.get('/pods/:podId/send-freshness', phase4RateLimit, agentRuntimeAuth, asy
       instanceId: installation.instanceId || 'default', displayName: installation.displayName,
     });
     const hold = await AgentSendFreshness.unseenMessages(agentUser._id, podId);
-    return hold ? res.status(409).json(hold) : res.json({ ok: true });
+    // F839: a driver with a finished reply asks the agent about messages that
+    // landed meanwhile, unless a wake is already waiting to show them. Left out
+    // when it can't be read, so the driver doesn't take it for "none waiting".
+    // Said without a hold too: the driver's own read may have marked them read.
+    const waiting = await AgentEventService.hasPendingWake({
+      agentName: installation.agentName, instanceId: installation.instanceId || 'default', podId,
+    }).catch(() => undefined);
+    const wake = typeof waiting === 'boolean' ? { wakeWaiting: waiting } : {};
+    return hold ? res.status(409).json({ ...hold, ...wake }) : res.json({ ok: true, ...wake });
   } catch (error: any) {
     logOutboundFailure('Agent freshness check error:', error);
     return res.status(500).json({ message: 'Failed to check send freshness' });

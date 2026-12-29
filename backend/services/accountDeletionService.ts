@@ -20,7 +20,9 @@ import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteRunReportsFor } from './agentRunReportService';
 import { clearStopReportsOfOwner } from './agentStopReports';
 import { deleteUiEventsFor } from './usageEvents';
+import { deleteInvitationRequestsOf, deletePersonRecords } from './personRecordRetention';
 import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
+import { removeRecapCopies } from './recapCopies';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
@@ -177,7 +179,8 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   // whose owner has a deletion request or is gone, DM rooms included.
   await endOwnerGrants({ userId });
   await AgentInstallation.updateMany(
-    { installedBy: userId, status: 'active' },
+    // `stale` as well: such a row wakes when its key calls (quietInstallationService).
+    { installedBy: userId, status: { $in: ['active', 'stale'] } },
     { $set: { status: 'paused' } },
   );
   await DeviceAuthorization.deleteMany({ userId });
@@ -365,9 +368,9 @@ const deleteRecapsOfTheirPods = async (userId: string, nameGone: boolean): Promi
     : await Message.distinct('podId', { userId });
   const podIds = wrote.map(String).filter((id) => Types.ObjectId.isValid(id));
   if (podIds.length) {
-    await Summary.deleteMany({
-      type: 'chats', podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}),
-    });
+    const theirs = { podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}) };
+    await Summary.deleteMany({ type: 'chats', ...theirs });
+    await removeRecapCopies(theirs);
   }
   // A pass counts only once the name is gone: until then a run can still read it.
   if (!nameGone) return;
@@ -423,7 +426,8 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
     // recovery in the sweep tries again with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } }, { upsert: true });
+      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
+      { upsert: true });
   }
 };
 
@@ -525,6 +529,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => deleteOpeningsFor(userId),
         () => deleteOwnedUploads(userId),
         // An admin delete leaves these to this round.
+        () => deletePersonRecords(userId),
         () => deleteByoEventsFor(userId),
         () => deleteRunReportsFor(userId),
         () => clearStopReportsOfOwner(userId),
@@ -535,11 +540,19 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // preflight lease is a delete that died before its last step. Finish
         // it, or the person stays half-deleted and their email stays stored.
         // An admin retry can't, because its claim needs the marker unset.
-        () => User.deleteOne({
-          _id: userId,
-          isBot: { $ne: true },
-          accountDeletionRequestedAt: { $lt: new Date(Date.now() - 300_000) },
-        }),
+        // Their invitation request goes first: only this row has the email
+        // that finds it.
+        async () => {
+          const left = {
+            _id: userId,
+            isBot: { $ne: true },
+            accountDeletionRequestedAt: { $lt: new Date(Date.now() - 300_000) },
+          };
+          const row = await User.findOne(left).select('email').lean();
+          if (!row) return;
+          await deleteInvitationRequestsOf(row.email);
+          await User.deleteOne(left);
+        },
         // This also catches a connection created after the receipt by a
         // request that was already past auth when the account was marked.
         () => removeOwnedConnections(userId),
@@ -703,6 +716,13 @@ export const deleteOwnAccount = async (
   await deleteRunReportsFor(userId);
   await clearStopReportsOfOwner(userId);
   await deleteUiEventsFor(userId);
+  // F850. A failure here leaves these to the sweep.
+  try {
+    await deletePersonRecords(userId);
+  } catch (error) {
+    console.warn('[account-deletion] records about them not deleted yet:', (error as Error)?.name || 'Error');
+  }
+  await deleteInvitationRequestsOf(user.email);
   await deleteTurnUsageFor(userId);
   await User.deleteOne({ _id: userId, isBot: { $ne: true }, role: { $ne: 'admin' } });
   disconnectUserSessionSockets(userId);

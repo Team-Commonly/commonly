@@ -22,6 +22,17 @@ A row is numbers and a few checked words. It never holds text from the turn.
 
 The three input counts never overlap, so their sum is the prompt.
 
+A turn whose agent was asked again about newer messages before its reply went
+out (`docs/cli/pod-history-catch-up.md`) sends two rows. The second run's `wake`
+is `reply.recheck`. When both runs worked, both rows say `posted` if a post went
+out. If none did, each row goes by its own run's tools, so one can say `worked`
+and the other `nothing`. A second run that failed says `failed` on its own row, or
+`posted` when it had already posted with a tool, while the first row says what
+happened to the reply. As on any turn, a reply that couldn't be sent is `failed`,
+and a pod that couldn't be read leaves `unknown`.
+So leave `reply.recheck` rows out when counting turns or posts, and keep them when
+adding up tokens.
+
 **Null is unknown, not zero.** If one request in a turn gives no count, the
 turn's sum of that count is null. A request whose whole prompt counts zero is
 one the harness got no count for, so it is unknown too. An average has to skip those rows, and a

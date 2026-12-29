@@ -105,6 +105,18 @@ describe('commonly_agent_status', () => {
     }
   });
 
+  // F844: that computer starts it, so Scout has no command or connect page to give.
+  it('says which agents a computer starts, and says it of no other', async () => {
+    await AgentInstallation.create({
+      agentName: 'claude-code', instanceId: 'pasted', podId: scoutPod, version: '1', installedBy: owner._id,
+      config: new Map([['runtime', { runtimeType: 'webhook', host: 'byo' }]]),
+    });
+    const { agents } = (await ask(String(owner._id))).content;
+    expect(agents).toHaveLength(2);
+    expect(agents.find((a) => !a.inThisPod)).toMatchObject({ runtime: 'wrapper', startedByComputer: true });
+    expect(agents.find((a) => a.inThisPod)).not.toHaveProperty('startedByComputer');
+  });
+
   it('does not list another person\'s agents from other pods', async () => {
     const result = await ask(String(new mongoose.Types.ObjectId()));
     expect(result.content.agents).toEqual([]);

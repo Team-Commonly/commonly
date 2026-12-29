@@ -58,6 +58,7 @@ jest.mock('../../../services/agentMemoryService', () => ({
 }));
 
 const { Types } = require('mongoose');
+const DMService = require('../../../services/dmService');
 const agentMemoryViewRouter = require('../../../routes/agentMemoryView');
 
 const leanOf = (val) => ({
@@ -163,22 +164,27 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(res.body.pods.find((p) => p.id === SHARED_POD).lastMessage).not.toBeNull();
   });
 
-  test('leaves a non-member\'s agent-room and agent-admin pods out of an admin\'s list, keeps agent-dm', async () => {
+  test('leaves a non-member\'s personal pods out of an admin\'s list', async () => {
     mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
+    // The two direct chats it is asked about, neither of them the admin's.
+    DMService.canViewPod.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
     mockInstallFind.mockReturnValue(leanOf([
       { podId: oid(ROOM_POD) },
       { podId: oid(ADMIN_POD) },
       { podId: oid(DM_POD) },
+      { podId: oid(SHARED_POD) },
     ]));
     mockPodFind.mockReturnValue(leanOf([
       { _id: oid(ROOM_POD), name: 'Alice <> Scout', type: 'agent-room', members: [oid(ALICE_ID), BOT_ID] },
       { _id: oid(ADMIN_POD), name: 'Admin: Scout', type: 'agent-admin', members: [oid(ALICE_ID), BOT_ID] },
       { _id: oid(DM_POD), name: 'Scout <> Helper', type: 'agent-dm', members: [BOT_ID, oid(OTHER_BOT_ID)] },
+      { _id: oid(SHARED_POD), name: 'Team Beta', type: 'team', members: [oid(ALICE_ID), BOT_ID] },
     ]));
     mockFindMostRecentPodActivity.mockResolvedValue([
       { podId: ROOM_POD, lastAt: '2026-12-10T11:00:00.000Z' },
       { podId: ADMIN_POD, lastAt: '2026-12-10T10:30:00.000Z' },
       { podId: DM_POD, lastAt: '2026-12-10T10:00:00.000Z' },
+      { podId: SHARED_POD, lastAt: '2026-12-10T09:00:00.000Z' },
     ]);
 
     const res = await request(app)
@@ -186,14 +192,17 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
       .set('x-test-user-id', ADMIN_ID);
 
     expect(res.status).toBe(200);
-    expect(mockFindMostRecentPodActivity).toHaveBeenCalledWith([DM_POD], expect.any(Date));
-    expect(mockFindLastMessageByUserPerPod).toHaveBeenCalledWith(BOT_ID, [DM_POD]);
-    expect(res.body.pods.map((p) => p.id)).toEqual([DM_POD]);
+    expect(mockFindMostRecentPodActivity).toHaveBeenCalledWith([SHARED_POD], expect.any(Date));
+    // Listed by name, but the admin isn't in it: its last message isn't looked up.
+    expect(mockFindLastMessageByUserPerPod).not.toHaveBeenCalled();
+    expect(res.body.pods.map((p) => p.id)).toEqual([SHARED_POD]);
     expect(JSON.stringify(res.body)).not.toContain(ROOM_POD);
     expect(JSON.stringify(res.body)).not.toContain('Alice <> Scout');
     expect(JSON.stringify(res.body)).not.toContain(ADMIN_POD);
-    expect(res.body.pods[0].name).toBe('Scout <> Helper');
-    expect(res.body.pods[0].lastMessage).not.toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain('Scout <> Helper');
+    expect(res.body.pods[0].name).toBe('Team Beta');
+    expect(res.body.pods[0].lastMessage).toBeNull();
+    expect(DMService.canViewPod.mock.calls.map(([, pod]) => pod.type)).toEqual(['agent-room', 'agent-dm']);
   });
 
   test('an owner keeps an agent-admin row they installed after leaving it, without its lastMessage', async () => {
@@ -240,5 +249,34 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(res.body.pods).toHaveLength(1);
     expect(res.body.pods[0].name).toBe('Admin <> Scout');
     expect(res.body.pods[0].lastMessage).not.toBeNull();
+  });
+});
+
+describe('an administrator opening an agent\'s memory to edit it', () => {
+  const auditService = require('../../../services/auditService');
+  let logged;
+  const open = async (owned) => {
+    mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
+    mockAgentMemoryFindOne.mockReturnValue(leanOf({ sections: {} }));
+    mockOwnsIdentity.mockResolvedValue({ owned });
+    const app = express();
+    app.use('/api/agent-memory', agentMemoryViewRouter);
+    return request(app).get('/api/agent-memory/scout/default/editable').set('x-test-user-id', ADMIN_ID);
+  };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    logged = jest.spyOn(auditService, 'logAdminMemoryAccess').mockResolvedValue(undefined);
+  });
+  afterEach(() => logged.mockRestore());
+
+  test('is logged when the agent is somebody else\'s', async () => {
+    expect((await open(false)).status).toBe(200);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith(ADMIN_ID, 'scout', 'default');
+  });
+
+  test('is not logged when it is their own', async () => {
+    expect((await open(true)).status).toBe(200);
+    expect(logged).not.toHaveBeenCalled();
   });
 });

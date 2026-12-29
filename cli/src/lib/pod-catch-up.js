@@ -26,12 +26,10 @@ export const catchUpBeforeTurn = async (client, podId) => {
   if (!(unseenCount > 50)) return '';
   // Before the turn, the answer to a hold is context, not an override: a
   // catch-up supplies fresh conversation BEFORE the model gets a turn, so
-  // nothing here sends with continueAnyway. The one place an already
-  // generated reply IS retried with continueAnyway is end-of-turn delivery
-  // (deliverChatReply, TASK-535): a turn long enough for the pod to move on
-  // otherwise lost its whole reply to this same hold and left its events to
-  // re-run. That is a CTO ruling scoped to delivery; it does not license
-  // continueAnyway anywhere a fresh read can still reach the model.
+  // nothing here sends with continueAnyway. Only end-of-turn delivery does
+  // (deliverChatReply), after the run loop has asked the agent about the
+  // messages that arrived while it wrote (lib/reply-recheck.js). That doesn't
+  // license continueAnyway anywhere a fresh read can still reach the model.
   let body;
   try {
     body = await client.post(`${base}/catch-up`, { confirmSkipHistory: true });

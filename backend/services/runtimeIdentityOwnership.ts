@@ -23,6 +23,9 @@
  * nothing else, and then the person on record as its owner still stands on
  * their own DM (ownershipInstallations).
  *
+ * An agent on record as someone else's (`botMetadata.ownerUserId`) is theirs
+ * even when no row of theirs is left, until their account is gone.
+ *
  * The negative clause stops a shared identity (two humans each installed it)
  * from being bound to, or minted by, one person. Once #609 gives per-owner
  * identities it becomes redundant rather than wrong, so it stays.
@@ -42,9 +45,10 @@
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { installationIdentityFilter, installationIdentityFilterForNames } from './agentInstallationIdentity';
-import { identityNames, isPlatformAgent, resolveAgentType } from './agentNames';
+import { identityNames, isPersonRunBuiltIn, isPlatformAgent, resolveAgentType } from './agentNames';
 
-export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent';
+export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent'
+  | 'held_before';
 
 type OwnershipCheck =
   | { owned: true }
@@ -56,14 +60,8 @@ type RuntimeInstallation = {
   _id?: unknown; installedBy?: unknown; podId?: unknown; config?: { autoJoinSource?: unknown } | null;
 };
 
-/** The registry's publisher, or the owner on the bot's record. Neither is a guest. */
-const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { AgentRegistry } = require('../models/AgentRegistry');
-  // The entry of the agent itself: one published under an older name says nothing about it.
-  const entry = await AgentRegistry.findOne({ agentName: resolveAgentType(agentName) })
-    .select('publisher.userId').lean();
-  if (entry?.publisher?.userId && String(entry.publisher.userId) === String(userId)) return true;
+/** The owner on the bot's own record. */
+const recordedOwner = async (agentName: string, instanceId: string): Promise<string | null> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const User = require('../models/User');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -72,7 +70,21 @@ const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, insta
     username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
     isBot: true,
   }).select('botMetadata.ownerUserId').lean();
-  return Boolean(bot?.botMetadata?.ownerUserId) && String(bot.botMetadata.ownerUserId) === String(userId);
+  return bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
+};
+
+/** The owner on the bot's record while their account is here, else the registry's publisher. Neither is a guest. */
+export const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+  const owner = await recordedOwner(agentName, instanceId);
+  // One a publisher's reader installed, or was handed, is that person's.
+  if (owner === String(userId)) return true;
+  if (owner && !(await goneInstallers([owner])).has(owner)) return false;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentRegistry } = require('../models/AgentRegistry');
+  // The entry of the agent itself: one published under an older name says nothing about it.
+  const entry = await AgentRegistry.findOne({ agentName: resolveAgentType(agentName) })
+    .select('publisher.userId').lean();
+  return Boolean(entry?.publisher?.userId) && String(entry.publisher.userId) === String(userId);
 };
 
 const ACTIVE_ROWS = { status: 'active' };
@@ -161,6 +173,30 @@ export const goneInstallers = async (installerIds: unknown[]): Promise<Set<strin
   const exists = new Set(present.map((user: { _id: unknown }) => String(user._id)));
   ids.filter((id) => !exists.has(id)).forEach((id) => gone.add(id));
   return gone;
+};
+
+/**
+ * Why the agent's record keeps it from being `userId`'s, read once. It is on
+ * record as someone else's who is still here (their rows can go with a pod; the
+ * record stays), or it is a built-in name another person has had, where whoever
+ * is left doesn't become the owner (services/agentHolder, hadAnotherPerson).
+ */
+export const recordFailure = async (
+  userId: unknown, agentName: string, instanceId: string,
+): Promise<OwnershipFailure | null> => {
+  const owner = await recordedOwner(agentName, instanceId);
+  if (owner === String(userId)) return null;
+  if (owner && !(await goneInstallers([owner])).has(owner)) return 'another_installer';
+  if (!isPersonRunBuiltIn(agentName)) return null;
+  // Required here, since agentHolder reads this file.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { hadAnotherPerson, ownerOnAccount } = require('./agentHolder');
+  if (!await hadAnotherPerson(userId, agentName, instanceId)) return null;
+  // An account that was never marked as an agent's can name an owner too, and recordedOwner doesn't read it.
+  const unmarkedOwner = await ownerOnAccount(agentName, instanceId);
+  // Handed to them since the first read.
+  if (unmarkedOwner === String(userId)) return null;
+  return unmarkedOwner && !(await goneInstallers([unmarkedOwner])).has(unmarkedOwner) ? 'another_installer' : 'held_before';
 };
 
 const pausedPodRowsOfOthers = async (
@@ -469,7 +505,10 @@ const otherInstallerFailure = async (
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
     .find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
-  if (!others) return isPlatformAgent(agentName) ? 'platform_agent' : null;
+  if (!others) {
+    return await recordFailure(ownerUserId, agentName, instanceId)
+      || (isPlatformAgent(agentName) ? 'platform_agent' : null);
+  }
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
   if (!others.installedBy) return 'unknown_installer';
@@ -488,6 +527,8 @@ export const ownsRuntimeIdentity = async (
   const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   if (other) return { owned: false, failure: other.installedBy ? 'another_installer' : 'unknown_installer' };
+  const failure = await recordFailure(ownerUserId, agentName, instanceId);
+  if (failure) return { owned: false, failure };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
@@ -513,13 +554,18 @@ export const isGuestOfIdentity = async (
  * The same rule for what belongs to the identity whichever pod it runs in, its
  * memory and its name, where paused rows count: a paused installation is still
  * somebody's. `unknown_installer` comes first so an owner hears what to repair.
+ * `agentsAccount` leaves out the rows the agent installed itself. Only a quiet
+ * agent's wake passes it: for a key or a setting those rows still count.
  */
 export const ownsIdentityCountingPaused = async (
   ownerUserId: unknown,
   agentName: string,
   instanceId: string,
+  agentsAccount?: unknown,
 ): Promise<OwnershipCheck> => {
-  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, PLACED_ROWS);
+  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, (
+    agentsAccount ? { ...PLACED_ROWS, installedBy: { $ne: agentsAccount } } : PLACED_ROWS
+  ));
   if (installations.some((installation) => !installation.installedBy)) {
     return { owned: false, failure: 'unknown_installer' };
   }
@@ -527,6 +573,8 @@ export const ownsIdentityCountingPaused = async (
     return { owned: false, failure: 'another_installer' };
   }
   if (!installations.length) return { owned: false, failure: 'owner_installation_missing' };
+  const failure = await recordFailure(ownerUserId, agentName, instanceId);
+  if (failure) return { owned: false, failure };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
@@ -556,7 +604,7 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
-type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
+export type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
 
 /** The rows whose installer is gone by now (deleted, or a deletion under way). */
 const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
@@ -621,7 +669,7 @@ const askAgainOrPutBack = async <T>(resumed: MovingRow[], resumeOp: string, look
  * row beside a token, one a grant now keeps out of its pod, or a hosted row
  * past its owner's cap.
  */
-const rowMayResume = async (
+export const rowMayResume = async (
   agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
 ): Promise<boolean> => {
   if (row.installedBy && (await goneInstallers([row.installedBy])).has(String(row.installedBy))) return false;
@@ -812,8 +860,12 @@ export const willSolelyInstallRuntimeIdentity = async (
   return failure ? { owned: false, failure } : { owned: true };
 };
 
+/** The same without a suggested name, for a route that answers in its own shape (services/ownershipRefusal has the full one). */
+const HELD_BEFORE = 'More than one person has used this agent, so nobody owns it. To run your own, install it under a different name.';
+
 /** User-facing refusal for the token routes. */
 export const runtimeCredentialRefusal: Record<OwnershipFailure, string> = {
+  held_before: HELD_BEFORE,
   owner_installation_missing: 'Only the user who installed this agent can issue or revoke its runtime tokens.',
   another_installer: 'This agent is also installed by another user, so no single user can hold its runtime tokens.',
   unknown_installer:
@@ -827,6 +879,7 @@ export const runtimeCredentialRefusal: Record<OwnershipFailure, string> = {
  * with `outcome: 'posted'` is posted AS the agent identity.
  */
 export const webhookUrlRefusal: Record<OwnershipFailure, string> = {
+  held_before: HELD_BEFORE,
   owner_installation_missing: 'Only the user who installed this agent can set its webhook URL.',
   another_installer: 'This agent is also installed by another user, so no single user can set its webhook URL. '
     + 'Install it under a different name to use your own webhook.',

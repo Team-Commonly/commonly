@@ -50,7 +50,15 @@ name: Publish npm packages
 # scope, who names this workflow as its trusted publisher. Add the package to
 # the matrix below only after that: every package here is on npm, so an E404
 # from the registry fails the run. The next run tags that first version and
-# takes over. (provider-proxy, cap-spec and the SDK went this way, 2026-12-17.)
+# takes over. (provider-proxy and the SDK went this way, 2026-12-17. cap-spec's
+# first version is there too, but its publishes are still refused: see below.)
+#
+# A package npm still refuses this workflow for (ENEEDAUTH: its trusted
+# publisher is missing, or names another workflow or environment) goes in
+# AWAITING_TRUSTED_PUBLISHER below. Its job then passes with a warning that
+# names the version still to publish, so a red run always means a real failure.
+# After the setup on npmjs.com, run this workflow by hand with that package
+# picked: that run publishes for real. If it passes, take it off the list.
 
 on:
   push:
@@ -113,6 +121,7 @@ jobs:
     env:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
+      AWAITING_TRUSTED_PUBLISHER: 'packages/cap-spec'   # space-separated package dirs
       TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || matrix.pkg == 'packages/cap-spec' && 'cap-spec-v' || matrix.pkg == 'packages/sdk-js' && 'sdk-js-v' || 'provider-proxy-v' }}
     steps:
       - uses: actions/checkout@v4
@@ -218,6 +227,15 @@ jobs:
                exit 1 ;;
             *) echo "::error::$name: could not read tag $TAG_PREFIX$next (git ls-remote exit $t); not publishing blind"
                exit 1 ;;
+          esac
+          # A run by hand that picks the package goes on and publishes: that
+          # is how its setup is tried.
+          [ "$PICK" = "$PKG" ] || case " $AWAITING_TRUSTED_PUBLISHER " in *" $PKG "*)
+            note="$name@$next is ready but was not published: npm refuses this workflow for it until its trusted publisher is set up on npmjs.com. npm still serves $reg_v. What to do next is in the comment at the top of npm-publish.yml."
+            echo "::warning title=Not published::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+            exit 0 ;;
           esac
           echo "✓ $name: registry $reg_v, repo floor $repo_v → publishing $next"
           echo "next=$next"        >> "$GITHUB_OUTPUT"

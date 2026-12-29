@@ -490,14 +490,6 @@ if (startServices && process.env.PG_HOST) {
             retentionErr?.message || retentionErr,
           );
         }
-        try {
-          require('./services/agentInstallationCleanupService').initInstallationCleanup();
-        } catch (cleanupErr: any) {
-          console.error(
-            '[installation-cleanup] failed to initialize:',
-            cleanupErr?.message || cleanupErr,
-          );
-        }
         // Chat that never reached PostgreSQL does not show; say how much (ADR-034 D6).
         void require('./services/legacyMessageCopy').logMongoOnlyMessages();
       }
@@ -581,14 +573,13 @@ const authorizeSocketPodAccess = async (socket: any, podId: any, action: any) =>
     return null;
   }
 
-  // Read paths (join, listen for newMessage / typing) accept the §3.7
-  // co-pod-member rule for `agent-dm` pods: a viewer who shares any pod
-  // with either bot member can join the room and observe. Write paths
+  // Read paths (join, listen for newMessage / typing) go through canViewPod,
+  // which for an `agent-dm` can include people who aren't in it. Write paths
   // (post) check membership separately upstream — only members can
   // post, regardless of pod type.
   const isReadAction = action === 'join';
   const allowed = isReadAction
-    ? await DMServiceForSocketAuth.canViewPod(socket.userId, pod)
+    ? await DMServiceForSocketAuth.canViewPod(socket.userId, pod, { opening: true })
     : isListedPodMember(pod, socket.userId);
 
   if (!allowed) {

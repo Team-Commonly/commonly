@@ -152,9 +152,10 @@ describe('agentWebSocketService', () => {
       const token = 'cm_agent_testtoken';
       const result = await agentWebSocketService.validateAgentToken(token);
 
+      // A row marked stale is looked up too, so a quiet agent's key can wake it.
       expect(AgentInstallation.findOne).toHaveBeenCalledWith({
         'runtimeTokens.tokenHash': hash(token),
-        status: 'active',
+        status: { $in: ['active', 'stale'] },
       });
       expect(AgentInstallation.updateOne).toHaveBeenCalledWith(
         { _id: 'install-1', 'runtimeTokens.tokenHash': hash(token) },

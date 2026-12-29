@@ -103,6 +103,9 @@ export const readPodFocus = async (client, podId) => {
       ...normalizeDto(body.focus, podId),
       conventions: normalizePodConventions(body.conventions, podId),
       memory: normalizePodMemory(body, podId),
+      // The server marks these read by the agent, which is never shown them
+      // here (F839, lib/reply-recheck.js).
+      markedRead: (Array.isArray(body.recentMessages) ? body.recentMessages : []).map((message) => String(message?.id)),
     };
   } catch (cause) {
     // Preserve contract diagnostics instead of relabelling them as transient

@@ -462,6 +462,13 @@ describe('stalledConnectService.scan', () => {
     expect(filter.$or).toEqual(expect.arrayContaining([{ 'config.runtime.host': 'byo' }]));
   });
 
+  it('leaves out an agent placed on a computer: the notice names a command or Connect, and it has neither (F844)', async () => {
+    setup();
+    await scan({ now: NOW });
+
+    expect(mockInstallFind.mock.calls[0][0]['config.runtime.runtimeType']).toEqual({ $ne: 'wrapper' });
+  });
+
   it('pre-filters the legacy unstamped polling seat that classifyRuntime calls BYO (TASK-655, #1320)', async () => {
     setup();
     await scan({ now: NOW });

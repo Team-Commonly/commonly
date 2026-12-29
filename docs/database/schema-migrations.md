@@ -574,6 +574,31 @@ DELETE FROM schema_migrations WHERE version = '0050_agent_run_reports.sql';
 
 Rolling forward again re-applies 0050 from scratch. Codes and reports are lost.
 
+## Tombstones for records about a person (0051)
+
+`0051_person_record_tombstones.sql` lets rows leave five dual-store tables
+(`audit_logs`, `needs_you_emails`, `needs_you_email_quotas`,
+`waitlist_requests`, `stalled_connect_episodes`) after 90 days or with the
+account (F850, `services/personRecordRetention.ts`). Each gains `pg_deleted` and
+`deleted_at`, and a partial index on `deleted_at`. Payload columns that were
+`NOT NULL` become nullable, and a `CHECK` keeps them set on every live row.
+`0051` merges after `0050`.
+
+**Rollback across 0051.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. The added columns can stay, but the older
+image doesn't know that a row with `pg_deleted` is gone. Before rolling back, run:
+
+```sql
+DELETE FROM audit_logs WHERE pg_deleted;
+DELETE FROM needs_you_emails WHERE pg_deleted;
+DELETE FROM needs_you_email_quotas WHERE pg_deleted;
+DELETE FROM waitlist_requests WHERE pg_deleted;
+DELETE FROM stalled_connect_episodes WHERE pg_deleted;
+DELETE FROM schema_migrations WHERE version = '0051_person_record_tombstones.sql';
+```
+
+Rolling forward again re-applies 0051, which changes nothing that is already there.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

@@ -6,8 +6,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 
-// F612: an agent-room or agent-admin pod is private to its members, admins
-// included (getPodById answers a non-member admin 404 there). The registry
+// F612: a personal pod (agent-room, agent-dm, agent-admin) is private from
+// admins who aren't in it (getPodById answers them 404). The registry
 // routes that act on one installed agent share one authorization helper, so
 // an admin reaches an agent in one of those pods only as a member of it. On a
 // team or chat pod the admin keeps the instance-wide access. The runtime
@@ -69,6 +69,7 @@ describe('an admin acts on an agent in a personal pod only as a member of it', (
     const podSpecs = [
       ['agentRoom', 'agent-room'],
       ['agentAdmin', 'agent-admin'],
+      ['agentDm', 'agent-dm'],
       ['team', 'team'],
       ['chat', 'chat'],
     ];
@@ -102,7 +103,7 @@ describe('an admin acts on an agent in a personal pod only as a member of it', (
   });
 
   describe.each(operations)('%s %s', (method, operation, reachedEffects) => {
-    it.each(['agentRoom', 'agentAdmin'])('refuses an admin who is not a member of the %s pod', async (key) => {
+    it.each(['agentRoom', 'agentAdmin', 'agentDm'])('refuses an admin who is not a member of the %s pod', async (key) => {
       const res = await call(method, operation, admin, pods[key]._id);
       expect(res.status).toBe(403);
       expect(res.body.error).toBe('Access denied');

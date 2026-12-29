@@ -78,6 +78,14 @@ describe('canBindSurface', () => {
     })).toBe(true);
   });
 
+  it.each(['agent-room', 'agent-dm', 'agent-admin'])('gives an admin no say over a %s they are not in', (type) => {
+    const bind = (over) => canBindSurface({
+      user: admin, pod: { ...pod(), type, ...over }, type: 'discord', config: {},
+    });
+    expect(bind({})).toBe(false);
+    expect(bind({ members: [ADMIN] })).toBe(true);
+  });
+
   it.each(SHARED)('lets an instance admin bind %s on a pod they did not create', (_label, type, config) => {
     expect(canBindSurface({
       user: admin, pod: pod(), type, config, 

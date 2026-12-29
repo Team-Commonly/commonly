@@ -351,11 +351,11 @@ export async function listEpisodesDetectedSince(since: Date): Promise<Doc[]> {
   return onboardingSilenceEpisodeStore().findPageMongo(filter, { sort: { detectedAt: -1 }, limit: 500 });
 }
 
-type PurgeFilter = { podId: string } | { userId: unknown };
+type PurgeFilter = { podId: string } | { userId: unknown } | { detectedAt: { $lt: Date; $gte?: Date } };
 /** An id as callers pass it to Mongo: an ObjectId or its string. */
 type MongoId = Types.ObjectId | string;
 /** A purge filter as Mongo takes it: callers pass a userId as an ObjectId or its string. */
-type MongoPurgeFilter = { podId: string } | { userId: MongoId };
+type MongoPurgeFilter = { podId: string } | { userId: MongoId } | { detectedAt: { $lt: Date; $gte?: Date } };
 
 /**
  * The synthetic-account purge's dry-run count. mongo makes the pre-step-2
@@ -371,8 +371,8 @@ export async function countEpisodesForPurge(filter: PurgeFilter): Promise<number
 }
 
 /**
- * Deletes episodes by pod or by user, returning how many it deleted: the
- * synthetic-account purge, and a pod's delete that takes its leftovers
+ * Deletes episodes by pod, by user or by age, returning how many it deleted:
+ * the synthetic-account purge, personRecordRetention (F850), and a pod's delete that takes its leftovers
  * (podDeletionService, for account deletion's solo pods) without a copy.
  * mongo makes the pre-step-2 `deleteMany(filter)`. dual and pg-read make the
  * helper's removeManyWhere: each matching episode is marked, its row

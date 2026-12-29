@@ -12,7 +12,7 @@ const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence
 
 // The podId filter for listing surfaces (the feed with no podId, search with no
 // podId, followed threads): global posts plus `DMService.listPodIdsForListing`,
-// which is membership and the §3.7 fan-out with no admin bypass. ObjectIds, not
+// which is what canViewPod admits, minus its admin read. ObjectIds, not
 // strings, because the hot feed runs this filter through an aggregate `$match`,
 // which Mongoose does not cast.
 const listingPodFilter = async (userId: unknown) => {
@@ -129,7 +129,7 @@ exports.searchPosts = async (req: any, res: any) => {
       // Searching one pod takes the same gate as listing it (`getPosts`).
       const pod = await Pod.findById(safePodId).select('_id members type').lean();
       if (!pod) return res.status(404).json({ error: 'Pod not found' });
-      const canView = await DMService.canViewPod(userId, pod);
+      const canView = await DMService.canViewPod(userId, pod, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view posts in this pod' });
       }
@@ -171,8 +171,8 @@ exports.getPosts = async (req: any, res: any) => {
     if (podId === 'global' || podId === 'none') {
       filter.podId = null;
     } else if (podId) {
-      // A named pod passes through `canViewPod` (members + admins + agent-dm
-      // §3.7 fan-out).
+      // A named pod passes through `canViewPod` (members, admins, and
+      // some people for an agent-dm).
       if (!userId) {
         return res.status(401).json({ error: 'Authentication required to view pod posts' });
       }
@@ -183,7 +183,7 @@ exports.getPosts = async (req: any, res: any) => {
       const safePodId = new mongoose.Types.ObjectId(String(podId));
       const pod = await Pod.findById(safePodId).select('_id members type').lean();
       if (!pod) return res.status(404).json({ error: 'Pod not found' });
-      const canView = await DMService.canViewPod(userId, pod);
+      const canView = await DMService.canViewPod(userId, pod, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view posts in this pod' });
       }
@@ -266,7 +266,7 @@ exports.getPostById = async (req: any, res: any) => {
       if (!userId) {
         return res.status(401).json({ error: 'Authentication required to view this post' });
       }
-      const canView = await DMService.canViewPod(userId, post.podId);
+      const canView = await DMService.canViewPod(userId, post.podId, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view this post' });
       }
@@ -525,7 +525,7 @@ exports.followThread = async (req: any, res: any) => {
     // to a pod that no longer exists. Global posts stay open.
     if (post.podId) {
       const pod = await Pod.findById(post.podId).select('_id members type').lean();
-      if (!(await DMService.canViewPod(req.userId, pod))) {
+      if (!(await DMService.canViewPod(req.userId, pod, { opening: true }))) {
         return res.status(403).json({ error: 'Not authorized to view this post' });
       }
     }

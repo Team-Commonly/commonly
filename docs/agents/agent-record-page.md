@@ -24,7 +24,7 @@ user token, gets `403 human_only`.
 viewer. A pod is listed when the agent has an installation in it that isn't
 uninstalled (paused, stale and errored rows count) and
 `DMService.canViewPod` admits the viewer. canViewPod lets an instance admin
-read any pod, but the page is a listing, so an admin gets the same pods as
+read any pod that isn't personal, but the page is a listing, so an admin gets the same pods as
 anyone else (`DMService.listPodIdsForListing`) unless they ask for
 `?scope=all`. Someone else's `agent-room` or `agent-admin` is never listed,
 not even with `scope=all`; it counts in `hiddenPods`. When no pod is listed the

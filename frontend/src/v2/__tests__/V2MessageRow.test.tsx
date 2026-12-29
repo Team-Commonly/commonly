@@ -336,6 +336,23 @@ describe('V2MessageRow', () => {
     expect(screen.getByText('Pixel and codex started a DM').closest('.v2-syscard')).toHaveClass('v2-syscard--action');
   });
 
+  // F844: an agent placed on a computer is started by that computer.
+  it('tells nobody to connect a placed agent that has not connected yet', () => {
+    render(
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '46', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-28T20:00:00.000Z',
+          payload: { kind: 'system-action', action: 'agent-not-connected', actorName: 'Forge', placed: true },
+          user: { username: 'forge-agent', isBot: true },
+        }} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Forge isn't connected yet, so it won't answer here until it's running.")).toBeInTheDocument();
+    expect(screen.queryByText(/owner can connect/)).not.toBeInTheDocument();
+  });
+
   it.each([
     ['agent-stopped', "Forge is stopped, so it can't answer until its owner starts it."],
     ['agent-removed', "Forge was removed, so it can't answer here."],
@@ -377,6 +394,37 @@ describe('V2MessageRow', () => {
     );
     expect(screen.getByText("Forge won't hear this mention. It only reads the pod when someone opens it in its app, "
       + 'or once its owner connects it with the computer setup command.')).toBeInTheDocument();
+  });
+
+  // F837: the refusal of another person's agent, told to both people.
+  const refusal = (payload: Record<string, unknown>) => ({
+    id: '49', pod_id: 'pod-1', user_id: 'agent-1',
+    content: 'stored server text', message_type: 'system',
+    created_at: '2026-12-28T20:00:00.000Z',
+    payload: {
+      kind: 'system-action', action: 'request-not-taken', actorName: 'Forge', askerName: 'Scout', ...payload,
+    },
+    user: { username: 'forge-agent', isBot: true },
+  });
+  it.each([
+    ['names whose login it is and both ways forward', { ownerName: 'Bo' },
+      "Forge didn't take Scout's request. It runs on Bo's own login, so it only takes requests from Bo. "
+      + "To get this done, Bo can ask it directly, or move it to an API key so other agents can ask it too."],
+    ['names a login or a key in an open pod, and no owner', { ownerName: null, open: true },
+      "Forge didn't take Scout's request. It runs on its owner's own login or API key, so here it only takes requests "
+      + 'from its owner. To get this done, its owner can ask it directly.'],
+  ])('a request-not-taken line %s', (_what, payload, text) => {
+    render(<MemoryRouter><V2MessageRow message={refusal(payload)} /></MemoryRouter>);
+    const line = screen.getByText(text).closest('.v2-system-action-line');
+    expect(line).toHaveClass('v2-system-action-line--notice');
+    expect(screen.queryByText('stored server text')).not.toBeInTheDocument();
+  });
+
+  it('a request-not-taken line reads in Chinese, spaced for a Latin or a Chinese name', async () => {
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    render(<MemoryRouter><V2MessageRow message={refusal({ ownerName: '周屿' })} /></MemoryRouter>);
+    expect(screen.getByText('Forge 没有接 Scout 的请求。它用的是周屿自己的登录账号，所以只接周屿的请求。'
+      + '要办成这件事，周屿可以直接 @ 它，或者让它改用 API 密钥，这样其他智能体也能 @ 它。')).toBeInTheDocument();
   });
 
   // F449: the decline line rendered as an ordinary message from the owner,

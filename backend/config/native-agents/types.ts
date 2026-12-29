@@ -63,6 +63,9 @@ export interface NativeAgentDefinition {
   model: string;
   triggers: NativeAgentTrigger[];
   heartbeatIntervalMinutes?: number;
+  // Skip a scheduled run when the pod has no message from someone else and no
+  // task change since the last one. Off unless declared.
+  heartbeatOnlyWhenNew?: boolean;
   tools: CommonlyTool[];
   iconUrl?: string;
   categories?: string[];

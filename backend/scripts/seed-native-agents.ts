@@ -81,6 +81,7 @@ export function buildInstallationConfig(
         ? { everyMinutes: app.heartbeatIntervalMinutes }
         : {}),
     };
+    if (app.heartbeatOnlyWhenNew === true) configObj.heartbeatOnlyWhenNew = true;
   }
   if (typeof app.maxTurns === 'number') configObj.maxTurns = app.maxTurns;
   if (typeof app.maxTokens === 'number') configObj.maxTokens = app.maxTokens;
@@ -120,6 +121,9 @@ export function buildInstallationConfig(
 export const MANIFEST_CONFIG_KEYS: readonly string[] = [
   'runtime', 'systemPrompt', 'model', 'tools', 'triggers',
   'maxTurns', 'maxTokens', 'maxWallClockMs', 'dailyRunCap', 'recentMessages',
+  // Beside `heartbeat`, not inside it: it never turns a wake on, so a refresh
+  // may carry it to existing installs.
+  'heartbeatOnlyWhenNew',
 ];
 export const INSTALL_TIME_ONLY_CONFIG_KEYS: readonly string[] = ['heartbeat', 'wakeOnMessage'];
 

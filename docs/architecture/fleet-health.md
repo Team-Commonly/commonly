@@ -76,13 +76,13 @@ For native agents, `AgentRun.emptyCompletion` adds the empty case. Runs that are
 
 ### Liveness (BYO)
 
-From `lastSeenAt` and `turnRunning`. A runner silent for longer than its poll interval shows as offline.
+From `turnRunning` and the later of two times: the runner's last report (`lastSeenAt`) and the agent's last check-in for events (`lastListenedAt`, on either token store). A runner reports when it starts and around each turn, so an idle one goes quiet there while it still checks in. A runner silent on both for longer than its poll interval shows as offline.
 
 Clicking a row opens the agent's existing activity view. The page adds no trace viewer of its own.
 
 ## Who sees what
 
-- **The set of pods is the viewer's own memberships, with no admin bypass.** It is `Pod.find({ members: viewerId })` and nothing wider. It is never `DMService.canViewPod`, which admits any global admin to any pod. It is also never `DMService.listPodIdsForListing`, which adds the agent-dm pods of the viewer's co-members, including pods the viewer can't open.
+- **The set of pods is the viewer's own memberships, with no admin bypass.** It is `Pod.find({ members: viewerId })` and nothing wider. It is never `DMService.canViewPod`, which admits any global admin to any pod that isn't personal. It is also never `DMService.listPodIdsForListing`, which adds the agent-dm pods of the viewer's co-members, including pods the viewer can't open.
 - **The installation filter comes before any aggregation.** Agents are the `AgentInstallation` rows in those pods. Every aggregation is filtered to that `{agentName, instanceId, podId}` set before it groups, so another pod's agent names, counts and costs never enter the result.
 - **DM pods.** An agent-dm pod carries `AgentInstallation` rows for both of its agents (`DMService.getOrCreateAgentDmRoom`). It reaches the page only when the viewer is itself a member. A membership test covers the leak case: the viewer shares a pod with an agent that has an agent-dm with a third party, and that DM's activity must not appear.
 - **A user's own agents.** A user always sees the agents whose User rows they own, in the pods they belong to.

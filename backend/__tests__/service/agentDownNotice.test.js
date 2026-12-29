@@ -234,6 +234,38 @@ describe('the owner hears when their agent is down (F783)', () => {
       expect(await rowsFor(owner._id)).toHaveLength(1);
     });
 
+    // F844: a computer runs this agent by itself, so there is no command to give.
+    it.each([
+      ['with no host', { runtimeType: 'wrapper' }],
+      ['with host byo', { runtimeType: 'wrapper', host: 'byo' }],
+    ])('names no command for an agent placed on a computer, %s', async (_label, runtime) => {
+      const { owner, asker, pod } = await world();
+      await AgentInstallation.updateOne({ agentName: 'ada-agent' }, { $set: { 'config.runtime': runtime } });
+      await noteOfflineMention({
+        podId: String(pod._id), agentName: 'ada-agent', instanceId: 'default', senderId: String(asker._id), messageId: 'm1',
+      });
+      // The email goes out last, a few reads after the row is saved.
+      const emails = () => mockSend.mock.calls.map(([email]) => email)
+        .filter((email) => String(email.recipientUserId) === String(owner._id));
+      // eslint-disable-next-line no-await-in-loop
+      for (let i = 0; i < 50 && !emails().length; i += 1) await settle();
+      const [row] = await rowsFor(owner._id);
+      expect(row.detail).toBe('Ben is waiting on Ada Agent in Launch room, and it has stopped checking in. '
+        + 'Check that the computer it runs on is turned on and online.');
+      expect(renderRowEn(row)).toEqual(storedKeyedFields(row));
+      expect(emails().map((email) => email.notice)).toEqual([EMAIL_NOTICE.darkPlaced]);
+      expect(EMAIL_NOTICE.darkPlaced.line).not.toMatch(/command|start it/i);
+    });
+
+    it('names no command for a placed agent when who is waiting has no name', async () => {
+      const { owner, bot, pod } = await world();
+      await noteAgentDark({ podId: pod._id, agent: bot, senderId: null, now: NOW, placed: true });
+      const [row] = await rowsFor(owner._id);
+      expect(row.detail).toBe('Someone is waiting on Ada Agent in Launch room, and it has stopped checking in. '
+        + 'Check that the computer it runs on is turned on and online.');
+      expect(renderRowEn(row)).toEqual(storedKeyedFields(row));
+    });
+
     // F792: the line and the owner's row read the install in every stored shape.
     it('is reached for a default install from before instance ids were stored', async () => {
       const { owner, asker, pod } = await world();

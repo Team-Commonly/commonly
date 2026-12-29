@@ -164,6 +164,8 @@ describe('nativeRuntimeService — hosted installs on the native engine', () => 
   let savedRun;
   beforeEach(() => {
     jest.clearAllMocks();
+    // Installed, so a memory write goes ahead (F818).
+    jest.spyOn(require('../../../models/AgentRegistry').AgentInstallation, 'endedEverywhere').mockResolvedValue(false);
     process.env.LITELLM_BASE_URL = 'http://litellm.test';
     process.env.LITELLM_MASTER_KEY = 'test-key';
     delete process.env.HOSTED_TURNS_PER_DAY;

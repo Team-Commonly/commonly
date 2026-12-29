@@ -49,7 +49,7 @@ const {
   isListedPodMember,
 } = require('../services/connectorRelayPolicy');
 // eslint-disable-next-line global-require
-const { projectIntegrationForViewer, withoutConnectCode } = require('../models/integrationPublicConfig');
+const { projectIntegrationForViewer, withoutConnectCode, withoutStoredLines } = require('../models/integrationPublicConfig');
 // eslint-disable-next-line global-require
 const { revokeConnectionGrants, SYSTEM_REVOKER } = require('../services/roomGrantService');
 // eslint-disable-next-line global-require
@@ -79,6 +79,8 @@ import {
   ingestIntegrationsRateLimit,
 } from '../middleware/integrationRateLimit';
 import { logOutboundFailure, warnOutboundFailure } from '../utils/safeErrorLog';
+import { logAdminPodAccess } from '../services/auditService';
+import { isPersonalPodType } from '../services/podTypePolicyService';
 
 // F90: the instance bot is in many guilds, so a request naming a guild proves
 // nothing. The caller has authority over a guild when they themselves bound it
@@ -247,6 +249,47 @@ async function canDeleteIntegration(integration: { createdBy?: { toString: () =>
   if (pod && pod.createdBy?.toString() === userId && isListedPodMember(pod, userId)) return true;
   if (integration?.createdBy?.toString() === userId) return true;
   return false;
+}
+
+type ManagedConnector = {
+  scope?: unknown;
+  createdBy?: { toString: () => string };
+  podId?: unknown;
+  config?: { linkedUserId?: unknown };
+};
+
+// Everything but removing a connector: the same people, except that the admin
+// role doesn't open a personal pod (DMService.canViewPod), and an admin let in
+// by the role alone to a private pod is logged. It covers seeing which keys a
+// connector has, and ending one.
+async function canOperateIntegration(
+  integration: { createdBy?: { toString: () => string }; podId?: unknown } | null, userId: string,
+): Promise<boolean> {
+  if (!await canDeleteIntegration(integration, userId)) return false;
+  if (String(integration?.createdBy || '') === userId) return true;
+  const pod = await Pod.findById(integration?.podId) as { _id?: unknown; type?: string; publicRead?: boolean } | null;
+  // Not the creator and not in the pod: only the admin role got them here.
+  if (!pod || isListedPodMember(pod, userId)) return true;
+  if (isPersonalPodType(pod.type)) return false;
+  await logAdminPodAccess(userId, pod);
+  return true;
+}
+
+// A user-scoped connector belongs to the person who made it, whichever pod it
+// points at: only they make its codes and keys or push into it, as only they
+// can PATCH it. A pod-scoped connector is managed by whoever may operate it.
+async function canManageIntegration(integration: ManagedConnector, userId: string): Promise<boolean> {
+  if (!userId) return false;
+  if (integration.scope === 'user') return integration.createdBy?.toString() === userId;
+  return canOperateIntegration(integration, userId);
+}
+
+// A connect code binds a chat whose messages are written as the connector's
+// linked person, so once one is named the code is theirs alone to mint.
+async function canMintConnectCode(integration: ManagedConnector, userId: string): Promise<boolean> {
+  const linkedUserId = integration.config?.linkedUserId;
+  if (linkedUserId && String(linkedUserId) !== userId) return false;
+  return canManageIntegration(integration, userId);
 }
 
 // Who may see a connector's routing state: the connector's creator and an
@@ -621,7 +664,7 @@ router.post('/ingest', ingestIngressRateLimit, ingestIntegrationsRateLimit, inge
     // A signed-in session (not a cm_int_ token) may push only where it could
     // mint an ingest token: the mint route's own gate, so this path grants
     // nothing the mint does not. The buffer feeds summaries and agent context.
-    if (!req.integrationAuth && !await canDeleteIntegration(integration, req.user?.id || '')) {
+    if (!req.integrationAuth && !await canManageIntegration(integration, req.user?.id || '')) {
       return res.status(403).json({ message: 'Not authorized' });
     }
     if (integrationId && (integration._id as { toString: () => string }).toString() !== integrationId.toString()) return res.status(400).json({ message: 'integrationId does not match token' });
@@ -655,7 +698,7 @@ router.post('/:id/ingest-tokens', writeIntegrationsRateLimit, auth, async (req: 
     const { label } = (req.body || {}) as { label?: string };
     const integration = await Integration.findById(id) as { _id: unknown; createdBy?: { toString: () => string }; podId?: unknown; ingestTokens?: Array<unknown>; save: () => Promise<void> } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
-    const canUpdate = await canDeleteIntegration(integration, req.user?.id || '');
+    const canUpdate = await canManageIntegration(integration, req.user?.id || '');
     if (!canUpdate) return res.status(403).json({ message: 'Not authorized' });
     const token = `cm_int_${randomSecret(16)}`;
     const tokenHash = hash(token);
@@ -674,7 +717,7 @@ router.get('/:id/ingest-tokens', listIntegrationsRateLimit, auth, async (req: Au
     const { id } = req.params || {};
     const integration = await Integration.findById(id) as { createdBy?: { toString: () => string }; podId?: unknown; ingestTokens?: Array<{ _id: { toString: () => string }; label?: string; createdAt?: Date; lastUsedAt?: Date; createdBy?: unknown }> } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
-    const canUpdate = await canDeleteIntegration(integration, req.user?.id || '');
+    const canUpdate = await canOperateIntegration(integration, req.user?.id || '');
     if (!canUpdate) return res.status(403).json({ message: 'Not authorized' });
     const tokens = (integration.ingestTokens || []).map((token) => ({ id: token._id.toString(), label: token.label, createdAt: token.createdAt, lastUsedAt: token.lastUsedAt, createdBy: token.createdBy }));
     res.json({ tokens });
@@ -689,7 +732,7 @@ router.delete('/:id/ingest-tokens/:tokenId', writeIntegrationsRateLimit, auth, a
     const { id, tokenId } = req.params || {};
     const integration = await Integration.findById(id) as { createdBy?: { toString: () => string }; podId?: unknown; ingestTokens?: Array<{ _id: { toString: () => string } }>; save: () => Promise<void> } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
-    const canUpdate = await canDeleteIntegration(integration, req.user?.id || '');
+    const canUpdate = await canOperateIntegration(integration, req.user?.id || '');
     if (!canUpdate) return res.status(403).json({ message: 'Not authorized' });
     const before = integration.ingestTokens?.length || 0;
     integration.ingestTokens = (integration.ingestTokens || []).filter((token) => token._id.toString() !== tokenId);
@@ -710,14 +753,14 @@ router.delete('/:id/ingest-tokens/:tokenId', writeIntegrationsRateLimit, auth, a
 router.get('/:podId', listIntegrationsRateLimit, auth, requireObjectIdParam('podId', INVALID_POD_ID), async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
-    // Pod-scoped content: canViewPod decides (members, admins, the agent-dm
-    // fan-out), the same gate every other pod-scoped read uses. Until #1673
+    // Pod-scoped content: canViewPod decides (members, admins, some
+    // people for an agent-dm), the same gate every other pod-scoped read uses. Until #1673
     // any signed-in user could list any pod's rows.
     const pod = await Pod.findById(podId);
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const DMService = require('../services/dmService');
-    if (!await DMService.canViewPod(req.user?.id, pod)) return res.status(403).json({ message: 'Access denied' });
+    if (!await DMService.canViewPod(req.user?.id, pod, { opening: true })) return res.status(403).json({ message: 'Access denied' });
     const integrations = await Integration.find({ podId, isActive: true }).populate('createdBy', 'username').populate('platformIntegration');
     // Routing state is the connector's, not the pod's: a member who did not
     // create this connector sees that it is linked (config.linked) and to
@@ -1059,7 +1102,7 @@ router.get('/admin/all', listIntegrationsRateLimit, auth, adminAuth, async (_req
   try {
     const integrations = await Integration.find({ isActive: true }).populate('podId', 'name type createdBy').populate('createdBy', 'username email').populate('platformIntegration').sort({ createdAt: -1 });
     // The connect code is a member's one-time enable code; the admin list has no reader for it.
-    res.json(integrations.map((integration: { toJSON: () => Record<string, unknown> }) => withoutConnectCode(integration.toJSON())));
+    res.json(integrations.map((integration: { toJSON: () => Record<string, unknown> }) => withoutConnectCode(withoutStoredLines(integration.toJSON()))));
   } catch (error) {
     console.error('Error fetching all integrations:', error); // safe-log: no outbound call
     res.status(500).json({ message: 'Server error' });
@@ -1069,7 +1112,12 @@ router.get('/admin/all', listIntegrationsRateLimit, auth, adminAuth, async (_req
 router.get('/user/all', listIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const integrations = await Integration.find({ createdBy: req.user?.id, isActive: true }).populate('podId', 'name type').sort({ createdAt: -1 });
-    res.json(integrations);
+    // The code belongs to the linked person, who need not be the connector's creator.
+    res.json(integrations.map((integration: { toJSON: () => Record<string, unknown> }) => {
+      const row = integration.toJSON();
+      const linked = (row.config as { linkedUserId?: unknown } | undefined)?.linkedUserId;
+      return linked && String(linked) !== String(req.user?.id) ? withoutConnectCode(row) : row;
+    }));
   } catch (error) {
     console.error('Error fetching user integrations:', error); // safe-log: no outbound call
     res.status(500).json({ message: 'Server error' });
@@ -1081,16 +1129,23 @@ router.get('/user/all', listIntegrationsRateLimit, auth, async (req: AuthReq, re
 router.post('/:id/connect-code', writeIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { id } = req.params || {};
-    const integration = await Integration.findById(id) as { type?: string; createdBy?: { toString: () => string }; podId?: unknown; config?: { chatId?: string } } | null;
+    const integration = await Integration.findById(id) as { _id: unknown; type?: string; createdBy?: { toString: () => string }; podId?: unknown; scope?: string; config?: { chatId?: string; linkedUserId?: unknown } } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
     if (integration.type !== 'telegram') return res.status(400).json({ message: 'Connect codes are telegram-only' });
-    if (!(await canDeleteIntegration(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
+    if (!(await canMintConnectCode(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
     if (integration.config?.chatId) return res.status(409).json({ message: 'Already linked to a chat' });
     const minted = mintConnectCode();
-    const updated = await Integration.findByIdAndUpdate(id, {
+    // Only while it is linked as it was when checked: a code stored after someone
+    // else was linked would bind this caller's chat to them.
+    const linkedTo = integration.config?.linkedUserId;
+    const updated = await Integration.findOneAndUpdate({
+      _id: integration._id,
+      'config.linkedUserId': linkedTo ? { $eq: linkedTo } : { $in: [null, ''] },
+    }, {
       $set: { 'config.connectCode': minted.connectCode, 'config.connectCodeExpiresAt': minted.connectCodeExpiresAt },
     }, { returnDocument: 'after' });
-    // Same gate as above admits the pod's creator: project the echo too (the
+    if (!updated) return res.status(409).json({ message: 'This connector just changed. Reload and try again.' });
+    // A pod connector linked to nobody admits the pod's creator: project the echo too (the
     // code itself is not routing state and is what the caller came for).
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
   } catch (error) {
@@ -1121,7 +1176,7 @@ router.delete('/:id/access-token', writeIntegrationsRateLimit, auth, async (req:
     } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
     if (integration.type !== 'groupme') return res.status(400).json({ message: 'Only a GroupMe connector stores an access token' });
-    if (!(await canDeleteIntegration(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
+    if (!(await canOperateIntegration(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
     const changed = () => res.status(409).json({ message: 'The connector changed; reload and try again' });
     const ref = String(integration.config?.accessTokenRef || '') || undefined;
     if (ref) {
@@ -1255,14 +1310,14 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
       if (podId !== undefined) {
         return res.status(400).json({ message: 'podId is only managed on user-scoped connectors' });
       }
-      const canUpdate = await canDeleteIntegration(integration, requesterId);
+      const canUpdate = await canOperateIntegration(integration, requesterId);
       if (!canUpdate) return res.status(403).json({ message: 'Access denied' });
     }
     // Bridge attribution guard: config.linkedUserId is the identity every
     // inbound live-relay message is AUTHORED as (pod row, socket payload,
     // agent wake). It is derived from the authenticated caller when liveRelay
     // flips on — never accepted from the body, where it would let any caller
-    // who passes canDeleteIntegration name someone else as the bridge author.
+    // who passes canOperateIntegration name someone else as the bridge author.
     if (config && 'linkedUserId' in config && String(config.linkedUserId) !== String(req.user?.id)) {
       return res.status(400).json({ message: 'linkedUserId is derived from the authenticated caller and cannot be set' });
     }
@@ -1338,6 +1393,16 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
         requesterId,
       );
       if (refusal) return res.status(400).json({ message: refusal });
+      // A bound private chat is one person's. Relaying it as somebody else would
+      // put its messages under the wrong name, so a new person links their own.
+      // Discord is judged by its proven installer above.
+      const chatOwner = String(currentConfig.linkedUserId || integration.createdBy || '');
+      if (integration.type !== 'discord' && (currentConfig.chatId || currentConfig.channelId) && chatOwner !== requesterId) {
+        return res.status(403).json({
+          code: 'chat_linked_by_someone_else',
+          message: 'This connector is linked to someone else\'s chat. Remove it and connect your own to relay your messages.',
+        });
+      }
       nextConfig.linkedUserId = req.user?.id;
     }
     const missingRequired = getMissingRequiredFields(integration.type || '', nextConfig);
@@ -1361,7 +1426,14 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
       Object.keys(written).forEach((key) => {
         update[`config.${key}`] = key in incoming ? nextConfig[key] : written[key];
       });
-      if (incoming.liveRelay === true) update['config.linkedUserId'] = req.user?.id;
+      if (incoming.liveRelay === true) {
+        update['config.linkedUserId'] = req.user?.id;
+        // A code made for the last person would bind their chat to this one. It
+        // goes whether or not the read above saw one: it may be newer.
+        if (String(currentConfig.linkedUserId || '') !== requesterId) {
+          update.$unset = { 'config.connectCode': '', 'config.connectCodeExpiresAt': '' };
+        }
+      }
     }
     if (podId !== undefined) update.podId = podId;
     if (typeof status === 'string') update.status = status;
@@ -1373,10 +1445,11 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     // The selector is the canonical ObjectId parsed at the route boundary;
     // the access check above authorises that exact document before this write.
     const updated = await Integration.findByIdAndUpdate(integrationId, update, { returnDocument: 'after' });
-    // The write gate is not the read gate: canDeleteIntegration admits the pod
+    // The write gate is not the read gate: canOperateIntegration admits the pod
     // creator, so an unprojected echo here would return the routing state the
-    // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer).
-    return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
+    // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer). An
+    // edit never needs the connect code, so that is left out for everyone.
+    return res.json(withoutConnectCode(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id))));
   } catch (error) {
     if (error instanceof SurfaceBindRefusedError) return res.status(403).json(error.body);
     logOutboundFailure('Error updating integration:', error);

@@ -84,7 +84,7 @@ Three contested points settled: **transport = the CAP event queue** (the runtime
 - **Mechanism**: flip `HOSTED_RUNTIME_ENABLED=0` — new turns route to the native-loop fallback; queued hosted events drain when the runtime returns or retire to `failed` at the hosted TTL (visible either way, per the amended turn flow).
 - **Owner**: the operator (Sam / on-call session). The flip is an env change — no deploy.
 - **Granularity**: M1 = the single smoke-Scout install (override outside projected config); M3 = manifest-wide. **Revert procedure is named**: flipping the env is complete in itself — per-install `runtimeType`/engine rows are NOT rewritten under pressure; the branch reads env first.
-- **Recovery hazard closed** (pod-architect): the 7-day stale-install sweep keys on token use / events — a down runtime produces neither, so recovery could restore the process but not the routing. Hosted installs are exempted from the sweep (or re-activated as an explicit recovery step).
+- **Recovery hazard closed** (pod-architect): the 7-day stale-install sweep keys on token use / events — a down runtime produces neither, so recovery could restore the process but not the routing. Hosted installs are exempted from the sweep (or re-activated as an explicit recovery step). *(The sweep was removed in 2026-12: a quiet agent keeps its place.)*
 - Two engines must never interleave one conversation — unchanged, and now mechanically protected by claims-in-M1.
 
 ### Test tiers (ADR-009)

@@ -287,7 +287,7 @@ the reader already has, marked `readOnly`, and the thread shows each one read-on
 its decider queue: the record, its history and who it waits on, with no way to rule it. The read:
 - calls `DMService.canViewPod` before it reads anything, and answers a pod the reader can't see as not
   found. Like the hand-back read beside it, that also admits a global admin (read-only) and a viewer of
-  an agent DM through the shared-pod fan-out; they see the same card, the names it waits on included;
+  an agent DM who isn't in it (docs/architecture/pod-read-access.md); they see the same card, the names it waits on included;
 - looks cards up only by the message ids asked (at most 200) and returns only `pending` cards in this
   pod. Message ids are sequential, so a pod viewer could step through them, but that reaches only
   cards in a pod whose messages the viewer can already read;

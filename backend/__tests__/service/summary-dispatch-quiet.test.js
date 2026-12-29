@@ -355,7 +355,7 @@ describe('F819 hourly pod summary dispatch', () => {
       await window('started later', 20, 2);
       await summarise(podId, ago(2), { title: 'default hour' });
 
-      await dropRecapsCovering(podId, ago(900), ago(720));
+      await dropRecapsCovering(podId, [ago(900), ago(720)]);
       expect((await Summary.find({ podId }).lean()).map((row) => row.title)).toEqual(['started later']);
       // A delete or edit still goes by the end alone.
       await dropRecapsCovering(podId, ago(720));

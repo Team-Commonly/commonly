@@ -128,11 +128,31 @@ import {
   factsFromStamp,
   otherRequesterOf,
   ownerOnlyCue,
+  podFromInstallation,
   podOpenToStrangers,
   requesterMayBeAgent,
   setupLine as accountUseSetupLine,
 } from '../lib/account-use-guard.js';
-import { claimReleaseFor, ackResultFor, EMPTY_OUTPUT } from '../lib/claim-outcome.js';
+import { claimReleaseFor, ackResultFor, EMPTY_OUTPUT, SILENT_OR_EMPTY } from '../lib/claim-outcome.js';
+import {
+  authorOf,
+  idsOf,
+  isFromSomeoneElse,
+  messageIdOf,
+  opensWithNoReply,
+  readAnswer,
+  readMessagesSince,
+  readNewestMessages,
+  RECHECK_EVENT_TYPE,
+  RECHECK_MAX_MS,
+  RECHECK_MIN_MS,
+  recheckLine,
+  recheckPrompt,
+  relatedTo,
+  wakeFor,
+  whyNotAskAgain,
+  writtenBefore,
+} from '../lib/reply-recheck.js';
 import { createClaimedWorkGate } from '../lib/claimed-work-gate.js';
 import {
   commitAttributionEnabled, prepareCommitAttribution, withCommitAttributionChoice,
@@ -1016,12 +1036,12 @@ const waitsOnCantAnswer = (event) => someoneIsWaiting(event) || event.type === '
 // answer, and the seat's prompt already sends ambient messages to NO_REPLY.
 const CLOSES_ON_BARE_SENTINEL = /(?:^|\n)[ \t]*NO_REPLY[ \t]*$/;
 
-// The first message in `messages` that this seat posted and `earlierIds` doesn't
-// hold. The server stamps each message with `self` when it knows who is asking.
+// The first of these new messages that this seat posted.
+// The server stamps each message with `self` when it knows who is asking.
 // Trust that over any local guess: the wrapper cannot derive its own bot username
 // reliably (the server applies LEGACY_AGENT_MAP and an owner-scoped instanceId),
 // and a wrong guess double-posts.
-const findOwnPost = (messages, earlierIds) => {
+const findOwnPost = (messages) => {
   const serverKnowsSelf = messages.some((m) => typeof m.self === 'boolean');
   for (const m of messages) {
     // A new human-authored message must NEVER count: it is either a human
@@ -1034,10 +1054,10 @@ const findOwnPost = (messages, earlierIds) => {
     // reply whenever another agent answers first (#757).
     // A system line is stored under the agent it is about; it is never this
     // agent's post, even from a server that predates F434's `self` fix.
-    if (!earlierIds.has(String(m._id || m.id)) && m.isBot && m.messageType !== 'system'
+    if (m.isBot && m.messageType !== 'system'
       && (serverKnowsSelf ? m.self === true : true)) {
       return {
-        id: String(m._id || m.id),
+        id: messageIdOf(m),
         author: m.username || 'unknown',
         basis: serverKnowsSelf ? 'self' : 'legacy-any-bot',
         threadRootId: m.thread_root_id ?? null,
@@ -1054,9 +1074,9 @@ const findOwnPost = (messages, earlierIds) => {
 // post as new. With no known row in the tail, nothing marks where the turn began.
 // An older server has no `self`, so a peer's post can't be told from this seat's.
 const newestOwnPostSince = (tail, knownIds) => {
-  const lastKnown = tail.findLastIndex((m) => knownIds.has(String(m._id || m.id)));
+  const lastKnown = tail.findLastIndex((m) => knownIds.has(messageIdOf(m)));
   if (lastKnown === -1) return null;
-  const ownPost = findOwnPost(tail.slice(lastKnown + 1).reverse(), knownIds);
+  const ownPost = findOwnPost(tail.slice(lastKnown + 1).reverse());
   return ownPost?.basis === 'self' ? ownPost : null;
 };
 
@@ -2776,7 +2796,7 @@ export const performRun = ({
   // A turn the model ran: it posted, chose silence, or printed nothing. A
   // refusal of any kind carries a reason and isn't one.
   const ranModelTurn = (result) => result?.outcome === 'posted'
-    || (result?.outcome === 'no_action' && (!result?.reason || result.reason === EMPTY_OUTPUT));
+    || (result?.outcome === 'no_action' && (!result?.reason || [EMPTY_OUTPUT, SILENT_OR_EMPTY].includes(result.reason)));
   const resetFailureStreaks = () => {
     unrecognisedFailureStreak = 0;
     externalSignalStreak = 0;
@@ -3014,7 +3034,7 @@ export const performRun = ({
     // stamps `self` this is exact; against an older one it degrades to the
     // legacy any-bot test, where a concurrent post by another agent can
     // suppress a genuine reply (#757).
-    const snapshotMessages = async () => {
+    const readPodAtStart = async () => {
       try {
         const { messages = [] } = await client.get(
           `/api/agents/runtime/pods/${eventPodId}/messages`, { limit: 10 },
@@ -3030,10 +3050,7 @@ export const performRun = ({
     // The snapshot doubles as the cascade governor's authorship source, so it
     // runs BEFORE enforcement.
     const shouldSnapshotMessages = event.type !== 'agent.ask';
-    const preSpawn = shouldSnapshotMessages ? await snapshotMessages() : null;
-    const preSpawnIds = preSpawn
-      ? new Set(preSpawn.map((m) => String(m._id || m.id)))
-      : null;
+    const preSpawn = shouldSnapshotMessages ? await readPodAtStart() : null;
 
     // ── ADR-018 enforcement: cascade cap ────────────────────────────────────
     // Refusing here is a deliberate, permanent decline (acked no_action): a
@@ -3209,10 +3226,10 @@ export const performRun = ({
         event,
         eventPodId,
         prompt: `${ownerCue ? `${ownerCue}\n\n` : ''}${peerFrame ? `${peerFrame}\n\n` : ''}${prompt}${earlierLine}`,
-        preSpawnIds,
-        snapshotMessages,
+        preSpawn,
         claimKeeper,
         trigger,
+        accountFacts: [accountFacts],
         ...turnOptions,
       });
       return turnResult;
@@ -3245,15 +3262,20 @@ export const performRun = ({
     settleRefusedRoute = null;
     const turn = turnRunner.begin({ eventType: args.event.type });
     try {
-      return await runTurnBody({ ...args, turn });
+      const result = await runTurnBody({ ...args, turn });
+      return turn.newerMessages
+        ? { ...result, details: { ...result.details, newerMessages: turn.newerMessages } }
+        : result;
     } catch (error) {
       // A refused route whose reply was lost: reported now, as the agent's own
       // post left it.
       settleRefusedRoute?.();
       turn.finish('reply_lost');
+      turn.extraRun?.finish('reply_lost');
       // A spawn that threw, or a reply that reached nobody. It names no post of
       // its own: the pod wasn't read after it.
       turn.usage?.settled({ failed: true });
+      turn.extraUsage?.settled({ failed: true });
       failedTurn = args;
       // codex and claude both keep a refused prompt in the thread, and send it
       // again on every resume (measured 2026-11-05 on codex 0.162.1 and claude
@@ -3384,9 +3406,10 @@ export const performRun = ({
   // agent has posted. `part` is what one of its attempts posted. It may come back
   // and fail again, so it hears this once.
   const noteFailedTurnPart = async (failedEvents) => {
-    if (!failedTurn?.preSpawnIds || wrapperSpokeInTurn) return;
-    const tail = await failedTurn.snapshotMessages(50);
-    const ownPost = tail && newestOwnPostSince(tail, failedTurn.preSpawnIds);
+    if (!failedTurn?.preSpawn || wrapperSpokeInTurn) return;
+    const { preSpawn, eventPodId } = failedTurn;
+    const tail = await readNewestMessages({ client, podId: eventPodId, limit: 50 });
+    const ownPost = tail && newestOwnPostSince(tail, idsOf(preSpawn));
     // `solo`: the attempt carried only this item, so its post can only be this
     // item's. A batch's post may answer any item in it.
     const solo = failedEvents.length === 1;
@@ -3416,11 +3439,12 @@ export const performRun = ({
           client, ...target, text: CUT_OFF_NOTICE, onlyIfUnanswered: false,
         });
       } else {
-        const tail = turnArgs.preSpawnIds ? await turnArgs.snapshotMessages(50) : null;
+        const tail = turnArgs.preSpawn
+          ? await readNewestMessages({ client, podId: eventPodId, limit: 50 }) : null;
         // Nothing of this seat's in the pod means no half answer to explain: a
         // deliberate silence checkpoints too, and a requeue takes a row as well.
         const ownPost = (lostEvents.some((event) => waiting.includes(event))
-          && tail && newestOwnPostSince(tail, turnArgs.preSpawnIds)) || part;
+          && tail && newestOwnPostSince(tail, idsOf(turnArgs.preSpawn))) || part;
         if (!ownPost) return;
         delivery = await deliverChatReply({
           client,
@@ -3447,7 +3471,11 @@ export const performRun = ({
   };
 
   const runTurnBody = async ({
-    event, eventPodId, prompt, preSpawnIds, snapshotMessages, claimKeeper, trigger, turn,
+    // `preSpawn` is the pod's newest messages as this turn began, or null when
+    // they couldn't be read (or the event is answered somewhere else).
+    event, eventPodId, prompt, preSpawn, claimKeeper, trigger, turn,
+    // Who asked and whose account answers, for each event of this turn (F662).
+    accountFacts = [],
     withoutPodText = false, report = null,
   }) => {
     const placement = await placeTurn();
@@ -3676,7 +3704,7 @@ export const performRun = ({
     // turns that throw into a NAMED refusal on the turn result, so the claim is
     // released as `delivery-refused` instead of being re-delivered forever.
     const spawnPolicyOrNull = spawnPolicyForAsk();
-    const lease = spawnCredentialLeaseFactory({
+    const leaseOptions = {
       client,
       seatToken: token,
       spawnId: buildSpawnId({ agentName, eventId: event?._id || event?.payload?.batchEventIds || null }),
@@ -3686,7 +3714,8 @@ export const performRun = ({
       // turn. No events means no: a turn that withholds memory asks for nothing.
       ...(publicSeat ? { publicSeat: true, eventIds: memoryWithheld ? [] : turnEventIds(event) } : {}),
       log,
-    });
+    };
+    const lease = spawnCredentialLeaseFactory(leaseOptions);
     let opened;
     try {
       opened = await lease.open();
@@ -3742,6 +3771,183 @@ export const performRun = ({
     // How long after its start the spawn failed, for those facts.
     let spawnFailedAfterMs = null;
     let commitAttribution = null;
+    // The message this agent posted itself during the turn, if any, and whether
+    // the pod was read after the last run, so that none seen means none posted.
+    let suppressedBy = null;
+    let podWasRead = false;
+    // F784: the hooks folder this turn's jail binds is read for this turn's
+    // folder, and the turn before could have moved it onto the key file's.
+    const hooksFolderHoldingKey = () => keyInsideTurnHooksImpl({
+      keyFile: seatKeyFile,
+      adapterName: adapter?.name,
+      environment: placement.environment,
+      hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
+    });
+    const keepSession = ({ newSessionId, contextTokens }) => {
+      if (!newSessionId) return;
+      // TASK-440: record the context size this turn left behind, so the next
+      // wake can decide whether to recycle. Adapters that report nothing keep
+      // resuming.
+      setSession(stateKey, eventPodId, newSessionId, {
+        binding: placement.binding,
+        contextTokens: contextTokens ?? null,
+      });
+    };
+    // What a final text asks for, by the silence rules of this turn.
+    const readReply = (text) => {
+      const replyText = (text || '').trim();
+      const heartbeatControlReply = (event.type === 'heartbeat' || event.payload?.hasHeartbeat === true)
+        && /^(HEARTBEAT_OK|HEARTBEAT_NOOP)$/i.test(replyText);
+      const declinedInText = event.type !== 'agent.ask' && !someoneIsWaiting(event)
+        && CLOSES_ON_BARE_SENTINEL.test(replyText);
+      // F192: a heartbeat turn on a seat that has the commonly MCP. Its prompt
+      // said the final text is not posted (HEARTBEAT_TEXT_IS_NOT_POSTED), so that
+      // text is narration ("Checked the board, nothing new"), not a message. A
+      // bare CLI with no posting tool still speaks through its output.
+      const heartbeatNarration = Boolean(replyText) && seatPostsForItself(placement.environment) && !someoneIsWaiting(event)
+        && (event.type === 'heartbeat' || event.payload?.onlyHeartbeat === true);
+      return {
+        replyText,
+        heartbeatControlReply,
+        declinedInText,
+        heartbeatNarration,
+        silentReply: !replyText || replyText === 'NO_REPLY' || heartbeatControlReply || declinedInText
+          || heartbeatNarration,
+      };
+    };
+    // F839: `newer` landed while the agent wrote `reply`. When one of them
+    // matters to it, the agent is asked once what becomes of the reply, and
+    // `result` ends up holding what goes out. Returns the word for what
+    // happened (lib/reply-recheck.js).
+    // `endsAt`: when this turn's time is up, counted from its first run.
+    const askAboutNewer = async ({
+      newer, reply, spawnPrompt, spawnCtx, endsAt,
+    }) => {
+      const ownHandle = instanceId === 'default' ? [agentName] : [instanceId, `${agentName}-${instanceId}`];
+      const related = newer.filter(relatedTo({
+        events: event.actedOn || [event],
+        handles: [...ownHandle, ...preSpawn.filter((message) => message.self === true).map((message) => message.mention)],
+      }));
+      if (!related.length) return 'not_related';
+      if (!running) return 'skipped';
+      const timeLeftMs = () => Math.min(RECHECK_MAX_MS, endsAt - Date.now());
+      const notAsked = await whyNotAskAgain({
+        client,
+        podId: eventPodId,
+        timeLeftMs: timeLeftMs(),
+        readByWrapper: related.some((message) => focusRead.markedRead?.includes(messageIdOf(message))),
+      });
+      if (notAsked === 'already_read') return notAsked;
+      // Before a waiting wake is looked at: a wake from someone who may not
+      // start a turn here is refused when its turn comes.
+      const facts = accountFacts.filter(Boolean);
+      const fromSomeoneElse = facts.length > 0 && accountBound(adapter.name)
+        && related.some((message) => !facts.some((fact) => fact.ownerUserId === authorOf(message)));
+      const pod = fromSomeoneElse ? podFromInstallation((await readSeatPods()).installations
+        ?.find((row) => String(row?.podId) === String(eventPodId))) : null;
+      const wakes = related.map((message) => wakeFor(message, { podId: eventPodId, facts, pod }));
+      // Settled, so one that can't be judged is refused and the owner's still runs.
+      const judged = await judgeAccountUse(wakes, eventPodId, { settled: new Set(wakes) });
+      const fromRequesters = related.filter((_message, index) => judged[index]?.verdict === 'run');
+      if (!fromRequesters.length) {
+        result = { ...result, text: writtenBefore(reply, newer.length) };
+        return 'not_owner';
+      }
+      if (notAsked) return notAsked;
+      // The pod can turn public while the agent writes, and this run would
+      // still be confined as the private turn it continues.
+      const now = await placeTurn();
+      if ((now.reason && !placement.reason) || now.binding !== placement.binding || now.cwd !== placement.cwd
+        || hooksFolderHoldingKey()) return 'skipped';
+
+      const startedAt = Date.now();
+      let again = {};
+      let failure = null;
+      let extraLease = null;
+      try {
+        const ctx = {
+          ...spawnCtx, onSpawn: undefined, sessionId: result.newSessionId || null,
+        };
+        // A public seat's credential carries who woke the turn. What arrived
+        // since may be a stranger's, so this run gets one that nobody woke.
+        delete ctx.ownerWoken;
+        delete ctx.handBackGuarded;
+        if (publicSeat) {
+          extraLease = spawnCredentialLeaseFactory({
+            ...leaseOptions,
+            spawnId: buildSpawnId({ agentName, eventId: `recheck:${event._id}` }),
+            eventIds: [],
+          });
+          const reopened = await extraLease.open();
+          if (ctx.providerKey && reopened.source !== 'spawn') {
+            throw new Error('the owner\'s provider key needs a credential of its own');
+          }
+          ctx.runtimeToken = reopened.token;
+        }
+        // Everything above waits on the server, so the time can have run out
+        // and the agent can have been stopped.
+        ctx.timeoutMs = timeLeftMs();
+        if (!running || ctx.timeoutMs < RECHECK_MIN_MS) return 'skipped';
+        // On the turn, and set before the run starts: this turn's session is saved
+        // twice, and code after the first save can see that it isn't the last.
+        turn.extraRun = turnRunner.begin({ eventType: RECHECK_EVENT_TYPE });
+        // It costs tokens of its own, so it has a row of its own.
+        turn.extraUsage = usageReporter?.begin({
+          event: { type: RECHECK_EVENT_TYPE }, podId: eventPodId, model: seatEnvironment?.model, sessionId: ctx.sessionId,
+        });
+        keepSession(result);
+        again = await turn.extraRun.run(adapter, recheckPrompt({
+          reply, related: fromRequesters, newerCount: newer.length, firstPrompt: result.newSessionId ? null : spawnPrompt,
+        }), ctx);
+        turn.extraUsage?.ran(again);
+        if (again.upstream) {
+          turn.extraRun.finish('upstream_refused');
+          failure = refusedRoute(again.upstream);
+        } else failure = again.failure || null;
+      } catch (error) {
+        failure = error;
+      } finally {
+        await extraLease?.close();
+      }
+      spawnDurationMs += Date.now() - startedAt;
+      if (failure) log(`[${event.type}] asking about the newer messages failed: ${failure.message}`);
+      // First, so that nothing below can fail before a post of the agent's own
+      // is known and the first reply is posted beside it.
+      const seen = await readMessagesSince({ client, podId: eventPodId, before: preSpawn });
+      podWasRead = Boolean(seen);
+      const since = seen || newer;
+      suppressedBy = findOwnPost(since);
+      if (failure) turn.extraUsage?.settled({ failed: true, posted: suppressedBy ? true : null });
+      // As in runTurn: a refused prompt stays in the thread and would refuse
+      // every later turn in this pod, so the next turn starts fresh.
+      const refused = Boolean(failure) && isContentRefusal(failure);
+      if (refused) {
+        try {
+          clearSession(stateKey, eventPodId);
+        } catch (error) {
+          // The reply still goes out, and this session isn't saved again below.
+          log(`[${event.type}] the refused session could not be cleared: ${error.message}`);
+        }
+      }
+      let answer;
+      if (suppressedBy) answer = { word: 'posted_itself' };
+      else if (failure) answer = { word: 'failed' };
+      else answer = readAnswer(again.text, { reply, isSilent: (text) => readReply(text).silentReply });
+      const goesOut = {
+        changed: answer.text,
+        dropped: 'NO_REPLY',
+        failed: writtenBefore(reply, since.filter(isFromSomeoneElse).length),
+      };
+      result = {
+        ...result,
+        ...(again.newSessionId ? { newSessionId: again.newSessionId, contextTokens: again.contextTokens } : {}),
+        ...(refused ? { newSessionId: null } : {}),
+        ...(again.memorySummary ? { memorySummary: again.memorySummary } : {}),
+        ...(answer.word === 'changed' ? { stats: again.stats } : {}),
+        text: goesOut[answer.word] ?? result.text,
+      };
+      return answer.word;
+    };
     try {
       // The local CLI is a wrapper for a Commonly seat, so its Git commits
       // carry the seat and the adapter's selected model/effort. `stub` exists
@@ -3760,14 +3966,7 @@ export const performRun = ({
           effort: seatEnvironment?.effort,
         });
       }
-      // F784: the hooks folder this turn's jail binds is read for this turn's
-      // folder, and the turn before could have moved it onto the key file's.
-      const hooksHoldKey = keyInsideTurnHooksImpl({
-        keyFile: seatKeyFile,
-        adapterName: adapter?.name,
-        environment: placement.environment,
-        hooksPath: commitAttribution?.sandboxEnv?.COMMONLY_AGENT_ORIGINAL_HOOKS_PATH,
-      });
+      const hooksHoldKey = hooksFolderHoldingKey();
       if (hooksHoldKey) {
         throw new Error(`the key file is inside ${hooksHoldKey}, the git hooks folder this turn's sandbox would read, `
           + 'so the turn was not started. Move the key file, or point core.hooksPath somewhere else');
@@ -3859,9 +4058,12 @@ export const performRun = ({
       // tell whether a tool posted. With no post of its own in the pod, the
       // failure is thrown here, before the session is kept, exactly as a spawn
       // failure would be. With one, the turn delivered, and a retry would post twice.
+      const seen = preSpawn ? await readMessagesSince({ client, podId: eventPodId, before: preSpawn }) : null;
+      podWasRead = Boolean(seen);
+      const arrived = seen || [];
+      suppressedBy = findOwnPost(arrived);
       if (result?.failure) {
-        const postSpawn = preSpawnIds ? await snapshotMessages() : null;
-        if (!(postSpawn && findOwnPost(postSpawn, preSpawnIds))) {
+        if (!suppressedBy) {
           spawnFailure = result.failure;
           spawnFailedAfterMs = spawnDurationMs;
           throw result.failure;
@@ -3869,6 +4071,25 @@ export const performRun = ({
         log(`[${event.type}] the turn failed after a post of its own, so it is not retried: ${result.failure.message}`);
       }
       spawnCompleted = true;
+      const { replyText: reply, silentReply: nothingToPost } = readReply(result.text);
+      const newer = arrived.filter(isFromSomeoneElse);
+      // Only a reply about to be posted in the pod. A turn re-run without the
+      // pod's text (withoutPodText) isn't shown more of it.
+      if (newer.length && !suppressedBy && !nothingToPost && !opensWithNoReply(reply) && !result.upstream
+        && event.type !== 'agent.ask' && !event.commentTarget && !withoutPodText && !claimKeeper?.isLost()) {
+        const checked = await askAboutNewer({
+          newer, reply, spawnPrompt, spawnCtx, endsAt: spawnStartedAt + effectiveTurnTimeoutMs,
+        }).catch((error) => {
+          log(`[${event.type}] the newer messages could not be checked: ${error.message}`);
+          return 'skipped';
+        });
+        // Counts only, for the ack. A batch acks every event with the same
+        // result, so the first event's id says which rows are one turn.
+        turn.newerMessages = {
+          turn: String((event.actedOn || [event])[0]._id), count: newer.length, checked,
+        };
+        log(`[${event.type}] ${recheckLine(turn.newerMessages)}`);
+      }
     } finally {
       try {
         if (reportRuntime) {
@@ -3904,15 +4125,7 @@ export const performRun = ({
       }
     }
 
-    if (result.newSessionId) {
-      // TASK-440: record the context size this turn left behind, so the next
-      // wake can decide whether to recycle. Adapters that report nothing keep
-      // resuming.
-      setSession(stateKey, eventPodId, result.newSessionId, {
-        binding: placement.binding,
-        contextTokens: result.contextTokens ?? null,
-      });
-    }
+    keepSession(result);
     // Decide whether to post the CLI's final text. The agent owns its posting:
     // if it already spoke this turn through commonly_post_message, echoing its
     // output would double-post. Two independent signals suppress the echo:
@@ -3924,30 +4137,10 @@ export const performRun = ({
     //      Other mixed content still posts verbatim.
     // Otherwise (a bare CLI with no posting tools, or an agent that chose to
     // reply via its output) the wrapper delivers the text as before.
-    const replyText = (result.text || '').trim();
-    let agentPostedItself = false;
-    let suppressedBy = null;
-    let podWasRead = false;
-    if (preSpawnIds) {
-      const postSpawn = await snapshotMessages();
-      if (postSpawn) {
-        podWasRead = true;
-        suppressedBy = findOwnPost(postSpawn, preSpawnIds);
-        agentPostedItself = Boolean(suppressedBy);
-      }
-    }
-    const heartbeatControlReply = (event.type === 'heartbeat' || event.payload?.hasHeartbeat === true)
-      && /^(HEARTBEAT_OK|HEARTBEAT_NOOP)$/i.test(replyText);
-    const declinedInText = event.type !== 'agent.ask' && !someoneIsWaiting(event)
-      && CLOSES_ON_BARE_SENTINEL.test(replyText);
-    // F192: a heartbeat turn on a seat that has the commonly MCP. Its prompt
-    // said the final text is not posted (HEARTBEAT_TEXT_IS_NOT_POSTED), so that
-    // text is narration ("Checked the board, nothing new"), not a message. A
-    // bare CLI with no posting tool still speaks through its output.
-    const heartbeatNarration = Boolean(replyText) && seatPostsForItself(placement.environment) && !someoneIsWaiting(event)
-      && (event.type === 'heartbeat' || event.payload?.onlyHeartbeat === true);
-    const silentReply = !replyText || replyText === 'NO_REPLY' || heartbeatControlReply || declinedInText
-      || heartbeatNarration;
+    const {
+      replyText, heartbeatControlReply, declinedInText, heartbeatNarration, silentReply,
+    } = readReply(result.text);
+    const agentPostedItself = Boolean(suppressedBy);
     // A refused model route is not a silent turn. pi reports the refusal on its
     // own JSON stream and exits 0 with no text, so before this the seat log read
     // `no wrapper-post (empty output)` and the cause — a 429 budget message — was
@@ -4163,15 +4356,18 @@ export const performRun = ({
       }
     }
     turn.finish(turnOutcome);
+    turn.extraRun?.finish(turnOutcome);
     // Fired, not awaited. A split reply the server cut short still posted. With
     // no read of the pod (an ask, or a read that failed), or for a comment, which
     // the pod's messages don't hold, a post the agent made itself can't be ruled
     // out, so `posted` stays unknown.
     const postedAny = delivered || agentPostedItself || deliveryRefusal?.messages > 0;
-    turn.usage?.settled({
+    const cameTo = {
       failed: turnOutcome === 'upstream_refused',
       posted: postedAny || (podWasRead && !event.commentTarget ? false : null),
-    });
+    };
+    turn.usage?.settled(cameTo);
+    turn.extraUsage?.settled(cameTo);
     // A batch answers someone only through the items it acted on: a handled
     // mention redelivered beside a heartbeat is no one waiting on this turn.
     const answeredSomeone = event.type === 'inbox.batch'
@@ -4256,6 +4452,11 @@ export const performRun = ({
     // that (#2753). Release, hand-off and spawn counting treat
     // `empty-output` exactly as they treat a bare decline.
     if (!delivered && !replyText) return { outcome: 'no_action', reason: EMPTY_OUTPUT };
+    // F839: a finished reply the agent chose not to post. A bare `no_action`
+    // on a person's message would hand it to another listener as declined.
+    if (!delivered && turn.newerMessages?.checked === 'dropped') {
+      return { outcome: 'no_action', reason: SILENT_OR_EMPTY };
+    }
     return { outcome: delivered ? 'posted' : 'no_action' };
   };
 
@@ -5082,10 +5283,12 @@ export const performRun = ({
     // Null until the server says: a failed read or an older server is unknown,
     // not "alone" and not "with peers".
     let podAttendance = null;
-    const snapshotMessages = async (limit = 10) => {
+    // The read at the start of a turn. It counts as the agent reading the pod,
+    // so nothing after a turn may use it (lib/reply-recheck.js).
+    const readPodAtStart = async () => {
       try {
         const { messages = [], otherAgentsInPod, peopleInPod } = await client.get(
-          `/api/agents/runtime/pods/${eventPodId}/messages`, { limit },
+          `/api/agents/runtime/pods/${eventPodId}/messages`, { limit: 10 },
         );
         podAttendance = typeof otherAgentsInPod === 'boolean' ? { otherAgentsInPod, peopleInPod } : null;
         return messages;
@@ -5094,11 +5297,8 @@ export const performRun = ({
         return null;
       }
     };
-    const preSpawn = await snapshotMessages();
-    // The reply-detection baseline.
-    const preSpawnIds = preSpawn
-      ? new Set(preSpawn.map((message) => String(message._id || message.id)))
-      : null;
+    // Also the baseline for what arrives during the turn.
+    const preSpawn = await readPodAtStart();
     const activeEntries = entries.filter((entry) => !entry.result);
     // The server settles a digest on its holder's ack, up to the holder's
     // snapshot. A holder this turn shows settles what it shows, so every digest
@@ -5246,6 +5446,8 @@ export const performRun = ({
       // The events this turn carries, for a line that must judge each one: the
       // batch row borrows its first item's time (F689).
       turnEvents: entries.filter(inThisTurn).map((entry) => entry.event),
+      // The ones it acts on: not a digest, nor an item another agent holds.
+      actedOn: actionEntries.map((entry) => entry.event),
       payload: {
         ...actionEntries[0].event.payload,
         batchEventIds: entries.filter(inThisTurn).map((entry) => String(entry.event._id)),
@@ -5263,11 +5465,12 @@ export const performRun = ({
     const seatCredential = await cueCredential(
       entries.filter(inThisTurn).map((entry) => entry.accountFacts?.credential).find(Boolean) || null,
     );
+    const accountFacts = entries.filter(inThisTurn).map((entry) => entry.accountFacts);
     // One item, run as its own turn. Used only after the provider refused a
     // batch's content: a composite turn cannot say WHICH item was refused, and
     // refusing them all would swallow the ordinary items with the flagged one.
     const isolatedTurn = async (entry) => {
-      const before = await snapshotMessages();
+      const before = await readPodAtStart();
       return runTurn({
         event: {
           ...entry.event,
@@ -5287,10 +5490,10 @@ export const performRun = ({
         },
         eventPodId,
         prompt: buildInboxPrompt([entry], 1, { pod: podAttendance, credential: seatCredential }),
-        preSpawnIds: before ? new Set(before.map((message) => String(message._id || message.id))) : null,
-        snapshotMessages,
+        preSpawn: before,
         claimKeeper: entry.claimKeeper,
         trigger,
+        accountFacts: [entry.accountFacts],
         withoutPodText: true,
       });
     };
@@ -5313,10 +5516,10 @@ export const performRun = ({
           event: batchEvent,
           eventPodId,
           prompt: turnPrompt,
-          preSpawnIds,
-          snapshotMessages,
+          preSpawn,
           claimKeeper: compositeClaimKeeper,
           trigger,
+          accountFacts,
           report: firstTurn,
         });
         for (const entry of actionEntries) entry.result = turnResult;
@@ -5330,7 +5533,7 @@ export const performRun = ({
         // the backlog that seat never saw.
         if (turnResult?.outcome === 'posted'
           || (turnResult?.outcome === 'no_action'
-            && (!turnResult?.reason || turnResult.reason === 'silent_or_empty'))) {
+            && (!turnResult?.reason || turnResult.reason === SILENT_OR_EMPTY))) {
           for (const entry of activeEntries) {
             if (entry.event.deliveryMode === 'digest' && !entry.pastCap) {
               entry.result = { outcome: 'no_action', reason: 'digest-read' };
@@ -5362,15 +5565,15 @@ export const performRun = ({
           log('[inbox.batch] the model provider refused a turn that carried unread messages or the pod\'s '
             + 'conventions or memory (content_refused); running it once more without them');
           try {
-            const before = await snapshotMessages();
+            const before = await readPodAtStart();
             turnResult = await runTurn({
               event: batchEvent,
               eventPodId,
               prompt: plainPrompt,
-              preSpawnIds: before ? new Set(before.map((message) => String(message._id || message.id))) : null,
-              snapshotMessages,
+              preSpawn: before,
               claimKeeper: compositeClaimKeeper,
               trigger,
+              accountFacts,
               withoutPodText: true,
             });
             for (const entry of actionEntries) entry.result = turnResult;

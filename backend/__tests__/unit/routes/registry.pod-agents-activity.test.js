@@ -64,6 +64,7 @@ jest.mock('../../../services/dmService', () => ({
 }));
 
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   buildAgentUsername: jest.fn((agentName, instanceId) => `${agentName}-${instanceId}`),
   resolveAgentDisplayLabel: jest.fn((user, fallback) => user.botMetadata?.displayName || user.username || fallback),
   default: {

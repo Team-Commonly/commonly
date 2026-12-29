@@ -320,6 +320,9 @@ const purgeSyntheticAccountsUnlocked = async (
         { $pull: { members: human._id } },
       );
       tally('pod.members', res.modifiedCount);
+      // As on a leave, their open sockets leave those pods' rooms. Never throws.
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      await require('./sessionSocketService').leaveUnviewablePodRooms(humanId);
       // F675: as on a leave, the pods' pending cards are re-asked. Never throws.
       for (const pod of leftPods) {
         // eslint-disable-next-line no-await-in-loop, global-require, @typescript-eslint/no-require-imports
@@ -344,7 +347,9 @@ const purgeSyntheticAccountsUnlocked = async (
     await remove('users', User, { _id: human._id });
     // As the admin delete: the sweep re-clears an id a late line brings back.
     if (apply) {
-      await AccountDeletion.updateOne({ _id: human._id }, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+      await AccountDeletion.updateOne({ _id: human._id }, {
+        $setOnInsert: { createdAt: new Date(), personRecordsDue: true },
+      }, { upsert: true });
     }
   }
   return report;

@@ -45,9 +45,13 @@ jest.mock('../../../models/Pod', () => ({
 }));
 
 const mockFindOneAndUpdate = jest.fn();
+const mockExists = jest.fn();
 jest.mock('../../../models/Task', () => ({
+  exists: (...args) => mockExists(...args),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
+  // The answer to a person's write reads the words an edit replaced.
+  findById: () => ({ select: () => ({ lean: async () => null }) }),
   find: jest.fn(),
 }));
 
@@ -122,7 +126,7 @@ describe('PATCH to done is one transition', () => {
 
     expect(res.status).toBe(200);
     const [filter, update] = mockFindOneAndUpdate.mock.calls[0];
-    expect(filter.status).toEqual({ $ne: 'done' });
+    expect(filter.$and).toContainEqual({ status: { $ne: 'done' } });
     expect(update.$set.completedAt).toBeInstanceOf(Date);
     expect(update.$inc).toEqual({ grantEpoch: 1 });
   });
@@ -155,10 +159,11 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     const [, update] = mockFindOneAndUpdate.mock.calls[0];
     expect(update.$set.status).toBe(canonical);
     // The audit-trail line records the canonical value, not the alias.
-    expect(update.$push.updates.text).toContain(`status → ${canonical}`);
+    const [line] = update.$push.updates.$each;
+    expect(line.text).toContain(`status → ${canonical}`);
     // F42: the assigned-task wake re-arms on an update authored by someone other
     // than the assignee, so a status change must carry its author.
-    expect(update.$push.updates.authorId).toBe('u1');
+    expect(line.authorId).toBe('u1');
     expect(mockEmitTaskUpdated).toHaveBeenCalled();
   });
 
@@ -231,6 +236,7 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
   test.each(['claimed', 'in_progress', 'In_Progress'])(
     "accepts status '%s' from a person, and writes no lease",
     async (status) => {
+      mockExists.mockResolvedValue({ _id: 'held' });
       const res = await request(app)
         .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
         .send({ status });
@@ -238,7 +244,8 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
       expect(res.status).toBe(200);
       const [, update] = mockFindOneAndUpdate.mock.calls[0];
       expect(update.$set).toMatchObject({ status: 'claimed' });
-      // A person's Start leaves whatever lease the row carries alone, as it does on main.
+      // A person's Start leaves the lease of an agent that holds the row alone. On any
+      // other row it takes the old holder off: __tests__/service/tasks.who-holds.test.js.
       expect(update.$set).not.toHaveProperty('claimedBy');
       expect(update.$set).not.toHaveProperty('claimedAt');
       expect(update.$set).not.toHaveProperty('claimExpiresAt');

@@ -171,6 +171,26 @@ describe('AgentMentionService', () => {
     expect(res.enqueued).toEqual(['commonly-bot']);
   });
 
+  // A message it read was deleted while it was being written, so it was dropped.
+  test('a mention of commonly-bot still asks for a recap when the server has none to hand over', async () => {
+    AgentInstallation.find.mockReturnValue({
+      lean: jest.fn().mockResolvedValue([{ agentName: 'commonly-bot', instanceId: 'default', displayName: 'Commonly Bot' }]),
+    });
+    AgentProfile.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    Pod.findById.mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: 'pod-1', name: 'Pod One' }) });
+    chatSummarizerService.constructor.getLatestPodSummary.mockResolvedValue(null);
+    chatSummarizerService.summarizePodMessages.mockResolvedValue(null);
+
+    const res = await AgentMentionService.enqueueMentions({
+      podId: 'pod-1', message: { content: 'Hi @commonly-bot', id: 'msg-1' }, userId: 'user-1', username: 'alice',
+    });
+
+    expect(AgentEventService.enqueue.mock.calls).toEqual([[{
+      agentName: 'commonly-bot', instanceId: 'default', podId: 'pod-1', type: 'summary.request', payload: { source: 'chat' },
+    }]]);
+    expect(res.enqueued).toEqual(['commonly-bot']);
+  });
+
   test('enqueueMentions normalizes numeric message ids to strings for agent events', async () => {
     AgentInstallation.find.mockReturnValue({
       lean: jest.fn().mockResolvedValue([

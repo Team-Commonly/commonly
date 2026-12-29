@@ -107,7 +107,25 @@ describe('usage events client', () => {
     expect(bodies()[0].events).toHaveLength(1);
   });
 
+  const inZone = (timeZone: string) => jest.spyOn(Intl, 'DateTimeFormat')
+    .mockReturnValue({ resolvedOptions: () => ({ timeZone }) } as unknown as Intl.DateTimeFormat);
+
+  it('in a European time zone, counts a logged-out page without the campaign code, and still records usage', () => {
+    const zone = inZone('Europe/Berlin');
+    window.localStorage.removeItem('token');
+    window.history.pushState({}, '', '/v2/register?ref=x');
+    trackPublic('register-view');
+    expect(bodies()).toEqual([{ name: 'register-view', page: '/register' }]);
+    window.localStorage.setItem('token', 'session-token');
+    setUsageEventsEnabled(true);
+    trackUsage('screen-view');
+    jest.advanceTimersByTime(5000);
+    expect(bodies()[1].events).toHaveLength(1);
+    zone.mockRestore();
+  });
+
   it('counts a logged-out page by template and campaign code, with no credentials', () => {
+    const zone = inZone('America/New_York');
     window.localStorage.removeItem('token');
     window.history.pushState({}, '', '/v2/invite/secret-token?ref=x');
     trackPublic('invite-page-view');
@@ -116,6 +134,7 @@ describe('usage events client', () => {
     expect(init.headers).not.toHaveProperty('Authorization');
     expect(init.credentials).toBe('omit');
     expect(JSON.parse(init.body as string)).toEqual({ name: 'invite-page-view', page: '/invite/:token', ref: 'x' });
+    zone.mockRestore();
   });
 
   it('a signed-in visitor sends no logged-out counts', () => {

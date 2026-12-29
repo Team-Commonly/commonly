@@ -40,6 +40,7 @@ export type AttentionTextKey =
   | 'ownershipOfferPod'
   | 'ownershipOfferPodOrphaned'
   // Row details
+  | 'messageDeleted'
   | 'handBackOverdueReviewerPlan'
   | 'handBackOverdueReviewerResult'
   | 'handBackOverdueRequesterPlan'
@@ -52,6 +53,8 @@ export type AttentionTextKey =
   | 'hostedMcpDriftDetail'
   | 'agentDarkDetail'
   | 'agentDarkDetailUnnamed'
+  | 'agentDarkPlacedDetail'
+  | 'agentDarkPlacedDetailUnnamed'
   | 'agentSignedOutDetail'
   | 'agentLoginFailedDetail'
   | 'ownershipOfferAgentDetail'

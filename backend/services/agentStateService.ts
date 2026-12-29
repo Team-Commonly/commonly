@@ -5,8 +5,8 @@
  * now? States are PER RUNTIME CLASS because the #891 review measured
  * `lastUsedAt` lying for every class except the polling one:
  *
- *   - BYO wrapper/MCP installs (host 'byo' or legacy local-cli, no
- *     webhookUrl): the wrapper polls every ~5s while alive, so the last
+ *   - BYO wrapper/MCP installs (host 'byo', legacy local-cli, or placed on a
+ *     computer; no webhookUrl): the wrapper polls every ~5s while alive, so the last
  *     LISTENER check-in (`lastListenedAt`, stamped by the events poll, the
  *     WebSocket connect and a delivery renew) is an honest reachability signal. null →
  *     never-connected · fresh → listening · stale → gone-dark. `lastUsedAt`
@@ -112,6 +112,10 @@ export interface AgentStateRow {
    * set up on a computer. Set only with `state: 'never-connected'`.
    */
   mcpOnly?: true;
+  /** Placed on a computer, which starts it: nobody has a command to run or anything to connect. */
+  placed?: true;
+  /** Placed on a computer: it takes no daily schedule, so the shell offers none. */
+  noSchedule?: true;
 }
 
 /**
@@ -123,7 +127,8 @@ export const usedOnlyOverMcp = (tokenLists: TokenRow[][]): boolean => {
   return rows.some((row) => Boolean(row.lastMcpSeenAt)) && !rows.some((row) => Boolean(row.lastListenedAt));
 };
 
-const latestListen = (tokenLists: TokenRow[][]): Date | null => {
+/** The newest check-in on any of these tokens, or null when none ever listened. */
+export const latestListen = (tokenLists: TokenRow[][]): Date | null => {
   let latest: Date | null = null;
   for (const list of tokenLists) {
     for (const row of list || []) {
@@ -138,8 +143,13 @@ const latestListen = (tokenLists: TokenRow[][]): Date | null => {
 
 // One classification for both the liveness derivation and the run instruction,
 // so the two cannot disagree about what kind of seat this is.
+//
+// An agent placed through "On my computer" is stored as `wrapper` with no host
+// (F844). It runs on its owner's computer and checks in like any polling agent,
+// so it is BYO here. `isComputerPlaced` marks it for the callers that must tell
+// it apart: that computer starts it, so no command does.
 export function classifyRuntime(installation: InstallationRow): {
-  isNative: boolean; isPushWebhook: boolean; isByo: boolean;
+  isNative: boolean; isPushWebhook: boolean; isByo: boolean; isComputerPlaced: boolean;
 } {
   const runtime = installation.config?.runtime || {};
   const runtimeType = String(runtime.runtimeType || '').toLowerCase();
@@ -147,13 +157,29 @@ export function classifyRuntime(installation: InstallationRow): {
   // Older self-serve and approval-created polling seats were stored as
   // webhook without a host stamp. The install route already treats this
   // shape as BYO; classify existing rows the same way for liveness.
+  const isComputerPlaced = runtimeType === 'wrapper';
   const isByo = runtime.host === 'byo'
     || runtimeType === 'local-cli'
+    || isComputerPlaced
     || (runtimeType === 'webhook' && !runtime.host && !isPushWebhook);
   // A provisioned hosted install on the native engine has no connection to
   // make either (services/hostedEngine.ts).
   const isNative = runtimeType === 'native' || hostedRunsNative(installation);
-  return { isNative, isPushWebhook, isByo };
+  return {
+    isNative, isPushWebhook, isByo, isComputerPlaced,
+  };
+}
+
+/**
+ * True for an agent placed on a computer whose install doesn't also say
+ * `host: 'byo'`. It may run on its owner's personal login, and classifying it
+ * BYO (F844) must not let anyone new start its turns. So what widens that, the
+ * asker stamp (accountUseStamp) and a daily schedule (agentScheduleService),
+ * treats it as it did before.
+ */
+export function keepsPlacedLimits(installation: InstallationRow): boolean {
+  return classifyRuntime(installation).isComputerPlaced
+    && installation.config?.runtime?.host !== 'byo';
 }
 
 export const WEBHOOK_RUN_INSTRUCTION = 'Run the program behind your webhook URL. '
@@ -166,14 +192,16 @@ const INSTANCE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 // What to tell an owner who must make an agent run. `commonly agent run` only
 // starts a polling BYO wrapper. A push webhook runs the owner's own endpoint,
 // and a native or hosted seat runs on Commonly, so neither gets that command.
+// An agent placed on a computer is started by that computer, whose copy of the
+// key the command wouldn't find.
 // A second instance holds its own key, so its command names the instance: the
 // name alone starts the default one. Null means there is no instruction to give.
 export function runInstructionFor(installation: InstallationRow): string | null {
-  const { isByo, isPushWebhook } = classifyRuntime(installation);
+  const { isByo, isPushWebhook, isComputerPlaced } = classifyRuntime(installation);
   // A webhook URL wins over a host stamp: an install stamped host 'byo' that
   // pushes to a URL has no wrapper for `commonly agent run` to start.
   if (isPushWebhook) return WEBHOOK_RUN_INSTRUCTION;
-  if (!isByo) return null;
+  if (!isByo || isComputerPlaced) return null;
   // Through npx, as the Bring your own page runs it: a bare `commonly` is
   // "command not found" after a global install fails (F582).
   const command = `${CLI_NPX_COMMAND} agent run ${String(installation.agentName || '').toLowerCase()}`;
@@ -188,10 +216,8 @@ export function runInstructionFor(installation: InstallationRow): string | null 
 // can: the Connect link carries its instanceId, and the page installs and
 // issues the key for that instance, with `--instance-id` in the command.
 export function offersConnect(installation: InstallationRow, machineId?: unknown): boolean {
-  const runtimeType = String(installation.config?.runtime?.runtimeType || '').toLowerCase();
-  return classifyRuntime(installation).isByo
-    && runtimeType !== 'wrapper'
-    && !machineId;
+  const { isByo, isComputerPlaced } = classifyRuntime(installation);
+  return isByo && !isComputerPlaced && !machineId;
 }
 
 // Made on the Bring your own page: its key went out once, in the connect
@@ -289,7 +315,9 @@ export function deriveAgentState(
 ): AgentStateRow {
   const agentName = String(installation.agentName || '').toLowerCase();
   const instanceId = String(installation.instanceId || 'default');
-  const { isNative, isPushWebhook, isByo } = classifyRuntime(installation);
+  const {
+    isNative, isPushWebhook, isByo, isComputerPlaced,
+  } = classifyRuntime(installation);
   const runtimeType = String(installation.config?.runtime?.runtimeType || '').toLowerCase();
 
   let state: AgentReachState;
@@ -322,8 +350,11 @@ export function deriveAgentState(
     ...(isOwner && needsFix && runInstructionFor(installation)
       ? { fixCommand: runInstructionFor(installation) as string } : {}),
     ...(deliveryError ? { deliveryError } : {}),
-    ...(state === 'never-connected' && usedOnlyOverMcp([installation.runtimeTokens || [], userTokens || []])
+    // Opening it in an app is no way to a placed agent, so it is never mcpOnly.
+    ...(state === 'never-connected' && !isComputerPlaced && usedOnlyOverMcp([installation.runtimeTokens || [], userTokens || []])
       ? { mcpOnly: true as const } : {}),
+    ...(isComputerPlaced ? { placed: true as const } : {}),
+    ...(keepsPlacedLimits(installation) ? { noSchedule: true as const } : {}),
   };
 }
 

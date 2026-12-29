@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { hostedCapsForOwner, isHostedInstallation, userRunCeilingForOwner } from '../../services/hostedRuntimeService';
 import { HOSTED_HEARTBEAT_MIN_INTERVAL_MINUTES, hostedHeartbeatRunsPerDay, hostedRunsNative } from '../../services/hostedEngine';
+import { heartbeatIntervalMinutes } from '../../services/configMinutes';
 import { projectSeatEnvironments, seatEnvironmentKey } from '../../services/seatEnvironmentProjection';
 import { HARNESS_CATALOG } from '../../config/harnessCatalog';
 import { invalidScheduleField, isBareStop, nextRunWhen, takesSchedule } from '../../services/agentScheduleService';
@@ -96,9 +97,7 @@ const settings = (installation: any, podName: string, podType?: string, canChang
     boardWake: typeof config.boardWake?.enabled === 'boolean'
       ? config.boardWake.enabled : wakeOnMessage,
     heartbeatEnabled: config.heartbeat?.enabled === true,
-    heartbeatMinutes: Number.isFinite(Number(config.heartbeat?.everyMinutes))
-      && Number(config.heartbeat?.everyMinutes) > 0
-      ? Math.max(1, Math.min(1440, Math.trunc(Number(config.heartbeat.everyMinutes)))) : 60,
+    heartbeatMinutes: heartbeatIntervalMinutes(config.heartbeat?.everyMinutes),
     hostedHeartbeat: hostedHeartbeatFor(installation),
     schedule: config.schedule ? {
       enabled: config.schedule.enabled === true,
@@ -137,7 +136,7 @@ router.get('/agents/:name/manage-settings', settingsRateLimit, auth, async (req:
     const pods = await Pod.find({ _id: { $in: installations.map((entry: any) => entry.podId) } })
       .select('name type members').lean();
     const podById = new Map<string, any>(pods.map((pod: any) => [String(pod._id), pod]));
-    // F617: on someone else's agent-room or agent-admin pod the admin role
+    // F617: on someone else's personal pod the admin role
     // counts only for a member (adminRoleReachesPod), so a non-member admin
     // sees those pods as a non-admin would.
     // A row whose pod is gone never takes the admin path.
@@ -290,7 +289,7 @@ router.patch('/agents/:name/manage-settings/pods/:podId', settingsRateLimit, aut
       status: { $ne: 'uninstalled' },
     });
     if (!installation) return res.status(404).json({ error: 'Agent not installed in this pod' });
-    // On an agent-room or agent-admin pod the admin role counts only for a member.
+    // On a personal pod the admin role counts only for a member.
     const isAdmin = await adminMayActOnPod(await Pod.findById(installation.podId).lean(), userId);
     // The agent's owner may manage its row too: a mention auto-join records
     // whoever mentioned it as installedBy (runRequestService.ownerOfInstall).

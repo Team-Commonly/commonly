@@ -270,7 +270,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   owned runtime installations are paused. This preserves conversation history,
   not an active human account. Pods have no separate archive lifecycle field.
   Pod reads and runtime context render a missing member as `Deleted user`;
-  membership and agent-DM observer fan-out still use the historical IDs.
+  membership still uses the historical IDs. A direct chat with a deleted account
+  in it is readable by its remaining member only.
   Pods they created retain only the opaque historical `createdBy` reference; no
   ownership transfer occurs. Other humans' and agents' memberships remain.
 - Shared messages and posts remain. PostgreSQL's author row becomes a `Deleted
@@ -278,6 +279,11 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   preserving its display name. Account deletion does not scrub personal details
   a person wrote into shared message text. Attachments they uploaded are removed
   even when shared in someone else's message; retained text may have a missing attachment.
+- The chat recaps of pods they wrote in are deleted, with the copies pod memory
+  keeps of them (F819), since both can name the person. The next hourly run
+  writes a new recap under `Deleted user`.
+  Copies without a `metadata.read`, from before copies had one, stay until
+  `scripts/clear-old-pod-memory.ts` takes them.
 - Any linked Stripe subscription is canceled before the account's billing
   linkage is removed. Cancellation failure refuses deletion rather than leaving
   an unreachable recurring charge. Stripe is an external billing boundary;

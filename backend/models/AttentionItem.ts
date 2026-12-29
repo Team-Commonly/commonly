@@ -2,7 +2,7 @@ import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
-export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
+export type AttentionSourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
   | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
 
 interface IAttentionItem extends Document {
@@ -61,6 +61,7 @@ interface IAttentionItem extends Document {
   resolvedBy?: 'replied' | 'acknowledged' | 'actioned' | 'missed' | 'membership';
   mentionEmailCheckedAt?: Date;
   mentionEmailLeaseAt?: Date;
+  textExpires?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -106,6 +107,10 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   // set past its lease means the process died mid-decision: a later pass may
   // claim the row again (CodeRabbit on #4144).
   mentionEmailLeaseAt: { type: Date },
+  // The daily clean-up takes this item's text along with the message it quotes.
+  // Items made before it did that have no such field, and keep their text until
+  // somebody agrees to clear those too (attentionItemService CLEAR_OLDER_TEXT_KEY).
+  textExpires: { type: Boolean, default: true },
 }, { timestamps: true });
 
 // A source can notify each recipient once. Retried source writes must not

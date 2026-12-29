@@ -83,6 +83,9 @@ jest.mock('../../../models/User', () => ({
   findOne: (...args) => mockUserFindOne(...args),
   findById: (...args) => mockUserFindById(...args),
 }));
+// Whether anyone else has the agent is tested in service/oneOwnerPerAgent.test.js.
+const mockSomeoneElses = jest.fn(async () => false);
+jest.mock('../../../services/agentHolder', () => ({ agentIsSomeoneElses: (...args) => mockSomeoneElses(...args) }));
 const mockCredentialUpdateMany = jest.fn();
 jest.mock('../../../models/AgentCredential', () => ({ updateMany: (...args) => mockCredentialUpdateMany(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({
@@ -432,6 +435,16 @@ describe('/api/hosted', () => {
     expect(res.status).toBe(200);
     expect(mockFindOne).toHaveBeenCalledWith({ agentName: 'scout', instanceId: 'demo', status: 'active', installedBy: 'owner-1' });
     expect(mockFind).not.toHaveBeenCalled();
+  });
+
+  it('403s before it touches the key when someone else has the agent', async () => {
+    mockFind.mockResolvedValue([makeInstallation()]);
+    mockSomeoneElses.mockResolvedValueOnce(true);
+    const res = await request(app).post('/api/hosted/provision').send({ agentName: 'scout' });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('another_installer');
+    [mockRevokeRead, mockRevokeRuntimeTokens, mockIssueToken, mockHosted.provisionAgent]
+      .forEach((write) => expect(write).not.toHaveBeenCalled());
   });
 
   it('409s when the owned installation is not a hosted one', async () => {

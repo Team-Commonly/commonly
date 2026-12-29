@@ -91,6 +91,25 @@ describe('GET /pods/:podId/messages pagination contract (#795)', () => {
     expect(AgentSendFreshness.recordRead).not.toHaveBeenCalled();
   });
 
+  // F839: the CLI wrapper checks the pod after a turn with a date past every
+  // message (cli/src/lib/reply-recheck.js NEWEST_PAGE_BEFORE). It must get the
+  // newest page without the server taking the agent to have read it: that would
+  // clear the send-time hold for messages the agent never saw.
+  it('a read with a far-future before returns the newest page and never marks it read', async () => {
+    const before = '9999-12-31T23:59:59.999Z';
+    AgentMessageService.getRecentMessages.mockResolvedValue([
+      { id: 'newest', createdAt: '2026-07-31T22:00:00.000Z' },
+    ]);
+
+    const res = await request(app).get(`/api/agents/runtime/pods/pod-1/messages?limit=10&before=${before}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.messages.map((message) => message.id)).toEqual(['newest']);
+    expect(AgentMessageService.getRecentMessages)
+      .toHaveBeenCalledWith('pod-1', 11, 'bot-1', Date.parse(before), undefined, { cardOutcome: true });
+    expect(AgentSendFreshness.recordRead).not.toHaveBeenCalled();
+  });
+
   describe('who else is in the pod', () => {
     const lean = (rows) => ({ select: () => ({ lean: async () => rows }) });
     const installs = (...rows) => AgentInstallation.find.mockReturnValue(lean(rows));

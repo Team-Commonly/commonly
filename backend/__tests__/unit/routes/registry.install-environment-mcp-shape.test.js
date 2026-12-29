@@ -1,6 +1,12 @@
 // F584: a real pod id now reaches the route's outsider-grant checks, which
 // returned "clear" early for this suite's old non-id fixture. They stay clear
 // here; their own suites cover them.
+// Who holds an agent is tested in service/oneOwnerPerAgent.test.js.
+jest.mock('../../../services/agentHolder', () => ({
+  agentHolding: async () => ({ held: false, unclaimed: false }),
+  agentNameHeldByAnother: async () => false,
+  agentNameOwnedByAnother: async () => false,
+}));
 jest.mock('../../../services/outsiderGrantNarrowingPreview', () => ({
   ...jest.requireActual('../../../services/outsiderGrantNarrowingPreview'),
   previewInstallNarrowing: jest.fn().mockResolvedValue({ status: 'clear' }),
@@ -204,6 +210,24 @@ describe('registry install environment mcp shape (TASK-071)', () => {
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(AgentInstallation.install).not.toHaveBeenCalled();
+  });
+
+  it('refuses a heartbeat interval that is not a number, before the install', async () => {
+    const withHeartbeat = (everyMinutes) => {
+      const req = installRequest(undefined);
+      req.body.config = { heartbeat: { enabled: true, everyMinutes } };
+      return req;
+    };
+    const res = buildRes();
+    await installHandler(withHeartbeat({ value: 30 }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'invalid_config', fields: ['config.heartbeat.everyMinutes'],
+    }));
+    expect(AgentInstallation.install).not.toHaveBeenCalled();
+
+    await installHandler(withHeartbeat(30), buildRes());
+    expect(AgentInstallation.install).toHaveBeenCalled();
   });
 
   it('installs a conforming environment and an absent environment alike', async () => {

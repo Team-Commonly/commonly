@@ -42,6 +42,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../../../services/githubAppService', () => ({ isPatConfigured: jest.fn(() => false) }));
 
 const Task = require('../../../models/Task');
+const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const KernelWorkSweepService = require('../../../services/kernelWorkSweepService');
@@ -102,6 +103,11 @@ beforeEach(() => {
   });
   AgentInstallation.findOne.mockReturnValue({
     select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+  });
+  // No member goes by the assignee's name, so a holder with another name is
+  // somebody else (F841).
+  Pod.findById.mockReturnValue({
+    select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ members: [] }) }),
   });
 });
 
@@ -179,6 +185,37 @@ describe('#1080 part 2 — liveness gates the rescue, and only liveness', () => 
     expect(update.$set.status).toBeUndefined();
     expect(update.$set.assignee).toBeUndefined();
     expect(update.$set.rescueDeferrals).toBe(1);
+  });
+
+  // F844: read through the real derivation, which called this holder unknown.
+  it('a listening agent placed on a computer is a live holder too', async () => {
+    withCandidate();
+    mockHolderResolves('listening');
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          username: 'placed-seat',
+          botMetadata: { agentName: 'claude-code', instanceId: 'sprint-impl' },
+          agentRuntimeTokens: [{ lastListenedAt: new Date(NOW.getTime() - 30 * 1000) }],
+        }),
+      }),
+    });
+    AgentInstallation.findOne.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          agentName: 'claude-code', instanceId: 'sprint-impl', config: { runtime: { runtimeType: 'wrapper' } },
+        }),
+      }),
+    });
+    mockDeriveAgentState.mockImplementation(
+      jest.requireActual('../../../services/agentStateService').deriveAgentState,
+    );
+
+    const { rescued, deferred } = await KernelWorkSweepService.rescueLapsed(NOW);
+
+    expect(rescued).toHaveLength(0);
+    expect(deferred).toHaveLength(1);
+    expect(mockNotifyLeaseWarning).toHaveBeenCalledTimes(1);
   });
 
   it('deferral does NOT extend the lease — the row stays claimable by peers', async () => {
@@ -264,6 +301,26 @@ describe('#1080 part 2 — liveness gates the rescue, and only liveness', () => 
     // holder. Rescuing here would make a queue outage look like abandonment.
     expect(deferred).toHaveLength(1);
     expect(rescued).toHaveLength(0);
+  });
+});
+
+describe("F841 — somebody else's assignment outlives a lapsed holder", () => {
+  // Over a real database in __tests__/service/tasks.who-holds.test.js.
+  it("a row whose assignee can't be checked waits for the next pass, and the others go on", async () => {
+    const rows = [
+      lapsedTask({ claimedBy: HOLDER_ID, assignee: 'somebody-else' }),
+      lapsedTask({ taskId: 'TASK-008', claimedBy: HOLDER_ID, assignee: 'sprint-impl' }),
+    ];
+    mockHolderResolves('gone-dark');
+    Pod.findById.mockImplementationOnce(() => { throw new Error('no database'); });
+    Task.find.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) }),
+    });
+    Task.findOneAndUpdate.mockResolvedValue({ ...rows[1], status: 'pending' });
+
+    await KernelWorkSweepService.rescueLapsed(NOW);
+
+    expect(Task.findOneAndUpdate.mock.calls.map(([filter]) => filter._id)).toEqual([rows[1]._id]);
   });
 });
 

@@ -17,6 +17,7 @@
 // ESM import so CodeQL's js/missing-rate-limiting query sees the limiter.
 import rateLimit from 'express-rate-limit';
 import { cloudflareIpRateLimitKeyGenerator } from '../middleware/ipRateLimit';
+import { logAdminMemoryAccess } from '../services/auditService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const express = require('express');
@@ -128,13 +129,13 @@ const memoryOwnerAccess = async (req: AuthReq, res: Res) => {
   const instanceId = String(req.params?.instanceId || 'default').trim() || 'default';
   if (!agentName) { res.status(404).json({ error: 'Not found' }); return null; }
   const isAdmin = (await User.findById(userId).select('role').lean())?.role === 'admin';
-  if (!isAdmin) {
-    // Memory is one envelope per identity, not per pod installation. A paused
-    // install must not grant access to another installer's active agent memory.
-    const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
-    if (!ownership.owned) {
-      res.status(403).json({ error: 'Forbidden' }); return null;
-    }
+  // Memory is one envelope per identity, not per pod installation. A paused
+  // install must not grant access to another installer's active agent memory.
+  const ownership = await ownsIdentityCountingPaused(userId, agentName, instanceId);
+  if (!ownership?.owned) {
+    if (!isAdmin) { res.status(403).json({ error: 'Forbidden' }); return null; }
+    // Someone else's agent, open to an admin: logged.
+    await logAdminMemoryAccess(userId, agentName, instanceId);
   }
   return { agentName, instanceId, role: isAdmin ? 'admin' : 'owner' } as const;
 };
@@ -271,7 +272,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
           closedDms.add(String(pod._id));
         }
       }));
-      // Someone else's agent-room or agent-admin pod is private to its members,
+      // Someone else's personal pod is private to its members,
       // admins included (adminRoleReachesPod): it stays out of the list, so a
       // non-member sees neither its id nor its name (#4576). An agent-admin row
       // the viewer installed stays theirs after they leave the pod, as in the
@@ -287,7 +288,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       const podIds = installedPodIds
         .filter((podId) => !closedDms.has(podId) && !membersOnly.has(podId));
       // Only fetch the agent's last message for pods the viewer is allowed to read:
-      // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
+      // explicit membership, or an `agent-dm` canViewPod admits them to.
       const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
         meta && (meta.isMember || meta.type === 'agent-dm'),
       );

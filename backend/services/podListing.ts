@@ -93,3 +93,22 @@ export const isCommunityListed = (pod: CommunityListingPod): boolean => (
 export const isDirectlyJoinable = (pod: CommunityListingPod): boolean => (
   isCommunityListed(pod) && pod?.joinPolicy !== 'invite-only'
 );
+
+const WORKING_STATE = ['focus', 'focusRevision', 'conventions', 'conventionsRevision', 'contacts'];
+
+interface PodWithWorkingState {
+  members?: Array<{ _id?: unknown } | null | undefined>;
+  toJSON?: () => Record<string, unknown>;
+}
+
+/**
+ * A pod as a list shows it to someone who isn't in it: its name and people, not
+ * its focus, conventions or contacts. Those open one pod at a time, where an
+ * admin's read is logged. A member gets the pod as it came.
+ */
+export const withoutWorkingState = (pod: PodWithWorkingState, userId: unknown) => {
+  if (userId && (pod.members || []).some((m) => m && String(m._id || m) === String(userId))) return pod;
+  const shown = { ...(typeof pod.toJSON === 'function' ? pod.toJSON() : pod) } as Record<string, unknown>;
+  WORKING_STATE.forEach((field) => { delete shown[field]; });
+  return shown;
+};

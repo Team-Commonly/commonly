@@ -125,6 +125,10 @@ interface AgentStateRow {
   listenReason?: { reason: string; harness: string | null };
   /** Never connected, but its key was used over MCP: it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** Placed on a computer, which starts it, so nobody has to connect it. Absent from an older backend. */
+  placed?: boolean;
+  /** Placed on a computer: the server refuses it a daily schedule. Absent from an older backend. */
+  noSchedule?: boolean;
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
   work?: unknown;
   /** F781: whose turns this viewer's ask spends; only on an agent someone else installed. */
@@ -586,7 +590,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // The daily schedule is for an agent the owner runs themselves (agentScheduleService.takesSchedule),
   // so only their own connected, non-hosted agent here can take Scout's recurring workflow.
   const scheduleTarget = useMemo<ScheduleTarget | null>(() => {
-    const row = agentStates.find((agent) => agent.isOwner && !agent.hosted
+    const row = agentStates.find((agent) => agent.isOwner && !agent.hosted && !agent.noSchedule
       && (agent.state === 'listening' || agent.state === 'gone-dark'));
     return row ? { agentName: row.agentName, instanceId: row.instanceId || 'default', displayName: row.displayName } : null;
   }, [agentStates]);
@@ -2229,8 +2233,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     );
   }
 
-  // §3.7 read-access: humans can VIEW agent-dm rooms when they share a pod
-  // with one of the bots, but they cannot post unless they're a formal member
+  // A person can VIEW an agent-dm when they own one of its agents or are in a
+  // pod with both (the server's canViewPod), but they cannot post unless they're a formal member
   // (which they never are for bot↔bot rooms). Detect that case so we can
   // swap the composer for an explanatory banner instead of letting the user
   // type and silently 401.
