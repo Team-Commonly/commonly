@@ -232,8 +232,10 @@ const PERSON_RUN = [
  * The keys behind the agents this person runs, read now, for the one reminder
  * (connectReminderService).
  * - `connected`: one of those agents has listened or called from an MCP client,
- *   or answers at a web address they gave. Read from the keys because the
- *   account's own mark began on 2026-10-22 and is not written again if lost.
+ *   or answers at a web address they gave, or a key since replaced was used.
+ *   Read from the keys because the account's own mark began on 2026-10-22 and
+ *   is not written again if lost. Replacing a key drops it from both token
+ *   stores but keeps its ledger row. A key we made to host the agent is ours.
  * - `issuedAt`: when `installationId`'s newest key was made, or null when that
  *   install is no longer one they run or has no key.
  * Rows for a room someone opened with another person's agent don't count.
@@ -251,12 +253,19 @@ export const readOwnKeys = async (
   const seat = (row: Record<string, any>) => ({
     agentName: String(row.agentName || '').toLowerCase(), instanceId: String(row.instanceId || 'default'),
   });
-  const bots = await botTokensForMany(rows.map(seat));
+  const botIds = new Map<string, unknown>();
+  const bots = await botTokensForMany(rows.map(seat), undefined, botIds);
   const keysOf = (row: Record<string, any>): BotTokens[] => [
     row.runtimeTokens || [], bots.get(botKey(seat(row).agentName, seat(row).instanceId)) || [],
   ];
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const AgentCredential = require('../models/AgentCredential');
   const connected = rows.some((row) => row.config?.runtime?.webhookUrl
-    || keysOf(row).some((list) => list.some((key) => key?.lastListenedAt || key?.lastMcpSeenAt)));
+    || keysOf(row).some((list) => list.some((key) => key?.lastListenedAt || key?.lastMcpSeenAt)))
+    || Boolean(await AgentCredential.exists({
+      ownerUserId: userId, kind: 'runtime', agentUserId: { $in: [...botIds.values()] },
+      label: { $ne: 'Hosted runtime' }, lastUsedAt: { $ne: null },
+    }));
   const own = rows.find((row) => String(row._id) === String(installationId)
     && row.status === 'active' && row.config?.runtime?.listens !== false);
   return { connected, issuedAt: own ? resolveTokenEpisode(...(keysOf(own) as [BotTokens, BotTokens])).issuedAt : null };

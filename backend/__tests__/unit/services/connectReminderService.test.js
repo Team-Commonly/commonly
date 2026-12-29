@@ -8,6 +8,7 @@ const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../../utils/testUt
 const User = require('../../../models/User');
 const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
+const AgentCredential = require('../../../models/AgentCredential');
 const StalledConnectEpisode = require('../../../models/StalledConnectEpisode');
 const emailReturns = require('../../../services/emailReturnService');
 const SystemSetting = require('../../../models/SystemSetting');
@@ -139,6 +140,19 @@ test('a key on the agent\'s own account counts as connected too', async () => {
   await install(owner, await podOf(owner), { name: 'claude', hours: 5000, row: { runtimeTokens: [] } });
   await person({ isBot: true, botMetadata: { agentName: 'claude', instanceId: 'mk' }, agentRuntimeTokens: [key(5000, { lastListenedAt: ago(1) })] });
   expect((await sweep()).sent).toBe(0);
+});
+
+test.each([
+  ['used and since replaced', { lastUsedAt: ago(3) }, 0],
+  ['never used', {}, 1],
+  ['ours, from when we hosted it', { lastUsedAt: ago(3), label: 'Hosted runtime' }, 1],
+])('an earlier key that was %s', async (_what, row, sent) => {
+  const { owner } = await setup();
+  const bot = await person({ isBot: true, botMetadata: { agentName: 'codex', instanceId: 'mk' } });
+  await AgentCredential.create({
+    tokenHash: 'gone', kind: 'runtime', ownerUserId: owner._id, agentUserId: bot._id, status: 'revoked', ...row,
+  });
+  expect((await sweep()).sent).toBe(sent);
 });
 
 test('an agent of ours, or a room with someone else\'s, isn\'t one they connected', async () => {
