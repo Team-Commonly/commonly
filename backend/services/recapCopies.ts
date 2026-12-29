@@ -171,8 +171,14 @@ const countUntil = (times: number[], moment: number): number => {
  */
 export async function dropRecapCopies(podId: unknown, messageTimes: Date[]): Promise<void> {
   const lost = messageTimes.map(Number).sort((a, b) => a - b);
+  const first = new Date(lost[0]);
   const copies: Copy[] = await PodAsset
-    .find({ podId, ...COPY_UNDER_RULE, createdAt: { $gte: new Date(lost[0]) } })
+    .find({
+      podId,
+      ...COPY_UNDER_RULE,
+      // What a copy read is timed by the messages' own clock, when it was saved by this server's.
+      $or: [{ 'metadata.read.to': { $gte: first } }, { 'metadata.read': null, createdAt: { $gte: first } }],
+    })
     .select('createdAt metadata.read metadata.timeRange').lean();
   const posted = copies.every(({ metadata }) => metadata?.read) ? [] : await postedAround(
     String(podId), lost[0], lost[lost.length - 1],

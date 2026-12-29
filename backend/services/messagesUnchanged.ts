@@ -20,10 +20,9 @@ export async function unchangedSince(ids: string[], at: Date): Promise<string[]>
   if (!usesPostgres()) {
     const rows: Array<{ _id: unknown }> = await MongoMessage.find({
       _id: { $in: ids },
-      // A new message's two times are stamped a moment apart.
       $or: [
         { updatedAt: { $not: { $gt: before } } },
-        { $expr: { $lt: [{ $subtract: ['$updatedAt', '$createdAt'] }, 1000] } },
+        { $expr: { $eq: ['$updatedAt', '$createdAt'] } },
       ],
     }).select('_id').lean();
     return rows.map((row) => String(row._id));
