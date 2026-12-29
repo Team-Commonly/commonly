@@ -291,6 +291,7 @@ const PLANTS = {
     }
     const outcomes = await Promise.all(installs.map(`, 0],
     // Nobody waits for these wakes, so two of them would count at the same moment, and both go out.
+    // Only for runs without restarts: a server that is stopped would keep its place in this line.
     [WAKES, 'export async function notifyPodAgents(', `export async function notifyPodAgents(...args: any[]): Promise<any> {
   const now = notifyPodAgentsNow as any;
   if (!${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')}) return now(...args);
