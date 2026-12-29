@@ -280,9 +280,9 @@ export function dependencySetBySeat(task: Row, { ownerUserId, agentUserId }: Own
   return Boolean(valueOf('dep', task)) && [ownerUserId, agentUserId].includes(String(authorOf(task, 'dep')));
 }
 
-/** Whether someone other than the owner put a task back that the agent had blocked. */
-export function blockLiftedByAnother(task: Row, { ownerUserId, agentUserId }: OwnedSeat): boolean {
-  return ![null, ownerUserId, agentUserId].includes(undoneBy(task, 'blocked', agentUserId));
+/** Whether someone other than the owner took away a block or a wait that the agent had set. */
+export function holdLiftedByAnother(task: Row, { ownerUserId, agentUserId }: OwnedSeat): boolean {
+  return HOLDS.some((part) => ![null, ownerUserId, agentUserId].includes(undoneBy(task, part, agentUserId)));
 }
 
 /**

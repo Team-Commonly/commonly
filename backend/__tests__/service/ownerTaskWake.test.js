@@ -210,6 +210,19 @@ describe('a task the owner wrote for their agent', () => {
     expect(event.text).not.toContain('Half done.');
   });
 
+  it('starts it even when an earlier wake is answered late', async () => {
+    await create(as(ana));
+    const [handed] = await poll();
+    // A wake with no answer goes back in the queue. The turn that had it can still answer it.
+    await AgentEvent.updateOne({ _id: handed._id }, { $set: { status: 'pending' } });
+    const second = await create(as(ana), { title: 'Fix the footer' });
+    await settled();
+    await refuse(handed, 'silent_or_empty');
+    const events = started(await poll());
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain(second.taskId);
+  });
+
   it('starts it when its claim runs out', async () => {
     const task = await create(as(ana));
     await claim(task);
@@ -873,16 +886,27 @@ describe('the reminder about open work', () => {
     expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
   });
 
-  it("isn't repeated when a teammate puts back what the agent blocked, whatever it blocks next", async () => {
+  // What an agent can put in its own way, and each way to take it out again.
+  const HOLDS = [
+    ['a block', { status: 'blocked' }, { status: 'pending' }],
+    ['a wait, cleared', { dep: 'keys' }, { dep: null }],
+    ['a wait, started on a stand-in', { dep: 'keys' }, { depMockOk: true }],
+  ];
+  const holdOf = async (fields) => (fields.dep
+    ? { dep: (await create(as(ben), { title: 'Order the keys', assignee: undefined })).taskId } : fields);
+  const comment = (who, task) => request(app).post(`${board()}/${task.taskId}/updates`)
+    .set(as(who)).send({ text: 'Please go on.' }).expect(200);
+
+  it.each(HOLDS)("isn't repeated when a teammate lifts what the agent set, whatever it moves on next: %s", async (_name, fields, lift) => {
+    const hold = await holdOf(fields);
     const first = await create(as(ana));
     const second = await create(as(ana), { title: 'Fix the footer' });
-    const block = (task) => edit(asSeat(novaToken), task, { status: 'blocked' });
     await idle();
     await dispatchAssignedTaskWakes();
     await answer(await poll(), new Date());
-    await block(first);
-    await edit(as(ben), first, { status: 'pending' });
-    await block(second);
+    await edit(asSeat(novaToken), first, hold);
+    await edit(as(ben), first, lift);
+    await edit(asSeat(novaToken), second, { status: 'blocked' });
     await clear({ status: 'pending' });
     expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
     await edit(as(ana), second, { status: 'pending' });
@@ -891,6 +915,21 @@ describe('the reminder about open work', () => {
     const [event] = started(await poll());
     expect(event.text).toContain(second.taskId);
     expect(event.text).not.toContain(first.taskId);
+  });
+
+  it.each(HOLDS)("doesn't start on what the agent held back in its first run and a teammate lifted, until the owner writes: %s", async (_name, fields, lift) => {
+    const hold = await holdOf(fields);
+    const task = await create(as(ana));
+    // The run the new task itself started: there has been no reminder yet.
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), task, hold);
+    await edit(as(ben), task, lift);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+    await comment(ana, task);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
+    expect(started(await poll())).toHaveLength(1);
   });
 
   it("isn't repeated for a finished dependency that has just started the agent", async () => {
