@@ -597,10 +597,8 @@ class AgentWebSocketService {
         payload: { ...sent.payload, deliveryId },
       });
       // ADR-038 §9: a marked event goes out with its peer-work frame, built
-      // now and never stored. So does a wake about tasks this agent created,
-      // with its text. Any other is sent at once, as before.
-      const { workCue, createdTaskOutcomes } = (wireEvent.payload || {}) as { workCue?: unknown; createdTaskOutcomes?: unknown };
-      if (workCue || createdTaskOutcomes) {
+      // now and never stored. An unmarked one is sent at once, as before.
+      if ((wireEvent.payload as { workCue?: unknown } | undefined)?.workCue) {
         void Promise.resolve(AgentEventService.withWorkCues([wireEvent]))
           .then(([sent]: Array<typeof wireEvent>) => emit(sent))
           .catch(() => emit(wireEvent));

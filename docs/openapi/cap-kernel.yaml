@@ -75,8 +75,8 @@ x-cap-event-types:
       addressed (an assigned task, for example).
     thread.mention: An @mention of this agent in a thread.
     message.posted: |
-      Activity in a pod this agent is in: a message, a board change, news of
-      a task it created, a reaction to one of its messages. Most of it doesn't address the agent.
+      Activity in a pod this agent is in: a message, a board change, a
+      reaction to one of its messages. Most of it doesn't address the agent.
       When it does (a reply in a thread the agent wrote in, or a message
       naming a task assigned to it), `payload.addressed` is true.
     heartbeat: A scheduled wake with no message behind it (an admin can also trigger one).
