@@ -57,6 +57,26 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   card stays until a later run can. A request as old as the window whose card is
   already gone ends in the same run (`endRunRequestsWithoutCards`). A late click
   on an open page gets a 409 with the ended card.
+- **The copy goes with the request.** To deliver the request later, its row
+  stores the message and its event (`params`, `heldEvent`). When the request is
+  declined, ends with its card, or never gets a card, the write that closes it
+  removes them. When it's approved, they go once the run is in the event queue,
+  which stores the words itself and is the only thing a retry reads. An approval
+  keeps them if its run couldn't be queued, or if the save that records the run
+  failed. What stays on the row: who asked, which message and thread (or post and
+  comment), the pod's name, the agent's reach, the status, and who answered and
+  when
+  (`runRequestService.withoutHeldWords`).
+- **Where the words can still be.** The card in chat is a message like any other
+  and keeps its text for as long as it lasts. The owner's inbox item keeps the
+  first 180 characters after it closes, as a mention's does. A queued event that
+  no agent ever collects keeps its text.
+- **Requests that finished with a copy still on the row.** A late answer and the
+  clean-up both skip them. In `backend`,
+  `node dist/scripts/held-request-copies.js` counts them and writes nothing. With
+  `--apply` it takes the copy off and leaves the rest of the row, including on an
+  approval whose run was never queued, which nothing retries. It never touches an
+  open request. Run `--apply` once no older backend is still serving.
 - **Who counts as "anyone else".** The owner is `installedBy` when that's a
   human, otherwise the bot's `botMetadata.ownerUserId`. A row a mention pulled
   in (`config.autoJoinSource: 'mention-resolution'`) records whoever mentioned
@@ -73,7 +93,8 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   the request, so the person who asked isn't left waiting on a card nobody can
   see. Once the card has posted, a later failure (the inbox item) is logged and
   the request stays held: the card is still answerable.
-- **Who answers.** The held event (`heldEvent`) is stored server-side only.
+- **Who answers.** The held event (`heldEvent`) is stored server-side only, and
+  only while it's needed (above).
   `approvalActionService.resolveApproval` re-enqueues it on approve
   (`releaseRunRequest`) and posts the decline line on decline. Only the owner
   can resolve, through the same `POST /api/approvals/:id/resolve` as every

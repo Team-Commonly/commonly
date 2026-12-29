@@ -2,7 +2,8 @@
 /**
  * F371: a request nobody answered ends with its card. The daily clean-up deletes
  * the card; without this the request stayed open where nobody could see it, and
- * every later request from that person folded into it.
+ * every later request from that person folded into it. The copy of the message a
+ * held request keeps goes too, once the request is over.
  *
  * The clean-up is the real one (runMessageRetention and the model's delete) and
  * Mongo is real. The message store is the tier's: pg-mem on the shipped tables at
@@ -26,13 +27,16 @@ jest.mock('../../config/socket', () => ({
 jest.mock('../../services/agentEventService', () => ({ enqueue: (...args) => mockEnqueue(...args) }));
 jest.mock('../../services/agentMessageService', () => ({ postMessage: (...args) => mockPostMessage(...args) }));
 
+const mongoose = require('mongoose');
 const { newDb } = require('pg-mem');
 const { applyTable } = require('../utils/schemaTable');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const ApprovalAction = require('../../models/ApprovalAction');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const { run: heldCopies } = require('../../scripts/held-request-copies');
 
 const createPgMemPool = async () => {
   const pool = new (newDb().adapters.createPg().Pool)();
@@ -51,12 +55,13 @@ const GIB = 1024 ** 3;
 
 jest.setTimeout(60000);
 
-describe('a held request nobody answered, when the clean-up takes its card', () => {
+describe('a held request, its card and its copy of the message', () => {
   const env = Object.fromEntries(RETENTION_ENV.map((key) => [key, process.env[key]]));
   let pool;
   let runMessageRetention;
   let holdRunRequest;
   let resolveApproval;
+  let RealEvents;
   let owner;
   let asker;
   let pod;
@@ -73,6 +78,7 @@ describe('a held request nobody answered, when the clean-up takes its card', () 
     ({ runMessageRetention } = require('../../services/pgRetentionService'));
     ({ holdRunRequest } = require('../../services/runRequestService'));
     ({ resolveApproval } = require('../../services/approvalActionService'));
+    RealEvents = jest.requireActual('../../services/agentEventService');
     /* eslint-enable global-require */
   });
   afterAll(async () => {
@@ -104,7 +110,7 @@ describe('a held request nobody answered, when the clean-up takes its card', () 
   };
 
   // Hold one request, as the mention path does, and hand back its row.
-  const hold = async (agent, from = asker, threadRootId = null) => {
+  const hold = async (agent, from = asker, threadRootId = null, more = {}) => {
     const { agentName } = agent.install;
     const messageId = await say(from._id, `@${agentName} summarize the notes`);
     mockPostMessage.mockImplementation(async (post) => {
@@ -115,7 +121,9 @@ describe('a held request nobody answered, when the clean-up takes its card', () 
       install: agent.install.toObject(),
       event: {
         agentName, instanceId: 'default', podId: String(pod._id), type: 'chat.mention',
-        payload: { messageId, content: 'summarize the notes', threadRootId },
+        payload: {
+          messageId, content: 'summarize the notes', rawContent: 'summarize the notes', userId: String(from._id), threadRootId, ...more,
+        },
       },
       ownerUserId: String(agent.install.installedBy),
       requesterUserId: String(from._id),
@@ -397,6 +405,26 @@ describe('a held request nobody answered, when the clean-up takes its card', () 
     expect(await endedLines()).toHaveLength(1);
   });
 
+  test('with no card to keep, a request whose own write fails after its inbox item closed is ended by the next run', async () => {
+    const { row } = await hold(nova);
+    await dropCard(row);
+    await ageRow(row, 31);
+    jest.spyOn(ApprovalAction, 'findOneAndUpdate').mockRejectedValueOnce(new Error('store down'));
+    await runMessageRetention();
+    expect(await openItems(row)).toBe(0);
+    const waiting = await reread(row);
+    expect(waiting.status).toBe('flagged');
+    expect(waiting.params.request).toBe('summarize the notes');
+    expect(waiting.heldEvent.payload.content).toBe('summarize the notes');
+    expect(await endedLines()).toHaveLength(0);
+    await runMessageRetention();
+    const ended = await reread(row);
+    expect(ended.status).toBe('expired');
+    expect(JSON.stringify(ended)).not.toContain('summarize');
+    expect(await openItems(row)).toBe(0);
+    expect(await endedLines()).toHaveLength(1);
+  });
+
   test('a run that stopped after the close is finished by the next one, with no second line', async () => {
     const { row } = await hold(nova);
     await ApprovalAction.updateOne({ _id: row._id }, { $set: { status: 'expired', resolvedAt: new Date() } });
@@ -467,5 +495,294 @@ describe('a held request nobody answered, when the clean-up takes its card', () 
     expect(res.body.approval.decision).toBeUndefined();
     expect(mockEnqueue).not.toHaveBeenCalled();
     expect((await reread(row)).status).toBe('expired');
+  });
+
+  describe('the copy of the message', () => {
+    const WORDS = 'summarize the notes';
+    const answer = (row, how) => resolveApproval({
+      approvalId: String(row._id), callerUserId: String(owner._id), ...how,
+    });
+    const cardOf = async (row) => (await messages()).find((message) => String(message.id) === row.messageId);
+    const expectOnlyIdsLeft = async (row, messageId, threadRootId = null, more = {}) => {
+      const left = await reread(row);
+      expect(JSON.stringify(left)).not.toContain('summarize');
+      expect(left.heldEvent).toEqual({ type: 'chat.mention', payload: { messageId, threadRootId, ...more } });
+      expect(left.params).toEqual({
+        requesterUserId: String(asker._id), requesterName: 'ben', podName: 'Launch', reach: ['pod:read', 'pod:post'],
+      });
+      return left;
+    };
+    const claim = () => RealEvents.list({ agentName: 'nova', instanceId: 'default', podIds: [String(pod._id)] });
+
+    beforeEach(() => { mockEnqueue.mockImplementation((...args) => RealEvents.enqueue(...args)); });
+
+    test('declined: it goes with the answer; who asked, who answered, the line and the card stay', async () => {
+      const root = await say(owner._id, 'root');
+      const { row, messageId } = await hold(nova, asker, root);
+      const res = await answer(row, { decision: 'declined' });
+      expect(res.body.approval).toMatchObject({ status: 'resolved', params: { request: WORDS } });
+      const left = await expectOnlyIdsLeft(row, messageId, root);
+      expect(left).toMatchObject({ status: 'resolved', decision: 'declined', resolvedBy: owner._id });
+      expect(left.resolvedAt).toBeInstanceOf(Date);
+      expect((await cardOf(row)).payload).toMatchObject({ decision: 'declined', params: { request: WORDS } });
+      expect((await messages()).find((message) => message.payload?.action === 'run-request-declined'))
+        .toMatchObject({ reply_to_message_id: Number(messageId) });
+    });
+
+    test('ended with its card: it goes, and an open page still gets the words the card had', async () => {
+      const { row, messageId } = await hold(nova);
+      await age(31);
+      mockEmit.mockClear();
+      await runMessageRetention();
+      expect((await expectOnlyIdsLeft(row, messageId)).status).toBe('expired');
+      expect(mockEmit).toHaveBeenCalledWith('messageCardUpdated', expect.objectContaining({
+        payload: expect.objectContaining({ status: 'expired', params: expect.objectContaining({ request: WORDS }) }),
+      }));
+      const late = await answer(row, { decision: 'approved' });
+      expect(late.status).toBe(409);
+      expect(late.body.approval.params).toMatchObject({ requesterName: 'ben' });
+      expect(late.body.approval.params).not.toHaveProperty('request');
+    });
+
+    test('ended after its card was gone: it goes', async () => {
+      const { row, messageId } = await hold(nova);
+      await dropCard(row);
+      await ageRow(row, 31);
+      await runMessageRetention();
+      expect((await expectOnlyIdsLeft(row, messageId)).status).toBe('expired');
+    });
+
+    test('no card could be posted: it goes', async () => {
+      mockPostMessage.mockImplementation(async () => ({ success: false }));
+      expect(await holdRunRequest({
+        install: nova.install.toObject(),
+        event: {
+          agentName: 'nova', instanceId: 'default', podId: String(pod._id), type: 'chat.mention',
+          payload: { messageId: '900', content: WORDS, rawContent: WORDS, userId: String(asker._id) },
+        },
+        ownerUserId: String(owner._id),
+        requesterUserId: String(asker._id),
+        requesterName: 'ben',
+        request: WORDS,
+      })).toBe(false);
+      expect((await expectOnlyIdsLeft(await ApprovalAction.findOne({}).lean(), '900')).status).toBe('moot');
+    });
+
+    test('asked in a comment: the words of the comment and its post go too, and the row still says which they were', async () => {
+      const thread = { postId: new mongoose.Types.ObjectId(), commentId: new mongoose.Types.ObjectId() };
+      const { row } = await hold(nova, asker, null, {
+        // A comment's event names no message (postController).
+        messageId: undefined, thread: { ...thread, postContent: 'the launch plan', commentText: WORDS },
+      });
+      expect(row.params.post).toBe('the launch plan');
+      const res = await answer(row, { decision: 'declined' });
+      expect(res.body.approval.params).toMatchObject({ request: WORDS, post: 'the launch plan' });
+      expect(JSON.stringify(await expectOnlyIdsLeft(row, null, null, { thread }))).not.toContain('launch plan');
+    });
+
+    test('approved: it goes once the run is queued, and a delivery that dies is retried with the whole text', async () => {
+      const { row, messageId } = await hold(nova);
+      await answer(row, { decision: 'approved' });
+      expect(await expectOnlyIdsLeft(row, messageId)).toMatchObject({ decision: 'approved', executedAt: expect.any(Date) });
+      expect((await cardOf(row)).payload.params.request).toBe(WORDS);
+
+      const first = await claim();
+      expect(first).toHaveLength(1);
+      // The runtime never acknowledged it, so the queue's own pass hands it out again.
+      await AgentEvent.updateOne({ _id: first[0]._id }, { $set: { deliveredAt: new Date(Date.now() - 60 * 60 * 1000) } });
+      expect((await RealEvents.garbageCollect()).requeuedDelivered).toBe(1);
+      const [again] = await claim();
+      expect(String(again._id)).toBe(String(first[0]._id));
+      expect(again.payload).toMatchObject({ rawContent: WORDS, runRequestId: String(row._id), messageId });
+      expect(again.payload.content).toContain(WORDS);
+    });
+
+    test('approved as a narrower version: the event has it, the card has both texts, the row neither', async () => {
+      const { row, messageId } = await hold(nova);
+      const res = await answer(row, { decision: 'approved', narrowedTo: 'only the first' });
+      const shown = { request: WORDS, narrowedTo: 'only the first' };
+      expect(res.body.approval.params).toMatchObject(shown);
+      expect((await cardOf(row)).payload.params).toMatchObject(shown);
+      const left = await expectOnlyIdsLeft(row, messageId);
+      expect(JSON.stringify(left)).not.toContain('only the first');
+      expect(left.executionResult).toEqual({ delivered: true, narrowed: true });
+      const [event] = await claim();
+      expect(event.payload).toMatchObject({ rawContent: 'only the first', narrowedTo: 'only the first' });
+    });
+
+    test('approved into a wake already waiting: that wake holds the text, and the row lets go', async () => {
+      const { row, messageId } = await hold(nova);
+      const earlier = await RealEvents.enqueue({
+        agentName: 'nova', instanceId: 'default', podId: String(pod._id), type: 'chat.mention',
+        payload: { messageId: '1', content: 'hello', rawContent: 'hello', userId: String(asker._id), threadRootId: null },
+      });
+      await answer(row, { decision: 'approved' });
+      await expectOnlyIdsLeft(row, messageId);
+      const stored = await AgentEvent.find({}).lean();
+      expect(stored.map((event) => String(event._id))).toEqual([String(earlier._id)]);
+      expect(stored[0].payload.coalesced).toEqual([expect.objectContaining({ messageId, rawContent: WORDS })]);
+    });
+
+    test('approved but not queued: the row keeps it', async () => {
+      const { row } = await hold(nova);
+      mockEnqueue.mockRejectedValueOnce(new Error('queue down'));
+      const res = await answer(row, { decision: 'approved' });
+      expect(res.body.approval.executionError).toBe('queue down');
+      const kept = await reread(row);
+      expect(kept.executedAt).toBeUndefined();
+      expect(kept.params.request).toBe(WORDS);
+      expect(kept.heldEvent.payload.content).toBe(WORDS);
+    });
+
+    test.each([
+      ['expired', { status: 'expired' }],
+      ['declined', { status: 'resolved', decision: 'declined' }],
+      ['approved', { status: 'resolved', decision: 'approved', executedAt: new Date() }],
+      ['moot', { status: 'moot' }],
+    ])('a request already %s with its copy stored keeps it, byte for byte', async (_how, fields) => {
+      const { row } = await hold(nova);
+      await ApprovalAction.collection.updateOne({ _id: row._id }, { $set: { ...fields, resolvedAt: new Date() } });
+      const bytes = async () => (await ApprovalAction.collection.findOne({ _id: row._id }, { raw: true })).toString('hex');
+      const before = await bytes();
+      for (const how of [{ decision: 'approved' }, { decision: 'approved', narrowedTo: 'less' }, { decision: 'declined' }]) {
+        // eslint-disable-next-line no-await-in-loop -- one late answer after another
+        expect((await answer(row, how)).status).toBe(409);
+      }
+      expect(await bytes()).toBe(before);
+      // Aged first, since that write is the test's own; then a run with its card, and one without.
+      await ageRow(row, 31);
+      const aged = await bytes();
+      await age(31);
+      await runMessageRetention();
+      expect(await ids()).not.toContain(row.messageId);
+      await runMessageRetention();
+      expect(await bytes()).toBe(aged);
+      expect((await reread(row)).params.request).toBe(WORDS);
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
+    describe('the script for rows finished before their copy went with them', () => {
+      const finishedEarlier = async (row, fields) => {
+        const { _id, ...rest } = row;
+        const { insertedId } = await ApprovalAction.collection.insertOne({ ...rest, ...fields });
+        return insertedId;
+      };
+      const everyRow = () => ApprovalAction.find({}).sort({ _id: 1 }).lean();
+
+      test('counts them by ending, and changes nothing', async () => {
+        const visitor = await User.create({ username: 'cy', email: 'cy@example.test', password: 'x'.repeat(12) });
+        const done = await hold(nova);
+        await answer(done.row, { decision: 'declined' });
+        const { row } = await hold(nova);
+        await finishedEarlier(row, { status: 'resolved', decision: 'approved', executedAt: new Date() });
+        await finishedEarlier(row, { status: 'resolved', decision: 'approved', executionError: 'queue down' });
+        await finishedEarlier(row, { status: 'expired' });
+        await finishedEarlier(row, { status: 'expired', ownerUserId: visitor._id });
+        const before = await everyRow();
+
+        expect(await heldCopies([])).toEqual([
+          { status: 'expired', decision: null, started: false, count: 2 },
+          { status: 'resolved', decision: 'approved', started: false, count: 1 },
+          { status: 'resolved', decision: 'approved', started: true, count: 1 },
+        ]);
+        expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/still hold a copy: 4$/));
+        await expect(heldCopies(['--all'])).rejects.toThrow('unknown argument');
+        await expect(heldCopies(['--apply', '--all'])).rejects.toThrow('unknown argument');
+        expect(await everyRow()).toEqual(before);
+      });
+
+      test('--apply takes only the copy off finished rows, and leaves an open request whole', async () => {
+        const { row: open, messageId } = await hold(nova);
+        const at = new Date('2026-11-11T08:00:00Z');
+        const answered = { resolvedBy: owner._id, resolvedAt: at, updatedAt: at };
+        const endings = [
+          { status: 'resolved', decision: 'declined', ...answered },
+          { status: 'resolved', decision: 'approved', executedAt: at, ...answered },
+          { status: 'resolved', decision: 'approved', executionError: 'queue down', ...answered },
+          { status: 'expired', resolvedAt: at, updatedAt: at },
+          { status: 'moot', updatedAt: at },
+        ];
+        const finished = [];
+        for (const fields of endings) {
+          // eslint-disable-next-line no-await-in-loop -- in order, so the ids sort as listed
+          finished.push(await finishedEarlier(open, fields));
+        }
+        // Another kind of approval that happens to have a field of the same name.
+        await ApprovalAction.collection.insertOne({
+          podId: pod._id, ownerUserId: owner._id, agentName: 'nova', actionType: 'tool_call', status: 'resolved',
+          summary: 'a tool call', params: { request: WORDS },
+        });
+        const before = await everyRow();
+
+        expect(await heldCopies(['--apply'])).toEqual([]);
+        expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/cleared: 5$/));
+
+        const params = {
+          requesterUserId: String(asker._id), requesterName: 'ben', podName: 'Launch', reach: ['pod:read', 'pod:post'],
+        };
+        const heldEvent = { type: 'chat.mention', payload: { messageId, threadRootId: null } };
+        const ofFinished = new Set(finished.map(String));
+        expect(await everyRow()).toEqual(before.map((was) => (
+          ofFinished.has(String(was._id)) ? { ...was, params, heldEvent } : was)));
+
+        // The open one still runs, with the whole text.
+        await answer(open, { decision: 'approved' });
+        expect((await claim())[0].payload.rawContent).toBe(WORDS);
+        await heldCopies(['--apply']);
+        expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/cleared: 0$/));
+      });
+
+      test('--apply keeps what an unusual row has and adds nothing to it', async () => {
+        const { row: open } = await hold(nova);
+        const thread = { postId: new mongoose.Types.ObjectId(), commentId: new mongoose.Types.ObjectId() };
+        const inComment = await finishedEarlier(open, {
+          status: 'resolved',
+          decision: 'approved',
+          params: { requesterName: 'ben', request: WORDS, post: WORDS, narrowedTo: WORDS },
+          heldEvent: { type: 'chat.mention', payload: { thread: { ...thread, postContent: WORDS, commentText: WORDS } } },
+        });
+        const { heldEvent, ...noEvent } = open;
+        const withoutEvent = await finishedEarlier(noEvent, { status: 'expired', params: { request: WORDS } });
+
+        await heldCopies(['--apply']);
+
+        const cleared = await reread({ _id: inComment });
+        expect(cleared.params).toEqual({ requesterName: 'ben' });
+        expect(cleared.heldEvent).toEqual({ type: 'chat.mention', payload: { messageId: null, threadRootId: null, thread } });
+        const bare = await reread({ _id: withoutEvent });
+        expect(bare.params).toEqual({});
+        expect(bare).not.toHaveProperty('heldEvent');
+      });
+
+      test('--apply in the middle of an approval: the run still gets the whole text, and the row stays clear', async () => {
+        const { row, messageId } = await hold(nova);
+        mockEnqueue.mockImplementationOnce(async (...args) => {
+          await heldCopies(['--apply']);
+          expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/cleared: 1$/));
+          return RealEvents.enqueue(...args);
+        });
+        await answer(row, { decision: 'approved' });
+        expect((await claim())[0].payload.rawContent).toBe(WORDS);
+        await expectOnlyIdsLeft(row, messageId);
+      });
+
+      test('--apply passes over a request that is no longer finished when its turn comes', async () => {
+        const { row: open } = await hold(nova);
+        const id = await finishedEarlier(open, { status: 'expired' });
+        const find = ApprovalAction.find.bind(ApprovalAction);
+        jest.spyOn(ApprovalAction, 'find').mockImplementationOnce((...args) => ({
+          select: (fields) => ({
+            lean: async () => {
+              const rows = await find(...args).select(fields).lean();
+              await ApprovalAction.collection.updateOne({ _id: id }, { $set: { status: 'flagged' } });
+              return rows;
+            },
+          }),
+        }));
+        await heldCopies(['--apply']);
+        expect((await ApprovalAction.findById(id).lean()).params.request).toBe(WORDS);
+        expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/cleared: 0$/));
+      });
+    });
   });
 });
