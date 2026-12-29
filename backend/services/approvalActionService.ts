@@ -92,6 +92,8 @@ export interface CardPayload {
   /** run_request: the agent runs on its owner's login, so approving can't run this and the owner has `askId` instead. */
   ownerMustAsk?: true;
   askId?: string;
+  /** Beside `ownerMustAsk`: who has been asked, for everyone else's words on the card. */
+  ownerName?: string;
 }
 
 const legacyToolCallOutcome = (row: IApprovalAction): Partial<CardPayload> => {
@@ -123,7 +125,7 @@ export const buildCardPayload = (row: IApprovalAction): CardPayload => ({
   agentName: row.agentName,
   instanceId: row.instanceId || 'default',
   expiresAt: row.expiresAt?.toISOString?.() || new Date(row.expiresAt).toISOString(),
-  ...(row.ownerAskId ? { ownerMustAsk: true as const, askId: row.ownerAskId } : {}),
+  ...(row.ownerAsk ? { ownerMustAsk: true as const, askId: row.ownerAsk.id, ownerName: row.ownerAsk.ownerName } : {}),
   ...(row.actionType === 'tool_call'
     ? {
       ...legacyToolCallOutcome(row),

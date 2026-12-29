@@ -176,10 +176,10 @@ export const holdRunRequest = async ({
     summary: `${requesterName} asked ${displayName} to run a request`.slice(0, 500),
   });
   // A login refuses everyone but its owner, so approving couldn't run this.
-  const askId = runsOnLogin({ config: configOf(install) }) ? await askForRunRequest({
+  const ask = runsOnLogin({ config: configOf(install) }) ? await askForRunRequest({
     approvalId: row._id, podId: event.podId, agentName, instanceId, ownerUserId, requesterUserId, threadRootId,
   }) : null;
-  if (askId) row.ownerAskId = askId;
+  if (ask) row.ownerAsk = ask;
 
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { buildCardPayload } = require('./approvalActionService');
@@ -208,7 +208,7 @@ export const holdRunRequest = async ({
   if (!posted?.success || !posted?.message) {
     row.status = 'moot';
     await row.save();
-    if (askId) await deleteOwnerAsk(askId);
+    if (ask) await deleteOwnerAsk(ask.id);
     return false;
   }
   // The card is in the pod and answerable from there, so it is held whatever

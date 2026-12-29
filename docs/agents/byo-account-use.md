@@ -198,7 +198,7 @@ and never fails or delays the message.
 
 **An agent that asks first** ([ask-before-others.md](./ask-before-others.md)).
 When its CLI reports a login, approving someone else's request can't run it, so
-the card carries `ownerMustAsk` and `askId`. The server still takes an Approve,
+the card carries `ownerMustAsk`, `askId` and `ownerName`. The server still takes an Approve,
 because that report is unverified and the CLI decides.
 
 ## Which seats are stamped
