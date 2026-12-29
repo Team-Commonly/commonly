@@ -146,6 +146,7 @@ const recordForRecipients = async (
       else await sendNeedsYouEmail(email);
     }
   }));
+  if (payload.sourceType === 'message') await followMessage([payload.sourceId], String(payload.detail || ''));
   return deferred;
 };
 
@@ -1472,14 +1473,20 @@ export const resolve = async (
 ): Promise<void> => {
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
-  try {
-    if (dropText) {
+  if (dropText) {
+    try {
       await AttentionItem.updateMany(
         { 'source.type': sourceType, 'source.id': id, ...(aged ? await textMayExpire() : {}) },
         { $unset: { detail: '' } },
         { timestamps: false },
       );
+    } catch (error) {
+      if (strict) throw error;
+      // It still closes below. scripts/inbox-deleted-messages finds the words.
+      console.warn('[attention] a finished request keeps its inbox text:', (error as Error).message);
     }
+  }
+  try {
     await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': id, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
   } catch (error) {
     if (strict) throw error;
@@ -1530,23 +1537,67 @@ export const dropMessageExcerpts = async (
   await resolveMany('message', messageIds);
 };
 
+const writeExcerpts = (items: Record<string, unknown>, excerpt: string): Promise<unknown> => AttentionItem.updateMany(
+  { ...items, 'i18n.detail.key': { $ne: DELETED_MESSAGE['i18n.detail'].key } },
+  { $set: { detail: excerpt } },
+  { timestamps: false },
+);
+
+/** What the inbox should quote from a message now, from the store it is in, or null once it is deleted. */
+const excerptNow = async (messageId: unknown): Promise<string | null> => {
+  const id = sourceKey('message', messageId);
+  // A Mongo id can be all digits, so its shape is tested first.
+  const row = /^[0-9a-f]{24}$/i.test(id)
+    ? await Message.findById(id).select('content').lean()
+    : await PGMessage.findById(id);
+  return row ? compact(row.content) : null;
+};
+
+/**
+ * The inbox was just given `written` as the words of this message. Someone can
+ * edit or delete the message while that happens, and their own clean-up then
+ * runs too early to find these words. So look at the message again, until what
+ * was written is what it says. Never throws, as above.
+ */
+async function followMessage(messageIds: unknown[], written: string): Promise<void> {
+  const items = quoting(messageIds);
+  if (!items) return;
+  try {
+    for (let last = written; ;) {
+      // eslint-disable-next-line no-await-in-loop -- goes round again only if the message changed meanwhile
+      const now = await excerptNow(messageIds[0]);
+      if (now === last) return;
+      if (now === null) {
+        // eslint-disable-next-line no-await-in-loop
+        await dropMessageExcerpts(messageIds);
+        return;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await writeExcerpts(items, now);
+      last = now;
+    }
+  } catch (error) {
+    console.warn('[attention] could not compare inbox text with its message:', (error as Error).message);
+  }
+}
+
 /**
  * A message was edited: its inbox items show what it says now, closed items
  * included, so words someone took out don't stay there. An edit that lands
- * after the delete changes nothing. Never throws, as above.
+ * after the delete brings nothing back. The first id is the one the message's
+ * own store knows it by. Never throws, as above.
  */
 export const updateMessageExcerpts = async (messageIds: unknown[], content: unknown): Promise<void> => {
   const items = quoting(messageIds);
   if (!items) return;
+  const excerpt = compact(content);
   try {
-    await AttentionItem.updateMany(
-      { ...items, 'i18n.detail.key': { $ne: DELETED_MESSAGE['i18n.detail'].key } },
-      { $set: { detail: compact(content) } },
-      { timestamps: false },
-    );
+    await writeExcerpts(items, excerpt);
   } catch (error) {
     console.warn('[attention] an edited message keeps its old inbox text:', (error as Error).message);
+    return;
   }
+  await followMessage(messageIds, excerpt);
 };
 
 // `${podId}:${messageId}` keys for messages that already have a decision row

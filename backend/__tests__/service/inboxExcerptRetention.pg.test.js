@@ -13,6 +13,9 @@ const MongoMessage = require('../../models/Message');
 const AttentionItem = require('../../models/AttentionItem');
 const ApprovalAction = require('../../models/ApprovalAction');
 const SystemSetting = require('../../models/SystemSetting');
+const Pod = require('../../models/Pod');
+const User = require('../../models/User');
+const summaryRetention = require('../../services/summaryRetention');
 const service = require('../../services/attentionItemService');
 const { run: script } = require('../../scripts/inbox-deleted-messages');
 
@@ -74,6 +77,7 @@ d('the words an inbox item copies from a message', () => {
   beforeEach(async () => {
     await Promise.all([
       AttentionItem.deleteMany({}), ApprovalAction.deleteMany({}), SystemSetting.deleteMany({}), pool.query('DELETE FROM messages'),
+      Pod.deleteMany({}), User.deleteMany({}), MongoMessage.deleteMany({}),
     ]);
     delete process.env.PG_RETENTION_EXEMPT_POD_IDS;
   });
@@ -232,13 +236,75 @@ d('the words an inbox item copies from a message', () => {
       await service.updateMessageExcerpts([id], 'late words');
       await expectGone(row);
     });
+
+    it('two edits at nearly the same time leave what the message says in the end', async () => {
+      const podId = await newPod();
+      const id = await say(podId);
+      const row = await item(podId, id);
+      // The first edit is saved, and a second one overtakes it before the inbox hears of the first.
+      jest.spyOn(summaryRetention, 'dropRecapsCovering')
+        .mockImplementationOnce(async () => { await PGMessage.update(id, '@ana never mind'); });
+      await PGMessage.update(id, '@ana the password is hunter3');
+      expect((await PGMessage.findById(id)).content).toBe('@ana never mind');
+      expect((await reread(row)).detail).toBe('@ana never mind');
+    });
+  });
+
+  describe('a message that changes while its item is being written', () => {
+    let podId;
+    let ana;
+    const [saved, theirs] = [
+      () => AttentionItem.findOne({ recipientUserId: ana._id, kind: 'mention' }).lean(),
+      { status: 'open', detail: WORDS, title: 'Someone mentioned you' },
+    ];
+    beforeEach(async () => {
+      podId = await newPod();
+      ana = await User.create({ username: 'ana', email: 'ana@example.com', password: 'Password123!', verified: true });
+      await Pod.create({ _id: podId, name: 'Launch', createdBy: author, members: [author, ana._id] });
+    });
+    // Runs `change` after the message is saved and just before its item is.
+    const justBefore = (change) => {
+      const real = AttentionItem.updateOne.bind(AttentionItem);
+      jest.spyOn(AttentionItem, 'updateOne').mockImplementationOnce(async (...args) => {
+        await change(args[0]['source.id']);
+        return real(...args);
+      });
+    };
+
+    it('deleted: the item closes without its words', async () => {
+      justBefore((id) => PGMessage.delete(id));
+      await PGMessage.create(podId, author, WORDS);
+      expect(await saved()).toMatchObject({ status: 'resolved', detail: GONE.detail, i18n: { detail: { key: GONE.key } } });
+    });
+
+    it('edited: the item stays open and says what the message says now', async () => {
+      justBefore((id) => PGMessage.update(id, '@ana never mind'));
+      await PGMessage.create(podId, author, WORDS);
+      expect(await saved()).toMatchObject({ ...theirs, detail: '@ana never mind' });
+    });
+
+    it('unchanged: the item keeps its words, whichever store the message is in', async () => {
+      await PGMessage.create(podId, author, WORDS);
+      expect(await saved()).toMatchObject(theirs);
+      await AttentionItem.deleteMany({});
+      await MongoMessage.create({ podId, userId: author, content: WORDS });
+      expect(await saved()).toMatchObject(theirs);
+    });
+
+    it('a store that cannot say leaves the item as it was written', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      jest.spyOn(PGMessage, 'findById').mockRejectedValue(new Error('store down'));
+      await PGMessage.create(podId, author, WORDS);
+      expect(await saved()).toMatchObject(theirs);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not compare'), 'store down');
+    });
   });
 
   describe('the script for items left behind', () => {
     const request = (podId, status) => ApprovalAction.create({
       podId, ownerUserId: hex(), agentName: 'nova', actionType: 'run_request', status, summary: 'Ben asked Nova', params: {},
     });
-    const approvalItem = (podId, source, more = {}) => item(podId, '77', {
+    const approvalItem = (podId, source, more = {}, make = item) => make(podId, '77', {
       kind: 'approval', source: { type: 'approval_action', id: String(source._id) }, ...more,
     });
     const leaveSome = async () => {
@@ -256,10 +322,11 @@ d('the words an inbox item copies from a message', () => {
         podId, ownerUserId: hex(), agentName: 'nova', actionType: 'create_pod', status: 'resolved', summary: 'Open a pod', params: {},
       });
       return {
+        // Items made before the clean-up took text along are most of what it finds.
         gone: [
-          await item(podId, '99999'), await item(podId, '99999'), await item(podId, legacyId), await item(podId, movedThenDeleted),
+          await item(podId, '99999'), await olderItem(podId, '99999'), await item(podId, legacyId), await item(podId, movedThenDeleted),
         ],
-        over: await approvalItem(podId, over),
+        over: await approvalItem(podId, over, {}, olderItem),
         kept: [
           await item(podId, here), await item(podId, here, open), await item(podId, moved), await item(podId, onlyInMongo),
           await approvalItem(podId, waiting, open), await approvalItem(podId, toolCall),
@@ -288,6 +355,24 @@ d('the words an inbox item copies from a message', () => {
       expect(await reread(over)).toEqual(rest);
       for (const row of kept) await expectKept(row);
       expect(await script([])).toEqual({ messages: [], requests: [] });
+    });
+
+    it('a finished request closes even if its words cannot be taken off, and is then found here', async () => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const podId = await newPod();
+      const source = await request(podId, 'resolved');
+      const row = await approvalItem(podId, source, open);
+      const failOnce = () => jest.spyOn(AttentionItem, 'updateMany').mockRejectedValueOnce(new Error('inbox down'));
+
+      failOnce();
+      await expect(service.resolve('approval_action', source._id, { strict: true, dropText: true })).rejects.toThrow('inbox down');
+      await expectKept(row);
+
+      failOnce();
+      await service.resolve('approval_action', source._id, { dropText: true });
+      expect(await reread(row)).toMatchObject({ status: 'resolved', detail: WORDS });
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('keeps its inbox text'), 'inbox down');
+      expect((await script([])).requests).toEqual([String(source._id)]);
     });
 
     it('a message store that cannot be read stops it before it clears anything', async () => {
