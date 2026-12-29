@@ -15,6 +15,8 @@ import type { ReplacedWords } from './taskAuthorship';
  */
 export type StoredWords = ReplacedWords & { updateId?: unknown };
 export interface WordsReader { userId: string; ownsPod: boolean }
+/** A task keeps the words of this many edits, so it can't grow past what the database takes. */
+export const REPLACED_WORDS_KEPT = 50;
 type Row = Record<string, any>;
 
 const PARTS = ['title', 'notes'] as const;
@@ -36,7 +38,8 @@ export function removableParts(words: StoredWords, update: Row, reader: WordsRea
 /** A row for a person: each update beside the words it replaced, and whether they can remove them. */
 export function withReplacedWords(row: Row, stored: StoredWords[] | undefined, reader: WordsReader): Row {
   const { replacedWords: _kept, ...rest } = row;
-  const byUpdate = new Map((stored || []).map((words) => [String(words.updateId), words]));
+  const byUpdate = new Map((stored || []).filter((words) => PARTS.some((part) => words[part]))
+    .map((words) => [String(words.updateId), words]));
   if (!byUpdate.size) return rest;
   return {
     ...rest,
