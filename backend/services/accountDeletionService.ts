@@ -10,6 +10,7 @@ import DeviceAuthorization from '../models/DeviceAuthorization';
 import OAuthLoginState from '../models/OAuthLoginState';
 import AgentCredential from '../models/AgentCredential';
 import Machine from '../models/Machine';
+import * as ownerAsks from '../repositories/ownerAskRepository';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { getObjectStore } from './objectStore';
 import { disconnectUserSessionSockets } from './sessionSocketService';
@@ -29,6 +30,8 @@ import {
 const { pool } = require('../config/db-pg');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Integration = require('../models/Integration');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AttentionItem = require('../models/AttentionItem');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Message = require('../models/Message');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -144,6 +147,22 @@ const offerTheirPods = async (userId: string, spent: Promise<void>): Promise<voi
   }
 };
 
+/**
+ * Requests they made of someone's agent, or were asked to make of their own. A
+ * notice of one quotes the asker, so it leaves the owner's Activity with it.
+ */
+const removeOwnerAsks = async (userId: string): Promise<void> => {
+  const asks = await ownerAsks.listForUser(userId);
+  if (!asks.length) return;
+  // The rows first: a run that stops here still finds the asks that name them.
+  await AttentionItem.deleteMany({
+    recipientUserId: { $in: asks.map((ask) => ask.ownerUserId) },
+    'source.type': 'owner_ask',
+    'source.id': { $in: asks.map((ask) => ask.id) },
+  });
+  await ownerAsks.deleteForUser(userId);
+};
+
 const revokeOwnedAccess = async (userId: string): Promise<void> => {
   disconnectUserSessionSockets(userId);
   await User.updateOne({ _id: userId }, {
@@ -189,6 +208,7 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   // read as due. Same retry contract as the snapshots above.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   await require('../repositories/agentReviewRepository').clearSetBy(String(userId));
+  await removeOwnerAsks(String(userId));
 
 };
 

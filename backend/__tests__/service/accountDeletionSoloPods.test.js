@@ -106,6 +106,8 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
+      // A pod's asks go with it, and a person's with their account.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0049_owner_asks.sql'), 'utf8'));
     }
     app = express();
     app.use(express.json());
