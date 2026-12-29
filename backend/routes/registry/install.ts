@@ -42,7 +42,7 @@ const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
-const { isOlderName } = require('../../services/agentNames');
+const { isOlderName, isPersonRunBuiltIn } = require('../../services/agentNames');
 const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
 const { IDENTITY_COLLATION, PLACEHOLDER_AGENT_DESCRIPTION, installationIdentityFilter } = require('../../services/agentInstallationIdentity');
 const { normalizeAvatarUrl } = require('../../services/avatarService');
@@ -77,6 +77,7 @@ const {
   willSolelyInstallRuntimeIdentity,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { personAgentWakeDefault } = require('../../services/wakeDefaultService');
 const { logAgentInstallRefusal } = require('../../middleware/logAgentInstallRefusal');
@@ -598,11 +599,13 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     //   - `agent.ephemeral` → only the self-serve BYO path (the live attack).
     //     A published agent a person runs is asked the same question below
     //     (services/agentHolder).
-    //   - first-party AGENT_TYPES agents are shared by design and exempt.
+    //   - the platform's own built-in agents are shared by design and exempt. A
+    //     built-in name a person runs isn't, so it goes to services/agentHolder.
     // Refuse to bind a name any OTHER user owns (any install status — an
     // uninstalled agent keeps its bot User + memory under identity continuity,
     // so reuse would still leak). The owner can always reinstall their own.
-    const isFirstPartyShared = !!AgentIdentityService.getAgentTypeConfig(safeAgentName);
+    const personRunBuiltIn = isPersonRunBuiltIn(safeAgentName);
+    const isFirstPartyShared = !personRunBuiltIn && !!AgentIdentityService.getAgentTypeConfig(safeAgentName);
     if (!isFirstPartyShared && agent?.ephemeral) {
       // The caller is this ephemeral entry's publisher by now: the guard above
       // refuses anyone else, and the self-serve branch only creates an entry
@@ -642,6 +645,13 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     }
 
     const installConfig = normalizeConfigMap(config) || {};
+    // Commonly writes how a row came to be. This one is a person's install,
+    // whatever the request says, as in the settings PATCH (configWriteGuard).
+    delete installConfig.autoJoinSource;
+    if (installConfig.autonomy && typeof installConfig.autonomy === 'object') {
+      const { autoJoinSource: _sent, ...autonomy } = installConfig.autonomy as Record<string, unknown>;
+      installConfig.autonomy = autonomy;
+    }
     // WRITE-TIME SHAPE CHECK (TASK-071). This route is the OTHER
     // backend writer of `config.environment` — the first is the agent-config
     // PATCH — and it stores the body's config unchecked. Same rule, same
@@ -670,7 +680,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (requestedWebhookUrl && !isAdminInstaller) {
       const ownership = await willSolelyInstallRuntimeIdentity(userId, safeAgentName, normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, webhookUrlRefusal, safeAgentName, userId));
       }
     }
     // A URL supplied at install is a new registration, so it must be https,
@@ -783,17 +793,21 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // An agent a person runs has one owner (services/agentHolder). Asked once
     // the server knows where this install runs, and before any write.
     let recordsOwner = Boolean(agent.ephemeral);
-    if (!isFirstPartyShared && !agent.ephemeral && agent.registry !== 'commonly-official') {
+    let ownerOnRecord = false;
+    if (!isFirstPartyShared && !agent.ephemeral && (personRunBuiltIn || agent.registry !== 'commonly-official')) {
       const holding = await agentHolding({
         agentName: safeAgentName,
         instanceId: normalizedInstanceId,
         userId,
         entry: agent,
-        runsInProcess: installsInProcess,
+        // One a person runs has one owner wherever it runs.
+        runsInProcess: installsInProcess && !personRunBuiltIn,
         sharedByDesign: manifestDriverRuntime(agent) === 'native',
       });
       if (holding.held) return res.status(409).json(await agentHeldRefusal(safeAgentName, resolveUsername(req)));
-      recordsOwner = holding.unclaimed && !installsInProcess;
+      // The owner on record says so again, so what a failed first try left out is filled in.
+      ownerOnRecord = Boolean(holding.onRecord);
+      recordsOwner = (holding.unclaimed || ownerOnRecord) && (personRunBuiltIn || !installsInProcess);
     }
     try {
       await assertAgentRuntimeMayJoinPod(podId, effectiveRuntimeType, newHostedEngine);
@@ -1054,11 +1068,25 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
 
     // Memory copied in lands on the agent's account, so the account is this
     // person's first. A self-serve name was already claimed.
+    const accountNotSetUp = { error: 'The agent\'s account could not be set up. Retry the install.' };
+    let accountFailed = false;
+    const accountFirst = async () => {
+      try {
+        return await provisionIdentity();
+      } catch (accountError) {
+        accountFailed = true;
+        throw accountError;
+      }
+    };
     let memoryCopy: unknown;
     try {
-      memoryCopy = await copyMemory(recordsOwner && !agent.ephemeral ? provisionIdentity : undefined);
+      memoryCopy = await copyMemory(recordsOwner && !agent.ephemeral ? accountFirst : undefined);
     } catch (copyError) {
       if (isIdentityRefusal(copyError)) return await answerIdentityRefusal(copyError as { code?: string });
+      if (accountFailed) {
+        console.warn('Failed to provision agent user identity:', (copyError as Error).message);
+        return res.status(503).json(accountNotSetUp);
+      }
       throw copyError;
     }
     handoffFinished = true;
@@ -1107,8 +1135,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       }
       console.warn('Failed to provision agent user identity:', (identityError as Error).message);
       // Without its account the agent would be installed with nobody on record as its owner.
-      if (!agentUser && recordsOwner && !agent.ephemeral) {
-        return res.status(503).json({ error: 'The agent\'s account could not be set up. Retry the install.' });
+      if (!agentUser && recordsOwner && !ownerOnRecord && !agent.ephemeral) {
+        return res.status(503).json(accountNotSetUp);
       }
     }
 

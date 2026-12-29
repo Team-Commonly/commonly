@@ -82,6 +82,7 @@ const ownsAgent = ownsRuntimeIdentity;
 const ownershipFailureMessage: Record<OwnershipFailure, string> = {
   owner_installation_missing: 'No active installation for this daemon credential owner',
   another_installer: 'Another user has an active installation of this agent identity',
+  held_before: 'More than one person has used this agent, so nobody owns it. To run your own, install it under a different name.',
   unknown_installer: 'An active legacy installation has no recorded installer',
   platform_agent: 'This is Commonly\'s own agent, so it can\'t run on a person\'s computer',
 };

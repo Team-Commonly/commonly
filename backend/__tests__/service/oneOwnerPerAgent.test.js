@@ -24,6 +24,7 @@ const AgentCredential = require('../../models/AgentCredential');
 const AgentMemory = require('../../models/AgentMemory');
 const ledger = require('../../repositories/agentInstallerRepository');
 const AgentIdentityService = require('../../services/agentIdentityService');
+const { agentNameHeldByAnother } = require('../../services/agentHolder');
 
 const JWT_SECRET = 'test-jwt-secret-one-owner-per-agent';
 jest.setTimeout(60000);
@@ -65,6 +66,12 @@ describe('an agent a person runs has one owner', () => {
         .then(() => real(filter, update, ...rest));
     });
     return waiting;
+  };
+  const agentSavesFail = () => {
+    const { save } = User.prototype;
+    return jest.spyOn(User.prototype, 'save').mockImplementation(function saveUnlessAgent(...args) {
+      return this.username === 'quire' ? Promise.reject(new Error('the database is away')) : save.apply(this, args);
+    });
   };
   const row = (pod, installedBy, overrides = {}) => AgentInstallation.create({
     agentName: 'quire', podId: pod._id, instanceId: 'default', version: '1.0.0', status: 'active', installedBy: installedBy._id, ...overrides,
@@ -172,6 +179,16 @@ describe('an agent a person runs has one owner', () => {
       expect(JSON.stringify(res.body)).not.toContain('maya');
       expect(await AgentInstallation.countDocuments({ installedBy: devon._id })).toBe(0);
       expect((await Pod.findById(devonPod._id).lean()).members).toHaveLength(1);
+    });
+
+    it('stores an install as a person\'s, whatever source the request names', async () => {
+      const config = {
+        runtime: { runtimeType: 'webhook' }, autoJoinSource: 'mention-resolution', autonomy: { autoJoinSource: 'pod-create', kept: 'yes' },
+      };
+      expect((await install(maya, await podOf(maya), { config })).status).toBe(200);
+      const [stored] = await AgentInstallation.find({ installedBy: maya._id }).sort({ _id: -1 }).lean();
+      expect(stored.config.autoJoinSource).toBeUndefined();
+      expect(stored.config.autonomy).toEqual({ kept: 'yes' });
     });
 
     it('gives a suggestion that installs', async () => {
@@ -391,6 +408,37 @@ describe('an agent a person runs has one owner', () => {
       expect(after.botMetadata.ownerUserId).toBe(String((answers[0].status === 200 ? maya : devon)._id));
     });
 
+    it('is still read off the ledger when its account was never marked as an agent\'s', async () => {
+      await User.updateOne({ _id: bot._id }, { $set: { isBot: false } });
+      recorded(devon);
+      expect((await install(maya, mayaPod)).status).toBe(409);
+      expect(await owner()).toBeUndefined();
+      expect((await install(devon, devonPod)).status).toBe(200);
+      expect(await owner()).toBe(String(devon._id));
+    });
+
+    it('never takes a person\'s account for an agent\'s', async () => {
+      await User.deleteOne({ _id: bot._id });
+      const quire = await person('quire');
+      expect(await agentNameHeldByAnother('quire', maya._id)).toBe(false);
+      expect((await install(maya, mayaPod)).status).toBe(409);
+      const after = await User.findById(quire._id).lean();
+      expect(after.isBot).not.toBe(true);
+      expect(after.botMetadata?.ownerUserId).toBeUndefined();
+    });
+
+    it('gets its description on its owner\'s second try, after the first named them and failed', async () => {
+      const again = () => install(maya, mayaPod, { description: 'Reads for Maya' });
+      const saves = agentSavesFail();
+      expect((await again()).status).toBe(503);
+      expect(await owner()).toBe(String(maya._id));
+      // Once they're on record, only the agent's own details wait for the next try.
+      expect((await again()).status).toBe(200);
+      saves.mockRestore();
+      expect((await install(maya, await podOf(maya), { description: 'Reads for Maya' })).status).toBe(200);
+      expect((await User.findById(bot._id).lean()).botMetadata.description).toBe('Reads for Maya');
+    });
+
     it('keeps the owner it was handed to while an install was writing its own', async () => {
       const real = User.updateOne.bind(User);
       jest.spyOn(User, 'updateOne').mockImplementation(async (...args) => {
@@ -488,6 +536,19 @@ describe('an agent a person runs has one owner', () => {
         });
       });
 
+      it('answers the same when the account can\'t be set up, with or without memory', async () => {
+        await User.deleteOne({ _id: bot._id });
+        const saves = agentSavesFail();
+        const plain = await install(maya, mayaPod);
+        const withNotes = await install(maya, mayaPod, withMemory);
+        expect([plain.status, withNotes.status]).toEqual([503, 503]);
+        expect(withNotes.body).toEqual(plain.body);
+        expect(await AgentInstallation.countDocuments({ agentName: 'quire' })).toBe(0);
+        expect(await memoryOfQuire()).toBeNull();
+        saves.mockRestore();
+        expect((await install(maya, mayaPod, withMemory)).status).toBe(200);
+      });
+
       it.each([
         ['nothing', null], ['no name', {}], ['an agent that is not theirs', { agentName: 'nobodys', instanceId: 'default' }],
       ])('puts nobody on record when the memory is refused: %s', async (_label, memoryFrom) => {
@@ -521,6 +582,21 @@ describe('an agent a person runs has one owner', () => {
       jest.spyOn(ledger, 'installersOf').mockResolvedValue({ since: new Date(Date.now() + 60000), installers: [], pods: [] });
       expect((await install(devon, devonPod)).status).toBe(409);
       expect((await install(maya, mayaPod)).status).toBe(200);
+    });
+
+    it.each([
+      ['has no row of their own, on a ledger that saw part of its life', () => devon, 60000, false, 409],
+      ['published it, on a ledger that saw part of its life', () => maya, 60000, false, 200],
+      ['has only a row that ran in this process, on a ledger that saw part of its life', () => devon, 60000, true, 200],
+      ['has no row of their own, on a ledger that saw all of it', () => devon, -60000, false, 200],
+    ])('answers the one person the ledger names, who %s', async (_label, who, sinceOffset, ownRow, status) => {
+      const person = who();
+      if (ownRow) await row(devonPod, person, { status: 'uninstalled', config: { runtime: { runtimeType: 'native' } } });
+      jest.spyOn(ledger, 'installersOf').mockResolvedValue({
+        since: new Date(Date.now() + sinceOffset), installers: [String(person._id)], pods: [],
+      });
+      expect((await install(person, await podOf(person))).status).toBe(status);
+      expect(await owner()).toBe(status === 200 ? String(person._id) : undefined);
     });
 
     it('stays with a person the ledger names, when it is older than the ledger and their pod is not on it', async () => {
