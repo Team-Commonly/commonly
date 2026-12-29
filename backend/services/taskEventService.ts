@@ -312,8 +312,10 @@ export async function notifyPodAgents(
     instanceId?: string;
   } | null,
   previousTask?: OwedWakeBefore | null,
-  { watchersOnly = false, dependentsOnly = false, newsMustBeRead = false, owedKey, became = {}, said }: {
-    watchersOnly?: boolean; dependentsOnly?: boolean; newsMustBeRead?: boolean;
+  {
+    watchersOnly = false, dependentsOnly = false, dependentsDue = false, newsMustBeRead = false, owedKey, became = {}, said,
+  }: {
+    watchersOnly?: boolean; dependentsOnly?: boolean; dependentsDue?: boolean; newsMustBeRead?: boolean;
     owedKey?: string; became?: OwedWakeBecame; said?: string | null;
   } = {},
 ): Promise<boolean> {
@@ -383,13 +385,17 @@ export async function notifyPodAgents(
     const finishedNow = String(task.status) === 'done' && Boolean(previousTask) && String(previousTask?.status) !== 'done';
     // F822: a row the sweep offered while its dependency couldn't finish is ready
     // now, and its own revision hasn't changed. Make it due again, for whoever is
-    // installed by the next pass.
-    if (finishedNow) {
+    // installed by the next pass. Once: an agent may have read the new offer by the
+    // time this wake is sent again.
+    if (finishedNow && !dependentsDue) {
       try {
         await stampTasks(
           { podId: normalizedPodId, dep: taskId, status: 'pending', depMockOk: { $ne: true } },
           { $unset: { offeredAt: 1 } },
         );
+        if (owedKey) {
+          await stampTask({ _id: task._id, 'owedWakes.id': owedKey }, { $set: { 'owedWakes.$.dependentsDue': true } });
+        }
       } catch (err) {
         console.warn('[task-event] offering dependents again failed:', (err as Error).message);
       }

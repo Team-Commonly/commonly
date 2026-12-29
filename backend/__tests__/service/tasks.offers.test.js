@@ -30,6 +30,7 @@ const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentEventService = require('../../services/agentEventService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
+const { sendDueWakes } = require('../../services/taskOwedWakes');
 const { hash } = require('../../utils/secret');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
@@ -249,6 +250,37 @@ describe('an offer of unclaimed work (F846)', () => {
       expect(await sweep(2)).toBe(0);
     });
 
+    // Both wakes reach their week in the same clean-up: one was read, the other expires.
+    test('is not made again a week after another agent got it', async () => {
+      await install('marlow');
+      await task(2);
+      expect(await sweep()).toBe(2);
+      const { _id, payload } = await read('marlow');
+      await AgentEventService.acknowledge(_id, 'marlow', 'default', { outcome: 'no_action' }, payload.deliveryId);
+      await AgentEvent.collection.updateMany({}, { $set: { createdAt: new Date(start - 8 * 24 * HOUR) } });
+      await AgentEventService.garbageCollect();
+      expect((await AgentEvent.findOne({ agentName: 'rivet' }).lean()).status).toBe('expired');
+      expect(await sweep(2)).toBe(0);
+      // Nothing looks for the read one any more.
+      await AgentEventService.garbageCollect();
+      expect(await AgentEvent.countDocuments({ agentName: 'marlow' })).toBe(0);
+    });
+
+    test('is not made again when an agent fails on it a week after another got it', async () => {
+      await install('marlow');
+      await task(2);
+      expect(await sweep()).toBe(2);
+      const { _id, payload } = await read('marlow');
+      await AgentEventService.acknowledge(_id, 'marlow', 'default', { outcome: 'no_action' }, payload.deliveryId);
+      await AgentEvent.collection.updateMany(
+        { agentName: 'marlow' }, { $set: { createdAt: new Date(start - 8 * 24 * HOUR) } },
+      );
+      const running = await read();
+      await AgentEventService.garbageCollect();
+      await AgentEventService.recordFailure(running._id, 'rivet', 'default', 'the run failed');
+      expect(await sweep(2)).toBe(0);
+    });
+
     test('is made again once the last agent that had it loses it too', async () => {
       await install('marlow');
       await task(2);
@@ -330,6 +362,26 @@ describe('an offer of unclaimed work (F846)', () => {
       expect(made).toBe(4);
       expect(await sweep(26)).toBe(1);
     });
+
+    test('doesn\'t count towards those three when somebody has its tasks', async () => {
+      for (const num of [2, 3, 4]) {
+        // eslint-disable-next-line no-await-in-loop
+        await task(num);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await sweep(num)).toBe(1);
+        // eslint-disable-next-line no-await-in-loop
+        await patch(num, { assignee: 'someone-away' });
+        // eslint-disable-next-line no-await-in-loop
+        await told();
+        // eslint-disable-next-line no-await-in-loop
+        await lose['its agent never came for'](await unread());
+      }
+      await task(5);
+      expect(await sweep(5)).toBe(1);
+      await lose['its agent never came for'](await unread());
+      expect(await sweep(6)).toBe(1);
+      expect(offered(await readText())).toEqual(['TASK-005']);
+    });
   });
 
   // The finish makes the task due again, then the offer that was on its way marks it.
@@ -346,6 +398,27 @@ describe('an offer of unclaimed work (F846)', () => {
     expect(await sweep()).toBe(1);
     expect((await Task.findOne({ podId: pod._id, taskId: 'TASK-001' }).lean()).status).toBe('done');
     expect(await sweep(2)).toBe(1);
+  });
+
+  test('a finish that is told again later doesn\'t offer the work behind it a second time', async () => {
+    await task(1, { assignee: 'rivet' });
+    await task(2, { dep: 'TASK-001' });
+    const real = AgentEvent.create.bind(AgentEvent);
+    let failed = 0;
+    jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (!event.owedKeys) return real(event);
+      failed += 1;
+      throw new Error('event store unavailable');
+    });
+    await patch(1, { status: 'done' });
+    await waitFor(() => failed);
+    expect(await sweep()).toBe(1);
+    expect(offered(await readText())).toEqual(['TASK-002']);
+    jest.restoreAllMocks();
+    await sendDueWakes(new Date(Date.now() + 2 * 60 * 1000));
+    await told();
+    expect(await AgentEvent.countDocuments({ owedKeys: { $type: 'string' } })).toBe(1);
+    expect(await sweep(2)).toBe(0);
   });
 
   test('no answer carries what the offer keeps for itself', async () => {

@@ -51,6 +51,8 @@ export interface OwedWake {
   said?: string | null;
   /** Only the owners of rows that waited on this one (a merged pull request). */
   dependentsOnly: boolean;
+  /** The unassigned rows that waited on this one were made due again, which is done once. */
+  dependentsDue?: boolean;
   at: Date;
   tryAfter: Date;
   tries: number;
@@ -156,6 +158,7 @@ const OwedWakeSchema = new Schema({
   became: { type: Schema.Types.Mixed },
   said: String,
   dependentsOnly: { type: Boolean, default: false },
+  dependentsDue: Boolean,
   at: { type: Date, required: true },
   tryAfter: { type: Date, required: true },
   tries: { type: Number, default: 0 },

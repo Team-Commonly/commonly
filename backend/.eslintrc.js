@@ -290,6 +290,9 @@ module.exports = {
         }, {
           selector: "ImportDeclaration[source.value=/models.Task$/] > ImportDefaultSpecifier[local.name!='Task'], VariableDeclarator[id.type='Identifier'][id.name!='Task'][init.callee.name='require'][init.arguments.0.value=/models.Task$/]",
           message: 'Name the model Task, so the rule on task writes sees it.',
+        }, {
+          selector: "ImportDeclaration[source.value=/models.Task$/] > ImportSpecifier[imported.name='Task'][local.name!='Task'], VariableDeclarator[init.callee.name='require'][init.arguments.0.value=/models.Task$/] > ObjectPattern > Property[key.name='Task'][value.name!='Task']",
+          message: 'Name the model Task, so the rule on task writes sees it.',
         }],
       },
     },

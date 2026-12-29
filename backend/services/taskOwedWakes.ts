@@ -39,6 +39,7 @@ export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | n
     allTold = await notifyPodAgents(
       podId, task, owed.kind, owed.actor, owed.before, {
         dependentsOnly: owed.dependentsOnly,
+        dependentsDue: owed.dependentsDue,
         owedKey: owed.id,
         became: owed.became,
         said: owed.said,

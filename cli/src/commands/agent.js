@@ -5165,25 +5165,40 @@ export const performRun = ({
     return carry.length ? handBackDeliveries(carry, 'stop') : Promise.resolve([]);
   };
 
+  // Renew what is carried to a later tick, after `claimed`, and drop what the server
+  // no longer holds for this run. `confirmed` is null when it couldn't say.
+  const renewCarried = async (claimed = [], options = {}) => {
+    const retry = heldRetry;
+    const greeting = heldGreeting;
+    const confirmed = await renewHeldDeliveries([...claimed, ...retry, ...greeting], options);
+    let lost = 0;
+    const keep = (events) => {
+      const kept = events.filter((event) => stillHeld(event, confirmed));
+      lost += events.length - kept.length;
+      return kept;
+    };
+    // A tick may already have taken a carry; never resurrect it.
+    if (confirmed && heldRetry === retry) heldRetry = keep(retry);
+    if (confirmed && heldGreeting === greeting) heldGreeting = keep(greeting);
+    return { confirmed, lost };
+  };
+
   // Keep a long wait's leases alive. A wait shorter than one renewal interval
   // needs none: holdForRetry renewed at the start, and the re-run turn renews
   // its own batch from there.
   const keepHeldLeases = (delayMs) => {
     clearHeldRenewal();
-    if (!running || delayMs <= DELIVERY_RENEW_INTERVAL_MS || !heldRetry.some(deliveryIdOf)) return;
+    const renewable = [...heldRetry, ...heldGreeting].some(deliveryIdOf);
+    if (!running || delayMs <= DELIVERY_RENEW_INTERVAL_MS || !renewable) return;
     heldRenewTimer = setIntervalImpl(async () => {
       if (!running) {
         clearHeldRenewal();
         return;
       }
-      const carry = heldRetry;
-      const confirmed = await renewHeldDeliveries(carry);
-      // The tick may already have taken this carry; never resurrect it.
-      if (heldRetry !== carry || confirmed === null) return;
-      heldRetry = carry.filter((event) => stillHeld(event, confirmed));
-      if (heldRetry.length < carry.length) {
+      const { lost } = await renewCarried();
+      if (lost) {
         log(
-          `[inbox.batch] ${countEvents(carry.length - heldRetry.length)} no longer held by this runner `
+          `[inbox.batch] ${countEvents(lost)} no longer held by this runner `
           + 'on the server during the retry wait — not retried',
         );
       }
@@ -5925,13 +5940,13 @@ export const performRun = ({
       let firstWaitingGroup = 1;
       let runningGroupSince = Date.now();
       let deadlineLogged = false;
-      let lastWordSent = false;
+      let lastWordTries = 0;
       // One renewal at a time. A group's turn waits for one still out, so the
       // groups it names have not started when its answer is applied
       // (CodeRabbit on #4067).
       let renewingLater = null;
       clearLaterGroupsRenewal();
-      if (groups.length > 1) {
+      if (groups.length > 1 || heldGreeting.length) {
         const renewWaiting = async () => {
           if (!running) {
             clearLaterGroupsRenewal();
@@ -5941,26 +5956,21 @@ export const performRun = ({
           // Skipped, not stopped: the next group restarts the clock, and its
           // turn needs the rows behind it renewed again.
           const overran = Date.now() - runningGroupSince >= effectiveTurnTimeoutMs;
-          if (overran && lastWordSent) return;
+          if (overran && lastWordTries >= LAST_WORD_TRIES) return;
           if (overran && !deadlineLogged) {
             deadlineLogged = true;
             log('[inbox.batch] turn deadline reached; renewal of the later pods\' rows paused while this turn overruns');
           }
           const from = firstWaitingGroup;
           renewingLater = (async () => {
-            // An earlier group's rows can be carried to the next tick, which
-            // waits for this turn too.
-            const carry = heldRetry;
-            const confirmed = await renewHeldDeliveries(
-              [...claimedAfter(from - 1), ...carry], { silenceMeansStopped: !overran },
+            // An earlier group's rows, or a greeting, can be carried to the next
+            // tick, which waits for this turn too.
+            const { confirmed, lost: carriedLost } = await renewCarried(
+              claimedAfter(from - 1), { silenceMeansStopped: !overran },
             );
-            if (confirmed === null) return;
-            lastWordSent = overran;
-            let lost = 0;
-            if (heldRetry === carry) {
-              heldRetry = carry.filter((event) => stillHeld(event, confirmed));
-              lost = carry.length - heldRetry.length;
-            }
+            if (overran) lastWordTries = confirmed ? LAST_WORD_TRIES : lastWordTries + 1;
+            if (!confirmed) return;
+            let lost = carriedLost;
             for (let later = from; later < groups.length; later += 1) {
               const kept = groups[later].filter((event) => stillHeld(event, confirmed));
               lost += groups[later].length - kept.length;
@@ -5986,7 +5996,7 @@ export const performRun = ({
         firstWaitingGroup = groupIndex + 1;
         runningGroupSince = Date.now();
         deadlineLogged = false;
-        lastWordSent = false;
+        lastWordTries = 0;
         const group = groups[groupIndex];
         if (group.length === 0) continue;
         if (!running) {

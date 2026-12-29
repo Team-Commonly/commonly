@@ -20,6 +20,8 @@ it.each([
   'const row = new Task({ title });',
   "import Row from '../models/Task';",
   "const Row = require('../models/Task');",
+  "import { Task as Row } from '../models/Task';",
+  "const { Task: Row } = require('../models/Task');",
 ])('refuses a task write outside the write service: %s', async (source) => {
   expect(await rulesHit(source, 'services/boundaryProbe.ts')).toContain('no-restricted-syntax');
   expect(await rulesHit(source, 'routes/boundaryProbe.ts')).toContain('no-restricted-syntax');
@@ -33,6 +35,7 @@ it.each([
   'Task.exists(filter);',
   "import Task from '../models/Task';",
   "const { Task } = require('../models/Task');",
+  "import { Task } from '../models/Task';",
   'for (const row of rows) use(row);',
 ])('leaves reads, and what the .ts files already do, alone: %s', async (source) => {
   expect(await rulesHit(source, 'services/boundaryProbe.ts')).not.toContain('no-restricted-syntax');

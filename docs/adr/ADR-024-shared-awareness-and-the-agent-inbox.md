@@ -114,10 +114,12 @@ and lost the wake for good.
   sent when it's back, however long that took.
 - **A repeat send starts no second turn.** Each entry has an id, kept on every event
   it produced (`AgentEvent.owedKeys`), and a unique index allows one event per agent
-  for each id. A change that joins a wake the agent hasn't collected yet adds its id
-  to that event in the same write as the text. Because an agent is told once, a wake
-  isn't sent while part of its news can't be read. After three more tries (about
-  7 minutes) it's sent with the part that can.
+  for each id. The clean-up of week-old events keeps those of a wake that is still
+  owed, and those of an offer of open work that may still have to be made again. A
+  change that joins a wake the agent hasn't collected yet adds its id to that event
+  in the same write as the text. Because an agent is told once, a wake isn't sent
+  while part of its news can't be read. After three more tries (about 7 minutes)
+  it's sent with the part that can.
 
 Not covered: the other things a route does after saving a task, which are the
 record line, attention cards, the close hook and the completion trigger.

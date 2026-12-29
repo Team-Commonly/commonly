@@ -1008,6 +1008,27 @@ class AgentEventService {
     console.log(parts.join(' '));
   }
 
+  /**
+   * F846: old events that are still looked up. A wake that is sent again finds in them
+   * who was told, and an offer that one agent lost, whether another got it.
+   */
+  static async stillLookedUp(before: Date): Promise<unknown[]> {
+    const [owed, offers] = await Promise.all([
+      Task.distinct('owedWakes.id', { 'owedWakes.tryAfter': { $type: 'date' } }),
+      // Not finished with yet, or lost and not returned yet.
+      AgentEvent.distinct('offers', {
+        offers: { $type: 'string' }, offersReturnedAt: null, status: { $in: ['pending', 'delivered', 'failed', 'expired'] },
+      } as Record<string, unknown>),
+    ]);
+    if (!owed.length && !offers.length) return [];
+    // An owner's own event has a key that starts with the wake's (ownerTaskWakeService).
+    const owedKeys = owed.flatMap((id) => [String(id), new RegExp(`^${String(id)}:`)]);
+    return AgentEvent.distinct('_id', {
+      createdAt: { $lt: before },
+      $or: [{ owedKeys: { $type: 'string', $in: owedKeys } }, { offers: { $type: 'string', $in: offers } }],
+    } as Record<string, unknown>);
+  }
+
   static async garbageCollect({
     deliveredRetentionHours = Number(process.env.AGENT_EVENT_DELIVERED_RETENTION_HOURS || 168),
     failedRetentionHours = Number(process.env.AGENT_EVENT_FAILED_RETENTION_HOURS || 168),
@@ -1196,6 +1217,14 @@ class AgentEventService {
     } catch (err) {
       console.warn('[agent-event] MCP-only first_contact expiry failed:', (err as Error).message);
     }
+    let lookedUp: unknown[] = [];
+    try {
+      lookedUp = await this.stillLookedUp(new Date(Math.max(Number(deliveredThreshold), Number(failedThreshold))));
+    } catch (err) {
+      // The clean-up goes on. At worst an agent is told of something twice.
+      console.warn('[agent-event] events still looked up are unreadable:', (err as Error).message);
+    }
+    const unused = lookedUp.length ? { _id: { $nin: lookedUp } } : {};
     const [pendingResult, ackedResult, deliveredResult, failedResult] = await Promise.all([
       // #993: this used to run on a 30-minute `stalePendingThreshold`, which put
       // it AHEAD of the retry lifecycle rather than after it. The requeue pass
@@ -1235,13 +1264,13 @@ class AgentEventService {
         $nor: [{ ...PERSON_WAITING_FILTER, unansweredNoticeAt: null }],
       }, { $set: { status: 'expired', expiredAt: new Date() } }),
       AgentEvent.deleteMany({
-        status: 'acked', createdAt: { $lt: deliveredThreshold },
+        status: 'acked', createdAt: { $lt: deliveredThreshold }, ...unused,
       }),
       AgentEvent.deleteMany({
-        status: 'delivered', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: deliveredThreshold },
+        status: 'delivered', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: deliveredThreshold }, ...unused,
       }),
       AgentEvent.deleteMany({
-        status: 'failed', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: failedThreshold },
+        status: 'failed', deliveryMode: { $ne: 'digest' }, createdAt: { $lt: failedThreshold }, ...unused,
       }),
     ]) as Array<{ deletedCount?: number; modifiedCount?: number }>;
 

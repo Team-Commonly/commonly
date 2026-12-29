@@ -148,9 +148,11 @@ export async function returnLostOffers(now: Date): Promise<void> {
         await AgentEvent.updateOne({ _id: event._id }, { $unset: { offers: 1 } });
       } else if (returns.length < RETURNS_A_DAY || returns.some((at) => Number(at) === now.getTime())) {
         // eslint-disable-next-line no-await-in-loop
-        await unmark({ podId: event.podId, offerId: { $in: gone } });
+        const { modifiedCount } = await unmark({ podId: event.podId, offerId: { $in: gone } });
+        // Somebody has every one of its tasks: nothing went back, so it doesn't count.
+        const outcome = modifiedCount ? { $set: { offersReturnedAt: now } } : { $unset: { offers: 1 } };
         // eslint-disable-next-line no-await-in-loop
-        await AgentEvent.updateOne({ _id: event._id }, { $set: { offersReturnedAt: now } });
+        await AgentEvent.updateOne({ _id: event._id }, outcome);
       }
     } catch (err) {
       console.warn('[task-offer] an unread offer stays marked until the next pass:', (err as Error).message);

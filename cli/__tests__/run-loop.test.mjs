@@ -6824,7 +6824,10 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       expect(server.ackedIds()).toEqual(['a', 'b', 'late']);
     });
 
-    test('a last word the server didn\'t get is sent again the next minute (F846)', async () => {
+    test.each([
+      ['the server didn\'t get is sent again the next minute', 1, 2, [true, false, true]],
+      ['that never arrives is given up after three tries', 9, 3, [true, true]],
+    ])('a last word %s (F846)', async (_name, failures, sent, heard) => {
       const server = fakeServer({ pages: twoPods() });
       const { post } = createClient();
       const answer = post.getMockImplementation();
@@ -6832,7 +6835,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       post.mockImplementation(async (route, body) => {
         if (body?.silenceMeansStopped === false) {
           lastWords.push(body.events.map((entry) => entry.eventId));
-          if (lastWords.length === 1) throw new Error('offline');
+          if (lastWords.length <= failures) throw new Error('offline');
         }
         return answer(route, body);
       });
@@ -6842,7 +6845,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
         if (spawn.mock.calls.length === 1) {
           const now = jest.spyOn(Date, 'now').mockReturnValue(started + 16 * 60 * 1000);
           try {
-            for (let minute = 0; minute < 3; minute += 1) {
+            for (let minute = 0; minute < 5; minute += 1) {
               // eslint-disable-next-line no-await-in-loop
               for (const timer of [...run.intervals]) await timer.callback();
             }
@@ -6853,8 +6856,52 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       run = startRun({ spawn, limit: 2 });
       await drainMicrotasks();
       run.handle.stop();
-      expect(lastWords).toEqual([['b'], ['b']]);
-      expect(server.silencesOf('b')).toEqual([true, false, true]);
+      expect(lastWords).toEqual(Array(sent).fill(['b']));
+      expect(server.silencesOf('b')).toEqual(heard);
+    });
+
+    // The greeting waits for the next tick, which a private question's turn holds up.
+    test('a held greeting is renewed while another turn runs (F846)', async () => {
+      const hello = inbox('hello', { type: 'first_contact', payload: { messageId: undefined } });
+      const question = inbox('ask', {
+        type: 'agent.ask', payload: { messageId: undefined, requestId: 'req-1', question: 'done?' },
+      });
+      const server = fakeServer({ pages: [[hello, question]] });
+      const started = Date.now();
+      let run;
+      const during = [];
+      const spawn = jest.fn(async () => {
+        if (spawn.mock.calls.length === 1) {
+          for (const minutes of [1, 16]) {
+            const before = server.silencesOf('hello').length;
+            const now = jest.spyOn(Date, 'now').mockReturnValue(started + minutes * 60 * 1000);
+            // eslint-disable-next-line no-await-in-loop
+            try { for (const timer of [...run.intervals]) await timer.callback(); } finally { now.mockRestore(); }
+            during.push(server.silencesOf('hello').slice(before));
+          }
+        }
+        return { text: 'answered' };
+      });
+      run = startRun({ spawn, limit: 2 });
+      await drainMicrotasks();
+      run.handle.stop();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(during).toEqual([[true], [false]]);
+    });
+
+    test('a greeting past the prompt cap is renewed during the turn and until its retry (F846)', async () => {
+      const hello = inbox('hello', { type: 'first_contact', payload: { messageId: undefined } });
+      const server = fakeServer({ pages: [[hello], [inbox('a'), inbox('b')]] });
+      const spawn = jest.fn().mockRejectedValueOnce(new Error('insufficient_quota: billing limit'));
+      const run = startRun({ spawn, limit: 2, intervalMs: 60_000 });
+      await drainMicrotasks();
+      expect(server.silencesOf('hello')).toEqual([]);
+      await run.nextTick();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(server.silencesOf('hello')).toEqual([true]);
+      await run.intervals.filter((timer) => timer.delay === 60_000).at(-1).callback();
+      expect(server.renewals.at(-1)).toEqual(['a', 'b', 'hello']);
+      run.handle.stop();
     });
   });
 

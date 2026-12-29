@@ -139,6 +139,25 @@ describe('a task change and the wake it owes (F846)', () => {
     }
     return { answered };
   };
+  // Holds the first `count` of these writes until all of them are waiting, so that each
+  // was decided on the same read. Gives how many rows each of them changed.
+  const writeTogether = (Model, count, isTheWrite) => {
+    const real = Model.updateOne.bind(Model);
+    const changed = [];
+    let waiting = 0;
+    let release;
+    const allWaiting = new Promise((resolve) => { release = resolve; });
+    jest.spyOn(Model, 'updateOne').mockImplementation(async (...args) => {
+      if (waiting === count || !isTheWrite(args[1])) return real(...args);
+      waiting += 1;
+      if (waiting === count) release();
+      await allWaiting;
+      const result = await real(...args);
+      changed.push(result.modifiedCount);
+      return result;
+    });
+    return changed;
+  };
   const beforeTheWake = (action) => stopAt(taskEvents, 'notifyPodAgents', () => true, action);
   const afterTheWake = (action) => stopAt(Task, 'updateOne', (_filter, update) => Boolean(update.$pull?.owedWakes), action);
 
@@ -409,9 +428,35 @@ describe('a task change and the wake it owes (F846)', () => {
     expect(await owedRows()).toHaveLength(0);
   });
 
+  test('an agent that was told more than a week ago is not told again', async () => {
+    await task(1, { assignee: 'marlow' });
+    const real = AgentEvent.create.bind(AgentEvent);
+    let failed = 0;
+    const down = jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (event.agentName !== 'rivet') return real(event);
+      failed += 1;
+      throw new Error('event store unavailable');
+    });
+    await as('owner', 'patch', '/TASK-001', { assignee: 'rivet' });
+    await waitFor(async () => failed && (await AgentEvent.countDocuments({ agentName: 'marlow' })) === 1);
+    down.mockRestore();
+    // Read, and then the server was off for eight days.
+    await AgentEvent.collection.updateMany({}, { $set: { status: 'acked', createdAt: later(-8 * 24 * 60) } });
+    await AgentEventService.garbageCollect();
+    await sendDueWakes(later(2));
+    expect(await wakes('rivet')).toHaveLength(1);
+    expect(await AgentEvent.countDocuments({ agentName: 'marlow', status: 'pending' })).toBe(0);
+    expect(await owedRows()).toHaveLength(0);
+    // Nothing looks for it any more.
+    await AgentEventService.garbageCollect();
+    expect(await AgentEvent.countDocuments({ agentName: 'marlow' })).toBe(0);
+  });
+
   test('two servers that send at once wake the agent once', async () => {
     await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
+    const taken = writeTogether(Task, 3, (update) => update.$inc?.['owedWakes.$.tries']);
     await Promise.all([1, 2, 3].map(() => sendDueWakes(later(2))));
+    expect(taken.sort()).toEqual([0, 0, 1]);
     expect(await wakes('rivet')).toHaveLength(1);
   });
 
@@ -433,9 +478,11 @@ describe('a task change and the wake it owes (F846)', () => {
     await as('owner', 'post', '/TASK-001/updates', { text: 'one' });
     await settled();
     const row = await Task.findOne({ taskId: 'TASK-001' }).lean();
+    const joined = writeTogether(AgentEvent, 4, (update) => update.$push?.owedKeys);
     const results = await Promise.all(['a', 'b', 'c', 'd'].map((owedKey) => (
       taskEvents.notifyPodAgents(pod._id, row, 'updated', { isAgent: false }, null, { owedKey }))));
     expect(results).toEqual([true, true, true, true]);
+    expect(joined.sort()).toEqual([0, 0, 0, 1]);
     const told = await wakes('rivet');
     expect(told).toHaveLength(1);
     expect(told[0].payload.boardChanges).toBe(4);
