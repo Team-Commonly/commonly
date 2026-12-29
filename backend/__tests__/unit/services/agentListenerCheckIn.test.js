@@ -25,7 +25,10 @@ describe('recordListenerCheckIn', () => {
 
     expect(User.updateOne).toHaveBeenCalledWith(
       { _id: 'agent-1', 'agentRuntimeTokens.tokenHash': 'hash-1' },
-      { $set: { 'agentRuntimeTokens.$.lastListenedAt': new Date('2026-10-31T12:00:00.000Z') } },
+      {
+        $set: { 'agentRuntimeTokens.$.lastListenedAt': new Date('2026-10-31T12:00:00.000Z') },
+        $unset: { 'botMetadata.listenBlocked': '', 'botMetadata.harnessMissing': '' },
+      },
     );
   });
 

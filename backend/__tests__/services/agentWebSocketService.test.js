@@ -200,6 +200,7 @@ describe('agentWebSocketService', () => {
             'agentRuntimeTokens.$.lastUsedAt': expect.any(Date),
             'agentRuntimeTokens.$.lastListenedAt': expect.any(Date),
           },
+          $unset: { 'botMetadata.listenBlocked': '', 'botMetadata.harnessMissing': '' },
         },
       );
       expect(AgentInstallation.findOne).not.toHaveBeenCalled();

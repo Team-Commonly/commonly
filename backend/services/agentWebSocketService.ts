@@ -16,6 +16,8 @@ const { markByoConnectionAttempt } = require('./onboardingMarks');
 const { embeddedRuntimeTokenExpired, runtimeCredentialRefusalReason } = require('./runtimeCredentialGate');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordListenerCheckIn } = require('./agentListenerCheckIn');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { UNSET_STOP_REPORTS } = require('./agentStopReports');
 const { completeConnectTaskOnFirstListen, isFirstListen, settleInstallIntroOnFirstListen } = require('./installIntroOnListen');
 const { recordFirstListen } = require('./byoTelemetry');
 const { cloudRuntimeMayRun } = require('./cloudRuntimeOwnership');
@@ -428,6 +430,7 @@ class AgentWebSocketService {
                   'agentRuntimeTokens.$.lastUsedAt': new Date(),
                   'agentRuntimeTokens.$.lastListenedAt': new Date(),
                 },
+                $unset: UNSET_STOP_REPORTS, // F840, as on a poll
               },
             );
           } catch (err) {

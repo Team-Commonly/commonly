@@ -105,6 +105,10 @@ describe('GET /api/pods/:podId/agent-states reads listener check-ins', () => {
     recordListenerCheckIn(seat._id, 'h-signed-out');
     await landed(User, { username: 'signed-out', 'agentRuntimeTokens.lastListenedAt': { $ne: null } });
     expect((await states())['signed-out']).not.toHaveProperty('listenReason');
+    // The privacy page says the reason itself goes, not only the notice (F840).
+    const kept = await User.findById(seat._id).lean();
+    expect(kept.botMetadata.listenBlocked).toBeUndefined();
+    expect(kept.botMetadata.harnessMissing).toBeUndefined();
   });
 
   // F689: a first run that found its harness below the version its turns need.
