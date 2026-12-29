@@ -1108,37 +1108,103 @@ describe('editing a task', () => {
 
   const changedTo = (row) => axios.patch.mockRejectedValueOnce({ response: { status: 409, data: { code: 'task_changed', task: { ...base, ...row } } } });
 
-  test('a task changed since it was opened keeps the draft, shows what changed, and saves against that', async () => {
+  const conflictLine = 'This task changed since you opened it. Saving replaces the text below with yours.';
+  const checkLine = 'This task changed since you opened it. Check it before you save.';
+
+  test('a box nobody edited takes the new text, and saving does not put the old text back', async () => {
     const dialog = await open(base, { members: [] });
     const form = await edit(dialog);
     type(form.title, 'Fix the signup page');
     changedTo({ notes: 'Use the blue button.', dep: 'TASK-3', status: 'blocked' });
     fireEvent.click(form.save);
-    const now = await dialog.findByRole('group', { name: /^This task changed since you opened it\./ });
-    expect(within(now).getByText('Use the blue button.')).toBeInTheDocument();
-    expect(within(now).queryByText('Title now')).not.toBeInTheDocument();
+    const now = await dialog.findByRole('group', { name: checkLine });
     expect(now).toHaveFocus();
+    expect(now).toHaveTextContent(new RegExp(`^${checkLine}$`));
     expect(form.title).toHaveValue('Fix the signup page');
-    expect(form.notes).toHaveValue(base.notes);
+    expect(form.notes).toHaveValue('Use the blue button.');
     expect(dialog.queryByText('Could not save this change. Try again.')).not.toBeInTheDocument();
     fireEvent.click(form.save);
-    // What the fields show is what gets saved.
     await waitFor(() => expect(sent()[1]).toEqual(['/api/v1/tasks/pod-1/TASK-8', {
-      title: 'Fix the signup page', notes: base.notes, seen: { title: base.title, notes: 'Use the blue button.', dep: 'TASK-3', status: 'blocked' },
+      title: 'Fix the signup page', seen: { title: base.title, notes: 'Use the blue button.', dep: 'TASK-3', status: 'blocked' },
     }]));
     expect(await dialog.findByRole('button', { name: 'Edit' })).toBeInTheDocument();
   });
 
-  test('notes cleared since it was opened show as none', async () => {
+  test('a box they edited keeps the draft and shows the new text under it', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.notes, 'Use the green button.');
+    changedTo({ notes: null });
+    fireEvent.click(form.save);
+    const now = await dialog.findByRole('group', { name: conflictLine });
+    expect(now).toHaveFocus();
+    expect(now).toHaveTextContent(new RegExp(`^${conflictLine}Notes nowNone$`));
+    expect(form.notes).toHaveValue('Use the green button.');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()[1][1]).toEqual({ notes: 'Use the green button.', seen: { ...seen, notes: null } }));
+  });
+
+  test('with one box edited and both changed, only the edited one is a choice', async () => {
     const dialog = await open(base, { members: [] });
     const form = await edit(dialog);
     type(form.title, 'Fix the signup page');
-    changedTo({ title: 'Fix the footer', notes: null });
+    changedTo({ title: 'Fix the footer', notes: 'Use the blue button.' });
     fireEvent.click(form.save);
-    const now = await dialog.findByRole('group', { name: /^This task changed/ });
-    expect(now).toHaveTextContent('Title nowFix the footerNotes nowNone');
+    const now = await dialog.findByRole('group', { name: conflictLine });
+    expect(now).toHaveTextContent(new RegExp(`^${conflictLine}Title nowFix the footer$`));
+    expect(form.title).toHaveValue('Fix the signup page');
+    expect(form.notes).toHaveValue('Use the blue button.');
     fireEvent.click(form.save);
-    await waitFor(() => expect(sent()[1][1].seen).toEqual({ ...seen, title: 'Fix the footer', notes: null }));
+    await waitFor(() => expect(sent()[1][1]).toEqual({
+      title: 'Fix the signup page', seen: { ...seen, title: 'Fix the footer', notes: 'Use the blue button.' },
+    }));
+  });
+
+  test('a draft that matches the new text is not a choice', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the footer');
+    changedTo({ title: 'Fix the footer' });
+    fireEvent.click(form.save);
+    const now = await dialog.findByRole('group', { name: checkLine });
+    expect(within(now).queryByText('Title now')).not.toBeInTheDocument();
+  });
+
+  test('a second refusal is judged by what the form last showed', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    changedTo({ title: 'Fix the footer', notes: 'Use the blue button.' });
+    fireEvent.click(form.save);
+    await dialog.findByRole('group', { name: conflictLine });
+    form.save.focus();
+    // Only the notes changed again. Their box was never edited, and the title is still a choice.
+    changedTo({ title: 'Fix the footer', notes: 'Use the grey button.' });
+    fireEvent.click(form.save);
+    await waitFor(() => expect(form.notes).toHaveValue('Use the grey button.'));
+    const now = dialog.getByRole('group', { name: conflictLine });
+    expect(now).toHaveFocus();
+    expect(now).toHaveTextContent(new RegExp(`^${conflictLine}Title nowFix the footer$`));
+    expect(form.title).toHaveValue('Fix the signup page');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()[2][1]).toEqual({
+      title: 'Fix the signup page', seen: { ...seen, title: 'Fix the footer', notes: 'Use the grey button.' },
+    }));
+  });
+
+  test('a box that took the new text and was then edited keeps that draft on a second refusal', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    changedTo({ notes: 'Use the blue button.' });
+    fireEvent.click(form.save);
+    await dialog.findByRole('group', { name: checkLine });
+    type(form.notes, 'Use the blue button, not the red one.');
+    changedTo({ notes: 'Use the grey button.' });
+    fireEvent.click(form.save);
+    const now = await dialog.findByRole('group', { name: conflictLine });
+    expect(now).toHaveTextContent(new RegExp(`^${conflictLine}Notes nowUse the grey button.$`));
+    expect(form.notes).toHaveValue('Use the blue button, not the red one.');
   });
 
   test('a change arriving while the form is open touches neither the draft nor what was seen', async () => {
