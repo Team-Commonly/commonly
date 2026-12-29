@@ -259,6 +259,13 @@ describe('findRecentDuplicate and a person\'s open ask', () => {
       it('lets the repeat through while the turn posting holds the row', async () => {
         eventRows([picked({ status: 'delivered', deliveredAt: secondsAgo(20) })]);
         await expect(check(rows)).resolves.toBeNull();
+        const [filter] = AgentEvent.find.mock.calls[0];
+        expect(filter.type.$in).toContain('message.posted');
+        // Every other message it only listens to stays out.
+        expect(filter.$nor).toEqual([{
+          type: 'message.posted', 'payload.unnamed': { $nin: expect.arrayContaining([unnamed]) },
+        }]);
+        expect(filter.$nor[0]['payload.unnamed'].$nin).not.toContain('handoff');
       });
 
       it('counts one that joined its row', async () => {
