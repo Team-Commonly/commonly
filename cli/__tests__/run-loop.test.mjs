@@ -5740,6 +5740,42 @@ describe('performRun — ADR-018 enforcement', () => {
     );
   });
 
+  // The timer that renews a claim stops while the computer sleeps, so nothing has
+  // told this turn that its message was passed on.
+  test.each([
+    ['somebody else has the message by then: the reply is not posted', { claimed: false, claimedBy: 'nova' }, false],
+    ['nobody took it: the reply is posted', { claimed: true, expiresAt: 'later' }, true],
+  ])('a computer slept in the middle of the turn, and %s', async (_what, second, posts) => {
+    let claimCalls = 0;
+    const { post } = makeClient({
+      events: [makeClaimEvent()],
+      claimResult: () => {
+        claimCalls += 1;
+        return claimCalls === 1 ? { claimed: true, expiresAt: 'later' } : second;
+      },
+    });
+    const clock = Date.now;
+    const slept = jest.spyOn(Date, 'now');
+    const spawn = jest.fn(async () => {
+      slept.mockImplementation(() => clock.call(Date) + 10 * 60_000);
+      return { text: 'a late reply' };
+    });
+    try {
+      const { stop } = run(
+        { name: 'stub', detect: stubAdapter.detect, spawn },
+        { setIntervalImpl: () => 7, clearIntervalImpl: () => {} },
+      );
+      await drainMicrotasks();
+      stop();
+    } finally {
+      slept.mockRestore();
+    }
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(claimCalls).toBe(2);
+    expect(post.mock.calls.filter(([route]) => route.endsWith('/messages'))).toHaveLength(posts ? 1 : 0);
+  });
+
   test('events without a messageId are never claimed', async () => {
     const { post } = makeClient({ events: [makeEvent({ type: 'heartbeat', payload: {} })] });
     const spawn = jest.fn(async () => ({ text: 'HEARTBEAT_OK' }));

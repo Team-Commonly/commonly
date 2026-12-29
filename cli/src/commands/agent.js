@@ -3153,7 +3153,7 @@ export const performRun = ({
               : 'proceeding peer-aware (this seat was directly addressed)'),
           );
           peerFrame = peerHoldsFrame(claim.holder, claimMessageId);
-          claimKeeper = null; // nothing held: no renewal, no release, no isLost gate
+          claimKeeper = null; // nothing held: no renewal, no release, no lostNow gate
         } else {
           claimHandicap.recordLoss(eventPodId);
           log(`[${event.type}] message ${claimMessageId} already claimed by ${claim.holder} — standing down`);
@@ -3187,15 +3187,16 @@ export const performRun = ({
       return turnResult;
     } finally {
       // A silent, normally completed human wake is an explicit decline, not
-      // a successful answer. Tell the kernel so it can hand the message to
-      // exactly one remaining original listener. A refusal — the upstream
-      // route down, or the server refusing the post — is NAMED (TASK-099): it
-      // carries its class so the kernel's record can tell "answered" from
-      // "never ran", and on a human wake the kernel hands it on exactly as it
-      // does a decline, because a failure local to THIS seat must not make a
-      // human's message disappear. A thrown spawn keeps the legacy release, so
-      // normal at-least-once redelivery still happens after an infrastructure
-      // failure. One decision point, shared with the batch path — see
+      // a successful answer. Tell the kernel: in a thread it hands the message
+      // to one remaining original listener, and in the channel it reads the
+      // event's ack, which tells a chosen silence from an empty turn (ADR-018
+      // D8.7). A refusal — the upstream route down, or the server refusing the
+      // post — is NAMED (TASK-099): it carries its class so the kernel's record
+      // can tell "answered" from "never ran", and on a human wake the kernel
+      // hands the message on, because a failure local to THIS seat must not make
+      // it disappear. A thrown spawn keeps the legacy release, so normal
+      // at-least-once redelivery still happens after an infrastructure failure.
+      // One decision point, shared with the batch path — see
       // lib/claim-outcome.js.
       const release = claimReleaseFor(event, turnResult);
       await claimKeeper?.release(release.outcome, {
@@ -4028,10 +4029,11 @@ export const performRun = ({
         + `(avoids double-post; matched message ${suppressedBy.id} by ${suppressedBy.author} `
         + `via ${suppressedBy.basis})`,
       );
-    } else if (claimKeeper?.isLost()) {
+    } else if (claimKeeper && await claimKeeper.lostNow()) {
       // ADR-018 D3: the lease lapsed mid-turn and a peer re-won the message —
       // that peer owns the conversation now, so posting would recreate the
-      // two-agents-one-message crossing the claim exists to prevent.
+      // two-agents-one-message crossing the claim exists to prevent. A turn that
+      // slept with its computer finds that out here (F842).
       turnOutcome = 'claim_lost';
       log(
         `[${event.type}] stood down — claim lost mid-turn to ${claimKeeper.getHolder()}; `
@@ -4187,14 +4189,13 @@ export const performRun = ({
       };
     }
     // A refusal is not a decline, and it is not a close either. `no_action`
-    // with no reason means "the agent chose not to answer" and hands a human
-    // wake to one remaining listener; nothing about the agent's choice happened
-    // here — the model never ran — so the release says WHICH class of refusal
-    // it was (TASK-099). The kernel routes from there: on a human wake the
-    // message is handed to one remaining listener exactly as a decline is
-    // (this seat's upstream route being down says nothing about theirs), and on
-    // any other wake it is terminal. The provider's own words go nowhere: the
-    // seat log and the event ack carry the status, and the kernel the class.
+    // with no reason means "the agent chose not to answer"; nothing about the
+    // agent's choice happened here — the model never ran — so the release says
+    // WHICH class of refusal it was (TASK-099). The kernel routes from there: on
+    // a human wake the message is handed to one remaining listener (this seat's
+    // upstream route being down says nothing about theirs), and on any other
+    // wake it is terminal. The provider's own words go nowhere: the seat log and
+    // the event ack carry the status, and the kernel the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
       const refusal = refusedRoute(upstream);
@@ -4222,8 +4223,9 @@ export const performRun = ({
     // its batch and chose silence; one that printed nothing may have crashed,
     // timed out or lost its route without saying so. The bare `no_action`
     // stays the sentinel's alone, because a digest counts as read only on
-    // that (#2753). Release, hand-off and spawn counting treat
-    // `empty-output` exactly as they treat a bare decline.
+    // that (#2753), and because in the channel it ends a person's message there,
+    // while `empty-output` passes it on (ADR-018 D8.7). The release and spawn
+    // counting treat the two alike.
     if (!delivered && !replyText) return { outcome: 'no_action', reason: EMPTY_OUTPUT };
     return { outcome: delivered ? 'posted' : 'no_action' };
   };
@@ -5187,7 +5189,7 @@ export const performRun = ({
       .map((entry) => entry.claimKeeper)
       .filter(Boolean);
     const compositeClaimKeeper = claimKeepers.length > 0 ? {
-      isLost: () => claimKeepers.some((keeper) => keeper.isLost()),
+      lostNow: async () => (await Promise.all(claimKeepers.map((keeper) => keeper.lostNow()))).some(Boolean),
       getHolder: () => claimKeepers.find((keeper) => keeper.isLost())?.getHolder(),
     } : null;
     // What this turn carries: not past the cap, and not refused as someone
@@ -5382,9 +5384,9 @@ export const performRun = ({
         .filter((entry) => entry.claimKeeper)
         .map(async (entry) => {
           // Preserve ADR-018 D6.1 per binding message: a silent human
-          // broadcast may be handed to one remaining listener, a refusal
-          // closes with its reason, and every other completed batch item
-          // closes normally. Same decision point as the single-event path.
+          // broadcast is declined, a refusal closes with its reason, and
+          // every other completed batch item closes normally. Same decision
+          // point as the single-event path.
           // An item left without a result (a failure during isolation)
           // releases with no outcome, for redelivery, as a thrown turn does.
           const release = claimReleaseFor(entry.event, entry.result || turnResult);
