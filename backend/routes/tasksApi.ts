@@ -1,5 +1,6 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
+import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
 import { compareTaskPriority, isTaskPriority } from '../utils/taskPriority';
 import { LIST_RECENT_UPDATES, LIST_ROW_HISTORY, trimTaskHistory } from '../utils/taskRowHistory';
 import { createHash } from 'crypto';
@@ -531,6 +532,8 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
       { $match: query },
       { $sort: { taskNum: 1 } },
       { $set: LIST_ROW_HISTORY },
+      // An aggregation reads past the schema's `select: false` (F820).
+      { $unset: 'claimDeliveries' },
     ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.
@@ -787,8 +790,9 @@ router.post('/:podId', rateLimit({
 // task forever, invisibly. 30 minutes matches the pod convention that peers
 // race on work stalled ~30 min ("claim-the-orphan"), and renewal is the same
 // call: a holder re-claiming wins against itself and gets a fresh lease —
-// identical semantics to message claims (messageClaimService).
-const TASK_CLAIM_LEASE_MS = 30 * 60 * 1000;
+// identical semantics to message claims (messageClaimService). A claim made in
+// a turn is also renewed while that turn runs (taskClaimRenewalService, F820).
+// The length lives there, beside the renewal cap.
 
 // The single definition of "claimable", shared by the CLAIM path and the LIST
 // path. They used to disagree: the CAS below grants a lapsed lease, while
@@ -1083,6 +1087,7 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
     ? `Claimed by ${author} (assigned by ${access.outside.grantedByName}, from outside this pod)`
     : `Claimed by ${author}`;
   const grantScope = outsideOnly(access, userId);
+    const claimDeliveries = await deliveriesHeldForClaim(claimant.notifyAs, podId);
     const now = new Date();
     // Classify the current holder only after this claim's CAS wins:
     // a same-holder continuation (renewal, or re-take after the holder's own
@@ -1095,14 +1100,31 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
     // The deferral budget is per-lease, not per-task: a seat that renews
     // normally must never inherit a predecessor's spent budget, or the third
     // holder of a hot task gets rescued on its first lapse.
-    const update = { $set: { status: 'claimed', claimedBy, claimedByUserId: userId || null, claimedAt: now, claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS), rescueDeferrals: 0, lapsedFrom: null }, $push: { updates: { text: claimText, author, authorId: userId || null, createdAt: now } } };
+    const update = { $set: { status: 'claimed', claimedBy, claimedByUserId: userId || null, claimedAt: now, claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS), claimDeliveries: claimDeliveries || [], rescueDeferrals: 0, lapsedFrom: null }, $push: { updates: { text: claimText, author, authorId: userId || null, createdAt: now } } };
     // The primary CAS stamps authenticated ownership. Five ways to win: the task is unclaimed; the caller already
     // holds it (renewal); the holder's lease lapsed; the claim predates
     // leases entirely (claimExpiresAt null) and is older than one lease; or
     // this named task is blocked. Legacy claims get their effective expiry
     // derived from claimedAt, so no migration and no instant steal of work
     // someone claimed minutes ago.
-    let result = await updateTaskWithRevisionSnapshot({
+    let result: Awaited<ReturnType<typeof updateTaskWithRevisionSnapshot>> = null;
+    if (!claimDeliveries) {
+      // F820: the agent's deliveries couldn't be read. A holder claiming again
+      // on a live lease keeps the ones it is bound to, or its running turn would
+      // stop renewing. This write checks that it is one. Any other claim goes
+      // on below, and clears them.
+      const { claimDeliveries: _unread, ...keepingBound } = update.$set;
+      result = await updateTaskWithRevisionSnapshot({
+        podId: mongoose.Types.ObjectId.createFromHexString(podId),
+        taskId,
+        ...grantScope,
+        status: 'claimed',
+        claimedBy,
+        claimedByUserId: userId,
+        $expr: { $gte: ['$claimExpiresAt', '$$NOW'] },
+      }, { ...update, $set: keepingBound });
+    }
+    result = result || await updateTaskWithRevisionSnapshot({
       podId: mongoose.Types.ObjectId.createFromHexString(podId),
       taskId,
       ...grantScope,
