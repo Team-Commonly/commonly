@@ -534,11 +534,12 @@ describe('a send that fails', () => {
   });
 
   it.each([
-    ["doesn't change its mind about a creator who was told", 'orion', 0],
-    ["tells a creator whose own line didn't go out, once that line no longer applies", 'nova', 1],
-  ])('%s', async (_case, whoseFails, notices) => {
+    ["doesn't change its mind about a creator who was told", 'orion', 0, () => asSeat(novaToken)],
+    ["doesn't change its mind about a creator who was told in their owner's wake", 'orion', 0, () => as(ana)],
+    ["tells a creator whose own line didn't go out, once that line no longer applies", 'nova', 1, () => asSeat(novaToken)],
+  ])('%s', async (_case, whoseFails, notices, whoWroteNext) => {
     const first = await create(asSeat(novaToken));
-    const next = await create(asSeat(novaToken), { title: 'Cut the keys', assignee: 'nova', dep: first.taskId });
+    const next = await create(whoWroteNext(), { title: 'Cut the keys', assignee: 'nova', dep: first.taskId });
     await clear();
     const real = AgentEvent.create.bind(AgentEvent);
     let failed = 0;
@@ -551,7 +552,8 @@ describe('a send that fails', () => {
     await settled();
     expect(failed).toBe(1);
     expect(await owing()).toBe(1);
-    const lines = (await eventsOf('nova')).filter((event) => event.payload.content.includes(`${first.taskId} is done`));
+    const lines = (await eventsOf('nova')).filter((event) => event.payload.ownerTaskIds
+      || event.payload.content.includes(`${first.taskId} is done`));
     expect(lines).toHaveLength(1 - notices);
     // Its next task no longer waits on this one by the time the wake is retried.
     await Task.updateOne({ _id: next._id }, { $set: { dep: null } });
