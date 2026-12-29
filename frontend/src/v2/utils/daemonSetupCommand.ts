@@ -31,6 +31,11 @@ export const daemonSetupCommandFor = (
   return unsandboxed ? `${line} --unsandboxed` : line;
 };
 
+// The way back out, said before the line is run (F826): it removes the login
+// service. `npx`, because setup's own copy of the CLI isn't on every PATH.
+export const daemonUninstallCommandFor = (os: DaemonSetupOs): string =>
+  `${os === 'windows' ? 'npx.cmd' : 'npx'} -y @commonlyai/cli@latest daemon uninstall`;
+
 // F693: the code setup reports its stages against, minted by the server for
 // the signed-in person. It goes into a line the person pastes into a shell, so
 // only the server's own shape is accepted (backend SETUP_CODE_PATTERN: 16

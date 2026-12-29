@@ -27,7 +27,7 @@ import { onPhoneOrTablet } from '../utils/browserDevice';
 import V2AfterCopy, { V2CopyFixes } from './V2AfterCopy';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
 import {
-  browserIsWindows, daemonSetupCommandFor, SETUP_CODE_PATTERN, withSetupCode,
+  browserIsWindows, daemonSetupCommandFor, daemonUninstallCommandFor, SETUP_CODE_PATTERN, withSetupCode,
 } from '../utils/daemonSetupCommand';
 import { defaultMachine, machineDisplayName } from '../utils/machineLabel';
 import { keepsInstanceKeys } from '../utils/machineInstanceKeys';
@@ -54,6 +54,7 @@ import {
   FALLBACK_HARNESSES, GRANT_TESTED_QWEN_VERSION, HarnessCatalogEntry, HarnessDeviceRow, KNOWN_HARNESS_IDS, autoDetectedHarness, connectorGrantBlock, harnessDeviceDetail, harnessDeviceNote, harnessLabel, harnessSignedOut,
   orderHarnessIds,
 } from '../utils/harnessCatalog';
+import { harnessToStart, toolGaps, toolSetupCommands } from '../utils/harnessSetup';
 import V2HarnessChoice from './V2HarnessChoice';
 import { InstallNarrowing, V2InstallNarrowingNotice, installNarrowingFromError } from './V2OutsiderGrantNarrowing';
 import './V2AgentBYO.css';
@@ -475,6 +476,11 @@ const V2AgentBYO: React.FC = () => {
   // machine-first entry. The page names the agent after the selected persona
   // and records that choice on the installation; no param says so plainly.
   const personaCard = PERSONA_CARDS.find((c) => c.key === prefill.persona) || null;
+  // F826: nothing on the link settles which agent this is, or a tool that a
+  // computer can't run, so adding a computer can come before the agent.
+  const plainArrival = !personaCard && !prefill.name && !prefill.fromCard && !prefill.reconnect
+    && !prefill.memoryFrom && prefill.instanceId === 'default'
+    && (!prefill.adapter || prefill.adapter === 'claude' || prefill.adapter === 'codex');
   const [pods, setPods] = useState<V2Pod[]>([]);
   const [podId, setPodId] = useState<string>(prefill.pod);
   // Whether the person picked a pod other than the link's (the picker), as
@@ -729,6 +735,10 @@ const V2AgentBYO: React.FC = () => {
   // True once both the availability and the machines requests have answered,
   // successfully or not. Until then, whether there is a choice is unknown.
   const [choicesKnown, setChoicesKnown] = useState(false);
+  // F826: the person asked for the one-agent command instead of adding a computer.
+  const [singleAgentOpen, setSingleAgentOpen] = useState(false);
+  // The computer that connected while this page was open and moved it on.
+  const [arrivedMachineId, setArrivedMachineId] = useState<string | null>(null);
   // F579: the person's own agents already in this pod, listed above the form
   // so coming back after a connect doesn't read as "it didn't work". Not on a
   // link for one named agent: that page is about that agent.
@@ -843,6 +853,12 @@ const V2AgentBYO: React.FC = () => {
   const mode = modeUnavailable
     ? (choosingMode ? null : 'byo')
     : chosenMode ?? (choosingMode ? null : 'byo');
+  // F826: with no computer on file, adding one comes before the agent and its
+  // key. Most people who made the agent first never used its key. An empty
+  // list counts only once it was read: a failed read keeps the form.
+  const computerFirst = mode === 'byo' && plainArrival && machinesRead && machines.length === 0 && !singleAgentOpen;
+  // A ?mode=own link opens on Bring your own before the computers are read.
+  const checkingComputers = mode === 'byo' && plainArrival && !machinesRead && !choicesKnown;
   // Shown from first paint for a hosted link (no flash of the full page while
   // availability loads); the act stays disabled until the instance says it can
   // host, and an instance that cannot falls back to the full page.
@@ -872,7 +888,12 @@ const V2AgentBYO: React.FC = () => {
   useEffect(() => { setModel(''); setEffort(''); }, [mode, listenAdapter]);
   useEffect(() => { setPendingNarrowing(null); }, [name, podId, mode]);
   const machineInventory = selectedMachine?.runtimeInventory || [];
-  const harnessMissingDetail = selectedMachine
+  // F826: what the chosen computer lacks for the chosen tool. Only from a
+  // computer that is online (an offline one's report may be old), and only
+  // where a new agent would be placed.
+  const toolStop = mode === 'machine' && !movingAgent && !placesNothing && selectedMachine?.status === 'online'
+    ? toolGaps(machineInventory, adapter) : [];
+  const harnessMissingDetail = selectedMachine && !toolStop.length
     ? harnessDeviceDetail(machineInventory, adapter, harnessLabel(harnessCatalog, adapter),
       machineDisplayName(selectedMachine, machines, t, i18n.language), t)
     : '';
@@ -1105,7 +1126,7 @@ const V2AgentBYO: React.FC = () => {
   // so a retry after its first report doesn't read the old list.
   const moveHarnessUnreported = mode === 'machine' && Boolean(movingAgent) && Boolean(adapter)
     && !machineInventory.some((row) => row.harness === adapter);
-  const recheckHarness = harnessMissing || moveHarnessUnreported;
+  const recheckHarness = harnessMissing || moveHarnessUnreported || toolStop.length > 0;
   useEffect(() => {
     if (!recheckHarness) return undefined;
     let cancelled = false;
@@ -1128,6 +1149,23 @@ const V2AgentBYO: React.FC = () => {
   // checks in on a CLI that keeps a key per instance, the same test
   // placeableMachines uses.
   //
+  // F826: a first computer moves the page on to placing an agent on it, unless
+  // something was already created here or the link is for one named agent.
+  const movesOn = plainArrival && (mode === 'byo' || mode === null) && machines.length === 0
+    && !issued && !hosted && !placed && !reconnectRequest && !submitting
+    && (listenAdapter === 'claude' || listenAdapter === 'codex');
+  const moveOnRef = useRef<(arrived: MachineRow) => void>(() => undefined);
+  moveOnRef.current = (arrived) => {
+    if (!movesOn) return;
+    setMachineId(arrived.machineId);
+    setArrivedMachineId(arrived.machineId);
+    setAdapter(harnessToStart(arrived.runtimeInventory, prefill.adapter || (listenAdapter === 'codex' ? 'codex' : '')) as MachineAdapter);
+    setPendingReplacement(null);
+    setError(null);
+    setErrorField(null);
+    setMode('machine');
+  };
+
   // The deadlines are elapsed time, not ticks: a background tab's timers can
   // pause. One read at a time, and none lands after the watch ends.
   useEffect(() => {
@@ -1159,8 +1197,8 @@ const V2AgentBYO: React.FC = () => {
         }
         const before = known;
         const arrived = updating
-          ? list.some((m) => keepsInstanceKeys(m.cliVersion))
-          : list.some((m) => !before.has(m.machineId) && m.status === 'online');
+          ? list.find((m) => keepsInstanceKeys(m.cliVersion))
+          : list.find((m) => !before.has(m.machineId) && m.status === 'online');
         if (!arrived) return;
         done = true;
         clearInterval(timer);
@@ -1168,6 +1206,7 @@ const V2AgentBYO: React.FC = () => {
         setMachines(list);
         setMachineId((prev) => prev || defaultMachine(list)?.machineId || '');
         setSetupWatch('off');
+        if (!updating) moveOnRef.current(arrived);
       } catch {
         /* the next tick tries again */
       } finally {
@@ -2535,6 +2574,16 @@ const V2AgentBYO: React.FC = () => {
       {t('agentByo.mode.machine')}
     </button>
   );
+  // Said before the line is run: what it installs can be taken out again (F826).
+  const removeServiceLine = (testId: string, className: string) => (
+    <p className={className} data-testid={testId}>
+      <Trans
+        i18nKey="agentByo.addComputer.remove"
+        values={{ command: daemonUninstallCommandFor(addComputerOs === 'windows' ? 'windows' : 'unix') }}
+        components={{ cmd: <code /> }}
+      />
+    </p>
+  );
   const addComputerWatchLine = setupWatchLine('byo-add-computer-watch', 'v2-byo__hint');
   const keepRunningWatchLine = setupWatchLine('byo-keep-running-watch', 'v2-byo__listen-note');
   const addComputerBlock = machines.length === 0 || machinesNeedUpdate || machineRevokedWithReason ? (
@@ -2543,6 +2592,7 @@ const V2AgentBYO: React.FC = () => {
       <p className="v2-byo__hint" data-testid="byo-add-computer-recommended">
         {t(machinesNeedUpdate ? 'agentByo.addComputer.updateForInstance' : 'agentByo.addComputer.recommended')}
       </p>
+      {!machinesNeedUpdate && removeServiceLine('byo-add-computer-remove', 'v2-byo__hint')}
       {/* The computer being added need not be the one browsing: a Windows box
           set up from a Mac needs the Windows command and its note. The same
           choice as the listen block's, so the two never disagree. */}
@@ -2596,7 +2646,8 @@ const V2AgentBYO: React.FC = () => {
           <Trans i18nKey="agentByo.addComputer.windowsNote" components={{ cmd: <code /> }} />
         </p>
       )}
-      <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
+      <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate'
+        : movesOn ? 'agentByo.addComputer.moveOn' : 'agentByo.addComputer.after')}</p>
       {addComputerWatchLine}
       {/* F847: before an agent is issued there is no offer bar, so the card
           carries the same way out while it waits for the computer. */}
@@ -2638,6 +2689,38 @@ const V2AgentBYO: React.FC = () => {
       </p>
     </div>
   ) : null;
+  // F826: what the chosen computer lacks, with the commands that fix it there.
+  // The page reads the computer again by itself, so the box clears once they
+  // ran. An agent can also run on its own API key, set after it exists, so a
+  // signed-out tool can be added to anyway.
+  const toolStopBox = toolStop.length > 0 && (
+    <div className="v2-byo__stopped v2-byo__tool-stop" data-testid="byo-tool-stop" role="status">
+      <div>
+        {toolStop.length > 1 && <p>{t('agentByo.machine.toolStop.neither', { machine: selectedMachineName })}</p>}
+        {toolStop.map(({ id, lacks }) => (
+          <p key={id}>
+            <Trans
+              i18nKey={`agentByo.machine.toolStop.${toolStop.length > 1 ? 'step' : lacks === 'install' ? 'missing' : 'signedOut'}`}
+              values={{
+                machine: selectedMachineName, tool: harnessLabel(harnessCatalog, id), ...toolSetupCommands(id, selectedMachine?.platform),
+              }}
+              components={{ cmd: <code /> }}
+            />
+          </p>
+        ))}
+        <p>{t(toolStop[0].lacks === 'install' ? 'agentByo.machine.toolStop.rechecksInstall' : 'agentByo.machine.toolStop.rechecks')}</p>
+        {toolStop[0].lacks === 'signIn' && (
+          <p>
+            {t('agentByo.machine.toolStop.ownKey')}{' '}
+            <button type="button" className="v2-byo__link" disabled={submitting || !namesReady || !podId}
+              onMouseDown={(event) => event.preventDefault()} onClick={() => { void submit(); }}>
+              {t('agentByo.machine.toolStop.addAnyway')}
+            </button>
+          </p>
+        )}
+      </div>
+    </div>
+  );
   // A runner other than Claude Code and Codex takes the place of the
   // install button with what works for it. OpenCode gets its own Mac lines;
   // the rest a plain line naming what can answer instead.
@@ -3155,6 +3238,29 @@ const V2AgentBYO: React.FC = () => {
             </>
           )}
           {phoneStop ? phoneNotice : (<>
+          {/* F826: the computer first, then the agent. What was here created an
+              agent and its key before there was anywhere to run it. */}
+          {checkingComputers && (
+            <p className="v2-byo__unchosen" data-testid="byo-checking-computers">{t('agentByo.addComputer.checking')}</p>
+          )}
+          {computerFirst && (
+            <>
+              {addComputerBlock}
+              <p className="v2-byo__hint">
+                <button type="button" className="v2-byo__link" data-testid="byo-single-command" onClick={() => setSingleAgentOpen(true)}>
+                  {t('agentByo.addComputer.singleCommand')}
+                </button>{' '}
+                {t('agentByo.addComputer.singleCommandNote')}
+              </p>
+            </>
+          )}
+          {!checkingComputers && !computerFirst && (
+          <>
+          {mode === 'machine' && arrivedMachineId === machineId && selectedMachine && (
+            <p className="v2-byo__needs" data-testid="byo-computer-arrived" role="status">
+              {t('agentByo.addComputer.arrived', { machine: selectedMachineName })}
+            </p>
+          )}
           {mode === 'machine' && (
             <label className={`v2-byo__field${errorField === 'machine' ? ' v2-byo__field--error' : ''}`}>
               <span className="v2-byo__label">{t('agentByo.form.machineLabel')}</span>
@@ -3343,6 +3449,7 @@ const V2AgentBYO: React.FC = () => {
           )}
           {nameLookupError && (mode === 'byo' || mode === 'machine' || mode === 'hosted') && <div className="v2-byo__error">{t('agentByo.errors.nameLookupFailed')} <button type="button" className="v2-byo__link" onClick={() => setNameLookupRetry((n) => n + 1)}>{t('agentByo.actions.retry')}</button></div>}
           {!isOtherOwner && prereqsBlock}
+          {toolStop.length > 0 && !canReconnect && !canFinishConnect && !isOtherOwner && toolStopBox}
           {mode === null ? (
             // Signal §3 not yet: a muted line where the act will be, until a
             // place to run it is chosen. Plain text, not a box, so it can't
@@ -3367,7 +3474,7 @@ const V2AgentBYO: React.FC = () => {
               // hides it on mousedown, this button can move before mouseup.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => { void submit(); }}
-              disabled={submitting || ((mode === 'byo' || mode === 'machine' || mode === 'hosted') && !namesReady) || !podId || machineBlocked}
+              disabled={submitting || ((mode === 'byo' || mode === 'machine' || mode === 'hosted') && !namesReady) || !podId || machineBlocked || toolStop.length > 0}
               className="v2-byo__submit"
             >
               {(() => {
@@ -3396,6 +3503,8 @@ const V2AgentBYO: React.FC = () => {
               it in 14 days, and 4 of 9 left before copying anything. It stays
               out of Other ways to connect: it is the path that keeps an agent running. */}
           {mode === 'byo' && addComputerBlock}
+          </>
+          )}
           {/* One command is THE path (QA BYO walk 1): the daemon and the SDK
               are real alternatives, but shown as equals beside the button they
               read as a choice a stranger has to make before starting. */}
@@ -3406,7 +3515,7 @@ const V2AgentBYO: React.FC = () => {
             <summary>{t('agentByo.otherWays.title')}</summary>
             {mode !== 'byo' && addComputerBlock}
           <p className="v2-byo__footnote">
-            {listenerAvailable && <>{t('agentByo.footnote.cliRoute', { byo: t('agentByo.mode.byo') })}{' '}</>}
+            {listenerAvailable && !computerFirst && <>{t('agentByo.footnote.cliRoute', { byo: t('agentByo.mode.byo') })}{' '}</>}
             {t('agentByo.footnote.notSure')}{' '}
             <a className="v2-byo__link" href="https://github.com/Team-Commonly/commonly/blob/main/docs/agents/CONNECTING_LOCAL_AGENTS.md" target="_blank" rel="noopener noreferrer">{t('agentByo.footnote.mcpVsCli')}</a>
             {' · '}
@@ -3556,6 +3665,7 @@ const V2AgentBYO: React.FC = () => {
               <p className="v2-byo__needs">
                 {t(setupOs === 'windows' ? 'agentByo.keepRunning.bodyWindows' : 'agentByo.keepRunning.body', { name: issued.agentName })}
               </p>
+              {removeServiceLine('byo-keep-running-remove', 'v2-byo__needs')}
               {/* The add-a-computer line itself (no computer on file, so nothing
                   revoked): it carries the setup code once one is minted, and a
                   copy, by button or by hand, starts the same watch. */}
