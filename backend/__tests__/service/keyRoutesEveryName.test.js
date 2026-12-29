@@ -186,8 +186,8 @@ describe('key routes check every name an agent goes by', () => {
   describe('the platform agent\'s key on record', () => {
     const list = (user, query = '') => request(app).get(`/api/credentials${query}`).set('Authorization', bearer(user));
     const revoke = (user, id) => request(app).delete(`/api/credentials/${id}`).set('Authorization', bearer(user));
-    const recorded = (user, holder) => AgentCredential.create({
-      kind: 'runtime', ownerUserId: user._id, agentUserId: holder._id, tokenHash: 'held-key', label: 'held', status: 'active',
+    const recorded = (user, holder, tokenHash = 'held-key') => AgentCredential.create({
+      kind: 'runtime', ownerUserId: user._id, agentUserId: holder._id, tokenHash, label: 'held', status: 'active',
     });
 
     it('is listed and ended by an admin only, whoever the record names', async () => {
@@ -204,9 +204,13 @@ describe('key routes check every name an agent goes by', () => {
     it('still lists and ends a person\'s own', async () => {
       await keyed();
       const own = await AgentIdentityService.getOrCreateAgentUser('maya-seat', { instanceId: 'default' });
-      const record = await recorded(member, own);
+      own.agentRuntimeTokens.push({ tokenHash: 'own-key', label: 'own', createdAt: new Date() });
+      await own.save();
+      const record = await recorded(member, own, 'own-key');
       expect((await list(member)).body.map((entry) => entry._id)).toEqual([String(record._id)]);
       expect((await revoke(member, record._id)).body).toEqual({ revoked: 1 });
+      expect((await User.findById(own._id).lean()).agentRuntimeTokens).toEqual([]);
+      expect((await bot()).agentRuntimeTokens.map((token) => token.tokenHash)).toEqual(['held-key']);
     });
 
     it('is recorded under the admin who asked, not the installer', async () => {
