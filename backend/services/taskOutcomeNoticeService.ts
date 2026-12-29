@@ -24,7 +24,7 @@ import User from '../models/User';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { formatBoardPodLine } from './boardPodCue';
 import { isAlreadyTold } from './owedWakeOnce';
-import { ownerSeatFor, ownerTasksAmong } from './ownerTaskWakeService';
+import { ownerKeyOf, ownerSeatFor, ownerTasksAmong } from './ownerTaskWakeService';
 import { dependencySetBySeat, titleAuthor } from './taskAuthorship';
 import {
   holderOf, seatHoldsClaim, seatMatchesAssignee, stillFinished, tasksSetFreeBy, usesHostedBoardWake,
@@ -104,12 +104,28 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
   return Boolean(seat) && (await ownerTasksAmong(seat!, theirs.map((row) => row._id))).some((row) => dependencySetBySeat(row, seat!));
 }
 
-async function wakeAgent(task: Row, owed: OwedWake, state: TaskOutcomeState, creator: Row, podId: string): Promise<void> {
+/** Whether the pod's own news of this change has reached the agent, both its halves (notifyPodAgents). */
+async function hasBoardNews(owed: OwedWake, { agentName, instanceId }: Row, podId: string): Promise<boolean> {
+  const halves = [owed.id, ownerKeyOf(owed.id)];
+  const events = await AgentEvent.find({
+    owedKeys: { $type: 'string', $in: halves }, agentName, instanceId, podId: podId as never,
+  }).select('+owedKeys').lean() as Row[];
+  return halves.every((key) => events.some((event) => event.owedKeys.includes(key)));
+}
+
+async function wakeAgent(
+  task: Row, owed: OwedWake, state: TaskOutcomeState, creator: Row, podId: string, agentsTold: boolean,
+): Promise<void> {
   const install = await AgentInstallation.findOne({
     ...resolveTokenAgentIdentity(creator), podId, status: 'active',
   } as never).collation({ locale: 'en', strength: 2 }).lean() as Row | null;
   if (!install) return;
-  if (state === 'done' && await hearsItCanStart(task, owed, install)) return;
+  if (state === 'done' && await hearsItCanStart(task, owed, install)) {
+    // That line stands in for this notice only once it's out: by the next try
+    // their task may not be waiting on this one, and they'd hear neither.
+    if (agentsTold || await hasBoardNews(owed, install, podId)) return;
+    throw new Error('the line that covers it is not out yet');
+  }
   const { agentName, instanceId } = install;
   const key = `${owed.id}:creator`;
   const outcome: StoredOutcome = { id: owed.id, taskId: idOf(task._id), state };
@@ -165,9 +181,9 @@ async function tellPerson(task: Row, owed: OwedWake, state: TaskOutcomeState, cr
 /**
  * Tell a task's creator what this change did to it, if it's news to them. True once
  * there is nothing left to tell. Throws when it couldn't be told yet, and telling
- * it again is safe.
+ * it again is safe. `agentsTold` says the pod's agents have all had their news of it.
  */
-export async function tellTaskCreator(podId: unknown, task: Row, owed: OwedWake): Promise<boolean> {
+export async function tellTaskCreator(podId: unknown, task: Row, owed: OwedWake, agentsTold: boolean): Promise<boolean> {
   const creatorId = idOf(task.createdByUserId);
   const actorId = idOf(owed.actor?.userId);
   if (!creatorId || !owed.before || actorId === creatorId) return true;
@@ -178,7 +194,7 @@ export async function tellTaskCreator(podId: unknown, task: Row, owed: OwedWake)
   if (!creator || !state || (!owed.actor && hadIt(task, creator))) return true;
   try {
     await (creator.isBot
-      ? wakeAgent(task, owed, state, creator, idOf(podId))
+      ? wakeAgent(task, owed, state, creator, idOf(podId), agentsTold)
       : tellPerson(task, owed, state, creatorId, idOf(podId)));
   } catch (err) {
     if (!isAlreadyTold(err)) throw err;

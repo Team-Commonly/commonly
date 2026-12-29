@@ -293,7 +293,7 @@ describe('an agent that created a task', () => {
     const owed = {
       id: 'wake-1', at: new Date(), actor: { userId: String(ben._id) }, before: { status: 'claimed' }, became: { status: 'done' },
     };
-    await Promise.all([1, 2, 3].map(() => tellTaskCreator(pod._id, row, owed)));
+    await Promise.all([1, 2, 3].map(() => tellTaskCreator(pod._id, row, owed, true)));
     const stored = await allNews();
     expect(stored).toHaveLength(1);
     expect(stored[0].payload.createdTaskOutcomes).toHaveLength(1);
@@ -486,7 +486,7 @@ describe('a person who created a task', () => {
     const owed = {
       id: 'wake-1', at: new Date(), actor: { userId: String(ben._id) }, before: { status: 'claimed' }, became: { status: 'done' },
     };
-    await Promise.all([1, 2, 3].map(() => tellTaskCreator(pod._id, row, owed)));
+    await Promise.all([1, 2, 3].map(() => tellTaskCreator(pod._id, row, owed, true)));
     expect(await activityOf(ana)).toEqual(['Order the keys: done']);
   });
 });
@@ -533,19 +533,31 @@ describe('a send that fails', () => {
     expect(orions[0].payload.boardWake).toBeUndefined();
   });
 
-  it("doesn't change its mind about a creator who was told", async () => {
+  it.each([
+    ["doesn't change its mind about a creator who was told", 'orion', 0],
+    ["tells a creator whose own line didn't go out, once that line no longer applies", 'nova', 1],
+  ])('%s', async (_case, whoseFails, notices) => {
     const first = await create(asSeat(novaToken));
     const next = await create(asSeat(novaToken), { title: 'Cut the keys', assignee: 'nova', dep: first.taskId });
     await clear();
-    jest.spyOn(AgentEvent, 'create').mockImplementationOnce(async () => { throw new Error('event store unavailable'); });
+    const real = AgentEvent.create.bind(AgentEvent);
+    let failed = 0;
+    jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (failed || event.agentName !== whoseFails) return real(event);
+      failed += 1;
+      throw new Error('event store unavailable');
+    });
     await finish(as(ben), first);
     await settled();
+    expect(failed).toBe(1);
     expect(await owing()).toBe(1);
-    // Its next task no longer waits on this one by the time the board wake is retried.
+    const lines = (await eventsOf('nova')).filter((event) => event.payload.content.includes(`${first.taskId} is done`));
+    expect(lines).toHaveLength(1 - notices);
+    // Its next task no longer waits on this one by the time the wake is retried.
     await Task.updateOne({ _id: next._id }, { $set: { dep: null } });
     await sendDueWakes(inMinutes(2));
     expect(await owing()).toBe(0);
-    expect(await allNews()).toHaveLength(0);
+    expect(await allNews()).toHaveLength(notices);
   });
 
   it("tells a person once when their notice couldn't be saved the first time", async () => {
