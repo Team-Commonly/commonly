@@ -81,12 +81,20 @@ export const showInvisibles = (text: string): string => text.replace(
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
 );
 
-// One joiner between two letters or two emoji changes how they draw, as in a
-// Persian word or a family emoji. Anywhere else, or in a run, it draws nothing.
-const JOINS_AFTER = /[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]$/u;
-const JOINS_BEFORE = /^[\p{L}\p{Extended_Pictographic}]/u;
-const isJoining = (char: string, at: number, text: string): boolean => (char === '\u200C' || char === '\u200D')
-  && JOINS_AFTER.test(text.slice(Math.max(0, at - 2), at)) && JOINS_BEFORE.test(text.slice(at + 1, at + 3));
+// One joiner between two letters of a script that joins them, or between two
+// emoji, changes how they draw, as in a Persian word or a family emoji. Between
+// two Latin letters, anywhere else, or in a run, it draws nothing.
+const JOINING_SCRIPTS = ['Arab', 'Syrc', 'Mong', 'Nkoo', 'Deva', 'Beng', 'Guru', 'Gujr', 'Orya', 'Taml', 'Telu', 'Knda', 'Mlym', 'Sinh', 'Mymr', 'Khmr']
+  .map((script) => `\\p{scx=${script}}`).join('');
+const JOINED_LETTER = new RegExp(`(?=[\\p{L}\\p{M}])[${JOINING_SCRIPTS}]`, 'u');
+const JOINED_EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]/u;
+// Each side is read as one whole character: V8 14 misses an emoji before `$`.
+const isJoining = (char: string, at: number, text: string): boolean => {
+  if (char !== '\u200C' && char !== '\u200D') return false;
+  const before = Array.from(text.slice(Math.max(0, at - 2), at)).pop() || '';
+  const [after = ''] = Array.from(text.slice(at + 1, at + 3));
+  return [JOINED_LETTER, JOINED_EMOJI].some((side) => side.test(before) && side.test(after));
+};
 
 /** The same text as it draws, for a box whose content is sent on: nothing in it is hidden. */
 export const withoutInvisibles = (text: string): string => text.replace(

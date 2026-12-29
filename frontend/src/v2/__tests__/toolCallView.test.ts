@@ -338,6 +338,7 @@ describe('what the owner reads is what runs (F215)', () => {
     ['a family emoji', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467} ship it'],
     ['an emoji with a skin tone', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB} ship it'],
     ['a Persian word', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645'],
+    ['a Hindi half letter', '\u0915\u094D\u200D\u0937'],
   ])('the narrow box keeps the joiner in %s', (_name, text) => {
     expect(withoutInvisibles(text)).toBe(text);
   });
@@ -347,8 +348,17 @@ describe('what the owner reads is what runs (F215)', () => {
     ['at the start', '\u200Crun tests'],
     ['at the end', 'run tests\u200D'],
     ['in a run', 'r\u200C\u200D\u200Cun tests'],
+    ['between Latin letters', 'r\u200Cu\u200Dn tests'],
   ])('the narrow box drops a joiner %s', (_name, text) => {
     expect(withoutInvisibles(text)).toBe('run tests');
+  });
+
+  test.each([
+    ['Chinese characters', '\u8FD0\u200C\u884C', '\u8FD0\u884C'],
+    ['a Persian and a Latin letter', '\u0645\u200Cx', '\u0645x'],
+    ['a letter and an emoji', 'x\u200D\u{1F469}', 'x\u{1F469}'],
+  ])('the narrow box drops a joiner between %s', (_name, text, drawn) => {
+    expect(withoutInvisibles(text)).toBe(drawn);
   });
 
   test('a value too long for its box says how long it is, on one line or many', () => {
