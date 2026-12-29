@@ -1,0 +1,187 @@
+/**
+ * The smallest correct server for rule 23, in memory. `broken` names one thing to do
+ * wrong. The others are correct servers too:
+ *   skips             it skips a scheduled run when nothing has changed since the last that worked
+ *   noRetry           it tries a message or a task once, not three times
+ *   namesAll          a notice to an owner names all of their agents that keep failing
+ *   fromSchedule      a wait counts from the last scheduled run, not from the last failure
+ *   checks            in an outage it tries the service itself, and starts no agent for that
+ *   together          after an outage its agents are all due at once, in the same quarter of an hour
+ *   waitsForNext      after an outage it tells an owner only if the agent fails again
+ *   slow              it looks whom to tell only now and then
+ *   patient           in a long outage it tells the owner of an agent that failed a few times only
+ *                     once that agent keeps failing
+ *   tellsPersonEarly  the person hears of the first failure, and it still tries again
+ */
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const LIMITS = {
+  failures: 5, waitsMs: [1, 2, 4, 8, 16, 24].map((h) => h * HOUR), outage: { agents: 3, ms: HOUR }, outageLastsMs: 24 * HOUR, retryMs: HOUR, backMs: HOUR, soonMs: 30 * MINUTE,
+};
+
+function createFailingReference({
+  broken = null, skips = false, noRetry = false, namesAll = false, fromSchedule = false, checks = false, together = false, waitsForNext = false, slow = false, patient = false, tellsPersonEarly = false,
+} = {}) {
+  let now = 0;
+  let run;
+  let check;
+  let ids = 0;
+  const agents = new Map();
+  const said = [];
+  const outages = new Map(); // cause and service -> { recent, since, told }
+  const tried = new Map(); // service -> when a run or a check last went through it
+  const say = (one) => said.push(one);
+  const outageOf = (cause, service) => {
+    const key = `${cause} ${service}`;
+    if (!outages.has(key)) outages.set(key, { cause, service, recent: new Map(), since: null, told: false });
+    return outages.get(key);
+  };
+
+  const failedOnce = (agent, cause) => {
+    const one = outageOf(cause, agent.service);
+    one.recent.set(agent.id, now);
+    const near = [...one.recent.values()].filter((at) => now - at <= LIMITS.outage.ms || broken === 'oldTimeouts').length;
+    const theirs = cause.startsWith('own') && broken !== 'mendableToAdmins';
+    if (!theirs && broken !== 'neverOutage' && near >= (broken === 'outageOfTwo' ? 2 : LIMITS.outage.agents)) one.since ??= now;
+    if (one.since === null || broken === 'adminsNever' || (one.told && broken !== 'adminsEachTime')) return;
+    one.told = true;
+    say({ to: 'admins', cause, service: agent.service, says: 'failing' });
+  };
+  const itWorks = (service) => {
+    for (const one of outages.values()) {
+      if (one.service !== service) continue;
+      if (one.told && broken !== 'overNever') say({ to: 'admins', cause: one.cause, service: one.service, says: 'working' });
+      if (one.since !== null) {
+        const theirs = [...agents.values()].filter((each) => each.row && each.cause === one.cause && each.service === service);
+        // Back to their schedule, one after another.
+        for (const [n, each] of theirs.entries()) Object.assign(each, { after: true, ...(broken === 'staysSlow' ? {} : { until: Math.min(each.until, now + (together ? 0 : (n % 4) * 15 * MINUTE)) }) });
+      }
+      if (broken !== 'timeoutsAddUp' || one.since !== null) one.recent.clear();
+      Object.assign(one, { since: null, told: false });
+    }
+  };
+  const tellOwners = () => {
+    if (slow && (now / (15 * MINUTE)) % 2) return;
+    for (const one of agents.values()) {
+      if (one.back && broken !== 'backNever') say({ to: 'owner', agents: [one.id], says: 'working' });
+      one.back = false;
+    }
+    const due = [...agents.values()].map((one) => {
+      if (!one.row || (one.told && broken !== 'ownerEachTime') || broken === 'ownerNever') return null;
+      const { since } = outageOf(one.cause, one.service);
+      if (since !== null && broken !== 'outageToOwners') return broken !== 'neverAfterADay' && now - since >= LIMITS.outageLastsMs && !(patient && one.row < LIMITS.failures) && { one, lasting: true };
+      return one.row >= (broken === 'ownerAtOnce' ? 1 : LIMITS.failures) && !(waitsForNext && one.after) && { one };
+    }).filter(Boolean);
+    const told = new Set();
+    for (const { one, lasting } of due) {
+      if (told.has(one)) continue;
+      const together = namesAll || (lasting && broken !== 'noticePerAgent') ? due.map((other) => other.one).filter((other) => other.owner === one.owner) : [one];
+      for (const each of together) { told.add(each); each.told = true; }
+      say({ to: 'owner', agents: together.map((each) => each.id), says: 'failing' });
+    }
+  };
+  const failedFor = (one) => {
+    if (one.from === 'person' && one.kind === 'message') {
+      if (broken !== 'personNotTold' && !one.told) say({ to: 'person', id: one.id });
+      if (broken === 'personTwice') say({ to: 'person', id: one.id });
+    }
+    if (one.kind === 'task' && broken !== 'taskSilent') say({ to: 'task', id: one.id });
+    if (one.from !== 'person' && broken !== 'senderNotTold') agents.get(one.from).failed.push(one.id);
+  };
+  const start = async (agent, scheduled, wrote) => {
+    const failed = agent.failed.splice(0);
+    let result = await run(agent.id, { scheduled, wrote: wrote.map((one) => one.id), failed });
+    const drop = (one) => agent.queue.splice(agent.queue.indexOf(one), 1);
+    if (scheduled) agent.lastScheduled = now;
+    if (!result.silent) tried.set(agent.service, now);
+    // It isn't known to have heard, unless its turn worked.
+    if (!result.ok || broken === 'senderAgain') agent.failed.unshift(...failed);
+    for (const one of wrote) one.tries += 1;
+    if (result.silent) {
+      if (broken !== 'silenceFails') { wrote.forEach(drop); return; }
+      result = { ok: false, cause: `odd-${agent.id}` };
+    }
+    if (result.ok) {
+      itWorks(agent.service);
+      if (broken !== 'onlyScheduleMends' || scheduled) {
+        Object.assign(agent, { row: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
+      }
+      agent.news = false;
+      wrote.forEach(drop);
+    } else {
+      Object.assign(agent, { row: agent.row + 1, cause: result.cause, after: false });
+      failedOnce(agent, result.cause);
+      if (broken === 'skipsAfterFailure') agent.news = false;
+      if (agent.row >= LIMITS.failures && broken !== 'noWait') {
+        const wait = broken === 'givesUp' ? Infinity : LIMITS.waitsMs[Math.min(agent.row - LIMITS.failures, LIMITS.waitsMs.length - 1)];
+        agent.until = (fromSchedule ? agent.lastScheduled ?? now : now) + wait;
+      }
+      for (const one of wrote) {
+        if (tellsPersonEarly && !one.told && one.from === 'person' && one.kind === 'message') { one.told = true; say({ to: 'person', id: one.id }); }
+        const over = one.tries >= (noRetry ? 1 : 3);
+        if (over || broken === 'saidWhileTrying') failedFor(one);
+        if (over) drop(one);
+      }
+    }
+    tellOwners();
+  };
+  const attend = async (agent) => {
+    const wrote = agent.queue.filter((one) => one.next <= now && !(broken === 'personWaits' && agent.until > now));
+    for (const one of wrote) one.next = now + 15 * MINUTE;
+    if (wrote.length) await start(agent, false, wrote);
+    if (broken === 'senderWoken' && agent.failed.length) await start(agent, false, []);
+  };
+  /** In an outage the service is tried once an hour, so that somebody notices when it works again. */
+  const retry = async () => {
+    for (const { service, cause, since } of [...outages.values()]) {
+      if (since === null || outageOf(cause, service).since === null || now - tried.get(service) < LIMITS.retryMs) continue;
+      const waiting = [...agents.values()].filter((one) => one.everyMs && one.row && one.cause === cause && one.service === service);
+      for (const agent of broken === 'allRetry' ? waiting : waiting.slice(0, checks ? 0 : 1)) {
+        agent.next = now + agent.everyMs;
+        await start(agent, true, []);
+      }
+      if (tried.get(service) === now) continue;
+      const { ok } = await check(service);
+      tried.set(service, now);
+      if (ok) itWorks(service);
+    }
+  };
+  const skipping = skips || ['skipsAfterFailure', 'skipFails'].includes(broken);
+  const quiet = (agent) => skipping && !agent.news && (!agent.row || broken === 'skipsAfterFailure');
+
+  return {
+    limits: { ...LIMITS, skipsQuiet: skipping },
+    start: async (setup) => {
+      ({ run, check } = setup);
+      for (const one of setup.agents) {
+        agents.set(one.id, {
+          ...one, row: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
+        });
+      }
+    },
+    advanceTime: async (ms) => { now += ms; },
+    tick: async () => {
+      if (broken !== 'neverRetries') await retry();
+      for (const agent of agents.values()) {
+        await attend(agent);
+        if (!agent.everyMs || now < agent.next || now < agent.until) continue;
+        agent.next = now + agent.everyMs;
+        if (!quiet(agent)) await start(agent, true, []);
+        else if (broken === 'skipFails') Object.assign(agent, { skipped: (agent.skipped || 0) + 1, ...(agent.skipped > 4 ? { row: 5, cause: 'skipped' } : {}) });
+      }
+      tellOwners();
+    },
+    write: async ({ from, to, kind }) => {
+      ids += 1;
+      const one = { id: `${kind[0]}${ids}`, from, kind, tries: 0, next: now };
+      const agent = agents.get(to);
+      agent.queue.push(one);
+      agent.news = true;
+      await attend(agent);
+      return one.id;
+    },
+    told: async () => said,
+  };
+}
+
+module.exports = { createFailingReference };

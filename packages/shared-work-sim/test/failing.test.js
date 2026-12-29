@@ -1,0 +1,117 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  makeFailingPlan, simulateFailing, FAILING_RULES, createFailingReference,
+} = require('../src');
+const { TURN } = require('../src/failing');
+
+const judge = (plan, options) => simulateFailing(plan, () => createFailingReference(options));
+
+// Each of these is correct, and none may be blamed.
+const CORRECT = [
+  {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { together: true }, { waitsForNext: true },
+  { slow: true }, { patient: true }, { tellsPersonEarly: true }, { slow: true, namesAll: true, patient: true },
+  {
+    skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
+  },
+];
+for (const options of CORRECT) {
+  test(`a correct server breaks no promise: ${Object.keys(options).join(', ') || 'plain'}`, async () => {
+    const seen = { row: 0, outages: 0 };
+    const seeds = Number(process.env.SEEDS) || 100;
+    for (let seed = 1; seed <= seeds; seed += 1) {
+      const { broken, history } = await judge(makeFailingPlan({ seed }), options);
+      assert.deepEqual(broken, [], `seed ${seed}`);
+      const told = history.filter((one) => one.op === 'told' && one.says === 'failing');
+      seen.row += told.filter((one) => one.to === 'owner').length;
+      seen.outages += told.filter((one) => one.to === 'admins').length;
+    }
+    // Quiet runs prove nothing: agents did keep failing, and there were outages.
+    assert.ok(seen.row > seeds && seen.outages > seeds * 0.3, JSON.stringify(seen));
+  });
+}
+
+// What it does wrong, and the promise that has to report it.
+const BROKEN = {
+  noWait: ['F1', 'scheduled runs go on as before'],
+  givesUp: ['F1', 'it stops trying for good'],
+  staysSlow: ['F1', 'after an outage its agents keep waiting as long as before'],
+  allRetry: ['F1', 'in an outage every agent tries again, and not one for all'],
+  skipsAfterFailure: ['F1', 'a pod that is quiet after a failed run is never tried again'],
+  skipFails: ['F2', 'a run that was skipped counts as a failure'],
+  ownerEachTime: ['F2', 'the owner hears of every failure'],
+  ownerNever: ['F2', 'the owner is never told'],
+  ownerAtOnce: ['F2', 'the owner hears of the first failure'],
+  backNever: ['F2', 'the owner is never told that it works again'],
+  onlyScheduleMends: ['F2', 'only a scheduled run that works counts as working again'],
+  silenceFails: ['F2', "a program that doesn't report counts as failing"],
+  mendableToAdmins: ['F3', 'the admins hear of a cause that only the owner can mend'],
+  neverOutage: ['F3', 'an outage is taken for many single failures'],
+  outageOfTwo: ['F3', 'two agents make an outage'],
+  timeoutsAddUp: ['F3', 'three timeouts are an outage, although runs worked in between'],
+  oldTimeouts: ['F3', 'three timeouts are an outage, however far apart'],
+  adminsNever: ['F3', 'the admins are never told'],
+  adminsEachTime: ['F3', 'the admins hear of every failure in an outage'],
+  overNever: ['F3', 'the admins are never told that it is over'],
+  neverRetries: ['F3', 'in an outage nothing tries the service again, so nobody notices that it is over'],
+  outageToOwners: ['F3', 'owners are told of an outage at once'],
+  neverAfterADay: ['F3', 'owners are never told of an outage that lasts'],
+  noticePerAgent: ['F3', 'an owner gets one notice for each agent in an outage that lasts'],
+  personWaits: ['F4', "a person's message waits like a scheduled run"],
+  personNotTold: ['F4', 'the person is never told'],
+  personTwice: ['F4', 'the person is told twice'],
+  senderNotTold: ['F5', "the agent whose message failed isn't told"],
+  senderAgain: ['F5', 'it is told in every turn'],
+  senderWoken: ['F5', 'it is woken to be told'],
+  saidWhileTrying: ['F5', 'it is told while the server still tries'],
+  taskSilent: ['F5', "the task doesn't say that its run failed"],
+};
+for (const [broken, [rule, says]] of Object.entries(BROKEN)) {
+  test(`${rule} notices when ${says}`, async () => {
+    for (let seed = 1; seed <= 200; seed += 1) {
+      const found = (await judge(makeFailingPlan({ seed }), { broken })).broken;
+      if (found.some((one) => one.rule === rule)) return;
+    }
+    assert.fail(`${broken} was never noticed`);
+  });
+}
+test('every promise has a fault of its own', () => {
+  assert.deepEqual([...new Set(Object.values(BROKEN).map(([rule]) => rule))].sort(), Object.keys(FAILING_RULES));
+});
+
+/** Agents that nobody writes to, and slips at the given turns: [turn, agent]. */
+const scene = (agents, slips, { turns = 80, trouble = [] } = {}) => ({
+  agents: Array.from({ length: agents }, (_, n) => ({ id: `a${n}`, owner: `o${n}`, service: 'm1', everyMs: 2 * TURN })),
+  trouble,
+  steps: Array.from({ length: turns }, (_, turn) => ({ writes: [], slips: slips.filter((one) => one[0] === turn).map((one) => one[1]) })),
+});
+
+test('a pod that goes quiet right after a failed run is tried again', async () => {
+  const plan = scene(1, [[2, 'a0']]);
+  const right = await judge(plan, { skips: true });
+  assert.deepEqual(right.broken, []);
+  // It fails, is tried again and works, and then there is nothing to do.
+  assert.deepEqual(right.history.filter((one) => one.op === 'run' && one.scheduled).map((one) => [one.turn, one.result.ok]), [[2, false], [4, true]]);
+  const [first] = (await judge(plan, { broken: 'skipsAfterFailure' })).broken;
+  assert.equal(first.rule, 'F1');
+  assert.match(first.text, /a0 has a schedule and got no run for \d+ minutes, after 1 failure/);
+});
+
+test('three timeouts are no outage when runs work in between, or when they are hours apart', async () => {
+  // Two agents a turn apart, and the others work.
+  const between = scene(4, [[2, 'a0'], [4, 'a1'], [6, 'a2']]);
+  // The only three agents, so that nothing works in between; each fails 5 turns after the last.
+  const apart = { ...scene(3, [[2, 'a0'], [7, 'a1'], [12, 'a2']]) };
+  apart.agents = apart.agents.map((one) => ({ ...one, everyMs: 0 }));
+  for (const [turn, agent] of [[2, 'a0'], [7, 'a1'], [12, 'a2']]) apart.steps[turn].writes.push({ from: 'person', to: agent, kind: 'message' });
+  for (const [plan, broken, options] of [[between, 'timeoutsAddUp', {}], [apart, 'oldTimeouts', { noRetry: true }]]) {
+    assert.deepEqual((await judge(plan, options)).broken, []);
+    const found = (await judge(plan, { ...options, broken })).broken;
+    assert.match(found[0]?.text || '', /the admins were told of an outage \(timeout\), and there was none/, broken);
+  }
+  // Within the hour, with nothing in between, it is one.
+  const outage = scene(3, [], { trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', from: 2, to: 8 }] });
+  const { broken, history } = await judge(outage, {});
+  assert.deepEqual(broken, []);
+  assert.deepEqual(history.filter((one) => one.op === 'told').map((one) => [one.to, one.says]), [['admins', 'failing'], ['admins', 'working']]);
+});
