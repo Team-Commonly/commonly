@@ -404,6 +404,9 @@ describe("someone else's words and tasks", () => {
     ['names a sender', async (own) => ({
       createdTaskOutcomes: [{ id: 'a', taskId: String(own._id), state: 'done' }], userId: String(ben._id),
     })],
+    ['names an agent that asked', async (own) => ({
+      createdTaskOutcomes: [{ id: 'a', taskId: String(own._id), state: 'done' }], fromAgent: 'orion', fromInstanceId: 'default', question: theirs,
+    })],
     ['is in another pod', async (own) => {
       const elsewhere = await Pod.create({ name: 'Other', type: 'team', createdBy: ben._id, members: [ben._id] });
       await Task.updateOne({ _id: own._id }, { $set: { podId: elsewhere._id } });
