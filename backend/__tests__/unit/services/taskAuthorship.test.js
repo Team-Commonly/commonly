@@ -2,7 +2,8 @@
 // the owner's must read as unproven: a task that wrongly reads as the owner's
 // lets someone else's text spend the owner's personal login.
 const {
-  authorshipOnCreate, authorshipOnChange, ownerWroteTask, ownerNotes, dependencySetBySeat, replacedWords, wordsRemoved,
+  authorshipOnCreate, authorshipOnChange, blockLiftedByAnother, claimHolder, dependencySetBySeat, ownerNotes,
+  ownerWroteTask, replacedWords, wordsRemoved,
 } = require('../../../services/taskAuthorship');
 
 const OWNER = '64b000000000000000000001';
@@ -238,6 +239,20 @@ describe("the owner's words taken away by someone else", () => {
     expect(proven(without(OWNER))).toBe(true);
     expect(ownerNotes(without(OWNER), seat).text).toBe('');
   });
+
+  it('does not bring back notes the owner had already edited out', () => {
+    const first = change(created(), { notes: 'Use the red button.' }, OWNER);
+    const noted = change(change(first, { notes: 'Use the blue one.' }, OWNER), { notes: 'Half done.' }, AGENT);
+    const words = noted.replacedWords[noted.replacedWords.length - 1];
+    expect(words.notes).toBe('Use the blue one.');
+    const authorship = JSON.parse(JSON.stringify(noted.authorship));
+    Object.entries(wordsRemoved(noted, words, OWNER)).forEach(([path, value]) => {
+      authorship.notes.undone[path.split('.').pop()] = value;
+    });
+    const left = { ...noted, authorship, replacedWords: noted.replacedWords.filter((entry) => entry !== words) };
+    expect(proven(left)).toBe(true);
+    expect(ownerNotes(left, seat)).toEqual({ text: '', overwritten: false });
+  });
 });
 
 describe('a save that does not say what it saw', () => {
@@ -340,6 +355,31 @@ describe('a task the owner marked blocked', () => {
     const putBack = (by) => ({ ...change(claimed(by), { status: 'pending' }, by), claimedBy: null, claimedByUserId: null });
     expect(proven(putBack(AGENT))).toBe(true);
     expect(proven(putBack(OTHER_AGENT))).toBe(false);
+  });
+});
+
+describe('whose claim ran out', () => {
+  const claimed = { status: 'claimed', claimedBy: AGENT, claimedByUserId: AGENT };
+
+  it('is the account that made it, or took it back with a note', () => {
+    expect(claimHolder({ ...created(), ...claimed })).toBe(AGENT);
+    expect(claimHolder({ ...created(), ...claimed, claimedByUserId: null, authorship: { lapsedBy: AGENT } })).toBe(AGENT);
+    expect(claimHolder({ ...created(), ...claimed, claimedByUserId: OTHER_AGENT, authorship: { lapsedBy: AGENT } })).toBe(OTHER_AGENT);
+  });
+
+  it('is nobody once anyone sets the status by hand', () => {
+    const put = change({ ...created(), ...claimed, claimedByUserId: null, authorship: { ...created().authorship, lapsedBy: AGENT } },
+      { status: 'pending' }, AGENT);
+    expect(claimHolder(change(put, { status: 'claimed' }, PEER))).toBe('');
+  });
+});
+
+describe('who put back a task the agent blocked', () => {
+  const lifted = (by) => blockLiftedByAnother(change(change(created(), { status: 'blocked' }, AGENT), { status: 'pending' }, by), seat);
+
+  it('is another when it is neither the owner nor the agent', () => {
+    expect([PEER, OTHER_AGENT, OWNER, AGENT].map(lifted)).toEqual([true, true, false, false]);
+    expect(blockLiftedByAnother(created(), seat)).toBe(false);
   });
 });
 

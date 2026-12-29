@@ -9,11 +9,13 @@ import { AgentInstallation } from '../models/AgentRegistry';
 import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityService';
 import { formatBoardPodLine } from './boardPodCue';
 import { ownerSeatFor, queueOwnerTaskWake, type OwnerSeat } from './ownerTaskWakeService';
-import { AUTHORSHIP_FIELDS, dependencySetBySeat, ownerWroteTask, type TaskAuthorship } from './taskAuthorship';
+import {
+  AUTHORSHIP_FIELDS, blockLiftedByAnother, dependencySetBySeat, ownerWroteTask, type TaskAuthorship,
+} from './taskAuthorship';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
-  clearRowWakeStamps, countRowOutcome, findRowWakeStates, recordRowWakes, resetRowWake, stopRowWake, unstopRowWake,
-  type RowWakeStamp,
+  clearRowWakeStamps, countRowOutcome, findRowWakeStates, recordRowWakes, resetRowWake, rowWakeKey, seatKey,
+  stopRowWake, unstopRowWake, type RowWakeStamp,
 } from '../repositories/agentTaskRowWakeStateRepository';
 
 const DELAY_MS = 5 * 60 * 1000;
@@ -21,9 +23,6 @@ const INTERVAL_MS = 30 * 60 * 1000;
 // Consecutive failed wake runs on one row before the wake gives up on it.
 const STOP_AFTER_FAILURES = 3;
 const STOPPED_NOTE = 'I stopped retrying this after repeated errors. Reassign it or update it to try again.';
-const seatKey = (name: unknown, instance: unknown): string => JSON.stringify([
-  String(name || '').toLowerCase(), String(instance || 'default').toLowerCase(),
-]);
 const normalized = (value: unknown): string => String(value || '').toLowerCase();
 const exactIgnoringCase = (value: string): RegExp => (
   new RegExp(`^${escapeRegExp(value)}$`, 'i')
@@ -47,7 +46,7 @@ type RowState = {
 };
 type WakeEvent = { _id: unknown; status?: string; delivery?: { outcome?: string; reason?: string | null } };
 
-const rowKey = (seat: string, row: Row): string => `${seat}|${String(row._id)}`;
+const rowKey = (seat: string, row: Row): string => rowWakeKey(seat, row._id);
 
 // The dispatcher runs every minute, so a gate that keeps holding a seat would
 // repeat its line each run. Each (seat, rows, gate) logs once per interval.
@@ -197,9 +196,10 @@ async function stopRow(row: Row, state: RowState, install: Installation, princip
 // move have not been answered yet.
 const BLOCKED_LINE = /status → blocked/;
 
-// `by` counts a completed row only when one of these accounts closed it, or the
-// server did (a merged PR).
-async function movedOnSince(install: Installation, principalId: string, since: Date, by?: string[]): Promise<boolean> {
+// For an owner's own task (`owner`), a completed row counts when the owner or the
+// seat closed it. Merge evidence counts for a task the owner wrote: anyone can
+// put a PR on one of their own and merge it.
+async function movedOnSince(install: Installation, principalId: string, since: Date, owner?: string): Promise<boolean> {
   const instance = normalized(install.instanceId || 'default');
   const alias = exactIgnoringCase(instance === 'default' ? normalized(install.agentName) : instance);
   return Boolean(await Task.exists({
@@ -210,7 +210,10 @@ async function movedOnSince(install: Installation, principalId: string, since: D
         {
           status: 'done',
           completedAt: { $gt: since },
-          ...(by ? { settledByUserId: { $in: [...by, null] } } : {}),
+          ...(owner ? { $or: [
+            { settledByUserId: { $in: [principalId, owner] } },
+            { settledByUserId: null, 'authorship.title.by': owner },
+          ] } : {}),
         },
         {
           status: 'blocked',
@@ -240,9 +243,9 @@ async function wakeableRows(
     return actedSince.get(since.getTime()) as Promise<boolean>;
   };
   const movedOn = new Map<string, Promise<boolean>>();
-  const seatMovedOnSince = (since: Date, by?: string[]): Promise<boolean> => {
-    const asked = `${since.getTime()}|${by || ''}`;
-    if (!movedOn.has(asked)) movedOn.set(asked, movedOnSince(install, principalId, since, by));
+  const seatMovedOnSince = (since: Date, owner?: string): Promise<boolean> => {
+    const asked = `${since.getTime()}|${owner || ''}`;
+    if (!movedOn.has(asked)) movedOn.set(asked, movedOnSince(install, principalId, since, owner));
     return movedOn.get(asked) as Promise<boolean>;
   };
   const wakeable: Row[] = [];
@@ -278,10 +281,12 @@ async function wakeableRows(
     }
     if (seenByCompletedRun(state)) {
       const since = new Date(state.lastWakeAt as Date);
+      const owner = row.fromOwner && ownerSeat ? ownerSeat : null;
+      // The seat blocked this one, and a teammate put it back. That alone restarts
+      // nothing the owner pays for, and nor does the seat moving another task on.
+      const putBack = Boolean(owner) && blockLiftedByAnother(row, owner as OwnerSeat);
       // eslint-disable-next-line no-await-in-loop
-      if (!changedSince(row, since, principalId) && !await seatMovedOnSince(since,
-        // eslint-disable-next-line no-await-in-loop
-        row.fromOwner && ownerSeat ? [principalId, ownerSeat.ownerUserId] : undefined)) {
+      if (!changedSince(row, since, principalId) && (putBack || !await seatMovedOnSince(since, owner?.ownerUserId))) {
         logSkip(install, [row], 'unchanged', now);
         continue;
       }
