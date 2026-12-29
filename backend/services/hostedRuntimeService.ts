@@ -308,17 +308,24 @@ export const resolveHostedOwner = async (
  * are the owner's and sit in rooms the owner is not in, so nothing else would
  * reach them. Runs after the owner's row is removed. Never throws: the removal
  * has happened by then, and reassign-hosted-room-owners finishes the job.
+ * A `stale` row counts too, since it can still wake (quietInstallationService),
+ * and so does a paused one, unless a person has taken the agent out of that pod.
  */
 export const retireHostedRoomRows = async (
   agentName: string, instanceId: string, ownerId: unknown,
 ): Promise<number> => {
   try {
     if (!ownerId) return 0;
-    const rows = await identityRows(agentName, instanceId, { installedBy: ownerId, status: { $in: ['active', 'paused'] } })
-      .select('config.runtime config.autoJoinSource').lean();
+    const rows = await identityRows(agentName, instanceId, { installedBy: ownerId, status: { $in: ['active', 'paused', 'stale'] } })
+      .select('podId status config.runtime config.autoJoinSource').lean();
     const hosted = (Array.isArray(rows) ? rows : []).filter((row: any) => isHostedInstallation(row));
-    const inRoomsOnly = hosted.every((row: any) => row.config?.autoJoinSource === AGENT_ROOM_AUTO_JOIN_SOURCE);
-    if (!hosted.length || !inRoomsOnly) return 0;
+    const inPods = hosted.filter((row: any) => row.config?.autoJoinSource !== AGENT_ROOM_AUTO_JOIN_SOURCE);
+    if (!hosted.length || inPods.some((row: any) => row.status === 'active')) return 0;
+    if (inPods.length) {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { podsAgentIsIn } = require('./quietInstallationService');
+      if ((await podsAgentIsIn(agentName, instanceId, inPods.map((row: any) => row.podId))).size) return 0;
+    }
     await AgentInstallation.updateMany(
       { _id: { $in: hosted.map((row: any) => row._id) } },
       { $set: { status: 'uninstalled' } },

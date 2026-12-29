@@ -271,7 +271,7 @@ const finishUninstall = async (row: UninstalledRow) => {
   const instanceId = row.instanceId || 'default';
   await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
   await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
-  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
+  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId, { leftPodId: row.podId });
   await takeAgentOutOfPod(row.agentName, instanceId, row.podId);
 };
 
@@ -289,7 +289,9 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
 
     if (installation.status === 'uninstalled') {
       // A legacy row has no instanceId; it belongs to the default instance.
-      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default');
+      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default', {
+        leftPodId: installation.retiredWithAgentAt ? undefined : installation.podId,
+      });
       // A cleanup that failed partway (a read that rejected) leaves the row
       // uninstalled with the profile or membership still in the pod, and its
       // retry lands here. The pod step reads the current row first, so a

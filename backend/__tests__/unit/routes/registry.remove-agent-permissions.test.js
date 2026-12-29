@@ -113,7 +113,7 @@ describe('registry remove agent permissions', () => {
     await deleteHandler(req, res);
 
     expect(AgentInstallation.uninstall).toHaveBeenCalledWith('openclaw', 'pod-1', 'default');
-    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default');
+    expect(mockRevokeAfterLastUninstall).toHaveBeenCalledWith('openclaw', 'default', { leftPodId: 'pod-1' });
     expect(AgentProfile.deleteOne).toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith({ success: true });
   });

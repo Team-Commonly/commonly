@@ -490,14 +490,6 @@ if (startServices && process.env.PG_HOST) {
             retentionErr?.message || retentionErr,
           );
         }
-        try {
-          require('./services/agentInstallationCleanupService').initInstallationCleanup();
-        } catch (cleanupErr: any) {
-          console.error(
-            '[installation-cleanup] failed to initialize:',
-            cleanupErr?.message || cleanupErr,
-          );
-        }
         // Chat that never reached PostgreSQL does not show; say how much (ADR-034 D6).
         void require('./services/legacyMessageCopy').logMongoOnlyMessages();
       }

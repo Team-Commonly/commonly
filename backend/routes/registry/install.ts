@@ -77,6 +77,7 @@ const {
   willSolelyInstallRuntimeIdentity,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { endKeysOthersMade } = require('../../services/quietInstallationService');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { personAgentWakeDefault } = require('../../services/wakeDefaultService');
 const { logAgentInstallRefusal } = require('../../middleware/logAgentInstallRefusal');
@@ -1120,7 +1121,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       });
       if (dormantInstall) {
         if (!agentUser) throw new Error('Cannot reinstall without resolving agent identity');
-        await revokeRuntimeTokensAfterLastUninstall(safeAgentName, normalizedInstanceId);
+        await revokeRuntimeTokensAfterLastUninstall(safeAgentName, normalizedInstanceId, { beforeInstall: true });
       }
     }
 
@@ -1144,9 +1145,12 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     }
 
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };
-    const previousRow = installsInProcess
-      ? await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId)
-      : null;
+    const rowBefore = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
+    const previousRow = installsInProcess ? rowBefore : null;
+    // The row keeps its installer, so this is their quiet place waking.
+    if (rowBefore?.status === 'stale') {
+      await endKeysOthersMade(safeAgentName, normalizedInstanceId, rowBefore.installedBy);
+    }
     const installation = await AgentInstallation.install(agentName, podId, {
       version: version || agent.latestVersion,
       config: installConfig,

@@ -21,6 +21,9 @@ const { UNSET_STOP_REPORTS } = require('./agentStopReports');
 const { completeConnectTaskOnFirstListen, isFirstListen, settleInstallIntroOnFirstListen } = require('./installIntroOnListen');
 const { recordFirstListen } = require('./byoTelemetry');
 const { cloudRuntimeMayRun } = require('./cloudRuntimeOwnership');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { installationIdentityFilter } = require('./agentInstallationIdentity');
+const { reviveInstallations } = require('./quietInstallationService');
 const { publish, subscribe } = require('./processBus');
 const { disconnectRoom } = require('../config/socketRooms');
 
@@ -40,6 +43,7 @@ interface AgentSocket {
   emit(event: string, data?: unknown): void;
   on(event: string, handler: (...args: unknown[]) => void): void;
   connected: boolean;
+  disconnect(close?: boolean): void;
 }
 
 interface AgentNamespace {
@@ -193,7 +197,10 @@ class AgentWebSocketService {
 
       socket.join(`agent:${socket.agentKey}`);
 
-      this.replayPendingEvents(socket);
+      // The key was checked before the join, so one that ended in between missed
+      // the disconnect its room got.
+      if (socket.tokenHash) void this.replayIfKeyStillWorks(socket, socket.tokenHash);
+      else this.replayPendingEvents(socket);
 
       socket.on('subscribe', (payload: unknown) => {
         const { podIds } = payload as { podIds?: unknown[] };
@@ -307,8 +314,7 @@ class AgentWebSocketService {
     if (!await cloudRuntimeMayRun(socket.agentName, socket.instanceId || 'default')) return;
     try {
       const installations = await AgentInstallation.find({
-        agentName: socket.agentName.toLowerCase(),
-        instanceId: socket.instanceId || 'default',
+        ...installationIdentityFilter(socket.agentName.toLowerCase(), socket.instanceId || 'default'),
         status: 'active',
       }).select('podId').lean() as Array<{ podId?: unknown }>;
 
@@ -393,6 +399,21 @@ class AgentWebSocketService {
     if (this.agentNamespace) disconnectRoom(this.agentNamespace, `agent:${agentKey}`);
   }
 
+  private async replayIfKeyStillWorks(socket: AgentSocket, tokenHash: string): Promise<void> {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const AgentCredential = require('../models/AgentCredential');
+      const credential = await AgentCredential.findOne({ tokenHash });
+      if (credential && await runtimeCredentialRefusalReason(credential)) {
+        socket.disconnect(true);
+        return;
+      }
+    } catch (err) {
+      console.warn('[agent-ws] could not read the key again after connect:', (err as Error).message);
+    }
+    await this.replayPendingEvents(socket);
+  }
+
   async validateAgentToken(token: string): Promise<AgentTokenInfo | null> {
     if (token.startsWith('cm_agent_')) {
       try {
@@ -440,14 +461,23 @@ class AgentWebSocketService {
           const { agentName, instanceId } = resolveTokenAgentIdentity(agentUser);
 
           if (agentName) {
-            const installs = await AgentInstallation.find({
-              agentName, instanceId, status: 'active',
-            }).select('podId installedBy config runtimeTokens').lean() as Array<{
+            type Install = {
+              status?: string;
               podId?: { toString: () => string };
               installedBy?: unknown;
               runtimeTokens?: unknown[];
               config?: { runtime?: { runtimeType?: string; host?: string; webhookUrl?: string } };
-            }>;
+            };
+            const findInstalls = (): Promise<Install[]> => AgentInstallation.find({
+              ...installationIdentityFilter(agentName, instanceId), status: { $in: ['active', 'stale'] },
+            }).select('status podId installedBy config runtimeTokens').lean();
+            let found = await findInstalls();
+            // As on HTTP: rows an older server marked stale wake with the key.
+            if (found.some((row) => row.status === 'stale')) {
+              await reviveInstallations(agentName, instanceId, credential?.ownerUserId);
+              found = await findInstalls();
+            }
+            const installs = found.filter((row) => row.status !== 'stale');
             if (!installs.length) return null;
             // F576: awaited before the connect is admitted, so no event is
             // replayed to the seat ahead of its rewritten intro.
@@ -475,10 +505,18 @@ class AgentWebSocketService {
           }
         }
 
-        const installation = await AgentInstallation.findOne({
+        let installation = await AgentInstallation.findOne({
           'runtimeTokens.tokenHash': tokenHash,
-          status: 'active',
+          status: { $in: ['active', 'stale'] },
         }) as InstallationDoc | null;
+        if (installation?.status === 'stale') {
+          await reviveInstallations(
+            installation.agentName, installation.instanceId || 'default', credential?.ownerUserId,
+          );
+          installation = await AgentInstallation.findOne({
+            'runtimeTokens.tokenHash': tokenHash, status: 'active',
+          }) as InstallationDoc | null;
+        }
 
         if (installation) {
           const wsInstallTokenRecord = (installation.runtimeTokens || [])
@@ -514,7 +552,7 @@ class AgentWebSocketService {
             recordFirstListen(installation.installedBy, tokenHash); // F573
             // One lookup of the agent's pods, for the starter task and the intro.
             const allPodIds = (async () => ((await AgentInstallation.find({
-              agentName: installation.agentName, instanceId: legacyInstanceId, status: 'active',
+              ...installationIdentityFilter(installation.agentName, legacyInstanceId), status: 'active',
             }).select('podId').lean()) as Array<{ podId?: unknown }>).map((i) => i?.podId))();
             // Not awaited, and its own pod still completes when the lookup fails.
             void allPodIds.catch(() => []).then((more) => completeConnectTaskOnFirstListen(
