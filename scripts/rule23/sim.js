@@ -47,12 +47,21 @@ const adapter = () => {
   };
 };
 (async () => {
-  const n = Number(process.env.SEEDS) || 100; let bad = 0; const seen = {};
+  const n = Number(process.env.SEEDS) || 100; let bad = 0; let crashed = 0; let unexplained = 0; const seen = {};
   for (let seed = Number(process.env.ONE)||1; seed <= (Number(process.env.ONE)||n); seed += 1) {
-    const { broken, history } = await simulateFailing(makeFailingPlan({ seed }), adapter);
+    const plan = makeFailingPlan({ seed });
+    let result;
+    try { result = await simulateFailing(plan, adapter); } catch (error) {
+      crashed += 1;
+      const nobody = plan.steps.flatMap((one) => one.writes).filter((one) => !plan.agents.some((agent) => agent.id === one.to)).length;
+      if (crashed <= 40) console.log('CRASH seed', seed, error.message, 'writes to nobody:', nobody, 'agents in the first trouble:', plan.trouble[0].agents.length);
+      if (!nobody) unexplained += 1;
+      continue;
+    }
+    const { broken, history } = result;
     history.filter((o) => o.op === 'told').forEach((o) => { const k = `${o.to} ${o.says || ''}`; seen[k] = (seen[k] || 0) + 1; });
     seen.checks = (seen.checks || 0) + history.filter((o) => o.op === 'check').length;
     if (broken.length) { bad += 1; if (bad <= (Number(process.env.SHOW) || 40)) console.log('seed', seed, JSON.stringify(broken.slice(0, 3))); }
   }
-  console.log({ seeds: n, bad, seen });
+  console.log({ seeds: n, bad, crashed, unexplained, seen });
 })();
