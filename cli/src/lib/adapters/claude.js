@@ -80,9 +80,7 @@ import {
 } from 'fs/promises';
 import { createServer } from 'net';
 import { homedir, tmpdir } from 'os';
-import {
-  delimiter, dirname, isAbsolute, join,
-} from 'path';
+import { dirname, isAbsolute, join } from 'path';
 
 import {
   isLegacySandboxTrust,
@@ -95,6 +93,7 @@ import { holdWorkspaceRealpath, workspacePinDir } from '../sandbox/workspace-pin
 import { closeHeldPaths, openHeldPath } from '../sandbox/bind-fd.js';
 import { PUBLIC_SANDBOX_MODES, resolvePublicSandboxMode } from '../sandbox/mode.js';
 import { UNSANDBOXED_FLAG } from '../sandbox/host-check.js';
+import { withHomeBin } from '../home-bin.js';
 import {
   GUEST_CLAUDE, GUEST_HOME, GUEST_MCP_CONFIG, buildMicrovmRunArgs, checkMicrovmAttach, guestClaudeEnv,
   microvmSeatHome, msbHostEnv, prepareMicrovmHost, probeWhp, startMicrovmTurn, writeMicrovmTurn,
@@ -1511,25 +1510,12 @@ const createMcpConfig = async (mcpServers, ctx = {}) => {
 
 // ── argv preparation — environment-aware ────────────────────────────────────
 
-// Claude's npm installer commonly puts the binary in ~/.local/bin, while
-// launchd/supervisor environments intentionally use a small PATH. Keep the
-// command name for the legacy spawn contract, but add this directory to the
-// child environment and to every detection lookup so a daemon does not report
-// a false "adapter unavailable" (or hit spawn ENOENT) merely because it was
-// started outside an interactive shell.
-export const withClaudePath = (input) => {
-  const output = { ...(input || process.env) };
-  const localBin = join(homedir(), '.local', 'bin');
-  // Windows keys are case-insensitive, and a child given both `Path` and a
-  // new `PATH` keeps only one of them, so update the key that is already there.
-  const key = Object.keys(output).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
-  const entries = String(output[key] || '')
-    .split(delimiter)
-    .filter(Boolean);
-  if (!entries.includes(localBin)) entries.push(localBin);
-  output[key] = entries.join(delimiter);
-  return output;
-};
+// Claude's installer puts the binary in ~/.local/bin, while launchd/supervisor
+// environments intentionally use a small PATH. Keep the command name for the
+// legacy spawn contract, but add this directory to the child environment and to
+// every detection lookup, so nothing reports a false "adapter unavailable" (or
+// hits spawn ENOENT) merely because it was started outside an interactive shell.
+export const withClaudePath = (input) => withHomeBin(input);
 
 // Resolve the absolute path of `claude` so bwrap's execvp doesn't depend on
 // PATH being correctly populated inside the sandbox namespace. Surfaced live
