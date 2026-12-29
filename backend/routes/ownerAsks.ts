@@ -13,7 +13,7 @@ import express from 'express';
 // ESM import so CodeQL recognises the limiter on these database-backed routes.
 import rateLimit from 'express-rate-limit';
 import { humanCredentialRateLimitKey } from '../middleware/credentialRateLimitKey';
-import { resolveDualAuthCredential } from '../middleware/dualAuth';
+import { agentRuntimeCredential } from '../middleware/agentRuntimeCredential';
 import { draftFor, draftForTask, listAsks } from '../services/ownerAskService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -41,7 +41,7 @@ const refuseAgent = (res: express.Response) => (
 
 // `auth` reads a runtime token as a bad session (401) and lets an agent in on a user token.
 const noRuntimeToken = (req: express.Request, res: express.Response, next: express.NextFunction) => (
-  resolveDualAuthCredential(req).verifier === 'agent' ? refuseAgent(res) : next()
+  agentRuntimeCredential(req).startsWith('cm_agent_') ? refuseAgent(res) : next()
 );
 const humanOnly = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const caller = req as { botCaller?: unknown; agentUser?: unknown };

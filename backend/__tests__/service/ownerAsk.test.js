@@ -55,6 +55,11 @@ const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const { getOpenQueue } = require('../../services/attentionItemService');
 const { deletePodCascade } = require('../../services/podDeletionService');
 const { quietHandles } = require('../../services/ownerAskService');
+const Post = require('../../models/Post');
+const PGMessage = require('../../models/pg/Message');
+// The page's own draft builder and wording.
+const { askDraftText } = require('../../../frontend/src/v2/utils/ownerAskDraft');
+const { podChat } = require('../../../frontend/src/i18n/locales/en.json');
 
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
 const JUDGE = `
@@ -134,8 +139,8 @@ const refuseAll = async (agent) => {
   return events;
 };
 // Ben asks and Nova turns him down.
-const benAsks = async (content = `@nova ${REQUEST}`, extra = {}) => {
-  const sent = await say(ben, content, extra);
+const benAsks = async (content = `@nova ${REQUEST}`, extra = {}, into = pod) => {
+  const sent = await say(ben, content, extra, into);
   expect(sent.status).toBe(200);
   await refuseAll(nova);
   return sent.body;
@@ -169,12 +174,19 @@ const staysOpen = async () => {
   await new Promise((done) => { setTimeout(done, 400); }); // eslint-disable-line no-promise-executor-return
   return (await theAsk()).status === 'open';
 };
+const itemsOf = async (who) => (await getOpenQueue(who._id)).items;
+// Everything kept or sent for Ana that isn't the pod's own messages.
+const keptForAna = async () => JSON.stringify([
+  await AttentionItem.find({}).lean(), (await pool.query('SELECT * FROM owner_asks')).rows, mockSendEmail.mock.calls,
+]);
 const wakes = () => AgentEvent.find({ status: 'pending', type: { $ne: 'message.posted' } }).lean();
 const nothingToldAna = async () => {
   expect(await countAsks()).toBe(0);
   expect(await AttentionItem.countDocuments({ 'source.type': 'owner_ask' })).toBe(0);
   expect(mockSendEmail).not.toHaveBeenCalled();
   expect((await lines()).filter((row) => row.payload.action === 'owner-asked' || row.payload.askId)).toHaveLength(0);
+  expect(await itemsOf(ana)).toEqual([]);
+  expect(await asksOf(ana)).toEqual([]);
 };
 
 beforeAll(async () => {
@@ -198,6 +210,7 @@ beforeAll(async () => {
   app.use('/api/owner-asks', require('../../routes/ownerAsks'));
   app.use('/api/approvals', require('../../routes/approvals'));
   app.use('/api/v1/tasks', require('../../routes/tasksApi'));
+  app.use('/api/posts', require('../../routes/posts'));
 });
 afterAll(closeMongoDb);
 
@@ -315,6 +328,81 @@ describe("a teammate's request, from the refusal to the owner's own message", ()
   });
 });
 
+// Each half's own code: the task and message routes, the CLI's guard, the page's draft.
+describe("from Ben's requests to Nova's turn for Ana", () => {
+  // What the page holds once Ana has written her line where the cursor starts.
+  const typed = (draft, mine) => {
+    const heading = podChat.ownerAsk.heading.replace('{{asker}}', draft.asker.name);
+    const quote = draft.request.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n');
+    const text = askDraftText({ before: '', handle: draft.agent.handle, heading, quote });
+    const at = text.indexOf(`\n\n${heading}`);
+    return `${text.slice(0, at)}${mine}${text.slice(at)}`;
+  };
+
+  test("a task from Ben's agent and a chat message from Ben reach Nova only as Ana's own messages", async () => {
+    const { body: { task } } = await request(app).post(`/api/v1/tasks/${pod._id}`).set(asAgent(scout))
+      .send({ title: 'Fix the login page', assignee: 'nova' }).expect(201);
+    expect(await until(() => AgentEvent.exists({ agentName: 'nova', status: 'pending', deliveryMode: { $ne: 'digest' } }))).toBe(true);
+    await say(ben, `@nova ${REQUEST}`).expect(200);
+    const refused = await poll(nova);
+    expect(refused).toHaveLength(2);
+    expect(judge(refused)).not.toContain('run');
+    for (const event of refused) await refuse(nova, event); // eslint-disable-line no-await-in-loop
+
+    const items = await itemsOf(ana);
+    expect(items.map((item) => [item.title, item.detail]).sort()).toEqual([
+      ['Ben asked Nova', `@nova ${REQUEST}`], ['Scout asked Nova', `${task.taskId}: Fix the login page`],
+    ]);
+    const drafts = [];
+    for (const item of items) drafts.push((await draftOf(ana, item.id).expect(200)).body); // eslint-disable-line no-await-in-loop
+    // Ana has done nothing but look, so her login is served nothing.
+    expect(await poll(nova)).toEqual([]);
+
+    for (const draft of drafts) { /* eslint-disable no-await-in-loop */
+      const content = typed(draft, 'please do this today');
+      await say(ana, content, { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+      const events = await poll(nova);
+      expect(judge(events)).toEqual(['run']);
+      expect(events[0].payload.rawContent || events[0].payload.content).toContain(content);
+      const line = async () => (await lines()).find((row) => row.payload.askId === draft.id);
+      expect(await until(async () => (await line()).payload.sent)).toBe(true);
+    } /* eslint-enable no-await-in-loop */
+    expect(await itemsOf(ana)).toEqual([]);
+    expect((await asksOf(ana)).map((ask) => ask.status)).toEqual(['sent', 'sent']);
+  });
+});
+
+describe("Ana's Activity keeps none of Ben's words", () => {
+  const nothingKept = async () => expect(await keptForAna()).not.toContain('launch notes');
+
+  test.each([
+    ['Ben deletes his message', (asked) => request(app).delete(`/api/messages/${asked.id}`).set(as(ben)).expect(200)],
+    ['it passes the message window', async (asked) => {
+      await pool.query('UPDATE messages SET created_at = $1 WHERE id = $2', [new Date(Date.now() - 40 * 86400000), Number(asked.id)]);
+      expect((await PGMessage.deleteOlderThan(30)).deleted).toBe(1);
+    }],
+  ])('and shows none once %s', async (_name, remove) => {
+    const asked = await benAsks();
+    await nothingKept();
+    expect((await itemsOf(ana))[0].detail).toBe(`@nova ${REQUEST}`);
+    await remove(asked);
+    expect(await itemsOf(ana)).toEqual([]);
+    expect(await AttentionItem.countDocuments({ 'source.type': 'owner_ask', status: 'open' })).toBe(0);
+    await draftOf(ana, (await theAsk()).id).expect(410);
+    await nothingKept();
+  });
+
+  test('a store that fails for a moment closes nothing', async () => {
+    await benAsks();
+    const down = jest.spyOn(PGMessage, 'findById').mockRejectedValue(new Error('down'));
+    const [item] = await itemsOf(ana);
+    down.mockRestore();
+    expect(item.title).toBe('Ben asked Nova');
+    expect(item.detail || '').toBe('');
+    expect((await itemsOf(ana))[0].detail).toBe(`@nova ${REQUEST}`);
+  });
+});
+
 describe("where Ben's words may go", () => {
   const strangersCanRead = [['public', { publicRead: true }], ['listed', { communityListed: true }]];
 
@@ -351,6 +439,20 @@ describe("where Ben's words may go", () => {
     await request(app).post(`/api/agents/runtime/events/${event._id}/ack`).set(asAgent(nova))
       .send({ result: { outcome: 'no_action', reason: 'account-not-owner' }, deliveryId: event.deliveryNonce }).expect(200);
     await nothingToldAna();
+  });
+
+  test("a pod Ana isn't in: no ask, notification or email, and no draft from its board", async () => {
+    const theirs = await makePod({ name: 'Theirs', members: [ben._id], createdBy: ben._id });
+    await install(ana, 'nova', 'Nova', { into: theirs });
+    await benAsks(undefined, {}, theirs);
+    await Task.create({
+      podId: theirs._id, taskId: 'TASK-012', taskNum: 12, title: 'Fix the login page', assignee: 'nova', status: 'pending',
+      createdByUserId: String(ben._id),
+      ownerOnlyAgent: { agentUserId: String(nova._id), name: 'Nova', ownerUserId: String(ana._id), ownerName: 'Ana' },
+    });
+    await request(app).post('/api/owner-asks/task').set(as(ana)).send({ podId: String(theirs._id), taskId: 'TASK-012' }).expect(404);
+    await nothingToldAna();
+    expect(await asksOf(ana, theirs._id)).toEqual([]);
   });
 
   test('once Ana leaves, the draft, the list and Activity are closed to her, admin or not', async () => {
@@ -464,6 +566,11 @@ describe('Ana has asked Nova only once her own message really does', () => {
     await install(ana, 'nova', 'Nova', { into: other });
     await say(ana, '@nova please', { ownerAskId: draft.id }, other).expect(200);
     expect(await staysOpen()).toBe(true);
+  });
+
+  test('the answer to her message waits until it counts, so the page reads the list as it now is', async () => {
+    await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect((await asksOf(ana))[0].status).toBe('sent');
   });
 
   test('an ordinary message from Ana to Nova leaves it open', async () => {
@@ -620,8 +727,45 @@ describe('a task', () => {
     await nothingToldAna();
   });
 
-  test('from the board: a draft with no line and no notification, and the same one next time', async () => {
+  // What the refusal leaves on the task (services/ownerTaskWakeService.ts).
+  const refusedTask = () => task({
+    ownerOnlyAgent: { agentUserId: String(nova._id), name: 'Nova', ownerUserId: String(ana._id), ownerName: 'Ana' },
+  });
+  const onBoard = async (who) => (await request(app).get(`/api/v1/tasks/${pod._id}`).set(as(who)).expect(200)).body.tasks[0];
+
+  test('what Ana is offered follows the refusal: gone while the task is changed or taken, back when it is refused again', async () => {
+    const offered = async () => ({
+      board: Boolean((await onBoard(ana)).canAskAgent),
+      pod: (await asksOf(ana)).length,
+      activity: (await itemsOf(ana)).length,
+      draft: (await draftOf(ana, (await theAsk()).id)).status,
+      fromBoard: (await fromBoard(ana)).status,
+    });
+    const all = { board: true, pod: 1, activity: 1, draft: 200, fromBoard: 200 };
+    const none = { board: false, pod: 0, activity: 0, draft: 409, fromBoard: 409 };
     await task();
+    await wakeRefused();
+    expect(await offered()).toEqual(all);
+    expect(await onBoard(ben)).not.toHaveProperty('canAskAgent');
+
+    const { title, notes } = await Task.findOne({ taskId: 'TASK-012' }).lean();
+    await request(app).patch(`/api/v1/tasks/${pod._id}/TASK-012`).set(as(ben))
+      .send({ title: 'Fix the signup page', seen: { title, notes, dep: null, status: 'pending' } }).expect(200);
+    expect(await offered()).toEqual(none);
+    expect((await draftOf(ana, (await theAsk()).id)).body.code).toBe('not_waiting');
+
+    await AgentEvent.deleteMany({});
+    await wakeRefused();
+    expect(await offered()).toEqual(all);
+    expect((await itemsOf(ana))[0].detail).toContain('Fix the signup page');
+
+    await Task.updateOne({ taskId: 'TASK-012' }, { $set: { status: 'claimed' } });
+    expect(await offered()).toEqual(none);
+    expect(await countAsks()).toBe(1);
+  });
+
+  test('from the board: a draft with no line and no notification, and the same one next time', async () => {
+    await refusedTask();
     const first = await fromBoard(ana).expect(200);
     expect(first.body).toMatchObject({ status: 'open', asker: { name: 'Ben' }, agent: { handle: 'nova', name: 'Nova' } });
     expect((await fromBoard(ana).expect(200)).body.id).toBe(first.body.id);
@@ -632,7 +776,7 @@ describe('a task', () => {
   });
 
   test("404 for anyone but the owner of the agent it's assigned to, and where strangers can read", async () => {
-    await task();
+    await refusedTask();
     await fromBoard(ben).expect(404);
     await fromBoard(ana, 'TASK-999').expect(404);
     await request(app).post('/api/owner-asks/task').set(as(ana)).send({ podId: { $ne: null }, taskId: { $ne: null } }).expect(404);
@@ -648,7 +792,7 @@ describe('a task', () => {
   });
 
   test('a deleted task answers 410', async () => {
-    await task();
+    await refusedTask();
     const { body } = await fromBoard(ana).expect(200);
     await Task.deleteMany({});
     expect((await draftOf(ana, body.id).expect(410)).body.code).toBe('request_gone');
@@ -692,6 +836,79 @@ describe('the card of an agent that asks first', () => {
     expect(events).toHaveLength(1);
     expect(await countAsks()).toBe(1);
     expect((await lines()).filter((row) => row.payload.action === 'owner-asked')).toHaveLength(0);
+  });
+
+  const decideTo = async (decision) => {
+    const approval = await ApprovalAction.findOne({}).lean();
+    await request(app).post(`/api/approvals/${approval._id}/resolve`).set(as(ana)).send({ decision }).expect(200);
+  };
+  const row = async () => JSON.stringify(await ApprovalAction.findOne({}).lean());
+
+  test.each([['login', 'run_request'], [null, 'message']])(
+    'approved and then refused (reported account %s): the draft is read from the message, not the cleared row', async (kind, source) => {
+      await setNova({ kind });
+      const asked = await say(ben, `@nova ${REQUEST}`);
+      await decideTo('approved');
+      expect(await refuseAll(nova)).toHaveLength(1);
+      expect(await row()).not.toContain('launch notes');
+      const ask = await theAsk();
+      expect(ask.source_type).toBe(source);
+      expect((await draftOf(ana, ask.id).expect(200)).body).toMatchObject({
+        request: `nova ${REQUEST}`, replyToMessageId: String(asked.body.id),
+      });
+      await pool.query('DELETE FROM messages WHERE id = $1', [Number(asked.body.id)]);
+      expect((await draftOf(ana, ask.id).expect(410)).body.code).toBe('request_gone');
+    },
+  );
+
+  test("once Ana has asked, the row keeps none of Ben's words, and the ended card still shows them", async () => {
+    await setNova({ kind: 'login' });
+    const asked = await say(ben, `@nova ${REQUEST}`);
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect(await until(async () => (await card()).payload.status === 'moot')).toBe(true);
+    expect((await card()).payload.params.request).toContain(REQUEST);
+    expect(await row()).not.toContain('launch notes');
+    expect(await ApprovalAction.findOne({}).lean()).toMatchObject({
+      status: 'moot', params: { requesterUserId: String(ben._id) }, heldEvent: { payload: { messageId: String(asked.body.id) } },
+    });
+  });
+
+  test("Activity shows the held request while Ben's message is there and stores none of it", async () => {
+    await setNova({ kind: 'login' });
+    const asked = await say(ben, `@nova ${REQUEST}`);
+    expect(await until(async () => (await itemsOf(ana)).length === 1)).toBe(true);
+    expect((await itemsOf(ana))[0]).toMatchObject({ sourceType: 'approval_action', detail: `@nova ${REQUEST}` });
+    expect(await keptForAna()).not.toContain('launch notes');
+    await pool.query('DELETE FROM messages WHERE id = $1', [Number(asked.body.id)]);
+    expect(await itemsOf(ana)).toEqual([]);
+    expect(await AttentionItem.countDocuments({ status: 'open' })).toBe(0);
+  });
+
+  test('a request made in a comment is read from the comment', async () => {
+    await setNova({ kind: 'login' });
+    const post = await Post.create({ podId: pod._id, userId: ana._id, content: 'Launch plan' });
+    await request(app).post(`/api/posts/${post._id}/comments`).set(as(ben)).send({ text: `@nova ${REQUEST}` }).expect(201);
+    expect(await until(async () => Boolean(await theAsk()))).toBe(true);
+    const ask = await theAsk();
+    expect((await draftOf(ana, ask.id).expect(200)).body).toMatchObject({
+      source: { type: 'run_request' }, replyToMessageId: null, threadRootId: null, request: `nova ${REQUEST}`,
+    });
+    await Post.updateOne({ _id: post._id }, { $set: { comments: [] } });
+    await draftOf(ana, ask.id).expect(410);
+  });
+
+  test.each([
+    ['no report at all', undefined],
+    ['a poller that says nothing, such as a person\'s own session or a bridge', { kind: null, guard: false }],
+  ])('%s: a refusal alone never makes the card say login', async (_name, reported) => {
+    await setNova(reported);
+    // What an earlier refusal records about it.
+    await AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime.tasksOnlyFrom': String(ana._id) } });
+    await say(ben, `@nova ${REQUEST}`).expect(200);
+    expect((await card()).payload.status).toBe('flagged');
+    expect((await card()).payload).not.toHaveProperty('ownerMustAsk');
+    expect(await countAsks()).toBe(0);
   });
 
   test('on an API key the card is as it was', async () => {
