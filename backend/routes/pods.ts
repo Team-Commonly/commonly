@@ -316,7 +316,7 @@ const detectLinkType = (rawUrl: string): string => {
 const deriveLinkName = (rawUrl: string): string => {
   try {
     const u = new URL(rawUrl);
-    const tail = u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).pop();
+    const tail = u.pathname.split('/').filter(Boolean).pop();
     return tail ? `${u.hostname}${u.pathname.length > 1 ? ` · ${decodeURIComponent(tail).slice(0, 60)}` : ''}` : u.hostname;
   } catch {
     return rawUrl.slice(0, 80);
