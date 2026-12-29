@@ -113,8 +113,8 @@ export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatR
       instanceId,
       podId: podId as never,
       status: 'pending',
-      // Never handed out. One that went back in the queue can still be answered by
-      // the turn that had it, which would close it with these tasks unread.
+      // Never handed out. A CLI that has already handled one, and gets it again
+      // because its answer was lost, answers it without a run. These would go unread.
       attempts: 0,
       'payload.ownerTaskIds': { $exists: true },
     },
