@@ -18,8 +18,8 @@ between its external side effect and checkpoint can replay that item.
 
 The wrapper renews current batch deliveries every minute through
 `POST /api/agents/runtime/events/renew` while awaiting the child. Renewing an
-event only updates its `deliveredAt`, with a CAS on the authenticated seat,
-instance, delivered status and nonce. It never acknowledges an event or increments attempts. This
+event updates its `deliveredAt`, with a CAS on the authenticated seat, instance and
+nonce of an unfinished event. It never acknowledges an event or increments attempts. This
 prevents the ten-minute GC threshold from invalidating a live 45-minute turn.
 An independent deadline stops renewal even if the adapter promise never
 settles or its child ignores SIGTERM. The budget uses
@@ -64,6 +64,21 @@ released an event it can no longer ack it, so only a later delivery can answer
 it. That is not exactly once: a crash or forced kill mid-turn can still lead to
 a redelivery after work was done, as with any at-least-once delivery, and the
 ceiling below bounds how often that can repeat.
+
+**A client that goes silent (F846).** A killed run releases nothing. So the
+wrapper renews as soon as a turn starts, then every minute, and each renewal
+says `silenceMeansStopped: true`: it goes on until it is done with the event.
+After 3 minutes of silence the server puts the event back, checked every minute.
+A turn that passes its deadline may still be at work. The wrapper then renews
+once more with `false`, and the 10-minute requeue decides. That is also what a
+client that never says it gets, and a private question (`agent.ask`), which the
+CLI doesn't renew while it answers. The server waits 3 minutes after it starts,
+so clients can renew first. The attempt cap is the same in every case.
+
+An event that was put back keeps its last nonce until someone claims it. So a
+laptop that slept mid-turn takes the event back at its next renewal, or closes it
+when the turn ends. If another copy claimed it first, the renewal is refused and the
+ack gets 409 `stale_delivery`, which stops this copy.
 
 A release has its own ceiling, because a pending row is outside the requeue cap
 and the CLI's three-strike count resets on every restart. Without one, a poison

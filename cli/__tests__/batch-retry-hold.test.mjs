@@ -219,7 +219,8 @@ describe('performRun — a failed turn is retried from the carry', () => {
     const run = startRun({ spawn });
     try {
       await drainMicrotasks();
-      expect(server.renewals).toEqual([['evt-done', 'evt-open']]);
+      // As the turn starts, and again for the carry.
+      expect(server.renewals).toEqual([['evt-done', 'evt-open'], ['evt-done', 'evt-open']]);
       expect(retryReports(run.errors)[0].message).toContain('retrying 1 held event in 5s');
       expect(run.logs.some((line) => /1 event no longer held by this runner/.test(line))).toBe(true);
 
@@ -260,7 +261,8 @@ describe('performRun — a failed turn is retried from the carry', () => {
       // Released: the next poll is a poll, not a hidden re-run.
       await run.fireNext(60000);
       expect(spawn).toHaveBeenCalledTimes(3);
-      expect(server.renewals.flat()).toEqual(['evt-stuck', 'evt-stuck']);
+      // Three turns started, and two failures carried it.
+      expect(server.renewals.flat()).toEqual(Array(5).fill('evt-stuck'));
     } finally { run.handle.stop(); }
   });
 

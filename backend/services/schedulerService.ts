@@ -329,6 +329,8 @@ let activeScheduler: SchedulerService | null = null;
 
 // F628: shorter than the hourly cadence, so the next cron tick is never skipped.
 const STARTUP_SUMMARIZER_SKIP_WINDOW_MINUTES = 45;
+// F846: as long as a renewed delivery may stay silent (agentEventService).
+const RENEW_AFTER_START_SECONDS = 3 * 60;
 
 class SchedulerService {
   isRunning: boolean;
@@ -413,6 +415,22 @@ class SchedulerService {
           }
         } catch (error) {
           logOutboundFailure('Error in scheduled agent event GC:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F846: every minute, so a killed client's wake is back within 4 minutes.
+    // Its own job because the GC above does far more than a minute's pass should.
+    // Not in the server's first 3 minutes: no client could renew while it was down.
+    const silentRenewedRequeueJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        if (process.uptime() < RENEW_AFTER_START_SECONDS) return;
+        try {
+          await AgentEventService.requeueSilentRenewed();
+        } catch (error) {
+          logOutboundFailure('Error requeueing silent deliveries:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -969,6 +987,7 @@ class SchedulerService {
       summarizerJob,
       externalFeedJob,
       agentEventGcJob,
+      silentRenewedRequeueJob,
       ownershipTransferExpiryJob,
       dailyDigestJob,
       cleanupJob,

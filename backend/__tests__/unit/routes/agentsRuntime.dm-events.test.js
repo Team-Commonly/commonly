@@ -178,9 +178,22 @@ describe('inbox delivery renewal route', () => {
       agentInstallation: { agentName: 'wren', instanceId: 'writer-instance' },
       body: { agentName: 'victim', instanceId: 'victim-instance', events: [{ eventId, deliveryId: 'nonce' }] },
     }, res);
-    expect(AgentEventService.renewDelivery).toHaveBeenLastCalledWith(eventId, 'wren', 'writer-instance', 'nonce');
+    expect(AgentEventService.renewDelivery)
+      .toHaveBeenLastCalledWith(eventId, 'wren', 'writer-instance', 'nonce', { silenceMeansStopped: false });
     expect(res.json).toHaveBeenCalledWith({ renewed: [eventId] });
   });
+  // F846. Anything but a plain `true` keeps the slower requeue.
+  test.each([[true, true], [false, false], ['true', false], [undefined, false]])(
+    'silenceMeansStopped %p in the body is %p for the delivery', async (sent, silenceMeansStopped) => {
+      AgentEventService.renewDelivery.mockResolvedValue(true);
+      await getRouteHandler('/events/renew', 'post')({
+        agentInstallation: { agentName: 'wren', instanceId: 'default' },
+        body: { events: [{ eventId, deliveryId: 'nonce' }], silenceMeansStopped: sent },
+      }, response());
+      expect(AgentEventService.renewDelivery)
+        .toHaveBeenLastCalledWith(eventId, 'wren', 'default', 'nonce', { silenceMeansStopped });
+    },
+  );
   test('a renew is a listener check-in, so a seat inside a long turn stays listening', async () => {
     AgentEventService.renewDelivery.mockResolvedValue(true);
     recordListenerCheckIn.mockClear();
