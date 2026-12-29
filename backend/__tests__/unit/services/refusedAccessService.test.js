@@ -3,6 +3,9 @@
  * A refused sign-in or file link is noted by account, file id and hour, with a
  * count. The upsert itself runs in service/refusedAccess.realPg.test.js.
  */
+const fs = require('fs');
+const path = require('path');
+
 const mockQuery = jest.fn();
 jest.mock('../../../config/db-pg', () => ({ pool: { query: (...args) => mockQuery(...args) } }));
 const mockFiles = jest.fn();
@@ -10,6 +13,16 @@ jest.mock('../../../models/File', () => ({ find: (...args) => ({ select: () => (
 const { noteRefusedSignIn, noteRefusedFileLinks } = require('../../../services/refusedAccessService');
 
 const HOUR = new Date('2026-12-29T10:00:00Z');
+
+// In production req.ip is our own proxy, so a record or log line that keeps it
+// says nothing about the caller. The limiters' key generator is the one reader.
+it('no route keeps req.ip in a record or a log line', () => {
+  const routes = path.join(__dirname, '../../../routes');
+  const files = fs.readdirSync(routes, { recursive: true }).filter((file) => /\.(ts|js)$/.test(file));
+  expect(files.length).toBeGreaterThan(50);
+  const keeps = files.filter((file) => /\bip[:=]\s*(\$\{)?req\.ip/.test(fs.readFileSync(path.join(routes, file), 'utf8')));
+  expect(keeps).toEqual([]);
+});
 
 describe('refusedAccessService', () => {
   beforeEach(() => {

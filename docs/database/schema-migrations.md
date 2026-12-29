@@ -609,7 +609,8 @@ sign-in to an email no account has is counted under an empty account id. No
 column holds an address, a browser, an email or anything typed. Only
 `services/refusedAccessService.ts` writes it, and the request never waits for
 the write. Rows go after 90 days and with the account
-(`services/personRecordRetention.ts`). `0052` merges after `0051`.
+(`services/personRecordRetention.ts`; as for its other records, only those made
+since `PERSON_RECORDS_END_FROM`). `0052` merges after `0051`.
 
 Accounts refused ten or more times in the last day, for an alert. A file link
 is also refused when a page shows an image that is gone, so read the kinds apart:
