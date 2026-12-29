@@ -14,10 +14,29 @@ export function merge(reports, expected) {
     faulty: problems.join('\n\n') || null,
     partly: problems.length > 0 && good.length > 0,
     rows: randoms.length ? joinRandom(good.flatMap((r) => r.rows)) : good.flatMap((r) => r.rows),
-    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), landed: sum('landed') } } : {}),
+    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), landed: sum('landed'), losses: addLosses(randoms.map((r) => r.losses)) } } : {}),
     // A missed fault is listed too: it's what the reader needs to see.
     ...(reports.some((r) => r.faults) ? { faults: reports.flatMap((r) => r.faults || []) } : {}),
   };
+}
+
+function addLosses(parts) {
+  const all = {};
+  for (const [action, { lost, landed }] of parts.flatMap((part) => Object.entries(part || {}))) {
+    all[action] ||= { lost: 0, landed: 0 };
+    all[action].lost += lost;
+    all[action].landed += landed;
+  }
+  return all;
+}
+
+/** The report for each expected mode. One that sent nothing is said to have no result. */
+export function allModes(reports, expected, modes) {
+  const known = [...new Set([...modes, ...reports.map((r) => r.mode)])];
+  return known.map((mode) => {
+    const parts = reports.filter((r) => r.mode === mode);
+    return parts.length ? toMarkdown(merge(parts, expected)) : `## Kill test: ${mode}\n\n**This mode has no result: none of its ${expected} parts sent a report.**\n`;
+  }).join('\n');
 }
 
 /** Every part of a random run draws from the same cases: one row per case, the worst verdict wins. */
@@ -44,6 +63,12 @@ export function toMarkdown(report) {
     lines.push('Each planted fault must be caught by its own rule and by no other.', '', '| planted fault | where it goes | the rule that must catch it | caught | what went wrong |', '|---|---|---|---|---|');
     for (const f of report.faults) lines.push(`| ${[f.what, f.where, f.rule, f.caught ? `**yes** (${f.seenIn} results)` : '**NO**', f.problems.join('. ')].map(cell).join(' | ')} |`);
     return `${lines.join('\n')}\n`;
+  }
+  if (report.random) {
+    const actions = Object.entries(report.random.losses || {}).sort(([a], [b]) => a.localeCompare(b));
+    const total = (key) => actions.reduce((n, [, one]) => n + one[key], 0);
+    lines.push(`**${total('lost')} of ${total('landed')} landed kills lost something.** Each kill counts once. Rules that are broken without a kill too are left out.`, '');
+    if (actions.length) lines.push('| action | kills that lost something | landed kills |', '|---|---|---|', ...actions.map(([action, one]) => `| ${cell(action)} | ${one.lost} | ${one.landed} |`), '');
   }
   if (report.random) lines.push(`${report.random.landed} random kills landed between a request's first and last write, of ${report.random.sent} sent. Seeds: ${report.random.seed}.`, '');
   const count = (start) => report.rows.filter((r) => r.verdict.startsWith(start)).length;

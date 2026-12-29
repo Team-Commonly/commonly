@@ -116,6 +116,10 @@ jobs:
         with:
           node-version: 22
       - uses: actions/download-artifact@v4
+        # With no artifact at all this fails; the table must still say so.
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/parts
-      - run: node scripts/shared-work-kill/merge.mjs "$RUNNER_TEMP/parts" 4
+      - env:
+          MODES: ${{ inputs.mode || 'gaps,faults,random' }}
+        run: node scripts/shared-work-kill/merge.mjs "$RUNNER_TEMP/parts" 4 "$MODES"

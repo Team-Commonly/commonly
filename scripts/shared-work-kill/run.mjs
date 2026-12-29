@@ -10,7 +10,7 @@ import { startStack } from './lib/stack.mjs';
 import { actions, heldActions } from './lib/actions.mjs';
 import { Runner } from './lib/runner.mjs';
 import { faults, judgeFault, judgeNoKill } from './lib/faults.mjs';
-import { summarize } from './lib/judge.mjs';
+import { lossesOf, summarize } from './lib/judge.mjs';
 import { toMarkdown } from './lib/report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,7 +85,7 @@ const modes = {
     const done = await withServers('main', null, (runner) => runner.random(named, { wanted, seed }));
     report.results = done.results;
     report.rows = summarize(done.results, { repeats: 1 });
-    report.random = { seed, wanted, sent: done.sent, landed: done.landed };
+    report.random = { seed, wanted, sent: done.sent, landed: done.landed, losses: lossesOf(done.results) };
     if (done.landed < wanted) report.faulty = `only ${done.landed} of ${wanted} kills landed between two writes, of ${done.sent} sent`;
   },
   async faults() {

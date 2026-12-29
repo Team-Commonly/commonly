@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { lossesOf } from '../lib/judge.mjs';
 import { faults, judgeFault, judgeNoKill } from '../lib/faults.mjs';
-import { merge, toMarkdown } from '../lib/report.mjs';
+import { allModes, merge, toMarkdown } from '../lib/report.mjs';
 
 const { createFault } = createRequire(import.meta.url)('../preload/faults.cjs');
 class Id { constructor(v = 'new') { this.v = v; } toString() { return this.v; } }
@@ -76,4 +77,25 @@ test('a missed fault is listed, and random parts add up', () => {
   const part = (seed, verdict, kills, broken) => ({ mode: 'random', rows: [{ ...row('r', verdict), killsLanded: kills, reminders: 0, brokenGaps: broken }], random: { seed, sent: 5, landed: kills } });
   const all = merge([part(1, 'kept', 3), part(2, 'broken', 4, ['random (1 of 4)'])], 2);
   assert.deepEqual([all.rows.length, all.rows[0].verdict, all.rows[0].killsLanded, all.random.landed, all.random.sent], [1, 'broken', 7, 7, 10]);
+});
+
+test('a kill counts once however many rules it broke, and not for what is always broken', () => {
+  const r = (run, rule, verdict, extra = {}) => ({ run, action: 'a', variant: 'v', part: 'p', rule, gap: 'random', landed: true, verdict, ...extra });
+  const results = [
+    r(1, 'x', 'kept', { gap: null, landed: false }), r(1, 'always', 'broken', { gap: null, landed: false }),
+    r(2, 'x', 'broken'), r(2, 'y', 'broken'), r(2, 'always', 'broken'),
+    r(3, 'x', 'kept'), r(3, 'always', 'broken'),
+    r(4, 'x', null, { landed: false }),
+    r(5, 'x', 'broken', { action: 'b' }),
+  ];
+  assert.deepEqual(lossesOf(results), { a: { lost: 1, landed: 2 }, b: { lost: 1, landed: 1 } });
+  const part = { mode: 'random', shard: '1/2', rows: [], random: { seed: 1, sent: 4, landed: 3, losses: lossesOf(results) } };
+  const table = toMarkdown(merge([part, part], 2));
+  assert.match(table, /\*\*4 of 6 landed kills lost something/);
+  assert.match(table, /\| a \| 2 \| 4 \|/);
+});
+test('a mode that sent no report is said to have no result', () => {
+  const table = allModes([{ mode: 'gaps', shard: '1/1', rows: [] }], 1, ['gaps', 'random']);
+  assert.match(table, /Kill test: random\n\n\*\*This mode has no result/);
+  assert.doesNotMatch(table.split('Kill test: random')[0], /no result/);
 });

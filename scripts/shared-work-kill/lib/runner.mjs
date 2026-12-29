@@ -34,13 +34,15 @@ export class Runner {
   constructor({ stack, waitMs, say }) {
     Object.assign(this, { stack, waitMs, say });
     this.kills = 0;
+    this.runs = 0;
   }
 
   get up() { return this.stack.web.alive ? this.stack.web.base : this.stack.jobs.base; }
 
   /** The slow part of a case, made ahead for a whole batch: people, agents and their space. */
   async prepare(plan) {
-    return { ...plan, world: await makeWorld(this.up, { seasoned: plan.variant === 'agents that finished a turn' }) };
+    this.runs += 1;
+    return { ...plan, number: this.runs, world: await makeWorld(this.up, { seasoned: plan.variant === 'agents that finished a turn' }) };
   }
 
   /**
@@ -111,7 +113,7 @@ export class Runner {
     const killed = Boolean(run.gap);
     const add = (rule, thing, result) => found.push({
       rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required,
-      server: run.server.name, landed: run.landed, saved: Boolean(owed), writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
+      server: run.server.name, run: run.number, landed: run.landed, saved: Boolean(owed), writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
       ...(run.action.request ? {} : { nothingToCut: true }),
       ...result,
     });

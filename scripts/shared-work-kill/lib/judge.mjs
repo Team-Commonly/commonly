@@ -75,6 +75,28 @@ export function gapsOf(first, second) {
 }
 
 /**
+ * How many landed kills lost something, in all and per action. A kill counts once,
+ * however many rules it broke. What is broken without a kill too is not its doing.
+ */
+export function lossesOf(results) {
+  const keyOf = (r) => [r.action, r.variant, r.rule, r.part].join('/');
+  const always = new Set(results.filter((r) => r.gap === null && r.verdict === 'broken').map(keyOf));
+  const kills = new Map();
+  for (const r of results.filter((x) => x.gap !== null && x.landed)) {
+    const kill = kills.get(r.run) || { action: r.action, lost: false };
+    if (r.verdict === 'broken' && !always.has(keyOf(r))) kill.lost = true;
+    kills.set(r.run, kill);
+  }
+  const byAction = {};
+  for (const { action, lost } of kills.values()) {
+    byAction[action] ||= { lost: 0, landed: 0 };
+    byAction[action].landed += 1;
+    if (lost) byAction[action].lost += 1;
+  }
+  return byAction;
+}
+
+/**
  * One line per rule and part. `results` holds one entry per owed thing per run:
  * { rule, part, action, variant, gap, landed, verdict, missing, reminders }, gap null for a run without a kill.
  */
