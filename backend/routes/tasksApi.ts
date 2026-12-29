@@ -1106,11 +1106,12 @@ type SettledRow = { status?: string; settledByUserId?: string | null; claimedBy?
 
 // What an agent is told about a row someone else settled: who, and to stop. It
 // says who can reopen a finished row and never how: an agent that is behind would
-// send whatever the refusal names. The tool's own description has the how.
+// send whatever the refusal names. The tool's own description has the how. An
+// agent that may reopen it, on a client too old to, hears that an update helps.
 const settledAnswer = async (
   taskId: string,
   row: SettledRow,
-  { movesBack = false }: { movesBack?: boolean } = {},
+  { movesBack = false, mayReopen = false }: { movesBack?: boolean; mayReopen?: boolean } = {},
 ): Promise<Record<string, unknown>> => {
   // A deleted account has no name left, only the id.
   const named = async (id?: string | null) => {
@@ -1129,7 +1130,8 @@ const settledAnswer = async (
   if (!done) next = ' To take it over, claim it by name first.';
   else if (movesBack) {
     const ask = by || last ? `${(by || last)?.username} or a person in this pod` : 'a person in this pod';
-    next = ` If the work must be done again, ask ${ask} to reopen it.`;
+    next = ` If the work must be done again, ask ${ask} to reopen it.${mayReopen
+      ? ' With an up-to-date Commonly client you can also reopen it yourself.' : ''}`;
   }
   return {
     error: `You don't hold ${taskId}. ${who} ${STAND_DOWN}${next}`,
@@ -1150,13 +1152,17 @@ const settledRefusal = async (
   taskId: string,
   conditions: Record<string, unknown>[],
   fields: Record<string, unknown>,
+  // What the row must be for the same write to pass with a reason, if it had none.
+  withReason?: () => Promise<Record<string, unknown>[]>,
 ): Promise<Record<string, unknown> | null> => {
   if (conditions.length === 0) return null;
   const key = { podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId };
   if (await Task.exists({ ...key, $and: conditions })) return null;
   const row = await Task.findOne(key).select('status settledByUserId claimedBy').lean() as SettledRow | null;
   if (!row || !SETTLED_STATUSES.includes(String(row.status))) return null;
-  return settledAnswer(taskId, row, { movesBack: fields.status === 'pending' || fields.status === 'blocked' });
+  const movesBack = fields.status === 'pending' || fields.status === 'blocked';
+  const mayReopen = Boolean(movesBack && withReason && await Task.exists({ ...key, $and: await withReason() }));
+  return settledAnswer(taskId, row, { movesBack, mayReopen });
 };
 
 /**
@@ -1832,10 +1838,12 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       }
     }
     // F838: the same conditions go into the write below.
-    const settledConditions = await settledRowConditions(
-      req, { podId: podId || '', taskId: taskId || '' }, userId, fieldUpdates, Boolean(reopenReason),
+    const conditionsFor = (hasReason: boolean) => settledRowConditions(
+      req, { podId: podId || '', taskId: taskId || '' }, userId, fieldUpdates, hasReason,
     );
-    const settled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates);
+    const withReason = () => conditionsFor(true);
+    const settledConditions = await conditionsFor(Boolean(reopenReason));
+    const settled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates, withReason);
     if (settled) return res.status(409).json(settled);
     const author = await resolveAuthor(req);
     const needsPriorOwner = fieldUpdates.assignee !== undefined || fieldUpdates.status !== undefined;
@@ -1896,7 +1904,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (!task) {
       const racedLease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });
       if (racedLease.refusal) return res.status(409).json(racedLease.refusal);
-      const racedSettled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates);
+      const racedSettled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates, withReason);
       if (racedSettled) return res.status(409).json(racedSettled);
       if (racedRevision) return res.status(409).json({ error: 'Task changed concurrently; retry' });
       if (!needsPriorOwner) {

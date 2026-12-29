@@ -139,19 +139,26 @@ describe('a late write from an agent that lost the task', () => {
 
     test.each(['pending', 'blocked'])('its creator needs a reason to set it %s', async (status) => {
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
-      expect(await outcome(await as('sleeper', 'patch', '', { status }), 'status')).toEqual({ answer: 409, status: 'done' });
+      const refused = await as('sleeper', 'patch', '', { status });
+      expect(await outcome(refused, 'status')).toEqual({ answer: 409, status: 'done' });
+      // Its client may be too old to send a reason.
+      expect(refused.body.error).toContain('ask finisher or a person in this pod to reopen it. '
+        + 'With an up-to-date Commonly client you can also reopen it yourself.');
+      expect(refused.body.error).not.toMatch(/reason/i);
       expect(await outcome(await as('sleeper', 'patch', '', { status, reopenReason: 'x' }), 'status')).toEqual({ answer: 200, status });
     });
 
     test("a reason from another owner's agent does not reopen it", async () => {
       const res = await as('sleeper', 'patch', '', { status: 'pending', reopenReason: 'I was not done' });
       expect(await outcome(res, 'status')).toEqual({ answer: 409, status: 'done' });
-      expect(res.body.error).toContain('ask finisher or a person in this pod to reopen it.');
+      expect(res.body.error).toMatch(/ask finisher or a person in this pod to reopen it\.$/);
     });
 
     test("another agent of the finisher's owner reopens it with a reason, and not without one", async () => {
       await teammateJoins();
-      expect(await outcome(await as('teammate', 'patch', '', { status: 'pending' }), 'status')).toEqual({ answer: 409, status: 'done' });
+      const refused = await as('teammate', 'patch', '', { status: 'pending' });
+      expect(await outcome(refused, 'status')).toEqual({ answer: 409, status: 'done' });
+      expect(refused.body.error).toMatch(/you can also reopen it yourself\.$/);
       expect(await outcome(await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' }), 'status'))
         .toEqual({ answer: 200, status: 'pending' });
     });
