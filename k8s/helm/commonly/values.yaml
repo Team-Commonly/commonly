@@ -729,7 +729,7 @@ litellm:
   image:
     repository: ghcr.io/berriai/litellm
     # The shared boot script targets this image's ChatGPT Responses transform.
-    tag: v1.106.2
+    tag: v1.108.35
   port: 4000
   resources:
     requests:

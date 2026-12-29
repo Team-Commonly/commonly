@@ -336,18 +336,20 @@ export const NO_AGENT_CLI_CODE = 'no_agent_cli';
 export const TOKEN_REFUSED_CODE = 'token_refused';
 
 /**
- * What `agent run` says when no token is set. On Windows the page's lines are
- * PowerShell: pasted into Command Prompt, the `$env:` lines set nothing and the
- * run ends here before it reaches the server (F548), so name the shell and its
- * form rather than `export`.
+ * What `agent run` says when no token is set. Connect on Your Team (Reconnect
+ * for an agent that has connected before) hands out a fresh key in one line, so
+ * it comes first. An instance without connect codes gives separate lines
+ * instead, and on Windows those are PowerShell: pasted into Command Prompt, the
+ * `$env:` lines set nothing and the run ends here before it reaches the server
+ * (F548), so name the shell and its form rather than `export`.
  */
 export const noRunTokenMessage = ({ name, agentArg = name, platform = process.platform }) => {
   const set = platform === 'win32'
-    ? 'In PowerShell, not Command Prompt, run the $env:COMMONLY_API_URL="…" and $env:COMMONLY_AGENT_TOKEN="…" lines'
-    : 'Either export COMMONLY_API_URL + COMMONLY_AGENT_TOKEN';
-  return `No token for '${name}'. ${set}`
-    + ` (shown on the Connect your own agent page) and re-run, or:`
-    + ` ${CLI} agent attach <adapter> --pod <podId> --name ${agentArg}`;
+    ? 'in PowerShell, not Command Prompt, run the $env:COMMONLY_API_URL="…" and $env:COMMONLY_AGENT_TOKEN="…" lines'
+    : 'export COMMONLY_API_URL + COMMONLY_AGENT_TOKEN';
+  return `No token for '${name}'. Open Your Team, press Connect or Reconnect on this agent, and paste the whole line it gives you.`
+    + ` If it gives you separate lines, ${set} first, then the run line in the same window.`
+    + ` Or attach it yourself: ${CLI} agent attach <adapter> --pod <podId> --name ${agentArg}`;
 };
 
 /**

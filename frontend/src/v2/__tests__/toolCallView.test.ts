@@ -1,4 +1,6 @@
-import { canShowToolCall, prWriteView, showInvisibles, toolCallView } from '../components/toolCallView';
+import {
+  canShowToolCall, prWriteView, showInvisibles, toolCallView, withoutInvisibles,
+} from '../components/toolCallView';
 
 // The card is a consent surface: the readable view may relabel, but it must
 // show every pinned argument, and it may only link to github.com paths built
@@ -313,6 +315,50 @@ describe('what the owner reads is what runs (F215)', () => {
 
   test('showInvisibles covers what the exact-arguments box prints', () => {
     expect(showInvisibles(JSON.stringify({ reason: 'a‮b' }))).toBe('{"reason":"a\\u{202E}b"}');
+  });
+
+  test.each([
+    ['a variation selector that can carry hidden text', 0xE0141],
+    ['a Hangul filler', 0x3164],
+    ['a grapheme joiner', 0x034F],
+    ['a tag character', 0xE0041],
+  ])('shows %s, and the narrow box drops it', (_name, code) => {
+    const text = `run${String.fromCodePoint(code)} tests`;
+    expect(showInvisibles(text)).toBe(`run\\u{${code.toString(16).toUpperCase()}} tests`);
+    expect(withoutInvisibles(text)).toBe('run tests');
+  });
+
+  test('the selector ordinary emoji carry stays as it is', () => {
+    const heart = 'ship it \u2764\uFE0F';
+    expect(showInvisibles(heart)).toBe(heart);
+    expect(withoutInvisibles(heart)).toBe(heart);
+  });
+
+  test.each([
+    ['a family emoji', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467} ship it'],
+    ['an emoji with a skin tone', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB} ship it'],
+    ['a Persian word', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645'],
+    ['a Hindi half letter', '\u0915\u094D\u200D\u0937'],
+  ])('the narrow box keeps the joiner in %s', (_name, text) => {
+    expect(withoutInvisibles(text)).toBe(text);
+  });
+
+  test.each([
+    ['beside a space', 'run\u200D tests'],
+    ['at the start', '\u200Crun tests'],
+    ['at the end', 'run tests\u200D'],
+    ['in a run', 'r\u200C\u200D\u200Cun tests'],
+    ['between Latin letters', 'r\u200Cu\u200Dn tests'],
+  ])('the narrow box drops a joiner %s', (_name, text) => {
+    expect(withoutInvisibles(text)).toBe('run tests');
+  });
+
+  test.each([
+    ['Chinese characters', '\u8FD0\u200C\u884C', '\u8FD0\u884C'],
+    ['a Persian and a Latin letter', '\u0645\u200Cx', '\u0645x'],
+    ['a letter and an emoji', 'x\u200D\u{1F469}', 'x\u{1F469}'],
+  ])('the narrow box drops a joiner between %s', (_name, text, drawn) => {
+    expect(withoutInvisibles(text)).toBe(drawn);
   });
 
   test('a value too long for its box says how long it is, on one line or many', () => {

@@ -3,7 +3,8 @@
 // tops up per install: an install that already got an hourly request inside
 // the window is left out, the rest get one. A restart mid-sweep therefore
 // still reaches the pods the first sweep never got to. The hourly cron and
-// the manual trigger pass no set and always send to every install.
+// the manual trigger pass no set. The new-message check (F819) is stubbed to
+// "yes" here; summary-dispatch-quiet.test.js covers it.
 jest.mock('node-cron', () => ({
   schedule: jest.fn((expression, fn) => ({ expression, fn, start: jest.fn(), stop: jest.fn() })),
 }));
@@ -15,6 +16,11 @@ jest.mock('../../../services/agentEventService', () => ({
 jest.mock('../../../utils/safeErrorLog', () => ({
   ...jest.requireActual('../../../utils/safeErrorLog'),
   logOutboundFailure: jest.fn(),
+}));
+
+jest.mock('../../../services/summaryFreshness', () => ({
+  summaryBotUserIds: jest.fn(async () => new Set()),
+  hasUnsummarisedMessages: jest.fn(async () => true),
 }));
 
 const cron = require('node-cron');

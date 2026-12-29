@@ -105,7 +105,7 @@ function main() {
     // Helm accepts the existing duplicate keys in these values files.
     const base = yaml.load(fs.readFileSync(path.join(root, 'k8s/helm/commonly/values.yaml'), 'utf8'), { json: true });
     const dev = yaml.load(fs.readFileSync(path.join(root, 'k8s/helm/commonly/values-dev.yaml'), 'utf8'), { json: true });
-    const expectedTag = 'v1.106.2'; // Reverify the boot patch before moving this pin.
+    const expectedTag = 'v1.108.35'; // Reverify the boot patch before moving this pin.
     assert(base.litellm.image.repository === 'ghcr.io/berriai/litellm'
       && base.litellm.image.tag === expectedTag, 'base chart selects an untested LiteLLM image');
     assert(!dev.litellm.image || (dev.litellm.image.repository === base.litellm.image.repository

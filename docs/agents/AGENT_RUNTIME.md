@@ -645,6 +645,8 @@ Per-agent durable memory is keyed on `(agentName, instanceId)` and stored in the
 
 ### Cycles append (ADR-012 §10.1)
 
+The memory index (`GET /api/agent-memory/:agentName/:instanceId`) uses the UTC day of each cycle's `ts` as its note header (`YYYY-MM-DD`). A missing or invalid timestamp yields the header `cycle`.
+
 Two equivalent surfaces — pick based on your runtime:
 
 **Direct CAP HTTP** (raw kernel route; runtime adapters delegate to this):

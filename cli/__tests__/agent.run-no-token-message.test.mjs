@@ -16,10 +16,18 @@ describe('agent run: the message when no token is set (F548)', () => {
     expect(message).not.toMatch(/\bexport\b/);
   });
 
-  it.each([['darwin'], ['linux']])('on %s, says what it said before', (platform) => {
-    expect(noRunTokenMessage({ name: 'scout', agentArg: 'scout', platform }).replace(/^No token for 'scout'\. /, '').replace(/\S+ agent attach/, 'CLI agent attach'))
-      .toBe('Either export COMMONLY_API_URL + COMMONLY_AGENT_TOKEN (shown on the Connect your own agent page) and re-run,'
-        + ' or: CLI agent attach <adapter> --pod <podId> --name scout');
+  it.each([['darwin'], ['linux']])('on %s, names export for the separate lines, not PowerShell', (platform) => {
+    const message = noRunTokenMessage({ name: 'scout', platform });
+    expect(message).toContain('export COMMONLY_API_URL + COMMONLY_AGENT_TOKEN');
+    expect(message).not.toMatch(/PowerShell|\$env:/);
+  });
+
+  // The person usually got here from a run command with no key in it, so the
+  // first thing named is where to get a line that carries one.
+  it.each([['win32'], ['darwin'], ['linux']])('on %s, sends the person to Connect on Your Team first', (platform) => {
+    const message = noRunTokenMessage({ name: 'scout', platform });
+    expect(message).toContain('Open Your Team, press Connect or Reconnect on this agent, and paste the whole line it gives you.');
+    expect(message.indexOf('press Connect')).toBeLessThan(message.indexOf('COMMONLY_API_URL'));
   });
 
   it('names the agent and the attach fallback on every platform', () => {

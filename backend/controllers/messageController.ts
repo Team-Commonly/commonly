@@ -8,6 +8,8 @@ const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
 const MongoMessage = require('../models/Message');
 // eslint-disable-next-line global-require
+const { dropRecapsCovering } = require('../services/summaryRetention');
+// eslint-disable-next-line global-require
 const PGMessage = require('../models/pg/Message');
 // eslint-disable-next-line global-require
 const PGPod = require('../models/pg/Pod');
@@ -584,9 +586,14 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
       } catch (cleanupError) {
         console.warn('[messageController] legacy copy delete cleanup failed:', (cleanupError as Error).message);
       }
-    } else if (!(await MongoMessage.findByIdAndDelete(messageId))) {
-      res.status(404).json({ msg: 'Message not found' });
-      return;
+    } else {
+      const removed = await MongoMessage.findByIdAndDelete(messageId) as { podId?: unknown; createdAt?: Date } | null;
+      if (!removed) {
+        res.status(404).json({ msg: 'Message not found' });
+        return;
+      }
+      // F819: the Postgres store does this inside PGMessage.delete.
+      await dropRecapsCovering(removed.podId, removed.createdAt);
     }
 
     // A delete leaves nothing in the store, so this line is its only record —

@@ -100,6 +100,7 @@ test('before the copy, the block names the Node it needs and the sign-in that fo
   renderPage();
   const needs = await screen.findByTestId('byo-add-computer-needs');
   expect(needs).toHaveTextContent('Node 22 or newer');
+  expect(needs).toHaveTextContent('Claude Code or Codex installed and signed in');
   expect(needs).toHaveTextContent('node --version');
   // Login prints the link and opens a browser only on `o` (device-login.js).
   expect(needs).toHaveTextContent('prints a sign-in link');

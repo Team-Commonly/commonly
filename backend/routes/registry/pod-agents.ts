@@ -1,6 +1,7 @@
 // Pod/agent management routes — extracted from registry.js (GH#112)
 // Handles: list agents in pod, get single agent, uninstall agent
 import { runInstructionFor } from '../../services/agentStateService';
+import { connectPodWithoutSavedKey } from '../../services/roomConnectService';
 import { isGuestOfIdentity } from '../../services/runtimeIdentityOwnership';
 const express = require('express');
 const auth = require('../../middleware/auth');
@@ -476,7 +477,7 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
       roomRows.map(async (i: any) => (await isGuestRow(i) ? i : null)),
     )).filter(Boolean));
 
-    res.json({
+    const roster = {
       callerSpoke,
       agents: installations.map((i: any) => {
         const profile = profiles.find(
@@ -586,7 +587,20 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
           ...(harnessSignedOut ? { harnessSignedOut } : {}),
         };
       }),
-    });
+    };
+
+    // The run command can't start an agent whose key is saved on no computer, so
+    // those rows say so and name the pod Connect opens: the /agent-states rule.
+    await Promise.all(roster.agents.map(async (row: any, index: number) => {
+      if (!row?.fixCommand) return;
+      const i = installations[index] as any;
+      const username = AgentIdentityService.buildAgentUsername(i.agentName, i.instanceId || 'default');
+      const machineId = userByUsername.get(username)?.botMetadata?.machineId;
+      const connectPodId = await read(() => connectPodWithoutSavedKey(i, viewerId, pod, machineId));
+      if (connectPodId) Object.assign(row, { noSavedKey: true, connectPodId });
+    }));
+
+    res.json(roster);
   } catch (error) {
     console.error('Error listing pod agents:', error);
     res.status(500).json({ error: 'Failed to list pod agents' });

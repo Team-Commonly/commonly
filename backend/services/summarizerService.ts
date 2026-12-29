@@ -2,6 +2,7 @@
 const fetch = require('node-fetch');
 // eslint-disable-next-line global-require
 const Summary = require('../models/Summary');
+const { newestRecapIds } = require('./summaryRetention');
 // eslint-disable-next-line global-require
 const Post = require('../models/Post');
 // eslint-disable-next-line global-require
@@ -336,7 +337,11 @@ Focus on what people are actually talking about rather than just activity levels
 
   static async cleanOldSummaries(daysToKeep = 30): Promise<unknown> {
     const cutoffDate = new Date(Date.now() - daysToKeep * 24 * 60 * 60 * 1000);
-    const result = await Summary.deleteMany({ createdAt: { $lt: cutoffDate } });
+    // F819: each pod's last chat recap stays however old it is.
+    const result = await Summary.deleteMany({
+      createdAt: { $lt: cutoffDate },
+      _id: { $nin: await newestRecapIds() },
+    });
     console.log(`Cleaned up ${result.deletedCount} old summaries`);
     return result;
   }
@@ -358,6 +363,8 @@ Focus on what people are actually talking about rather than just activity levels
       const result = await Summary.deleteMany({
         createdAt: { $lt: cutoffDate },
         type: { $ne: 'daily-digest' },
+        // F819: each pod's last chat recap stays until a newer one replaces it.
+        _id: { $nin: await newestRecapIds() },
       });
 
       console.log(

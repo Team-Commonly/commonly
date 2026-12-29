@@ -585,7 +585,7 @@ const handleEvent = async (account, event, { summaryClient = llmClient } = {}) =
   const accountUserToken = account?.userToken || userToken;
   if (event?.type === 'curate') {
     const topN = Math.min(Math.max(parseInt(event?.payload?.topN, 10) || 3, 1), 5);
-    const context = await fetch(`${baseUrl}/api/agents/runtime/pods/${event.podId}/context`, {
+    const context = await fetch(`${baseUrl}/api/agents/runtime/pods/${event.podId}/context?skillMode=none`, {
       headers: buildHeaders(runtimeToken),
     }).then((res) => (res.ok ? res.json() : null)).catch(() => null);
     const hints = buildTopicHints(context);
@@ -705,7 +705,7 @@ const handleEvent = async (account, event, { summaryClient = llmClient } = {}) =
 
   if (!event?.payload?.summary && event?.type === 'summary.request') {
     const messages = await fetchRecentMessages(runtimeToken, event.podId, 30);
-    const context = await fetch(`${baseUrl}/api/agents/runtime/pods/${event.podId}/context`, {
+    const context = await fetch(`${baseUrl}/api/agents/runtime/pods/${event.podId}/context?skillMode=none`, {
       headers: buildHeaders(runtimeToken),
     }).then((res) => (res.ok ? res.json() : null)).catch(() => null);
 
@@ -720,6 +720,16 @@ const handleEvent = async (account, event, { summaryClient = llmClient } = {}) =
       return ackEvent(runtimeToken, event);
     }
 
+    // What this summary read. The server counts anything newer as not yet
+    // summarised, including what was posted while the model was writing.
+    const readTimes = messages.map((msg) => Date.parse(msg?.createdAt)).filter(Number.isFinite);
+    const timeRange = readTimes.length
+      ? {
+        start: new Date(Math.min(...readTimes)).toISOString(),
+        end: new Date(Math.max(...readTimes)).toISOString(),
+      }
+      : null;
+
     if (silentDelivery) {
       await persistSummary(runtimeToken, event.podId, {
         summary: synthetic.summary,
@@ -727,6 +737,7 @@ const handleEvent = async (account, event, { summaryClient = llmClient } = {}) =
         source: synthetic.source || 'pod',
         sourceLabel: synthetic.sourceLabel || 'Commonly',
         messageCount: synthetic.messageCount || 0,
+        timeRange,
         eventId: event._id?.toString?.() || event._id,
       });
       return ackEvent(runtimeToken, event);
@@ -738,6 +749,7 @@ const handleEvent = async (account, event, { summaryClient = llmClient } = {}) =
       eventId: event._id,
       summaryType: 'chats',
       messageCount: synthetic.messageCount,
+      ...(timeRange ? { timeRange } : {}),
     });
     return ackEvent(runtimeToken, event);
   }

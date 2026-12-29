@@ -818,7 +818,7 @@ const agentStatesRateLimit = rateLimit({
 router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
-    const pod = await Pod.findById(podId) as { type?: string; publicRead?: boolean; members?: unknown[] } | null;
+    const pod = await Pod.findById(podId) as { _id?: unknown; type?: string; publicRead?: boolean; members?: unknown[] } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
     const canView = await DMService.canViewPod(req.user?.id, pod);
     if (!canView) return res.status(403).json({ message: 'Not authorized to view pod agent states' });
@@ -832,7 +832,7 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
       deriveAgentState, keyOnlyOnPage, listenReasonFor, offersConnect,
     } = require('../services/agentStateService');
     // eslint-disable-next-line global-require
-    const { connectPodFor } = require('../services/roomConnectService');
+    const { connectPodFor, connectPodWithoutSavedKey } = require('../services/roomConnectService');
     // eslint-disable-next-line global-require
     const { ownsRuntimeIdentity } = require('../services/runtimeIdentityOwnership');
 
@@ -906,15 +906,7 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
         const row = agents[index];
         const key = `${AgentIdentityService.resolveAgentType(row.agentName)}:${row.instanceId.toLowerCase()}`;
         if (!row.isOwner || row.state !== 'never-connected') return;
-        if (!keyOnlyOnPage(inst, machineByIdentity.get(key))) return;
-        const ownership = await ownsRuntimeIdentity(callerId, row.agentName, row.instanceId.toLowerCase())
-          .catch((error: Error) => {
-            console.warn('Could not read the pod agent\'s owner:', error.message);
-            return { owned: false };
-          });
-        if (!ownership.owned) return;
-        const listed = !pod.publicRead && (pod.members || []).some((id) => String(id) === callerId);
-        const connectPodId = listed ? podId : await connectPodFor(inst, callerId, podId);
+        const connectPodId = await connectPodWithoutSavedKey(inst, callerId, pod, machineByIdentity.get(key));
         if (!connectPodId) return;
         row.connectPodId = connectPodId;
         row.noSavedKey = true;

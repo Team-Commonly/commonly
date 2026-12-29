@@ -843,10 +843,10 @@ export default {
   },
 
   async detect() {
-    const res = spawnSync('pi', ['--version'], { encoding: 'utf8' });
+    const res = spawnSync('pi', ['--version'], { encoding: 'utf8', timeout: 5000 });
     if (res.error || res.status !== 0) return null;
     const version = String(res.stdout || '').trim().split('\n').pop() || 'unknown';
-    const which = spawnSync('which', ['pi'], { encoding: 'utf8' });
+    const which = spawnSync('which', ['pi'], { encoding: 'utf8', timeout: 5000 });
     return { path: String(which.stdout || 'pi').trim() || 'pi', version };
   },
 

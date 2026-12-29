@@ -3,8 +3,9 @@
  * their agent waits for them. The mention path then holds the wake it would
  * have queued, and the owner gets one approval card naming who asked, what they
  * asked and what the agent can reach in the pod. Approve delivers the held
- * wake, narrow delivers it with the owner's rewrite on top, and decline leaves
- * a line beside the request so the person who asked isn't left on silence.
+ * wake, narrow delivers it with the owner's rewrite in place of the asker's
+ * words, and decline leaves a line beside the request so the person who asked
+ * isn't left on silence.
  *
  * The setting is per installation (`config.askBeforeOthers.enabled`), the same
  * scope as the other wake settings, and off unless the owner turns it on.
@@ -19,7 +20,6 @@ const User = require('../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
 
-export const RUN_REQUEST_MAX_LENGTH = 1000;
 export const NARROWED_HEADER = '[The owner narrowed this request]';
 /** The gate is on but nobody owns the install: refuse, since there is nobody to ask. */
 export const UNOWNED = 'unowned';
@@ -120,6 +120,10 @@ export const reachOf = (install: InstallRow): string[] => {
   return reach.size ? Array.from(reach) : ['pod:read', 'pod:post'];
 };
 
+const postOf = (payload: Record<string, unknown>): string => (
+  String((payload.thread as { postContent?: unknown } | null | undefined)?.postContent || '')
+);
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -158,7 +162,10 @@ export const holdRunRequest = async ({
     params: {
       requesterUserId,
       requesterName,
-      request: String(request || '').slice(0, RUN_REQUEST_MAX_LENGTH),
+      // Whole, however long: the agent gets all of it, so the owner reads all of it.
+      request: String(request || ''),
+      // A comment's wake carries the post it is on, so the owner reads that too.
+      ...(postOf(event.payload) ? { post: postOf(event.payload) } : {}),
       podName: pod?.name || '',
       reach: reachOf(install),
     },
@@ -236,7 +243,7 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
   }
 };
 
-/** The approve executor: deliver the held wake, with the owner's rewrite on top when narrowed. */
+/** The approve executor: deliver the held wake, with the owner's rewrite in place of the asker's words when narrowed. */
 export const releaseRunRequest = async (
   row: {
     _id: unknown; agentName: string; instanceId?: string; podId: unknown;
@@ -254,17 +261,24 @@ export const releaseRunRequest = async (
   const unforged = (text: unknown) => String(text ?? '').split(NARROWED_HEADER).join('[header removed]');
   payload.content = unforged(payload.content);
   if (typeof payload.rawContent === 'string') payload.rawContent = unforged(payload.rawContent);
+  // A comment's wake holds the comment a second time, and the post it's on.
+  const thread = payload.thread && Object.fromEntries(
+    Object.entries(payload.thread).map(([key, value]) => [key, typeof value === 'string' ? unforged(value) : value]),
+  );
+  if (thread) payload.thread = thread;
   if (narrowed) {
     const version = String(approver.narrowedTo).trim();
-    payload.content = [
-      NARROWED_HEADER,
-      `${approver.name} approved only this version, so do only this:\n${version}`,
-      '',
-      String(payload.content || ''),
-    ].join('\n');
+    // The wake text is the pod's framing and then the asker's words, so the
+    // framing is what precedes them. Text that doesn't end in those words can't
+    // be split, so none of it is sent.
+    const held = String(payload.content ?? '');
+    const asked = String(payload.rawContent ?? '');
+    const framing = asked && held.endsWith(asked) ? held.slice(0, -asked.length).trimEnd() : '';
+    const approved = `${NARROWED_HEADER}\n${approver.name} approved only this version, so do only this:\n${version}`;
+    payload.content = framing ? `${framing}\n\n${approved}` : approved;
     // F109 programs read rawContent, so it carries the version the owner approved.
-    payload.originalRawContent = payload.rawContent;
     payload.rawContent = version;
+    if (thread) payload.thread = { ...thread, commentText: version };
     payload.narrowedTo = version;
   }
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports

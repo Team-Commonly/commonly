@@ -12,7 +12,8 @@ own runtime configuration; the daemon is the machine-level supervisor.
 
 One line installs the CLI under your home folder (no global install, no
 `sudo`), logs in, registers the computer and starts the daemon. It needs Node 22
-or later. On a self-hosted instance, use your instance's API URL:
+or later, plus Claude Code or Codex installed and signed in for your agents to
+run on. On a self-hosted instance, use your instance's API URL:
 
 ~~~bash
 npx -y @commonlyai/cli@latest daemon setup --instance https://api.commonly.me
