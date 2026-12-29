@@ -10,7 +10,7 @@ import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityServic
 import { formatBoardPodLine } from './boardPodCue';
 import { ownerSeatFor, queueOwnerTaskWake, type OwnerSeat } from './ownerTaskWakeService';
 import {
-  AUTHORSHIP_FIELDS, blockLiftedByAnother, dependencySetBySeat, ownerWroteTask, type TaskAuthorship,
+  AUTHORSHIP_FIELDS, dependencySetBySeat, holdLiftedByAnother, ownerWroteTask, type TaskAuthorship,
 } from './taskAuthorship';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
@@ -37,8 +37,10 @@ type Row = {
   // When the row became ready with no update by anyone: its dep was completed
   // (actionableRows), or its claim ran out (ownersRow).
   readyAt?: Date | null;
-  // The owner's own request to this seat, as ownersRow left it.
+  // The owner's own request to this seat, as ownersRow left it, and when the
+  // seat last wrote on it.
   fromOwner?: boolean;
+  seatWroteAt?: Date;
 };
 type RowState = {
   _id: string; lastWakeAt?: Date | null; lastWakeEventId?: Types.ObjectId | null; countedEventId?: Types.ObjectId | null;
@@ -257,8 +259,15 @@ async function wakeableRows(
       else logSkip(install, [row], 'awaiting-human', now);
       continue;
     }
+    const owner = row.fromOwner && ownerSeat ? ownerSeat : null;
+    // The seat blocked this one or made it wait, and a teammate lifted that. That
+    // alone restarts nothing the owner pays for.
+    const lifted = Boolean(owner) && holdLiftedByAnother(row, owner as OwnerSeat);
     if (!state) {
-      wakeable.push(row);
+      // The run the task itself started isn't recorded here. The seat wrote on the
+      // row in it, so what came after that is what it hasn't seen.
+      if (!lifted || (row.seatWroteAt && changedSince(row, row.seatWroteAt, principalId))) wakeable.push(row);
+      else logSkip(install, [row], 'unchanged', now);
       continue;
     }
     const failing = Boolean(state.stoppedAt) || (state.failures || 0) > 0;
@@ -281,12 +290,9 @@ async function wakeableRows(
     }
     if (seenByCompletedRun(state)) {
       const since = new Date(state.lastWakeAt as Date);
-      const owner = row.fromOwner && ownerSeat ? ownerSeat : null;
-      // The seat blocked this one, and a teammate put it back. That alone restarts
-      // nothing the owner pays for, and nor does the seat moving another task on.
-      const putBack = Boolean(owner) && blockLiftedByAnother(row, owner as OwnerSeat);
+      // Nor does the seat moving another task on restart one a teammate lifted.
       // eslint-disable-next-line no-await-in-loop
-      if (!changedSince(row, since, principalId) && (putBack || !await seatMovedOnSince(since, owner?.ownerUserId))) {
+      if (!changedSince(row, since, principalId) && (lifted || !await seatMovedOnSince(since, owner?.ownerUserId))) {
         logSkip(install, [row], 'unchanged', now);
         continue;
       }
@@ -350,6 +356,7 @@ function ownersRow(row: Row, seat: OwnerSeat): Row {
   return {
     ...row,
     fromOwner: true,
+    seatWroteAt: [...(row.updates || [])].reverse().find((update) => String(update.authorId) === seat.agentUserId)?.createdAt,
     updates: (row.updates || []).filter((update) => String(update.authorId) === seat.ownerUserId),
     readyAt: times.length ? new Date(Math.max(...times)) : null,
   };
