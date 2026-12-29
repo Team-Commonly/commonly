@@ -78,4 +78,10 @@ describe('cron table (F668)', () => {
       expect(expressions).toContain(SPREAD_JOB_SCHEDULES[name]);
     }
   });
+
+  // The kill test shortens this through AGENT_EVENT_GC_CRON; unset, it stays put.
+  it('returns silent deliveries on the same minutes when the setting is unset', () => {
+    expect(process.env.AGENT_EVENT_GC_CRON).toBeUndefined();
+    expect(scheduler.SPREAD_JOB_SCHEDULES.agentEventGc).toBe('8,18,28,38,48,58 * * * *');
+  });
 });

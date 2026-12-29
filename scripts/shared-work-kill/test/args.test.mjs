@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkArgs } from '../lib/args.mjs';
+
+const good = { kills: '300', repeats: '3', only: 'claim' };
+test('settings that would test nothing are refused', () => {
+  assert.deepEqual(checkArgs(good, ['claim a task']), { kills: 300, repeats: 3 });
+  for (const bad of ['0', '-1', '', 'many', '1.5', 'Infinity']) {
+    assert.throws(() => checkArgs({ ...good, kills: bad }, ['claim a task']), /--kills/);
+    assert.throws(() => checkArgs({ ...good, repeats: bad }, ['claim a task']), /--repeats/);
+  }
+  assert.throws(() => checkArgs({ ...good, only: 'nothing' }, ['claim a task']), /matches no action/);
+});
