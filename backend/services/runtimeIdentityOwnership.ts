@@ -194,6 +194,8 @@ export const recordFailure = async (
   if (!await hadAnotherPerson(userId, agentName, instanceId)) return null;
   // An account that was never marked as an agent's can name an owner too, and recordedOwner doesn't read it.
   const unmarkedOwner = await ownerOnAccount(agentName, instanceId);
+  // Handed to them since the first read.
+  if (unmarkedOwner === String(userId)) return null;
   return unmarkedOwner && !(await goneInstallers([unmarkedOwner])).has(unmarkedOwner) ? 'another_installer' : 'held_before';
 };
 
