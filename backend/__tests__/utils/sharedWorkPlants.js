@@ -123,6 +123,11 @@ const PLANTS = {
       [RENEWAL, 'row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,', `${on('renewalCap')} ? Infinity : row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,`],
     ],
   },
+  renewalAny: {
+    says: 'renewing any delivery renews every claim of the agent',
+    rules: ['C2'],
+    edits: [[RENEWAL, '    claimDeliveries: {\n      $in:', `    claimDeliveries: ${on('renewalAny')} ? { $nin: [] } : {\n      $in:`]],
+  },
   renewalNone: {
     says: "renewing a delivery doesn't renew the claim",
     rules: ['C2'],

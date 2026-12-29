@@ -143,6 +143,7 @@ Some plants are reported by other promises too, and that is right:
 ## Judged only in part
 
 - **3 and 4:** the simulator sends no claim numbers. It sees only what a late write does.
+- **2:** a renewal may keep a claim when the agent may have had one of the renewed events by then. A look at the inbox that was cut off may have given it any event, so after one C2 lets any renewal keep the claims made since.
 - **6:** it never sends a finish from an agent that has had nothing to do with the task.
 - **7:** it never gives a reason for reopening, creates the same task again or checks that the finisher is told.
 - **S1:** a yes that changed nothing is seen only when nothing else happened to the task between two looks at the board. If the same request was carried out before, its yes is taken as that first answer.
@@ -152,8 +153,7 @@ Some plants are reported by other promises too, and that is right:
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
 - **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.
-- **13:** when an event could have more than one cause, E2 doesn't pin it on one agent: a message from a post that was cut off, a new task from a create that was cut off, or news that newer news may have replaced. An event that a person may have caused isn't counted at all. One of the events an agent finds in its first look after the server's timer ran may be the timer's, so of those one isn't counted.
-- **13:** two timers can each have started one of the events in a look. E2 still excuses only one, so it could count one wake too many.
+- **13:** when an event could have more than one cause, E2 doesn't pin it on one agent: a message from a post that was cut off, a new task from a create that was cut off, or news that newer news may have replaced. An event that a person may have caused isn't counted at all. One of the events an agent finds in its first look after the server's timer ran may be the timer's, so of those one isn't counted for each time a timer ran.
 - **13:** in the loop an agent makes a new task when it is woken for a new one, not when it is reminded of an old one.
 - **4, 5:** once the agent that took the task over has let go too, a late release, block or new notes are reported only when the board shows that they landed and nothing else in between can have done it. A release next to a pass of the server's timer isn't.
 - **7, 14:** when two agents finish a task at the same moment, the notes on the board tell whose finish counted. When they are neither finisher's, C4 doesn't say that it was finished twice, only that the notes were replaced.

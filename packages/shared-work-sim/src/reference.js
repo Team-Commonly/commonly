@@ -20,6 +20,9 @@
  *   personClears  a person who writes clears the count of the agents' wakes
  *   byDelivery    a claim is kept by renewing the very delivery it was made under, and not
  *                 by the turn that gets the same event after it went back
+ *   putsBack      an agent may release a task that it has finished. The random runs leave
+ *                 this out: a release that is sent again looks the same to this server
+ *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
  *
@@ -37,6 +40,7 @@ const LIMITS = {
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
   closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
+  putsBack = false, redeliverMs = LIMITS.redeliverMs,
 } = {}) {
   let now = 0;
   let random;
@@ -160,7 +164,8 @@ function createReference({
     release: async (who, { task: id }) => {
       const task = tasks.get(id);
       const raced = broken === 'releaseRace' && await lastHeldBy(who, task);
-      const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed');
+      const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed')
+        || (putsBack && task.state === 'done' && task.finisher === who);
       if ((!live(task) || task.holder !== who) && !free && !raced && !lostBefore(who, task)) {
         const isOpen = task.state === 'open' || (task.state === 'claimed' && !live(task));
         return (already && isOpen) || broken === 'saysYes' ? { ok: true, held: [] } : no('not held', { heldBy: task.holder });
@@ -282,7 +287,7 @@ function createReference({
         if (task.state === 'claimed' && !live(task) && broken !== 'stuck') Object.assign(task, { state: 'open', holder: null });
       }
       for (const event of events) {
-        if (event.state !== 'delivered' || now - event.at < LIMITS.redeliverMs || givenUp(event)) continue;
+        if (event.state !== 'delivered' || now - event.at < redeliverMs || givenUp(event)) continue;
         if (broken !== 'noRedelivery') goesBack(event);
       }
       return { ok: true };
@@ -291,7 +296,7 @@ function createReference({
 
   return {
     limits: {
-      ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
+      ...LIMITS, redeliverMs, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
     },
     start: async ({ seed }) => {
       random = createRandom(seed);

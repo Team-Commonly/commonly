@@ -193,6 +193,13 @@ function check(history, limits) {
   // ---- What the inbox handed over, delivery by delivery (H rules).
   const events = new Map();
   const deliveriesOf = (event) => events.get(event)?.deliveries || [];
+  const cutPolls = of('poll').filter((call) => call.answer.unknown);
+  /**
+   * Whether an agent may have had this event before `end`. Only then can renewing the
+   * event keep what it claimed by then. A look that was cut off may have given it any event.
+   */
+  const mayHaveHad = (who, event, end) => deliveriesOf(event).some((one) => one.call.start < end)
+    || cutPolls.some((one) => one.who === who && one.start < end);
   const handedBack = (event, delivery, before) => of('handBack').some((call) => call.start < before.end
     && call.args.deliveries.some((one) => one.event === event && one.delivery === delivery)
     && (call.answer.unknown || call.answer.returned?.includes(event)));
@@ -348,7 +355,7 @@ function check(history, limits) {
   // lasts until `until` for certain, and may not last beyond `atMost`.
   const holds = new Map();
   const hold = (task, call, more) => {
-    const one = { agent: call.who, call, claimedAt: call.time, from: new Set(), ...more };
+    const one = { agent: call.who, call, claimedAt: call.time, from: new Set(), boundBy: call.end, ...more };
     one.atMost = one.until;
     holds.set(task.id, one);
     task.holders.push(one);
@@ -436,6 +443,7 @@ function check(history, limits) {
     const verb = by && (by.op === 'block' ? 'blocked' : 'released');
     const lost = by && by.who !== last?.agent ? `, which had lost it to ${last?.agent},` : '';
     const repeated = by && by.who === done.who;
+    task.reported = true;
     fail('C4', by || call, `${task.id} was finished by ${done.who} at step ${done.step}, but ${text}${by
       ? `, since ${by.who}${lost} ${repeated ? 'sent again an earlier request that ' : ''}${verb} it at step ${by.step}` : ''}`, repeated ? 'repeated-release' : undefined);
   };
@@ -539,7 +547,7 @@ function check(history, limits) {
           else if (mine && !task.ends.some((one) => [held.agent, task.maker].includes(one.who)
             && one.end > (held.again || held.call).start && one.end < call.start)) {
             // When it had run out, somebody else may have freed the task until now.
-            Object.assign(held, { until, atMost: until, kept: call, ...(live ? {} : { again: call }) });
+            Object.assign(held, { until, atMost: until, kept: call, boundBy: call.end, ...(live ? {} : { again: call }) });
           } else {
             // A note that takes a task back is a claim. It is no new one if what ended the
             // hold may have come before it, or when it had run out and there was nothing to end.
@@ -554,6 +562,7 @@ function check(history, limits) {
       }
       if (['note', 'claim'].includes(call.op) && maybe(call) && mine) {
         held.atMost = Math.max(held.atMost, call.time + limits.leaseMs);
+        held.boundBy = call.end;
         if (call.op === 'claim') {
           // Renewals count from this claim, or still from the one before.
           held.mayCountFrom = call.time;
@@ -608,7 +617,7 @@ function check(history, limits) {
           || (acks.get(event) || []).some((ack) => ack.args.checkpoint && ack.answer.ok && ack.end < call.start))
           .flatMap((one) => [one.event, one.delivery]));
         for (const one of holds.values()) {
-          if (one.agent !== call.who) continue;
+          if (one.agent !== call.who || !call.args.deliveries.some(({ event }) => mayHaveHad(call.who, event, one.boundBy))) continue;
           const until = Math.min(call.time + limits.leaseMs, one.claimedAt + limits.claimCapMs);
           const longest = Math.min(call.time + limits.leaseMs, (one.mayCountFrom || one.claimedAt) + limits.claimCapMs);
           if (one.atMost >= call.time) one.atMost = Math.max(one.atMost, longest);
@@ -794,26 +803,31 @@ function check(history, limits) {
       if ([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)].includes('person') || ((event.finished.length || event.reminds) && may[0] !== sure)) return [];
       const end = sure || found;
       const mine = looks.filter((call) => call.who === event.to && call.end < end.start);
-      // A timer may have started one event before any of this joined it: its own
+      // Each timer may have started one event before any of this joined it: its own
       // wake, or a reminder that the server's periodic work sent. The agent's next
       // look hands that event over, so what it finds later was started otherwise.
       const timer = (call) => (call.op === 'tick' || (call.op === 'schedule' && call.args.to === event.to))
         && call.start < end.end && !of('poll').some((one) => one.who === event.to && one.answer.ok && one.start > call.end && one.end < end.start);
-      const timed = calls.some(timer);
+      const timers = calls.filter(timer).length;
       const first = sure === may[0] ? sure : mostRecent(mine.filter((call) => call.start > may[0].end)) || may[0];
       return [{
-        first, last: end, from: [...new Set([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)])], to: event.to, said: sure === may[0], by: may[0], look: timed && found,
+        first, last: end, from: [...new Set([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)])], to: event.to, said: sure === may[0], by: may[0], look: found, timers,
       }];
     });
     /** The first wakes that surely fall into one stretch of `ms` in which no person wrote. */
     const tooMany = (list, most) => {
       for (const { first } of list) {
+        const excused = new Map(); // look -> how many of its events the timers may have started
         const near = list.filter((one) => one.first.start >= first.start && one.last.time < first.time + ms
           // A person who writes may clear the count.
           && !byPerson.some((call) => call.end > first.start && call.start < one.last.end))
           .sort((a, b) => a.last.end - b.last.end)
-          // The timer started at most one of the events in a look, and it can be any of them.
-          .filter((one, n, list) => !one.look || list.findIndex((other) => other.look === one.look) !== n);
+          // Each timer started at most one of the events in a look, and it can be any of them.
+          .filter(({ look, timers }) => {
+            const so = excused.get(look) || 0;
+            if (so < timers) excused.set(look, so + 1);
+            return so >= timers;
+          });
         const counted = !limits.burstMayRace ? near
           : near.filter((one, n) => !near.slice(0, n).some((other) => overlapping(other.last, one.last)));
         if (counted.length > most) return counted;
@@ -845,7 +859,7 @@ function check(history, limits) {
     // Reported as C4 already, with everything that waits on it.
     let stuckOn = tasks.get(row.task);
     if (!stuckOn) continue; // whoever made it never got its number
-    while (stuckOn && !stuckOn.undone) stuckOn = tasks.get(stuckOn.after);
+    while (stuckOn && !stuckOn.reported) stuckOn = tasks.get(stuckOn.after);
     if (row.state !== 'done' && !stuckOn) fail('E3', board, `${row.task} was never finished: ${row.state}`);
   }
   return broken.sort((a, b) => a.step - b.step);

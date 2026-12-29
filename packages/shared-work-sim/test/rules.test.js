@@ -436,6 +436,42 @@ test('C2: renewing keeps a claim for the turn that made it, and maybe not for th
   assert.deepEqual(keeps(false), ['C2']);
 });
 
+test('C2: a renewal keeps no claim that was made without its event', () => {
+  /** a0 claims t1 with no event in hand, gets one later and renews that. */
+  const renewedTo = (minute, first = { ok: true, events: [] }) => rules(write((w) => {
+    w.add([0, 0], 'poll', 'a0', {}, first);
+    claimed(w);
+    w.add([2, 5], 'poll', 'a0', {}, { ok: true, events: [event('e1', 'd1')] });
+    w.add([3, 14], 'renew', 'a0', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, renewed: ['e1'] });
+    w.board([3, 14], [row('claimed', 'a0', minute)]);
+    w.add([4, 15], 'complete', 'a0', { task: 't1' }, OK);
+    w.add([4, 15], 'ack', 'a0', { event: 'e1', delivery: 'd1' }, OK);
+    w.board([4, 15], [row('done', null, 0, 'a0')]);
+    w.end([5, 16]);
+  }));
+  assert.deepEqual(renewedTo(30), []);
+  assert.deepEqual(renewedTo(44), ['C2']);
+  // A look that was cut off may have given it the event before the claim.
+  assert.deepEqual(renewedTo(44, CUT), []);
+});
+
+test('E3: a task that its finisher put back has to be finished again, and so has what waits on it', () => {
+  const putBackBy = (who, after = null) => rules(write((w) => {
+    claimed(w);
+    const rows = (state) => [row(state, null, 0, 'a0'), ...(after ? [row('open', null, 0, null, 't2')] : [])];
+    if (after) w.add([1, 0], 'createTask', 'person', { after, to: null }, { ok: true, task: 't2', held: [] });
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK, { request: 1 });
+    w.board([2, 1], rows('done'));
+    w.add([3, 2], 'release', who, { task: 't1' }, OK, { request: 2 });
+    w.board([3, 2], rows('open'));
+    w.end([4, 3]);
+  }));
+  assert.deepEqual(putBackBy('a0'), ['E3']);
+  assert.deepEqual(putBackBy('a0', 't1'), ['E3', 'E3']);
+  // What C4 has reported isn't reported twice, and neither is what waits on it.
+  assert.deepEqual(putBackBy('a1', 't1'), ['C4']);
+});
+
 test('C2: a second claim that was cut off takes nothing from the turn that has said it is done with the event', () => {
   const renewedTo = (minute) => rules(write((w) => {
     w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [event('e1', 'd1')] });
@@ -765,10 +801,10 @@ test('E2: a new task from a create that was cut off may have started the event',
   assert.deepEqual(withNewTask('tx', cutBy('a2', 'a1')), ['E2']);
 });
 
-test('E2: a timer excuses one event of a look, whichever it is', () => {
-  const away = (posts, tick) => rules(write((w) => {
+test('E2: each timer excuses one event of a look, whichever it is', () => {
+  const away = (posts, ...timers) => rules(write((w) => {
     w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [] });
-    if (tick) w.add([0, 0], 'tick', 'server', {}, OK);
+    for (const op of timers) w.add([0, 0], op, 'server', op === 'schedule' ? { to: 'a0' } : {}, OK);
     posts.forEach((from, n) => w.add([n + 1, n / 4], 'post', from, { to: 'a0', replyTo: null }, { ok: true, message: `m${n}`, reached: ['a0'] }));
     w.add([11, 3], 'poll', 'a0', {}, { ok: true, events: posts.map((from, n) => event(`e${n}`, `d${n}`, { handoffs: [{ message: `m${n}`, from }] })) });
     posts.forEach((_, n) => w.add([11, 3], 'ack', 'a0', { event: `e${n}`, delivery: `d${n}` }, OK));
@@ -776,11 +812,14 @@ test('E2: a timer excuses one event of a look, whichever it is', () => {
     w.end([13, 4]);
   }));
   const five = Array(5).fill('a3');
-  assert.deepEqual(away(five, false), ['E2']);
-  assert.deepEqual(away(five, true), []);
-  assert.deepEqual(away(['a2', ...five], true), []);
-  assert.deepEqual(away([...five, 'a3'], true), ['E2']);
-  assert.deepEqual(away([...five, ...five].slice(1), true), ['E2']);
+  assert.deepEqual(away(five), ['E2']);
+  assert.deepEqual(away(five, 'tick'), []);
+  assert.deepEqual(away(['a2', ...five], 'tick'), []);
+  assert.deepEqual(away([...five, 'a3'], 'tick'), ['E2']);
+  assert.deepEqual(away([...five, ...five].slice(1), 'tick'), ['E2']);
+  // The agent's own scheduled turn and a reminder can both be waiting.
+  assert.deepEqual(away([...five, 'a3'], 'tick', 'schedule'), []);
+  assert.deepEqual(away([...five, 'a3', 'a3'], 'tick', 'schedule'), ['E2']);
 });
 
 /** a0 lost t1 to a1, whose hold is over too. a0's write lands, with `more` in the same round. */
