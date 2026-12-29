@@ -17,12 +17,14 @@ const STATE = {
  */
 const boardRow = (row, { nameOf, clock }) => {
   const claimed = row.status === 'claimed';
+  // What an agent writes about a task it finishes, or has finished, is the result.
+  const notes = row.status === 'done' ? row.result : row.notes;
   return {
     task: row.taskId,
     state: STATE[row.status] || row.status,
     holder: claimed ? nameOf(row.claimedBy) : null,
     until: claimed ? clock(row.claimExpiresAt) : 0,
-    notesBy: row.notes ? row.notes.slice(3) : null,
+    notesBy: notes ? notes.slice(3) : null,
   };
 };
 

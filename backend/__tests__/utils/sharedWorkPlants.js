@@ -78,7 +78,7 @@ const PLANTS = {
       [TASKS, '      ...writableLeaseCondition(req, userId, now, { creatorOverride: true }),', `      ...(${on('finishHolder')} || ${on('finishRace')} ? {} : writableLeaseCondition(req, userId, now, { creatorOverride: true })),`],
       // The same check, for a task that nobody holds now.
       [TASKS, '    const mayFinish = await finishConditions(', `    const mayFinish = ${on('finishHolder')} ? [] : await finishConditions(`],
-      [TASKS, '        ...(mayFinish.length > 0 ? { $and: mayFinish } : {}),', `        ...(mayFinish.length > 0 && !(${on('finishRace')}) ? { $and: mayFinish } : {}),`],
+      [TASKS, '      ...(mayFinish.length > 0 ? { $and: mayFinish } : {}),', `      ...(mayFinish.length > 0 && !(${on('finishRace')}) ? { $and: mayFinish } : {}),`],
     ],
   },
   finishRace: {

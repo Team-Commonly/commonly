@@ -28,6 +28,11 @@ test('only a claimed task has a holder', () => {
     assert.deepEqual({ state, holder, until }, { state: status, holder: null, until: 0 });
   }
 });
+test('the notes on a finished task are its result, and not what was asked for', () => {
+  const notesBy = (status) => boardRow({ taskId: 'TASK-1', status, notes: 'by a1', result: 'by a2' }, names).notesBy;
+  assert.deepEqual(['pending', 'claimed', 'blocked', 'done'].map(notesBy), ['a1', 'a1', 'a1', 'a2']);
+  assert.equal(boardRow({ taskId: 'TASK-1', status: 'done', notes: 'by a1', result: null }, names).notesBy, null);
+});
 test('every state that a Commonly task can have is one the rules know', () => {
   const model = fs.readFileSync(path.join(__dirname, '../../../backend/models/Task.ts'), 'utf8');
   const [, list] = model.match(/\n {4}status: \{[^}]*?enum: \[([^\]]+)\]/);
@@ -69,7 +74,7 @@ const speaking = (translate) => () => {
       tasks: answer.tasks.map((row) => {
         if (row.state === 'claimed') last.set(row.task, { claimedBy: row.holder.slice(1), claimExpiresAt: new Date(row.until) });
         return translate({
-          taskId: row.task, status: row.state === 'open' ? 'pending' : row.state, ...last.get(row.task), notes: row.notesBy && `by ${row.notesBy}`,
+          taskId: row.task, status: row.state === 'open' ? 'pending' : row.state, ...last.get(row.task), [row.state === 'done' ? 'result' : 'notes']: row.notesBy && `by ${row.notesBy}`,
         });
       }),
     };
