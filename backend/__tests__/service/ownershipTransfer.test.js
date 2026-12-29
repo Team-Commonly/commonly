@@ -65,7 +65,6 @@ const ownershipTransferService = require('../../services/ownershipTransferServic
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 const { startOwnershipTransferStore, setDatabaseClockAhead } = require('../utils/ownershipTransferStore');
-const { ownerWritten } = require('../utils/ownerWrite');
 
 /** Every handover record, or those with this status, as the repository reads them. */
 const transferRecords = async (status) => {
@@ -1940,7 +1939,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // The Accept stops just before the owner moves: the endpoint is cleared
       // and the fence moved, and the row still names Ana as its installer.
       const moves = jest.spyOn(User, 'updateOne').mockImplementation(async function holdMove(...args) {
-        if (!held && ownerWritten(args[1]) === String(ben._id)) {
+        if (!held && String(args[1]?.$set?.['botMetadata.ownerUserId'] || '') === String(ben._id)) {
           held = true;
           reachMove();
           await moveReleased;
@@ -1994,7 +1993,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // The endpoint is cleared and the owner is about to move: Ana's save
       // reads the row now (still hers, under this run's fence) and writes.
       const moves = jest.spyOn(User, 'updateOne').mockImplementation(async function saveFirst(...args) {
-        if (!saved && ownerWritten(args[1]) === String(ben._id)) {
+        if (!saved && String(args[1]?.$set?.['botMetadata.ownerUserId'] || '') === String(ben._id)) {
           saved = await request(app).patch(`/api/registry/pods/${podA._id}/agents/${seat.name}`).set(as(ana))
             .send({ instanceId: seat.instanceId, config: { runtime: { webhookUrl: 'https://ana.example.com/late' } } });
         }
@@ -3565,7 +3564,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // Its lease runs out, Ben leaves a pod, and Ben's next Accept takes the
       // record over, is refused, and ends it. Then the first run's move goes on.
       const spy = jest.spyOn(User, 'updateOne').mockImplementation(async function stallBeforeMove(...args) {
-        if (!stalled && ownerWritten(args[1])) {
+        if (!stalled && args[1]?.$set?.['botMetadata.ownerUserId']) {
           stalled = true;
           await leaseRunsOut(offered.id);
           await Pod.updateOne({ _id: podA._id }, { $pull: { members: ben._id } });
@@ -3610,7 +3609,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // lands, its fence still standing; then the second run goes on.
       const spy = jest.spyOn(User, 'updateOne').mockImplementation(async function interleave(...args) {
         const set = args[1]?.$set || {};
-        if (!firstAtMove && ownerWritten(args[1])) {
+        if (!firstAtMove && set['botMetadata.ownerUserId']) {
           firstAtMove = true;
           await leaseRunsOut(offered.id);
           await Pod.updateOne({ _id: podA._id }, { $pull: { members: ben._id } });

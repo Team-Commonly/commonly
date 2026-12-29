@@ -4510,7 +4510,7 @@
     "stays": "Everything it posted stays, under its name. Add it again with the same name and you get the same agent back.",
     "clearMemory": "Also clear its memory",
     "clearMemoryHint": "This can't be undone. Leave it off and its memory is kept, in case you bring it back.",
-    "memoryStays": "Its memory stays too. This agent is older than our records of who added it, so someone else may share that memory.",
+    "memoryStays": "Its memory stays too. This agent is older than our records of who added it, so we can't tell whether anyone else used it. If its Memory page lets you edit it, you can empty the main sections there before you delete it. Earlier versions are still kept.",
     "confirm": "Delete {{name}}? It leaves every pod and its keys stop working. Its memory is kept.",
     "confirmClear": "Delete {{name}} and clear its memory? It leaves every pod and its keys stop working. The memory can't be brought back.",
     "deleting": "Deleting…",

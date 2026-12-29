@@ -239,24 +239,30 @@ describe('an owner deletes their agent (F818)', () => {
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
-    // `commonly agent attach` publishes the entry itself, and records no owner.
+    // `commonly agent attach` publishes the entry itself, before the agent has an
+    // account. Attached before installs recorded an owner, it has none on record.
     test('an agent attached with the CLI is the person\'s who attached it', async () => {
       const ana = await person('ana');
-      const seat = await agent(ana, { recorded: false });
-      const pod = await teamPod(ana, [ana, seat.bot]);
+      const ben = await person('ben');
       const published = await request(app).post('/api/registry/publish').set(as(ana)).send({
         manifest: { name: 'scout', version: '1.0.0', description: 'A local claude agent.', runtimeType: 'claude' },
         displayName: 'Scout',
       });
       expect(published.status === 200 ? 200 : published.body).toBe(200);
       expect((await AgentRegistry.findOne({ agentName: 'scout' }).lean()).ephemeral).not.toBe(true);
-      await install(seat, pod, ana);
+      const seat = await agent(ana, { recorded: false });
+      await install(seat, await teamPod(ana, [ana, seat.bot]), ana);
       expect((await look(ana, seat)).status).toBe(200);
       expect((await remove(ana, seat)).status).toBe(200);
       expect(await statusesOf(seat)).toEqual(['uninstalled']);
-      // Ben can attach the listed name next, so no owner is left on it: a seat
-      // takes the recorded owner's requests on whoever's computer it runs.
+      // Its owner was worked out, so the delete doesn't put them on record.
       expect((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId).toBeFalsy();
+      // The listed name stays Ana's all the same, and the memory it kept with it.
+      const taken = await request(app).post('/api/registry/install').set(as(ben)).send({
+        agentName: 'scout', podId: String((await teamPod(ben, [ben]))._id), scopes: [], config: { runtime: { runtimeType: 'webhook' } },
+      });
+      expect(taken.status).toBe(409);
+      expect(taken.body.code).toBe('agent_name_taken');
       // It is still Ana's to delete again.
       expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
     });
@@ -689,8 +695,8 @@ describe('an owner deletes their agent (F818)', () => {
   });
 
   // Before the installer ledger, or its list of pods, somebody else could install
-  // an agent and leave nothing that says so. Its owner is then worked out from
-  // what is left, so the memory may not be theirs alone.
+  // an agent and leave nothing that says so. So its memory may not be its
+  // owner's alone, whoever is on record.
   describe('an agent older than the installer ledger', () => {
     const LISTED = { registry: 'commonly-community', ephemeral: false };
     const madeOn = (seat, at) => User.collection.updateOne({ _id: seat.bot._id }, { $set: { createdAt: at } });
@@ -742,34 +748,25 @@ describe('an owner deletes their agent (F818)', () => {
       await kept(seat);
     });
 
-    test('loses it like any other when its owner is on record', async () => {
-      const { ana, seat } = await older({ recorded: true });
-      expect((await look(ana, seat)).body.memoryStays).toBeUndefined();
-      const res = await remove(ana, seat, { clearMemory: true });
-      expect(res.body.memoryCleared).toBe(true);
-      expect(res.body.memoryStays).toBeUndefined();
-      expect(await memoryOf(seat)).toBeNull();
-    });
-
-    // Its first owner on record was worked out from the installs left by then,
-    // so it proves no more than those installs do.
+    // An owner on record can have been put there later, worked out from the
+    // installs left by then, and nothing stored says which ones were.
     test.each([
-      ['its person adds it to a pod again', async ({ ana, seat }) => {
+      ['from the start', true, async ({ ana }) => ana],
+      ['since they added it to a pod again', false, async ({ ana, seat }) => {
         await AgentIdentityService.getOrCreateAgentUser(seat.name, { instanceId: seat.instanceId, ownerUserId: String(ana._id) });
         return ana;
       }],
-      ['it is handed over', async ({ ana, ben, seat }) => {
+      ['since it was handed over', false, async ({ ana, ben, seat }) => {
         const offered = await offer(ana, seat, ben);
         const accepted = await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben));
         expect(accepted.status).toBe(200);
         return ben;
       }],
-    ])('keeps it when its owner was put on record only once %s', async (_when, name) => {
-      const s = await older();
+    ])('keeps it with an owner on record %s', async (_since, recorded, name) => {
+      const s = await older({ recorded });
       const owner = await name(s);
-      const account = await User.findById(s.seat.bot._id).select('+ownerNamedAt').lean();
+      const account = await User.findById(s.seat.bot._id).lean();
       expect(String(account.botMetadata.ownerUserId)).toBe(String(owner._id));
-      expect(account.ownerNamedAt).toBeInstanceOf(Date);
       expect((await look(owner, s.seat)).body.memoryStays).toBe(true);
       const res = await remove(owner, s.seat, { clearMemory: true });
       expect(res.status).toBe(200);
@@ -777,19 +774,9 @@ describe('an owner deletes their agent (F818)', () => {
       await kept(s.seat);
     });
 
-    test('loses it when someone takes it over from an owner it had all along', async () => {
-      const { ana, ben, seat } = await older({ recorded: true });
-      const offered = await offer(ana, seat, ben);
-      expect((await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben))).status).toBe(200);
-      expect((await User.findById(seat.bot._id).select('+ownerNamedAt').lean()).ownerNamedAt).toBeUndefined();
-      expect((await look(ben, seat)).body.memoryStays).toBeUndefined();
-      expect((await remove(ben, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
-      expect(await memoryOf(seat)).toBeNull();
-    });
-
-    test('is not one made since, which loses it with nobody on record', async () => {
-      const { ana, seat } = await scene({ recorded: false });
-      await register(ana, LISTED);
+    test.each([['with', true], ['without', false]])('is not one made since, which loses it %s an owner on record', async (_how, recorded) => {
+      const { ana, seat } = await scene({ recorded });
+      if (!recorded) await register(ana, LISTED);
       expect((await look(ana, seat)).body.memoryStays).toBeUndefined();
       const res = await remove(ana, seat, { clearMemory: true });
       expect(res.body.memoryCleared).toBe(true);

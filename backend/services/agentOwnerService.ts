@@ -207,8 +207,8 @@ export const installersAmong = (botId: unknown, rows: KeptInstall[]): string[] =
 
 /**
  * `from`: where the answer came from. 'unlisted' and 'listed' mean nobody is
- * on record. Other people can still install a 'listed' name, so don't record
- * its owner: their copy would then take that person as its owner.
+ * on record. Anybody could install a listed agent, so a 'listed' owner is
+ * worked out from the installs that are left. Don't put it on record from here.
  */
 export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed' };
 
@@ -217,10 +217,10 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * alone. The owner on its record, else the one person who ever installed it,
  * if its registry entry is theirs too. Connecting an agent makes that entry in
  * the person's name, on the web and with `commonly agent attach`, which lists
- * it and records no owner. Anything else is shared under one identity: a
- * built-in agent, somebody else's listing, or one with no entry left, since a
- * publisher can delete a listing. Uninstalled copies count, because whoever
- * took it out again used the same memory.
+ * it. Anything else is shared under one identity: a built-in agent, somebody
+ * else's listing, or one with no entry left, since a publisher can delete a
+ * listing. Uninstalled copies count, because whoever took it out again used the
+ * same memory.
  *
  * Anybody can install a listed agent, and its rows can be gone by now, so that
  * one also asks the installer ledger, which outlives them. The ledger names

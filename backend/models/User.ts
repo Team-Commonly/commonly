@@ -161,9 +161,6 @@ export interface IUser extends Document {
   handoverClearedThrough?: number;
   // F659: while an admin retires the agent, no handover moves it.
   retiringUntil?: Date | null;
-  // F818: when this agent, there already with nobody on record, got its owner
-  // on record (services/agentOwnerRecord). Unset for one made with its owner.
-  ownerNamedAt?: Date;
   hostedProvisionSeq?: number;
   // F476: the computer whose removal unbound this agent, until a daemon adopts
   // it or its owner releases it. Kept out of botMetadata, which many reads send
@@ -436,8 +433,6 @@ const userSchema = new Schema<IUser>({
   handoverMarkedThrough: { type: Number, select: false, default: undefined },
   handoverClearedThrough: { type: Number, select: false, default: undefined },
   retiringUntil: { type: Date, select: false, default: undefined },
-  // F818: see the interface. Out of botMetadata and select: false, as removedMachine is.
-  ownerNamedAt: { type: Date, select: false, default: undefined },
   // F659: an agent's hosted provision order (hostedRuntimeService.nextProvisionSeq).
   hostedProvisionSeq: { type: Number, select: false, default: undefined },
   removedMachine: {

@@ -66,7 +66,6 @@ import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
 import { hadAnotherPerson } from './agentHolder';
 import { isPlatformAgent } from './agentNames';
-import { putOwnerOnRecord } from './agentOwnerRecord';
 import { recheckDirectChatViewers } from './sessionSocketService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1052,7 +1051,7 @@ const acceptAgent = async (transfer: Transfer) => {
     // change of owner moves it once. It clears the binding again, in case the
     // last owner bound a computer while the steps above ran.
     if (!moved && await stillTheirs()) {
-      const movedNow = await putOwnerOnRecord(lastOwners, to, RELEASED_BINDING);
+      const movedNow = await User.updateOne(lastOwners, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } });
       if (!movedNow.modifiedCount) {
         const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();
         if (!sameId(now?.botMetadata?.ownerUserId, to)) {

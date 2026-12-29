@@ -8,7 +8,6 @@ import { normalizeAvatarUrl } from './avatarService';
 import { isAccountDeleting } from './accountDeletionState';
 import { assertAgentRuntimeMayJoinPod, assertInstalledAgentMayJoinPod } from './outsiderGrantAgentJoinPolicy';
 import { identityNames, resolveAgentType } from './agentNames';
-import { putOwnerOnRecord } from './agentOwnerRecord';
 import { FIRST_PARTY_DISPLAY_NAMES, holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 
 let dbPg: { pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> } } | null;
@@ -697,18 +696,17 @@ class AgentIdentityService {
     }
 
     // An agent has one owner on record, so of two people asking at once only
-    // the first is written, with a note that it came later (agentOwnerRecord).
-    // This is the only write of the owner here on a row that is already there:
-    // the metadata saves below never include it, so one that read the row
-    // before a handover can't put the last owner back.
+    // the first is written. This is the only write of the owner here on a row
+    // that is already there: the metadata saves below never include it, so one that read
+    // the row before a handover can't put the last owner back.
     let ownerJustNamed = false;
     if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
       if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
         throw new AgentUsernameConflictError(username, String(agentUser._id));
       }
-      const claimed = await putOwnerOnRecord(
+      const claimed = await User.updateOne(
         { _id: agentUser._id, 'botMetadata.ownerUserId': { $in: [null, '', String(options.ownerUserId)] } },
-        options.ownerUserId,
+        { $set: { 'botMetadata.ownerUserId': String(options.ownerUserId) } },
       );
       if (!claimed.matchedCount) throw new AgentIdentityConflictError(username);
       agentUser = await User.findOne({ username }).select('+apiTokenHash');

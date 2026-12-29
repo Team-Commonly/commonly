@@ -5,7 +5,8 @@
  * profile in those pods, the events still waiting for it, its keys and the
  * computer it is bound to, the model key saved for it, the grants its owner
  * made for it alone, and an offer to hand it over. Its memory goes only when
- * that was asked for, and it is known to be its owner's alone (memoryStays).
+ * that was asked for and the installer ledger covers its whole life
+ * (isOlderThanLedger): nothing says who else had an older one.
  *
  * What stays (ADR-001: identity outlives an install): its User row with its
  * name and owner, and everything it posted. It stays a member of its DMs, so
@@ -29,9 +30,8 @@ import type { WaitingEvent } from './agentEventService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { isOlderThanLedger } from './agentMemoryRetention';
 import {
-  type KeptInstall, type SoleOwner, installersAmong, keptInstalls, soleOwnerOrThrow,
+  type KeptInstall, installersAmong, keptInstalls, soleOwnerOrThrow,
 } from './agentOwnerService';
-import { ownerWasNamedLater, putOwnerOnRecord } from './agentOwnerRecord';
 import { isHostedInstallation } from './hostedRuntimeService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -40,6 +40,8 @@ const ownership = require('./ownershipTransferService');
 const transfers = require('../repositories/ownershipTransferRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordAudit } = require('../repositories/auditLogRepository');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const User = require('../models/User');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Pod = require('../models/Pod');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -92,15 +94,14 @@ const load = async (actorId: string, agentName: string, instanceId?: string) => 
 };
 
 /**
- * True when its memory is kept whatever was asked. With nobody on record, its
- * owner is worked out from who installed it, and an agent older than the
- * installer ledger can have been somebody else's too with nothing left to say
- * so. An owner put on record later was worked out the same way. The delete
- * still goes through; clearing their memory couldn't be undone.
+ * True when its memory is kept whatever was asked. Somebody else can have had an
+ * agent older than the installer ledger in a pod that is gone now, with nothing
+ * left to say so. An owner on record doesn't rule that out: they can have been
+ * recorded later, worked out from the installs left by then. The delete still
+ * goes through; clearing somebody else's memory couldn't be undone.
  */
-const memoryStays = async ({ name, instance, bot }: Agent, from: SoleOwner['from']): Promise<boolean> => (
-  (from !== 'record' || await ownerWasNamedLater(bot._id))
-  && isOlderThanLedger({ agentName: name, instanceId: instance }, bot._id)
+const memoryStays = ({ name, instance, bot }: Agent): Promise<boolean> => (
+  isOlderThanLedger({ agentName: name, instanceId: instance }, bot._id)
 );
 
 const openOffer = async ({ name, instance }: Agent) => (
@@ -109,9 +110,7 @@ const openOffer = async ({ name, instance }: Agent) => (
 
 /** What deleting it would touch, for its owner's confirmation, and what stops it if something does. */
 export const deletionPreview = async (input: { actorId: string; agentName: string; instanceId?: string }) => {
-  const {
-    agent, rows, ownerId, from,
-  } = await load(input.actorId, input.agentName, input.instanceId);
+  const { agent, rows, ownerId } = await load(input.actorId, input.agentName, input.instanceId);
   const now = standing(rows);
   let blocked: string | null = null;
   if (installedByAnother(agent.bot, rows, ownerId)) blocked = 'another_installer';
@@ -122,7 +121,7 @@ export const deletionPreview = async (input: { actorId: string; agentName: strin
     pods: unique(now.filter((row) => !readsAsDm(row)).map((row) => row.podId)).length,
     dms: unique(now.filter(readsAsDm).map((row) => row.podId)).length,
     ...(blocked ? { blocked } : {}),
-    ...(await memoryStays(agent, from) ? { memoryStays: true } : {}),
+    ...(await memoryStays(agent) ? { memoryStays: true } : {}),
   };
 };
 
@@ -307,15 +306,18 @@ export const deleteAgent = async (input: {
   } = await load(input.actorId, input.agentName, input.instanceId);
   if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'another_installer', ANOTHER_INSTALLER);
   // Read before anything changes, so a failed read stops nothing halfway.
-  const keepsMemory = await memoryStays(agent, from);
+  const keepsMemory = await memoryStays(agent);
   await endOffer(agent, input.actorId);
 
-  const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: { ours: Record<string, unknown> }) => {
+  const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: { ours: unknown }) => {
     // An unlisted agent with no owner on record gets the person it belongs to
-    // there first: a retry finds them, and nobody else can take the name and
-    // what it keeps. Never a listed one: somebody else can still attach that
-    // name, and their copy would take the recorded person as its owner.
-    if (from === 'unlisted') await putOwnerOnRecord(hold.ours, ownerId);
+    // there first, so a retry finds them. Never a listed one: anybody could
+    // install that, so its owner is worked out from the installs that are left,
+    // and a delete shouldn't put that on record for good. agentHolder decides
+    // who may install the name after that.
+    if (from === 'unlisted') {
+      await User.updateOne(hold.ours, { $set: { 'botMetadata.ownerUserId': ownerId } });
+    }
     const installs = await endInstalls(agent, ownerId);
     await endLateOffer(agent, input.actorId);
     await ownership.endHeldAgentAccess(hold, () => nothingInstalls(agent));
