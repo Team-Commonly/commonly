@@ -161,7 +161,11 @@ describe('Self-serve account deletion', () => {
       });
       await WaitlistRequest.collection.insertOne({ email: person.email, status: 'pending', createdAt: new Date() });
       await mockPg.query("INSERT INTO pod_visits (user_id, pod_id, opened_at) VALUES ($1, 'p', now())", [who]);
-      await mockPg.query('INSERT INTO tool_calls (call_id, credential_owner_id, provider_repo) VALUES ($1, $2, $3)', [`call-${who}`, who, 'r']);
+      await mockPg.query(
+        `INSERT INTO tool_calls (call_id, grant_id, agent_user_id, tool, args_digest, outcome, credential_owner_id, provider_repo)
+         VALUES ($1, 'g', 'agent', 't', $2, 'ok', $3, 'r')`,
+        [`call-${who}`, 'a'.repeat(64), who],
+      );
       /* eslint-enable no-await-in-loop */
     }
     const left = async (person) => {
