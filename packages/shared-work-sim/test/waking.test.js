@@ -8,7 +8,7 @@ const MINUTE = 60 * 1000;
 const play = (name, options, seed) => playScene(name, () => createReference({ waits: {}, ...options }), { seed });
 
 // Each of these keeps rule 13, and none may be blamed.
-const STRICT = { burst: { pair: 3, all: 8, ms: 5 * MINUTE }, slow: { pair: 9, all: 30 }, waitsMs: [6, 15, 40].map((one) => one * MINUTE) };
+const STRICT = { burst: { pair: 3, all: 8, ms: 5 * MINUTE }, slow: { pair: 9, all: 30 }, waitsMs: [6, 40, 70].map((one) => one * MINUTE) };
 const CORRECT = [
   {}, { stays: true }, { both: true }, { lateMs: MINUTE }, { rides: true }, { numbers: STRICT },
   { stays: true, both: true, rides: true, lateMs: MINUTE }, { stays: true, both: true, rides: true, numbers: STRICT },
@@ -71,12 +71,13 @@ const BROKEN = {
   sendsFinished: ['W8', 'a wake for a finished task still goes out'],
 };
 for (const [broken, [rule, says]] of Object.entries(BROKEN)) {
-  test(`${rule} notices when ${says}`, async () => {
+  test(`${rule} notices when ${says}`, async (t) => {
     const found = [];
     for (const name of WAKING_SCENES) {
       const result = await play(name, { broken }, 1);
       if (result.state === 'broken') found.push(`${result.rule} in "${name}": ${result.text}`);
     }
+    found.forEach((one) => t.diagnostic(one));
     assert.ok(found.some((one) => one.startsWith(rule)), `${broken} was reported as ${JSON.stringify(found, null, 2)}`);
   });
 }
