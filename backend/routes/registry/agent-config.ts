@@ -36,7 +36,7 @@ const {
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
-const { configWriteRefusal, runtimeKeepingType } = require('../../services/configWriteGuard');
+const { configWriteRefusal, keepingJoinSource, runtimeKeepingType } = require('../../services/configWriteGuard');
 
 // F355: a request's `config.runtime` names the fields it changes, not the whole
 // block. Rebuilding runtime from the request alone let Settings' harness switch
@@ -329,7 +329,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (!targetInstallation) return;
       if (config) {
         const existingConfig = normalizeConfigMap(targetInstallation.config) || {};
-        const nextConfig = { ...existingConfig, ...config };
+        const nextConfig = keepingJoinSource({ ...existingConfig, ...config }, existingConfig);
         // The Settings model editor receives only these safe fields, never
         // the full ADR-008 declaration. Preserve MCP, workspace and sandbox
         // values when it changes a model/effort/adapter control.

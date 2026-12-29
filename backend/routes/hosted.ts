@@ -36,6 +36,8 @@ const {
 const { markByoOpened, markWelcomeHostedStart, markWelcomeHostedClick } = require('../services/onboardingMarks');
 const { usageAllowed } = require('../services/usageEvents');
 const { resolveWelcomeHostedStart } = require('../services/welcomeHostedStart');
+const { agentIsSomeoneElses } = require('../services/agentHolder');
+const { runtimeCredentialRefusal } = require('../services/runtimeIdentityOwnership');
 const { logInstallRefusal } = require('../services/installRefusalLog');
 const {
   revokeRuntimeTokensForAgent,
@@ -345,6 +347,12 @@ router.post('/provision', hostedRateLimit, auth, async (req: any, res: any) => {
     });
     if (!agentUser) {
       return res.status(409).json({ code: 'identity_missing', message: 'Agent identity has not been created yet; reinstall the agent' });
+    }
+
+    // Starting one with its own key replaces the key it has, so nobody else may
+    // have the agent. One that runs in process has no key and can be shared.
+    if (engine !== HOSTED_ENGINE_NATIVE && await agentIsSomeoneElses(agentName, instanceId, userId)) {
+      return res.status(403).json({ code: 'another_installer', message: runtimeCredentialRefusal.another_installer });
     }
 
     // F659: the row this request was resolved from still names the caller.

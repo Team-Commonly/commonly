@@ -17,6 +17,12 @@ let mockCaller = 'installer-1';
 let mockInstalls = [];
 let mockPrimary = null;
 
+// Who holds an agent is tested in service/oneOwnerPerAgent.test.js.
+jest.mock('../../../services/agentHolder', () => ({
+  agentHolding: async () => ({ held: false, unclaimed: false }),
+  agentNameHeldByAnother: async () => false,
+  agentNameOwnedByAnother: async () => false,
+}));
 jest.mock('../../../middleware/auth', () => (req, res, next) => {
   req.user = { id: mockCaller };
   req.userId = mockCaller;
@@ -59,7 +65,10 @@ jest.mock('../../../models/Pod', () => ({ findById: jest.fn(), find: jest.fn() }
 // These rows use a real-shaped pod id, so the outsider-grant join policy runs;
 // no pod here holds an outsider grant (F566).
 jest.mock('../../../services/outsiderGrantAgentJoinPolicy', () => ({ assertAgentRuntimeMayJoinPod: jest.fn(async () => undefined) }));
-jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn() }));
+jest.mock('../../../models/User', () => ({
+  findById: jest.fn(),
+  findOne: jest.fn(() => ({ select: () => ({ lean: () => Promise.resolve(null) }) })),
+}));
 jest.mock('../../../models/AgentProfile', () => require('../../utils/agentProfileFenceMock')
   .agentProfileModel({ findOneAndUpdate: jest.fn() }));
 jest.mock('../../../models/AgentTemplate', () => ({ find: jest.fn() }));

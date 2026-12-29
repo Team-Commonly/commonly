@@ -12,8 +12,8 @@
  * Reserved: names the platform defines as agent types (agentIdentityService),
  * and names whose registry row is official (`registry: 'commonly-official'`,
  * which covers the first-party apps such as Scout). Community-published agents
- * are multi-installer by design and stay installable; a per-owner identity for
- * them is #609's follow-up. A self-serve name someone else already holds is the
+ * stay installable until somebody holds one; agentHolder refuses the next person
+ * and suggests a free name. A self-serve name someone else already holds is the
  * #609 guard's refusal.
  *
  * Self-serve is judged on the runtime the install runs on

@@ -695,6 +695,27 @@ class AgentIdentityService {
       throw new AgentIdentityConflictError(username);
     }
 
+    // An agent has one owner on record, so of two people asking at once only
+    // the first is written. This is the only write of the owner here on a row
+    // that is already there: the metadata saves below never include it, so one that read
+    // the row before a handover can't put the last owner back.
+    let ownerJustNamed = false;
+    if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
+      if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
+        throw new AgentUsernameConflictError(username, String(agentUser._id));
+      }
+      const claimed = await User.updateOne(
+        { _id: agentUser._id, 'botMetadata.ownerUserId': { $in: [null, '', String(options.ownerUserId)] } },
+        { $set: { 'botMetadata.ownerUserId': String(options.ownerUserId) } },
+      );
+      if (!claimed.matchedCount) throw new AgentIdentityConflictError(username);
+      agentUser = await User.findOne({ username }).select('+apiTokenHash');
+      if (String(agentUser?.botMetadata?.ownerUserId) !== String(options.ownerUserId)) {
+        throw new AgentIdentityConflictError(username);
+      }
+      ownerJustNamed = true;
+    }
+
     // Determine if this is an official (default instance) agent
     const isOfficial = instanceId === 'default' && !!typeConfig;
 
@@ -736,7 +757,14 @@ class AgentIdentityService {
         botMetadata,
       });
 
-      await agentUser.save();
+      try {
+        await agentUser.save();
+      } catch (error) {
+        // Someone made it between the read above and this write. Theirs stands,
+        // and is asked the same questions as one that was there all along.
+        if ((error as { code?: number })?.code !== 11000 || !(await User.exists({ username }))) throw error;
+        return AgentIdentityService.getOrCreateAgentUser(agentType, options);
+      }
       console.log(`Created bot user: ${username} (${botMetadata.displayName})`);
       // F183: mirror the new agent into PG `users` now, not on its first post.
       // Best-effort; never fails the install.
@@ -769,7 +797,8 @@ class AgentIdentityService {
       agentUser.botType = (typeConfig?.botType || options.botType || 'agent') as typeof agentUser.botType;
       const upgradeRawDisplayName = options.displayName || typeConfig?.officialDisplayName
         || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || agentUser.username;
-      agentUser.botMetadata = {
+      if (!agentUser.botMetadata) agentUser.botMetadata = {};
+      Object.assign(agentUser.botMetadata, {
         displayName: await resolveCollisionFreeDisplayName(
           upgradeRawDisplayName, instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
         ),
@@ -780,14 +809,19 @@ class AgentIdentityService {
         capabilities: options.capabilities || typeConfig?.capabilities || [],
         agentName: resolvedType,
         instanceId,
-        ...(options.ownerUserId ? { ownerUserId: String(options.ownerUserId) } : {}),
-      };
+      });
       await agentUser.save();
       console.log(`Upgraded user to bot: ${username}`);
     } else {
       const existingMeta = agentUser.botMetadata || {};
       const hasStoredDisplayName = typeof existingMeta.displayName === 'string'
         && existingMeta.displayName.trim().length > 0;
+      const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
+        ? existingMeta.capabilities : null;
+      // The call that names the owner may also bring what the row lacks.
+      const ownerFillsAGap = ownerJustNamed && Boolean(
+        (!existingMeta.description && options.description) || (!storedCapabilities && options.capabilities?.length),
+      );
       // `displayName` is supplied by an AgentInstallation on normal CAP
       // requests. Installations are pod-scoped; this User row is the
       // portable principal for (agentName, instanceId). Letting a routine
@@ -805,7 +839,7 @@ class AgentIdentityService {
         || existingMeta.agentName !== resolvedType
         || existingMeta.instanceId !== instanceId
         || !hasStoredDisplayName
-        || (options.ownerUserId && !existingMeta.ownerUserId);
+        || ownerFillsAGap;
       if (needsUpdate) {
         // A stored label is kept exactly as written; only a row without one is
         // named here, against the pods it is in. A stored description or
@@ -817,10 +851,9 @@ class AgentIdentityService {
               || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || resolvedType,
             instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
           );
-        const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
-          ? existingMeta.capabilities : null;
-        agentUser.botMetadata = {
-          ...existingMeta,
+        if (!agentUser.botMetadata) agentUser.botMetadata = {};
+        // Field by field, so only what this fills in is written back.
+        Object.assign(agentUser.botMetadata, {
           displayName,
           description: existingMeta.description || options.description || typeConfig?.officialDescription || '',
           icon: existingMeta.icon || typeConfig?.icon || '🤖',
@@ -829,8 +862,7 @@ class AgentIdentityService {
           capabilities: storedCapabilities || options.capabilities || typeConfig?.capabilities || [],
           agentName: resolvedType,
           instanceId,
-          ...(options.ownerUserId ? { ownerUserId: String(options.ownerUserId) } : {}),
-        };
+        });
         await agentUser.save();
         console.log(`Refreshed bot metadata: ${username}`);
       }

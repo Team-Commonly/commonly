@@ -88,14 +88,14 @@ const credentialRefusal = async (
   return { code: check.failure, error: runtimeCredentialRefusal[check.failure] };
 };
 
-// Legacy embedded keys predate the credential ledger. Record their metadata
-// before a replacement or revoke removes the only embedded copy, so Settings
-// can still show the revoked state after the authenticating copies are pulled.
 /** Whose name an older key is recorded under: the installer, or for the platform's own agent the admin who asked. */
 const legacyKeyOwner = (installation: any, userId: unknown): unknown => (
   isPlatformAgent(installation.agentName || '') ? userId : installation.installedBy || userId
 );
 
+// Legacy embedded keys predate the credential ledger. Record their metadata
+// before a replacement or revoke removes the only embedded copy, so Settings
+// can still show the revoked state after the authenticating copies are pulled.
 const recordLegacyKeys = async (
   agentUser: any, ownerUserId: unknown, agentName: string, instanceId: string,
 ) => {

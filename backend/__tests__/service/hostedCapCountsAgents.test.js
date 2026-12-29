@@ -216,9 +216,10 @@ describe('the hosted cap counts agents, not rooms', () => {
     });
 
     it("another person's row of that name does not make it held", async () => {
-      // A published agent is multi-installer, so the #609 guard does not answer first.
+      // A row a mention wrote holds nothing, so the name rule does not answer first.
       await seedRegistry(other._id, false);
       await seedRow(other._id, podA._id);
+      await AgentInstallation.updateOne({ podId: podA._id }, { $set: { 'config.autoJoinSource': 'mention-resolution' } });
       await seedRow(owner._id, podB._id, { agentName: 'owners-own' });
       const res = await install(owner, { agentName: NAME, podId: String(podC._id), displayName: NAME });
       expect(res.status).toBe(403);

@@ -705,6 +705,7 @@ describe('adding an existing agent to another pod', () => {
     it('stamps a member who reinstalls a published agent, as a first install would', async () => {
       await installByo();
       await AgentRegistry.updateOne({ agentName: NAME }, { $set: { ephemeral: false } });
+      await seedRow(stranger._id, (await pod('Elsewhere', [stranger._id]))._id);
       await seedRow(owner._id, target._id, { status: 'uninstalled' });
       expect((await install(stranger, target._id, webhook)).status).toBe(200);
       expect((await row(target._id)).installedBy).toEqual(stranger._id);
@@ -713,6 +714,7 @@ describe('adding an existing agent to another pod', () => {
     it.each(['paused', 'stale', 'error'])('keeps the installer of a row left %s, which nobody uninstalled', async (status) => {
       await installByo();
       await AgentRegistry.updateOne({ agentName: NAME }, { $set: { ephemeral: false } });
+      await seedRow(stranger._id, (await pod('Elsewhere', [stranger._id]))._id);
       await seedRow(owner._id, target._id, { status });
       expect((await install(stranger, target._id, webhook)).status).toBe(200);
       expect((await row(target._id)).installedBy).toEqual(owner._id);
@@ -721,6 +723,7 @@ describe('adding an existing agent to another pod', () => {
     it('keeps the name on a DM row, which is not a pod install', async () => {
       await installByo();
       await AgentRegistry.updateOne({ agentName: NAME }, { $set: { ephemeral: false } });
+      await seedRow(stranger._id, (await pod('Elsewhere', [stranger._id]))._id);
       const agent = await User.findOne({ username: AgentIdentityService.buildAgentUsername(NAME, 'default'), isBot: true });
       const room = await pod('Room', [stranger._id, agent._id], { type: 'agent-room' });
       await seedRow(owner._id, room._id, { status: 'uninstalled' });
