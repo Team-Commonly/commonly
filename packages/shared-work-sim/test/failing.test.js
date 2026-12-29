@@ -9,7 +9,7 @@ const judge = (plan, options) => simulateFailing(plan, () => createFailingRefere
 
 // Each of these is correct, and none may be blamed.
 const CORRECT = [
-  {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { together: true }, { waitsForNext: true },
+  {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { checks: 'often' }, { together: true }, { waitsForNext: true },
   { slow: true }, { patient: true }, { tellsPersonEarly: true }, { slow: true, namesAll: true, patient: true },
   {
     skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
@@ -54,6 +54,8 @@ const BROKEN = {
   adminsEachTime: ['F3', 'the admins hear of every failure in an outage'],
   overNever: ['F3', 'the admins are never told that it is over'],
   neverRetries: ['F3', 'in an outage nothing tries the service again, so nobody notices that it is over'],
+  healthPage: ['F3', 'a page that always says "fine" ends an outage, while every run fails'],
+  trustsCheck: ['F3', 'a check that worked ends an outage for the admins, before any run has', { checks: true }],
   outageToOwners: ['F3', 'owners are told of an outage at once'],
   neverAfterADay: ['F3', 'owners are never told of an outage that lasts'],
   noticePerAgent: ['F3', 'an owner gets one notice for each agent in an outage that lasts'],
@@ -66,10 +68,10 @@ const BROKEN = {
   saidWhileTrying: ['F5', 'it is told while the server still tries'],
   taskSilent: ['F5', "the task doesn't say that its run failed"],
 };
-for (const [broken, [rule, says]] of Object.entries(BROKEN)) {
+for (const [broken, [rule, says, options]] of Object.entries(BROKEN)) {
   test(`${rule} notices when ${says}`, async () => {
     for (let seed = 1; seed <= 200; seed += 1) {
-      const found = (await judge(makeFailingPlan({ seed }), { broken })).broken;
+      const found = (await judge(makeFailingPlan({ seed }), { ...options, broken })).broken;
       if (found.some((one) => one.rule === rule)) return;
     }
     assert.fail(`${broken} was never noticed`);
@@ -114,4 +116,19 @@ test('three timeouts are no outage when runs work in between, or when they are h
   const { broken, history } = await judge(outage, {});
   assert.deepEqual(broken, []);
   assert.deepEqual(history.filter((one) => one.op === 'told').map((one) => [one.to, one.says]), [['admins', 'failing'], ['admins', 'working']]);
+});
+
+test('an outage in which checks work and runs fail is told once, and is over when a run has worked', async () => {
+  const outage = scene(3, [], { trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', checksWork: true, from: 2, to: 60 }] });
+  const toAdmins = (history) => history.filter((one) => one.op === 'told' && one.to === 'admins').map((one) => [one.says, one.turn >= 60]);
+  for (const checks of [true, 'often']) {
+    const { broken, history } = await judge(outage, { checks });
+    assert.deepEqual(broken, []);
+    assert.ok(history.some((one) => one.op === 'check' && one.result.ok));
+    assert.deepEqual(toAdmins(history), [['failing', false], ['working', true]]);
+  }
+  // It would tell them "over" and "broken" again and again.
+  const wrong = await judge(outage, { checks: true, broken: 'trustsCheck' });
+  assert.ok(toAdmins(wrong.history).length > 4);
+  assert.match(wrong.broken[0].text, /is over, and no run has worked/);
 });

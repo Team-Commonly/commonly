@@ -66,7 +66,7 @@ at the top of the file says what an adapter has to offer.
 |---|---|
 | F1 | After a stated number of failures in a row the server waits longer before the next scheduled run, and it never stops trying. After an outage its agents go back to their usual schedule. |
 | F2 | The owner is told once that an agent keeps failing, and once that it works again. Any run that ends without an error counts as working. A skipped run counts as neither. |
-| F3 | An outage goes to the admins, once when it starts and once when it is over. The owners are told once, and only when it lasts. While it lasts the server tries the service again at the pace it states. |
+| F3 | An outage goes to the admins, once when it starts and once when it is over. The owners are told once, and only when it lasts. While it lasts the server tries the service again at the pace it states. A check that works sends the agents back to their schedule, but only a run that worked ends the outage. |
 | F4 | A person's message is always tried, and the person gets one line if it fails. |
 | F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. |
 
