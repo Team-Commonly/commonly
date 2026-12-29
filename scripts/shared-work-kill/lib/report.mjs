@@ -14,10 +14,32 @@ export function merge(reports, expected) {
     faulty: problems.join('\n\n') || null,
     partly: problems.length > 0 && good.length > 0,
     rows: randoms.length ? joinRandom(good.flatMap((r) => r.rows)) : good.flatMap((r) => r.rows),
-    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), landed: sum('landed'), losses: addLosses(randoms.map((r) => r.losses)) } } : {}),
+    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), landed: sum('landed'), losses: addLosses(randoms.map((r) => r.losses)), ...addTraffic(randoms) } } : {}),
     // A missed fault is listed too: it's what the reader needs to see.
     ...(reports.some((r) => r.faults) ? { faults: reports.flatMap((r) => r.faults || []) } : {}),
   };
+}
+
+function addTraffic(parts) {
+  const refused = {};
+  for (const [status, n] of parts.flatMap((r) => Object.entries(r.traffic?.refused || {}))) refused[status] = (refused[status] || 0) + n;
+  return {
+    open: parts.flatMap((r) => r.open || []),
+    tooQuiet: parts.reduce((n, r) => n + (r.tooQuiet || 0), 0),
+    slowestMs: Math.max(0, ...parts.map((r) => r.slowestMs || 0)),
+    traffic: { sent: parts.reduce((n, r) => n + (r.traffic?.sent || 0), 0), refused },
+  };
+}
+
+function loadLine({ open = [], tooQuiet = 0, slowestMs = 0, traffic = {} }) {
+  const counts = [...open].sort((x, y) => x - y);
+  const refused = Object.entries(traffic.refused || {}).map(([status, n]) => `${n} with ${status}`).join(', ');
+  return [
+    counts.length ? `Load requests open in the killed server at those kills: lowest ${counts[0]}, middle ${counts[Math.floor(counts.length / 2)]}, highest ${counts.at(-1)}.` : 'No kill counted, so there is no number of open load requests.',
+    `${tooQuiet} more kills had fewer than 3 open and don't count.`,
+    `The load sent ${traffic.sent || 0} requests; the server refused ${refused || 'none'}.`,
+    `The slowest owed wake that came took ${(slowestMs / 1000).toFixed(0)} s of the wait.`,
+  ].join(' ');
 }
 
 function addLosses(parts) {
@@ -70,7 +92,7 @@ export function toMarkdown(report) {
     lines.push(`**${total('lost')} of ${total('landed')} landed kills lost something.** Each kill counts once. Rules that are broken without a kill too are left out.`, '');
     if (actions.length) lines.push('| action | kills that lost something | landed kills |', '|---|---|---|', ...actions.map(([action, one]) => `| ${cell(action)} | ${one.lost} | ${one.landed} |`), '');
   }
-  if (report.random) lines.push(`${report.random.landed} random kills landed between a request's first and last write, of ${report.random.sent} sent. Seeds: ${report.random.seed}.`, '');
+  if (report.random) lines.push(`${report.random.landed} random kills landed between a request's first and last write, of ${report.random.sent} sent. Seeds: ${report.random.seed}.`, '', loadLine(report.random), '');
   const count = (start) => report.rows.filter((r) => r.verdict.startsWith(start)).length;
   lines.push(`${count('kept')} kept, ${count('broken')} broken, ${count('not tested')} not tested. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
   lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | reminders |', '|---|---|---|---|---|---|---|---|');

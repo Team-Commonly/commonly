@@ -19,6 +19,9 @@ function parseKillAt(value) {
 
 function createTracker({ log, kill, armBackground = () => null }) {
   const storage = new AsyncLocalStorage();
+  // The background traffic: how many of its requests are open here right now.
+  const load = { open: 0 };
+  const LOAD = {};
   const newScope = (id, killAt) => ({ id, killAt, sent: 0, done: 0, seen: new Map(), killed: false });
   // Writes outside any request: cron jobs, socket events, startup.
   const background = newScope(null, null);
@@ -26,13 +29,15 @@ function createTracker({ log, kill, armBackground = () => null }) {
   const fire = (scope, at) => {
     if (scope.killed) return;
     scope.killed = true;
-    log({ t: 'kill', req: scope.id, at, sent: scope.sent, done: scope.done });
+    log({ t: 'kill', req: scope.id, at, sent: scope.sent, done: scope.done, load: load.open });
     kill();
   };
 
   /** Runs one write through `send` and resolves only after the kill check. */
   function begin(write) {
     const scope = storage.getStore() || background;
+    // Its writes are neither logged nor counted: they belong to no case.
+    if (scope === LOAD) return () => {};
     if (scope === background) {
       const armed = armBackground();
       if (armed && armed !== background.armedAs) {
@@ -66,7 +71,13 @@ function createTracker({ log, kill, armBackground = () => null }) {
   }
 
   const runRequest = (id, killAt, fn) => storage.run(newScope(id, parseKillAt(killAt)), fn);
-  return { begin, runRequest, storage };
+  /** Runs one request of the background traffic. It's open until `res` is closed. */
+  const runLoad = (res, fn) => {
+    load.open += 1;
+    res.once('close', () => { load.open -= 1; });
+    return storage.run(LOAD, fn);
+  };
+  return { begin, runRequest, runLoad, storage };
 }
 
 module.exports = { createTracker, parseKillAt };

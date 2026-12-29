@@ -2,7 +2,10 @@
 // time; the waiting for what's owed is shared by a whole batch, with both servers up.
 import { ack, makeWorld, poll, record, settle } from './world.mjs';
 import { call, newId, sleep } from './api.mjs';
-import { cutAfterEventOf, gapsOf, toldAndOnce, worthKilling } from './judge.mjs';
+import { Load } from './load.mjs';
+import {
+  brokenByLoad, cutAfterEventOf, gapsOf, isReminder, LOAD_NEEDED, toldAndOnce, worthKilling,
+} from './judge.mjs';
 
 const BATCH = 24;
 const TRIES = 2;
@@ -35,6 +38,7 @@ export class Runner {
     Object.assign(this, { stack, waitMs, say });
     this.kills = 0;
     this.runs = 0;
+    this.slowestMs = 0;
   }
 
   get up() { return this.stack.web.alive ? this.stack.web.base : this.stack.jobs.base; }
@@ -77,7 +81,13 @@ export class Runner {
       const cut = run.writes.find((l) => l.t === 'kill');
       run.landed = Boolean(cut) && await server.died(3000);
       // A random kill counts only between the request's first and last write.
-      if (run.between) run.landed = run.landed && cut.done >= 1 && cut.done < run.between;
+      if (run.between) {
+        const between = run.landed && cut.done >= 1 && cut.done < run.between;
+        run.load = cut?.load ?? 0;
+        // Nor does it count if too little else was going on in that server.
+        run.landed = between && run.load >= LOAD_NEEDED;
+        run.tooQuiet = between && !run.landed;
+      }
       if (!server.alive) { this.kills += 1; await server.start(); }
     } else {
       run.writes = await server.quiet(id);
@@ -91,6 +101,7 @@ export class Runner {
   /** Every agent of every run polls, on both servers in turn, until the time is up. */
   async observe(runs) {
     const until = Date.now() + this.waitMs;
+    for (const run of runs) run.observedAt = Date.now();
     const bases = this.stack.servers.map((s) => s.base);
     await Promise.all(runs.flatMap((run) => run.world.agents.map(async (who) => {
       await sleep(Math.random() * 2500);
@@ -134,16 +145,23 @@ export class Runner {
       if (item.type === 'state') { add(item.rule, item.thing, { verdict: item.verdict, missing: item.missing }); continue; }
       const { told, once } = toldAndOnce(item.to.events, item.matches, { killed });
       add(item.rule, item.thing, told);
+      const times = [...item.to.events.values()].filter(({ event }) => item.matches(event) && !isReminder(event)).map((entry) => entry.deliveries[0].at);
+      if (times.length) this.slowestMs = Math.max(this.slowestMs, Math.min(...times) - run.observedAt);
       add('told once', item.thing, once);
     }
     return found;
   }
 
-  async batch(plans) {
+  /** With `load`, each action runs in the middle of other traffic. The setup and the waiting don't. */
+  async batch(plans, load = null) {
     const results = [];
     for (let i = 0; i < plans.length; i += BATCH) {
       const runs = await inPool(plans.slice(i, i + BATCH), 6, (plan) => this.prepare(plan));
-      for (const run of runs) { await this.ready(run); await this.act(run); }
+      if (load) await load.prepare(this.up);
+      for (const run of runs) {
+        await this.ready(run);
+        await (load ? load.during(() => this.act(run)) : this.act(run));
+      }
       this.say(`${runs.length} runs done, ${runs.filter((r) => r.landed).length} kills landed; waiting ${this.waitMs / 1000} s`);
       const counted = runs.filter((run) => !run.gap || run.landed);
       if (counted.length) await this.observe(counted);
@@ -191,13 +209,22 @@ export class Runner {
     return this.batch(casesOf(actions).map((c) => ({ ...c, server: this.stack.web })));
   }
 
-  /** Kills at random moments of random cases, until `wanted` of them have landed between two writes. */
-  async random(actions, { wanted, seed }) {
+  /**
+   * Kills at random moments of random cases, under load, until `wanted` of them
+   * have landed between two writes. The runs without a kill are done without
+   * the load first, then with it: it may not break anything by itself.
+   */
+  async random(actions, { wanted, seed, loadOff = false }) {
     const next = seeded(seed);
     const pick = (list) => list[Math.floor(next() * list.length)];
     const { jobs, web } = this.stack;
-    const controls = casesOf(actions.filter((a) => a.request)).flatMap((c) => [{ ...c, server: jobs }, { ...c, server: web }]);
-    const results = await this.batch(controls);
+    const load = new Load({ servers: this.stack.servers, off: loadOff });
+    const cases = casesOf(actions.filter((a) => a.request));
+    const calm = await this.batch(cases.map((c) => ({ ...c, server: web })));
+    this.slowestMs = 0;
+    const controls = cases.flatMap((c) => [{ ...c, server: jobs }, { ...c, server: web }]);
+    const results = await this.batch(controls, load);
+    const spoiled = brokenByLoad(calm, results);
     const usable = [];
     for (let i = 0; i < controls.length; i += 2) {
       const pair = [controls[i], controls[i + 1]];
@@ -207,17 +234,23 @@ export class Runner {
     }
     let landed = 0;
     let sent = 0;
+    let tooQuiet = 0;
+    const open = [];
     while (usable.length && landed < wanted && sent < wanted * 4) {
-      const plans = Array.from({ length: Math.min(BATCH, wanted - landed) }, () => {
+      const plans = Array.from({ length: Math.min(BATCH, Math.ceil((wanted - landed) * 1.5)) }, () => {
         const { writes, ...one } = pick(usable);
         const gap = `done:${1 + Math.floor(next() * (writes - 1))}+${Math.floor(next() * 6)}`;
         return { ...one, gap, label: 'random', required: true, between: writes, server: pick([jobs, web]) };
       });
-      const found = await this.batch(plans);
+      const found = await this.batch(plans, load);
       sent += plans.length;
       landed += plans.filter((run) => run.landed).length;
+      tooQuiet += plans.filter((run) => run.tooQuiet).length;
+      open.push(...plans.filter((run) => run.landed).map((run) => run.load));
       results.push(...found);
     }
-    return { results, sent, landed };
+    return {
+      results, seed, wanted, sent, landed, tooQuiet, open, spoiled, slowestMs: this.slowestMs, traffic: { sent: load.sent, refused: load.refused, idle: load.idle },
+    };
   }
 }

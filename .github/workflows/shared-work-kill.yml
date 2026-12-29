@@ -41,7 +41,7 @@ jobs:
   unit:
     name: unit tests of the test
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,8 +60,8 @@ jobs:
       max-parallel: 4
       matrix:
         # A change to the test runs every mode with the full numbers: every gap three
-        # times, and 300 random kills shared by the four parts. The longest part takes
-        # about 40 minutes.
+        # times, and 300 random kills under load, shared by the four parts. A random
+        # part is expected to take about 50 minutes.
         mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","faults","random"]') }}
         shard: [1, 2, 3, 4]
     steps:

@@ -23,6 +23,8 @@ export const faults = [
     scope: (r) => r.part === 'the agent that created it' || r.action === 'block a task that a person created',
   },
   { name: 'kill never fires', what: 'the kill never happens', where: 'the kill itself', rule: 'nothing may be called tested', kills: true, cases: (action) => action.name === 'claim a task' },
+  // Not in the server: the runner leaves its own traffic out.
+  { name: 'load switched off', what: 'the background traffic never runs', where: 'the load of the random kills', rule: 'random kills count only under load', loadOff: true, cases: (action) => action.name === 'claim a task' },
 ];
 
 const keyOf = (r) => [r.action, r.variant, r.rule, r.part].join(' / ');
@@ -51,4 +53,14 @@ export function judgeNoKill(fault, rows, kills) {
   const wrong = rows.filter((r) => r.verdict !== 'not tested' || r.killsLanded).map((r) => `${r.rule}: ${r.verdict}`);
   const problems = [!kills && 'no kill was asked for', !rows.length && 'no results', wrong.length && `claimed: ${wrong.join('; ')}`].filter(Boolean);
   return { ...describe(fault), hits: kills, seenIn: rows.length - wrong.length, caught: problems.length === 0, problems };
+}
+
+/** Without its load, a random run may claim nothing, and must say it is at fault. */
+export function judgeNoLoad(fault, { rows, random, faulty }) {
+  const wrong = rows.filter((r) => !['not tested', 'broken (without a kill)'].includes(r.verdict) || r.killsLanded).map((r) => `${r.rule}: ${r.verdict}`);
+  const problems = [
+    !random.sent && 'no kill was sent', !rows.length && 'no results', random.landed && `${random.landed} kills were counted`,
+    !/load didn't run/.test(faulty || '') && 'the missing load wasn\'t noticed', wrong.length && `claimed: ${wrong.join('; ')}`,
+  ].filter(Boolean);
+  return { ...describe(fault), hits: random.sent, seenIn: rows.length - wrong.length, caught: problems.length === 0, problems };
 }

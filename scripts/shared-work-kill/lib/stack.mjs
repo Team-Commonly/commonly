@@ -17,6 +17,7 @@ export class Server {
 
   async start() {
     const t0 = Date.now();
+    this.ready = false;
     const out = fs.openSync(this.output, 'a');
     this.child = spawn(process.execPath, ['--require', this.preload, 'dist/server.js'], {
       cwd: this.backendDir,
@@ -33,10 +34,14 @@ export class Server {
       if (Date.now() - t0 > 180000) throw new Error(`server ${this.name} wasn't ready after 180 s`);
       await sleep(250);
     }
+    this.ready = true;
     this.startMs.push(Date.now() - t0);
   }
 
   get alive() { return Boolean(this.child) && !this.child.ended; }
+
+  /** Up, and past its start. */
+  get serving() { return this.alive && this.ready; }
 
   /** Waits for a kill the preload was asked for. */
   async died(ms) {

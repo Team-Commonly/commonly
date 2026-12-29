@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 
 const id = () => randomBytes(12).toString('hex');
 
-export async function standIn({ breaks = [], comesBackMs = 150, killable = false } = {}) {
+export async function standIn({ breaks = [], comesBackMs = 150, killable = false, load = 4 } = {}) {
   const broken = new Set(breaks);
   const users = new Map(); const byToken = new Map(); const pods = new Map(); const events = [];
   const send = (agent, payload) => {
@@ -120,13 +120,13 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     res.writeHead(answer[0], { 'content-type': 'application/json' }).end(JSON.stringify(answer[1]));
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  const one = (name) => ({ name, base: `http://127.0.0.1:${server.address().port}`, alive: true, startMs: [], child: { exited: new Promise(() => {}) }, ...kills });
+  const one = (name) => ({ name, base: `http://127.0.0.1:${server.address().port}`, alive: true, serving: true, startMs: [], child: { exited: new Promise(() => {}) }, ...kills });
   // With `kills`, requests claim to make three writes, and every other kill to land. Nothing stops for real.
   let asked = 0;
   const written = [1, 2, 3].map((n) => ({ t: 'done', ok: true, key: `mongo:things:insert:${n}` }));
   const kills = {
     quiet: async () => (killable ? written : []),
-    linesOf: () => { asked += 1; return asked % 2 ? [{ t: 'kill', done: 1 }] : []; },
+    linesOf: () => { asked += 1; return asked % 2 ? [{ t: 'kill', done: 1, load }] : []; },
     died: async () => true,
   };
   const [jobs, web] = [one('jobs'), one('web')];

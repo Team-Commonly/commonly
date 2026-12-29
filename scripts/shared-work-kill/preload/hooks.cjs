@@ -79,9 +79,15 @@ function hookPgPool(Pool) {
   };
 }
 
+// The background traffic calls itself this (lib/load.mjs).
+const LOAD_CLIENT = 'commonly-kill-test-load/1';
+
 function hookHttp(Server, tracker, onRequest = () => {}) {
   const original = Server.prototype.emit;
   Server.prototype.emit = function emit(event, req, ...rest) {
+    if (event === 'request' && req && req.headers && req.headers['user-agent'] === LOAD_CLIENT) {
+      return tracker.runLoad(rest[0], () => original.call(this, event, req, ...rest));
+    }
     const id = event === 'request' && req && req.headers && req.headers['x-kill-id'];
     if (!id) return original.call(this, event, req, ...rest);
     onRequest(req);

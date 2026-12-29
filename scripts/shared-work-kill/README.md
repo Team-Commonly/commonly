@@ -57,8 +57,25 @@ Results are read only through the API and through polls, never from the database
 - **faults**: does the test notice? `preload/faults.cjs` breaks one rule at a time from
   outside, in the test's own servers. Each fault must be caught by its own rule, in every
   case that had kept it, and by no other rule. A missed fault fails the job.
-- **random**: kills at random moments of random actions. Only kills that land between a
-  request's first and last write count, and it goes on until enough of them have. The
-  seed is in the report, so a run can be repeated.
+- **random**: kills at random moments of random actions, under load. A kill counts only if
+  it lands between a request's first and last write while the killed server has at least 3
+  load requests open. It goes on until enough of them count. The seed is in the report, so
+  the same kills can be drawn again.
+
+## The load
+Only the random mode has it (`lib/load.mjs`). Eight people and agents, each in a space of
+its own, keep one request going each, half of them on each server: messages that name an
+agent, tasks created, claimed and finished, and agents asking for events and closing them.
+While a server is down its half goes to the other one. The load's requests carry no kill
+headers and are never judged; their writes aren't logged. They have their own client name,
+and the preload counts the open ones by it and writes that number down with each kill.
+
+The load runs while an action does, from just before it until the killed server is back.
+The setup of a case and the 110 s wait run without it. Everyone stays below the server's
+own limits per minute, and asks for events when nothing else is allowed.
+
+It must not break anything by itself. Each random part runs its cases without a kill twice:
+without the load and with it. If a rule was kept only without it, the job fails. If the load
+didn't run, nothing counts and the job fails.
 
 Each mode runs in four parts, and the last job puts them into one table per mode.

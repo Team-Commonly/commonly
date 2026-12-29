@@ -12,7 +12,7 @@ const event = (payload, extra = {}) => ({ insert: 'agentevents', documents: [{ _
 const make = (name) => { const hits = []; return { hits, ...createFault(name, (l) => hits.push(l)) }; };
 
 test('every listed fault can be made, and an unknown one is refused', () => {
-  for (const { name } of faults) assert.ok(createFault(name));
+  for (const { name } of faults.filter((f) => !f.loadOff)) assert.ok(createFault(name));
   assert.throws(() => createFault('constructor'), /no such fault/);
 });
 test('a lost wake goes to nobody, and other events pass', async () => {

@@ -152,3 +152,17 @@ test('HTTP hook: takes the request id and the kill point from the headers', asyn
   assert.deepEqual(killsAt(), ['r9@done:1']);
   assert.equal(lines[lines.length - 1].req, null);
 });
+
+test('HTTP hook: the load is counted while open, and its writes belong to no case', async () => {
+  const { tracker, lines } = setup();
+  class Server extends EventEmitter {}
+  hooks.hookHttp(Server, tracker);
+  const server = new Server();
+  server.on('request', () => tracker.begin(TASK)());
+  const open = [1, 2, 3].map(() => new EventEmitter());
+  for (const res of open) server.emit('request', { headers: { 'user-agent': 'commonly-kill-test-load/1' } }, res);
+  assert.equal(lines.length, 0);
+  open[0].emit('close');
+  server.emit('request', { headers: { 'x-kill-id': 'r1', 'x-kill-at': 'done:1' } }, new EventEmitter());
+  assert.equal(lines.find((l) => l.t === 'kill').load, 2);
+});

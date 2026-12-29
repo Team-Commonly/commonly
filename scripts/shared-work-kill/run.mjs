@@ -9,8 +9,8 @@ import { randomBytes } from 'node:crypto';
 import { startStack } from './lib/stack.mjs';
 import { actions, heldActions } from './lib/actions.mjs';
 import { Runner } from './lib/runner.mjs';
-import { faults, judgeFault, judgeNoKill } from './lib/faults.mjs';
-import { lossesOf, summarize } from './lib/judge.mjs';
+import { faults, judgeFault, judgeNoKill, judgeNoLoad } from './lib/faults.mjs';
+import { randomReport, summarize } from './lib/judge.mjs';
 import { toMarkdown } from './lib/report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -84,9 +84,7 @@ const modes = {
     const seed = Number(args.seed) * 1000 + shard;
     const done = await withServers('main', null, (runner) => runner.random(named, { wanted, seed }));
     report.results = done.results;
-    report.rows = summarize(done.results, { repeats: 1 });
-    report.random = { seed, wanted, sent: done.sent, landed: done.landed, losses: lossesOf(done.results) };
-    if (done.landed < wanted) report.faulty = `only ${done.landed} of ${wanted} kills landed between two writes, of ${done.sent} sent`;
+    Object.assign(report, randomReport(done));
   },
   async faults() {
     const before = await withServers('no fault', null, (runner) => runner.plain(named));
@@ -94,8 +92,9 @@ const modes = {
     report.faults = [];
     for (const fault of mine(faults)) {
       const cases = named.filter(fault.cases || (() => true));
-      const verdict = await withServers(fault.name.replaceAll(' ', '-'), fault.name, async (runner, stack) => {
+      const verdict = await withServers(fault.name.replaceAll(' ', '-'), fault.loadOff ? null : fault.name, async (runner, stack) => {
         const lines = (kind) => stack.servers.reduce((sum, s) => sum + s.log().filter((l) => l.t === kind).length, 0);
+        if (fault.loadOff) return judgeNoLoad(fault, randomReport(await runner.random(cases, { wanted: 3, seed: 1, loadOff: true })));
         if (fault.kills) return judgeNoKill(fault, summarize(await runner.gaps(cases, { repeats: 1 }), { repeats: 1 }), lines('kill'));
         const now = await runner.plain(cases);
         return judgeFault(fault, before, now, lines('fault'));

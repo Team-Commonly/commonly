@@ -7,8 +7,8 @@ export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms *
 // Each person and agent keeps one made-up address, so per-address limits never bind.
 export const newAddress = () => `10.${randomInt(1, 250)}.${randomInt(1, 250)}.${randomInt(1, 250)}`;
 
-export async function call(base, method, path, { token, body, ip, killId, killAt, timeoutMs = 20000 } = {}) {
-  const headers = { 'content-type': 'application/json', 'user-agent': 'commonly-kill-test/1' };
+export async function call(base, method, path, { token, body, ip, killId, killAt, client = 'commonly-kill-test/1', timeoutMs = 20000 } = {}) {
+  const headers = { 'content-type': 'application/json', 'user-agent': client };
   if (token) headers.authorization = `Bearer ${token}`;
   if (ip) { headers['cf-connecting-ip'] = ip; headers['x-forwarded-for'] = ip; }
   if (killId) headers['x-kill-id'] = killId;

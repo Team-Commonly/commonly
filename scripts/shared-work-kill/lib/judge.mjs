@@ -74,6 +74,29 @@ export function gapsOf(first, second) {
   ];
 }
 
+/** A random kill counts only if this many load requests were open in the killed server. */
+export const LOAD_NEEDED = 3;
+
+/** What the load broke by itself: kept without it, broken with it, and no kill in either. */
+export function brokenByLoad(calm, loaded) {
+  const keyOf = (r) => [r.rule, r.part, r.action, r.variant].join(' / ');
+  const kept = new Set(calm.filter((r) => r.verdict === 'kept').map(keyOf));
+  return [...new Set(loaded.filter((r) => r.gap === null && r.verdict === 'broken' && kept.has(keyOf(r))).map(keyOf))];
+}
+
+/** What a random run may say. Without its load it may say nothing. */
+export function randomReport({ results, ...done }) {
+  const idle = done.traffic.idle > 0;
+  const rows = summarize(results, { repeats: 1 })
+    .map((r) => (idle && r.verdict !== 'broken (without a kill)' ? { ...r, verdict: 'not tested', missing: 'the load didn\'t run', brokenGaps: undefined, killsLanded: 0 } : r));
+  const faulty = [
+    idle && `the load didn't run in ${done.traffic.idle} actions`,
+    done.spoiled.length && `the load itself broke: ${done.spoiled.join('; ')}`,
+    done.landed < done.wanted && `only ${done.landed} of ${done.wanted} kills counted, of ${done.sent} sent; ${done.tooQuiet} had fewer than ${LOAD_NEEDED} load requests open`,
+  ].filter(Boolean).join('. ') || null;
+  return { rows, random: { ...done, losses: lossesOf(results) }, faulty };
+}
+
 /** Whose event the kill came right after, if that write names an agent: "b2", or "b1, the assigned agent". */
 export function cutAfterEventOf(lines, nameOf) {
   const cut = lines.find((l) => l.t === 'kill');
