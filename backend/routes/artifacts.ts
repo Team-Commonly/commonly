@@ -69,7 +69,7 @@ router.get('/', artifactsRateLimit, dualAuth, async (req: AuthReq, res: Res) => 
     let scopePodIds = scope;
     if (podId && !scope.includes(podId)) {
       // A named-pod read keeps the rule the old Files pane used: canViewPod
-      // (members + admins + the agent-dm fan-out). Membership alone would make
+      // (members, admins, some people for an agent-dm). Membership alone would make
       // the cutover strictly more restrictive on a content read (PR #375 keeps
       // admins off the *listing* surface; a named pod is not the listing).
       // Agents never widen here: their scope is AgentInstallation, not membership.

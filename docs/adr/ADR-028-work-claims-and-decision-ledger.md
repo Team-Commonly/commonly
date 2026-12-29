@@ -531,7 +531,7 @@ floors to the narrowest of them.
 
 | # | Predicate | Where | What it actually asks |
 |---|---|---|---|
-| 1 | `DMService.canViewPod` | ~20 sites — `podController`, `postController`, `messageController`, `routes/pods.ts`, `routes/approvals.ts`, `routes/registry/{files,pod-agents}.ts` | members + admins + the §3.7 agent-dm fan-out |
+| 1 | `DMService.canViewPod` | ~20 sites — `podController`, `postController`, `messageController`, `routes/pods.ts`, `routes/approvals.ts`, `routes/registry/{files,pod-agents}.ts` | [pod read access](../architecture/pod-read-access.md) |
 | 2 | `ensurePodMatch` | `routes/agentsRuntime.ts`, on `GET /pods/:podId/context` | does the *token* name this pod |
 | 3 | `ensureMembership` | inside `PodContextService.getPodContext` | bare `pod.members` containment |
 | 4 | `PodAssetService.buildAgentScopeFilter` → `applyVisibilityFilter` | `podContextService.ts` | the only **per-item** audience filter that exists |

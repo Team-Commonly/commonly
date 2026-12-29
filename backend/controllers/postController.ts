@@ -12,7 +12,7 @@ const { refuseIfPodClosed, PodClosedError } = require('../services/podWriteFence
 
 // The podId filter for listing surfaces (the feed with no podId, search with no
 // podId, followed threads): global posts plus `DMService.listPodIdsForListing`,
-// which is membership and the §3.7 fan-out with no admin bypass. ObjectIds, not
+// which is what canViewPod admits, minus its admin read. ObjectIds, not
 // strings, because the hot feed runs this filter through an aggregate `$match`,
 // which Mongoose does not cast.
 const listingPodFilter = async (userId: unknown) => {
@@ -171,8 +171,8 @@ exports.getPosts = async (req: any, res: any) => {
     if (podId === 'global' || podId === 'none') {
       filter.podId = null;
     } else if (podId) {
-      // A named pod passes through `canViewPod` (members + admins + agent-dm
-      // §3.7 fan-out).
+      // A named pod passes through `canViewPod` (members, admins, and
+      // some people for an agent-dm).
       if (!userId) {
         return res.status(401).json({ error: 'Authentication required to view pod posts' });
       }

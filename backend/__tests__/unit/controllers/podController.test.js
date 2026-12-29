@@ -238,7 +238,10 @@ describe('podController', () => {
   });
 
   it('deletePod allows global admin to delete pod they did not create', async () => {
-    Pod.findById.mockResolvedValue({ createdBy: 'creator' });
+    Pod.findById
+      .mockResolvedValueOnce({ createdBy: 'creator' })
+      // The cascade's read of who was in the pod.
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ members: [] }) }) });
     // The claim, as the pod was before it (no other delete's stamp).
     Pod.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: 'p1' }) });
     Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
@@ -292,7 +295,9 @@ describe('podController', () => {
     Pod.findById
       .mockResolvedValueOnce(pod)
       // The read after the miss: no claim on it now, and the same creator.
-      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID }) }) });
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID }) }) })
+      // The cascade's read of who was in the pod.
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ members: [] }) }) });
     // The first claim misses (another delete held it); the second lands.
     Pod.findOneAndUpdate
       .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) })
@@ -896,8 +901,8 @@ describe('podController', () => {
   // ── Gap 2 (PR #381): agent-dm §3.7 fan-out carve-out for direct ID lookup ─
   // PR #375 made getPodById 404 non-members of all personal pod types so
   // admins couldn't accidentally land in someone else's DM via the sidebar.
-  // But agent-dm specifically has §3.7 fan-out: humans who share a pod with
-  // either DM member can observe (canViewPod returns true). Without this
+  // But two agents' agent-dm can be read by people outside it: one agent's
+  // owner, or someone in a pod with both agents (canViewPod returns true). Without this
   // carve-out, V2's "Direct messages" list in the inspector navigates to
   // /v2/pods/<a2a-dm-id> and the layout 404s — user reports "clicking the
   // DM row doesn't open the pod." Carve-out is agent-dm only — agent-room
@@ -996,7 +1001,7 @@ describe('podController', () => {
     });
   });
 
-  it('getPodById allows agent-dm read when canViewPod (§3.7 fan-out) allows', async () => {
+  it('getPodById allows an agent-dm read when canViewPod allows', async () => {
     const DMService = require('../../../services/dmService').default;
     DMService.canViewPod.mockResolvedValueOnce(true);
 
@@ -1023,7 +1028,7 @@ describe('podController', () => {
     expect(res.status).not.toHaveBeenCalledWith(404);
   });
 
-  it('getPodById still 404s agent-dm when canViewPod denies (no shared pod, not admin)', async () => {
+  it('getPodById still 404s agent-dm when canViewPod denies for a non-member', async () => {
     const DMService = require('../../../services/dmService').default;
     DMService.canViewPod.mockResolvedValueOnce(false);
 
@@ -1049,7 +1054,7 @@ describe('podController', () => {
     expect(res.status).toHaveBeenCalledWith(404);
   });
 
-  it('getPodById keeps strict membership 404 for agent-room (no §3.7 fan-out)', async () => {
+  it('getPodById keeps strict membership 404 for agent-room', async () => {
     const pod = {
       _id: 'agent-room-x',
       type: 'agent-room',
@@ -1065,7 +1070,6 @@ describe('podController', () => {
     const req = { params: { id: 'agent-room-x' }, userId: 'observer', user: {} };
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     await podController.getPodById(req, res);
-    // agent-room never gets the §3.7 carve-out — strict membership only.
     expect(res.status).toHaveBeenCalledWith(404);
   });
 });

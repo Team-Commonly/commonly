@@ -20,6 +20,7 @@ const PodMemberFirstMessage = require('../models/PodMemberFirstMessage');
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { getObjectStore } from './objectStore';
+import { recheckDirectChatViewers } from './sessionSocketService';
 const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
@@ -712,6 +713,14 @@ const withMirrorRowGone = async (
   return gone;
 };
 
+// Read before the pod goes, for the re-check after it. A failed read stops the
+// delete before anything is removed: without the members, the re-check would
+// miss people who could read a direct chat only through this pod.
+const membersOf = async (podId: string): Promise<unknown[]> => {
+  const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+  return pod?.members || [];
+};
+
 /**
  * Deletes a pod and what's keyed to it. The rows go in passes, each removing
  * whatever is there, until a pass finds nothing: a write admitted before the
@@ -762,6 +771,7 @@ export const deletePodCascade = async (
   // if a revoke throws, the rows are still here and a retried delete finds
   // them again. The helper counts active installs, so an agent installed in
   // another pod keeps its token.
+  const formerMembers = await membersOf(podId);
   const installedAgents = await AgentInstallation.find({ podId })
     .select('agentName instanceId installedBy').lean();
   await AgentInstallation.updateMany({ podId }, { $set: { status: 'uninstalled' } });
@@ -832,6 +842,8 @@ export const deletePodCascade = async (
     await holdOrStop();
     throw new DeleteClaimLost();
   }
+  // Two agents' direct chat may have been open to someone through this pod.
+  await recheckDirectChatViewers({ agentIds: formerMembers });
   // F659: a pending offer of this pod ends with it. Best effort: one that
   // stays is refused at Accept (the pod is gone) and ends at its date.
   try {

@@ -460,7 +460,7 @@ class ActivityService {
    * may rule it now: false with `viewerReason: 'owner'` while a teammate
    * decides, true once nobody else in the pod could. Null when the viewer may
    * not see the pod. Empty for someone who may see it without being in it (an
-   * agent DM's shared-pod fan-out, an admin): they own no card there, and a
+   * agent DM's reader from outside it, an admin): they own no card there, and a
    * refusal would keep the thread from showing the pod's cards read-only
    * (F709). Shaped like a decision-queue row.
    */

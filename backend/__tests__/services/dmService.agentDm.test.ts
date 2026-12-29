@@ -225,96 +225,143 @@ describe('DMService — agent-dm + sharePod', () => {
     });
   });
 
-  describe('canViewPod (§3.7 read-access fan-out)', () => {
-    it('returns true for direct member of any pod type', async () => {
-      const pod = await Pod.create({
-        name: 'Team',
-        type: 'team',
-        createdBy: alice._id,
-        members: [alice._id, bob._id],
-      });
-      expect(await DMService.canViewPod(alice._id, pod)).toBe(true);
+  describe('canViewPod', () => {
+    const mkPod = (type, members) => Pod.create({
+      name: type, type, createdBy: members[0]._id, members: members.map((m) => m._id),
+    });
+    const sees = (user, pod) => DMService.canViewPod(user._id, pod);
+
+    it('lets a member read any pod type', async () => {
+      expect(await sees(alice, await mkPod('team', [alice, bob]))).toBe(true);
+      expect(await sees(alice, await mkPod('agent-room', [alice, aria]))).toBe(true);
+      expect(await sees(alice, await mkPod('agent-admin', [alice, bob, aria]))).toBe(true);
+      expect(await sees(alice, await mkPod('agent-dm', [alice, aria]))).toBe(true);
     });
 
-    it('returns false for non-member of a non-DM pod', async () => {
-      const pod = await Pod.create({
-        name: 'Team',
-        type: 'team',
-        createdBy: alice._id,
-        members: [alice._id],
-      });
-      expect(await DMService.canViewPod(bob._id, pod)).toBe(false);
+    it('refuses a non-member of a team pod', async () => {
+      expect(await sees(bob, await mkPod('team', [alice]))).toBe(false);
     });
 
-    it('returns true for non-member of agent-dm who shares a pod with a DM member', async () => {
-      // Alice + Aria co-members of a team pod; Aria + Codex have a
-      // private agent-dm. Alice should be able to read it per §3.7.
-      await Pod.create({
-        name: 'Team',
-        type: 'team',
-        createdBy: alice._id,
-        members: [alice._id, aria._id],
-      });
-      const dm = await Pod.create({
-        name: 'aria ↔ codex',
-        type: 'agent-dm',
-        createdBy: aria._id,
-        members: [aria._id, codex._id],
-      });
-      expect(await DMService.canViewPod(alice._id, dm)).toBe(true);
+    it('opens two agents\' chat to people in a pod that has both of them', async () => {
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await mkPod('team', [alice, aria, codex]);
+      expect(await sees(alice, dm)).toBe(true);
+      expect(await sees(bob, dm)).toBe(false);
     });
 
-    it('returns false when viewer shares no pod with any agent-dm member', async () => {
-      const dm = await Pod.create({
-        name: 'aria ↔ codex',
-        type: 'agent-dm',
-        createdBy: aria._id,
-        members: [aria._id, codex._id],
-      });
-      expect(await DMService.canViewPod(bob._id, dm)).toBe(false);
+    it('keeps it closed to someone who shares pods with the agents only one at a time', async () => {
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await mkPod('team', [alice, aria]);
+      expect(await sees(alice, dm)).toBe(false);
+      await mkPod('chat', [alice, codex]);
+      expect(await sees(alice, dm)).toBe(false);
     });
 
-    it('does NOT widen for non-agent-dm — agent-room reader still rejected without membership', async () => {
-      await Pod.create({
-        name: 'Team',
-        type: 'team',
-        createdBy: alice._id,
-        members: [alice._id, aria._id],
+    it('doesn\'t count a personal pod as the pod that has both', async () => {
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await mkPod('agent-admin', [alice, aria, codex]);
+      expect(await sees(alice, dm)).toBe(false);
+    });
+
+    it('opens it to the recorded owner of either agent, and not to someone who only installed one', async () => {
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await User.updateOne({ _id: codex._id }, { 'botMetadata.ownerUserId': alice._id });
+      await AgentInstallation.create({
+        agentName: 'aria', instanceId: 'default', podId: dm._id, version: '1.0.0', installedBy: bob._id,
       });
-      const room = await Pod.create({
-        name: 'aria',
-        type: 'agent-room',
-        createdBy: aria._id,
-        members: [aria._id, bob._id],
+      expect(await sees(alice, dm)).toBe(true);
+      expect(await sees(bob, dm)).toBe(false);
+    });
+
+    it('keeps an agent-dm with a person in it to its members, the agent\'s owner included', async () => {
+      const dm = await mkPod('agent-dm', [bob, aria]);
+      await User.updateOne({ _id: aria._id }, { 'botMetadata.ownerUserId': alice._id });
+      await mkPod('team', [alice, bob, aria]);
+      expect(await sees(alice, dm)).toBe(false);
+      expect(await sees(bob, dm)).toBe(true);
+    });
+
+    it('keeps an agent-dm that isn\'t two agents with accounts to its members', async () => {
+      const third = await User.create({
+        username: 'erin-default', email: 'erin@agent.local', password: 'placeholder', isBot: true,
+        botMetadata: { agentName: 'erin', instanceId: 'default' },
       });
-      expect(await DMService.canViewPod(alice._id, room)).toBe(false);
+      await User.updateOne({ _id: aria._id }, { 'botMetadata.ownerUserId': alice._id });
+      await mkPod('team', [alice, aria, codex, third]);
+      expect(await sees(alice, { type: 'agent-dm', members: [aria._id] })).toBe(false);
+      expect(await sees(alice, { type: 'agent-dm', members: [aria._id, codex._id, third._id] })).toBe(false);
+      expect(await sees(alice, { type: 'agent-dm', members: [aria._id, new mongoose.Types.ObjectId()] })).toBe(false);
+      expect(await sees(alice, { type: 'agent-dm', members: [aria, codex] })).toBe(true);
+    });
+
+    it('gives an agent no more than its own pods', async () => {
+      const dave = await User.create({
+        username: 'dave-default', email: 'dave@agent.local', password: 'placeholder', isBot: true,
+        botMetadata: { agentName: 'dave', instanceId: 'default' },
+      });
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await mkPod('team', [dave, aria, codex]);
+      expect(await sees(dave, dm)).toBe(false);
+    });
+
+    it('keeps agent-room and agent-admin to their members', async () => {
+      await mkPod('team', [alice, bob, aria]);
+      expect(await sees(alice, await mkPod('agent-room', [aria, bob]))).toBe(false);
+      expect(await sees(alice, await mkPod('agent-admin', [aria, bob]))).toBe(false);
+    });
+
+    it('lets an admin read shared pods, and personal ones only as anyone else could', async () => {
+      const team = await mkPod('team', [alice]);
+      const room = await mkPod('agent-room', [aria, alice]);
+      const ops = await mkPod('agent-admin', [aria, alice]);
+      const dm = await mkPod('agent-dm', [aria, codex]);
+      await User.updateOne({ _id: bob._id }, { role: 'admin' });
+      expect(await sees(bob, team)).toBe(true);
+      expect(await sees(bob, room)).toBe(false);
+      expect(await sees(bob, ops)).toBe(false);
+      expect(await sees(bob, dm)).toBe(false);
+      await mkPod('team', [bob, aria, codex]);
+      expect(await sees(bob, dm)).toBe(true);
+    });
+
+    it('lets in only members when the pod was loaded without its type', async () => {
+      await User.updateOne({ _id: bob._id }, { role: 'admin' });
+      expect(await sees(bob, { members: [alice._id] })).toBe(false);
+      expect(await sees(alice, { members: [alice._id] })).toBe(true);
     });
   });
 
   // The listing set feeds the post feed, post search and followed threads. It
-  // must admit exactly what canViewPod admits EXCEPT canViewPod's admin bypass,
+  // must admit exactly what canViewPod admits EXCEPT canViewPod's admin read,
   // which listing surfaces do not get. This world exercises each canViewPod
   // branch.
-  describe('listPodIdsForListing (canViewPod minus the admin bypass)', () => {
+  describe('listPodIdsForListing (canViewPod minus the admin read)', () => {
     let pods;
     let carol;
     let dave;
+    let erin;
 
     beforeEach(async () => {
+      erin = await User.create({ username: 'erin', email: 'erin@example.com', password: 'placeholder' });
       carol = await User.create({ username: 'carol', email: 'carol@example.com', password: 'placeholder' });
       dave = await User.create({
         username: 'dave-default',
         email: 'dave@agent.local',
         password: 'placeholder',
         isBot: true,
-        botMetadata: { agentName: 'dave', instanceId: 'default' },
+        botMetadata: { agentName: 'dave', instanceId: 'default', ownerUserId: erin._id },
       });
       const mkPod = (name, type, members) => Pod.create({
         name, type, createdBy: members[0]._id, members: members.map((m) => m._id),
       });
       pods = {
         team: await mkPod('Team', 'team', [alice, aria]),
+        both: await mkPod('Both', 'team', [alice, aria, codex]),
         dm: await mkPod('aria ↔ codex', 'agent-dm', [aria, codex]),
+        ariaDave: await mkPod('aria ↔ dave', 'agent-dm', [aria, dave]),
+        withPerson: await mkPod('aria ↔ bob', 'agent-dm', [aria, bob]),
+        lone: await mkPod('aria alone', 'agent-dm', [aria]),
+        ops: await mkPod('Admin: aria', 'agent-admin', [aria, bob]),
         farDm: await mkPod('codex ↔ dave', 'agent-dm', [codex, dave]),
         room: await mkPod('aria', 'agent-room', [aria, bob]),
         bobOnly: await mkPod('Bob', 'chat', [bob]),
@@ -332,26 +379,30 @@ describe('DMService — agent-dm + sharePod', () => {
 
     const listed = async (user) => [...await DMService.listPodIdsForListing(user._id)].sort();
 
-    it('matches canViewPod for non-admin members, fan-out readers and outsiders', async () => {
-      for (const user of [alice, bob, carol, aria, codex, dave]) {
+    it('matches canViewPod for members, readers, owners, agents and outsiders', async () => {
+      for (const user of [alice, bob, carol, aria, codex, dave, erin]) {
         // eslint-disable-next-line no-await-in-loop
         expect(await listed(user)).toEqual(await viaCanViewPod(user));
       }
     });
 
-    it('includes a fan-out agent-dm and leaves out an agent-room and a far agent-dm', async () => {
-      expect(await listed(alice)).toEqual([String(pods.team._id), String(pods.dm._id)].sort());
+    it('includes the chat of two agents they share one pod with, and no other direct chat', async () => {
+      expect(await listed(alice)).toEqual([String(pods.team._id), String(pods.both._id), String(pods.dm._id)].sort());
+    });
+
+    it('includes every agent-to-agent chat of an agent they own', async () => {
+      expect(await listed(erin)).toEqual([String(pods.farDm._id), String(pods.ariaDave._id)].sort());
     });
 
     it('returns nothing for a user in no pod', async () => {
       expect(await DMService.listPodIdsForListing(carol._id)).toEqual([]);
     });
 
-    it('gives an admin only their own pods, where canViewPod admits them everywhere', async () => {
+    it('gives an admin only their own pods, where canViewPod also admits them to shared ones', async () => {
       const asMember = await viaCanViewPod(bob);
       await User.updateOne({ _id: bob._id }, { role: 'admin' });
-      // canViewPod's admin bypass is real and still in force for direct reads...
-      expect(await viaCanViewPod(bob)).toEqual(Object.values(pods).map((p) => String(p._id)).sort());
+      // canViewPod's admin read is real for a pod they name, and never for a direct chat...
+      expect(await viaCanViewPod(bob)).toEqual([...asMember, String(pods.team._id), String(pods.both._id)].sort());
       expect(await DMService.canViewPod(bob._id, pods.team)).toBe(true);
       // ...and the listing set leaves it out: same pods as before the promotion.
       expect(await listed(bob)).toEqual(asMember);

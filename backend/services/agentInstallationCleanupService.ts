@@ -318,6 +318,8 @@ export async function pruneStaleInstallations(
         // F183: best-effort PG mirror write; never fails the prune.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         await require('./pgMirrorWrite').mirrorMemberRemoved(String(inst.podId), String(agentUser._id));
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        await require('./sessionSocketService').recheckDirectChatViewers({ agentIds: [agentUser._id], podIds: [inst.podId] });
       }
 
       // A pruned install is an uninstall: once none is active, the agent's

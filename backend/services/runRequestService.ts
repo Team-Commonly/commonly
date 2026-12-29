@@ -172,7 +172,7 @@ export const holdRunRequest = async ({
   const pod = await Pod.findById(event.podId).select('name type members').lean() as
     { name?: string; type?: string; members?: unknown[] } | null;
   // An owner who can't read this pod would never see the card, so the request
-  // would wait on nobody. Global admins can read any pod (DMService.canViewPod).
+  // would wait on nobody. That holds for an admin owner of someone else's chat too.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
   if (!(await DMService.canViewPod(ownerUserId, pod))) return false;

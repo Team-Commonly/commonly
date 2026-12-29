@@ -88,7 +88,7 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   (`manage-settings` PATCH returns 403 with `field: 'askBeforeOthers'`).
 - **Failing.** The request is refused, never delivered, when: the owner lookup
   throws, there is no owner to ask, the owner can't read the pod
-  (`DMService.canViewPod`, so an admin owner still can), or the hold throws
+  (`DMService.canViewPod`; someone else's direct chat is closed to an admin owner too), or the hold throws
   before its card posts. Each refusal leaves a `run-request-refused` line beside
   the request, so the person who asked isn't left waiting on a card nobody can
   see. Once the card has posted, a later failure (the inbox item) is logged and

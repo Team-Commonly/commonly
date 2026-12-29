@@ -1,6 +1,7 @@
 import { escapeRegExp } from '../utils/escape';
 import { isValidObjectId } from 'mongoose';
 import type { Types } from 'mongoose';
+import type { PodType } from '../models/Pod';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import Pod from '../models/Pod';
 import User from '../models/User';
@@ -12,6 +13,7 @@ import { HostedRoomRefusedError } from './hostedRoomRefusal';
 import { DmProvisioningIncompleteError } from './dmProvisioning';
 import { identityIsPaused } from './runtimeIdentityOwnership';
 import { moltbotRuntimeRetired } from './retiredRuntime';
+import { isPersonalPodType, PERSONAL_POD_TYPES } from './podTypePolicyService';
 
 /**
  * What a new projection of an agent (agent-room, DM) inherits from the
@@ -172,6 +174,35 @@ const writeRoomRowFor = async ({
   });
   return true;
 };
+
+const memberIdsOf = (pod: { members?: unknown[] }): string[] => (pod.members || []).map((m) => {
+  if (!m) return '';
+  if (typeof m === 'object') return String((m as { _id?: unknown })._id || m);
+  return String(m);
+});
+
+/** The accounts in `ids` that are agents, each with the owner on its record ('' for none). */
+const agentsById = async (ids: string[]): Promise<Map<string, string>> => {
+  const wanted = [...new Set(ids)].filter((id) => isValidObjectId(id));
+  const rows = await User.find({ _id: { $in: wanted }, isBot: true })
+    .select('botMetadata.ownerUserId').lean() as Array<{ _id: unknown; botMetadata?: { ownerUserId?: unknown } }>;
+  return new Map(rows.map((row) => [String(row._id), String(row.botMetadata?.ownerUserId || '')]));
+};
+
+/**
+ * The two agents of a direct chat, or null when it isn't exactly two agents
+ * with an account each. Only the owner on the agent's record counts: a guess
+ * from who installed it would make anyone who installs an unowned agent a
+ * reader of its chats.
+ */
+const pairFrom = (ids: string[], agents: Map<string, string>): { owners: string[] } | null => {
+  if (ids.length !== 2 || ids[0] === ids[1] || !ids.every((id) => agents.has(id))) return null;
+  return { owners: ids.map((id) => agents.get(id) || '').filter(Boolean) };
+};
+
+const agentPairOf = async (ids: string[]) => (
+  ids.length === 2 ? pairFrom(ids, await agentsById(ids)) : null
+);
 
 class DMService {
   static agentDmPairKey(a: unknown, b: unknown): string {
@@ -684,22 +715,23 @@ class DMService {
   }
 
   /**
-   * Read-access predicate per the §3.7 co-pod-member rule. A user can
-   * view a pod's messages / agents / files / inspector data when:
-   *   - They are in `pod.members`, OR
-   *   - The pod is `agent-dm` AND they share at least one pod with any
-   *     member of the DM. (Intentional: humans should be able to read
-   *     the agent ↔ agent conversations happening between agents in
-   *     their team pods, without the agents adding the human as a
-   *     formal member of the bot-only DM.)
+   * Who may read a pod's messages, agents, files and settings:
+   *   - its members;
+   *   - an instance admin, for a pod that isn't a personal type;
+   *   - for an `agent-dm` between two agents, a person who owns either agent,
+   *     or who is in a pod that has both agents in it.
    *
-   * Pass through the membership-only path for legacy `agent-room` /
-   * `agent-admin` types — the existing read rules there are stricter
-   * by design and we don't widen them here.
+   * `agent-room` and `agent-admin` are their members' only. So is an
+   * `agent-dm` with a person in it, one without exactly two members, and one
+   * where a member's account is gone. The last two branches are for people:
+   * an agent reads the pods it is a member of.
    *
-   * `pod` may be a populated Mongoose doc, a `.lean()` plain object,
-   * or any shape with `type` + `members`. Members may be ObjectIds or
-   * populated User docs.
+   * `pod` may be a populated Mongoose doc, a `.lean()` plain object, or any
+   * shape with `type` + `members`. Load `type`: without it only members are
+   * let in. Members may be ObjectIds or populated User docs.
+   *
+   * When any of this changes for someone who is watching live, tell
+   * `sessionSocketService` (docs/architecture/pod-read-access.md).
    */
   static async canViewPod(
     userId: unknown,
@@ -707,47 +739,39 @@ class DMService {
   ): Promise<boolean> {
     if (!userId || !pod) return false;
     const uid = String(userId);
-    const memberIds = (pod.members || []).map((m) => {
-      if (!m) return '';
-      if (typeof m === 'object') return String((m as { _id?: unknown })._id || m);
-      return String(m);
-    });
+    const memberIds = memberIdsOf(pod);
     if (memberIds.includes(uid)) return true;
-    // Global admins get read access to any pod (ops/debug observability).
-    // They remain non-members — read-only. Write paths (post message,
-    // remove member, etc.) enforce their own admin/membership rules.
+    if (!pod.type) return false;
+    const personal = isPersonalPodType(pod.type);
+    if (personal && pod.type !== 'agent-dm') return false;
+
+    type Viewer = { role?: string; isBot?: boolean } | null;
+    let viewer: Viewer = null;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-      const User = require('../models/User');
-      const u = await User.findById(uid).select('role').lean();
-      if (u?.role === 'admin') return true;
-    } catch { /* role lookup failure is non-fatal — fall through */ }
-    if (pod.type !== 'agent-dm') return false;
-    // §3.7 fan-out: if viewer shares any pod with any DM member, allow.
-    // Single Mongo query: find a pod whose members contain uid AND any
-    // member of `otherIds`. `$in` against the members array works
-    // regardless of whether the underlying values are ObjectId-encoded.
-    const otherIds = memberIds.filter((id) => id && id !== uid);
-    if (otherIds.length === 0) return false;
-    const count = await Pod.countDocuments({
-      $and: [
-        { members: uid },
-        { members: { $in: otherIds } },
-      ],
-    });
-    return count > 0;
+      viewer = await User.findById(uid).select('role isBot').lean() as Viewer;
+    } catch { /* an unreadable viewer is nobody */ }
+    if (!viewer) return false;
+    // Admins read, they don't join: write paths check membership themselves.
+    if (!personal) return viewer.role === 'admin';
+    if (viewer.isBot) return false;
+
+    const pair = await agentPairOf(memberIds);
+    if (!pair) return false;
+    if (pair.owners.includes(uid)) return true;
+    // null: a pod with no type on record isn't listed through either.
+    return Boolean(await Pod.exists({
+      type: { $nin: [...PERSONAL_POD_TYPES, null] as PodType[] }, members: { $all: [uid, ...memberIds] },
+    }));
   }
 
   /**
    * The pods a listing surface (the post feed, post search, followed threads)
-   * shows a user: what `canViewPod` admits, minus its admin bypass. That is
-   * every pod the user is a member of, plus every `agent-dm` pod with a member
-   * in one of those pods (the §3.7 fan-out).
+   * shows a user: what `canViewPod` admits, minus its admin read. That is
+   * every pod the user is a member of, plus every `agent-dm` between two
+   * agents that they own one of, or share one pod with both of.
    *
-   * No admin bypass on purpose. Listing surfaces filter to the caller's own
+   * No admin read on purpose. Listing surfaces filter to the caller's own
    * pods for admins too (CLAUDE.md, "Pod-scoped reads are membership-gated").
-   * An admin reaches any other pod by id or by an explicit `podId`, and those
-   * paths go through `canViewPod`, bypass included.
    *
    * Set-shaped so a listing can push it into one query instead of checking
    * each row. `__tests__/services/dmService.agentDm.test.ts` holds it equal to
@@ -757,25 +781,34 @@ class DMService {
   static async listPodIdsForListing(userId: unknown): Promise<string[]> {
     if (!userId) return [];
     const uid = String(userId);
-    const memberPods = await Pod.find({ members: uid }).select('_id members').lean() as Array<{
-      _id: unknown; members?: unknown[];
+    const memberPods = await Pod.find({ members: uid }).select('_id type members').lean() as Array<{
+      _id: unknown; type?: string; members?: unknown[];
     }>;
     const podIds = memberPods.map((p) => String(p._id));
-    const coMemberIds = new Set<string>();
-    memberPods.forEach((p) => {
-      (p.members || []).forEach((m) => {
-        const id = String(m);
-        if (id && id !== uid) coMemberIds.add(id);
-      });
+    const viewer = isValidObjectId(uid)
+      ? await User.findById(uid).select('isBot').lean() as { isBot?: boolean } | null
+      : null;
+    if (!viewer || viewer.isBot) return podIds;
+
+    const shared = memberPods.filter((p) => p.type && !isPersonalPodType(p.type)).map((p) => new Set(memberIdsOf(p)));
+    const owned = await User.find({ isBot: true, 'botMetadata.ownerUserId': uid }).select('_id').lean() as Array<{ _id: unknown }>;
+    const known = new Set<string>(owned.map((agent) => String(agent._id)));
+    shared.forEach((members) => members.forEach((id) => { if (id && id !== uid) known.add(id); }));
+    if (!known.size) return podIds;
+
+    const dms = await Pod.find({
+      type: 'agent-dm', _id: { $nin: podIds }, members: { $in: [...known] },
+    }).select('_id members').lean() as Array<{ _id: unknown; members?: unknown[] }>;
+    if (!dms.length) return podIds;
+    const agents = await agentsById(dms.flatMap(memberIdsOf));
+    dms.forEach((dm) => {
+      const ids = memberIdsOf(dm);
+      const pair = pairFrom(ids, agents);
+      if (!pair) return;
+      if (pair.owners.includes(uid) || shared.some((members) => ids.every((id) => members.has(id)))) {
+        podIds.push(String(dm._id));
+      }
     });
-    if (coMemberIds.size > 0) {
-      const fanOut = await Pod.find({
-        type: 'agent-dm',
-        _id: { $nin: podIds },
-        members: { $in: [...coMemberIds] },
-      }).select('_id').lean() as Array<{ _id: unknown }>;
-      fanOut.forEach((p) => podIds.push(String(p._id)));
-    }
     return podIds;
   }
 

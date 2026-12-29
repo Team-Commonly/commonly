@@ -98,6 +98,25 @@ describe('joinPodRoom', () => {
     expect(socket.data.joinedPods.has('p1')).toBe(true);
   });
 
+  it('leaves again when access ended between the first answer and the join', async () => {
+    const socket = fakeSocket();
+    const stamps = fakeStamps();
+    const authorize = jest.fn().mockResolvedValueOnce({ id: 'p1' }).mockResolvedValueOnce(null);
+    expect(await joinPodRoom(socket, 'p1', authorize, stamps)).toBeNull();
+    expect(socket.join.mock.invocationCallOrder[0]).toBeLessThan(authorize.mock.invocationCallOrder[1]);
+    expect(socket.leave).toHaveBeenCalledWith('pod_p1');
+    expect(socket.data.joinedPods.size).toBe(0);
+    expect(stamps.stampPodOpened).not.toHaveBeenCalled();
+  });
+
+  it('leaves again when the second check fails', async () => {
+    const socket = fakeSocket();
+    const authorize = jest.fn().mockResolvedValueOnce({ id: 'p1' }).mockRejectedValueOnce(new Error('db'));
+    await expect(joinPodRoom(socket, 'p1', authorize, fakeStamps())).rejects.toThrow('db');
+    expect(socket.leave).toHaveBeenCalledWith('pod_p1');
+    expect(socket.data.joinedPods.size).toBe(0);
+  });
+
   it('a refused join stamps nothing and leaves no pending entry', async () => {
     const socket = fakeSocket();
     const stamps = fakeStamps();

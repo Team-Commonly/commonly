@@ -123,8 +123,12 @@ test.each(['global admin', 'agent-dm observer'])(
       await User.create({ _id: OTHER, username: 'trace-admin', email: 'trace-admin@example.test',
         role: 'admin', authProviders: [{ provider: 'github', providerId: 'trace-admin' }] });
     } else {
-      await Pod.updateOne({ _id: POD }, { $set: { type: 'agent-dm' } });
-      await Pod.create({ name: 'Shared team', type: 'team', members: [MEMBER, OTHER], createdBy: MEMBER });
+      const PEER = new mongoose.Types.ObjectId();
+      const user = (_id, username, isBot) => ({ _id, username, email: `${username}@example.test`, isBot,
+        authProviders: [{ provider: 'github', providerId: username }] });
+      await User.create([user(MEMBER, 'trace-agent', true), user(PEER, 'trace-peer', true), user(OTHER, 'trace-viewer', false)]);
+      await Pod.updateOne({ _id: POD }, { $set: { type: 'agent-dm', members: [MEMBER, PEER] } });
+      await Pod.create({ name: 'Shared team', type: 'team', members: [MEMBER, PEER, OTHER], createdBy: OTHER });
     }
     const res = await get(POD, run.id, OTHER);
     expect(res.status).toBe(200);

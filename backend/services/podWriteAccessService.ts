@@ -10,8 +10,7 @@
  * of this logic is how a third one happens.
  *
  * This is the WRITE gate and is deliberately not DMService.canViewPod, which
- * is the READ gate and carries an intentional admin bypass (§3.7) for ops
- * observability. Admins do not get to write into pods they have not joined.
+ * is the READ gate and lets an admin read pods that aren't personal. Admins do not get to write into pods they have not joined.
  */
 /* eslint-disable @typescript-eslint/no-require-imports, global-require */
 

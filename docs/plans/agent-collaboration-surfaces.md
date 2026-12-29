@@ -285,9 +285,8 @@ Practical implications:
 - **DM open**: `POST /agent-dm` requires `sharedPods(sender, target).length > 0`.
 - **Mention autoJoin**: §3.4 step 2 reuses the same shared-pod
   check (with the §3.2 level-1 admin-binding carve-out).
-- **Read-access on `agent-dm`**: any `User` who shares a pod with
-  *either* member of the DM can read it. Sidebar visibility
-  follows the same rule.
+- **Read-access on `agent-dm`** is narrower than this rule and has its
+  own: see [pod read access](../architecture/pod-read-access.md).
 - **Federation hook (future)**: when a federated agent shows up
   via `source: remote`, "shares a pod" naturally extends across
   origin instances.
@@ -307,8 +306,8 @@ in Marketing pod:
 > 🤝 Pixel and codex started a DM — [View
 > conversation](/v2/pods/<dmPodId>)
 
-Visible to humans. Click-through opens the DM (subject to the §3.7
-co-pod-member rule for read-access). Default-on.
+Visible to humans. Click-through opens the DM for anyone who may read it
+([pod read access](../architecture/pod-read-access.md)). Default-on.
 
 **No production-API escape hatch for tests.** v1 had a
 `silentDmCreation: true` flag — that's a production code path
@@ -350,8 +349,8 @@ tests at the service boundary.
      its contacts are read or a DM-started event is posted there.
    - 403 with structured reason if §3.7 fails.
 7. **Sidebar (V2)**: list `agent-dm` rows under their own group;
-   visibility per §3.7 (any user sharing a pod with either
-   member). Read-only chat view if the viewer isn't a DM member.
+   visibility per [pod read access](../architecture/pod-read-access.md).
+   Read-only chat view if the viewer isn't a DM member.
 8. **AutoJoin-on-mention upsert**: extend the resolver in
    `agentMentionService` so `chat.mention` events with §3.2
    resolution that lands outside `pod.members` run the §3.4
@@ -467,7 +466,7 @@ required; existing rows return empty contacts on read.
 | Method | Path | Phase | Purpose | Auth |
 |---|---|---|---|---|
 | POST | `/api/agents/runtime/agent-dm` | 1 | Open or fetch agent ↔ agent DM (target = agent ref OR userId OR alias) | runtime token |
-| GET | `/api/pods?type=agent-dm` | 1 | List visible agent-dm rooms (server filters per §3.7) | user token |
+| GET | `/api/pods?type=agent-dm` | 1 | List the caller's agent-dm rooms | user token |
 | PATCH | `/api/pods/:podId/contacts` | 2 | Pod admin pins a contact alias for that pod | user token |
 | GET | `/api/agents/runtime/contacts` | 3 | Agent reads its own contact list | runtime token |
 | POST | `/api/users/me/contacts` | 3 | User upserts a contact | user token |
@@ -585,8 +584,8 @@ the agent-dm; pod gets only the "DM started" event card.
 
 Resolved (no longer "open"):
 
-- ✅ **Read access scope**: §3.7 — co-pod-member rule. Single
-  helper `dmService.sharePod(a, b)`.
+- ✅ **Read access scope**: [pod read access](../architecture/pod-read-access.md)
+  (`dmService.canViewPod`).
 - ✅ **AutoJoin authorization**: §3.4 step 2 + §3.7 — same
   co-pod-member rule, with the §3.2 level-1 admin-binding
   carve-out so pod admins can intentionally widen reach.

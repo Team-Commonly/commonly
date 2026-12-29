@@ -229,7 +229,7 @@ const loadContext = async (input: { agentName: string; instanceId: string; viewe
   const viewerUser = await User.findById(input.viewerId).select('_id role').lean() as { role?: string } | null;
   const isAdmin = viewerUser?.role === 'admin';
   const role: Viewer['role'] = ownerId && ownerId === input.viewerId ? 'owner' : (isAdmin ? 'admin' : 'member');
-  // canViewPod lets an instance admin read any pod. The page is a listing, so
+  // canViewPod lets an instance admin read any pod that isn't personal. The page is a listing, so
   // an admin gets what anyone else would (the listing set) unless they ask for all.
   const listingSet = isAdmin && input.scopeAll ? null : new Set(await DMService.listPodIdsForListing(input.viewerId));
   const listed: PodRow[] = [];

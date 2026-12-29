@@ -238,8 +238,7 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
     }
 
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    // §3.7 read-access: members + creator allowed; for agent-dm, anyone
-    // sharing a pod with either bot member is also allowed.
+    // Whoever canViewPod admits, and the pod's creator.
     // eslint-disable-next-line global-require
     const DMService = require('../../services/dmService');
     const canView = await DMService.canViewPod(userId, pod);
@@ -629,12 +628,10 @@ podAgentsRouter.get('/pods/:podId/agents/:name', auth, async (req: any, res: any
       return res.status(404).json({ error: 'Pod not found' });
     }
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    const membership = pod.members?.find((m: any) => {
-      if (!m) return false;
-      const memberId = m.userId?.toString?.() || m.toString?.();
-      return memberId && memberId === userId.toString();
-    });
-    if (!membership && !isCreator && !(await adminMayActOnPod(pod, userId))) {
+    // The same rule as the list above.
+    // eslint-disable-next-line global-require
+    const DMService = require('../../services/dmService');
+    if (!isCreator && !(await DMService.canViewPod(userId, pod))) {
       return res.status(403).json({ error: 'Access denied' });
     }
     if (!installation || installation.status === 'uninstalled') {
