@@ -199,7 +199,8 @@ counter to keep: a streak is the failed runs since the last run that ended witho
   as its owner, and hear nothing of it while they know of a shared cause for the same failure.
 - **A shared cause** is one only the site's admins can mend, met by 3 different agents within an hour with no
   good run through the same model in between. The admins hear once, and once when a run works again. Owners hear
-  only if it has lasted a day. Missing model settings, or a model service we can't reach, count for the whole site.
+  only if it has lasted a day. A good run ends it, but when it comes back the day goes on from its first start for
+  every agent that hasn't had a good run of its own since. Missing model settings, or a model service we can't reach, count for the whole site.
 - **Finding out that it's over.** While agents wait on a shared cause, one of them runs about once an hour for
   all. It is a real run and not a health check, because a service can answer a check and refuse every run. When a run
   works, the others return to their schedule within the hour, each at a moment of its own. If no agent is

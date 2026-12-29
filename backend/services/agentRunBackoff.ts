@@ -122,27 +122,33 @@ export const createRunBackoff = ({
   /** Pass the same one each time, so a look remembers what the last one sent. */
   picks?: Picks;
 }) => {
-  /** The outage this moment of this cause belongs to, if three agents made it one. */
-  const outageAt = async (cause: string, service: string, at: number): Promise<Outage | null> => {
+  /** The outage this moment of this cause belongs to, if three agents made it one.
+   *  `starts` keeps what one pass has read: its agents mostly share their outages. */
+  const outageAt = async (
+    cause: string, service: string, at: number, starts: Map<string, number | null> = new Map(),
+  ): Promise<Outage | null> => {
     if (!sharedCause(cause)) return null;
     const from = await history.lastOk(service, at);
     const over = await history.firstOk(service, at);
-    const since = outageStart(await history.failures(cause, service, from ?? 0, over ?? Infinity));
+    const key = [cause, service, from, over].join(' ');
+    if (!starts.has(key)) starts.set(key, outageStart(await history.failures(cause, service, from ?? 0, over ?? Infinity)));
+    const since = starts.get(key) ?? null;
     return since === null ? null : { cause, service, since, over };
   };
-  const outageOf = async (streak: Streak): Promise<Outage | null> => {
+  const outageOf = async (streak: Streak, starts?: Map<string, number | null>): Promise<Outage | null> => {
     const last = newest(streak);
-    return last ? outageAt(last.cause, last.service, last.at) : null;
+    return last ? outageAt(last.cause, last.service, last.at, starts) : null;
   };
 
   /**
    * When the shared trouble began for this agent: the start of the first outage
    * in its streak. Another agent's good run ends an outage, and the next one
    * starts later, but to the owner of an agent that never got one it's all one.
+   * That also covers the minutes after a pause, before three have failed again.
    */
-  const troubleSince = async (agent: string, streak: Streak): Promise<number | null> => {
+  const troubleSince = async (agent: string, streak: Streak, starts: Map<string, number | null>): Promise<number | null> => {
     for (const run of streak.runs) {
-      const outage = await outageAt(run.cause, run.service, run.at);
+      const outage = await outageAt(run.cause, run.service, run.at, starts);
       // Its last good run may have gone through another service.
       if (outage) return Math.max(outage.since, (await history.lastWorked(agent)) ?? 0);
     }
@@ -239,16 +245,17 @@ export const createRunBackoff = ({
     }
 
     const due = new Map<string, FailingAgent[]>();
+    const starts = new Map<string, number | null>();
     for (const agent of new Set(recent.map((one) => one.agent))) {
       if (still.has(agent)) continue;
       const streak = await history.streak(agent);
       const last = newest(streak);
       if (!last || streak.count < BACKOFF.failures) continue;
-      const outage = await outageOf(streak);
+      const outage = await outageOf(streak, starts);
       // A shared cause that is over: its next run says whether it still fails.
       if (outage && outage.over !== null) continue;
-      if (outage && now - outage.since < BACKOFF.outageLastsMs
-        && now - ((await troubleSince(agent, streak)) ?? now) < BACKOFF.outageLastsMs) continue;
+      const since = sharedCause(last.cause) ? await troubleSince(agent, streak, starts) : null;
+      if (since !== null && now - since < BACKOFF.outageLastsMs) continue;
       const owner = await notices.ownerOf(agent);
       // The admins know of the shared cause itself.
       if (outage && owner === ADMINS) continue;

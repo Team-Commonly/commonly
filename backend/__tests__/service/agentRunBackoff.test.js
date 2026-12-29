@@ -296,6 +296,22 @@ describe('a cause only the admins can mend', () => {
     ]);
   });
 
+  test('after a pause the first agents to fail again keep waiting out the day that had begun', async () => {
+    const all = ['scout', 'piper', 'wren'];
+    for (const name of all) await failFive(name, 5 * MINUTE, down);
+    await tellFailingAgents(NOW);
+    await works('zed', later(10 * HOUR));
+    await ran('scout', later(10 * HOUR + 5 * MINUTE), down);
+    await tellFailingAgents(later(10 * HOUR + 6 * MINUTE));
+    expect(await rows('agent_failing')).toEqual([]);
+
+    for (const name of all) await ran(name, later(10 * HOUR + 20 * MINUTE), down);
+    await tellFailingAgents(later(23 * HOUR));
+    expect(await rows('agent_failing')).toEqual([]);
+    await tellFailingAgents(later(25 * HOUR));
+    expect((await rows('agent_failing')).map((row) => row.title)).toEqual(['Piper, Scout, Wren keep failing']);
+  });
+
   test('admins hear of an official agent only through the shared cause, even after a day', async () => {
     await User.updateMany({ isBot: true }, { $set: { 'botMetadata.officialAgent': true } });
     for (const name of ['scout', 'piper', 'wren']) await failFive(name, 5 * MINUTE, down);
