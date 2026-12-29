@@ -92,6 +92,12 @@ describe('an agent that polls', () => {
     expect(AgentEvent.updateOne).toHaveBeenCalledWith({ _id: event()._id }, { $set: { 'payload.silenceChecked': true } });
   });
 
+  test('a turn the server ran said nothing, and nobody has the message: it is looked at again', async () => {
+    await ack({ outcome: 'acknowledged', reason: 'native-runtime-completed', notPassedOn: true }, { consumer: 'native' });
+    expect(passDeclinedOn).not.toHaveBeenCalled();
+    expect(AgentEvent.updateOne).not.toHaveBeenCalled();
+  });
+
   test('marking it can\'t fail the acknowledgement, and other events aren\'t marked', async () => {
     AgentEvent.updateOne.mockRejectedValue(new Error('db down'));
     const settled = { outcome: 'acknowledged', reason: 'native-runtime-completed' };

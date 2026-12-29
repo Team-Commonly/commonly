@@ -224,7 +224,7 @@ describe('an agent whose earlier post already covers the message', () => {
 // An agent that polls for its events and never claims them tells us it won't
 // answer only by how it acknowledges the event.
 describe('an agent that acknowledged the message without answering', () => {
-  const taken = () => row('nova', { wakeOnMessage: true }, { type: 'message.posted' });
+  const taken = (extra = {}) => row('nova', { wakeOnMessage: true }, { type: 'message.posted', ...extra });
   beforeEach(() => { mockEvent.findOne.mockReturnValue(lean(taken())); });
 
   test('Scout is asked, with the reason', async () => {
@@ -254,6 +254,19 @@ describe('an agent that acknowledged the message without answering', () => {
     mockReactedBy.mockResolvedValue(true);
     expect(await passDeclinedOn(taken(), 'silent')).toBe(false);
     expect(mockReactedBy).toHaveBeenCalledWith('901', NOVA_BOT);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  // It had an answer, so the reaction wasn't the whole of it.
+  test('it reacted, and its reply was held: Scout is asked', async () => {
+    mockReactedBy.mockResolvedValue(true);
+    expect(await passDeclinedOn(taken({ delivery: { outcome: 'skipped', reason: 'unseen_messages' } }), 'silent')).toBe(true);
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
+  test('it reacted, and its reply was a bare NO_REPLY: nobody else is asked', async () => {
+    mockReactedBy.mockResolvedValue(true);
+    expect(await passDeclinedOn(taken({ delivery: { outcome: 'skipped', reason: 'silent_or_empty' } }), 'silent')).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
   });
 

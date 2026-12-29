@@ -105,13 +105,14 @@ const nativeFailureLine = (runResult: { errorKind?: string; errorMessage?: strin
 // The ack for a native run that didn't fail: a deliberate stop, a stop the run
 // named (the floor cap), a turn that ran, or no turn at all.
 const nativeAckDelivery = (
-  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string },
+  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string; notPassedOn?: boolean },
   deliberateStop: boolean,
-): { outcome: 'no_action' | 'acknowledged'; reason: string } => {
+): { outcome: 'no_action' | 'acknowledged'; reason: string; notPassedOn?: true } => {
+  const open = runResult?.notPassedOn ? { notPassedOn: true as const } : {};
   if (deliberateStop) return { outcome: 'no_action', reason: String(runResult.errorKind) };
-  if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason };
+  if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason, ...open };
   if (runResult?.runId && Number(runResult.totalTurns) > 0) {
-    return { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+    return { outcome: 'acknowledged', reason: 'native-runtime-completed', ...open };
   }
   return { outcome: 'no_action', reason: 'native-no-turn' };
 };
@@ -296,6 +297,8 @@ interface InstallationDoc {
 
 interface DeliveryMeta {
   reasonRecorded?: boolean;
+  // From an in-process turn only, and not stored: see NativeRunResult.
+  notPassedOn?: boolean;
   outcome?: string;
   reason?: string;
   messageId?: string;
@@ -2722,7 +2725,7 @@ class AgentEventService {
       // this stays fire-and-forget for the caller.
         (runResult: {
           status?: string; errorKind?: string; errorMessage?: string; runId?: string;
-          totalTurns?: number; noActionReason?: string;
+          totalTurns?: number; noActionReason?: string; notPassedOn?: boolean;
         }) => {
           turnFinished();
           if (runResult?.status === 'drained') return undefined;
@@ -3625,8 +3628,8 @@ class AgentEventService {
 
     if (result && safeConsumer !== 'native') passOnIfDeclined(result, normalizedDelivery);
     // A turn the kernel ran passed its message on before it settled (runAgent), so
-    // passOnUnheard has nothing left to ask about it.
-    else if (result && heardItFirst(result.payload)) {
+    // passOnUnheard has nothing left to ask about it, unless nobody took it.
+    else if (result && heardItFirst(result.payload) && !delivery?.notPassedOn) {
       await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.silenceChecked': true } }).catch((err: Error) => {
         console.warn('[agent-event] finished turn not marked as checked:', err.message);
       });

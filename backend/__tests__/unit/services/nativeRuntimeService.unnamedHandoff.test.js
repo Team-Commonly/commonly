@@ -145,6 +145,37 @@ describe('the agent that heard it first', () => {
     expect(MessageClaimService.release).not.toHaveBeenCalled();
   });
 
+  // A run saved as succeeded is never run again, so a server that stops between
+  // the two would leave the message with nobody.
+  test('stays silent: the message is passed on before the run is saved as finished', async () => {
+    says('NO_REPLY');
+    const order = [];
+    passUnnamedOn.mockImplementation(async () => { order.push('passed on'); return true; });
+    AgentRun.create.mockImplementation(async (doc) => {
+      savedRun = { _id: 'run-1', ...doc };
+      savedRun.save = jest.fn(async () => { if (savedRun.status === 'succeeded') order.push('saved'); });
+      return savedRun;
+    });
+    await runAgent(hosted(), heard());
+    expect(order).toEqual(['passed on', 'saved']);
+  });
+
+  test.each([
+    ['somebody has the message', async () => true, undefined],
+    ['nobody could be asked', async () => false, true],
+    ['the pass-on threw', async () => { throw new Error('db down'); }, true],
+  ])('stays silent and %s: its result says whether to ask again', async (_why, passOn, notPassedOn) => {
+    says('NO_REPLY');
+    passUnnamedOn.mockImplementation(passOn);
+    expect((await runAgent(hosted(), heard())).notPassedOn).toBe(notPassedOn);
+  });
+
+  test('answers, or was named: there is nothing to ask again', async () => {
+    expect((await runAgent(hosted(), heard())).notPassedOn).toBeUndefined();
+    says('NO_REPLY');
+    expect((await runAgent(hosted(), heard(null))).notPassedOn).toBeUndefined();
+  });
+
   test('fails and somebody takes it: that agent answers, so no line is posted and the turn costs nothing', async () => {
     axios.post.mockRejectedValue(new Error('upstream down'));
     const result = await runAgent(hosted(), heard());
