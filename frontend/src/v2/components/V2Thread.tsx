@@ -51,6 +51,7 @@ import type { V2InviteTab } from './V2InviteModal';
 
 import { useV2ThreadState } from '../hooks/useV2ThreadState';
 import { useV2ThreadMentions } from '../hooks/useV2ThreadMentions';
+import { useOwnerAsk } from '../hooks/useOwnerAsk';
 import { useWelcomeHostedStart, WELCOME_HOSTED_ACTION } from '../hooks/useWelcomeHostedStart';
 import { isHostedStart, type WelcomePick } from '../utils/welcomePick';
 import { isDefaultWorkspaceName } from '../utils/defaultWorkspacePod';
@@ -436,6 +437,20 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     setReplyTarget(m);
     composerInputRef.current?.focus();
   }, []);
+  const aimAtAsk = useCallback((rootId: string | null) => {
+    setReplyTarget(null);
+    setThreadTarget(rootId ? { id: rootId, preview: '' } : null);
+  }, []);
+  const ownerAsk = useOwnerAsk({
+    podId: pod?._id || null,
+    messages,
+    draft,
+    setDraft,
+    threadId: threadTarget?.id || null,
+    replyingTo: replyTarget?.id || null,
+    aim: aimAtAsk,
+    inputRef: composerInputRef,
+  });
   // Read through a ref so the callback stays the same object while messages
   // arrive: every message row receives it, and a new one each time would
   // re-render the whole transcript for one new message.
@@ -1785,6 +1800,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     if (!initialLoadComplete) return;
     if (landedTargetRef.current === target) return;
     if (landOnMessage(target)) {
+      // Landing focuses the row; with a request open, the person is here to write.
+      if (ownerAsk.askId) composerInputRef.current?.focus({ preventScroll: true });
       landedTargetRef.current = target;
       const settledRuling = settledDecisionByMessageId.get(target);
       const durableLoaded = !!settledRuling?.messageId
@@ -2410,7 +2427,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const handleSend = async (override?: string) => {
     const isStart = override !== undefined;
     const text = (override ?? draft).trim();
-    if (!text || sending) return;
+    if (!text || sending || (!isStart && ownerAsk.needsWords)) return;
     const sendPodId = pod?._id;
     if (!sendPodId) return;
     setSending(true);
@@ -2442,6 +2459,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         'text',
         isStart ? undefined : (replyTarget?.id || undefined),
         isStart ? undefined : (threadTarget?.id || undefined),
+        ...(!isStart && ownerAsk.askId ? [ownerAsk.askId] : []),
       );
       if (created) {
         rememberSentMessage(sendPodId, created);
@@ -2557,6 +2575,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
           }
         }
         if (!isStart) {
+          ownerAsk.finishAsk();
           setDraft('');
           setReplyTarget(null);
           // Cleared only on SUCCESS, alongside the draft. #1118's rule: a send
@@ -2655,6 +2674,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         if (created) {
           rememberSentMessage(pod._id, created);
           noteOwnPost();
+          // An open request is still to be sent, in this same thread.
+          if (ownerAsk.askId) return;
           setReplyTarget(null);
           setThreadTarget(null);
         }
@@ -2662,7 +2683,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
       }
       if (uploaded.fileName) {
         const directive = `[[upload:${uploaded.fileName}|${uploaded.originalName || file.name}|${uploaded.size || file.size}|${uploaded.kind || 'file'}]]`;
-        setDraft((prev) => (prev ? `${prev.replace(/\s+$/, '')} ${directive}` : directive));
+        setDraft((prev) => ownerAsk.withFile(prev, directive));
       }
     } catch (err) {
       const e = err as { response?: { data?: { msg?: string } } };
@@ -2947,6 +2968,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             settledDecisionByMessageId={settledDecisionByMessageId}
             agentDisplayNames={agentDisplayNames}
             ownerConnectLinks={ownerConnectLinks}
+            ownedAskIds={ownerAsk.ownedAskIds}
+            onOwnerAsk={ownerAsk.openAsk}
             connectedIntroIds={connectedIntroIds}
             agentTags={agentTags}
             agentOwners={agentOwners}
@@ -3281,12 +3304,22 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                 composerError={composerError}
                 sendError={sendError}
                 replyTarget={replyTarget}
-                threadTarget={threadTarget}
+                threadTarget={ownerAsk.askId ? null : threadTarget}
                 mentionOpen={mentionOpen}
                 mentionIndex={mentionIndex}
                 mentions={filteredMentions}
                 warnings={mentionWarnings}
                 askNotes={mentionAskNotes}
+                // A request's draft needs the box's full width, so its thread is
+                // named with the note instead of on a chip beside the text.
+                note={ownerAsk.askId && threadTarget ? (
+                  <>
+                    <span className="v2-composer__note-aim">{t('podChat.composer.aimThread')}</span>
+                    {ownerAsk.note}
+                  </>
+                ) : ownerAsk.note}
+                onCloseNote={ownerAsk.closeAsk}
+                sendBlocked={ownerAsk.needsWords}
                 inputRef={composerInputRef}
                 fileInputRef={fileInputRef}
                 mentionDropdownRef={mentionDropdownRef}
@@ -3325,6 +3358,11 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
                   }
                   // Esc with no mention menu open un-aims the composer (the aim
                   // chip's keyboard cancel); the draft itself is kept.
+                  if (event.key === 'Escape' && ownerAsk.askId) {
+                    event.preventDefault();
+                    ownerAsk.closeAsk();
+                    return;
+                  }
                   if (event.key === 'Escape' && (replyTarget || threadTarget)) {
                     event.preventDefault();
                     setReplyTarget(null);

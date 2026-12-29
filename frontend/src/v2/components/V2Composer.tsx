@@ -75,6 +75,11 @@ interface V2ComposerProps {
   onPasteFromClipboard?: () => void;
   onCancelReply: () => void;
   onCancelThread: () => void;
+  /** One line above the box about what is in it, with a way to close it. */
+  note?: React.ReactNode;
+  onCloseNote?: () => void;
+  /** The draft can't go yet, though it holds text. */
+  sendBlocked?: boolean;
 }
 
 // One line at rest, five lines at most; past that the textarea scrolls.
@@ -112,6 +117,9 @@ const V2Composer: React.FC<V2ComposerProps> = ({
   onPasteFromClipboard,
   onCancelReply,
   onCancelThread,
+  note,
+  onCloseNote,
+  sendBlocked = false,
 }) => {
   const { t } = useTranslation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -167,6 +175,14 @@ const V2Composer: React.FC<V2ComposerProps> = ({
 
   return (
     <div className={`v2-composer${hasText ? ' v2-composer--typing' : ''}${uploading ? ' v2-composer--uploading' : ''}`}>
+      {note && (
+        <div className="v2-composer__note">
+          <span role="status">{note}</span>
+          <button type="button" className="v2p-b v2p-b-g v2p-ib v2p-b-sm" aria-label={t('podChat.cancelReply')} onClick={onCloseNote}>
+            <ShellGlyph name="close" size={14} />
+          </button>
+        </div>
+      )}
       <div className="v2-composer__row">
         <div className="v2-composer__plus-wrap" ref={menuRef}>
           <button
@@ -245,7 +261,7 @@ const V2Composer: React.FC<V2ComposerProps> = ({
           type="button"
           className="v2p-b v2p-b-p v2p-ib v2-composer__send"
           onClick={onSend}
-          disabled={sending || !hasText}
+          disabled={sending || !hasText || sendBlocked}
           aria-label={sending ? t('podChat.composer.sending') : t('podChat.composer.sendAria')}
           title={t('podChat.composer.sendTooltip', { name: authorName })}
         >

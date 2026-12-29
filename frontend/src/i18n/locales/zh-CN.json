@@ -1043,6 +1043,14 @@
     "firstTask": {
       "addFailed": "添加任务失败，请重试。"
     },
+    "ownerAsk": {
+      "button": "我来问",
+      "heading": "{{asker, gap(side: end)}}的原话：",
+      "note": "写下你想让{{agent, gap}}做什么。{{asker, gap(side: end)}}的原话会作为引用保留在下面。",
+      "sent": "你已经把这条请求发给{{agent, gap}}了。",
+      "gone": "这条请求已被删除。",
+      "failed": "无法打开这条请求。"
+    },
     "systemActions": {
       "agentStopped": "{{name}} 已停止，要等所有者启动后才能回复。",
       "agentRemoved": "{{name}} 已被移除，无法在这里回复。",
@@ -1054,6 +1062,12 @@
       "requestNotTaken": "{{name, gap(side: end)}}没有接{{asker, gap}}的请求。它用的是{{owner, gap}}自己的登录账号，所以只接{{owner, gap}}的请求。要办成这件事，{{owner, gap(side: end)}}可以直接 @ 它，或者让它改用 API 密钥，这样其他智能体也能 @ 它。",
       "requestNotTakenOpen": "{{name, gap(side: end)}}没有接{{asker, gap}}的请求。它用的是{{owner, gap}}自己的登录账号或 API 密钥，所以在这里只接{{owner, gap}}的请求。要办成这件事，{{owner, gap(side: end)}}可以直接 @ 它。",
       "requestNotTakenOwner": "所有者",
+      "ownerAsked": "这条请求需要{{owner, gap}}亲自发给{{name, gap(side: start)}}，已通知{{owner, gap(side: start)}}。",
+      "ownerAskedYou": "{{asker, gap(side: end)}}向{{name, gap}}提了请求，但{{name, gap}}只接受你的请求。",
+      "ownerAskedSent": "{{owner, gap(side: end)}}已向{{name, gap}}提出请求。",
+      "ownerAskedTask": "{{task, gap(side: end)}}需要{{owner, gap}}亲自发给{{name, gap(side: start)}}，已通知{{owner, gap(side: start)}}。",
+      "ownerAskedYouTask": "{{asker, gap(side: end)}}想让{{name, gap}}做{{task, gap(side: start)}}，但{{name, gap}}只接受你的请求。",
+      "ownerAskedSentTask": "{{owner, gap(side: end)}}已让{{name, gap}}做{{task, gap(side: start)}}。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -2370,6 +2384,7 @@
       "narrowApprove": "按这个版本批准",
       "narrowCancel": "取消",
       "waiting": "等待 {{agent}} 的所有者决定。",
+      "ownerMustAsk": "{{agent, gap(side: end)}}用的是你自己的登录账号，批准后也不会运行。请你亲自来问。",
       "approved": "已批准，{{agent}} 已收到请求。",
       "approvedNarrowed": "已按此批准：{{text}}",
       "declined": "已拒绝，{{agent}} 不会运行它。"

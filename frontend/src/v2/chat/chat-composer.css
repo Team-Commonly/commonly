@@ -273,6 +273,18 @@
 .v2-composer__error,
 .v2-composer__warnings { padding: 0 10px 8px; }
 
+.v2-composer__note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 0 10px;
+  color: var(--v2-text-secondary);
+  font: 400 13px/18px var(--v2-font);
+}
+.v2-composer__note > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.v2-composer__note > button { flex: none; }
+.v2-composer__note-aim { display: block; color: var(--v2-text-tertiary); font: 400 11px/16px var(--v2-font-mono); }
+
 @media (max-width: 760px) {
   /* Sits above the 56px tab bar; the row itself keeps its desktop shape. */
   .v2-composer { margin: 4px 10px 64px; }

@@ -43,6 +43,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'run-request-refused': 'runRequestRefused',
   'run-request-declined': 'runRequestDeclined',
   'request-not-taken': 'requestNotTaken',
+  'owner-asked': 'ownerAsked',
 };
 
 export const MessageMarkdownImage = ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {
@@ -105,6 +106,9 @@ interface V2MessageRowProps {
   // viewer owns and has never connected (F339). An agent-not-connected notice
   // for one of these tells its owner so and links there.
   ownerConnectLinks?: Map<string, string>;
+  /** Requests to the viewer's own agents that only they can send, and what opens one as a draft. */
+  ownedAskIds?: Set<string>;
+  onOwnerAsk?: (askId: string) => void;
   // F509: this is an agent's join note, and that agent is listening now.
   introConnectedNow?: boolean;
   // Lowercased author key → runtime short name (`codex`, `claude`, …), the
@@ -573,7 +577,7 @@ const arrivedJustNow = (message: V2Message): boolean => (
   typeof message.liveArrivedAt === 'number' && Date.now() - message.liveArrivedAt < LIVE_ENTER_WINDOW_MS
 );
 
-const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
+const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow = false, sourceMessageId, decision, onDecisionRuled, isDecisionRuling = false, isLead, agentDisplayNames, ownerConnectLinks, ownedAskIds, onOwnerAsk, agentTags, agentAuthorKeys, onAuthorClick, onOpenFile, onReply, onThread, onQuoteNavigate, messageForId, grouped, insideThreadRoot, agentOwners }) => {
   const { currentUser } = useAuth();
   // Decided at mount and never again, so a re-render or a refetch that drops
   // the flag cannot replay the enter.
@@ -739,6 +743,14 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'agentMcpOnly';
     // F837: in an open pod an agent on an API key refuses too, so that line names both.
     if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'requestNotTakenOpen';
+    const askId = message.payload?.askId;
+    const isOwnAsk = Boolean(askId && !message.payload?.sent && ownedAskIds?.has(askId));
+    if (noticeKey === 'ownerAsked') {
+      if (message.payload?.sent) textKey = 'ownerAskedSent';
+      else if (isOwnAsk) textKey = 'ownerAskedYou';
+      // A task's line isn't a reply, so it names the task.
+      if (message.payload?.task) textKey += 'Task';
+    }
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar
@@ -765,7 +777,13 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
             // F837: the agent that asked, and whose login refused it.
             asker: message.payload?.askerName || '',
             owner: message.payload?.ownerName || t('podChat.systemActions.requestNotTakenOwner'),
+            task: message.payload?.task || '',
           })}
+          {isOwnAsk && askId && onOwnerAsk && (
+            <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-system-action-line__ask" onClick={() => onOwnerAsk(askId)}>
+              {t('podChat.ownerAsk.button')}
+            </button>
+          )}
         </span>
         {time && <time dateTime={message.created_at}>{time}</time>}
       </div>
@@ -819,7 +837,8 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
   // wrapper, so landOnMessage (a Threads row, a Needs-you link) can reach a
   // card that roots a thread.
   if (message.payload?.kind === 'approval-card') {
-    return <><div id={`message-${message.id}`} tabIndex={-1} className={enters ? 'v2-msg--enter' : undefined}><V2ApprovalCard message={message} authorLabel={author} time={time} /></div><V2RunTraceLink podId={message.payload?.runPodId || message.pod_id} runId={message.payload?.runId} /></>;
+    const cardAskId = message.payload.askId && ownedAskIds?.has(message.payload.askId) ? message.payload.askId : undefined;
+    return <><div id={`message-${message.id}`} tabIndex={-1} className={enters ? 'v2-msg--enter' : undefined}><V2ApprovalCard message={message} authorLabel={author} time={time} onOwnerAsk={cardAskId && onOwnerAsk ? () => onOwnerAsk(cardAskId) : undefined} /></div><V2RunTraceLink podId={message.payload?.runPodId || message.pod_id} runId={message.payload?.runId} /></>;
   }
   if (message.payload?.kind === 'byo-handoff') {
     return <><div id={`message-${message.id}`} tabIndex={-1} className={enters ? 'v2-msg--enter' : undefined}><V2BYOHandoffCard message={message} authorLabel={author} time={time} /></div><V2RunTraceLink podId={message.payload?.runPodId || message.pod_id} runId={message.payload?.runId} /></>;
