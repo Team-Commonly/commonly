@@ -116,6 +116,16 @@ describe('the stopped line', () => {
     expect(JSON.parse(mockQuery.mock.calls[0][1][3]).mcpOnly).toBeUndefined();
   });
 
+  // F844: a computer starts it by itself, so there is nothing for its owner to connect.
+  it('tells the room a placed agent isn\'t connected yet without sending its owner to connect it', async () => {
+    await emitNotConnectedLine({ ...line, placed: true });
+    const [, params] = mockQuery.mock.calls[0];
+    expect(params[2]).toBe("Nova isn't connected yet, so it won't answer here until it's running.");
+    expect(JSON.parse(params[3])).toMatchObject({
+      kind: 'system-action', action: 'agent-not-connected', agentKey: 'nova:default', placed: true,
+    });
+  });
+
   it('says an agent looks offline, promising nothing, and looks for its own action', async () => {
     await emitOfflineLine(line);
     const [, params] = mockQuery.mock.calls[0];

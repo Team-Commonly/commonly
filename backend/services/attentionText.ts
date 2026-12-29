@@ -53,6 +53,8 @@ export type AttentionTextKey =
   | 'hostedMcpDriftDetail'
   | 'agentDarkDetail'
   | 'agentDarkDetailUnnamed'
+  | 'agentDarkPlacedDetail'
+  | 'agentDarkPlacedDetailUnnamed'
   | 'agentSignedOutDetail'
   | 'agentLoginFailedDetail'
   | 'ownershipOfferAgentDetail'

@@ -3120,6 +3120,7 @@ const enqueueMentions = async ({
             from: target,
             label: first.label,
             reason: first.reason,
+            placed: first.placed,
             sender,
             excludeKeys: enqueuedIdentityKeys,
             payload: {

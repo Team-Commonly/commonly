@@ -225,6 +225,72 @@ describe('GET /api/agents/health', () => {
     expect(scribe[0].runs).toBeNull();
   });
 
+  // F844: a runner reports at start and around each turn, so an idle agent's
+  // last report is hours old while it still checks in every few seconds.
+  describe('an agent placed on a computer', () => {
+    let placedBot;
+    const row = async () => {
+      const res = await request(app).get('/api/agents/health').set('Authorization', `Bearer ${token(viewer)}`);
+      return res.body.agents.find((agent) => agent.agentName === 'heron-placed');
+    };
+    const tokens = (msAgo) => [{ tokenHash: `placed-${msAgo}`, lastListenedAt: new Date(Date.now() - msAgo) }];
+
+    beforeAll(async () => {
+      placedBot = await User.create({
+        username: 'heron-placed-bot',
+        email: 'heron-placed@test.com',
+        password: 'password123',
+        isBot: true,
+        botMetadata: { agentName: 'heron-placed', instanceId: 'default' },
+      });
+      await install('heron-placed', shared._id, { runtimeType: 'wrapper' });
+      await AgentRuntimeObservation.create({
+        agentUserId: placedBot._id, machineId: 'mac-2', connectedAt: new Date(), lastSeenAt: new Date(Date.now() - 3 * 3600 * 1000),
+      });
+    });
+    afterAll(async () => {
+      await AgentInstallation.deleteOne({ agentName: 'heron-placed' });
+      await AgentRuntimeObservation.deleteOne({ agentUserId: placedBot._id });
+      await User.deleteOne({ _id: placedBot._id });
+    });
+
+    it('is on someone\'s computer, and offline while nothing checks in', async () => {
+      expect(await row()).toMatchObject({ runtime: 'byo', liveness: { online: false } });
+    });
+
+    it('is online while it checks in, on either token store, however old its last report', async () => {
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: tokens(10_000) } });
+      expect((await row()).liveness.online).toBe(true);
+
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: [] } });
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: tokens(20_000) } });
+      expect((await row()).liveness.online).toBe(true);
+    });
+
+    it('says when it was last seen by the later of the two', async () => {
+      const listened = tokens(60 * 60 * 1000);
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: listened } });
+      expect((await row()).liveness).toMatchObject({
+        online: false, lastSeenAt: listened[0].lastListenedAt.toISOString(),
+      });
+    });
+
+    it('goes by its report when that is the later one, on either token store', async () => {
+      const reportedAt = new Date(Date.now() - 10_000);
+      await AgentRuntimeObservation.updateOne({ agentUserId: placedBot._id }, { $set: { lastSeenAt: reportedAt } });
+      const listened = tokens(60 * 60 * 1000);
+      const byReport = { online: true, lastSeenAt: reportedAt.toISOString() };
+
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: [] } });
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: listened } });
+      expect((await row()).liveness).toMatchObject(byReport);
+
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: [] } });
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: listened } });
+      expect((await row()).liveness).toMatchObject(byReport);
+    });
+  });
+
   it('never lists another pod\'s agent, an uninstalled one, or a co-member\'s agent-dm', async () => {
     const res = await request(app).get('/api/agents/health').set('Authorization', `Bearer ${token(viewer)}`);
     const names = res.body.agents.map((row) => `${row.agentName}@${row.pod.id}`);

@@ -763,7 +763,9 @@ export const TOOLS = [
         + 'never-connected (a local/BYO seat whose runtime has never '
         + 'authenticated — the user still needs to link it from the connect '
         + 'page), or ready (a native agent; it runs when addressed and has no '
-        + 'connection to make). Use this to answer "is my agent connected?".',
+        + 'connection to make). startedByComputer: true means the computer it was '
+        + 'placed on starts it: there is no command to run and nothing to connect, '
+        + 'so its owner checks that the computer is turned on and online. Use this to answer "is my agent connected?".',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -2083,7 +2085,7 @@ export async function dispatchTool(
         // One derivation, shared with the pod-agents roster route — the
         // Raft-comparison P4 rule: never fork status vocabulary per surface.
         const { AgentInstallation } = require('../models/AgentRegistry');
-        const { collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
+        const { classifyRuntime, collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
         const mongoose = require('mongoose');
         // This pod's agents, plus the ones the person asking installed in
         // other pods: someone who connected an agent from another pod still
@@ -2130,6 +2132,7 @@ export async function dispatchTool(
             state: deriveActivityBucket(lastActiveAt, hostedRunsNative(i) ? 'native' : runtimeType),
             lastActiveAt: lastActiveAt ? new Date(lastActiveAt).toISOString() : null,
             inThisPod: String(i.podId) === String(ctx.podId),
+            ...(classifyRuntime(i).isComputerPlaced ? { startedByComputer: true } : {}),
           };
         });
         return { content: { agents } };

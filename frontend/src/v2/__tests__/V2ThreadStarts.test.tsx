@@ -937,6 +937,19 @@ describe("V2Thread — Scout's recurring workflow, as a daily run", () => {
     expect(scheduleCalls()).toHaveLength(0);
   });
 
+  test("an own agent placed on a computer isn't offered a schedule the server refuses (F844)", async () => {
+    serve([{ ...own, agentName: 'placed', displayName: 'Placed', noSchedule: true }]);
+    renderThread([nextSteps([ADD_WORKFLOW, BRING_OWN, SCHEDULE])]);
+    expect(await screen.findByTestId('daily-schedule-mention-only')).toBeInTheDocument();
+    expect(screen.queryByTestId('daily-schedule-start')).not.toBeInTheDocument();
+  });
+
+  test('the schedule goes to the own agent that takes one, past a placed one', async () => {
+    serve([{ ...own, agentName: 'placed', displayName: 'Placed', noSchedule: true }, own]);
+    renderThread([nextSteps([ADD_WORKFLOW, BRING_OWN, SCHEDULE])]);
+    expect(await screen.findByRole('button', { name: 'Have Maya Claude run it every day at 9:00 AM' })).toBeInTheDocument();
+  });
+
   test('one click sets a daily run on the owner\'s own agent, then shows the next run and a one-click off', async () => {
     serve([own]);
     axios.put.mockImplementation((url, body) => Promise.resolve({ data: String(url).includes('/schedule?')

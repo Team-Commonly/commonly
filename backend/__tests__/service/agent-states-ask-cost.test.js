@@ -75,6 +75,18 @@ describe('GET /api/pods/:podId/agent-states: whose turns an ask spends (F781)', 
     expect(seen.hook.askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
   });
 
+  it('an agent placed on its owner\'s computer reads "the owner\'s own setup" too, with its state (F844)', async () => {
+    const pod = await podWith([owner, guest]);
+    await install(pod, 'placed', { runtimeType: 'wrapper' });
+    const seen = (await states(pod, guest)).placed;
+    expect(seen.askCost).toEqual({ kind: 'own-setup', owner: 'Ana' });
+    expect(seen.state).toBe('never-connected');
+    const own = (await states(pod, owner)).placed;
+    expect(own.isOwner).toBe(true);
+    expect(own.fixCommand).toBeUndefined();
+    expect(own.connectPodId).toBeUndefined();
+  });
+
   it('an agent of any other kind gets no line', async () => {
     const pod = await podWith([owner, guest]);
     await install(pod, 'legacy', { runtimeType: 'moltbot' });

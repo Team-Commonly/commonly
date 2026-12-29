@@ -24,7 +24,7 @@ import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { escapeRegExp } from '../utils/escape';
 import { compareTaskPriority } from '../utils/taskPriority';
-import { classifyRuntime } from './agentStateService';
+import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
 import { formatBoardPodLine } from './boardPodCue';
 import { boardNameOf } from './taskAssigneeService';
 import {
@@ -80,10 +80,13 @@ export function ownedSeatOf(agentUser: Row | null | undefined, keyOwner: unknown
 /**
  * The owner of a seat that polls from its owner's machine, or null for any
  * other seat: a hosted one, a webhook, one whose keys name two owners, or one
- * with no key made for the owner on record. It only picks the kind of wake to
- * send. The event is judged again as it's served, against the credential that
- * asked for it. A failed read answers null too: the ordinary wake still goes
- * out, and a login refuses that one.
+ * with no key made for the owner on record. Null too for one placed on a computer
+ * (`keepsPlacedLimits`, F844): an owner's wake gets its text only for a seat that
+ * is stamped (`isByoSeat`, accountUseStamp.ts), so that agent would read the fixed
+ * words and never the task. It only picks the kind of wake to send. The event is
+ * judged again as it's served, against the credential that asked for it. A failed
+ * read answers null too: the ordinary wake still goes out, and a login refuses
+ * that one.
  */
 export async function ownerSeatFor(ref: SeatRef): Promise<OwnerSeat | null> {
   try {
@@ -98,8 +101,9 @@ async function readOwnerSeat({ agentName, instanceId, podId }: SeatRef): Promise
   const name = agentName.toLowerCase();
   const installs = await AgentInstallation.find({ agentName: name, instanceId, status: 'active' })
     .select('config').lean() as Row[];
-  const runtimes = installs.map((install) => classifyRuntime(install as never));
-  if (!runtimes.some((runtime) => runtime.isByo) || runtimes.some((runtime) => runtime.isPushWebhook)) return null;
+  const stamped = installs.some((install) => (
+    classifyRuntime(install as never).isByo && !keepsPlacedLimits(install as never)));
+  if (!stamped || installs.some((install) => classifyRuntime(install as never).isPushWebhook)) return null;
   const bot = await User.findOne({
     isBot: true, 'botMetadata.agentName': name, 'botMetadata.instanceId': instanceId,
   }).select('username botMetadata').lean() as Row | null;
