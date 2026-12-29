@@ -11,8 +11,9 @@ export const ARM_IDS = ['one_agent', 'git_script', 'a_then_b', 'concord', 'commo
 const OWNERS = ['owner_1', 'owner_2'];
 const SOURCE_KINDS = ['deepswe', 'parallact', 'terminal-bench', 'cooperbench', 'own'];
 const GRADERS = ['harbor', 'parallact'];
-// Only "counted" tasks decide anything. The others prove the setup.
-const BANDS = ['calibration', 'pilot', 'counted'];
+// Only "counted" tasks decide anything. A spare takes the place of a counted
+// task that turns out not to work. The others prove the setup.
+const BANDS = ['calibration', 'pilot', 'counted', 'spare'];
 const REQUIRED = [
   'schema', 'id', 'band', 'source', 'image', 'image_setup', 'base_commit', 'grader', 'test_cmd', 'test_setup', 'requests',
   'added_sentences', 'parts', 'checks', 'expected_winner', 'why', 'time_limit_min', 'est_tokens', 'est_usd', 'verified',
@@ -100,15 +101,6 @@ function checkChecks(problems, checks, grader) {
   }
 }
 
-function checkVerified(problems, verified) {
-  if (verified === null) return;
-  if (!checkKeys(problems, 'verified', verified, ['reference_passes', 'empty_change_fails', 'date', 'run_url'])) return;
-  if (!(verified.reference_passes >= 3)) problems.push('verified.reference_passes must be 3 or more');
-  if (verified.empty_change_fails !== true) problems.push('verified.empty_change_fails must be true');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(verified.date || '')) problems.push('verified.date must be YYYY-MM-DD');
-  if (!/^https:\/\//.test(verified.run_url || '')) problems.push('verified.run_url must be a link');
-}
-
 // What a grader needs: where the task comes from and how it is checked.
 const SHEET_KEYS = ['schema', 'id', 'source', 'image', 'base_commit', 'grader', 'image_setup', 'test_cmd', 'test_setup', 'checks'];
 
@@ -145,7 +137,7 @@ export function taskProblems(task) {
   for (const key of ['est_tokens', 'est_usd']) {
     if (task[key] !== null && !isCount(task[key])) problems.push(`${key} must be a number, or null when nobody has estimated it`);
   }
-  checkVerified(problems, task.verified);
+  if (task.verified !== null) problems.push('verified must be null, because what the checks found is kept apart from the task');
   return problems;
 }
 
@@ -173,10 +165,10 @@ export function loadTask(file) {
 
 // A sheet lets a public CI job verify a task without showing who owns what or
 // the predicted winner. `task_sha256` ties the result
-// to the exact task: everything in it except `verified`, which comes later.
+// to the exact task.
 export function verifySheet(task) {
   const sheet = Object.fromEntries(SHEET_KEYS.map((key) => [key, task[key]]));
-  return { ...sheet, task_sha256: sha256(JSON.stringify({ ...task, verified: null })) };
+  return { ...sheet, task_sha256: sha256(JSON.stringify(task)) };
 }
 
 // What a run needs: what a grader needs, and what the agents are told.

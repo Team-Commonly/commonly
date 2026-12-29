@@ -1,16 +1,24 @@
 // Proves a task before anyone spends money on it:
 //   1. its test command passes on the untouched base, in the workspace an agent gets;
-//   2. the reference passes the hidden tests three times;
+//   2. the reference passes the hidden tests ten times in a row. A test that
+//      fails even once is left out for every arm, and then all ten start again;
 //   3. an empty change fails them.
 // checkClashRule() proves the rule in go-clash.mjs on one Go task.
 // No model runs.
 import { join } from 'node:path';
 import { gatherTools, makeDir, openNetwork, openRemote, openWorkspace, prepareImage } from './box.mjs';
+import { ownTestsCompile } from './go-clash.mjs';
 import { makeGrader } from './grade.mjs';
+import { failingIn, settle } from './settle.mjs';
 import { tail } from './sh.mjs';
 import { fetchUpstream } from './upstream.mjs';
 
-const REFERENCE_RUNS = 3;
+const REFERENCE_RUNS = 10;
+const MAX_ROUNDS = 4;
+// A grading of a run may take this many times as long as the slowest one here,
+// and never less than ten minutes.
+const PATIENCE = 5;
+const SHORTEST_LIMIT_S = 600;
 
 // Runs the task's test command the way the landing hook will, and times it: it
 // runs at least once each time an agent finishes.
@@ -40,29 +48,64 @@ export async function checkTestCommand(task, image, work) {
   }
 }
 
-// `report` holds everything seen; `verified` is the short form a task file keeps.
-export async function verifyTask(task, work, { runUrl, log = () => {} } = {}) {
+// Which tests the reference passes every time. gradeOnce(name) grades it once.
+// `look` says why a person has to look, or is null. A test that never ran may
+// have hung and taken others with it, and then a script can't tell which.
+export async function findSteadyTests(gradeOnce, note = () => {}) {
+  const leftOut = [];
+  let slowest = 0;
+  let total = 0;
+  const found = (look, neverRan = []) => ({ look, never_ran: neverRan, left_out: leftOut, total, limit_s: Math.max(SHORTEST_LIMIT_S, Math.ceil((PATIENCE * slowest) / 60) * 60) });
+  for (let round = 1; round <= MAX_ROUNDS; round += 1) {
+    const failedNow = new Map();
+    for (let n = 1; n <= REFERENCE_RUNS; n += 1) {
+      const grading = await gradeOnce(`reference-${round}-${n}`);
+      const failed = failingIn(grading, leftOut.map(({ id }) => id));
+      const neverRan = grading.tests.filter((t) => !t.ran && failed.includes(t.id)).map((t) => t.id);
+      note(`reference, round ${round}, grading ${n}: ${grading.why ?? `${failed.length} failed`}, ${neverRan.length} of them never ran, ${grading.seconds} s`);
+      if (grading.why !== null) return found(`a grading ended with ${grading.why}`);
+      total = grading.tests.length;
+      slowest = Math.max(slowest, grading.seconds);
+      if (neverRan.length > 0) return found(`${neverRan.length} tests never ran in grading ${n} of round ${round}`, neverRan);
+      for (const id of failed) failedNow.set(id, (failedNow.get(id) ?? 0) + 1);
+    }
+    if (failedNow.size === 0) return found(leftOut.length > total / 2 ? 'more than half of the tests are left out' : null);
+    for (const [id, times] of failedNow) leftOut.push({ id, round, failed: times });
+  }
+  return found(`tests still failed in round ${MAX_ROUNDS}`);
+}
+
+// `grading` is what graders of this task's runs have to know.
+export async function verifyTask(task, work, { log = () => {} } = {}) {
   const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
   const image = await prepareImage(task);
   const grader = makeGrader(task, upstream, work);
   await grader.prepare();
-  const note = (step, result) => { log(`${task.id} ${step}: ${JSON.stringify(result)}`); return result; };
 
-  const testCommand = note('test_cmd on the base', await checkTestCommand(task, image, work));
+  const testCommand = await checkTestCommand(task, image, work);
+  log(`test_cmd on the base: ${JSON.stringify(testCommand)}`);
   const patch = await grader.reference();
-  const reference = [];
-  for (let n = 1; n <= REFERENCE_RUNS; n += 1) reference.push(note(`reference ${n}`, await grader.grade(patch, `reference-${n}`)));
-  const empty = note('empty', await grader.grade('', 'empty'));
-
-  const passes = reference.filter((r) => r.pass === true && r.own_tests_compile !== false).length;
-  // `false`, not merely "didn't pass": a crashed grader proves nothing.
-  const emptyFails = empty.pass === false;
+  const steady = await findSteadyTests((name) => grader.gradeOnce(patch, name), log);
+  const leftOut = steady.left_out.map(({ id }) => id);
+  const empty = await grader.gradeOnce('', 'empty');
+  // A grader that broke proves nothing.
+  const emptyFails = empty.why === null && settle([empty], leftOut).pass === false;
+  // The rule for Go tests relies on this.
+  const compiles = grader.compile ? ownTestsCompile(await grader.compile(patch, 'reference')) : null;
   const clean = testCommand.dirty_before.length === 0 && testCommand.dirty_after.length === 0;
-  const ok = testCommand.passes && clean && passes === REFERENCE_RUNS && emptyFails;
+  const ok = testCommand.passes && clean && steady.look === null && emptyFails && compiles !== false;
   return {
+    task: task.id,
+    checked_at: new Date().toISOString(),
     ok,
-    verified: ok ? { reference_passes: passes, empty_change_fails: true, date: new Date().toISOString().slice(0, 10), run_url: runUrl } : null,
-    report: { task: task.id, ok, reference_passes: passes, empty_change_fails: emptyFails, test_cmd: testCommand, reference, empty },
+    look: steady.look,
+    never_ran: steady.never_ran,
+    tests: steady.total,
+    test_cmd: testCommand,
+    empty_change_fails: emptyFails,
+    reference_compiles: compiles,
+    left_out: steady.left_out,
+    grading: ok ? { left_out: leftOut, limit_s: steady.limit_s } : null,
   };
 }
 
@@ -83,7 +126,7 @@ export async function checkClashRule(task, work, { log = () => {} } = {}) {
   for (const [name, patch] of Object.entries(await grader.clashes())) {
     const grade = await grader.grade(patch, name);
     const seen = { pass: grade.pass, own_tests_compile: grade.own_tests_compile, removed: grade.regraded?.removed.length ?? null, put_back: grade.regraded?.put_back.length ?? null };
-    const right = JSON.stringify(seen) === JSON.stringify(CLASHES[name]) && (!grade.regraded || grade.regraded.first.pass === false);
+    const right = JSON.stringify(seen) === JSON.stringify(CLASHES[name]) && (!grade.regraded || grade.regraded.first.failed.length > 0);
     ok &&= right;
     log(`${name}: ${right ? 'as it should be' : 'WRONG'} ${JSON.stringify(grade)}`);
   }

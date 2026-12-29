@@ -88,7 +88,7 @@ jobs:
   run:
     needs: [ plan, kit ]
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 350
     environment: benchmark
     strategy:
       fail-fast: false

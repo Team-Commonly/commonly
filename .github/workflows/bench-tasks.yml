@@ -1,11 +1,9 @@
 name: Benchmark tasks
 
-# Proves the benchmark's tasks. Calls no model, holds no key. For each task: its
-# test command passes on the untouched base, its reference solution passes the
-# hidden tests three times, and an empty change fails them.
-#   pilot     the tasks that never count, on every change to them
+# Proves the tasks that never count. Calls no model, holds no key. What a proof
+# is, is in bench/lib/verify.mjs. bench-counted.yml does the same for the others.
+#   pilot     each of the tasks
 #   clashes   the rule for Go tests that have the same name as a hidden one
-#   counted   the tasks that do, by number and sealed, started by hand from main
 
 on:
   push:
@@ -15,13 +13,9 @@ on:
       - 'bench/grade/**'
       - 'bench/lib/go-clash.mjs'
       - 'bench/lib/grade.mjs'
+      - 'bench/lib/settle.mjs'
       - 'bench/lib/verify.mjs'
       - '.github/workflows/bench-tasks.yml'
-  workflow_dispatch:
-    inputs:
-      numbers:
-        description: "The counted tasks to check, as a list such as [1, 2, 3]"
-        required: true
 
 permissions:
   contents: read
@@ -32,9 +26,8 @@ concurrency:
 
 jobs:
   pilot:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       # The team's own checks share the runner pool.
@@ -67,7 +60,6 @@ jobs:
           if-no-files-found: ignore
 
   clashes:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -83,32 +75,4 @@ jobs:
         with:
           name: clashes
           path: ${{ runner.temp }}/clashes/grade-*/log.txt
-          if-no-files-found: ignore
-
-  counted:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    environment: benchmark
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        number: ${{ fromJSON(inputs.numbers) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node bench/cli.mjs prove "$NUMBER" "$RUNNER_TEMP/prove"
-        env:
-          NUMBER: ${{ matrix.number }}
-          BENCH_TASKS: ${{ secrets.BENCH_TASKS }}
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sealed-task-${{ matrix.number }}
-          path: ${{ runner.temp }}/prove/*.sealed
           if-no-files-found: ignore

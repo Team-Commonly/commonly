@@ -52,6 +52,7 @@ export async function runLive(id, folder, { log, standIn = null }) {
   const tasks = unpackTasks(takeSecret('BENCH_TASKS'));
   const keys = standIn ? null : { anthropic: takeSecret('BENCH_ANTHROPIC_KEY'), openai: takeSecret('BENCH_OPENAI_KEY') };
   const run = findRun(id, tasks);
+  if (!standIn && !tasks.tasks[run.task].grading) throw new Error(`the tests of ${run.task} have not been checked, so its runs can't be graded`);
   const [runCapUsd, batchCapUsd] = [dollars('RUN_CAP_USD'), dollars('BATCH_CAP_USD')];
   const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: runId } = process.env;
   const batch = await readBatch({ api, repository, runId, token: takeSecret('GITHUB_TOKEN') });
@@ -74,23 +75,39 @@ export async function runLive(id, folder, { log, standIn = null }) {
   return !record.error;
 }
 
-// Proves a counted task without saying which one it is.
-export async function proveCounted(number, folder, { log, runUrl }) {
-  const { counted, tasks } = unpackTasks(takeSecret('BENCH_TASKS'));
-  const task = tasks[counted[number - 1]];
+// Proves a counted task without saying which one it is. The spares come after
+// the last counted task.
+export async function proveCounted(number, folder, { log }) {
+  const { counted, spare, tasks } = unpackTasks(takeSecret('BENCH_TASKS'));
+  const task = tasks[[...counted, ...spare][number - 1]];
   if (!task) throw new Error(`there is no counted task ${number}`);
   const work = makeDir(join(folder, 'work'));
-  let ok = false;
+  const notes = [];
+  let result;
   try {
-    const result = await verifyTask(task, work, { runUrl });
-    writeFileSync(join(work, 'verify.json'), JSON.stringify({ ...result.report, verified: result.verified }, null, 2));
-    ok = result.ok;
+    result = await verifyTask(task, work, { log: (line) => notes.push(line) });
   } catch (error) {
-    writeFileSync(join(work, 'verify.json'), JSON.stringify({ task: task.id, ok, error: error.stack }, null, 2));
+    result = { task: task.id, checked_at: new Date().toISOString(), ok: false, error: error.stack, left_out: [] };
   }
+  writeFileSync(join(work, 'verify.json'), JSON.stringify({ ...result, notes }, null, 2));
   sealFolder(folder, `task-${number}`);
-  log(`task ${number}: ${ok ? 'verified' : 'NOT verified'}`);
-  return ok;
+  // More would tell which task it is: how many tests it has, or how long they take.
+  log(`task ${number}: ${result.ok ? 'proved' : 'NOT proved'}, ${result.left_out.length} tests left out`);
+  return result.ok;
+}
+
+// What the checks of all tasks found, the last check of each task.
+export function readGradings(folder, privateKey) {
+  const names = readdirSync(folder, { recursive: true });
+  const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
+  const sealed = names.filter((name) => /(^|\/)task-\d+\.sealed$/.test(name)).map((name) => {
+    const opened = mkdtempSync(join(tmpdir(), 'bench-task-'));
+    openSealed(privateKey, join(folder, name), opened);
+    return read(join(opened, 'verify.json'));
+  });
+  const open = names.filter((name) => name.endsWith('verify.json')).map((name) => read(join(folder, name)));
+  const checks = [...sealed, ...open].sort((a, b) => (a.checked_at < b.checked_at ? -1 : 1));
+  return [...new Map(checks.map((check) => [check.task, check])).values()];
 }
 
 // Everything collected so far, as rows. batches: [{jobs}] as `collect` saves them.

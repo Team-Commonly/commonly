@@ -1,0 +1,63 @@
+name: Benchmark counted tasks
+
+# Proves the tasks that decide the benchmark. Calls no model, holds no key. The
+# log is public, so it gives a task's number and never its name. The findings
+# leave sealed, and only the private key opens them.
+#
+# To start it, push a change to bench/counted.json, a list of task numbers such
+# as [3, 1, 2]. They run in that order. Without that file nothing starts, and
+# the "benchmark" environment refuses any branch it doesn't list.
+
+on:
+  push:
+    branches: [ main, bench-runner ]
+    paths: [ 'bench/counted.json' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-counted
+  cancel-in-progress: false
+
+jobs:
+  numbers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      numbers: ${{ steps.read.outputs.numbers }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: read
+        run: echo "numbers=$(jq -c . bench/counted.json)" >> "$GITHUB_OUTPUT"
+
+  prove:
+    needs: numbers
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment: benchmark
+    strategy:
+      fail-fast: false
+      # The team's own checks share the runner pool.
+      max-parallel: 4
+      matrix:
+        number: ${{ fromJSON(needs.numbers.outputs.numbers) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs prove "$NUMBER" "$RUNNER_TEMP/prove"
+        env:
+          NUMBER: ${{ matrix.number }}
+          BENCH_TASKS: ${{ secrets.BENCH_TASKS }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed-task-${{ matrix.number }}
+          path: ${{ runner.temp }}/prove/*.sealed
+          if-no-files-found: ignore

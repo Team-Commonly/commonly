@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readResults, sealFolder, takeSecret } from '../lib/batch.mjs';
+import { proveCounted, readGradings, readResults, sealFolder, takeSecret } from '../lib/batch.mjs';
 import { packTasks, unpackTasks } from '../lib/bundle.mjs';
 import { findRun } from '../lib/plan.mjs';
 import { makeKeys } from '../lib/seal.mjs';
@@ -16,11 +16,13 @@ function taskFiles(folder, tasks) {
 }
 
 test('the packed tasks hold what a run needs and nothing about who should win', () => {
-  const files = taskFiles(temp(), [{ id: 'one', band: 'counted' }, { id: 'two', band: 'counted' }, { id: 'warm-up', band: 'pilot' }]);
-  const text = packTasks({ files, counted: ['two', 'one'], repeated: 'warm-up' });
+  const files = taskFiles(temp(), [{ id: 'one', band: 'counted' }, { id: 'two', band: 'counted' }, { id: 'warm-up', band: 'pilot' }, { id: 'extra', band: 'spare' }]);
+  const grading = { left_out: ['a test'], limit_s: 600 };
+  const text = packTasks({ files, counted: ['two', 'one'], repeated: 'warm-up', gradings: { two: grading } });
   const packed = unpackTasks(text);
   assert.deepEqual(packed.counted, ['two', 'one']);
-  assert.deepEqual(packed.pilot, ['warm-up']);
+  assert.deepEqual([packed.pilot, packed.spare], [['warm-up'], ['extra']]);
+  assert.deepEqual([packed.tasks.two.grading, packed.tasks.one.grading], [grading, null]);
   assert.equal(packed.tasks.one.test_cmd, goodTask().test_cmd);
   assert.deepEqual(packed.tasks.one.requests, goodTask().requests);
   for (const key of ['expected_winner', 'why', 'parts']) assert.ok(!(key in packed.tasks.one), key);
@@ -52,4 +54,32 @@ test('sealed runs and machines that went away become rows, and other failed jobs
   ]));
   const rows = readResults(results, privateKey, tasks);
   assert.deepEqual(rows.map((row) => [row.run, row.lost, row.minutes, row.cap_usd]), [['1-001', 'host_crash', '', 25], ['1-002', '', 180, 25]]);
+});
+
+test('the last check of a task counts, whether it was sealed or not', () => {
+  const { publicKey, privateKey } = makeKeys();
+  const results = temp();
+  const check = (name, at, ok, sealed) => {
+    const folder = temp();
+    mkdirSync(join(folder, 'work'));
+    writeFileSync(join(folder, 'work', 'verify.json'), JSON.stringify({ task: name, checked_at: at, ok }));
+    if (sealed) sealFolder(folder, 'task-7', publicKey);
+    mkdirSync(join(results, at));
+    writeFileSync(join(results, at, sealed ? 'task-7.sealed' : 'verify.json'), readFileSync(join(folder, sealed ? 'task-7.sealed' : join('work', 'verify.json'))));
+  };
+  check('one', '2026-12-29T02', false, true);
+  check('one', '2026-12-29T01', true, true);
+  check('warm-up', '2026-12-28T09', true, false);
+  assert.deepEqual(readGradings(results, privateKey).map((found) => [found.task, found.ok]), [['warm-up', true], ['one', false]]);
+});
+
+test('a check that breaks tells the public log only the number', async () => {
+  const [counted, extra, pilot] = [{ id: 'one', band: 'counted' }, { id: 'extra', band: 'spare' }, { id: 'warm-up', band: 'pilot' }];
+  // No such repository, so it breaks before Docker is needed.
+  const source = { ...goodTask().source, kind: 'own', repo: null, commit: null };
+  const files = taskFiles(temp(), [{ ...counted, source }, { ...extra, source }, { ...pilot, source }]);
+  process.env.BENCH_TASKS = packTasks({ files, counted: ['one'], repeated: 'warm-up' });
+  const lines = [];
+  assert.equal(await proveCounted(2, temp(), { log: (line) => lines.push(line) }), false);
+  assert.deepEqual(lines, ['task 2: NOT proved, 0 tests left out']);
 });

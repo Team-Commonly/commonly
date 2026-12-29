@@ -57,9 +57,8 @@ test('a parallact check names fields of the upstream instance', () => {
   assert.deepEqual(taskProblems(task), ['checks.whole must be an object']);
 });
 
-test('a verification needs three passes, a failing empty change and a link', () => {
-  const verified = { reference_passes: 2, empty_change_fails: false, date: '2026-12-28', run_url: 'x' };
-  assert.equal(taskProblems({ ...goodTask(), verified }).length, 3);
+test('what the checks found does not belong in the task file', () => {
+  assert.match(taskProblems({ ...goodTask(), verified: { reference_passes: 10 } })[0], /verified must be null/);
 });
 
 test('the two tool orders alternate, so four runs give each order twice', () => {
@@ -73,8 +72,6 @@ test('a verify sheet does not say who owns what or who is expected to win, and i
   const sheet = verifySheet(task);
   const text = JSON.stringify(sheet);
   for (const hidden of [...Object.values(task.requests), task.why, 'expected_winner']) assert.ok(!text.includes(hidden), hidden);
-  const verified = { reference_passes: 3, empty_change_fails: true, date: '2026-12-28', run_url: 'https://example.test/1' };
-  assert.equal(verifySheet({ ...task, verified }).task_sha256, sheet.task_sha256);
   assert.notEqual(verifySheet({ ...task, test_cmd: 'true' }).task_sha256, sheet.task_sha256);
 
   const file = join(mkdtempSync(join(tmpdir(), 'bench-sheet-')), 'sheet.json');

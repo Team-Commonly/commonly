@@ -10,10 +10,11 @@
 //   unpack   <file>                                     put it in place, before scripted, rehearse or live
 // Around a batch of live runs:
 //   keys     <folder>                                   make the pair of keys that seals results
-//   pack     <task folder> <tasks.tsv> <pilot task> <out>  put all tasks into one secret
+//   pack     <task folder> <tasks.tsv> <gradings.json> <pilot task> <out>  put all tasks into one secret
 //   plan     <step> <runs>                              the run numbers, for a job matrix
 //   live     <run> <folder>                             one run with real models, sealed
 //   prove    <number> <folder>                          verify a counted task by its number, sealed
+//   gradings <private key> <folder> <out.json>          what all checked tasks taught us, for pack
 //   collect  <workflow run> <folder>                    download a batch's sealed files
 //   open     <private key> <sealed file> <folder>       unpack one of them
 //   results  <private key> <packed tasks> <folder> <out.csv>  one line per run, for the analysis
@@ -24,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { liveAgents } from './agents/live.mjs';
 import { scriptedAgents } from './agents/scripted.mjs';
 import { openStandIn, withHalves } from './agents/stand-in.mjs';
-import { openSealed, proveCounted, readResults, runLive, takeSecret } from './lib/batch.mjs';
+import { openSealed, proveCounted, readGradings, readResults, runLive, takeSecret } from './lib/batch.mjs';
 import { makeDir } from './lib/box.mjs';
 import { packTasks, unpackTasks } from './lib/bundle.mjs';
 import { packKit, unpackKit } from './lib/kit.mjs';
@@ -71,8 +72,8 @@ const commands = {
   async verify(file, folder) {
     const sheet = loadSheet(file);
     const work = makeDir(resolve(folder));
-    const result = await verifyTask(sheet, work, { runUrl: RUN_URL, log });
-    const report = { ...result.report, task_sha256: sheet.task_sha256, verified: result.verified };
+    const result = await verifyTask(sheet, work, { log });
+    const report = { ...result, task_sha256: sheet.task_sha256, run_url: RUN_URL };
     writeFileSync(join(work, 'verify.json'), JSON.stringify(report, null, 2));
     log(`VERIFY ${JSON.stringify(report)}`);
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `### ${sheet.id}: ${result.ok ? 'verified' : 'NOT verified'}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`);
@@ -103,10 +104,10 @@ const commands = {
     writeFileSync(join(folder, 'public.pem'), publicKey, { flag: 'wx' });
   },
 
-  pack(folder, list, repeated, out) {
+  pack(folder, list, gradingsFile, repeated, out) {
     const files = readdirSync(folder).filter((name) => name.endsWith('.json')).map((name) => join(folder, name));
     const [head, ...rows] = readFileSync(list, 'utf8').trim().split('\n').map((line) => line.split('\t'));
-    const text = packTasks({ files, counted: rows.map((row) => row[head.indexOf('task')]), repeated });
+    const text = packTasks({ files, counted: rows.map((row) => row[head.indexOf('task')]), repeated, gradings: JSON.parse(readFileSync(gradingsFile, 'utf8')) });
     writeFileSync(out, text, { mode: 0o600, flag: 'wx' });
     log(`${rows.length} counted tasks, ${text.length} bytes`);
   },
@@ -133,11 +134,17 @@ const commands = {
   },
 
   async prove(number, folder) {
-    if (!await proveCounted(Number(number), makeDir(resolve(folder)), { log, runUrl: RUN_URL })) process.exitCode = 1;
+    if (!await proveCounted(Number(number), makeDir(resolve(folder)), { log })) process.exitCode = 1;
   },
 
   open(keyFile, sealed, folder) {
     openSealed(readFileSync(keyFile, 'utf8'), sealed, makeDir(resolve(folder)));
+  },
+
+  gradings(keyFile, folder, out) {
+    const checks = readGradings(resolve(folder), readFileSync(keyFile, 'utf8'));
+    writeFileSync(out, JSON.stringify(Object.fromEntries(checks.filter((check) => check.ok).map((check) => [check.task, check.grading])), null, 2), { mode: 0o600 });
+    for (const { notes, grading, ...check } of checks) log(JSON.stringify(check));
   },
 
   collect(id, folder) {
