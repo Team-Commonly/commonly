@@ -14,12 +14,15 @@ jest.mock('../../config/db-pg', () => ({
 }));
 
 const { createRealPgSchema } = require('../utils/realPgSchema');
+const { tombstoneSqlFor } = require('../utils/personRecordTombstones');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const AuditLog = require('../../models/AuditLog');
 const { auditLogStore, recordAudit } = require('../../repositories/auditLogRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0040_audit_logs.sql'), 'utf8');
+// With 0051's part for this table (F850): its stores delete through tombstones.
+const MIGRATION = `${fs.readFileSync(path.join(__dirname, '../../config/migrations/0040_audit_logs.sql'), 'utf8')}
+${tombstoneSqlFor('audit_logs')}`;
 const ENV = 'STORE_MODE_AUDIT_LOG';
 
 real('AuditLog on real PostgreSQL (ADR-034 step 2)', () => {
@@ -49,7 +52,9 @@ real('AuditLog on real PostgreSQL (ADR-034 step 2)', () => {
       `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
         AND tablename = 'audit_logs' ORDER BY indexname`,
     );
-    expect(rows.map((r) => r.indexname)).toEqual(['audit_logs_action', 'audit_logs_created_at', 'audit_logs_pkey']);
+    expect(rows.map((r) => r.indexname)).toEqual([
+      'audit_logs_action', 'audit_logs_created_at', 'audit_logs_deleted', 'audit_logs_pkey',
+    ]);
   });
 
   it('dual: a NUL in a pod name copies as U+FFFD, which Postgres accepts, and verify agrees', async () => {

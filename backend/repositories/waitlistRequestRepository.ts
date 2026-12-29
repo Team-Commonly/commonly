@@ -47,7 +47,9 @@ export function waitlistRequestStore(): DualStore {
       idColumn: 'id',
       columns: ['email', 'name', 'organization', 'use_case', 'note', 'status', 'invitation_code', 'invited_at',
         'invitation_sent_at', 'invited_by', 'created_at', 'updated_at'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     // Only pg mode filters Postgres: the pending lookup (see findPendingWaitlistRequest).
     filterColumns: { _id: 'id', email: 'email', status: 'status' },
     toRow: (doc) => ({
@@ -311,4 +313,17 @@ export async function findWaitlistRequestPopulated(id: unknown): Promise<Doc | n
   if (!doc) return null;
   const [populated] = await populateWaitlistRefs([doc]);
   return populated;
+}
+
+/** One address's requests, or every request older than a date. */
+export type WaitlistExpiry = { email: string } | { createdAt: { $lt: Date } };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireWaitlistRequests(filter: WaitlistExpiry, apply: boolean): Promise<number> {
+  return apply ? waitlistRequestStore().removeManyWhere(filter) : waitlistRequestStore().countMongo(filter);
 }

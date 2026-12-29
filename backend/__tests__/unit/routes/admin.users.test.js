@@ -167,7 +167,7 @@ describe('admin users routes', () => {
     // The receipt is durable before the row goes; the ids go once the row has.
     expect(AccountDeletion.updateOne).toHaveBeenCalledWith({ _id: target._id }, {
       $setOnInsert: {
-        createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'], memoryDue: true,
+        createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'], memoryDue: true, personRecordsDue: true,
       },
     }, { upsert: true });
     expect(AccountDeletion.updateOne.mock.invocationCallOrder[0]).toBeLessThan(User.findOneAndDelete.mock.invocationCallOrder[0]);

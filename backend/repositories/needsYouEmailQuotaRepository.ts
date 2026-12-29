@@ -32,7 +32,9 @@ export function emailQuotaStore(): DualStore {
       table: 'needs_you_email_quotas',
       idColumn: 'id',
       columns: ['recipient_user_id', 'day', 'count'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     toRow: (doc) => ({
       id: String(doc._id),
       recipient_user_id: String(doc.recipientUserId),
@@ -93,4 +95,17 @@ export async function claimEmailSlot(
     { recipientUserId, day, count: { $lt: limit } },
     [{ $set: { count: { $add: [{ $ifNull: ['$count', 0] }, 1] } } }],
   );
+}
+
+/** One person's day counts, or every count before a day (YYYY-MM-DD). */
+export type QuotaExpiry = { recipientUserId: string } | { day: { $lt: string } };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireEmailQuotas(filter: QuotaExpiry, apply: boolean): Promise<number> {
+  return apply ? emailQuotaStore().removeManyWhere(filter) : emailQuotaStore().countMongo(filter);
 }

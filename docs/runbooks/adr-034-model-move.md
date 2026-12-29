@@ -152,7 +152,8 @@ on `status: 'open'`) and the digest marks (`digestedAt`, `digestedAgainAt`, filt
 use `setWhere`; a digest mark with no field writes nothing in `dual` (mongo mode's empty `$set` only bumps
 `updatedAt`). `installationId` and `installedBy` are ObjectIds in Mongo and hex text in Postgres;
 `installerUsername` is copied as Mongo holds it. No path is `select: false`, there is no populate or
-aggregate, and no caller deletes an episode (the synthetic-account purge does not touch it).
+aggregate, and only the 90-day pass over records about a person and an account's deletion delete an episode (the
+synthetic-account purge does not touch it).
 **Every read stays on Mongo in `dual` and `pg-read`** (`findPageMongo`): the scan's "already explained on
 this token" read, its retry read, its re-read of the episode after the notice and its open-episode sweep
 decide whether the installer is told and whether an episode closes, and the
@@ -201,8 +202,8 @@ no `Digest sent but a stalled-connect line could not be marked`, and no `[waitin
 The fifteenth is `AuditLog` (table `audit_logs`, migration `0040`, `STORE_MODE_AUDIT_LOG`), the append-only
 record of security-relevant actions. Its writers (`services/auditService.ts`, `services/agentConnectCodeService.ts`,
 four in `routes/pods.ts`, two in `routes/admin/pods.ts`, one in `routes/registry/owned-entry.ts`) call
-`recordAudit`, which is the helper's `create`. No application code reads, updates or deletes an audit row (the
-store's own `repair` and `verify` read documents, and `repair` clears their `pgPending` markers), it has no TTL
+`recordAudit`, which is the helper's `create`. No application code reads or updates an audit row, and only the 90-day pass over records about a person
+and an account's deletion delete one (the store's own `repair` and `verify` read documents, and `repair` clears their `pgPending` markers), it has no TTL
 index, populate or aggregate, and nothing reaches its collection by name. `userId` is an ObjectId in Mongo and hex
 text in Postgres. A pg-read returns the six optional fields (`fileName`, `target`, `detail`, `userId`, `ip`,
 `userAgent`) as null when unset, both for a document the schema wrote, which holds them as null, and for one
@@ -435,13 +436,18 @@ so a tombstone never holds a key.
 document for hours and its copy must still meet the tombstone.
 
 None of `AgentPodReadCursor`, `AgentFirstContact`, `AgentDigestState`, `AgentTaskWakeState`,
-`NeedsYouEmailQuota`, `AgentComputerTakeover`, `BillingEvent`, `DiscordSummaryHistory`, `NeedsYouEmail`,
-`AgentTaskRowWakeState`, `AgentProviderKey`, `HostedMcpDcrRegistration`, `WaitlistRequest`,
-`StalledConnectEpisode` and `AuditLog` has a delete path (and none of `NeedsYouEmail`, `AgentTaskRowWakeState`,
-`HostedMcpDcrRegistration`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog` has a TTL index). `GithubGigDelivery` does delete (its receipt
-release), and so do `GithubGigBinding` (its
-unbind) and `OnboardingSilenceEpisode` (the synthetic-account purge, and a solo pod's delete); all three are
-tombstone stores.
+`AgentComputerTakeover`, `BillingEvent`, `DiscordSummaryHistory`, `AgentTaskRowWakeState`, `AgentProviderKey`
+and `HostedMcpDcrRegistration` has a delete path (and neither `AgentTaskRowWakeState` nor
+`HostedMcpDcrRegistration` has a TTL index). Eight models do delete, and all eight are tombstone stores:
+- `GithubGigDelivery`: its receipt release.
+- `GithubGigBinding`: its unbind.
+- `OnboardingSilenceEpisode`: the synthetic-account purge, a solo pod's delete, and the two below.
+- `NeedsYouEmailQuota`, `NeedsYouEmail`, `WaitlistRequest`, `StalledConnectEpisode` and `AuditLog`: the
+  90-day end of records about a person, and the deletion of that person's account
+  (`services/personRecordRetention.ts`). `0051` gave their tables the tombstone shape, so **their backfill
+  reset is `DELETE FROM <table> WHERE NOT pg_deleted`, never `TRUNCATE`.** The daily 90-day pass only counts
+  until `PERSON_RECORD_RETENTION_APPLY` is exactly `true`; an account's deletion always deletes.
+
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a
 model that has not moved. Retiring a DCR client only stops new starts from using it: its secret stays, because

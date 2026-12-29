@@ -31,7 +31,8 @@ let store: DualStore | undefined;
  *
  * installationId and installedBy are ObjectIds in Mongo and hex text in
  * Postgres. installerUsername is the installer's handle, copied as Mongo holds
- * it. No path is `select: false`, and no caller deletes an episode.
+ * it. No path is `select: false`. A tombstone store (0051):
+ * personRecordRetention deletes old episodes, and a deleted person's own.
  *
  * Every read stays on Mongo in dual and pg-read (findPageMongo): each decides
  * what a person is told (the installer's Needs-you row, a digest line, a
@@ -50,7 +51,9 @@ export function stalledConnectEpisodeStore(): DualStore {
         'display_name', 'token_issued_at', 'token_source', 'producer', 'nudged_at', 'nudge_message_id',
         'noticed_at', 'resolved_at', 'resolution_message_id', 'digested_at', 'digested_again_at', 'status',
         'created_at', 'updated_at'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     toRow: (doc) => ({
       id: String(doc._id),
       installation_id: hexOrNull(doc.installationId),
@@ -373,4 +376,29 @@ export async function findEpisodeMessageFields(
   }
   const rows = await readAllMongo({ $or: fields.map((field) => ({ [field]: { $nin: [null, ''] } })) }, [...fields]);
   return rows.filter((row) => fields.some((field) => typeof row[field] === 'string' && row[field] !== ''));
+}
+
+/** One installer's episodes, or named episodes that are still resolved. */
+export type StalledConnectExpiry = { installedBy: string } | { _id: { $in: unknown[] }; status: 'resolved' };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireStalledConnectEpisodes(filter: StalledConnectExpiry, apply: boolean): Promise<number> {
+  return apply ? stalledConnectEpisodeStore().removeManyWhere(filter) : stalledConnectEpisodeStore().countMongo(filter);
+}
+
+/** Episodes resolved before `cutoff`, a page in `_id` order after `after`: id and installation only. */
+export async function listEpisodesResolvedBefore(
+  cutoff: Date, after: unknown, limit: number,
+): Promise<Array<{ _id: unknown; installationId: unknown }>> {
+  const old = { status: 'resolved', resolvedAt: { $lt: cutoff } };
+  const rows = await stalledConnectEpisodeStore().findPageMongo(
+    after == null ? old : { $and: [old, { _id: { $gt: after } }] },
+    { sort: { _id: 1 }, limit, fields: ['installationId'] },
+  );
+  return rows as Array<{ _id: unknown; installationId: unknown }>;
 }

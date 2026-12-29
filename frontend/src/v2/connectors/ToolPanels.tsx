@@ -960,14 +960,14 @@ export const useToolPanels = (m: ToolConnectorsModel, accessNoticePage: string |
           {error && <p className="v2-connector-aside__note" role="alert">{error}</p>}
         </section>
         <section className="v2-connector-aside__card">
-          <p className="v2-connector-aside__eyebrow">{t('tools.trail', { defaultValue: 'trail' })}</p>
+          <p className="v2-connector-aside__eyebrow">{t('tools.trail', { defaultValue: 'trail, last 90 days' })}</p>
           <div className="v2-tools__counts" aria-label={t('tools.counts', { defaultValue: 'Call counts' })}>
             <div className="v2-tools__count"><strong>{counts ? counts.total : '—'}</strong><span>{t('tools.calls', { defaultValue: 'calls' })}</span></div>
             <div className="v2-tools__count"><strong>{counts ? counts.refused : '—'}</strong><span>{t('tools.refused', { defaultValue: 'refused' })}</span></div>
             <div className="v2-tools__count"><strong>{counts ? counts.pending_approval : '—'}</strong><span>{t('tools.awaiting', { defaultValue: 'awaiting a person' })}</span></div>
           </div>
           {trailError && <p className="v2-connector-aside__note">{t('tools.trailError', { defaultValue: 'Could not read the trail.' })}</p>}
-          {trail && trail.calls.length === 0 && <p className="v2-connector-aside__note">{t('tools.trailEmpty', { defaultValue: 'No calls yet.' })}</p>}
+          {trail && trail.calls.length === 0 && <p className="v2-connector-aside__note">{t('tools.trailEmpty', { defaultValue: 'No calls in the last 90 days.' })}</p>}
           {trail && trail.calls.length > 0 && (
             <ol className="v2-tools__trail">
               {trail.calls.map((line) => (

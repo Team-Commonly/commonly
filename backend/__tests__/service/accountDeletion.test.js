@@ -3,6 +3,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { createHash } = require('crypto');
 const { setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb } = require('../utils/testUtils');
+const { createPersonRecordTables } = require('../utils/personRecordTombstones');
 let mockPg;
 jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
 const mockStripe = { subscriptions: { cancel: jest.fn().mockResolvedValue({ status: 'canceled' }) } };
@@ -70,6 +71,7 @@ describe('Self-serve account deletion', () => {
     process.env.JWT_SECRET = 'account-deletion-service-test';
     await setupMongoDb();
     mockPg = await setupPgDb();
+    await createPersonRecordTables(mockPg);
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
@@ -141,6 +143,48 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await count(other)).toBe(0);
     expect(await events().countDocuments({ userId: other._id })).toBe(0);
+  });
+
+  // F850: records about a person go with the account, on both delete paths.
+  it('deletes the records about the person on both delete paths, and nobody else\'s (F850)', async () => {
+    const AuditLog = require('../../models/AuditLog');
+    const StalledConnectEpisode = require('../../models/StalledConnectEpisode');
+    const WaitlistRequest = require('../../models/WaitlistRequest');
+    const user = await makeUser();
+    const other = await makeUser();
+    for (const person of [user, other]) {
+      const who = String(person._id);
+      /* eslint-disable no-await-in-loop */
+      await AuditLog.collection.insertOne({ action: 'pod.renamed', userId: person._id, createdAt: new Date() });
+      await StalledConnectEpisode.collection.insertOne({
+        installationId: person._id, installedBy: person._id, tokenIssuedAt: new Date(), status: 'open',
+      });
+      await WaitlistRequest.collection.insertOne({ email: person.email, status: 'pending', createdAt: new Date() });
+      await mockPg.query("INSERT INTO pod_visits (user_id, pod_id, opened_at) VALUES ($1, 'p', now())", [who]);
+      await mockPg.query('INSERT INTO tool_calls (call_id, credential_owner_id, provider_repo) VALUES ($1, $2, $3)', [`call-${who}`, who, 'r']);
+      /* eslint-enable no-await-in-loop */
+    }
+    const left = async (person) => {
+      const who = String(person._id);
+      return {
+        mongo: [await AuditLog.countDocuments({ userId: person._id }),
+          await StalledConnectEpisode.countDocuments({ installedBy: person._id }),
+          await WaitlistRequest.countDocuments({ email: person.email })],
+        visits: (await mockPg.query('SELECT 1 FROM pod_visits WHERE user_id = $1', [who])).rows.length,
+        call: (await mockPg.query('SELECT credential_owner_id, provider_repo FROM tool_calls WHERE call_id = $1', [`call-${who}`])).rows,
+      };
+    };
+    const gone = { mongo: [0, 0, 0], visits: 0, call: [{ credential_owner_id: null, provider_repo: null }] };
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await left(user)).toEqual(gone);
+    expect(await left(other)).toEqual({
+      mongo: [1, 1, 1], visits: 1, call: [{ credential_owner_id: String(other._id), provider_repo: 'r' }],
+    });
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await left(other)).toEqual(gone);
   });
 
   // F788: the setter's id leaves the agent review dates they set; the dates stay.

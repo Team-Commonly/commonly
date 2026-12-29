@@ -15,6 +15,7 @@ process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb,
 } = require('../utils/testUtils');
+const { createPersonRecordTables } = require('../utils/personRecordTombstones');
 
 let mockPg;
 jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
@@ -47,6 +48,7 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
     process.env.JWT_SECRET = 'account-deletion-agent-memory-test';
     await setupMongoDb();
     mockPg = await setupPgDb();
+    await createPersonRecordTables(mockPg);
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);

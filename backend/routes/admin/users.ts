@@ -22,6 +22,7 @@ const { HOSTED_MCP_TYPE } = require('../../services/connectionRemovalService');
 const { deleteOpeningsFor } = require('../../repositories/recordChainRepository');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { candidatePodIdsOf } = require('../../services/soloPodService');
+const { deleteInvitationRequestsOf } = require('../../services/personRecordRetention');
 const { logOutboundFailure, smtp2goReason } = require('../../utils/safeErrorLog');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { cancelSubscriptionForDeletion } = require('../../services/billingService');
@@ -438,8 +439,11 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
         // The pods to check go in the same write, so no receipt is without
         // them and no membership is removed before they're saved.
         const soloPodIds = await candidatePodIdsOf(String(target._id));
+        // F850: only their email finds an invitation request, so it goes while
+        // the row is still here. The sweep takes the rest (personRecordsDue).
+        await deleteInvitationRequestsOf(target.email);
         await AccountDeletion.updateOne({ _id: target._id },
-          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, soloPodIds } },
+          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
           { upsert: true });
       } catch (error) {
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
@@ -693,7 +697,8 @@ router.post('/waitlist/:requestId/send-invitation', auth, adminAuth, async (req:
 
       invitation = await InvitationCode.create({
         code,
-        note: `waitlist:${waitlistRequest.email}`,
+        // Not their email: a code outlives the request it answers (F850).
+        note: 'waitlist',
         maxUses: parsedMaxUses,
         useCount: 0,
         isActive: true,

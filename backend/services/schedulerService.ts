@@ -946,6 +946,26 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // F850: records about a person end after 90 days
+    // (services/personRecordRetention.ts). It logs what it would delete until
+    // PERSON_RECORD_RETENTION_APPLY is 'true'.
+    const personRecordJob: CronJob = cron.schedule(
+      '37 4 * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { expirePersonRecords } = require('./personRecordRetention');
+          const report = await expirePersonRecords({ apply: process.env.PERSON_RECORD_RETENTION_APPLY === 'true' });
+          console.log(`[person-records] ${report.applied ? 'deleted' : 'would delete'} `
+            + `${Object.entries(report.counts).map(([name, n]) => `${name}=${n}`).join(' ')} `
+            + `failed=${report.failed.join(',') || 'none'} cutoff=${report.cutoff.toISOString()}`);
+        } catch (error) {
+          logOutboundFailure('[person-records] pass failed:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     // F183: repair the PG mirror (pods, pod_members, users) from Mongo,
     // nightly at 03:30 UTC (services/pgMirrorRepairService.ts). Registered only
     // when the deployment opts in; report-only unless PG_MIRROR_REPAIR_APPLY=1,
@@ -993,6 +1013,7 @@ class SchedulerService {
       accountDeletionUploadJob,
       slackInboundRetryJob,
       spendAlarmJob,
+      personRecordJob,
       ...(process.env.SYNTHETIC_ACCOUNT_PURGE === 'true' ? [syntheticAccountPurgeJob] : []),
       ...(process.env.AGENT_RUN_CONTENT_WINDOW === 'true' ? [runContentWindowJob] : []),
       ...(process.env.PG_MIRROR_REPAIR === 'true' ? [pgMirrorRepairJob] : []),
