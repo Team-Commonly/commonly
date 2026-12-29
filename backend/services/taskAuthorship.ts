@@ -32,6 +32,8 @@ export interface TaskAuthorship {
   dep?: PartRecord;
   blocked?: PartRecord;
   opened?: { by: string | null; epoch: number };
+  /** Whose agent created the task, by user id, when an agent did. Never changes. */
+  agentOwner?: string;
   /** Whose claim ran out, by user id (kernelWorkSweepService.ts). */
   lapsedBy?: string | null;
 }
@@ -72,12 +74,13 @@ const epochOf = (task: Row): number => Number(task.grantEpoch) || 0;
 /**
  * The record for a new task. `suggested` is for a title the caller was offered
  * and only clicked to add: those aren't their words, so it gets no author.
+ * `agentOwner` is the owner of an agent that creates it, from its credentials.
  */
 export function authorshipOnCreate(
-  task: Row, by: unknown, { suggested = false }: { suggested?: boolean } = {},
+  task: Row, by: unknown, { suggested = false, agentOwner }: { suggested?: boolean; agentOwner?: string } = {},
 ): TaskAuthorship {
   const author = textOf(by) || null;
-  const record: TaskAuthorship = { opened: { by: author, epoch: 0 } };
+  const record: TaskAuthorship = { opened: { by: author, epoch: 0 }, ...(agentOwner ? { agentOwner } : {}) };
   (['title', 'notes', 'assignee', 'dep'] as const).forEach((part) => {
     record[part] = { by: part === 'title' && suggested ? null : author, hash: hashOf(part, valueOf(part, task)), epoch: 0 };
   });
