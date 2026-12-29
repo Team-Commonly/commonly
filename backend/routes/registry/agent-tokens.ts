@@ -672,13 +672,9 @@ agentTokensRouter.delete('/pods/:podId/agents/:name/tokens', tokenRouteLimit, au
 
     const { agentName } = installation;
     if (!isGlobalAdmin) {
-      // The revoke clears every alias, so a row under any of them counts here.
-      const checks = await Promise.all(AgentIdentityService.identityNames(agentName).map(
-        (alias: string) => ownsIdentityCountingPaused(userId, alias, instanceId),
-      ));
-      const refused = checks.find((check: any) => !check.owned && check.failure !== 'owner_installation_missing')
-        || (checks.some((check: any) => check.owned) ? null : checks[0]);
-      if (refused) return res.status(403).json({ code: refused.failure, error: runtimeCredentialRefusal[refused.failure as string] });
+      // The revoke clears every name the identity goes by, and the check covers the same names.
+      const check = await ownsIdentityCountingPaused(userId, agentName, instanceId);
+      if (!check.owned) return res.status(403).json({ code: check.failure, error: runtimeCredentialRefusal[check.failure] });
     }
 
     const agentUsername = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);

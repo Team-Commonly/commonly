@@ -83,6 +83,7 @@ const ownershipFailureMessage: Record<OwnershipFailure, string> = {
   owner_installation_missing: 'No active installation for this daemon credential owner',
   another_installer: 'Another user has an active installation of this agent identity',
   unknown_installer: 'An active legacy installation has no recorded installer',
+  platform_agent: 'This is Commonly\'s own agent, so it can\'t run on a person\'s computer',
 };
 
 const ownershipRefusal = async (ownerUserId: unknown, agentName: string, instanceId: string, failure: OwnershipFailure) => {

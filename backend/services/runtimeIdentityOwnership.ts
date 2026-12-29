@@ -27,6 +27,13 @@
  * from being bound to, or minted by, one person. Once #609 gives per-owner
  * identities it becomes redundant rather than wrong, so it stays.
  *
+ * An agent and its legacy aliases are one identity: one bot user, one key. So
+ * every question here covers each name the identity goes by (identityNames),
+ * the same names a key acts under. A row a mention wrote names whoever typed
+ * it, so it is never that person's claim. The platform's own agent belongs to
+ * no installer at all (isPlatformAgent); admins are exempt where the callers
+ * exempt them.
+ *
  * Moved here from routes/agentBinding.ts on 2026-10-14, so the daemon routes
  * and the token routes share one rule. Setting a push webhook URL (install and
  * agent-config routes) applies it too, admins exempt.
@@ -34,9 +41,10 @@
 
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
-import { installationIdentityFilter } from './agentInstallationIdentity';
+import { installationIdentityFilter, installationIdentityFilterForNames } from './agentInstallationIdentity';
+import { identityNames, isPlatformAgent, resolveAgentType } from './agentNames';
 
-export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer';
+export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent';
 
 type OwnershipCheck =
   | { owned: true }
@@ -44,20 +52,24 @@ type OwnershipCheck =
 
 const RUNTIME_INSTALLATION_COLLATION = { locale: 'en', strength: 2 };
 
-type RuntimeInstallation = { _id?: unknown; installedBy?: unknown; podId?: unknown };
+type RuntimeInstallation = {
+  _id?: unknown; installedBy?: unknown; podId?: unknown; config?: { autoJoinSource?: unknown } | null;
+};
 
 /** The registry's publisher, or the owner on the bot's record. Neither is a guest. */
 const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentRegistry } = require('../models/AgentRegistry');
-  const entry = await AgentRegistry.findOne({ agentName }).select('publisher.userId').lean();
+  // The entry of the agent itself: one published under an older name says nothing about it.
+  const entry = await AgentRegistry.findOne({ agentName: resolveAgentType(agentName) })
+    .select('publisher.userId').lean();
   if (entry?.publisher?.userId && String(entry.publisher.userId) === String(userId)) return true;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const User = require('../models/User');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentIdentityService = require('./agentIdentityService');
   const bot = await User.findOne({
-    username: AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instanceId),
+    username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
     isBot: true,
   }).select('botMetadata.ownerUserId').lean();
   return Boolean(bot?.botMetadata?.ownerUserId) && String(bot.botMetadata.ownerUserId) === String(userId);
@@ -67,16 +79,16 @@ const ACTIVE_ROWS = { status: 'active' };
 const PLACED_ROWS = { status: { $ne: 'uninstalled' } };
 const KEPT_ROWS = {};
 
-/** An identity's rows of one reading, and the type of each that sits in a DM. */
+/** An identity's rows of one reading, under every name it goes by, and the type of each that sits in a DM. */
 const identityRows = async (agentName: string, instanceId: string, reading: Record<string, unknown>) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentInstallation } = require('../models/AgentRegistry');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const Pod = require('../models/Pod');
   const installations: RuntimeInstallation[] = await AgentInstallation.find({
-    ...installationIdentityFilter(agentName, instanceId), ...reading,
+    ...installationIdentityFilterForNames(identityNames(agentName), instanceId), ...reading,
   })
-    .collation(RUNTIME_INSTALLATION_COLLATION).select('installedBy podId').lean();
+    .collation(RUNTIME_INSTALLATION_COLLATION).select('installedBy podId config.autoJoinSource').lean();
   const dmPods = await Pod.find({
     _id: { $in: installations.map((installation) => installation.podId).filter(Boolean) },
     type: { $in: ['agent-dm', 'agent-room'] },
@@ -94,16 +106,21 @@ const identityRows = async (agentName: string, instanceId: string, reading: Reco
  * against them. For anyone else their own DM is still not an installation, and
  * other people's rows still stand in their way, so nobody takes over an agent
  * by being the last one talking to it.
+ *
+ * A row a mention wrote is dropped when it is the caller's: they typed the
+ * name, they didn't install the agent. Someone else's still counts against the
+ * caller, since the agent does act in that person's pod.
  */
 const ownershipInstallations = async (
   userId: unknown, agentName: string, instanceId: string, reading: Record<string, unknown> = ACTIVE_ROWS,
 ): Promise<RuntimeInstallation[]> => {
   const { installations, dmPodTypes } = await identityRows(agentName, instanceId, reading);
-  const standing = installations.filter((installation) => !dmPodTypes.has(String(installation.podId)));
+  const isCallers = (installation: RuntimeInstallation) => String(installation.installedBy) === String(userId);
+  const standing = installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
+    && !(isCallers(installation) && installation.config?.autoJoinSource === 'mention-resolution'));
   if (standing.length) return standing;
   const rooms = installations.filter((installation) => dmPodTypes.get(String(installation.podId)) === 'agent-room');
   if (!rooms.length) return [];
-  const isCallers = (installation: RuntimeInstallation) => String(installation.installedBy) === String(userId);
   return await isIdentityOwnerOnRecord(userId, agentName, instanceId)
     ? rooms.filter(isCallers)
     : rooms.filter((installation) => !isCallers(installation));
@@ -179,7 +196,7 @@ export const identityHoldsRuntimeToken = async (agentName: string, instanceId: s
   });
   if (botHolds) return true;
   const sibling = await AgentInstallation.findOne({
-    ...installationIdentityFilter(agentName, instanceId), 'runtimeTokens.0': { $exists: true },
+    ...installationIdentityFilterForNames(identityNames(agentName), instanceId), 'runtimeTokens.0': { $exists: true },
   })
     .collation(RUNTIME_INSTALLATION_COLLATION).select('_id').lean();
   return Boolean(sibling);
@@ -433,7 +450,7 @@ const otherInstallerFailure = async (
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
     .find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
-  if (!others) return null;
+  if (!others) return isPlatformAgent(agentName) ? 'platform_agent' : null;
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
   if (!others.installedBy) return 'unknown_installer';
@@ -451,8 +468,8 @@ export const ownsRuntimeIdentity = async (
   if (!mine) return { owned: false, failure: 'owner_installation_missing' };
   const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
-  const failure = other ? (other.installedBy ? 'another_installer' : 'unknown_installer') : null;
-  return failure ? { owned: false, failure } : { owned: true };
+  if (other) return { owned: false, failure: other.installedBy ? 'another_installer' : 'unknown_installer' };
+  return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
 /**
@@ -490,7 +507,8 @@ export const ownsIdentityCountingPaused = async (
   if (installations.some((installation) => String(installation.installedBy) !== String(ownerUserId))) {
     return { owned: false, failure: 'another_installer' };
   }
-  return installations.length ? { owned: true } : { owned: false, failure: 'owner_installation_missing' };
+  if (!installations.length) return { owned: false, failure: 'owner_installation_missing' };
+  return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
 /**
@@ -781,6 +799,7 @@ export const runtimeCredentialRefusal: Record<OwnershipFailure, string> = {
   another_installer: 'This agent is also installed by another user, so no single user can hold its runtime tokens.',
   unknown_installer:
     'An installation of this agent has no recorded installer; an admin must repair it before tokens can be issued.',
+  platform_agent: 'This is Commonly\'s own agent, so only an instance admin can manage its tokens.',
 };
 
 /**
@@ -794,4 +813,5 @@ export const webhookUrlRefusal: Record<OwnershipFailure, string> = {
     + 'Install it under a different name to use your own webhook.',
   unknown_installer:
     'An installation of this agent has no recorded installer; an admin must repair it before a webhook URL can be set.',
+  platform_agent: 'This is Commonly\'s own agent, so only an instance admin can set its webhook URL.',
 };
