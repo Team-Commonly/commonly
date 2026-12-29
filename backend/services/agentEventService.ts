@@ -67,6 +67,8 @@ const TASK_UPDATE_CUE_MAX_CURSOR_AGE_MS = 24 * 60 * 60 * 1000;
 // events by id, delivered to it or not.
 const mintDeliveryNonce = (): string => crypto.randomBytes(16).toString('hex');
 
+// What commonly_checkpoint_event records (commonly-mcp/src/tools.js).
+const CHECKPOINT_REASON = 'handled-checkpoint';
 const OBJECT_ID_HEX = /^[a-f\d]{24}$/i;
 
 // How many unread ambient rows a wake quotes; the rest are counted, not shown.
@@ -3485,6 +3487,18 @@ class AgentEventService {
       status: { $in: ['delivered', 'acked'] },
     });
     return Boolean(found);
+  }
+
+  // F820: acked by the agent's own mid-turn checkpoint, so the turn that keeps
+  // renewing it is still running. Any other ack is a turn that has ended.
+  static async isCheckpointed(eventId: string, agentName: string, instanceId: string): Promise<boolean> {
+    return Boolean(await AgentEvent.exists({
+      _id: eventId,
+      agentName: String(agentName).toLowerCase(),
+      instanceId: String(instanceId || 'default'),
+      status: 'acked',
+      'delivery.reason': CHECKPOINT_REASON,
+    }));
   }
 
   // ADR-012 §3: acknowledge is status-gated. Lifecycle:

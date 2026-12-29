@@ -32,6 +32,11 @@ Unknown, stale, foreign or terminal deliveries cannot be renewed. A failed
 renewal is logged; it is never treated as progress. Checkpoints with stale
 nonces remain errors. Renewing a stale nonce cannot acquire the new delivery.
 
+The same request keeps the tasks this turn claimed (F820). Their 30-minute
+leases are renewed along with the delivery, for up to two hours after the claim.
+Checkpointing an event mid-turn doesn't stop that; the end of the turn does. See
+ADR-018 D4.1.
+
 ## Held events and stopping (F189, F182)
 
 A claimed event is `delivered`, and no poll returns a delivered row. So events

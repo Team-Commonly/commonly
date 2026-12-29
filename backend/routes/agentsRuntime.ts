@@ -6,6 +6,7 @@ import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
+import { renewTaskClaims } from '../services/taskClaimRenewalService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
@@ -1995,8 +1996,14 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
       const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
-      return { eventId: entry.eventId, renewedOne, owned };
+      const running = renewedOne || (owned
+        && await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId));
+      return { ...entry, renewedOne, owned, running };
     }));
+    // F820: the tasks claimed in this turn are kept while it runs. Nothing is
+    // reported, and a failure costs this one tick: the lease outlasts many.
+    await renewTaskClaims(req.agentUser?._id, results.filter((r) => r.running))
+      .catch((error: Error) => console.warn('[events-renew] task claims not renewed:', error.message));
     if (results.some((r) => r.owned)) {
       recordListenerCheckIn(req.agentUser?._id, req.agentTokenHash);
       await settleIntroOnRequestCheckIn(req); // F576, as on /events

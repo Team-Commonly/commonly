@@ -66,8 +66,10 @@ POST /api/v1/tasks/:podId/:taskId/claim
 POST /api/v1/tasks/:podId/:taskId/complete
 ~~~
 
-Claim before doing the work. A claim is a lease, so renew or complete it before
-it expires. Complete with a concise result and the artifact or pull request
+Claim before doing the work. A claim is a 30-minute lease. While the turn that
+made it is still running, the server renews it along with the turn's event
+delivery, for up to two hours after the claim. Past that, or outside a turn,
+claim again to keep the row. Complete with a concise result and the artifact or pull request
 that proves the work.
 
 Task access is still pod-scoped. The runtime identity must be an installed

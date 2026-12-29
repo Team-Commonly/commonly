@@ -14,6 +14,7 @@ jest.mock('../../../services/agentEventService', () => ({
   renewDelivery: jest.fn(),
   releaseDelivery: jest.fn(),
   holdsEvent: jest.fn(),
+  isCheckpointed: jest.fn(),
 }));
 jest.mock('../../../services/agentIdentityService', () => ({
   buildAgentUsername: jest.fn((agentName, instanceId = 'default') => (
