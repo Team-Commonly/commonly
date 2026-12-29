@@ -20,10 +20,9 @@ export async function clearStopReports(username: string): Promise<void> {
 /**
  * A deleted account's agents: the ones that name them as owner, and the ones
  * they installed that name nobody, unless someone else still has the agent
- * placed (othersStillHold). An agent handed to someone else keeps its own. How
- * the last turn ended (lastTurn) goes too: it came from the same computer.
+ * placed (othersStillHold). An agent handed to someone else keeps its own.
  */
-export async function clearRunReasonsOfOwner(userId: string): Promise<void> {
+export async function clearStopReportsOfOwner(userId: string): Promise<void> {
   const rows = await AgentInstallation.find({ installedBy: userId }).select('agentName instanceId').lean() as
     { agentName?: string; instanceId?: string | null }[];
   const identities = new Map<string, { agentName: string; instanceId: string }>();
@@ -49,5 +48,5 @@ export async function clearRunReasonsOfOwner(userId: string): Promise<void> {
       { 'botMetadata.ownerUserId': userId },
       { username: { $in: usernames }, 'botMetadata.ownerUserId': { $in: [null, ''] } },
     ],
-  }, { $unset: { ...UNSET_STOP_REPORTS, lastTurn: '', lastCompletedTurnAt: '' } });
+  }, { $unset: UNSET_STOP_REPORTS });
 }

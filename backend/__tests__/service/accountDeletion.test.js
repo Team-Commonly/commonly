@@ -171,7 +171,6 @@ describe('Self-serve account deletion', () => {
         'botMetadata.agentName': name,
         'botMetadata.listenBlocked': { reason: 'node-too-old', harness: null, at: new Date() },
         'botMetadata.harnessMissing': { harness: 'claude', at: new Date() },
-        lastTurn: { harness: 'claude', version: null, outcome: 'failed', reason: null, at: new Date() },
         ...fields,
       } });
       return row._id;
@@ -180,8 +179,8 @@ describe('Self-serve account deletion', () => {
       agentName, instanceId: 'default', podId: new (require('mongoose').Types.ObjectId)(), installedBy, version: '1.0.0', status: 'active',
     });
     const reasons = async (id) => {
-      const row = await User.findById(id).select('+lastTurn').lean();
-      return [row.botMetadata.listenBlocked, row.botMetadata.harnessMissing, row.lastTurn].filter(Boolean).length;
+      const row = await User.findById(id).lean();
+      return [row.botMetadata.listenBlocked, row.botMetadata.harnessMissing].filter(Boolean).length;
     };
     const owned = await agent('stop-owned', { 'botMetadata.ownerUserId': String(user._id) });
     const installed = await agent('stop-installed', {});
@@ -196,8 +195,8 @@ describe('Self-serve account deletion', () => {
     await deletion(app, issueSessionToken(user)).expect(204);
     expect(await reasons(owned)).toBe(0);
     expect(await reasons(installed)).toBe(0);
-    expect(await reasons(handedOver)).toBe(3);
-    expect(await reasons(shared)).toBe(3);
+    expect(await reasons(handedOver)).toBe(2);
+    expect(await reasons(shared)).toBe(2);
 
     const admin = await makeUser({ role: 'admin' });
     await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
