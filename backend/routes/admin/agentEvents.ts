@@ -3,6 +3,7 @@ const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const { heartbeatIntervalMinutes } = require('../../services/configMinutes');
 
 const router = express.Router();
 
@@ -167,10 +168,7 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
     const installationHeartbeatStatus = installations.map((installation: any) => {
       const key = `${installation.agentName}:${installation.instanceId || 'default'}:${installation.podId}`;
       const last = lastHeartbeatMap.get(key) as any;
-      const everyMinutesRaw = Number(installation?.config?.heartbeat?.everyMinutes);
-      const everyMinutes = Number.isFinite(everyMinutesRaw) && everyMinutesRaw > 0
-        ? Math.min(1440, Math.max(1, Math.trunc(everyMinutesRaw)))
-        : 60;
+      const everyMinutes = heartbeatIntervalMinutes(installation?.config?.heartbeat?.everyMinutes);
       return {
         agentName: installation.agentName,
         instanceId: installation.instanceId || 'default',

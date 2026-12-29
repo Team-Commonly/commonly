@@ -29,6 +29,8 @@
  *   stored value is fine, and leaving it out keeps it (keepingJoinSource).
  */
 
+import { invalidMinutes } from './configMinutes';
+
 export const KERNEL_RUN_RUNTIME_TYPES: ReadonlySet<string> = new Set(['native', 'hosted']);
 
 const KERNEL_OWNED_CONFIG_KEYS: readonly string[] = ['hosted', 'schedule'];
@@ -130,6 +132,9 @@ export const configWriteRefusal = ({
       code: 'invalid_config', status: 400, error: 'config.runtime.adapter must be a string.', fields: ['config.runtime.adapter'],
     };
   }
+
+  const badMinutes = invalidMinutes(body);
+  if (badMinutes) return { code: 'invalid_config', status: 400, ...badMinutes };
 
   const sentAutonomy = asObject(body.autonomy);
   const sentSources = [
