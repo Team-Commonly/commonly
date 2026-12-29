@@ -50,8 +50,9 @@ export async function checkTestCommand(task, image, work) {
 
 // Which tests the reference passes every time. gradeOnce(name) grades it once.
 // `look` says why a person has to look, or is null. A test that never ran may
-// have hung and taken others with it, and then a script can't tell which.
-export async function findSteadyTests(gradeOnce, note = () => {}) {
+// have hung and taken others with it, and then a script can't tell which. until
+// is the time by which the last grading has to be over.
+export async function findSteadyTests(gradeOnce, note = () => {}, until = Infinity) {
   const leftOut = [];
   let slowest = 0;
   let total = 0;
@@ -59,6 +60,7 @@ export async function findSteadyTests(gradeOnce, note = () => {}) {
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
     const failedNow = new Map();
     for (let n = 1; n <= REFERENCE_RUNS; n += 1) {
+      if (Date.now() + slowest * 1500 > until) return found(`out of time before grading ${n} of round ${round}`);
       const grading = await gradeOnce(`reference-${round}-${n}`);
       const failed = failingIn(grading, leftOut.map(({ id }) => id));
       const neverRan = grading.tests.filter((t) => !t.ran && failed.includes(t.id)).map((t) => t.id);
@@ -76,7 +78,8 @@ export async function findSteadyTests(gradeOnce, note = () => {}) {
 }
 
 // `grading` is what graders of this task's runs have to know.
-export async function verifyTask(task, work, { log = () => {} } = {}) {
+export async function verifyTask(task, work, { log = () => {}, minutes = Infinity } = {}) {
+  const until = Date.now() + minutes * 60_000;
   const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
   const image = await prepareImage(task);
   const grader = makeGrader(task, upstream, work);
@@ -85,7 +88,7 @@ export async function verifyTask(task, work, { log = () => {} } = {}) {
   const testCommand = await checkTestCommand(task, image, work);
   log(`test_cmd on the base: ${JSON.stringify(testCommand)}`);
   const patch = await grader.reference();
-  const steady = await findSteadyTests((name) => grader.gradeOnce(patch, name), log);
+  const steady = await findSteadyTests((name) => grader.gradeOnce(patch, name), log, until);
   const leftOut = steady.left_out.map(({ id }) => id);
   const empty = await grader.gradeOnce('', 'empty');
   // A grader that broke proves nothing.

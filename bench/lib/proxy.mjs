@@ -4,8 +4,10 @@
 //
 // Based on the proxy in MAC Bench (Apache-2.0, see NOTICE.md). What we changed:
 //   - a missing count stays unknown and its cost becomes a range, not zero;
-//   - the cap can't be overshot. Before a call goes out, the most it can cost
-//     is set aside, and a call that might pass the cap is refused;
+//   - a run is stopped by what it spent, not by what a call might cost. Once
+//     the cap is reached, no call goes out any more. What was under way by then
+//     can add the price of one more call at the very most (mostARunCanCost),
+//     because a call that could go further waits until others are done;
 //   - a reply is read to its end even after the agent hung up, so stopping an
 //     agent doesn't lose its counts.
 import { randomBytes } from 'node:crypto';
@@ -38,6 +40,10 @@ function problemWith(provider, body, price) {
   return null;
 }
 
+// The most that one call can cost, with everything the model can take in and give.
+const DEAREST_CALL_USD = Math.max(...Object.values(PRICES.models).map((price) => costOf(price, readUsage(price.provider, null), { input: price.context, output: price.max_output }).usd_max));
+export const mostARunCanCost = (capUsd) => capUsd + DEAREST_CALL_USD;
+
 const readAll = async (stream) => {
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
@@ -55,7 +61,8 @@ export async function openProxy({ host, agents, keys, capUsd, logFile, services 
   const pending = new Set();
   let spentMax = 0;
   let setAside = 0;
-  let capReached = false;
+  const waiting = [];
+  const capReached = () => spentMax >= capUsd;
 
   const record = (call) => {
     calls.push(call);
@@ -141,10 +148,8 @@ export async function openProxy({ host, agents, keys, capUsd, logFile, services 
     // A token is at least one byte, so the body can't hold more tokens than bytes.
     const most = { input: Math.min(raw.length, price.context), output: Math.min(body.max_tokens ?? body.max_output_tokens ?? Infinity, price.max_output) };
     const worst = route.free ? 0 : costOf(price, readUsage(route.provider, null), most).usd_max;
-    if (spentMax + setAside + worst > capUsd) {
-      capReached = true;
-      return refuse(response, call, 400, `the run's cap of $${capUsd} could be passed by this call`);
-    }
+    while (!capReached() && spentMax + setAside + worst > mostARunCanCost(capUsd)) await new Promise((goOn) => { waiting.push(goOn); });
+    if (capReached()) return refuse(response, call, 400, `the run has reached its cap of $${capUsd}`);
     setAside += worst;
     const reply = await relay({ ...route, search, request, response, raw });
     setAside -= worst;
@@ -153,6 +158,7 @@ export async function openProxy({ host, agents, keys, capUsd, logFile, services 
     const free = route.free || reply.status >= 400;
     const cost = free ? { usd: 0, usd_max: 0 } : costOf(price, reply.counts, most);
     record({ ...call, status: reply.status, ms: Date.now() - started, counts: free ? NOTHING : reply.counts, ...cost, ...(!reply.finished && { broke_off: reply.lost ?? 'the reply stopped before its end' }), ...(reply.error && { error: reply.error }) });
+    for (const goOn of waiting.splice(0)) goOn();
     return undefined;
   }
 
@@ -171,7 +177,7 @@ export async function openProxy({ host, agents, keys, capUsd, logFile, services 
   return {
     url: `http://${host}:${server.address().port}`,
     keyFor: (name) => [...names].find(([, agent]) => agent === name)[0],
-    capReached: () => capReached,
+    capReached,
     // What one agent used: its counts, its cost as a range, and its failed calls.
     usageOf(name) {
       const mine = calls.filter((call) => call.agent === name && !call.refused);

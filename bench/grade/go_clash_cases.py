@@ -20,7 +20,7 @@ package = lambda path: re.search(r"^package (\w+)", path.read_text(), re.M).grou
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=app, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=app, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def find():
@@ -52,10 +52,12 @@ CASES = {
 }
 patches = {}
 for case, files in CASES.items():
+    # Git takes a file for changed when the image was built after its index was
+    # written, and then it refuses to apply anything. This also undoes the last case.
+    git("reset", "-q", "--hard", base)
     git("apply", "--index", "--whitespace=nowarn", "/logs/artifacts/model.patch")
     for path, text in files.items():
         path.write_text(text)
         git("add", str(path))
     patches[case] = git("diff", "--cached", "--binary", "--no-renames", base)
-    git("reset", "-q", "--hard", base)
 print(json.dumps(patches))

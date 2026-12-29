@@ -167,6 +167,10 @@ export async function setUp({ network, seats, requests, work }) {
       version: await version(),
       mounts: [`${MCP_DIR}:/bench/commonly-mcp:ro`],
       messages: () => said.read((query) => call('GET', `/api/messages/${pod._id}?${query}`, null, people[0])),
+      async openClaims() {
+        const { tasks } = await call('GET', `/api/v1/tasks/${pod._id}`, null, people[0]);
+        return tasks.filter((task) => task.claimedAt && !task.completedAt).map((task) => ({ task: task.taskId, by: task.claimedBy, claimed_at: task.claimedAt }));
+      },
       close,
     };
   } catch (error) {

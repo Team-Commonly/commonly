@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { proveCounted, readGradings, readResults, sealFolder, takeSecret } from '../lib/batch.mjs';
 import { packTasks, unpackTasks } from '../lib/bundle.mjs';
 import { findRun } from '../lib/plan.mjs';
@@ -82,4 +84,34 @@ test('a check that breaks tells the public log only the number', async () => {
   const lines = [];
   assert.equal(await proveCounted(2, temp(), { log: (line) => lines.push(line) }), false);
   assert.deepEqual(lines, ['task 2: NOT proved, 0 tests left out']);
+});
+
+test('a file nobody may read does not keep the result from being sealed', { skip: process.getuid() === 0 }, () => {
+  const { publicKey, privateKey } = makeKeys();
+  const folder = temp();
+  mkdirSync(join(folder, 'work'));
+  writeFileSync(join(folder, 'work', 'verify.json'), JSON.stringify({ task: 'one', checked_at: 'now', ok: true }));
+  writeFileSync(join(folder, 'work', 'locked'), 'x', { mode: 0 });
+  const { CI } = process.env;
+  delete process.env.CI;
+  try {
+    assert.equal(sealFolder(folder, 'task-7', publicKey), false);
+    chmodSync(join(folder, 'work', 'locked'), 0o600);
+    assert.equal(sealFolder(folder, 'task-7', publicKey), true);
+  } finally {
+    if (CI) process.env.CI = CI;
+  }
+  // Both parts lie side by side now, and the check is read once.
+  assert.deepEqual(readGradings(folder, privateKey).map((found) => found.task), ['one']);
+});
+
+test('a command that holds the packed tasks never says why it stopped', () => {
+  const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli.mjs');
+  const secret = Buffer.from('{"tasks": the private list').toString('base64');
+  for (const args of [['prove', '1', temp()], ['plan', '1', ''], ['live', '1-001', temp()]]) {
+    const { status, stdout, stderr } = spawnSync('node', [cli, ...args], { encoding: 'utf8', env: { ...process.env, BENCH_TASKS: secret } });
+    assert.equal(status, 1, args[0]);
+    assert.match(stdout, new RegExp(`^${args[0]} stopped: \\w+\n$`));
+    assert.equal(stderr, '');
+  }
 });

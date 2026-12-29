@@ -4,7 +4,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { openProxy } from '../lib/proxy.mjs';
+import { mostARunCanCost, openProxy } from '../lib/proxy.mjs';
 
 const event = (data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
 const START = event({ type: 'message_start', message: { usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
@@ -94,28 +94,30 @@ test('an agent that hangs up is still counted to the end', async (t) => {
   assert.equal(proxy.usageOf('owner-1').tokens.output.total, 50);
 });
 
-test('a call that could pass the cap is refused before it is sent, for every agent', async (t) => {
-  const { proxy, post, seen } = await open(t, [stream(START, END)], { capUsd: 0.0215 });
-  // At most 1000 tokens of output ($0.02) and a few hundred bytes of input.
-  assert.equal((await post('/anthropic/v1/messages', ASK)).status, 200);
-  assert.equal(proxy.capReached(), false);
-  const refused = await post('/anthropic/v1/messages', { ...ASK, max_tokens: 1100 }, { agent: 'owner-2' });
-  assert.equal(refused.status, 400);
-  assert.match((await refused.json()).error.message, /cap of \$0\.0215/);
+test('once a run has spent its cap, no call goes out for any agent', async (t) => {
+  const { proxy, post, seen } = await open(t, [stream(START, END), stream(START, END)], { capUsd: 0.002 });
+  // Each costs $0.0014, and the second one may go out because the cap isn't reached.
+  for (const agent of ['owner-1', 'owner-2']) assert.equal((await (await post('/anthropic/v1/messages', ASK, { agent })).text()).length, START.length + END.length);
   assert.equal(proxy.capReached(), true);
-  assert.equal(seen.length, 1);
-  assert.equal(proxy.usageOf('owner-2').usd_max, 0);
+  const refused = await post('/anthropic/v1/messages', ASK);
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json()).error.message, /cap of \$0\.002/);
+  assert.equal(seen.length, 2);
+  assert.ok(proxy.usageOf('owner-1').usd_max <= mostARunCanCost(0.002));
 });
 
-test('calls under way count at their worst until they end', async (t) => {
+test('calls that together could cost far more than the cap wait for each other', async (t) => {
   let release;
   const held = new Promise((done) => { release = done; });
-  const { post, seen } = await open(t, [async (response) => { await held; stream(START, END)(response); }], { capUsd: 0.03 });
-  const first = post('/anthropic/v1/messages', ASK);
-  while (seen.length === 0) await new Promise((done) => { setTimeout(done, 5); });
-  assert.equal((await post('/anthropic/v1/messages', ASK, { agent: 'owner-2' })).status, 400);
+  const answer = async (response) => { await held; stream(START, END)(response); };
+  const { post, seen } = await open(t, Array(8).fill(answer), { capUsd: 1 });
+  // One of these can cost $2.56, and all that are out at once at most $1 plus the dearest call.
+  const calls = Array.from({ length: 8 }, () => post('/anthropic/v1/messages', { ...ASK, max_tokens: 128_000 }));
+  while (seen.length < 5) await new Promise((done) => { setTimeout(done, 5); });
+  await new Promise((done) => { setTimeout(done, 50); });
+  assert.equal(seen.length, Math.floor(mostARunCanCost(1) / 2.57));
   release();
-  assert.equal((await first).status, 200);
+  for (const call of calls) assert.equal((await call).status, 200);
 });
 
 test('what the service turns down costs nothing, and its answer is passed on', async (t) => {

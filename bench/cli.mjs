@@ -17,6 +17,7 @@
 //   gradings <private key> <folder> <out.json>          what all checked tasks taught us, for pack
 //   collect  <workflow run> <folder>                    download a batch's sealed files
 //   open     <private key> <sealed file> <folder>       unpack one of them
+//   stuck    <private key> <folder>                     pilot runs that took all their time, and what each was waiting for
 //   results  <private key> <packed tasks> <folder> <out.csv>  one line per run, for the analysis
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -25,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { liveAgents } from './agents/live.mjs';
 import { scriptedAgents } from './agents/scripted.mjs';
 import { openStandIn, withHalves } from './agents/stand-in.mjs';
-import { openSealed, proveCounted, readGradings, readResults, runLive, takeSecret } from './lib/batch.mjs';
+import { openSealed, proveCounted, readGradings, readResults, readStuck, runLive, takeSecret } from './lib/batch.mjs';
 import { makeDir } from './lib/box.mjs';
 import { packTasks, unpackTasks } from './lib/bundle.mjs';
 import { packKit, unpackKit } from './lib/kit.mjs';
@@ -53,6 +54,7 @@ async function withoutModel([file, arm, setting, n, folder], makeAgents) {
   const record = await oneRun({ task, run: { arm, setting, n: Number(n) }, work: resolve(folder), makeAgents, limitMin: 60, askAfterMs: 2000, log });
   log(`RECORD ${JSON.stringify(record)}`);
   if (record.result?.pass !== true) process.exitCode = 1;
+  return record;
 }
 
 async function openRehearsal(folder) {
@@ -91,7 +93,10 @@ const commands = {
   async rehearse(file, arm, setting, n, folder) {
     const standIn = await openRehearsal(folder);
     try {
-      await withoutModel([file, arm, setting, n, folder], standIn.agents);
+      const record = await withoutModel([file, arm, setting, n, folder], standIn.agents);
+      // The real tools ran, so their transcripts must be there and readable.
+      const unread = record.at_the_end?.agents.filter((agent) => !agent.last_tool_call?.returned_at || !agent.last_model_call).map((agent) => agent.name);
+      if (unread?.length !== 0) throw new Error(`no tool call or model call was found for ${unread ?? 'any agent'}`);
     } finally {
       standIn.close();
     }
@@ -124,10 +129,6 @@ const commands = {
     const standIn = process.env.BENCH_REHEARSAL === 'true' ? await openRehearsal(at) : null;
     try {
       if (!await runLive(run, at, { log, standIn })) process.exitCode = 1;
-    } catch (error) {
-      // The reason may name the task or the arm, and this log is public.
-      log(`${run} could not be run: ${error.name}`);
-      process.exitCode = 1;
     } finally {
       standIn?.close();
     }
@@ -157,6 +158,10 @@ const commands = {
     writeFileSync(join(into, `batch-${id}.json`), JSON.stringify(jobs));
   },
 
+  stuck(keyFile, folder) {
+    for (const run of readStuck(resolve(folder), readFileSync(keyFile, 'utf8'))) log(JSON.stringify(run));
+  },
+
   results(keyFile, packed, folder, out) {
     const rows = readResults(resolve(folder), readFileSync(keyFile, 'utf8'), unpackTasks(readFileSync(packed, 'utf8')));
     writeFileSync(out, toCsv(rows), { mode: 0o600 });
@@ -172,5 +177,14 @@ if (!command || args.length !== wanted) {
   const [, ...lines] = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
   process.stderr.write(`${lines.slice(0, lines.findIndex((line) => !line.startsWith('//'))).map((line) => line.slice(3)).join('\n')}\n`);
   process.exit(2);
+}
+
+// These hold the packed tasks, and their log is public. An error can name a
+// task, a hidden test or an arm, or quote the secret itself, so only what kind
+// of error it was gets out.
+if (['plan', 'live', 'prove'].includes(name)) {
+  const quiet = (error) => { log(`${name} stopped: ${error.constructor.name}`); process.exit(1); };
+  process.on('uncaughtException', quiet);
+  process.on('unhandledRejection', quiet);
 }
 await command(...args);

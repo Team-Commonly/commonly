@@ -83,4 +83,5 @@ function land() {
   return record({ result: 'error', why: 'push', detail: pushed.err });
 }
 
+record({ result: 'started' });
 land();

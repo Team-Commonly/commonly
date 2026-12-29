@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       # The team's own checks share the runner pool.
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         number: ${{ fromJSON(needs.numbers.outputs.numbers) }}
     steps:

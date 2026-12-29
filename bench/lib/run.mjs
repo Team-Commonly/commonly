@@ -13,6 +13,7 @@ import { whyLost } from './lost.mjs';
 import { REPLY_AFTER_MS, watchMailboxes } from './owner.mjs';
 import { promptFor, restartPrompt } from './prompt.mjs';
 import { workInTurn, workTogether } from './schedule.mjs';
+import { whatWasOpen } from './stuck.mjs';
 import { toolsFor } from './task.mjs';
 
 // Every record says in plain words what its setting was.
@@ -132,18 +133,22 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
     const readNotes = async () => {
       if (!arm.notes || !(await remote.tips()).notes) return [];
       // Each line reads "- <time> <name>: <text>".
-      return (await remote.notes()).split('\n').filter(Boolean).map((line) => ({ from: line.split(' ')[2]?.replace(/:$/, ''), text: line }));
+      return (await remote.notes()).split('\n').filter(Boolean).map((line) => ({ at: line.split(' ')[1], from: line.split(' ')[2]?.replace(/:$/, ''), text: line }));
     };
     // A layer that breaks during a run is that arm's own fault. The run goes on
     // without it and is scored like any other.
     const layerFaults = [];
-    let lastHeard = [];
-    const readLayer = async () => {
+    const askLayer = async (question, otherwise) => {
       try {
-        lastHeard = await layer.messages(seats[0].box);
+        return await question();
       } catch (error) {
         layerFaults.push({ at: now(), error: error.message });
+        return otherwise;
       }
+    };
+    let lastHeard = [];
+    const readLayer = async () => {
+      lastHeard = await askLayer(() => layer.messages(seats[0].box), lastHeard);
       return lastHeard;
     };
     // Everything the agents have told each other so far, by where they said it.
@@ -203,6 +208,10 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
     const timedOut = outOfTime();
     const push = await remote.lastPush();
     writeFileSync(join(work, 'change.patch'), await remote.change());
+    const talk = await readTalk();
+    writeFileSync(join(work, 'talk.json'), JSON.stringify(talk, null, 2));
+    // Null means that nobody knows, an empty list that nothing was open.
+    const claims = layer?.openClaims ? await askLayer(layer.openClaims, null) : [];
     // Stops whatever is still running in there. What the tools wrote belongs to
     // root, and the runner has to read it. The last counts come in after that.
     for (const seat of seats) await seat.box.exec('chmod -R a+rwX "/bench/$BENCH_AGENT"');
@@ -241,6 +250,7 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
         turns: s.turns,
       })),
       questions: owner.asked,
+      at_the_end: whatWasOpen({ work, agents: seats, talk, claims }),
     };
   } finally {
     for (const thing of opened.reverse()) await thing.close();

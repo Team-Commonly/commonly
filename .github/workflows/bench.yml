@@ -12,6 +12,7 @@ on:
     branches: [ bench-runner ]
     paths:
       - 'bench/**'
+      - '!bench/counted.json'
       - '.github/workflows/bench.yml'
   workflow_dispatch:
 
@@ -20,7 +21,7 @@ permissions:
 
 concurrency:
   group: bench-arms-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   unit:
@@ -60,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       # The team's own checks share the runner pool.
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         how: [ scripted, rehearse ]
         run:

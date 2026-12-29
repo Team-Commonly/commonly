@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mayStart, spendArtifact } from '../lib/budget.mjs';
 import { findRun, orderOf, pickRuns, planStep, STEP_NAMES } from '../lib/plan.mjs';
 import { rowOf, toCsv } from '../lib/rows.mjs';
 import { makeKeys, seal, unseal } from '../lib/seal.mjs';
@@ -86,13 +85,4 @@ test('what is sealed opens with the private key only, and not after a change', (
   assert.throws(() => unseal(makeKeys().privateKey, sealed));
   sealed[sealed.length - 1] ^= 1;
   assert.throws(() => unseal(mine.privateKey, sealed));
-});
-
-test('a batch counts finished runs at their dollars and everything else at the full cap', () => {
-  const batch = { run: 'd', runCapUsd: 10, jobs: ['a', 'b', 'c', 'd', 'e'].map((run) => ({ run, started: run !== 'e' })), artifacts: [spendArtifact('a', 1.234), 'run-a'] };
-  // a spent 1.24, b, c and d can each still spend 10, and e hasn't started.
-  assert.deepEqual(mayStart({ ...batch, batchCapUsd: 31.24 }), { ok: true, usd: 31.24 });
-  assert.equal(mayStart({ ...batch, batchCapUsd: 31.23 }).ok, false);
-  // A job may not see itself in GitHub's list yet.
-  assert.equal(mayStart({ ...batch, jobs: [], artifacts: [], batchCapUsd: 9.99 }).ok, false);
 });
