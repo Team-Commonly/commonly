@@ -94,6 +94,9 @@ answer can change, the code that changes it asks again, through
 
 A new way to take someone out of a pod, or to change an agent's owner, needs
 the matching call. Both leave the room when the check fails, and neither throws.
+When the direct chats can't be found, `recheckDirectChatViewers` tries again over
+the next minutes. `joinPod` asks a second time once the socket is in the room, so
+a change that lands while it is joining isn't missed.
 
 ## Who may open a direct chat
 

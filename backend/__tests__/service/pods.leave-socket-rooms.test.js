@@ -21,7 +21,8 @@ const podInvitesRoutes = require('../../routes/podInvites');
 const podRoutes = require('../../routes/pods');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const DMServiceModule = require('../../services/dmService');
-const { recheckDirectChatViewers, sessionSocketRoom } = require('../../services/sessionSocketService');
+const { deletePodCascade } = require('../../services/podDeletionService');
+const { directChatRetry, recheckDirectChatViewers, sessionSocketRoom } = require('../../services/sessionSocketService');
 const {
   setupMongoDb,
   closeMongoDb,
@@ -257,6 +258,69 @@ describe('pod socket rooms after a membership change', () => {
     await recheckDirectChatViewers({ podIds: [agentDm._id] });
 
     expect(await usersIn(agentDm)).toEqual([]);
+  });
+
+  it('ends a direct chat\'s viewers when an agent is taken out of the chat itself', async () => {
+    await User.updateOne({ _id: agentA._id }, { 'botMetadata.ownerUserId': owner._id });
+    await Pod.updateOne({ _id: agentDm._id }, { createdBy: owner._id });
+    await connect(member);
+    await joinRooms(member, agentDm);
+
+    await request(app)
+      .delete(`/api/pods/${agentDm._id}/members/${agentB._id}`)
+      .set('Authorization', auth(owner))
+      .expect(200);
+
+    expect(await usersIn(agentDm)).toEqual([]);
+  });
+
+  it('ends a direct chat\'s viewers once the pod they shared is deleted, but not its owner\'s', async () => {
+    await User.updateOne({ _id: agentB._id }, { 'botMetadata.ownerUserId': owner._id });
+    await Promise.all([connect(owner), connect(member)]);
+    await joinRooms(owner, agentDm);
+    await joinRooms(member, agentDm);
+
+    await deletePodCascade(String(pod._id));
+
+    expect(await usersIn(agentDm)).toEqual([String(owner._id)]);
+  });
+
+  it('takes a former admin out of a pod that can\'t be read', async () => {
+    const second = await makeUser('second-admin', { role: 'admin' });
+    const closed = await Pod.create({ name: 'closed', type: 'team', createdBy: owner._id, members: [owner._id] });
+    await connect(admin);
+    await joinRooms(admin, closed);
+    const read = jest.spyOn(Pod, 'findById').mockImplementation(() => ({
+      select: () => ({ lean: () => Promise.reject(new Error('db down')) }),
+    }));
+    try {
+      await request(app).patch(`/api/admin/users/${admin._id}/role`)
+        .set('Authorization', auth(second)).send({ role: 'user' }).expect(200);
+    } finally {
+      read.mockRestore();
+    }
+    expect(await usersIn(closed)).toEqual([]);
+  });
+
+  it('tries again when the direct chats can\'t be found', async () => {
+    await connect(member);
+    await joinRooms(member, agentDm);
+    await Pod.updateOne({ _id: pod._id }, { $pull: { members: agentA._id } });
+    const delays = directChatRetry.delaysMs;
+    directChatRetry.delaysMs = [10];
+    const find = jest.spyOn(Pod, 'find').mockImplementationOnce(() => { throw new Error('db down'); });
+    try {
+      await recheckDirectChatViewers({ agentIds: [agentA._id] });
+      expect(await usersIn(agentDm)).toEqual([String(member._id)]);
+      for (let i = 0; i < 100 && (await usersIn(agentDm)).length; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+      }
+      expect(await usersIn(agentDm)).toEqual([]);
+    } finally {
+      find.mockRestore();
+      directChatRetry.delaysMs = delays;
+    }
   });
 
   it('leaves the room when the check itself fails', async () => {
