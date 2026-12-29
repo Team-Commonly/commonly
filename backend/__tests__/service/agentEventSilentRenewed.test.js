@@ -248,6 +248,8 @@ describe('an in-process turn', () => {
   test('loses the mark of a CLI that held the event before the agent moved in-process', async () => {
     const dispatch = jest.spyOn(AgentEventService, 'dispatchInProcess').mockImplementation(() => {});
     jest.spyOn(AgentEventService, 'runsTurnsHere').mockReturnValue(true);
+    jest.spyOn(AgentEventService, 'inProcessEventTargets')
+      .mockResolvedValue([{ agentName: 'wren', instanceId: 'default', podId }]);
     const row = await renewedThenSilent(10.1);
     expect(await AgentEventService.redispatchStuckInProcess(ago(10), 3)).toEqual({ redispatched: 1, acked: 0 });
     expect(dispatch).toHaveBeenCalledTimes(1);

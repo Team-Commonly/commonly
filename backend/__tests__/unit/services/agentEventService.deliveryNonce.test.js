@@ -717,6 +717,8 @@ describe('the sweep re-runs a stuck in-process event', () => {
     const settles = [];
     runAgent.mockImplementation(() => new Promise((resolve) => { settles.push(resolve); }));
     jest.spyOn(AgentInstallation, 'findOne').mockReturnValue({ lean: () => Promise.resolve(nativeInstall) });
+    jest.spyOn(AgentEventService, 'inProcessEventTargets')
+      .mockResolvedValue([{ agentName: AGENT, instanceId: INSTANCE, podId: POD_ID }]);
     const event = await AgentEventService.enqueue({
       agentName: AGENT, instanceId: INSTANCE, podId: POD_ID, type: 'chat.mention', payload: { text: 'hi' },
     });

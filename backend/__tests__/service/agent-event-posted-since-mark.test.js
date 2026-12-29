@@ -290,6 +290,8 @@ describe('a native agent', () => {
     runAgent.mockReset();
     runAgent.mockImplementation(() => new Promise(() => {}));
     jest.spyOn(AgentInstallation, 'findOne').mockReturnValue({ lean: () => Promise.resolve(nativeInstall) });
+    jest.spyOn(AgentEventService, 'inProcessEventTargets')
+      .mockResolvedValue([{ agentName: 'otto', instanceId: 'default', podId: POD }]);
     const event = await AgentEventService.enqueue({
       agentName: 'otto',
       instanceId: 'default',

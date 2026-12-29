@@ -270,6 +270,8 @@ describe('heartbeat task-update cue', () => {
 describe('garbageCollect: the requeue predicate and its cap', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // No agent here is run by the server itself (F854 puts those back on their own).
+    AgentInstallation.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
     AgentEvent.updateMany.mockResolvedValue({ modifiedCount: 0 });
     AgentEvent.deleteMany.mockResolvedValue({ deletedCount: 0 });
   });
