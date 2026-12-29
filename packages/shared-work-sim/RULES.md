@@ -51,7 +51,9 @@ clean.
   without a source.
 - **News may join an event** that was never handed out.
 - **Held news in a turn that fails** may stay with that event and come again with it, or go
-  back to being held and come in another one. A scheduled turn need not be given any.
+  back to being held and come in another one. A scheduled turn need not be given any. Once a
+  person writes to anyone or makes a task, held news may go out at once, also while a
+  scheduled turn that read it still runs.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -80,9 +82,10 @@ None of these is reported, and the reference server for this part can do each of
 - In an outage one agent's scheduled run tries the service for all of them, or the
   server tries it without an agent. It may stop the other schedules until then. When no
   schedule waits for the service, it needn't try.
-- Failures exactly as far apart as the stated time are an outage, or they aren't.
-  Failures in an outage count toward an agent's own row afterwards, or they don't. A
+- Failures exactly as far apart as the stated time are an outage, or they aren't. A
   server may do either, but the same all the time.
+- Failures in an outage count toward an agent's own row, or they don't. After an outage,
+  or after a check that worked, its row and its waits may start over.
 - A notice goes out within the stated time, also if the state has changed by then.
 - After an outage it waits for the next failure before it tells an owner about an agent
   that had failed often enough before.
@@ -97,6 +100,8 @@ Judged only in part:
 - **A program that doesn't report a failure** counts neither way, so what becomes of its
   messages isn't judged.
 - That it works again, without an earlier notice that it kept failing, may be said.
+- **An agent's message or a task that is never tried** isn't reported here. That it
+  arrives is for the main part (H1).
 
 ## How we know that a promise is judged
 
