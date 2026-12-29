@@ -1,10 +1,32 @@
 [
-  {
-    "name": "shakedown-four-a",
-    "args": "size --n 4 --quick 0 --repeats 1 --arms worktree,layerfs,shared"
-  },
-  {
-    "name": "shakedown-four-b",
-    "args": "size --n 4 --quick 0 --repeats 1 --arms worktree,clone,overlayfs"
-  }
+  {"name": "eight-layerfs-r1", "args": "size --n 8 --quick 0 --repeats 1 --arms worktree,layerfs"},
+  {"name": "four-a-r1", "args": "size --n 4 --quick 0 --repeats 1 --arms worktree,layerfs,shared"},
+  {"name": "four-b-r1", "args": "size --n 4 --quick 0 --repeats 1 --arms worktree,clone,overlayfs"},
+  {"name": "eight-shared-r1", "args": "size --n 8 --quick 0 --repeats 1 --arms worktree,shared"},
+  {"name": "eight-clone-r1", "args": "size --n 8 --quick 0 --repeats 1 --arms worktree,clone"},
+  {"name": "eight-overlayfs-r1", "args": "size --n 8 --quick 0 --repeats 1 --arms worktree,overlayfs"},
+  {"name": "eight-layerfs-r2", "args": "size --n 8 --quick 0 --repeats 2 --arms worktree,layerfs"},
+  {"name": "four-a-r2", "args": "size --n 4 --quick 0 --repeats 2 --arms worktree,layerfs,shared"},
+  {"name": "four-b-r2", "args": "size --n 4 --quick 0 --repeats 2 --arms worktree,clone,overlayfs"},
+  {"name": "eight-shared-r2", "args": "size --n 8 --quick 0 --repeats 2 --arms worktree,shared"},
+  {"name": "eight-clone-r2", "args": "size --n 8 --quick 0 --repeats 2 --arms worktree,clone"},
+  {"name": "eight-overlayfs-r2", "args": "size --n 8 --quick 0 --repeats 2 --arms worktree,overlayfs"},
+  {"name": "eight-layerfs-r3", "args": "size --n 8 --quick 0 --repeats 3 --arms worktree,layerfs"},
+  {"name": "four-a-r3", "args": "size --n 4 --quick 0 --repeats 3 --arms worktree,layerfs,shared"},
+  {"name": "four-b-r3", "args": "size --n 4 --quick 0 --repeats 3 --arms worktree,clone,overlayfs"},
+  {"name": "eight-shared-r3", "args": "size --n 8 --quick 0 --repeats 3 --arms worktree,shared"},
+  {"name": "eight-clone-r3", "args": "size --n 8 --quick 0 --repeats 3 --arms worktree,clone"},
+  {"name": "eight-overlayfs-r3", "args": "size --n 8 --quick 0 --repeats 3 --arms worktree,overlayfs"},
+  {"name": "eight-layerfs-r4", "args": "size --n 8 --quick 0 --repeats 4 --arms worktree,layerfs"},
+  {"name": "four-a-r4", "args": "size --n 4 --quick 0 --repeats 4 --arms worktree,layerfs,shared"},
+  {"name": "four-b-r4", "args": "size --n 4 --quick 0 --repeats 4 --arms worktree,clone,overlayfs"},
+  {"name": "eight-shared-r4", "args": "size --n 8 --quick 0 --repeats 4 --arms worktree,shared"},
+  {"name": "eight-clone-r4", "args": "size --n 8 --quick 0 --repeats 4 --arms worktree,clone"},
+  {"name": "eight-overlayfs-r4", "args": "size --n 8 --quick 0 --repeats 4 --arms worktree,overlayfs"},
+  {"name": "eight-layerfs-r5", "args": "size --n 8 --quick 0 --repeats 5 --arms worktree,layerfs"},
+  {"name": "four-a-r5", "args": "size --n 4 --quick 0 --repeats 5 --arms worktree,layerfs,shared"},
+  {"name": "four-b-r5", "args": "size --n 4 --quick 0 --repeats 5 --arms worktree,clone,overlayfs"},
+  {"name": "eight-shared-r5", "args": "size --n 8 --quick 0 --repeats 5 --arms worktree,shared"},
+  {"name": "eight-clone-r5", "args": "size --n 8 --quick 0 --repeats 5 --arms worktree,clone"},
+  {"name": "eight-overlayfs-r5", "args": "size --n 8 --quick 0 --repeats 5 --arms worktree,overlayfs"}
 ]

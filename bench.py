@@ -339,9 +339,11 @@ def watch_machine():
         time.sleep(10)
 
 
-# Four suites at once, one worker each, on every arm: the runner has four CPUs, and eight suites
-# with their default workers stopped the first trial machine. One workspace keeps the default workers.
-SUITES = threading.Semaphore(4)
+# Two suites at once, two workers each, on every arm: the runner has four CPUs and 16 GB. Four suites
+# with one worker each grew to about 4 GB apiece and stopped both trial machines in their first round,
+# one with LayerFS workspaces and one with clones; neither gave a timing. One workspace keeps the
+# default workers.
+SUITES = threading.Semaphore(2)
 
 
 def install_and_test(arm, ws, path):
@@ -354,7 +356,7 @@ def install_and_test(arm, ws, path):
     run(["npm", "ci", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"], cwd=cli, env=env)
     t1 = time.perf_counter()
     report = os.path.join(home, "jest.json")
-    workers = [] if A.n == 1 else ["--maxWorkers=1"]
+    workers = [] if A.n == 1 else ["--maxWorkers=2"]
     # Two suites load backend TypeScript and need backend's dependencies too; they are left out on every arm.
     with SUITES:
         started = time.perf_counter()
