@@ -965,9 +965,11 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
   const makes = (w) => w.add([4, 4], 'createTask', 'person', { after: null, to: null }, { ok: true, task: 't9', held: [] });
   const message = [{ handoffs: [{ message: 'm1', from: 'a0' }] }, (w) => {
     w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
+    w.board([0, 0], []);
   }];
   const task = [{ tasks: ['t1'], newTasks: ['t1'] }, (w) => {
     w.add([0, 0], 'createTask', 'a0', { after: null, to: 'a1' }, { ok: true, task: 't1', held: ['a1'] });
+    w.board([0, 0], [row('open')]);
   }];
   const done = [{ settled: [{ task: 't1', state: 'done' }] }, (w) => {
     claimed(w, 'a1');
