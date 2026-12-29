@@ -471,7 +471,8 @@ class ActivityService {
     if (!pod || !userId) return null;
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    if (!(await DMService.canViewPod(String(userId), pod, { opening: true }))) return null;
+    // Not an opening: only a member is shown anything here.
+    if (!(await DMService.canViewPod(String(userId), pod))) return null;
     if (!isListedPodMember(pod, String(userId))) return [];
     if (!options.messageIds.length) return [];
     // eslint-disable-next-line global-require

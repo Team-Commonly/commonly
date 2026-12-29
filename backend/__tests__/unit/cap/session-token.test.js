@@ -27,6 +27,7 @@ const { podHasOutsiderWritableGrant } = require('../../../services/nativeOutside
 // Models
 const User = require('../../../models/User');
 const Pod = require('../../../models/Pod');
+const AuditLog = require('../../../models/AuditLog');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 
 // Route under test
@@ -245,6 +246,22 @@ describe('POST /api/registry/admin/agents/claude-code/session-token', () => {
     const pod = await Pod.findById(testPod._id);
     const isMember = pod.members.some((m) => m.toString() === agentUser._id.toString());
     expect(isMember).toBe(true);
+  });
+
+  test('a key for a session somebody else brought is logged, and one for the admin\'s own is not', async () => {
+    const attach = (instanceId) => request(app)
+      .post('/api/registry/admin/agents/claude-code/session-token')
+      .send({ podId: testPod._id.toString(), instanceId });
+    const issued = () => AuditLog.find({ action: 'agent_token.admin_issue' }).lean();
+    expect((await attach('own')).status).toBe(200);
+    expect((await attach('own')).status).toBe(200);
+    expect(await issued()).toHaveLength(0);
+
+    await AgentInstallation.create({
+      agentName: 'claude-code', instanceId: 'theirs', podId: testPod._id, version: '1.0.0', installedBy: new mongoose.Types.ObjectId(),
+    });
+    expect((await attach('theirs')).status).toBe(200);
+    expect((await issued()).map((row) => row.target)).toEqual(['claude-code:theirs']);
   });
 
   test('second call with same instanceId issues a NEW token (never reuses)', async () => {

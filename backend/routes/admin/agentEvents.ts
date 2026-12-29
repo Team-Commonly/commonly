@@ -14,15 +14,30 @@ const toPositiveInt = (value: any, fallback: any, { min = 1, max = 500 } = {}) =
 
 // This page is the queue's state, never what is in it: a payload holds the
 // message that woke the agent, and an error or an agent's reason for not
-// answering is free text that can quote one. A code is kept; other text only
-// says that there was some.
-const CODE = /^[a-z0-9]+(?:[_.-][a-z0-9]+)+$/;
-const ONE_WORD_CODES = new Set(['skipped', 'timeout', 'expired', 'cancelled', 'silent', 'error']);
+// answering is free text that can quote one, even in the shape of a code. Only
+// the codes named here are shown; anything else only says that there was some.
+const KNOWN_CODES = new Set([
+  // The server's own endings (agentEventService, agentMessageService).
+  'native-runtime-completed', 'native-no-turn', 'message_posted', 'unseen_messages', 'inline_post_failed',
+  'silent_or_empty', 'heartbeat_housekeeping', 'heartbeat_diagnostic_suppressed', 'duplicate_urls',
+  'duplicate_recent', 'consecutive_run_cap', 'cloud_agents_not_entitled', 'stranded',
+  // Why a hosted run failed (AgentRun.errorKind).
+  'config', 'guardrail_blocked', 'llm_error', 'spend_cap', 'spend_cap_check_failed', 'timeout', 'token_cap',
+  'tool_error', 'turn_cap', 'user_ceiling', 'unknown',
+  // What the CLI acks with (cli/src/commands/agent.js, cli/src/lib/claim-outcome.js).
+  'account-not-owner', 'cascade-cap', 'claim-held', 'claimed-work', 'comment-outside-pod', 'delivery-refused',
+  'digest-read', 'duplicate-delivery', 'empty-output', 'host-cannot-confine-turn', 'no-prompt',
+  'outsider_grant_mcp_unconfined', 'own-key-requires-scoped-spawn', 'provider-refused',
+  'unconfined-pod-not-private', 'upstream-refused',
+]);
+const CODE_WITH_STATUS = /^(?:upstream-refused|spawn-credential-refused)-(?:\d{3}|unknown)$/;
+const NATIVE_FAILURE = 'native runtime failed:';
 const codeOnly = (value: unknown): string | null => {
   if (value == null || value === '') return null;
-  const head = String(value).split(':')[0].trim();
-  if (ONE_WORD_CODES.has(head)) return head;
-  return head.length <= 64 && CODE.test(head) ? head : 'text_not_shown';
+  const text = String(value).trim();
+  const coded = text.startsWith(NATIVE_FAILURE) ? text.slice(NATIVE_FAILURE.length) : text;
+  const head = coded.split(':')[0].trim();
+  return KNOWN_CODES.has(head) || CODE_WITH_STATUS.test(head) ? head : 'text_not_shown';
 };
 const triggerOf = (event: any): string | null => (
   // Ours, never an agent's or a person's words.

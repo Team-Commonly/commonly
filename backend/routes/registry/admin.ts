@@ -1,8 +1,9 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
 import { recordInstaller } from '../../repositories/agentInstallerRepository';
-import { logAdminPodAccess, logAdminPodRemoval } from '../../services/auditService';
+import { logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue } from '../../services/auditService';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
+import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -68,8 +69,13 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
 
     if (q) {
       const regex = new RegExp(escapeRegExp(String(q).trim()), 'i');
-      // Not by the name of a personal pod: the list doesn't show it.
-      const matchedPods = await Pod.find({ name: regex, type: { $nin: [...PERSONAL_POD_TYPES] } }).select('_id').lean();
+      // Not by the name of a personal pod the admin isn't in: the list doesn't
+      // show it (adminRoleReachesPod).
+      const adminId = getUserId(req);
+      const matchedPods = await Pod.find({
+        name: regex,
+        $or: [{ type: { $nin: [...PERSONAL_POD_TYPES] } }, { members: adminId }, { createdBy: adminId }],
+      }).select('_id').lean();
       const matchedPodIds = (matchedPods as any[]).map((pod: any) => pod._id);
       filter.$or = [
         { agentName: regex },
@@ -271,8 +277,8 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
       return res.status(404).json({ error: 'Runtime token not found' });
     }
 
-    await logRemoval(installation.podId, getUserId(req));
     await revokeRuntimeTokenEverywhere(record.tokenHash);
+    await logRemoval(installation.podId, getUserId(req));
     return res.json({ success: true });
   } catch (error) {
     console.error('Error revoking admin runtime token:', error);
@@ -360,8 +366,9 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
       });
     }
 
-    await finishUninstall(installation);
+    // Before the cleanup: if that fails, its retry finds the row uninstalled.
     await logRemoval(installation.podId, getUserId(req));
+    await finishUninstall(installation);
 
     return res.json({ success: true });
   } catch (error) {
@@ -447,6 +454,12 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // without restamping installedBy, so the ledger is the only place the
     // person attaching now is recorded. Auth sets req.user.id, not _id.
     const attachingUserId = getUserId(req);
+    // Whether this is a key to somebody else's agent, asked before the rows
+    // below name the admin. A session made here is nobody else's.
+    const someoneElses = Boolean(await AgentInstallation.exists({
+      agentName: 'claude-code', instanceId: { $eq: String(instanceId) }, installedBy: { $ne: attachingUserId },
+    })) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
+      .then((check) => check.owned, () => false));
     await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
@@ -519,6 +532,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       expiresAt,
     });
     await agentUser.save();
+    if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
 
     console.log(`Issued claude-code session token: instanceId=${instanceId} pod=${pod.name} expires=${expiresAt.toISOString()}`);
 

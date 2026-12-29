@@ -105,12 +105,17 @@ DiscordIntegrationSchema.virtual('recentMessages').get(function (this: IDiscordI
 // because it is a legacy field no writer sets any more (TASK-124). Server code
 // reads the token from the environment and the webhook URL through
 // `utils/discordWebhookUrl`, never off this document's JSON.
+// The channel's stored messages stay too, with the virtual made from them: no
+// response needs them, and most of these lists reach people who didn't make
+// the connector. Server code reads them off the document.
 DiscordIntegrationSchema.set('toJSON', {
   virtuals: true,
   transform: (_doc: unknown, ret: object) => {
     const returned = ret as Record<string, unknown>;
     delete returned.botToken;
     delete returned.webhookUrl;
+    delete returned.messageHistory;
+    delete returned.recentMessages;
     return returned;
   },
 });

@@ -30,7 +30,7 @@ const User = require('../models/User');
 // eslint-disable-next-line global-require
 const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { NON_LISTABLE_POD_TYPES } = require('../services/podListing') as { NON_LISTABLE_POD_TYPES: readonly string[] };
+const { NON_LISTABLE_POD_TYPES, withoutWorkingState } = require('../services/podListing') as typeof import('../services/podListing');
 // eslint-disable-next-line global-require
 const DMService = require('../services/dmService');
 // eslint-disable-next-line global-require
@@ -1022,7 +1022,9 @@ router.get('/:id/children', auth, async (req: AuthReq, res: Res) => {
     const visibleChildren = [];
     for (const child of children) {
       // eslint-disable-next-line no-await-in-loop
-      if (await DMService.canViewPod(req.user?.id, child)) visibleChildren.push(child);
+      if (await DMService.canViewPod(req.user?.id, child)) {
+        visibleChildren.push(withoutWorkingState(child, req.user?.id));
+      }
     }
     return res.json(visibleChildren);
   } catch (err) {

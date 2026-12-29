@@ -22,6 +22,7 @@ const {
   communityDiscoverQuery,
   defaultListingTypeFilter,
   isDirectlyJoinable,
+  withoutWorkingState,
 } = require('../services/podListing');
 const User = require('../models/User');
 const { validatePodParent } = require('../services/podParentService');
@@ -380,7 +381,9 @@ exports.getAllPods = async (req: any, res: any) => {
       }
     }
 
-    return res.json(pods);
+    // The admin listing says which pods there are, not what's in the ones the
+    // admin isn't in.
+    return res.json(isAdminListing ? pods.map((p: any) => withoutWorkingState(p, req.userId)) : pods);
   } catch (err: any) {
     console.error(err.message);
     return res.status(500).json({ error: 'Server Error' });
@@ -1010,7 +1013,6 @@ exports.deletePod = async (req: any, res: any) => {
     if (!isCreator && !isGlobalAdmin) {
       return res.status(401).json({ msg: 'Not authorized to delete this pod' });
     }
-    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
 
     // F659: the delete claims the pod before anything goes, while the creator
     // read above still holds it, and never while another delete's claim
@@ -1046,6 +1048,9 @@ exports.deletePod = async (req: any, res: any) => {
         return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
       }
     }
+    // Once the pod is this delete's, and before the cascade: a delete that
+    // stops partway has removed things too.
+    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
     try {
       await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });
     } catch (cascadeError) {

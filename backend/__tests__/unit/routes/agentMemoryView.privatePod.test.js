@@ -251,3 +251,32 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(res.body.pods[0].lastMessage).not.toBeNull();
   });
 });
+
+describe('an administrator opening an agent\'s memory to edit it', () => {
+  const auditService = require('../../../services/auditService');
+  let logged;
+  const open = async (owned) => {
+    mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
+    mockAgentMemoryFindOne.mockReturnValue(leanOf({ sections: {} }));
+    mockOwnsIdentity.mockResolvedValue({ owned });
+    const app = express();
+    app.use('/api/agent-memory', agentMemoryViewRouter);
+    return request(app).get('/api/agent-memory/scout/default/editable').set('x-test-user-id', ADMIN_ID);
+  };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    logged = jest.spyOn(auditService, 'logAdminMemoryAccess').mockResolvedValue(undefined);
+  });
+  afterEach(() => logged.mockRestore());
+
+  test('is logged when the agent is somebody else\'s', async () => {
+    expect((await open(false)).status).toBe(200);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith(ADMIN_ID, 'scout', 'default');
+  });
+
+  test('is not logged when it is their own', async () => {
+    expect((await open(true)).status).toBe(200);
+    expect(logged).not.toHaveBeenCalled();
+  });
+});

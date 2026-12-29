@@ -335,6 +335,40 @@ describe('Discord binding containment (TASK-123 a)', () => {
     });
   });
 
+  describe('POST /api/discord/register-commands/:integrationId as an administrator', () => {
+    const DiscordService = require('../../../services/discordService');
+    const auditService = require('../../../services/auditService');
+    const register = async (pod) => {
+      Integration.findById.mockResolvedValue(discordRow({ createdBy: { toString: () => OUTSIDER } }));
+      User.findById.mockResolvedValue({ _id: MEMBER, role: 'admin' });
+      Pod.findById.mockResolvedValue({ _id: '6a00000000000000000000a1', createdBy: OUTSIDER, ...pod });
+      return request(app)
+        .post('/api/discord/register-commands/6a8f6de1a1dccf2e02f31459')
+        .set('Authorization', 'Bearer user-token');
+    };
+    let logged;
+    beforeEach(() => { logged = jest.spyOn(auditService, 'logAdminPodAccess').mockResolvedValue(undefined); });
+    afterEach(() => logged.mockRestore());
+
+    it('is refused on a personal pod they are not in, before Discord is asked', async () => {
+      expect((await register({ type: 'agent-room', members: [OUTSIDER] })).status).toBe(403);
+      expect(DiscordService).not.toHaveBeenCalled();
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    it('works on a personal pod they are in, with nothing to log', async () => {
+      expect((await register({ type: 'agent-room', members: [OUTSIDER, MEMBER] })).status).toBe(200);
+      expect(DiscordService).toHaveBeenCalledTimes(1);
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    it('works on a private team pod they are not in, and is logged', async () => {
+      expect((await register({ type: 'team', members: [OUTSIDER] })).status).toBe(200);
+      expect(DiscordService).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledWith(MEMBER, expect.objectContaining({ type: 'team' }));
+    });
+  });
+
   describe('GET /api/discord/callback', () => {
     // install-link's signed state for MEMBER and 6a00000000000000000000a1 (a bare pod_<id> is refused).
     const STATE = () => encodeURIComponent(require('../../../utils/discordInstallProof')
