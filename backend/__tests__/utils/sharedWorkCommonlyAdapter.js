@@ -216,7 +216,9 @@ async function createCommonly() {
   const tasksApi = require('../../routes/tasksApi');
   const agentsRuntime = require('../../routes/agentsRuntime');
   // F846: sends the wakes that a saved change still owes, once that is in the server.
+  // Until then the file isn't there, and the linter can't see that its extension is fine.
   const { sendDueWakes } = fs.existsSync(path.join(__dirname, '../../services/taskOwedWakes.ts'))
+    // eslint-disable-next-line import/extensions
     ? require('../../services/taskOwedWakes') : { sendDueWakes: async () => {} };
   /* eslint-enable global-require, import/no-unresolved */
 
