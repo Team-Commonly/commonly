@@ -118,7 +118,17 @@ describe('when an admin is given an agent\'s key', () => {
       await row(await pod([leaver]), leaver);
       await row(team, owner, { status: 'uninstalled' });
       await User.deleteOne({ _id: leaver._id });
-      expect(await check()).toEqual({ allowed: true, owner: true });
+      // Given, and logged: a key isn't theirs by the sole-installer rule here either.
+      expect(await check()).toEqual({ allowed: true, owner: false });
+    });
+
+    it('doesn\'t call a built-in agent somebody else had before the admin\'s own', async () => {
+      await bot('claude-code');
+      await row(await pod([admin]), admin, { agentName: 'claude-code' });
+      const claude = () => adminKeyCheck(admin._id, 'claude-code', 'default');
+      expect(await claude()).toEqual({ allowed: true, owner: true });
+      await row(team, owner, { agentName: 'claude-code', status: 'uninstalled' });
+      expect(await claude()).toEqual({ allowed: true, owner: false });
     });
 
     it('refuses a row with no recorded installer', async () => {
@@ -211,6 +221,19 @@ describe('when an admin is given an agent\'s key', () => {
       expect(String(rows[0].userId)).toBe(String(admin._id));
     });
 
+    it('log a webhook URL like a key, and only once it is saved', async () => {
+      const leaver = await person();
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin);
+      await row(await pod([owner, leaver]), leaver);
+      await User.deleteOne({ _id: leaver._id });
+      expect((await webhook(home, 'http://hooks.example.test/plain')).status).toBe(400);
+      expect(await logged()).toEqual([]);
+      expect((await webhook(home)).status).toBe(200);
+      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`]);
+    });
+
     it('don\'t copy a webhook URL onto somebody else\'s installation', async () => {
       await bot();
       const home = await pod([admin]);
@@ -241,7 +264,7 @@ describe('when an admin is given an agent\'s key', () => {
       await bot(NAME, owner._id);
       team = await pod([owner, admin]);
       await row(team, owner, { status: 'paused' });
-      const res = await send('post', '/install', {
+      const install = () => send('post', '/install', {
         agentName: NAME,
         podId: String(team._id),
         scopes: [],
@@ -250,9 +273,14 @@ describe('when an admin is given an agent\'s key', () => {
           environment: { version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] },
         },
       });
+      const res = await install();
       expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
       const kept = await AgentInstallation.findOne({ podId: team._id }).lean();
       expect([kept.status, kept.config.environment]).toEqual(['paused', undefined]);
+      expect(await logged()).toEqual([]);
+      await User.deleteOne({ _id: owner._id });
+      expect((await install()).status).toBe(200);
+      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`]);
     });
 
     it('take back a key made while somebody else installed the agent', async () => {
@@ -280,6 +308,12 @@ describe('when an admin is given an agent\'s key', () => {
     expect([refused.status, refused.body.code]).toEqual([403, 'owned_by_another']);
     expect(await AgentInstallation.countDocuments({ instanceId: 'theirs' })).toBe(0);
     expect(await logged()).toEqual([]);
+  });
+
+  it('logs a key for a Claude Code session that has an account and no rows left', async () => {
+    await bot('claude-code', undefined, 'left');
+    expect((await attach(await pod([admin]), 'left')).status).toBe(200);
+    expect((await logged()).map((entry) => entry.target)).toEqual(['claude-code:left']);
   });
 
   describe('the platform\'s own agents', () => {

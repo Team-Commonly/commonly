@@ -478,7 +478,6 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
-    if (keyNotTheirs) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
     // A rename changes the portable User label seen in every pod. Refuse it
     // unless the same request will update every non-uninstalled projection. A
     // DM's row is its opener's, so only its label moves, once this write goes
@@ -807,6 +806,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           });
         }
         throw saveError;
+      } finally {
+        // Logged once a row holds the change, a save that then failed included.
+        if (keyNotTheirs && savedIds.size) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
       }
       // When the token question can't be answered once saved, the rows that
       // entered in process go back as they were, and every row this request

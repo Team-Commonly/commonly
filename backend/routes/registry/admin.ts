@@ -467,7 +467,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // Whether this is a key to somebody else's agent, asked before the rows
     // below name the admin. A session made here is nobody else's. An older row
     // with no instance id is the default instance's.
-    const someoneElses = Boolean(await AgentInstallation.exists({
+    // One whose account outlived its rows isn't the admin's either (keyCheck).
+    const someoneElses = !keyCheck.owner || Boolean(await AgentInstallation.exists({
       ...installationIdentityFilter('claude-code', String(instanceId)), installedBy: { $ne: attachingUserId },
     }).collation(IDENTITY_COLLATION)) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
       .then((check) => check.owned, () => false));

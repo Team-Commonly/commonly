@@ -688,6 +688,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // stores this config, so an environment there reaches their agent. An admin
     // takes the same rule for it as in settings.
     let replacesTheirEnvironment = false;
+    let keyNotTheirs = false;
     if (isAdminInstaller && installConfig.environment !== undefined && !onlySafeControls(installConfig.environment)) {
       const row = await AgentInstallation.rowInPod(safeAgentName, podId, normalizedInstanceId);
       replacesTheirEnvironment = Boolean(row) && row.status !== 'uninstalled' && String(row.installedBy) !== String(userId);
@@ -695,7 +696,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (isAdminInstaller && (requestedWebhookUrl || replacesTheirEnvironment)) {
       const check = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId);
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
-      if (!check.owner) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+      keyNotTheirs = !check.owner;
     } else if (requestedWebhookUrl) {
       const ownership = await willSolelyInstallRuntimeIdentity(userId, safeAgentName, normalizedInstanceId);
       if (!ownership.owned) {
@@ -1208,6 +1209,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
     });
+    if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
     if (installsInProcess && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)) {
       await takeBackInstallation(installationKey, previousRow);
       if (!previousRow || previousRow.status === 'uninstalled') {

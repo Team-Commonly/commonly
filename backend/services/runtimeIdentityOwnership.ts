@@ -888,7 +888,10 @@ export const adminKeyCheck = async (
   const bot = await User.findOne({
     username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
     // Accounts from before agents were marked `isBot` count too.
-    $or: [{ isBot: true }, { 'botMetadata.agentName': { $ne: null } }, { 'botMetadata.ownerUserId': { $ne: null } }],
+    $or: [
+      { isBot: true }, { botType: { $ne: null } },
+      { 'botMetadata.agentName': { $ne: null } }, { 'botMetadata.ownerUserId': { $ne: null } },
+    ],
   }).select('_id botMetadata.ownerUserId').lean();
   const recorded = bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
   if (recorded === String(adminId)) return { allowed: true, owner: true };
@@ -917,11 +920,11 @@ export const adminKeyCheck = async (
     !(pod.members || []).some((member) => String(member) === String(adminId))
   ));
   if (without) return { allowed: false, failure: 'in_direct_chat' };
-  // An agent nobody has yet is about to be this admin's. A row a mention wrote
-  // is nobody's claim to it.
-  const theirs = inPods.some((row) => String(row.installedBy) === String(adminId)
-    && row.config?.autoJoinSource !== 'mention-resolution');
-  return { allowed: true, owner: !bot || theirs };
+  // An agent nobody has yet is about to be this admin's. Any other is theirs by
+  // the rule everybody else's keys take; one that can't be read is logged.
+  if (!bot && !others.length) return { allowed: true, owner: true };
+  const own = await ownsRuntimeIdentity(adminId, agentName, instanceId).then((check) => check.owned, () => false);
+  return { allowed: true, owner: own };
 };
 
 /** User-facing refusal for an admin, for a key, a webhook URL and an environment. */
