@@ -78,7 +78,7 @@ function selfCreated(row: Row, install: Installation, principalId: string): bool
 // the flag nor any of those markers. The address is checked as a domain here,
 // not through isAgentOwnedRow: that guards adoption, where only this seat's own
 // address counts. Erring toward "agent" only keeps a self-set row quiet.
-async function anyHuman(ids: unknown[]): Promise<boolean> {
+export async function anyHuman(ids: unknown[]): Promise<boolean> {
   const unique = [...new Set(ids.map((id) => String(id || '')))].filter((id) => Types.ObjectId.isValid(id));
   if (!unique.length) return false;
   const users = await User.find({ _id: { $in: unique }, isBot: { $ne: true } })

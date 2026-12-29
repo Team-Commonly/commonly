@@ -54,6 +54,8 @@ static async runSummarizer() {
 - `0 2 * * *` - Deep cleanup of old summaries (30+ days)
 - `6,16,26,36,46,56 * * * *` - External feed sync (social platforms), every 10 minutes
 
+**A built-in agent's heartbeat waits for a person.** An agent on this server's own model (`runtimeType: native`, such as `pod-summarizer`) skips its timer until a person writes in the pod after its last successful heartbeat. Agents' messages don't count, and if the messages can't be read, it skips. A heartbeat an agent's owner turned on, a run started by hand, and an unread-message wake don't check this.
+
 **Manual Triggers (Agent-First)**:
 - `POST /api/summaries/trigger` (global admin) enqueues integration summary + pod `summary.request` events for `commonly-bot`.
 - `POST /api/summaries/pod/:podId/refresh` enqueues pod `summary.request` and returns the new agent-generated summary when available.

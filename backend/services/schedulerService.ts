@@ -174,6 +174,8 @@ interface DispatchHeartbeatsResult {
   skippedByInterval: number;
   /** Seats skipped because their previous heartbeat is still undelivered. */
   skippedPending?: number;
+  /** Built-in agents skipped because no person wrote since their last heartbeat. */
+  skippedQuiet?: number;
 }
 
 interface ScheduledDispatchHeartbeatsResult extends DispatchHeartbeatsResult {
@@ -236,6 +238,9 @@ const valuesOrThrow = <R>(results: PromiseSettledResult<R>[]): R[] => results.ma
   if (result.status === 'rejected') throw result.reason;
   return result.value;
 });
+
+// How long AgentEventService.garbageCollect keeps a finished heartbeat, by default.
+const NATIVE_HEARTBEAT_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
 type DigestWakeScope = { agentName: string; instanceId: string; podId: unknown };
 // One non-digest AgentEvent read by the batched wake checks (F635).
@@ -1436,6 +1441,20 @@ class SchedulerService {
     return { enqueued: installations.length };
   }
 
+  // Whether a person, not only agents, has written in the pod since `since`.
+  // False when the messages can't be read: a timer sends nothing on a guess.
+  static async personWroteSince(podId: unknown, since: Date): Promise<boolean> {
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const authors: string[] = await require('./agentMessageService').authorIdsSince(podId, since);
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      return await require('./assignedTaskWakeService').anyHuman(authors);
+    } catch (error) {
+      console.error('[heartbeat] pod %s: could not read who wrote, skipped: %s', String(podId), (error as Error)?.message);
+      return false;
+    }
+  }
+
   static async triggerSummarizer(): Promise<SummarizeResult> {
     console.log('Manually triggering summarizer...');
     return SchedulerService.runSummarizer();
@@ -2068,7 +2087,7 @@ class SchedulerService {
     const installations: InstallationDoc[] = await AgentInstallation.find({
       status: 'active',
       'config.heartbeat.enabled': true,
-    }).select('agentName instanceId podId config.autonomy config.heartbeat').lean();
+    }).select('agentName instanceId podId config.autonomy config.heartbeat config.runtime.runtimeType').lean();
     timings.installs = elapsedMs(stepAt);
 
     if (!installations.length) {
@@ -2076,6 +2095,8 @@ class SchedulerService {
     }
 
     const lastHeartbeatByKey = new Map<string, Date>();
+    // The same, leaving out runs that failed: those never read the pod.
+    const lastGoodHeartbeatByKey = new Map<string, Date>();
     stepAt = performance.now();
     if (respectIntervals) {
       // Only the opted-in agents' heartbeats can decide anything below. Both
@@ -2087,12 +2108,14 @@ class SchedulerService {
       const latestHeartbeats: Array<{
         _id: { agentName?: string; instanceId?: string; podId?: string };
         lastCreatedAt: Date;
+        lastGoodAt?: Date | null;
       }> = await AgentEvent.aggregate([
         { $match: { type: 'heartbeat', agentName: { $in: agentNames } } },
         {
           $group: {
             _id: { agentName: '$agentName', instanceId: '$instanceId', podId: '$podId' },
             lastCreatedAt: { $max: '$createdAt' },
+            lastGoodAt: { $max: { $cond: [{ $in: ['$status', ['failed', 'expired']] }, null, '$createdAt'] } },
           },
         },
       ]);
@@ -2101,6 +2124,7 @@ class SchedulerService {
         if (key && row?.lastCreatedAt) {
           lastHeartbeatByKey.set(key, new Date(row.lastCreatedAt));
         }
+        if (key && row?.lastGoodAt) lastGoodHeartbeatByKey.set(key, new Date(row.lastGoodAt));
       });
     }
 
@@ -2281,7 +2305,7 @@ class SchedulerService {
 
     const enqueueOne = async (
       { installation, isGlobal }: { installation: InstallationDoc; isGlobal: boolean },
-    ): Promise<{ enqueued: number; skippedPending?: number }> => {
+    ): Promise<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> => {
       const {
         agentName,
         podId,
@@ -2305,6 +2329,18 @@ class SchedulerService {
         status: 'pending',
       });
       if (alreadyPending) return { enqueued: 0, skippedPending: 1 };
+
+      // A built-in agent runs on this server's own model and nobody asked for
+      // its timer, so it waits for a person: a pod nobody uses never has its
+      // messages sent to a model. Every other seat's owner turned its heartbeat
+      // on. Heartbeat rows are deleted after a week, so with none left, look
+      // back that far.
+      if (respectIntervals && readRuntimeConfig(installation).runtimeType === 'native') {
+        const last = lastGoodHeartbeatByKey
+          .get(`${String(agentName || '').toLowerCase()}:${instanceId}:${String(heartbeatPodId)}`);
+        const since = last ?? new Date(now.getTime() - NATIVE_HEARTBEAT_LOOKBACK_MS);
+        if (!(await SchedulerService.personWroteSince(heartbeatPodId, since))) return { enqueued: 0, skippedQuiet: 1 };
+      }
 
       const activityHint = await SchedulerService.buildHeartbeatActivityHint({ podId: heartbeatPodId, now });
 
@@ -2341,7 +2377,7 @@ class SchedulerService {
     // A seat that fails never stops the seats after it: every chunk is
     // attempted, as when one Promise.all started them all, and the first
     // failure is raised only once all of them have run.
-    const results: Array<{ enqueued: number; skippedPending?: number }> = [];
+    const results: Array<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> = [];
     let firstFailure: unknown;
     let failed = false;
     stepAt = performance.now();
@@ -2358,6 +2394,7 @@ class SchedulerService {
     if (failed) throw firstFailure;
     const enqueued = results.reduce((sum, r) => sum + r.enqueued, 0);
     const skippedPending = results.reduce((sum, r) => sum + (r.skippedPending || 0), 0);
+    const skippedQuiet = results.reduce((sum, r) => sum + (r.skippedQuiet || 0), 0);
     timings.perInstall = dueCheckMs + elapsedMs(stepAt);
     timings.checked = checked;
 
@@ -2366,6 +2403,7 @@ class SchedulerService {
       enqueued,
       skippedByInterval,
       skippedPending,
+      ...(skippedQuiet ? { skippedQuiet } : {}),
     };
   }
 }
