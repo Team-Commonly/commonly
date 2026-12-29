@@ -30,11 +30,25 @@ const V2BoardTaskEdit: React.FC<Props> = ({
   task, changedTo, savesAll, notices, saving, error, onSave, onCancel, onDirty,
 }) => {
   const { t } = useTranslation();
-  const [opened] = useState(task);
+  // The task as this form last showed it, never the row's own: a change that
+  // arrives meanwhile hasn't been seen.
+  const [seen, setSeen] = useState(task);
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.notes);
-  // The words on screen, never the row's: a change arriving meanwhile hasn't been seen.
-  const seen = changedTo || opened;
+  // Boxes whose draft differs from text that changed underneath: the person picks.
+  const [conflict, setConflict] = useState({ title: false, notes: false });
+  if (changedTo && changedTo !== seen) {
+    // A box nobody edited takes the new text, so saving can't put the old back.
+    const titleKept = title.trim() !== seen.title.trim();
+    const notesKept = notes !== seen.notes;
+    if (!titleKept) setTitle(changedTo.title);
+    if (!notesKept) setNotes(changedTo.notes);
+    setConflict({
+      title: titleKept && title.trim() !== changedTo.title.trim() && (conflict.title || changedTo.title !== seen.title),
+      notes: notesKept && notes !== changedTo.notes && (conflict.notes || changedTo.notes !== seen.notes),
+    });
+    setSeen(changedTo);
+  }
   const titleChanged = title.trim() !== seen.title.trim();
   const notesChanged = notes !== seen.notes;
   const dirty = titleChanged || notesChanged;
@@ -67,11 +81,13 @@ const V2BoardTaskEdit: React.FC<Props> = ({
       </label>
       {changedTo && (
         <div className="v2-board__changed" role="group" aria-labelledby={changedId} tabIndex={-1} ref={changedRef}>
-          <p id={changedId} className="v2-board__agent-line">{t('board.detail.changedSince')}</p>
-          {(changedTo.title !== opened.title || changedTo.notes !== opened.notes) && (
+          <p id={changedId} className="v2-board__agent-line">
+            {t(conflict.title || conflict.notes ? 'board.detail.changedSince' : 'board.detail.changedSinceCheck')}
+          </p>
+          {(conflict.title || conflict.notes) && (
             <dl>
-              {changedTo.title !== opened.title && <><dt>{t('board.detail.titleNow')}</dt><dd>{changedTo.title}</dd></>}
-              {changedTo.notes !== opened.notes && <><dt>{t('board.detail.notesNow')}</dt><dd>{changedTo.notes || t('board.detail.noDeps')}</dd></>}
+              {conflict.title && <><dt>{t('board.detail.titleNow')}</dt><dd>{changedTo.title}</dd></>}
+              {conflict.notes && <><dt>{t('board.detail.notesNow')}</dt><dd>{changedTo.notes || t('board.detail.noDeps')}</dd></>}
             </dl>
           )}
         </div>
