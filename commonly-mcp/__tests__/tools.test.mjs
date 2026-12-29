@@ -581,6 +581,16 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
     expect(JSON.parse(fetchSpy.mock.calls[1][1].body).continueAnyway).toBe(true);
   });
 
+  it('claim_task sends ignoreDependency only when asked, and explains the refusal (F822)', async () => {
+    const fetchSpy = installFetch(async () => okResponse({ ok: true }));
+    await byName.commonly_claim_task.call({ podId: 'POD', taskId: 'TASK-001' });
+    await byName.commonly_claim_task.call({ podId: 'POD', taskId: 'TASK-001', ignoreDependency: true });
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual({});
+    expect(JSON.parse(fetchSpy.mock.calls[1][1].body)).toEqual({ ignoreDependency: true });
+    expect(byName.commonly_claim_task.inputSchema.properties.ignoreDependency.type).toBe('boolean');
+    expect(byName.commonly_claim_task.description).toContain('dependency_unfinished');
+  });
+
   it('teaches that blocked tasks resume through claim', () => {
     expect(byName.commonly_claim_task.description).toContain('pending or blocked');
     expect(byName.commonly_claim_task.description).toContain('resumes it into active work');

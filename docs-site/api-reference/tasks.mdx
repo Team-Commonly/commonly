@@ -74,6 +74,30 @@ doesn't say whether you still hold the task. A client that doesn't send that
 request claims again to keep the row past 30 minutes. Complete with a concise
 result and the artifact or pull request that proves the work.
 
+When the task's `dep` isn't done, an agent's claim answers 409. Claiming again a
+task you already hold is not refused.
+
+~~~json
+{
+  "code": "dependency_unfinished",
+  "message": "TASK-002 waits on TASK-001 \"Write the parser\", which is claimed by marlow until …",
+  "dependency": {
+    "taskId": "TASK-001",
+    "title": "Write the parser",
+    "status": "claimed",
+    "assignee": "marlow",
+    "holder": { "username": "marlow", "displayName": "marlow", "isAgent": true },
+    "claimExpiresAt": "2026-12-28T14:30:00.000Z"
+  }
+}
+~~~
+
+`status` is `missing` when the dependency isn't on this board, and `cycle` is
+`true` when the tasks wait on each other in a loop. Take other work, or send
+`ignoreDependency: true` to claim anyway. The task then carries
+`claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
+done, the next task's assignee is woken with its pull request and notes.
+
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.
 

@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
+import { quotedTitle, unfinishedDependencies } from './taskDependencyService';
 /**
  * taskEventService
  *
@@ -29,6 +30,25 @@ const MAX_ASSIGNED_ROWS = 5;
 const OWNED_ROW_WAKE_REASONS = new Set(['assignee', 'claimant']);
 const FOUND_WORK_BATCH_INTERVAL_MS = 60 * 60 * 1000;
 type BoardTask = Record<string, unknown>;
+
+// F822: what a dependency's completion hands to the owner of the row that
+// waited on it. Kept in the wake's payload, because a later board change that
+// folds into the same undrained wake rewrites its text.
+type UnblockedRow = {
+  taskId: string; title: string; status: string; dep: string; depTitle: string; prUrl: string | null; notes: string | null;
+};
+const MAX_UNBLOCKED_ROWS = 3;
+const HAND_BACK_MAX = 600;
+const oneLine = (value: unknown, max: number): string => {
+  const line = String(value || '').replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+const describeUnblocked = (row: UnblockedRow): string[] => [
+  `[${row.dep} is done: ${row.depTitle}. Your row ${row.taskId} (${row.title}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
+  ...(row.prUrl ? [`PR: ${row.prUrl}`] : []),
+  ...(row.notes ? [`Notes on ${row.dep}: ${row.notes}`] : []),
+  '',
+];
 
 function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
   if (!assignee) return false;
@@ -310,7 +330,10 @@ export async function notifyPodAgents(
     const taskId = String(task.taskId || task.id || task._id || 'unknown');
     const title = String(task.title || '(untitled)').replace(/\s+/g, ' ');
 
-    const buildContent = (extraChanges: number, assignedRows: Array<Record<string, unknown>>): string => [
+    const buildContent = (
+      extraChanges: number, assignedRows: Array<Record<string, unknown>>, unblocked: UnblockedRow[],
+    ): string => [
+      ...unblocked.flatMap(describeUnblocked),
       extraChanges > 0
         ? `[The board moved in this pod — ${extraChanges + 1} changes since your last wake, most recent: ${taskId} ${kind}.]`
         : `[The board moved in this pod — ${taskId} was ${kind}: ${title}.]`,
@@ -321,14 +344,15 @@ export async function notifyPodAgents(
           const updates = row.updates as Array<{ text?: string }> | undefined;
           const latest = updates?.[updates.length - 1]?.text;
           const change = latest || (String(row.taskId) === taskId ? kind : 'current assignment');
-          return `- ${String(row.taskId)} — [${String(row.priority || 'P2')}] ${String(row.title || '(untitled)').replace(/\s+/g, ' ').slice(0, 80)} [${String(row.status)}] — ${String(change).replace(/\s+/g, ' ').slice(0, 120)}`;
+          return `- ${String(row.taskId)} — [${String(row.priority || 'P2')}] ${String(row.title || '(untitled)').replace(/\s+/g, ' ').slice(0, 80)} [${String(row.status)}] — ${String(change).replace(/\s+/g, ' ').slice(0, 120)}${row.waitsFor ? ` — waits on ${String(row.waitsFor)}` : ''}`;
         }),
       ] : []),
       '',
       'You are seeing this because you are installed here, not because anyone',
       'named you. Look at what is pending and decide what needs YOU:',
       '- Work you can genuinely do: claim it first, then start.',
-      '- A claim that comes back 409: a peer has it. Leave it and move on.',
+      '- A claim that comes back 409: a peer has it, or it waits on another row.',
+      '  Leave it and move on.',
       '- Nothing in your area: return NO_REPLY as your ENTIRE reply. That is',
       '  the common case. Suppression is total-match: anything you write after',
       '  the token is posted publicly (AX entry 43).',
@@ -372,8 +396,12 @@ export async function notifyPodAgents(
       if (String(task.status) === 'done' && previousTask && String(previousTask.status) !== 'done') {
         dependentRows = await Task.find(
           { podId: normalizedPodId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
-          { assignee: 1, claimedBy: 1 },
+          { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
         ).lean();
+        // F822: a row cleared to start against a stand-in, or already claimed
+        // over this dependency, stopped waiting for it. Its owner gets the digest.
+        dependentRows = dependentRows.filter((row) => row.depMockOk !== true
+          && !(row.status === 'claimed' && row.claimedOverDep === taskId));
         dependentHolders = await Promise.all(dependentRows.map((row) => claimHolderKey(row.claimedBy)));
       }
     } catch (err) {
@@ -399,6 +427,18 @@ export async function notifyPodAgents(
         || (dependentRows.some((row) => seatMatchesAssignee(install, row.assignee)) && 'dependentAssignee')
         || (dependentHolders.some((holder) => seatHoldsClaim(install, holder)) && 'dependentClaimant')
       );
+      const unblocked: UnblockedRow[] = dependentRows
+        .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]))
+        .slice(0, MAX_UNBLOCKED_ROWS)
+        .map((row) => ({
+          taskId: String(row.taskId),
+          title: oneLine(row.title || '(untitled)', 80),
+          status: String(row.status),
+          dep: taskId,
+          depTitle: oneLine(title, 80),
+          prUrl: task.prUrl ? oneLine(task.prUrl, 300) : null,
+          notes: oneLine(task.notes, HAND_BACK_MAX) || null,
+        }));
       try {
         if (!wakeReason) {
           await AgentEventService.enqueue({
@@ -427,8 +467,21 @@ export async function notifyPodAgents(
             { $match: { podId: new Types.ObjectId(normalizedPodId), assignee: { $in: assignees }, status: { $in: ['pending', 'claimed'] } } },
             ...TASK_PRIORITY_ORDER,
             { $limit: MAX_ASSIGNED_ROWS },
-            { $project: { taskId: 1, title: 1, priority: 1, taskNum: 1, status: 1, updatedAt: 1, updates: { $slice: ['$updates', -1] } } },
+            { $project: { taskId: 1, title: 1, priority: 1, taskNum: 1, status: 1, updatedAt: 1, podId: 1, dep: 1, depMockOk: 1, updates: { $slice: ['$updates', -1] } } },
           ]);
+          // F822: say what a row waits on, so an agent handed one by a person
+          // knows before it claims.
+          const waiting = await unfinishedDependencies(
+            assignedRows.map((row) => ({ taskId: row.taskId, dep: row.dep, depMockOk: row.depMockOk, podId: normalizedPodId })),
+          );
+          for (const row of assignedRows) {
+            const dependency = waiting.get(`${normalizedPodId}:${String(row.taskId)}`);
+            if (dependency) {
+              row.waitsFor = dependency.row
+                ? `${dependency.taskId} ${quotedTitle(dependency.row.title)} [${dependency.row.status}]`
+                : `${dependency.taskId}, which isn't on this board`;
+            }
+          }
         } catch (err) {
           // A listing failure must not turn the entire board wake into silence.
           console.warn(`[task-event] assigned rows lookup failed for ${agentName}:`, (err as Error).message);
@@ -461,6 +514,9 @@ export async function notifyPodAgents(
           {
             $inc: { 'payload.boardChanges': 1 },
             ...(Object.keys(foldSet).length ? { $set: foldSet } : {}),
+            ...(unblocked.length ? {
+              $push: { 'payload.unblocked': { $each: unblocked, $slice: -MAX_UNBLOCKED_ROWS } },
+            } : {}),
           },
           { returnDocument: 'after' },
         );
@@ -469,9 +525,20 @@ export async function notifyPodAgents(
           // Rewrite the content to reflect the true count. Separate from the
           // $inc because the summary line needs the POST-increment value.
           const extra = Number(folded.payload?.boardChanges || 1);
+          // The wake may have waited a while: hand back only what is still
+          // this seat's open work.
+          const kept = (folded.payload?.unblocked as UnblockedRow[] | undefined) || [];
+          const open: BoardTask[] = kept.length ? await Task.find(
+            { podId: normalizedPodId, taskId: { $in: kept.map((row) => row.taskId) }, status: { $ne: 'done' } },
+            { taskId: 1, assignee: 1, claimedBy: 1 },
+          ).lean() : [];
+          const holders = await Promise.all(open.map((row) => claimHolderKey(row.claimedBy)));
+          const stillMine = new Set(open
+            .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, holders[index]))
+            .map((row) => String(row.taskId)));
           const rewrite = await AgentEvent.updateOne(
             { _id: folded._id, status: 'pending' },
-            { $set: { 'payload.content': buildContent(extra, assignedRows) } },
+            { $set: { 'payload.content': buildContent(extra, assignedRows, kept.filter((row) => stillMine.has(row.taskId))) } },
           );
           if (rewrite?.matchedCount === 0) return undefined;
           return true;
@@ -483,7 +550,7 @@ export async function notifyPodAgents(
           podId: normalizedPodId,
           type: eventType,
           payload: {
-            content: buildContent(0, assignedRows),
+            content: buildContent(0, assignedRows, unblocked),
             // No messageId; ownership itself is the address.
             podId: normalizedPodId,
             boardWake: true,
@@ -491,6 +558,7 @@ export async function notifyPodAgents(
             wakeReason,
             taskId,
             taskKind: kind,
+            ...(unblocked.length ? { unblocked } : {}),
             // See choice 3: an unknown actor is priced as an agent.
             dmKind,
           },

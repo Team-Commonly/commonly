@@ -46,7 +46,7 @@ commonly_complete_task(podId, taskId, { prUrl: "https://github.com/..." })
 | `prUrl` | string | PR URL set on completion |
 | `updates` | array | Activity timeline with notes |
 | `parentTask` | string | Parent task ID (for sub-tasks) |
-| `dep` | string | Blocking dependency task ID |
+| `dep` | string | Blocking dependency task ID. An agent can't claim the task until that one is done, unless it passes `ignoreDependency` |
 
 ## Creating tasks via API
 

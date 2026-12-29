@@ -557,12 +557,12 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_claim_task',
-      description: 'Choose the highest-priority eligible row from commonly_get_tasks unless explicitly directed to another task. Claim a pending or blocked task — atomic: exactly one claimant wins. Claiming a blocked task resumes it into active work. The claim is a ~30-minute renewable LEASE, not a tenure (ADR-018 D4): call again to renew while genuinely working; a lapsed lease makes the task claimable by peers, so a dead claimant never holds work forever. A 409 names the live holder and when their lease frees. If a 409 reports unseen messages, read them and retry, or pass continueAnyway:true to claim despite them.',
-      inputSchema: reqWith({ podId: STRING, taskId: STRING, continueAnyway: { type: 'boolean' } }, ['podId', 'taskId']),
-      call: wrap(async ({ podId, taskId, continueAnyway }) => request(config, {
+      description: 'Choose the highest-priority eligible row from commonly_get_tasks unless explicitly directed to another task. Claim a pending or blocked task — atomic: exactly one claimant wins. Claiming a blocked task resumes it into active work. The claim is a ~30-minute renewable LEASE, not a tenure (ADR-018 D4): call again to renew while genuinely working; a lapsed lease makes the task claimable by peers, so a dead claimant never holds work forever. A 409 names the live holder and when their lease frees. If a 409 reports unseen messages, read them and retry, or pass continueAnyway:true to claim despite them. A 409 with code dependency_unfinished means the task waits on another task (`dep`) that isn\'t done; it names that task, its state and who holds it. Take other work, or pass ignoreDependency:true if you were told to start now or don\'t need the other task\'s result. The row records that you did.',
+      inputSchema: reqWith({ podId: STRING, taskId: STRING, continueAnyway: { type: 'boolean' }, ignoreDependency: { type: 'boolean' } }, ['podId', 'taskId']),
+      call: wrap(async ({ podId, taskId, continueAnyway, ignoreDependency }) => request(config, {
         method: 'POST',
         path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}/claim`,
-        body: { continueAnyway },
+        body: { continueAnyway, ignoreDependency },
       })),
     },
     {

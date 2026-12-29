@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { unfinishedDependencies } from './taskDependencyService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -409,6 +410,8 @@ class KernelWorkSweepService {
               taskNum: '$taskNum',
               lapsedFrom: '$lapsedFrom',
               updatedAt: '$updatedAt',
+              dep: '$dep',
+              depMockOk: '$depMockOk',
             },
           },
           count: { $sum: 1 },
@@ -422,16 +425,25 @@ class KernelWorkSweepService {
         title?: string;
         lapsedFrom?: string | null;
         updatedAt?: unknown;
+        dep?: string | null;
+        depMockOk?: boolean;
       }>;
       count: number;
     }>;
+    // F822: a row waiting on unfinished work isn't work anyone can claim, so it
+    // isn't offered. It stays due, and the pass after its dependency is done
+    // offers it.
+    const waiting = await unfinishedDependencies(
+      actionable.flatMap((pod) => pod.tasks.map((task) => ({ ...task, podId: pod._id }))),
+    );
 
     let woken = 0;
     let skippedNoWork = 0;
     for (const pod of actionable) {
+      const ready = pod.tasks.filter((task) => !waiting.has(`${String(pod._id)}:${task.taskId}`));
       // eslint-disable-next-line no-await-in-loop
       const result = await notifyFoundWork(
-        pod._id, pod.tasks, pod.count, now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
+        pod._id, ready, pod.count - (pod.tasks.length - ready.length), now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
       );
       if (result.woken > 0) woken += result.woken; else skippedNoWork += 1;
       // Let request handlers run between pods.

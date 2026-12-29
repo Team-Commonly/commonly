@@ -171,6 +171,13 @@ describe('claim', () => {
     expect(api.calls[0].body).toEqual({ continueAnyway: true });
   });
 
+  test('--ignore-dependency is sent as the body flag the route reads (F822)', async () => {
+    const api = fakeApi(() => ({ json: { task: row({ status: 'claimed' }) } }));
+    await runTaskClaim('TASK-669', { pod: POD, ignoreDependency: true }, depsFor(api.fetchImpl, sink()));
+
+    expect(api.calls[0].body).toEqual({ ignoreDependency: true });
+  });
+
   test('a live lease held by someone else is one plain line naming the holder and the time', async () => {
     // The claim route's compare-and-set loss answers with this text (tasksApi.ts, "Task already claimed").
     const api = fakeApi(() => ({
