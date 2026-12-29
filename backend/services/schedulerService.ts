@@ -350,7 +350,8 @@ export const FIVE_MINUTE_PASS_SCHEDULES = {
 export const SPREAD_JOB_SCHEDULES = {
   summarizer: '9 * * * *',
   externalFeed: '6,16,26,36,46,56 * * * *',
-  agentEventGc: '8,18,28,38,48,58 * * * *',
+  // AGENT_EVENT_GC_CRON: the kill test (scripts/shared-work-kill) shortens it.
+  agentEventGc: process.env.AGENT_EVENT_GC_CRON || '8,18,28,38,48,58 * * * *',
   spendAlarm: '10,25,40,55 * * * *',
   ownershipTransferExpiry: '29 * * * *',
 } as const;
