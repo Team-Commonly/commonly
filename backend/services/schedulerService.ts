@@ -71,6 +71,7 @@ interface CronJob {
 }
 
 interface InstallationDoc {
+  _id?: unknown;
   agentName: string;
   instanceId?: string;
   podId?: unknown;
@@ -115,6 +116,14 @@ interface HeartbeatActivityHint {
   lastPostAt: string | null;
   generatedAt: string;
 }
+
+/**
+ * A message is stamped when its transaction starts, so one still being saved
+ * during a quiet check can carry an earlier time than the check. The next
+ * check looks this far back. It repeats nothing: the check found this stretch
+ * empty, so a message in it now is one nobody has seen.
+ */
+const NEWS_COMMIT_GRACE_MS = 60 * 1000;
 
 interface DueHeartbeat {
   installation: InstallationDoc;
@@ -2256,14 +2265,20 @@ class SchedulerService {
         let lastCreatedAt = isGlobal
           ? lastHeartbeatByAgentKey.get(key)
           : lastHeartbeatByKey.get(key);
-        const lastRunFailed = lastCreatedAt !== undefined && failedHeartbeats.has(lastCreatedAt);
-        // A check that found nothing counts as this interval's run. The mark is
-        // on the install because the event rows are cleaned up.
-        if (onlyWhenNew && installation.heartbeatCheckedAt) {
-          const checkedAt = new Date(installation.heartbeatCheckedAt);
-          if (!lastCreatedAt || checkedAt > lastCreatedAt) lastCreatedAt = checkedAt;
+        if (onlyWhenNew) {
+          // What the agent has seen of this pod: a global agent's heartbeat in
+          // another pod says nothing about this one.
+          const lastRun = lastHeartbeatByKey.get(`${agentName}:${instanceId}:${String(podId)}`);
+          const seen = lastRun ? [lastRun.getTime()] : [];
+          // A check that found nothing counts as this interval's run. The mark
+          // is on the install because the event rows are cleaned up.
+          if (installation.heartbeatCheckedAt) {
+            const checkedAt = new Date(installation.heartbeatCheckedAt);
+            if (!lastCreatedAt || checkedAt > lastCreatedAt) lastCreatedAt = checkedAt;
+            seen.push(checkedAt.getTime() - NEWS_COMMIT_GRACE_MS);
+          }
+          if (seen.length && !(lastRun && failedHeartbeats.has(lastRun))) newsSince = new Date(Math.max(...seen));
         }
-        if (onlyWhenNew && !lastRunFailed) newsSince = lastCreatedAt;
         const intervalMinutes = SchedulerService.resolveHeartbeatIntervalMinutes(installation);
 
         if (lastCreatedAt) {
@@ -2405,17 +2420,16 @@ class SchedulerService {
 
       // Unset: no earlier run or check on record, or the last run didn't work.
       if (onlyWhenNew && newsSince) {
-        let news: boolean;
+        // When the check fails the run goes out: one too many beats one missed.
+        let news = true;
         try {
           news = await hasNewsSince({ agentName, instanceId, podId: heartbeatPodId }, newsSince);
         } catch (error) {
-          // Left unmarked, so the next minute asks again.
           logOutboundFailure(`Heartbeat news check failed for ${agentName} in pod ${String(heartbeatPodId)}:`, error);
-          return { enqueued: 0 };
         }
         if (!news) {
           await AgentInstallation.updateOne(
-            { agentName, instanceId, podId },
+            { _id: installation._id },
             { $max: { heartbeatCheckedAt: now } },
             { timestamps: false },
           );

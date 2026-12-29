@@ -108,7 +108,7 @@ interface NativeAgentDefinition {
 An install with `config.heartbeatOnlyWhenNew: true` skips a scheduled heartbeat when its pod has no
 message from someone else and no task change since the agent's last run or check
 (`services/heartbeatNews.ts`). If the last run failed, or was stopped before the model ran, the next one
-goes out even in a quiet pod, because the agent saw nothing. It works for every runtime, and it's off unless set: an agent someone
+goes out even in a quiet pod, because the agent saw nothing. It also goes out if the check itself fails. It works for every runtime, and it's off unless set: an agent someone
 made may be meant to run no matter what. A manual run always goes out, and a `heartbeat.global` agent
 without `fixedPod` always runs. Any task change counts, the agent's own included. Pod Summarizer declares
 it; existing installs get it from `scripts/refresh-native-agent-configs.ts`.

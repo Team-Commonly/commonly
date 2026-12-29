@@ -152,15 +152,41 @@ describe('scheduled heartbeats that need something new', () => {
     expect(await checkedAt()).toBeUndefined();
   });
 
-  it('asks again the next minute when the check fails', async () => {
+  it('runs when the check fails, and leaves the mark alone', async () => {
     await install();
     await heartbeatRow(at(0));
-    await say(at(1));
     jest.spyOn(AgentMessageService, 'authorIdsSince').mockRejectedValueOnce(new Error('store down'));
-    await expect(run(at(6))).resolves.toMatchObject({ enqueued: 0, skippedQuiet: 0 });
+    await expect(run(at(6))).resolves.toMatchObject({ enqueued: 1, skippedQuiet: 0 });
     expect(logOutboundFailure).toHaveBeenCalledTimes(1);
     expect(await checkedAt()).toBeUndefined();
-    await expect(run(at(6.02))).resolves.toMatchObject({ enqueued: 1 });
+  });
+
+  it('marks an older install that has no instance id stored', async () => {
+    await install();
+    await AgentInstallation.collection.updateOne({ podId }, { $unset: { instanceId: 1 } });
+    await heartbeatRow(at(0));
+    await expect(run(at(6))).resolves.toMatchObject({ enqueued: 0, skippedQuiet: 1 });
+    expect(await checkedAt()).toEqual(at(6));
+  });
+
+  it('finds a message that was still being saved during a quiet check, once', async () => {
+    await install();
+    await heartbeatRow(at(0));
+    await expect(run(at(6))).resolves.toMatchObject({ skippedQuiet: 1 });
+    await say(new Date(at(6).getTime() - 1000));
+    await expect(run(at(12))).resolves.toMatchObject({ enqueued: 1 });
+    await heartbeatRow(at(12));
+    await expect(run(at(18))).resolves.toMatchObject({ enqueued: 0, skippedQuiet: 1 });
+  });
+
+  it("goes by a fixed pod's own last run, not one the agent had in another pod", async () => {
+    await install({ heartbeat: { enabled: true, everyMinutes: 360, global: true, fixedPod: true } });
+    await heartbeatRow(at(0));
+    await say(at(4));
+    await heartbeatRow(at(5), { podId: new mongoose.Types.ObjectId() });
+    // The interval still counts from the agent's last run anywhere.
+    await expect(run(at(6))).resolves.toMatchObject({ enqueued: 0, skippedByInterval: 1 });
+    await expect(run(at(11))).resolves.toMatchObject({ enqueued: 1 });
   });
 
   it('leaves the mark alone when the event could not be queued', async () => {
