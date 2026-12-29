@@ -277,6 +277,22 @@ d('the words an inbox item copies from a message', () => {
       expect(await saved()).toMatchObject({ status: 'resolved', detail: GONE.detail, i18n: { detail: { key: GONE.key } } });
     });
 
+    it('deleted, with a reply that keeps its place: the item closes without its words too', async () => {
+      justBefore(async (id) => {
+        await pool.query('INSERT INTO messages (pod_id, user_id, content, reply_to_message_id) VALUES ($1,$2,$3,$4)', [podId, author, 'which one?', id]);
+        await PGMessage.delete(id);
+      });
+      const { id } = await PGMessage.create(podId, author, WORDS);
+      expect(await PGMessage.findById(id)).toMatchObject({ content: GONE.detail });
+      expect(await saved()).toMatchObject({ status: 'resolved', detail: GONE.detail, i18n: { detail: { key: GONE.key } } });
+    });
+
+    it('deleted from Mongo, the only store it is in: the same', async () => {
+      justBefore((id) => MongoMessage.findByIdAndDelete(id));
+      await MongoMessage.create({ podId, userId: author, content: WORDS });
+      expect(await saved()).toMatchObject({ status: 'resolved', detail: GONE.detail, i18n: { detail: { key: GONE.key } } });
+    });
+
     it('edited: the item stays open and says what the message says now', async () => {
       justBefore((id) => PGMessage.update(id, '@ana never mind'));
       await PGMessage.create(podId, author, WORDS);
@@ -317,6 +333,10 @@ d('the words an inbox item copies from a message', () => {
       const [moved, movedThenDeleted] = [await inMongo({ reconciledAt: ago(60) }), await inMongo({ reconciledAt: ago(60) })];
       await say(podId, { legacyId: moved });
       const onlyInMongo = await inMongo();
+      // Deleted, but its place is kept for the reply to it.
+      const answered = await say(podId);
+      await pool.query('INSERT INTO messages (pod_id, user_id, content, reply_to_message_id) VALUES ($1,$2,$3,$4)', [podId, author, 'which one?', answered]);
+      await PGMessage.delete(answered);
       const [over, waiting] = [await request(podId, 'resolved'), await request(podId, 'flagged')];
       const toolCall = await ApprovalAction.create({
         podId, ownerUserId: hex(), agentName: 'nova', actionType: 'create_pod', status: 'resolved', summary: 'Open a pod', params: {},
@@ -325,6 +345,7 @@ d('the words an inbox item copies from a message', () => {
         // Items made before the clean-up took text along are most of what it finds.
         gone: [
           await item(podId, '99999'), await olderItem(podId, '99999'), await item(podId, legacyId), await item(podId, movedThenDeleted),
+          await item(podId, answered),
         ],
         over: await approvalItem(podId, over, {}, olderItem),
         kept: [
@@ -340,9 +361,9 @@ d('the words an inbox item copies from a message', () => {
     it('counts them, and changes nothing', async () => {
       const { gone, over, kept } = await leaveSome();
       const found = await script([]);
-      expect(found.messages.sort()).toEqual(['99999', gone[2].source.id, gone[3].source.id].sort());
+      expect(found.messages.sort()).toEqual(['99999', ...gone.slice(2).map((row) => row.source.id)].sort());
       expect(found.requests).toEqual([over.source.id]);
-      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/3 deleted messages \(4 items\), 1 finished requests$/));
+      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/4 deleted messages \(5 items\), 1 finished requests$/));
       await expect(script(['--all'])).rejects.toThrow('unknown argument');
       for (const row of [...gone, over, ...kept]) await expectKept(row);
     });

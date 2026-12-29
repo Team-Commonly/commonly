@@ -1,3 +1,4 @@
+import { DELETED_ACTION, DELETED_CONTENT, IS_DELETED_SQL } from '../../services/deletedMessage';
 import { resolvePgMessageId } from '../../services/pgMessageId';
 import { replyExcerpt } from '../../utils/replyExcerpt';
 interface PgPool {
@@ -41,6 +42,7 @@ interface MessageRow {
   is_bot?: boolean;
   reply_msg_id?: string;
   reply_content?: string;
+  reply_action?: string | null;
   reply_user_id?: string;
   reply_username?: string;
   reply_message_type?: string;
@@ -62,7 +64,9 @@ interface FormattedMessage extends MessageRow {
   messageType: string;
   createdAt: unknown;
   userId: { _id: string; username: string; profilePicture?: string; isBot?: boolean } | string;
-  replyTo: { id: string; content: string; username: string; userId: string; messageType?: string } | null;
+  replyTo: {
+    id: string; content: string; username: string; userId: string; messageType?: string; deleted?: true;
+  } | null;
 }
 
 interface ActivityHintResult {
@@ -95,6 +99,8 @@ function withoutActor<T>(row: T): T {
 }
 
 const USER_ID = /^[a-f\d]{24}$/i;
+/** The largest id a Postgres serial column holds: comparing it with a larger one is an error. */
+const MAX_ROW_ID = 2147483647;
 const actorId = (value: unknown): string | null => (
   typeof value === 'string' && USER_ID.test(value) ? value : null
 );
@@ -141,6 +147,7 @@ function formatMessage(raw: MessageRow): FormattedMessage {
           userId: msg.reply_user_id || '',
           // A system parent is the platform's, whoever it is stored under (F434).
           ...(msg.reply_message_type ? { messageType: msg.reply_message_type } : {}),
+          ...(msg.reply_action === DELETED_ACTION ? { deleted: true as const } : {}),
         }
       : null,
   };
@@ -236,8 +243,8 @@ class Message {
     if (onBehalfOfUserId) { contractColumns.push('on_behalf_of_user_id'); contractValues.push(onBehalfOfUserId); }
     const extraColumns = contractColumns.map((column) => `, ${column}`).join('')
       + (topLevelAnswer ? ', top_level_answer' : '');
-    // JSONB needs its cast: in an INSERT … SELECT list an untyped parameter
-    // is text to pg-mem, which then refuses it for a jsonb column.
+    // JSONB needs its cast, here and for payload below: in an INSERT … SELECT list
+    // an untyped parameter is text to pg-mem, which refuses it for a jsonb column.
     const extraParams = contractColumns
       .map((column, index) => `, $${9 + index}${column === 'receipt' ? '::jsonb' : ''}`).join('')
       + (topLevelAnswer ? ', TRUE' : '');
@@ -245,7 +252,7 @@ class Message {
       INSERT INTO messages (
         pod_id, user_id, content, message_type, author_kind, reply_to_message_id, payload, thread_root_id${extraColumns}
       )
-      SELECT $1, $2, $3, $4, $5, $6::int, $7,
+      SELECT $1, $2, $3, $4, $5, $6::int, $7::jsonb,
              ${topLevelAnswer ? 'NULL' : `COALESCE(
                $8::int,
                (SELECT COALESCE(parent.thread_root_id, parent.id)
@@ -343,7 +350,9 @@ class Message {
           m.created_at, m.updated_at,
           u._id as user_db_id, u.username, u.profile_picture, u.is_bot,
           rm.id as reply_msg_id, rm.content as reply_content,
-          rm.user_id as reply_user_id, rm.message_type as reply_message_type, ru.username as reply_username
+          rm.user_id as reply_user_id, rm.message_type as reply_message_type,
+          CASE WHEN rm.message_type = 'system' THEN rm.payload->>'action' END as reply_action,
+          ru.username as reply_username
         FROM messages m
         LEFT JOIN users u ON m.user_id = u._id
         LEFT JOIN messages rm ON m.reply_to_message_id = rm.id AND rm.pod_id = m.pod_id
@@ -421,7 +430,9 @@ class Message {
           m.created_at, m.updated_at,
           u._id as user_db_id, u.username, u.profile_picture, u.is_bot,
           rm.id as reply_msg_id, rm.content as reply_content,
-          rm.user_id as reply_user_id, rm.message_type as reply_message_type, ru.username as reply_username
+          rm.user_id as reply_user_id, rm.message_type as reply_message_type,
+          CASE WHEN rm.message_type = 'system' THEN rm.payload->>'action' END as reply_action,
+          ru.username as reply_username
         FROM messages m
         LEFT JOIN users u ON m.user_id = u._id
         LEFT JOIN messages rm ON m.reply_to_message_id = rm.id AND rm.pod_id = m.pod_id
@@ -436,6 +447,27 @@ class Message {
       console.error('Error in findById:', e.message);
       throw error;
     }
+  }
+
+  /**
+   * Which of these messages are no longer in this pod, each with the row in its
+   * place if one stays. An id no message can have is left out.
+   */
+  static async deletedAmong(
+    podId: string, ids: string[],
+  ): Promise<Array<{ messageId: string; message: FormattedMessage | null }>> {
+    const numeric = ids.filter((id) => /^\d{1,10}$/.test(id) && Number(id) <= MAX_ROW_ID);
+    const legacy = ids.filter((id) => USER_ID.test(id));
+    if (!numeric.length && !legacy.length) return [];
+    const { rows } = await (pool as PgPool).query(
+      `SELECT id, legacy_mongo_id, (${IS_DELETED_SQL}) AS deleted FROM messages
+       WHERE pod_id = $1 AND (id = ANY($2::int[]) OR legacy_mongo_id = ANY($3::text[]))`,
+      [podId, numeric, legacy],
+    );
+    const found = new Map(rows.flatMap((row) => [[String(row.id), row], [String(row.legacy_mongo_id), row]]));
+    return Promise.all([...new Set([...numeric, ...legacy])]
+      .filter((id) => found.get(id)?.deleted !== false)
+      .map(async (id) => ({ messageId: id, message: found.has(id) ? await Message.findById(id) : null })));
   }
 
   // The attention sweep needs an existence check, not a bounded page of
@@ -557,7 +589,7 @@ class Message {
     const query = `
       UPDATE messages
       SET content = $1, summary = NULL, receipt = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2
+      WHERE id = $2 AND NOT (${IS_DELETED_SQL})
       RETURNING *
     `;
     const result = await (pool as PgPool).query(query, [content, pgId]);
@@ -570,6 +602,9 @@ class Message {
       // eslint-disable-next-line global-require
       const { updateMessageExcerpts } = require('../../services/attentionItemService');
       await updateMessageExcerpts([edited.id, edited.legacy_mongo_id], edited.content);
+      // eslint-disable-next-line global-require
+      const { updateDecisionAnswer } = require('../../services/decisionAnswerText');
+      await updateDecisionAnswer([edited.id, edited.legacy_mongo_id], edited.content);
     }
     return edited;
   }
@@ -600,7 +635,7 @@ class Message {
     const query = `
       UPDATE messages
       SET payload = $1, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2
+      WHERE id = $2 AND NOT (${IS_DELETED_SQL})
       RETURNING *
     `;
     const result = await (pool as PgPool).query(query, [
@@ -609,19 +644,55 @@ class Message {
     return withoutActor(result.rows[0] as unknown as MessageRow | undefined);
   }
 
+  /**
+   * Delete one message. The words go first, in one write that also names the
+   * row as deleted (services/deletedMessage). Then the row goes, unless another
+   * message replies to it: the thread keeps its place. Whatever stops the second
+   * step, the words are gone. A reply that lands during it stays, without a parent.
+   */
   static async delete(id: string): Promise<MessageRow | undefined> {
     const pgId = await Message.resolveId(id);
     if (!pgId) return undefined;
-    const query = `DELETE FROM messages WHERE id = $1 RETURNING *`;
-    const result = await (pool as PgPool).query(query, [pgId]);
+    const query = `
+      UPDATE messages
+      SET content = $2, message_type = 'system', payload = $3::jsonb, author_kind = NULL,
+          summary = NULL, kind = NULL, receipt = NULL, mention_targets = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND NOT (${IS_DELETED_SQL})
+      RETURNING *
+    `;
+    const result = await (pool as PgPool).query(query, [
+      pgId, DELETED_CONTENT, JSON.stringify({ kind: 'system-action', action: DELETED_ACTION }),
+    ]);
     const deleted = withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+    if (deleted) await Message.removeDeleted(pgId);
     // eslint-disable-next-line global-require
     const { dropRecapsCovering } = require('../../services/summaryRetention');
     await dropRecapsCovering(deleted?.pod_id, deleted?.created_at);
     // eslint-disable-next-line global-require
     const { dropMessageExcerpts } = require('../../services/attentionItemService');
     await dropMessageExcerpts([pgId, deleted?.legacy_mongo_id]);
+    // eslint-disable-next-line global-require
+    const { dropDecisionAnswer } = require('../../services/decisionAnswerText');
+    await dropDecisionAnswer([pgId, deleted?.legacy_mongo_id]);
     return deleted;
+  }
+
+  private static async removeDeleted(pgId: string): Promise<void> {
+    try {
+      const { rows } = await (pool as PgPool).query(
+        `DELETE FROM messages
+          WHERE id = $1
+            AND id NOT IN (SELECT reply_to_message_id FROM messages WHERE reply_to_message_id = $1)
+            AND id NOT IN (SELECT thread_root_id FROM messages WHERE thread_root_id = $1)
+          RETURNING id`,
+        [pgId],
+      );
+      if (rows.length === 0) {
+        await (pool as PgPool).query('DELETE FROM message_reactions WHERE message_id = $1', [pgId]);
+      }
+    } catch (error) {
+      console.warn('[Message.delete] a deleted message keeps its place:', (error as Error).message);
+    }
   }
 
   static async deleteByPodId(podId: string): Promise<MessageRow[]> {

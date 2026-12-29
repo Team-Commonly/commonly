@@ -167,6 +167,27 @@ describe('V2DecisionCard', () => {
   });
 
   // F735: closed by a person, by the viewer, or withdrawn; in Chinese too.
+  // The server keeps the English sentence where a deleted reply's words were.
+  test("a ruling whose reply was deleted says so in the reader's language, and keeps the choice", async () => {
+    const gone = 'This message was deleted.';
+    const { rerender } = render(<V2DecisionCard decision={{ ...decision, ruling: { value: 'after lunch', byName: 'Ana' } }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Ana ruled: after lunch');
+    // An open card takes the change from the next read.
+    rerender(<V2DecisionCard decision={{ ...decision, ruling: { value: gone, byName: 'Ana' } }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Ana ruled: This message was deleted.');
+    rerender(<V2DecisionCard decision={{ ...decision, ruling: { value: 'Refuse', reason: gone, byName: 'Ana' } }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Ana ruled: Refuse. This message was deleted.');
+    await i18n.changeLanguage('zh-CN');
+    try {
+      rerender(<V2DecisionCard decision={{ ...decision, ruling: { value: 'Refuse', reason: gone, byName: '周屿' } }} />);
+      expect(screen.getByRole('status').textContent).toBe('周屿已裁定：Refuse。这条消息已被删除。');
+      rerender(<V2DecisionCard decision={{ ...decision, ruling: { value: gone, byName: '周屿' } }} />);
+      expect(screen.getByRole('status').textContent).toBe('周屿已裁定：这条消息已被删除。');
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
   test('a closed card says who closed it, or that it was withdrawn', async () => {
     const closedCard = { ...decision, status: 'closed' as const };
     const { rerender } = render(<V2DecisionCard decision={{ ...closedCard, closedBy: { name: 'Alice Chen' } }} />);

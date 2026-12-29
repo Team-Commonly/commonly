@@ -41,6 +41,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentMentionService = require('../../services/agentMentionService');
 const PGMessage = require('../../models/pg/Message');
 const ApprovalAction = require('../../models/ApprovalAction');
+const Message = require('../../models/Message');
 const { releaseRunRequest } = require('../../services/runRequestService');
 
 jest.setTimeout(60000);
@@ -101,11 +102,12 @@ const podWith = async (rows, order, { alone = false } = {}) => {
   };
 };
 
-const mention = (pod, from, content) => AgentMentionService.enqueueMentions({
+const mention = async (pod, from, content) => AgentMentionService.enqueueMentions({
   podId: pod._id,
   userId: from._id,
   username: from.username,
-  message: { _id: new mongoose.Types.ObjectId(), content },
+  // Stored, as every message is by then: a held request ends with its message.
+  message: (await Message.create({ podId: pod._id, userId: from._id, content })).toObject(),
 });
 
 const poll = () => request(app).get('/api/agents/runtime/events').set('Authorization', `Bearer ${RAW_TOKEN}`);

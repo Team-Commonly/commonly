@@ -115,10 +115,13 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
   const isRunRequest = payload.actionType === 'run_request';
   const runParams = (isRunRequest ? payload.params || {} : {}) as {
     requesterName?: string; request?: string; post?: string; reach?: unknown; narrowedTo?: string;
+    requestDeleted?: boolean; requestDeletedByAsker?: boolean;
   };
   // A character that draws nothing still reaches the agent, so it shows as its code.
   const request = showInvisibles(runParams.request || '');
   const reach = Array.isArray(runParams.reach) ? runParams.reach.map(String) : [];
+  const endedKey = !runParams.requestDeleted ? 'approvalCard.runRequest.ended'
+    : `podChat.systemActions.${runParams.requestDeletedByAsker ? 'runRequestDeletedByAsker' : 'runRequestDeleted'}`;
   const [narrowing, setNarrowing] = useState(false);
   const [narrowText, setNarrowText] = useState('');
   // The card re-renders itself at the expiry moment. Its row is memoized, so
@@ -349,6 +352,12 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
             <div className="v2-approval__action" data-testid="approval-action">
               {t('approvalCard.runRequest.asked', { requester: runParams.requesterName || t('approvalCard.runRequest.someone'), agent: authorLabel })}
             </div>
+            {/* Once, for the request and the post it was on: both went together. */}
+            {runParams.requestDeleted && (
+              <p className="v2-approval__request v2-approval__request--deleted" data-testid="approval-request">
+                {t('attentionText.messageDeleted')}
+              </p>
+            )}
             {request && (
               <blockquote className="v2-approval__request" data-testid="approval-request">{request}</blockquote>
             )}
@@ -510,7 +519,7 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
         {status === 'expired' && (
           <div className="v2-approval__state v2-approval__state--expired">
             {isRunRequest
-              ? t('approvalCard.runRequest.ended', { requester: runParams.requesterName || t('approvalCard.runRequest.someone') })
+              ? t(endedKey, { requester: runParams.requesterName || t('approvalCard.runRequest.someone'), agent: authorLabel })
               : t('approvalCard.expired')}
           </div>
         )}
