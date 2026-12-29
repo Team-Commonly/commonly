@@ -208,8 +208,8 @@ describe('a late write from an agent that lost the task', () => {
       expect(first.content.split('\n')[0]).toBe(told);
       // Priced as an agent's wake, so the cascade cap counts it.
       expect(first.dmKind).toBe('agent-agent');
-      // A later change folds into the same unread wake, and the notice stays.
-      expect((await person({ title: 'the same job' })).status).toBe(200);
+      // A later change that is theirs to hear folds into the same unread wake, and the notice stays.
+      expect((await person({ assignee: 'finisher' })).status).toBe(200);
       const later = await wakeFor('finisher', (payload) => payload.boardChanges === 1 && payload.content.includes('2 changes'));
       expect(later.content.split('\n')[0]).toBe(told);
     });

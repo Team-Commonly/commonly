@@ -73,6 +73,10 @@ export interface ITask extends Document {
   // not — clearing them is what makes the row findable again, and it is also
   // what erased the only record of whose work it was.
   lapsedFrom?: string | null;
+  // F841: the User who had the row last: the agent that claimed it, or the person
+  // who pressed Start on it. Kept however that ends, so it doesn't say who holds
+  // the row now; `claimedBy` does.
+  lastHolderUserId?: string | null;
   completedAt?: Date | null;
   prUrl?: string | null;
   notes?: string | null;
@@ -129,6 +133,7 @@ const TaskSchema = new Schema<ITask>(
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
     lapsedFrom: { type: String, default: null },
+    lastHolderUserId: { type: String, default: null },
     completedAt: { type: Date, default: null },
     prUrl: { type: String, default: null },
     notes: { type: String, default: null },

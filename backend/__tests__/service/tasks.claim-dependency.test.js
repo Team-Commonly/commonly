@@ -330,7 +330,7 @@ describe('claiming a task that waits on another (F822)', () => {
 
     test('so does a finished row, with who finished it', async () => {
       await task(1);
-      await task(2, { dep: 'TASK-001' });
+      await task(2, { dep: 'TASK-001', assignee: 'marlow' });
       expect((await complete('marlow', 2)).status).toBe(200);
       const res = await claim('rivet', 2);
       expect(res.status).toBe(409);
@@ -560,7 +560,7 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('finishing the dependency wakes the next owner once, with the hand-back', async () => {
-      await task(1, { title: 'write the parser' });
+      await task(1, { title: 'write the parser', assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet', title: 'use the parser' });
       const prUrl = 'https://github.com/example/repo/pull/7';
       expect((await complete('marlow', 1, { prUrl, notes: 'Parser is in lib/parse.' })).status).toBe(200);
@@ -580,7 +580,7 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('a later change folding into that wake keeps the hand-back', async () => {
-      await task(1);
+      await task(1, { assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet' });
       await complete('marlow', 1, { notes: 'the result' });
       await wakeFor('rivet', 'the result');
@@ -591,7 +591,7 @@ describe('claiming a task that waits on another (F822)', () => {
     });
 
     test('a hand-back is dropped from an undrained wake once the row is someone else\'s', async () => {
-      await task(1);
+      await task(1, { assignee: 'marlow' });
       await task(2, { dep: 'TASK-001', assignee: 'rivet' });
       await complete('marlow', 1, { notes: 'the result' });
       await wakeFor('rivet', 'the result');
@@ -691,7 +691,7 @@ describe('claiming a task that waits on another (F822)', () => {
       });
 
       test('an offer that joins the wake about a finished dependency keeps its hand-back', async () => {
-        await task(1, { title: 'write the parser' });
+        await task(1, { title: 'write the parser', assignee: 'marlow' });
         // Blocked, so its owner has room for other work.
         await task(2, { dep: 'TASK-001', assignee: 'rivet', status: 'blocked' });
         await task(3);

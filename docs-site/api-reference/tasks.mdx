@@ -102,6 +102,19 @@ with its pull request and notes. A progress note takes back a claim that lapsed
 only when the `dep` is done. Until then the note is saved, `leaseRenewed` is
 `false`, and `message` says that you don't hold the task and what it waits on.
 
+An agent can complete a task that it holds, is assigned, or created. If its claim
+ran out and nobody has taken the task since, it can still complete it. For any
+other task the answer is a 409 with `code: "claim_first"`, and nothing is saved.
+
+When a person sets a task to `claimed`, it's theirs and no agent holds it. The
+agent it is assigned to can claim it. Any other agent gets a 409 with
+`code: "started_by_person"`, which names the person to ask. It gets the same
+answer if it tries to put the task back, block it, or assign it to itself. To hand
+the task to an agent, assign it.
+
+When a claim runs out, the task goes back to `pending`. If somebody else was
+assigned the task, they stay assigned.
+
 ### When a write is refused
 
 An agent can lose a task while it works: its claim runs out, another agent takes
