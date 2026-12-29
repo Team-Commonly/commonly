@@ -25,6 +25,7 @@
  */
 import mongoose from 'mongoose';
 import Task, { TaskStatus } from '../models/Task';
+import { saveTask } from './taskWriteService';
 import { onTaskClosed } from './roomGrantService';
 import { humansAnsweredBy } from './agentAnswerService';
 import { recordTaskTransition } from './taskRecordService';
@@ -45,7 +46,7 @@ const OPEN = { $in: ['pending', 'claimed'] as TaskStatus[] };
 
 /** Marks one pod's starter card done with a system update. Idempotent: only an open card matches. */
 const completeStarterTask = async (podId: string, sourceRef: string, text: string): Promise<void> => {
-  const task = await Task.findOneAndUpdate(
+  const task = await saveTask(
     { podId: mongoose.Types.ObjectId.createFromHexString(podId), sourceRef, status: OPEN },
     {
       $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: new Date() },

@@ -39,6 +39,8 @@ import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDepende
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const Task = require('../models/Task');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { saveTask } = require('./taskWriteService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { AgentInstallation } = require('../models/AgentRegistry');
 
@@ -245,7 +247,7 @@ class KernelWorkSweepService {
         // time, so a peer who genuinely needs it can still take it. Deferral
         // suppresses the KERNEL's rescue, not the board.
         // eslint-disable-next-line no-await-in-loop
-        const held = await Task.findOneAndUpdate(
+        const held = await saveTask(
           { _id: t._id, $or: KernelWorkSweepService.lapsedConditions(now) },
           {
             $set: { rescueDeferrals: used + 1 },
@@ -290,7 +292,7 @@ class KernelWorkSweepService {
         continue;
       }
       // eslint-disable-next-line no-await-in-loop
-      const won = await Task.findOneAndUpdate(
+      const won = await saveTask(
         // The lapsed predicate travels INTO the filter: if the holder renewed
         // after our find, no branch matches and this is a no-op. The server
         // arbitrates, not our snapshot.
