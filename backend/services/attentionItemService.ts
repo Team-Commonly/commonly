@@ -1295,13 +1295,21 @@ export const resolveStalledConnectForAgent = async (agentUserId: unknown): Promi
   }
 };
 
-export const resolveTaskAttention = async (task: any): Promise<void> => {
+// `kind` narrows the close to one sort of card. A claim passes 'blocked':
+// resuming the work answers the block, not a question an earlier update asked
+// a person.
+export const resolveTaskAttention = async (task: any, { kind }: { kind?: Kind } = {}): Promise<void> => {
   const taskKey = String(task?._id || task?.taskId || '').trim();
   if (!taskKey) return;
   try {
     const escaped = taskKey.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&');
     await AttentionItem.updateMany(
-      { 'source.type': 'task', 'source.id': { $regex: new RegExp('^' + escaped + ':') }, status: 'open' },
+      {
+        'source.type': 'task',
+        'source.id': { $regex: new RegExp('^' + escaped + ':') },
+        status: 'open',
+        ...(kind ? { kind } : {}),
+      },
       { $set: { status: 'resolved', resolvedAt: new Date() } },
     );
   } catch (error) {
@@ -1504,6 +1512,46 @@ const settledDecisionSources = async (rows: any[]): Promise<Set<string>> => {
   }
 };
 
+// The same backstop for tasks: closing a finished task's cards is best-effort
+// too, and a merged pull request's retry finds the task already done and never
+// tries again. One read covers every card in the queue. A card written after
+// the task finished stays: a note on a done task can still ask a person for
+// something ("needs Sam to deploy"), and finishing earlier did not answer it.
+const withoutFinishedTaskCards = async (rows: any[]): Promise<any[]> => {
+  const taskIdOf = (row: any): string => (
+    row.source?.type === 'task' ? String(row.source.id || '').split(':')[0] : ''
+  );
+  const ids = [...new Set(rows.map(taskIdOf).filter((id: string) => /^[a-f\d]{24}$/i.test(id)))];
+  if (!ids.length) return rows;
+  let leftover: any[] = [];
+  try {
+    const done = await Task.find({ _id: { $in: ids }, status: 'done', completedAt: { $ne: null } })
+      .select('completedAt').lean();
+    const finishedAt = new Map<string, number>(
+      done.map((task: any) => [String(task._id), new Date(task.completedAt).getTime()]),
+    );
+    leftover = rows.filter((row: any) => {
+      const at = finishedAt.get(taskIdOf(row));
+      return at !== undefined && new Date(row.createdAt).getTime() <= at;
+    });
+  } catch (error) {
+    // Showing a possibly finished card beats hiding an open one.
+    console.warn('[attention] task state check failed; keeping rows:', (error as Error).message);
+  }
+  if (!leftover.length) return rows;
+  try {
+    await AttentionItem.updateMany(
+      { _id: { $in: leftover.map((row: any) => row._id) }, status: 'open' },
+      { $set: { status: 'resolved', resolvedAt: new Date() } },
+    );
+  } catch (error) {
+    // Hidden from this read either way; the next read tries the close again.
+    console.warn('[attention] closing finished task cards failed:', (error as Error).message);
+  }
+  const dropped = new Set(leftover);
+  return rows.filter((row: any) => !dropped.has(row));
+};
+
 interface OpenQueueOptions {
   podId?: unknown;
   messageIds?: unknown;
@@ -1599,12 +1647,13 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
     ...(hasMessageFilter ? { messageId: { $in: messageIds } } : {}),
   }).sort({ createdAt: -1 }).lean();
   const settledDecisions = await settledDecisionSources(fetched);
-  const rows = settledDecisions.size
+  const undecided = settledDecisions.size
     ? fetched.filter((row: any) => !(row.source?.type === 'decision_request'
         && settledDecisions.has(String(row.source.id))))
     : fetched;
   // Close them in the store too, so the counts and emails that read it agree.
   if (settledDecisions.size) await resolveMany('decision_request', [...settledDecisions]);
+  const rows = await withoutFinishedTaskCards(undecided);
   // Suppressed before anything is counted, so every number the caller reads —
   // per-pod, per-kind, total, remaining — counts rows the person can actually
   // see, in every scope. Keyed on a decision row existing in any state: hiding
