@@ -43,6 +43,7 @@ const {
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Task = require('../../models/Task');
+const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const taskEvents = require('../../services/taskEventService');
@@ -934,6 +935,104 @@ describe('whose tasks an agent takes', () => {
     await refuse((await poll())[0]);
     const cat = await person('cat');
     expect(await seenBy(cat)).toBeUndefined();
+  });
+});
+
+// A change's wake is sent again until every agent has its part of it.
+describe('a wake that is sent again', () => {
+  const inMinutes = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
+  // The next event of this kind can't be stored. Every other one can.
+  const failOnce = (isTheOne) => {
+    const real = AgentEvent.create.bind(AgentEvent);
+    let failed = false;
+    return jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (failed || !isTheOne(event)) return real(event);
+      failed = true;
+      throw new Error('event store unavailable');
+    });
+  };
+  const isOwners = (event) => Boolean(event.payload.ownerTaskIds);
+  const ofNova = () => AgentEvent.find({ agentName: 'nova', deliveryMode: { $ne: 'digest' } }).lean();
+  const retried = async (minutes = 2) => {
+    await settled();
+    expect(await Task.countDocuments({ 'owedWakes.0': { $exists: true } })).toBeGreaterThan(0);
+    await sendDueWakes(inMinutes(minutes));
+    expect(await Task.countDocuments({ 'owedWakes.0': { $exists: true } })).toBe(0);
+  };
+  afterEach(() => jest.restoreAllMocks());
+
+  it("sends the owner's wake that failed, beside a board wake that didn't", async () => {
+    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
+    const own = await create(as(ana), { title: 'Use the parser', dep: first.taskId });
+    const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
+    await clear();
+    failOnce(isOwners);
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({ notes: 'Done.' }).expect(200);
+    await settled();
+    expect((await ofNova()).filter(isOwners)).toHaveLength(0);
+    await retried();
+
+    const events = await poll();
+    expect(events).toHaveLength(2);
+    const [owners] = started(events);
+    expect(owners.text).toContain(`${own.taskId}: Use the parser`);
+    expect(owners.payload.boardWake).toBeUndefined();
+    const boards = events.filter((event) => event.payload.boardWake);
+    expect(boards).toHaveLength(1);
+    expect(boards[0].text).toContain(`Your row ${bens.taskId}`);
+    expect(boards[0].text).not.toContain(`Your row ${own.taskId}`);
+  });
+
+  it("sends the board wake that failed, beside an owner's wake that didn't", async () => {
+    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
+    await create(as(ana), { title: 'Use the parser', dep: first.taskId });
+    const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
+    await clear();
+    failOnce((event) => event.payload.boardWake);
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({ notes: 'Done.' }).expect(200);
+    expect(started(await poll())).toHaveLength(1);
+    await retried();
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain(`Your row ${bens.taskId}`);
+    expect(await ofNova()).toHaveLength(2);
+  });
+
+  it("sends the owner's wake alone when it couldn't tell whose agent it was", async () => {
+    const owners = jest.spyOn(AgentCredential, 'distinct').mockRejectedValueOnce(new Error('database unavailable'));
+    await create(as(ana));
+    await settled();
+    expect(owners).toHaveBeenCalled();
+    expect(await ofNova()).toHaveLength(0);
+    await retried();
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(started(events)).toHaveLength(1);
+  });
+
+  it('tells an agent nothing more when only another agent was missed', async () => {
+    failOnce((event) => event.agentName === 'orion');
+    const task = await create(as(ana));
+    expect(started(await poll())).toHaveLength(1);
+    // Nova has read its wake, and the task isn't the owner's own any more.
+    await Task.updateOne({ _id: task._id }, { $set: { title: 'Send Ben the keys' } });
+    await retried();
+    expect(await poll()).toHaveLength(0);
+    expect(await ofNova()).toHaveLength(1);
+    expect(await AgentEvent.countDocuments({ agentName: 'orion' })).toBe(1);
+  });
+
+  it("doesn't repeat a wake that joined one the agent hadn't read", async () => {
+    await create(as(ana), { title: 'First' });
+    await settled();
+    failOnce((event) => event.agentName === 'orion');
+    await create(as(ana), { title: 'Second' });
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain('Second');
+    await retried();
+    expect(await poll()).toHaveLength(0);
+    expect(await ofNova()).toHaveLength(1);
   });
 });
 
