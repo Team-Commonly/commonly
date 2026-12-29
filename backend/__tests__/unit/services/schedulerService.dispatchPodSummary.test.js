@@ -31,14 +31,48 @@ const makeFindChain = (installations) => {
 describe('SchedulerService.dispatchPodSummaryRequests chunking', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    // Force tiny pause so the test runs fast.
-    process.env.SUMMARIZER_FANOUT_BATCH_SIZE = '10';
-    process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS = '0';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SUMMARIZER_FANOUT_BATCH_SIZE: '10',
+      SUMMARIZER_FANOUT_BATCH_PAUSE_MS: '0',
+    });
   });
 
-  afterAll(() => {
-    delete process.env.SUMMARIZER_FANOUT_BATCH_SIZE;
-    delete process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS;
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['0', []],
+    ['', [500]],
+    [undefined, [500]],
+    ['invalid', [500]],
+    ['7', [7]],
+  ])('uses the expected pause between batches for %s', async (pause, delays) => {
+    if (pause === undefined) {
+      delete process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS;
+    } else {
+      process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS = pause;
+    }
+    makeFindChain(Array.from({ length: 11 }, (_, i) => ({ podId: i })));
+    const timer = jest.spyOn(global, 'setTimeout').mockImplementation((resolve) => resolve());
+
+    await SchedulerService.dispatchPodSummaryRequests();
+
+    expect(timer.mock.calls.map(([, delay]) => delay)).toEqual(delays);
+  });
+
+  it.each([['0', 10], ['-2', 1]])('uses a positive batch size for %s', async (size, step) => {
+    process.env.SUMMARIZER_FANOUT_BATCH_SIZE = size;
+    const installs = Array.from({ length: 11 }, (_, i) => ({ podId: i }));
+    const slice = jest.spyOn(installs, 'slice').mockImplementation((start, end) => {
+      expect(end - start).toBeGreaterThan(0);
+      return Array.prototype.slice.call(installs, start, end);
+    });
+    makeFindChain(installs);
+
+    expect(await SchedulerService.dispatchPodSummaryRequests()).toEqual({ enqueued: 11 });
+    expect(slice).toHaveBeenNthCalledWith(1, 0, step);
   });
 
   it('returns 0 enqueued when no installations exist', async () => {

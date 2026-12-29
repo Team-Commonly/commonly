@@ -1402,8 +1402,9 @@ class SchedulerService {
     // downstream processing window) over a few seconds. Batches of 10
     // with a 500ms gap caps peak concurrency on the consumer side while
     // keeping total wall time well under the next hourly tick.
-    const BATCH_SIZE = parseInt(process.env.SUMMARIZER_FANOUT_BATCH_SIZE || '10', 10) || 10;
-    const BATCH_PAUSE_MS = parseInt(process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS || '500', 10) || 500;
+    const BATCH_SIZE = Math.max(1, parseInt(process.env.SUMMARIZER_FANOUT_BATCH_SIZE || '10', 10) || 10);
+    const batchPauseMs = parseInt(process.env.SUMMARIZER_FANOUT_BATCH_PAUSE_MS ?? '', 10);
+    const BATCH_PAUSE_MS = Number.isNaN(batchPauseMs) ? 500 : batchPauseMs;
 
     for (let i = 0; i < installations.length; i += BATCH_SIZE) {
       const batch = installations.slice(i, i + BATCH_SIZE);
