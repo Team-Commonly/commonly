@@ -51,6 +51,8 @@ const mockFindOne = jest.fn(() => ({
   select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
 }));
 jest.mock('../../../models/Task', () => ({
+  // F838: the row is not one that somebody else settled, so the agent may write to it.
+  exists: jest.fn().mockResolvedValue({ _id: 'row' }),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: (...args) => mockFindOne(...args),
   find: jest.fn(),
