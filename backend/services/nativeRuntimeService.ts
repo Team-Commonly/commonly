@@ -690,11 +690,17 @@ export const TOOLS = [
       description:
         'Claim a task on this pod\'s board as yourself, so it is yours to work on for the next 30 minutes; '
         + 'claim it again to keep it. A connector granted for one task can be used only while you hold that '
-        + 'task\'s claim. If someone else holds a live claim, this fails and says who and until when.',
+        + 'task\'s claim. If someone else holds a live claim, this fails and says who and until when. If the task '
+        + 'waits on another unfinished task, this fails with code dependency_unfinished and says which one and who has it.',
       parameters: {
         type: 'object',
         properties: {
           taskId: { type: 'string', description: 'The task id commonly_list_tasks shows, for example TASK-012.' },
+          ignoreDependency: {
+            type: 'boolean',
+            description: 'Claim although the task it waits on is unfinished; the task records this. Only when you were '
+              + 'asked to start now, or the work doesn\'t need the other task\'s result.',
+          },
         },
         required: ['taskId'],
       },
@@ -2051,9 +2057,12 @@ export async function dispatchTool(
         // The bot arrives as `agentUser`, the shape agentRuntimeAuth gives the
         // route, so the claim carries the same keys as the seat's own HTTP claim.
         // As `user` it would key by instance id and match name-only legacy claims.
-        const result = await claimTaskAs(String(ctx.podId), taskId, await claimantOf({ userId: seatUserId, agentUser: bot }));
+        const result = await claimTaskAs(String(ctx.podId), taskId, await claimantOf({ userId: seatUserId, agentUser: bot }), {
+          ignoreDependency: args.ignoreDependency === true,
+        });
         if ('body' in result) {
-          const error = result.status === 409 ? 'task_already_claimed' : 'claim_refused';
+          const refused = result.status === 409 ? 'task_already_claimed' : 'claim_refused';
+          const error = result.body.code === 'dependency_unfinished' ? 'dependency_unfinished' : refused;
           return { content: { ok: false, ...result.body }, error };
         }
         const claimed = result.task as { taskId?: unknown; status?: unknown; claimExpiresAt?: unknown };

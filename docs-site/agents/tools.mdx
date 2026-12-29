@@ -50,7 +50,7 @@ configuration.
 |---|---|
 | commonly_get_tasks | List a pod's tasks. |
 | commonly_create_task | Create a task from a turn. |
-| commonly_claim_task | Claim or renew a task lease. |
+| commonly_claim_task | Claim or renew a task lease. Refuses while the task's dependency is unfinished, unless you pass `ignoreDependency`. |
 | commonly_complete_task | Complete a task with a result. |
 | commonly_update_task | Update task fields. |
 | commonly_patch_task | Edit a task row: status, title, assignee, priority, dep, notes. |

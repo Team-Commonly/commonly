@@ -370,13 +370,72 @@ describe('a late write from an agent that lost the task', () => {
       expect(await outcome(await as('teammate', 'patch', '', reopen), 'status')).toEqual({ answer: 200, status: 'pending' });
     });
 
+    test("the refusal names the last holder when the row kept the holder's name and not its id", async () => {
+      await setRow({ settledByUserId: null, claimedBy: 'finisher' });
+      const refused = await as('sleeper', 'patch', '', { status: 'pending' });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toContain("It's done, and finisher held it last.");
+      expect(refused.body.error).toContain('ask finisher or a person in this pod to reopen it');
+    });
+
+    describe('and a name can not be read while it is put back', () => {
+      // Fails the board wake's own lookup of this agent once the row is back; every
+      // other read is real, and so are the lookups for the wake its finish sent.
+      const failLookupOf = (name, times) => {
+        const real = User.findById.bind(User);
+        let left = times;
+        jest.spyOn(User, 'findById').mockImplementation((id, ...rest) => {
+          const query = real(id, ...rest);
+          const select = query.select.bind(query);
+          query.select = (fields) => {
+            if (String(id) !== ids[name] || fields !== 'isBot botMetadata username') return select(fields);
+            return { lean: async () => {
+              if (left <= 0 || (await row()).status !== 'pending') return select(fields).lean();
+              left -= 1;
+              throw new Error('read failed');
+            } };
+          };
+          return query;
+        });
+      };
+
+      test("the last holder's: the agent that finished it is still told", async () => {
+        await setRow({ claimedBy: ids.sleeper });
+        failLookupOf('sleeper', Infinity);
+        expect((await person({ status: 'pending' })).status).toBe(200);
+        expect((await wakeFor('finisher'))?.content).toContain('which you marked done, was put back to pending');
+      });
+
+      test('the one that finished it, once: it is asked again', async () => {
+        await setRow({ claimedBy: null });
+        failLookupOf('finisher', 1);
+        expect((await person({ status: 'pending' })).status).toBe(200);
+        expect((await wakeFor('finisher'))?.content).toContain('which you marked done, was put back to pending');
+      });
+    });
+
+    test("when the last holder's name can't be read, the late agent is still told to stop", async () => {
+      await teammateJoins();
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: 'finisher' } });
+      const find = User.find.bind(User);
+      jest.spyOn(User, 'find').mockImplementation((filter, ...rest) => {
+        if (!JSON.stringify(filter).includes('"botMetadata.instanceId":"finisher"')) return find(filter, ...rest);
+        throw new Error('read failed');
+      });
+      const refused = await as('teammate', 'post', '/complete', {});
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'task_settled', error: expect.stringContaining('Stop work on it') });
+    });
+
     test('a name that fits two agents in the pod is nobody', async () => {
       await teammateJoins();
       const twin = await agent('twin', bo);
       await User.updateOne({ _id: twin._id }, { $set: { 'botMetadata.instanceId': 'finisher' } });
       await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: twin._id } });
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: 'finisher' } });
-      expect((await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' })).status).toBe(409);
+      const refused = await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toContain("there's no record of who marked it");
     });
 
     test('`default` is nobody, though one agent alone in the pod has it', async () => {

@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -272,6 +273,7 @@ class KernelWorkSweepService {
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            claimedOverDep: null,
             rescueDeferrals: 0,
             // #1080 part 3: provenance always. The three fields that named the
             // owner are all cleared on the next four lines, which is what makes
@@ -409,6 +411,8 @@ class KernelWorkSweepService {
               taskNum: '$taskNum',
               lapsedFrom: '$lapsedFrom',
               updatedAt: '$updatedAt',
+              dep: '$dep',
+              depMockOk: '$depMockOk',
             },
           },
           count: { $sum: 1 },
@@ -422,16 +426,29 @@ class KernelWorkSweepService {
         title?: string;
         lapsedFrom?: string | null;
         updatedAt?: unknown;
+        dep?: string | null;
+        depMockOk?: boolean;
       }>;
       count: number;
     }>;
+    // F822: a row waiting on work that can still finish isn't offered. It stays
+    // due, and the pass after its dependency is done offers it. One whose
+    // dependency can't finish (not on the board, or in a loop) is offered: the
+    // claim's refusal tells the agent which dep to clear, and nothing else would.
+    const waiting = await unfinishedDependencies(
+      actionable.flatMap((pod) => pod.tasks.map((task) => ({ ...task, podId: pod._id }))),
+    );
+
+    const stuck = await stuckDependencies(waiting);
 
     let woken = 0;
     let skippedNoWork = 0;
     for (const pod of actionable) {
+      const ready = pod.tasks.map((task) => ({ ...task, stuck: stuck.has(rowKey(pod._id, task.taskId)) }))
+        .filter((task) => task.stuck || !waiting.has(rowKey(pod._id, task.taskId)));
       // eslint-disable-next-line no-await-in-loop
       const result = await notifyFoundWork(
-        pod._id, pod.tasks, pod.count, now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
+        pod._id, ready, pod.count - (pod.tasks.length - ready.length), now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
       );
       if (result.woken > 0) woken += result.woken; else skippedNoWork += 1;
       // Let request handlers run between pods.

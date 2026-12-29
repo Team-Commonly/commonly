@@ -83,7 +83,7 @@ describe('a claim mid-turn re-reads the grant projection (TASK-340)', () => {
   test('a successful claim offers the newly usable grant from the next round', async () => {
     mockClaimTaskAs.mockResolvedValue({ status: 200, task: { taskId: 'TASK-001', status: 'claimed' } });
     await runAgent(SEAT, MENTION);
-    expect(mockClaimTaskAs).toHaveBeenCalledWith(SEAT.podId, 'TASK-001', expect.objectContaining({ userId: 'seat-1' }));
+    expect(mockClaimTaskAs).toHaveBeenCalledWith(SEAT.podId, 'TASK-001', expect.objectContaining({ userId: 'seat-1' }), { ignoreDependency: false });
     expect(brokerProjection.hostedBrokerToolsForRun).toHaveBeenCalledTimes(2);
     expect(offeredIn(0)).not.toContain('sentry_find_organizations');
     expect(offeredIn(1)).toContain('sentry_find_organizations');
