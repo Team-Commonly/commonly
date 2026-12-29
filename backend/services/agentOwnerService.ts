@@ -187,7 +187,8 @@ const cameBack = (row: KeptInstall): boolean => (row.installGeneration || 0) > (
  * True when the row was made well after the ledger first saw the agent
  * installed in that pod: an earlier row there is gone, and so is who installed
  * it. The ledger is written just before the row, so an hour covers a slow or
- * retried install, and the cleanup deletes a row only after days.
+ * retried install, and the nightly cleanup that ran until 2026-12 deleted a row
+ * only after days.
  */
 const REMADE_AFTER_MS = 60 * 60 * 1000;
 const remade = (row: KeptInstall, firstInstalledAt: Map<string, Date>): boolean => {

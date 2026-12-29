@@ -39,6 +39,8 @@ const V2AgentDeleteRow: React.FC<Props> = ({
   const [failed, setFailed] = useState(false);
   const failedRef = useRef(failed);
   failedRef.current = failed;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const { confirm, dialog } = useV2Confirm(key);
   const keyRef = useRef(key);
   keyRef.current = key;
@@ -67,8 +69,9 @@ const V2AgentDeleteRow: React.FC<Props> = ({
         if (![403, 404].includes(refusalOf(error).status ?? 0)) { setUnreadKey(key); return; }
         setUnreadKey(null);
         // Not the owner, or no longer. A delete that stopped partway stays on
-        // the page: hiding the row would hide that too.
-        if (!failedRef.current) setPreview(null);
+        // the page: hiding the row would hide that too. So does one still
+        // running, which can stop partway yet; what it answers decides.
+        if (!failedRef.current && !busyRef.current) setPreview(null);
       });
     return () => { live = false; };
   }, [key, path, instanceId, reload, refreshKey]);

@@ -63,7 +63,9 @@ import type {
   OwnershipTransferRecord, OwnershipTransferStarter,
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
-import { installationIdentityFilter } from './agentInstallationIdentity';
+import {
+  IDENTITY_COLLATION, installationIdentityFilter, installationIdentityFilterForNames,
+} from './agentInstallationIdentity';
 import { hadAnotherPerson } from './agentHolder';
 import { isPlatformAgent } from './agentNames';
 import { recheckDirectChatViewers } from './sessionSocketService';
@@ -79,6 +81,8 @@ const Pod = require('../models/Pod');
 const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AccountDeletion = require('../models/AccountDeletion');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -278,7 +282,6 @@ export const NOTICE_GRACE_MS = 2 * 60 * 1000;
 const DM_TYPES: Set<string> = AgentIdentityService.DM_POD_TYPES_GUARD;
 /** Pods with no owner to hand over: DMs, and an agent's admin channel. */
 const UNOWNED_POD_TYPES: Set<string> = new Set([...DM_TYPES, 'agent-admin']);
-const IDENTITY_COLLATION = { locale: 'en', strength: 2 };
 /** The runtime endpoint and keys a pod row can carry: the owner's, never handed on. */
 const OWNER_RUNTIME_SECRETS: Record<string, ''> = Object.fromEntries(
   ['webhookUrl', 'webhookSecret', 'authProfiles', 'skillEnv'].map((key) => [`config.runtime.${key}`, '']),
@@ -1051,6 +1054,13 @@ const acceptAgent = async (transfer: Transfer) => {
     // change of owner moves it once. It clears the binding again, in case the
     // last owner bound a computer while the steps above ran.
     if (!moved && await stillTheirs()) {
+      // Its memory comes along. Moving each record's write time first keeps it
+      // from a delete by the last owner that is still on its way: that one
+      // clears a record only as it was read (agentDeletionService).
+      await AgentMemory.updateMany(
+        installationIdentityFilterForNames(AgentIdentityService.identityNames(name), instance),
+        { $set: { updatedAt: new Date() } },
+      ).collation(IDENTITY_COLLATION);
       const movedNow = await User.updateOne(lastOwners, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } });
       if (!movedNow.modifiedCount) {
         const now = await User.findById(bot._id).select('botMetadata.ownerUserId').lean();

@@ -96,10 +96,16 @@ async function resolveAgentMembers(podId: string): Promise<{
 
 // F818: an agent that was deleted stays a member of its DMs, and a memory its
 // owner cleared must not start again there. It isn't running to learn from the
-// entry either.
-const isGone = ({ agentName, instanceId }: AgentMember): Promise<boolean> => (
-  AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(agentName), instanceId)
-);
+// entry either. A lookup that fails doesn't say it was deleted, so the entry is
+// still written.
+const isGone = async ({ agentName, instanceId }: AgentMember): Promise<boolean> => {
+  try {
+    return await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(agentName), instanceId);
+  } catch (err) {
+    console.warn('[system-exchange] install lookup failed, writing the entry anyway:', (err as Error).message);
+    return false;
+  }
+};
 
 // Build a human-readable surfaceLabel for an entry. Format mirrors the design
 // in ADR-012 §1: "<podType>:<podName>" when name is set, else "<podType>:<podId>".

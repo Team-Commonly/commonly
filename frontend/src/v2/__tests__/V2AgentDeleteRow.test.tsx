@@ -234,6 +234,35 @@ describe('an owner deletes their agent from its settings (F818)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('part of it may already be done');
   });
 
+  test.each([
+    ['the first delete', false],
+    ['trying again', true],
+  ])('a read refused while %s runs hides nothing, so one that stops partway still says so', async (_label, again) => {
+    let refuseRead = () => {};
+    let stopDelete = () => {};
+    client.get.mockResolvedValueOnce(answer())
+      .mockImplementationOnce(() => new Promise((_ok, no) => { refuseRead = () => no(refusal(403, 'not_owner')); }))
+      .mockRejectedValue(refusal(403, 'not_owner'));
+    if (again) client.post.mockRejectedValueOnce(refusal(500, 'server_error'));
+    client.post.mockImplementation(() => new Promise((_ok, no) => { stopDelete = () => no(refusal(500, 'server_error')); }));
+    const { rerender } = render(row({ refreshKey: 0 }));
+    await screen.findByTestId('agent-delete');
+    if (again) {
+      press();
+      await accept();
+      await screen.findByRole('alert');
+    } else rerender(row({ refreshKey: 1 }));
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    press();
+    await accept();
+    await screen.findByRole('button', { name: 'Deleting…' });
+    await act(async () => { refuseRead(); });
+    expect(screen.getByRole('button', { name: 'Deleting…' })).toBeDisabled();
+    await act(async () => { stopDelete(); });
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(3));
+    expect(await screen.findByRole('alert')).toHaveTextContent('part of it may already be done');
+  });
+
   test('a delete refused because it is not theirs any more takes the row away, and claims no partial delete', async () => {
     client.get.mockResolvedValueOnce(answer()).mockRejectedValue(refusal(403, 'not_owner'));
     client.post.mockRejectedValue(refusal(403, 'not_owner'));

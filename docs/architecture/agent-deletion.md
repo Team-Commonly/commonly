@@ -96,7 +96,7 @@ stays, it still deletes the agent and answers `memoryCleared: false` with
 ## The order, and why
 
 1. A pending offer to hand it over ends, and the agent is held against a
-   handover (`withAgentHeld`, shared with
+   handover until the last step is done (`withAgentHeld`, shared with
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
 2. If the agent is unlisted and has nobody on record, the person deleting it is
    recorded as its owner, so trying again finds them. A listed one stays without
@@ -116,14 +116,33 @@ stays, it still deletes the agent and answers `memoryCleared: false` with
    poll claims at that moment, or that arrives meanwhile, is read again and ended
    too: it looks until it finds none, and answers 409 (`agent_changed`) if they
    keep coming. In a pod where somebody has installed the agent again, the events
-   stay. The memory goes only while no install stands, too.
-5. Last, it looks for installs once more, whether or not the memory was cleared.
-   If somebody installed it while the rest went, that install stays and the
-   answer is a 409 (`agent_changed`), not `deleted: true`.
+   stay. The memory goes only while no install stands, too, and
+   [only as it was read](#clearing-the-memory).
+5. Last, it looks for installs once more, whether or not the memory was cleared,
+   and checks that the agent is still held. If somebody installed it while the
+   rest went, that install stays. If somebody else has it by now, theirs stays
+   too. Either way the answer is a 409 (`agent_changed`), not `deleted: true`.
 
 None of this is atomic across collections. A step that fails answers an error,
 never `deleted: true`, and every step reads what is there now, so deleting
 again finishes the rest.
+
+## Clearing the memory
+
+It can't be undone, and the hold runs out after 2 minutes. So the clear must
+never take what belongs to a later owner, even if the write reaches the database
+long after it was sent:
+
+- It reads the memory's records, then checks that no install stands and that
+  this delete's stamp is still the last one on the agent. Every handover, other
+  delete and admin retirement stamps the agent first.
+- Then it asks again whose agent it is. With nobody on record, somebody else can
+  have installed it after its installs ended and taken it out again, and it may
+  have noted something for them.
+- It deletes each record only as it was read (its id and its `updatedAt`). A
+  record somebody wrote since stays, and is read again.
+- A handover sets `updatedAt` on each of the agent's records before the owner
+  moves, so a clear that is still on its way then finds nothing to delete.
 
 ## What keeps it deleted
 
@@ -147,9 +166,10 @@ again finishes the rest.
 - The installer ledger also names people who only messaged or mentioned the
   agent, and doesn't say which. For a listed agent with nobody on record, once
   an install of it is gone from the database (its pod was deleted, or the
-  nightly cleanup removed it), any such person makes the answer 403 and the row
-  doesn't show. The same goes once an install of it was taken out of a pod and
-  came back, or was made again in a pod whose first install is gone. They can
+  nightly cleanup that ran until 2026-12 removed it), any such person makes the
+  answer 403 and the row doesn't show. The same goes once an install of it was
+  taken out of a pod and came back, or was made again in a pod whose first
+  install is gone. They can
   still remove it from pods they created or installed it in. Adding it to a pod
   again puts them on record as its owner, and then they can delete it, unless it
   runs in the server's own process. Adding it again is refused

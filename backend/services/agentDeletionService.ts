@@ -16,7 +16,7 @@
  * Only its owner can (soleOwnerOrThrow). An agent somebody else installed in a
  * pod is refused, because it is theirs too.
  *
- * The order, and why. The agent is held against a handover first
+ * The order, and why. The agent is held against a handover for all of it
  * (withAgentHeld), so an Accept can't land halfway. After it, an accept is
  * refused because the agent is in no pod. Its installs end before
  * its keys do, so nothing can make a new key for it in between, and each
@@ -33,6 +33,7 @@ import {
   type KeptInstall, installersAmong, keptInstalls, soleOwnerOrThrow,
 } from './agentOwnerService';
 import { isHostedInstallation } from './hostedRuntimeService';
+import type { AgentHold } from './ownershipTransferService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ownership = require('./ownershipTransferService');
@@ -64,6 +65,9 @@ const fail = (status: number, code: string, message: string): never => {
   throw new OwnershipTransferError(status, code, message);
 };
 const ANOTHER_INSTALLER = 'Someone else added this agent to a pod too, so it can\'t be deleted until they remove it.';
+const changedMeanwhile = (): never => (
+  fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.')
+);
 
 type Row = KeptInstall;
 type Bot = { _id: unknown; botMetadata?: { ownerUserId?: unknown } };
@@ -179,9 +183,7 @@ const endInstalls = async (agent: Agent, ownerId: string): Promise<Row[]> => {
       if (written.matchedCount) ended.push(row);
     }
   }
-  if (standing(await keptRows(agent)).length) {
-    fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.');
-  }
+  if (standing(await keptRows(agent)).length) changedMeanwhile();
   return ended;
 };
 
@@ -274,26 +276,50 @@ const endWaitingEvents = async (agent: Agent): Promise<void> => {
       await AgentEventService.expireWaitingInPod(podId, { only });
     }
   }
-  if ((await waitingAnywhere(agent, spellings)).length) {
-    fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.');
-  }
+  if ((await waitingAnywhere(agent, spellings)).length) changedMeanwhile();
+};
+
+/**
+ * Still this delete's: no handover, other delete or retirement has held the
+ * agent since, and nobody else is on record as its owner. The hold runs out
+ * after a while, but only one of those moves the fence it left.
+ */
+const stillHeld = async ({ ours }: AgentHold, ownerId: string): Promise<void> => {
+  if (!(await User.exists({ ...ours, 'botMetadata.ownerUserId': { $in: [null, ownerId] } }))) changedMeanwhile();
 };
 
 /**
  * Deletes its memory: one record per identity, plus any left under an older
- * name or from before instance ids. A turn that was already running can write
- * a new one, so it looks again before it says the memory is gone. An agent
- * installed again by now keeps what it has.
+ * name or from before instance ids. This can't be undone, so a record goes only
+ * as it was read, and it's read before the checks that the agent is still held,
+ * installed nowhere and its owner's alone. One written since stays. A handover
+ * writes each before the owner moves (acceptAgent), so a delete that lands long
+ * after the checks never takes a new owner's. With nobody on record, somebody
+ * else can have had it for a moment since its installs ended, and it may have
+ * noted something for them. A turn that was already running can write a note
+ * meanwhile, so it looks again until it finds nothing. An agent installed again
+ * by now keeps what it has.
  */
-const clearMemory = async (agent: Agent): Promise<void> => {
+const clearMemory = async (agent: Agent, hold: AgentHold, ownerId: string): Promise<void> => {
   const mine = installationIdentityFilterForNames(AgentIdentityService.identityNames(agent.name), agent.instance);
-  for (let pass = 1; pass <= PASSES; pass += 1) {
+  for (let pass = 0; pass <= PASSES; pass += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const read = await AgentMemory.find(mine).collation(IDENTITY_COLLATION)
+      .select('_id updatedAt').lean() as Array<{ _id: unknown; updatedAt?: Date }>;
     // eslint-disable-next-line no-await-in-loop
     await nothingInstalls(agent);
     // eslint-disable-next-line no-await-in-loop
-    await AgentMemory.deleteMany(mine).collation(IDENTITY_COLLATION).exec();
+    await stillHeld(hold, ownerId);
     // eslint-disable-next-line no-await-in-loop
-    if (!(await AgentMemory.countDocuments(mine).collation(IDENTITY_COLLATION))) return;
+    if (!sameId((await soleOwnerOrThrow(agent))?.ownerId, ownerId)) changedMeanwhile();
+    if (!read.length) return;
+    // The last pass only looks.
+    if (pass < PASSES) {
+      // eslint-disable-next-line no-await-in-loop
+      await AgentMemory.deleteMany({
+        $or: read.map(({ _id, updatedAt }) => ({ _id, updatedAt: updatedAt ?? null })),
+      }).exec();
+    }
   }
   fail(409, 'memory_in_use', 'The agent was removed, but its memory was still being written. Try again to clear it.');
 };
@@ -307,9 +333,10 @@ export const deleteAgent = async (input: {
   if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'another_installer', ANOTHER_INSTALLER);
   // Read before anything changes, so a failed read stops nothing halfway.
   const keepsMemory = await memoryStays(agent);
+  const memoryCleared = input.clearMemory === true && !keepsMemory;
   await endOffer(agent, input.actorId);
 
-  const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: { ours: unknown }) => {
+  const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: AgentHold) => {
     // An unlisted agent with no owner on record gets the person it belongs to
     // there first, so a retry finds them. Never a listed one: anybody could
     // install that, so its owner is worked out from the installs that are left,
@@ -325,15 +352,15 @@ export const deleteAgent = async (input: {
     await require('./agentProviderKey').removeProviderKey({ agentUserId: agent.bot._id, ownerUserId: ownerId });
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./roomGrantService').endOwnerGrantsToDeletedAgent({ ownerId, agentUserId: String(agent.bot._id) });
+    await leavePods(agent, installs);
+    await endWaitingEvents(agent);
+    if (memoryCleared) await clearMemory(agent, hold, ownerId);
+    // Somebody can install it while the rest goes. Theirs stays, and then it
+    // isn't deleted, whatever was asked for its memory.
+    await nothingInstalls(agent);
+    await stillHeld(hold, ownerId);
     return installs;
   });
-  await leavePods(agent, ended);
-  await endWaitingEvents(agent);
-  const memoryCleared = input.clearMemory === true && !keepsMemory;
-  if (memoryCleared) await clearMemory(agent);
-  // Somebody can install it while the rest goes. Theirs stays, and then it
-  // isn't deleted, whatever was asked for its memory.
-  await nothingInstalls(agent);
 
   const pods = unique(ended.filter((row) => !readsAsDm(row)).map((row) => row.podId)).length;
   const dms = unique(ended.filter(readsAsDm).map((row) => row.podId)).length;

@@ -699,7 +699,6 @@ class AgentIdentityService {
     // the first is written. This is the only write of the owner here on a row
     // that is already there: the metadata saves below never include it, so one that read
     // the row before a handover can't put the last owner back.
-    let ownerJustNamed = false;
     if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
       if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
         throw new AgentUsernameConflictError(username, String(agentUser._id));

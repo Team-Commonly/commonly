@@ -334,7 +334,7 @@ describe('an owner deletes their agent (F818)', () => {
         expect((await look(ana, seat)).status).toBe(403);
       });
 
-      // The nightly cleanup deletes a row that went stale, and the ledger still
+      // The nightly cleanup that ran until 2026-12 deleted a quiet row, and the ledger still
       // says when the agent was first installed in that pod.
       const installedThere = (seat, pod, days) => mockDbPg.pool.query(
         'UPDATE agent_install_pods SET first_installed_at = $1 WHERE agent_name = $2 AND pod_id = $3',
@@ -1041,11 +1041,95 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await memoryOf(seat)).toBeNull();
     });
 
+    /** Runs `act` when the clear has been sent and hasn't reached the database yet. */
+    const beforeTheClear = (act) => {
+      const real = AgentMemory.deleteMany.bind(AgentMemory);
+      jest.spyOn(AgentMemory, 'deleteMany').mockImplementationOnce((...args) => {
+        const query = real(...args);
+        const exec = query.exec.bind(query);
+        query.exec = async () => {
+          await act();
+          return exec();
+        };
+        return query;
+      });
+    };
+    /** Ana puts it back in a pod and hands it to Ben, and it leaves the pod again. */
+    const throughBensHands = async ({
+      ana, ben, seat, podA,
+    }) => {
+      await Pod.updateOne({ _id: podA._id }, { $addToSet: { members: seat.bot._id } });
+      await AgentInstallation.updateOne({ agentName: seat.name, podId: podA._id }, { $set: { status: 'active' } });
+      const offered = await offer(ana, seat, ben);
+      const accepted = await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben));
+      await AgentInstallation.updateMany({ agentName: seat.name }, { $set: { status: 'uninstalled' } });
+      return accepted.status;
+    };
+    const ownerOf = async (seat) => String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId);
+
+    test('nobody can accept it while its memory is cleared', async () => {
+      const made = await scene();
+      const { ana, seat } = made;
+      let accepted = null;
+      beforeTheClear(async () => { accepted = await throughBensHands(made); });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(accepted).toBe(409);
+      expect(await ownerOf(seat)).toBe(String(ana._id));
+      expect(res.status).toBe(200);
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
+    test('a clear that lands after the hold ran out leaves the memory of an agent handed over since', async () => {
+      const made = await scene();
+      const { ana, ben, seat } = made;
+      let accepted = null;
+      beforeTheClear(async () => {
+        await User.updateOne({ _id: seat.bot._id }, { $set: { retiringUntil: new Date(0) } });
+        accepted = await throughBensHands(made);
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(accepted).toBe(200);
+      expect(await ownerOf(seat)).toBe(String(ben._id));
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
+      expect(await AuditLog.countDocuments({ action: 'agent.delete' })).toBe(0);
+    });
+
+    test('a listed agent somebody else is on record for meanwhile keeps what it noted for them', async () => {
+      const { ana, ben, seat } = await scene({ recorded: false });
+      await register(ana, { registry: 'commonly-community', ephemeral: false });
+      beforeTheClear(async () => {
+        await User.updateOne({ _id: seat.bot._id }, { $set: { 'botMetadata.ownerUserId': String(ben._id) } });
+        await appendLongTermMemory({ agentName: 'scout', instanceId: 'default', content: 'Ben likes tea' });
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expect((await memoryOf(seat)).sections.long_term.content).toContain('Ben likes tea');
+    });
+
+    test('a listed agent somebody else had for a moment after its installs ended keeps its memory', async () => {
+      const { ana, ben, seat } = await scene({ recorded: false });
+      await register(ana, { registry: 'commonly-community', ephemeral: false });
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      const real = roomGrantService.endOwnerGrantsToDeletedAgent;
+      jest.spyOn(roomGrantService, 'endOwnerGrantsToDeletedAgent').mockImplementationOnce(async (...args) => {
+        const ended = await real(...args);
+        await install(seat, bens, ben);
+        await appendLongTermMemory({ agentName: 'scout', instanceId: 'default', content: 'Ben likes tea' });
+        await AgentInstallation.updateOne({ podId: bens._id }, { $set: { status: 'uninstalled' } });
+        return ended;
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expect((await memoryOf(seat)).sections.long_term.content).toContain('Ben likes tea');
+      expect(await AuditLog.countDocuments({ action: 'agent.delete' })).toBe(0);
+    });
+
     test.each([[false], [true]])('a pod someone installs it in at the very end is not called deleted (memory cleared: %s)', async (clearMemory) => {
       const { ana, ben, seat } = await scene();
       const bens = await teamPod(ben, [ben, seat.bot]);
-      // The last read of what waits for it: its keys, pods and events are done by then.
-      const late = clearMemory ? [AgentMemory, 'countDocuments'] : [AgentEvent, 'find'];
+      // The last read, which finds nothing left: its keys, pods and events are done by then.
+      const late = clearMemory ? [AgentMemory, 'find'] : [AgentEvent, 'find'];
       const real = late[0][late[1]].bind(late[0]);
       let put = false;
       jest.spyOn(late[0], late[1]).mockImplementation((...args) => {
@@ -1053,7 +1137,7 @@ describe('an owner deletes their agent (F818)', () => {
         const { then } = query;
         const { lean } = query;
         const after = async (value) => {
-          if (!put && !(await waitingFor(seat)) && !(await liveKeys(seat))) {
+          if (!put && !value.length && !(await waitingFor(seat)) && !(await liveKeys(seat))) {
             put = true;
             await install(seat, bens, ben);
           }
@@ -1079,10 +1163,22 @@ describe('an owner deletes their agent (F818)', () => {
     });
   });
 
-  test.each([
+  const TO_A_DM = [
     ['ends', (podId) => recordAgentDmConclusion({ podId, senderAgentName: 'pixel', senderInstanceId: 'default' })],
     ['is stopped as a loop', (podId) => recordAgentDmLoopTrip({ podId })],
-  ])('a DM with another agent that %s later writes it no new memory', async (_label, happens) => {
+  ];
+  test.each(TO_A_DM)('a DM between two agents that %s is still noted for both when their installs can\'t be read', async (_label, happens) => {
+    const { ana, seat } = await scene();
+    const pixel = await agent(ana, { name: 'pixel' });
+    const between = await dmPod(pixel.bot, seat.bot, 'agent-dm');
+    const lookup = jest.spyOn(AgentInstallation, 'endedEverywhere').mockRejectedValue(new Error('mongo went away'));
+    await happens(String(between._id));
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect((await memoryOf(seat)).sections.system_exchanges.entries).toHaveLength(1);
+    expect((await memoryOf(pixel)).sections.system_exchanges.entries).toHaveLength(1);
+  });
+
+  test.each(TO_A_DM)('a DM with another agent that %s later writes it no new memory', async (_label, happens) => {
     const { ana, seat } = await scene();
     const pixel = await agent(ana, { name: 'pixel' });
     const between = await dmPod(pixel.bot, seat.bot, 'agent-dm');
