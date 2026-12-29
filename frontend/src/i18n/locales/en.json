@@ -2251,15 +2251,23 @@
       "notes": "Notes",
       "save": "Save",
       "finished": "This task is finished. Reopen it to edit it.",
-      "oldText": "Show old text"
+      "oldText": "Show old text",
+      "changedSince": "This task changed since you opened it. Saving replaces the text below with yours.",
+      "titleNow": "Title now",
+      "notesNow": "Notes now",
+      "removeOldText": "Remove old text",
+      "removeOldTextConfirm": "Remove the old text for everyone? This can't be undone.",
+      "oldTextRemoved": "{{name}} removed the old text.",
+      "removeOldTextError": "Could not remove the old text. Try again."
     },
     "agent": {
       "onlyFromOwner": "{{agent}} takes tasks only from its owner, {{owner}}.",
       "onlyFromOwnerUnnamed": "{{agent}} takes tasks only from its owner.",
-      "editOrAsk": "Edit this task or ask {{agent}} yourself to start it.",
+      "editOrAsk": "{{agent}} hasn't started this. Edit the task, or ask {{agent}} yourself.",
       "working": "{{name}} is working on this.",
       "willWait": "{{agent}} will wait for {{owner}} after this change.",
-      "ownWords": "{{agent}} starts only on words you wrote. Rewrite or clear what others wrote."
+      "ownWords": "{{agent}} starts only on words you wrote. Rewrite or clear what others wrote.",
+      "alreadyWorking": "{{name}} is already working on this and may not see your change."
     },
     "form": {
       "title": "Title",

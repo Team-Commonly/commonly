@@ -1006,6 +1006,7 @@ describe('editing a task', () => {
     return { title: dialog.getByLabelText('Title'), notes: dialog.getByLabelText('Notes'), save: dialog.getByRole('button', { name: 'Save' }) };
   };
   const type = (input, value) => fireEvent.change(input, { target: { value } });
+  const seen = { title: base.title, notes: base.notes, dep: null, status: 'pending' };
   const sent = () => axios.patch.mock.calls.map(([url, change]) => [url, change]);
 
   test('sends only what changed, and shows the new words', async () => {
@@ -1015,7 +1016,7 @@ describe('editing a task', () => {
     type(form.title, '  Fix the signup page ');
     fireEvent.click(form.save);
     expect(await dialog.findByRole('heading', { name: 'Fix the signup page' })).toBeInTheDocument();
-    expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { title: 'Fix the signup page' }]]);
+    expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { title: 'Fix the signup page', seen }]]);
     expect(dialog.getByRole('button', { name: 'Edit' })).toHaveFocus();
   });
 
@@ -1027,7 +1028,17 @@ describe('editing a task', () => {
     type(form.title, base.title);
     type(form.notes, '');
     fireEvent.click(form.save);
-    await waitFor(() => expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { notes: '' }]]));
+    await waitFor(() => expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { notes: '', seen }]]));
+  });
+
+  test('says it saw no notes on a task that had none', async () => {
+    const dialog = await open({ ...base, notes: undefined }, { members: [] });
+    const form = await edit(dialog);
+    type(form.notes, 'Ship it Friday.');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()).toEqual([
+      ['/api/v1/tasks/pod-1/TASK-8', { notes: 'Ship it Friday.', seen: { ...seen, notes: null } }],
+    ]));
   });
 
   test("tells a teammate before they save that the agent will wait for its owner", async () => {
@@ -1036,12 +1047,34 @@ describe('editing a task', () => {
     expect(await dialog.findByText('Nova will wait for Ana after this change.')).toBeInTheDocument();
   });
 
-  test('says who is working on it', async () => {
-    const claimed = { ...base, status: 'claimed', claimedBy: 'nova', claimedByUserId: 'nova-id' };
-    const live = await open({ ...claimed, claimExpiresAt: new Date(Date.now() + 600000).toISOString() }, { members: [novaOf(true)] });
-    await edit(live);
-    expect(await live.findByText('Nova is working on this.')).toBeInTheDocument();
-    expect(live.queryByText(/will wait/)).not.toBeInTheDocument();
+  const held = (by) => ({
+    ...base, status: 'claimed', claimedBy: by, claimedByUserId: `${by}-id`, claimExpiresAt: new Date(Date.now() + 600000).toISOString(),
+  });
+  const ben = { _id: 'ben-id', username: 'ben', displayName: 'Ben' };
+  const rex = { _id: 'rex-id', username: 'rex', isBot: true, displayLabel: 'Rex' };
+
+  test.each([
+    ['a teammate', held('nova'), false],
+    ['its owner', { ...held('nova'), ownerOnlyAgent: { ...refused, isYou: true } }, true],
+  ])('tells %s only that the agent is already working and may miss the change', async (_who, task, isYou) => {
+    const dialog = await open(task, { members: [novaOf(isYou)] });
+    await edit(dialog);
+    expect(await dialog.findByText('Nova is already working on this and may not see your change.')).toBeInTheDocument();
+    expect(dialog.queryByText(/will wait|is working on this|starts only on/)).not.toBeInTheDocument();
+  });
+
+  test('says who else is working on it, and that the assigned agent will wait', async () => {
+    const dialog = await open(held('ben'), { members: [nova, ben] });
+    await edit(dialog);
+    expect(await dialog.findByText('Ben is working on this.')).toBeInTheDocument();
+    expect(dialog.getByText('Nova will wait for Ana after this change.')).toBeInTheDocument();
+  });
+
+  test('another agent working on it does not hide that the assigned agent will wait', async () => {
+    const dialog = await open(held('rex'), { members: [nova, rex] });
+    await edit(dialog);
+    expect(await dialog.findByText('Rex is already working on this and may not see your change.')).toBeInTheDocument();
+    expect(dialog.getByText('Nova will wait for Ana after this change.')).toBeInTheDocument();
   });
 
   test('says nobody is working on it once the claim ran out', async () => {
@@ -1049,7 +1082,7 @@ describe('editing a task', () => {
       ...base, status: 'claimed', claimedBy: 'nova', claimedByUserId: 'nova-id', claimExpiresAt: new Date(Date.now() - 600000).toISOString(),
     });
     await edit(dialog);
-    expect(dialog.queryByText(/is working on this/)).not.toBeInTheDocument();
+    expect(dialog.queryByText(/working on this/)).not.toBeInTheDocument();
   });
 
   test("the owner's save carries all the words and the agent they picked", async () => {
@@ -1058,13 +1091,78 @@ describe('editing a task', () => {
     expect(dialog.getByText('Nova starts only on words you wrote. Rewrite or clear what others wrote.')).toBeInTheDocument();
     fireEvent.click(form.save);
     await waitFor(() => expect(sent()).toEqual([
-      ['/api/v1/tasks/pod-1/TASK-8', { title: base.title, notes: base.notes, assignee: 'nova' }],
+      ['/api/v1/tasks/pod-1/TASK-8', { title: base.title, notes: base.notes, assignee: 'nova', seen }],
     ]));
+  });
+
+  test.each([
+    ['the task it waits on', { dep: 'TASK-3', status: 'blocked' }, { dep: 'TASK-3', status: 'blocked' }],
+    ['no wait once it may start anyway', { dep: 'TASK-3', depMockOk: true }, { dep: null, status: 'pending' }],
+  ])('a save says it saw %s', async (_what, row, expected) => {
+    const dialog = await open({ ...base, ...row }, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()[0][1].seen).toEqual({ ...seen, ...expected }));
+  });
+
+  const changedTo = (row) => axios.patch.mockRejectedValueOnce({ response: { status: 409, data: { code: 'task_changed', task: { ...base, ...row } } } });
+
+  test('a task changed since it was opened keeps the draft, shows what changed, and saves against that', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    changedTo({ notes: 'Use the blue button.', dep: 'TASK-3', status: 'blocked' });
+    fireEvent.click(form.save);
+    const now = await dialog.findByRole('group', { name: /^This task changed since you opened it\./ });
+    expect(within(now).getByText('Use the blue button.')).toBeInTheDocument();
+    expect(within(now).queryByText('Title now')).not.toBeInTheDocument();
+    expect(now).toHaveFocus();
+    expect(form.title).toHaveValue('Fix the signup page');
+    expect(form.notes).toHaveValue(base.notes);
+    expect(dialog.queryByText('Could not save this change. Try again.')).not.toBeInTheDocument();
+    fireEvent.click(form.save);
+    // What the fields show is what gets saved.
+    await waitFor(() => expect(sent()[1]).toEqual(['/api/v1/tasks/pod-1/TASK-8', {
+      title: 'Fix the signup page', notes: base.notes, seen: { title: base.title, notes: 'Use the blue button.', dep: 'TASK-3', status: 'blocked' },
+    }]));
+    expect(await dialog.findByRole('button', { name: 'Edit' })).toBeInTheDocument();
+  });
+
+  test('notes cleared since it was opened show as none', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    changedTo({ title: 'Fix the footer', notes: null });
+    fireEvent.click(form.save);
+    const now = await dialog.findByRole('group', { name: /^This task changed/ });
+    expect(now).toHaveTextContent('Title nowFix the footerNotes nowNone');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()[1][1].seen).toEqual({ ...seen, title: 'Fix the footer', notes: null }));
+  });
+
+  test('a change arriving while the form is open touches neither the draft nor what was seen', async () => {
+    const socket = { on: jest.fn(), off: jest.fn() };
+    mockSocketValue = { socket, connected: true, joinPod: jest.fn(), leavePod: jest.fn() };
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    const reads = axios.get.mock.calls.length;
+    const implementation = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => (url.startsWith('/api/v1/tasks/')
+      ? Promise.resolve({ data: { tasks: [{ ...base, title: 'Fix the footer', notes: 'New notes.', dep: 'TASK-3', status: 'blocked' }], permissions: { canWrite: true } } }) : implementation(url)));
+    await act(async () => { socket.on.mock.calls.filter(([name]) => name === 'task_updated').forEach(([, handler]) => handler({ podId: 'pod-1' })); });
+    expect(axios.get.mock.calls.length).toBeGreaterThan(reads);
+    expect(await screen.findByRole('dialog', { name: 'Fix the footer' })).toBeInTheDocument();
+    expect(form.title).toHaveValue('Fix the signup page');
+    expect(form.notes).toHaveValue(base.notes);
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { title: 'Fix the signup page', seen }]]));
   });
 
   test("the owner sees what to do on a task their agent refused", async () => {
     const owner = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
-    expect(owner.getByText('Edit this task or ask Nova yourself to start it.')).toBeInTheDocument();
+    expect(owner.getByText("Nova hasn't started this. Edit the task, or ask Nova yourself.")).toBeInTheDocument();
   });
 
   test.each([
@@ -1116,5 +1214,88 @@ describe('editing a task', () => {
     fireEvent.click(dialog.getByText('Show old text'));
     expect(dialog.getByText('Fix the footer')).toBeVisible();
     expect(dialog.getByText('Old notes.')).toBeVisible();
+    expect(dialog.queryByRole('button', { name: 'Remove old text' })).not.toBeInTheDocument();
+  });
+
+  describe('removing the old text', () => {
+    const entry = { _id: 'update-1', text: 'Ben updated: title updated', author: 'Ben', createdAt: '2026-12-28T10:00:00Z' };
+    const withOld = { ...entry, replaced: { title: 'Fix the footer', canRemove: true } };
+    const without = { ...entry, replacedRemoved: { by: 'Ana', at: '2026-12-28T11:00:00Z' } };
+    const path = '/api/v1/tasks/pod-1/TASK-8/updates/update-1/replaced';
+    const ask = async (dialog) => {
+      fireEvent.click(dialog.getByText('Show old text'));
+      const button = dialog.getByRole('button', { name: 'Remove old text' });
+      button.focus();
+      fireEvent.click(button);
+      return { button, confirm: within(await screen.findByRole('alertdialog')) };
+    };
+
+    test('asks first, and Cancel keeps it', async () => {
+      const dialog = await open({ ...base, updates: [withOld] });
+      const { button, confirm } = await ask(dialog);
+      expect(confirm.getByText(/can't be undone/)).toBeInTheDocument();
+      // The drawer behind it must not pull Tab back.
+      fireEvent.keyDown(document.activeElement, { key: 'Tab' });
+      expect(confirm.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+      fireEvent.click(confirm.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(button).toHaveFocus());
+      expect(axios.delete).not.toHaveBeenCalled();
+      expect(dialog.getByText('Fix the footer')).toBeVisible();
+    });
+
+    test('takes it out of the history and says who did', async () => {
+      const dialog = await open({ ...base, updates: [withOld] });
+      axios.delete.mockResolvedValueOnce({ data: { task: { ...base, updates: [without] } } });
+      const { confirm } = await ask(dialog);
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove old text' }));
+      const line = await dialog.findByText(/Ana removed the old text\./);
+      expect(line).toHaveFocus();
+      expect(axios.delete).toHaveBeenCalledWith(path, expect.any(Object));
+      expect(dialog.getByText(/Ben updated: title updated/)).toBeInTheDocument();
+      expect(dialog.queryByText('Fix the footer')).not.toBeInTheDocument();
+      expect(dialog.queryByText('Show old text')).not.toBeInTheDocument();
+    });
+
+    test("keeps showing the part someone else wrote", async () => {
+      const dialog = await open({ ...base, updates: [{ ...withOld, replaced: { title: 'Fix the footer', notes: 'Old notes.', canRemove: true } }] });
+      axios.delete.mockResolvedValueOnce({ data: { task: { ...base, updates: [{ ...without, replaced: { notes: 'Old notes.' } }] } } });
+      const { confirm } = await ask(dialog);
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove old text' }));
+      expect(await dialog.findByText(/Ana removed the old text\./)).toHaveFocus();
+      expect(dialog.queryByText('Fix the footer')).not.toBeInTheDocument();
+      expect(dialog.getByText('Show old text')).toBeInTheDocument();
+      expect(dialog.getByText('Old notes.')).toBeInTheDocument();
+      expect(dialog.queryByRole('button', { name: 'Remove old text' })).not.toBeInTheDocument();
+    });
+
+    test('says when it could not, and keeps the action', async () => {
+      const dialog = await open({ ...base, updates: [withOld] });
+      axios.delete.mockRejectedValueOnce(new Error('offline'));
+      const { button, confirm } = await ask(dialog);
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove old text' }));
+      expect(await dialog.findByRole('alert')).toHaveTextContent('Could not remove the old text. Try again.');
+      expect(button).toHaveFocus();
+      expect(dialog.getByText('Fix the footer')).toBeVisible();
+    });
+
+    test('works on an entry the list row does not carry', async () => {
+      const newer = ['two', 'three'].map((text) => ({ _id: text, text, author: 'Kai', createdAt: '2026-12-28T12:00:00Z' }));
+      const row = { ...base, updates: newer, updateCount: 3 };
+      const dialog = await open(row, { members: [] });
+      let full = { ...row, updates: [withOld, ...newer] };
+      const list = axios.get.getMockImplementation();
+      axios.get.mockImplementation((url) => (url.endsWith('/TASK-8') ? Promise.resolve({ data: { task: full } }) : list(url)));
+      fireEvent.click(dialog.getByRole('button', { name: /earlier update/ }));
+      await dialog.findByText('Show old text');
+      axios.delete.mockImplementationOnce(() => {
+        full = { ...row, updates: [without, ...newer] };
+        return Promise.resolve({ data: { task: row } });
+      });
+      const { confirm } = await ask(dialog);
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove old text' }));
+      expect(await dialog.findByText(/Ana removed the old text\./)).toHaveFocus();
+      expect(dialog.queryByText('Fix the footer')).not.toBeInTheDocument();
+      expect(dialog.getByText('three')).toBeInTheDocument();
+    });
   });
 });
