@@ -81,8 +81,18 @@ export const showInvisibles = (text: string): string => text.replace(
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
 );
 
+// One joiner between two letters or two emoji changes how they draw, as in a
+// Persian word or a family emoji. Anywhere else, or in a run, it draws nothing.
+const JOINS_AFTER = /[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]$/u;
+const JOINS_BEFORE = /^[\p{L}\p{Extended_Pictographic}]/u;
+const isJoining = (char: string, at: number, text: string): boolean => (char === '\u200C' || char === '\u200D')
+  && JOINS_AFTER.test(text.slice(Math.max(0, at - 2), at)) && JOINS_BEFORE.test(text.slice(at + 1, at + 3));
+
 /** The same text as it draws, for a box whose content is sent on: nothing in it is hidden. */
-export const withoutInvisibles = (text: string): string => text.replace(INVISIBLE, '');
+export const withoutInvisibles = (text: string): string => text.replace(
+  INVISIBLE,
+  (char, at: number) => (isJoining(char, at, text) ? char : ''),
+);
 
 const asText = (value: unknown): string => {
   if (typeof value === 'string') return value;

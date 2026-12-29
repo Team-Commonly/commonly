@@ -261,6 +261,11 @@ export const releaseRunRequest = async (
   const unforged = (text: unknown) => String(text ?? '').split(NARROWED_HEADER).join('[header removed]');
   payload.content = unforged(payload.content);
   if (typeof payload.rawContent === 'string') payload.rawContent = unforged(payload.rawContent);
+  // A comment's wake holds the comment a second time, and the post it's on.
+  const thread = payload.thread && Object.fromEntries(
+    Object.entries(payload.thread).map(([key, value]) => [key, typeof value === 'string' ? unforged(value) : value]),
+  );
+  if (thread) payload.thread = thread;
   if (narrowed) {
     const version = String(approver.narrowedTo).trim();
     // The wake text is the pod's framing and then the asker's words, so the
@@ -273,8 +278,7 @@ export const releaseRunRequest = async (
     payload.content = framing ? `${framing}\n\n${approved}` : approved;
     // F109 programs read rawContent, so it carries the version the owner approved.
     payload.rawContent = version;
-    // A comment's wake holds the comment a second time.
-    if (payload.thread) payload.thread = { ...payload.thread as Record<string, unknown>, commentText: version };
+    if (thread) payload.thread = { ...thread, commentText: version };
     payload.narrowedTo = version;
   }
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
