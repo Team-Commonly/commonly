@@ -7,12 +7,14 @@
  * their Activity. An agent gets one wake, and what closes together arrives in one.
  *
  * To an agent on a personal login this wake is the answer to its own request, so
- * it may start a turn there (cli/src/lib/account-use-guard.js). That holds because
- * nobody else decides when it exists or what it says. It stores task ids and fixed
- * words only. The text is written when the wake is served, from the tasks as they
- * are then, and quotes a title only while the record shows its creator wrote it.
- * The server says it is the agent's own only when that agent created every task in
- * it (accountUseStamp.ts). The rule: docs/agents/byo-account-use.md.
+ * it may start a turn there (cli/src/lib/account-use-guard.js). A teammate decides
+ * when it is sent, by finishing a task, but never what it says. It stores task ids
+ * and fixed words only. The text is written when the wake is served, from the tasks
+ * as they are then, and quotes a title only while the record shows its creator wrote
+ * it. The server says it is the agent's own only when that agent created every task
+ * in it for the owner it has now (accountUseStamp.ts), and any change but that
+ * owner's counts toward the CLI's limit on agents waking each other. The rule:
+ * docs/agents/byo-account-use.md.
  */
 import AgentEvent from '../models/AgentEvent';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -25,6 +27,7 @@ import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { formatBoardPodLine } from './boardPodCue';
 import { ownerSeatFor, ownerTasksAmong } from './ownerTaskWakeService';
 import { dependencySetBySeat, titleAuthor } from './taskAuthorship';
+import type { OwnedSeat } from './taskAuthorship';
 import {
   holderOf, isAlreadyTold, seatHoldsClaim, seatMatchesAssignee, stillFinished, tasksSetFreeBy, usesHostedBoardWake,
 } from './taskEventService';
@@ -39,7 +42,7 @@ const MAX_STORED = 50;
 const MAX_FOR_A_PERSON = 10;
 
 /** What the wake says when its tasks can't be read: nobody's words. */
-export const TASK_OUTCOME_NOTE = [
+const TASK_OUTCOME_NOTE = [
   "[A task you created on this pod's board has changed.]",
   '',
   'Read the board to see which. If nothing there needs you, return NO_REPLY as',
@@ -103,13 +106,28 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
   return Boolean(seat) && (await ownerTasksAmong(seat!, theirs.map((row) => row._id))).some((row) => dependencySetBySeat(row, seat!));
 }
 
+// Whether the creator has the task itself, or had it until this change: the board
+// wakes it for that.
+async function hasTheTask(task: Row, owed: OwedWake, install: Row): Promise<boolean> {
+  const rows = [owed.became ?? task, owed.before || {}] as Row[];
+  if (rows.some((row) => seatMatchesAssignee(install, row.assignee))) return true;
+  const holders = await Promise.all(rows.map((row) => holderOf(row.claimedBy)));
+  return holders.some((holder) => seatHoldsClaim(install, holder));
+}
+
 /**
- * Whether the pod's own news of this change has reached the agent: the board wake, or
- * the wake with its owner's tasks (notifyPodAgents). Either says that the task is done.
+ * Whether the pod's own news of this change woke the agent, in a wake it takes: the
+ * one with its owner's tasks, or the board wake unless it takes only its owner's
+ * tasks (notifyPodAgents). A digest line wakes nobody.
  */
-async function hasBoardNews(owed: OwedWake, { agentName, instanceId }: Row, podId: string): Promise<boolean> {
+async function hasBoardNews(owed: OwedWake, { agentName, instanceId, config }: Row, podId: string): Promise<boolean> {
+  const owners = new RegExp(`^${owed.id}:owner`);
   return Boolean(await AgentEvent.exists({
-    owedKeys: { $type: 'string', $in: [owed.id, new RegExp(`^${owed.id}:owner`)] }, agentName, instanceId, podId: podId as never,
+    owedKeys: { $type: 'string', $in: config?.runtime?.tasksOnlyFrom ? [owners] : [owed.id, owners] },
+    deliveryMode: { $ne: 'digest' },
+    agentName,
+    instanceId,
+    podId: podId as never,
   } as never));
 }
 
@@ -120,18 +138,23 @@ async function wakeAgent(
     ...resolveTokenAgentIdentity(creator), podId, status: 'active',
   } as never).collation({ locale: 'en', strength: 2 }).lean() as Row | null;
   if (!install) return;
-  if (state === 'done' && await hearsItCanStart(task, owed, install)) {
-    // That line stands in for this notice only once it's out: by the next try
-    // their task may not be waiting on this one, and they'd hear neither.
-    if (agentsTold || await hasBoardNews(owed, install, podId)) return;
-    throw new Error('the line that covers it is not out yet');
-  }
+  if (await hasBoardNews(owed, install, podId)) return;
+  // The board's line stands in for this notice only once it's out. Until then this
+  // waits for it, or they would hear both. When the board has told everyone and sent
+  // them none (a line about the same task went out just before), this tells them.
+  if (!agentsTold && (
+    (state === 'done' && await hearsItCanStart(task, owed, install))
+    || (!install.config?.runtime?.tasksOnlyFrom && await hasTheTask(task, owed, install))
+  )) throw new Error('the line that covers it is not out yet');
   const { agentName, instanceId } = install;
   const key = `${owed.id}:creator`;
   const outcome: StoredOutcome = { id: owed.id, taskId: idOf(task._id), state };
-  // Priced as the board wake is: a person's act is new work, and anything else
-  // counts toward the limit that stops two agents waking each other.
-  const dmKind = owed.actor?.isAgent === false ? 'user-agent' : 'agent-agent';
+  // The owner's own act is new work. Anyone else's counts toward the limit that
+  // stops agents waking each other, or a teammate could start turns on the owner's
+  // account without end by finishing one task over and over.
+  const byOwner = owed.actor?.isAgent === false && idOf(owed.actor.userId) === (
+    await ownerSeatFor({ agentName, instanceId, podId }))?.ownerUserId;
+  const dmKind = byOwner ? 'user-agent' : 'agent-agent';
   // Only one that was never handed out: the last turn a returned one went to can
   // still close it, with news in it that the turn never saw.
   const waiting = await AgentEvent.findOneAndUpdate(
@@ -146,7 +169,8 @@ async function wakeAgent(
     },
     {
       $push: { 'payload.createdTaskOutcomes': { $each: [outcome], $slice: -MAX_STORED }, owedKeys: key },
-      ...(dmKind === 'user-agent' ? { $set: { 'payload.dmKind': dmKind } } : {}),
+      // One change by anyone else and the whole wake counts.
+      ...(byOwner ? {} : { $set: { 'payload.dmKind': dmKind } }),
     },
   );
   if (waiting) return;
@@ -258,24 +282,25 @@ export async function outcomeWakePayloads<P extends Row | undefined>(events: Row
   } catch (err) {
     console.warn('[task-outcome] delivered without its tasks:', (err as Error).message);
   }
-  return events.map((event, i) => {
-    if (!storedOutcomes(event).length) return payloads[i];
-    // The server may have put a cue before the fixed words; that stays.
-    const stored = idOf(payloads[i]?.content);
-    const cue = stored.endsWith(TASK_OUTCOME_NOTE) ? stored.slice(0, -TASK_OUTCOME_NOTE.length) : '';
-    return { ...payloads[i], content: cue + (wakeText(event, tasks) ?? TASK_OUTCOME_NOTE) } as P;
-  });
+  // Nothing of the stored text is served, whoever wrote it.
+  return events.map((event, i) => (storedOutcomes(event).length
+    ? { ...payloads[i], content: wakeText(event, tasks) ?? TASK_OUTCOME_NOTE } as P
+    : payloads[i]));
 }
 
 /**
- * Which of these events tell this agent only about tasks it created itself, for the
- * proof its CLI asks for. The stamp also refuses one that names a sender.
+ * Which of these events tell this agent only about tasks it created itself while it
+ * had the owner it has now, for the proof its CLI asks for. The stamp also refuses
+ * one that names a sender.
  */
-export async function ownOutcomeWakes(events: Row[], agentUserId: string | null): Promise<Set<Row>> {
-  const wakes = agentUserId ? events.filter((event) => storedOutcomes(event).length) : [];
+export async function ownOutcomeWakes(events: Row[], seat: OwnedSeat | null): Promise<Set<Row>> {
+  const wakes = seat ? events.filter((event) => storedOutcomes(event).length) : [];
   if (!wakes.length) return new Set();
-  const rows = await Task.find({ _id: { $in: wakes.flatMap(taskIdsOf) as never[] }, createdByUserId: agentUserId })
-    .select('podId').lean() as Row[];
+  const rows = await Task.find({
+    _id: { $in: wakes.flatMap(taskIdsOf) as never[] },
+    createdByUserId: seat!.agentUserId,
+    'authorship.agentOwner': seat!.ownerUserId,
+  }).select('podId').lean() as Row[];
   const created = new Map(rows.map((row) => [idOf(row._id), row]));
   return new Set(wakes.filter((event) => taskIdsOf(event).every((id) => inPod(created.get(id), event))));
 }
