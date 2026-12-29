@@ -78,6 +78,15 @@ describe('detect', () => {
       : { status: 0, stdout: 'never gave up\n' }));
     expect(await pi.detect()).toBeNull();
   });
+  test('looking up where pi lives has a time limit too, and pi still counts as installed', async () => {
+    spawnSyncMock.mockImplementation((cmd, args, { timeout } = {}) => {
+      if (cmd === 'pi') return { status: 0, stdout: '0.84.1\n' };
+      return timeout
+        ? { error: new Error('spawnSync which ETIMEDOUT'), status: null, stdout: '' }
+        : { status: 0, stdout: 'never gave up\n' };
+    });
+    expect(await pi.detect()).toEqual({ path: 'pi', version: '0.84.1' });
+  });
 });
 
 describe('spawn', () => {
