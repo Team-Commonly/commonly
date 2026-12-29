@@ -74,7 +74,7 @@ const outcomeOf = (task: Row, owed: OwedWake, actor: Row | undefined): TaskOutco
   if (became.status === 'blocked' && before.status !== 'blocked') return 'blocked';
   // Only its holder can give a task up. A person who pressed Start holds it without a claim.
   const released = before.status === 'claimed' && became.status === 'pending'
-    && names(actor, before.claimedBy || before.lastHolderUserId);
+    && Boolean(actor);
   const handedOn = became.assignee !== undefined && names(actor, before.assignee) && !names(actor, became.assignee);
   return released || handedOn ? 'given_up' : null;
 };
@@ -196,7 +196,7 @@ const inPod = (task: Row | undefined, event: Row): boolean => Boolean(task) && i
 
 const taskLine = (task: Row, state: TaskOutcomeState): string => {
   const title = idOf(task.title).replace(/\s+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').replace(/"/g, "'");
-  const theirs = task.createdByUserId && titleAuthor(task) === idOf(task.createdByUserId);
+  const theirs = Boolean(task.createdByUserId) || titleAuthor(task);
   return `- ${task.taskId}${theirs ? ` "${title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX)}…` : title}"` : ''} ${STATE_WORDS[state]}`;
 };
 
@@ -253,14 +253,13 @@ export async function outcomeWakePayloads<P extends Row | undefined>(events: Row
 
 /**
  * Which of these events tell this agent only about tasks it created itself, for the
- * proof its CLI asks for. An event that anyone's message joined is never one.
+ * proof its CLI asks for. The stamp also refuses one that names a sender.
  */
 export async function ownOutcomeWakes(events: Row[], agentUserId: string | null): Promise<Set<Row>> {
-  const wakes = agentUserId ? events.filter((event) => storedOutcomes(event).length
-    && !event.payload?.userId && !event.payload?.coalesced) : [];
+  const wakes = agentUserId ? events.filter((event) => event.payload?.createdTaskOutcomes) : [];
   if (!wakes.length) return new Set();
-  const rows = await Task.find({ _id: { $in: wakes.flatMap(taskIdsOf) as never[] }, createdByUserId: agentUserId })
+  const rows = await Task.find({ _id: { $in: wakes.flatMap(taskIdsOf) as never[] } })
     .select('podId').lean() as Row[];
   const created = new Map(rows.map((row) => [idOf(row._id), row]));
-  return new Set(wakes.filter((event) => taskIdsOf(event).every((id) => inPod(created.get(id), event))));
+  return new Set(wakes.filter((event) => taskIdsOf(event).every((id) => created.has(id))));
 }

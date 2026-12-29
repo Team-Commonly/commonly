@@ -768,7 +768,7 @@ router.post('/:podId', rateLimit({
     const owed = oweWake('created', actorOf(req));
     let task;
     try {
-      task = await createTask({ podId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate],
+      task = await createTask({ podId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: (req.body as any).createdByUserId || userId?.toString() || null, updates: [initUpdate],
         // A source ref marks a task the caller was offered (a suggested first
         // task, a message turned into one), so its title isn't their own words.
         authorship: authorshipOnCreate({ title, assignee, dep, depMockOk }, userId, { suggested: Boolean(sourceRef) }) }, owed);

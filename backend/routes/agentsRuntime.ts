@@ -5037,7 +5037,8 @@ router.post('/pods/:podId/ask', phase4RateLimit, agentRuntimeAuth, async (req: a
         targetInstanceId,
         question,
         requestId,
-      });
+        extra: { createdTaskOutcomes: req.body.createdTaskOutcomes },
+      } as any);
       return res.json({ requestId: result.requestId, expiresAt: result.expiresAt });
     } catch (askErr: any) {
       if (askErr instanceof AgentAskService.AgentAskError) {

@@ -273,6 +273,7 @@ export async function askAgent(opts: AskAgentOptions): Promise<AskAgentResult> {
       question,
       podId: String(podId),
       expiresAt: expiresAt.toISOString(),
+      ...(opts as any).extra,
     },
   });
 

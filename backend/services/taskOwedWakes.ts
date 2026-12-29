@@ -55,7 +55,7 @@ export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | n
           newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
         },
       )),
-      owed.creatorTold ? true : attempt(() => tellTaskCreator(podId, task, owed)),
+      attempt(() => tellTaskCreator(podId, task, owed)),
     ]);
     if (agentsTold && creatorTold) await settle(task._id, owed.id);
     // Kept, because a later try could decide differently: the creator's own next
