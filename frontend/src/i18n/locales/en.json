@@ -2224,6 +2224,7 @@
       "reopen": "Reopen"
     },
     "detail": {
+      "result": "Result",
       "updates": "Updates",
       "pr": "View PR",
       "record": "View record",

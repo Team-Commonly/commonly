@@ -422,7 +422,7 @@ describe('who holds a task', () => {
       };
       const expectDone = async (name) => {
         expect((await finish(name)).status).toBe(200);
-        expect(await row()).toMatchObject({ status: 'done', notes: 'the answer', settledByUserId: ids[name] });
+        expect(await row()).toMatchObject({ status: 'done', result: 'the answer', settledByUserId: ids[name] });
       };
 
       test('it has nothing to do with the waiting task: it must claim it first', async () => {

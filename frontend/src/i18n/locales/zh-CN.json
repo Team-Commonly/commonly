@@ -2205,6 +2205,7 @@
       "reopen": "重新打开"
     },
     "detail": {
+      "result": "成果",
       "updates": "更新记录",
       "pr": "查看 PR",
       "record": "查看记录",

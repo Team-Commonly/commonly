@@ -54,6 +54,8 @@ interface BoardTask {
   claimedByUserId?: string | null;
   claimExpiresAt?: string | null;
   notes?: string | null;
+  // F843: what its finisher said; `notes` stay the request.
+  result?: string | null;
   prUrl?: string | null;
   dep?: string | null;
   // It may start without waiting for `dep`.
@@ -1492,6 +1494,12 @@ const V2PodBoard: React.FC = () => {
               {detailError && !editing && <p className="v2-modal__error" role="alert">{detailError}</p>}
               {!editing && refusedLine(drawerTask) && <p className="v2-board__agent-line">{refusedLine(drawerTask)}</p>}
               {drawerTask.notes && !editing && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
+              {drawerTask.result && (
+                <>
+                  <div className="v2-modal__section-title">{t('board.detail.result')}</div>
+                  <p className="v2-board__detail-notes">{drawerTask.result}</p>
+                </>
+              )}
               {drawerUpdateTotal > 0 && (
                 <>
                   <div className="v2-modal__section-title">{t('board.detail.updates')}</div>
