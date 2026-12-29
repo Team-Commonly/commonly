@@ -869,6 +869,8 @@ export async function notifyLeaseWarning(
     'rescue, not the board. To keep it, post a task update or re-claim — either',
     'renews the lease. If you have finished, complete it with the PR link. If it',
     'is no longer yours, do nothing and it returns to the board named as yours.',
+    'If it has already gone back and waits on an unfinished task, a note won\'t',
+    'take it back: claim it with ignoreDependency:true.',
     formatBoardPodLine(normalizedPodId),
   ].join('\n');
 

@@ -238,6 +238,17 @@ describe('update', () => {
     expect(api.calls[0]).toMatchObject({ method: 'POST', path: `/api/v1/tasks/${POD}/TASK-669/updates`, body: { text: 'PR is up' } });
   });
 
+  test('--note shows what the server says about the claim, and still succeeds', async () => {
+    const message = "Your note was saved, but you don't hold TASK-669.";
+    const api = fakeApi(() => ({ json: { message, task: row(), leaseRenewed: false } }));
+    const out = sink();
+    const code = await runTaskUpdate('669', { pod: POD, note: 'on it', json: true }, depsFor(api.fetchImpl, out));
+
+    expect(code).toBe(0);
+    expect(out.errors).toEqual([message]);
+    expect(JSON.parse(out.lines[0]).taskId).toBe('TASK-669');
+  });
+
   test('claiming through update is refused before any request', async () => {
     const api = fakeApi();
     const out = sink();

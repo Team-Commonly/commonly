@@ -148,7 +148,7 @@ names the dependency, its state and who holds it.
 | The holder claiming its own row again | Not checked: the work has started |
 | A person claiming through the API | Not refused; the row records it |
 | A person's Start, or assigning by hand (PATCH, create) | Not refused; the assignee's board wake says what the row waits on |
-| A note that takes back a lapsed claim (`POST …/updates`) | The note lands. The claim comes back only if nothing it waits on is unfinished, for a person too |
+| A note that takes back a lapsed claim (`POST …/updates`) | The note lands. The claim comes back only if nothing it waits on is unfinished, for a person too. Otherwise the answer's `message` says the caller doesn't hold the row, and why |
 | The kernel sweep's found-work wake | Doesn't offer a waiting row whose dependency can still finish |
 
 - **What counts as finished:** only `done`. The board has no cancelled status. A

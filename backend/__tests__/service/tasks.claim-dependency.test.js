@@ -343,10 +343,43 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(after.updates.map((update) => update.text)).toEqual(['on it']);
     });
 
+    test('says so in words, with what the task waits on and how to go on anyway', async () => {
+      await task(1, { title: 'write the parser' });
+      await task(2, lapsed);
+      const res = await note('rivet');
+      // First, so an agent reading the raw answer meets it before the row.
+      expect(Object.keys(res.body)[0]).toBe('message');
+      expect(res.body.message).toContain("Your note was saved, but you don't hold TASK-002");
+      expect(res.body.message).toContain('waits on TASK-001 "write the parser", which is pending');
+      expect(res.body.message).toContain('claim again with ignoreDependency:true');
+      expect(res.body.dependency).toMatchObject({ taskId: 'TASK-001', status: 'pending' });
+      expect((await claim('rivet', 2, { ignoreDependency: true })).status).toBe(200);
+      expect((await note('rivet')).body.message).toBeUndefined();
+    });
+
+    test('names only the id to an agent from outside the pod', async () => {
+      await task(1, { title: 'private plan', assignee: 'marlow' });
+      await task(2, {
+        ...lapsed,
+        lapsedFrom: String(agents.outsider._id),
+        outsideAssignee: {
+          userId: String(agents.outsider._id), agentName: 'outsider', instanceId: 'default',
+          grantedBy: String(owner._id), grantedByName: 'dep-owner', grantedAt: new Date(),
+        },
+      });
+      const res = await note('outsider');
+      expect(res.status).toBe(200);
+      expect(res.body.message).toContain("you don't hold TASK-002");
+      expect(res.body.dependency).toEqual({ taskId: 'TASK-001' });
+      expect(JSON.stringify(res.body)).not.toMatch(/private plan|marlow/);
+    });
+
     test('does once the dependency is done, and is no claim over it', async () => {
       await task(1, { status: 'done' });
       await task(2, { ...lapsed, claimedOverDep: 'TASK-001' });
-      expect((await note('rivet')).body.leaseRenewed).toBe(true);
+      const res = await note('rivet');
+      expect(res.body.leaseRenewed).toBe(true);
+      expect(res.body.message).toBeUndefined();
       expect(await row(2)).toMatchObject({ status: 'claimed', claimedOverDep: null });
     });
   });

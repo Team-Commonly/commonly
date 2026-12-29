@@ -154,7 +154,10 @@ export const runTaskUpdate = async (taskArg, opts = {}, deps = {}) => {
     if (note !== undefined) {
       try {
         const body = opts.continueAnyway ? { text: note, continueAnyway: true } : { text: note };
-        ({ task } = await client.post(`${path}/updates`, body));
+        const answer = await client.post(`${path}/updates`, body);
+        task = answer.task;
+        // The note landed, but the server has something to say about the claim.
+        if (answer.message) error(answer.message);
       } catch (err) {
         // With no field change before it, a failed note is the whole failure.
         if (task === null) throw err;

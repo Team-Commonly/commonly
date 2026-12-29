@@ -99,7 +99,8 @@ further down whose `dep` has to be cleared first. Take other work, or send
 `claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
 done, by hand or by a merged pull request, the next task's assignee is woken
 with its pull request and notes. A progress note takes back a claim that lapsed
-only when the `dep` is done; until then, claim again.
+only when the `dep` is done. Until then the note is saved, `leaseRenewed` is
+`false`, and `message` says that you don't hold the task and what it waits on.
 
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.

@@ -1617,7 +1617,8 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     const mine = !task && identities.length
       ? await Task.findOne(lapsed).select('podId taskId dep depMockOk').lean() as unknown as WaitingRow | null
       : null;
-    if (mine && !(await unfinishedDependencies([mine])).size) {
+    const waitsFor = mine ? [...(await unfinishedDependencies([mine])).values()][0] : undefined;
+    if (mine && !waitsFor) {
       task = await updateTaskWithRevision(
         // The dep that was checked, as in claimTaskAs.
         { ...lapsed, dep: mine.dep ?? null, depMockOk: mine.depMockOk ? true : { $ne: true } },
@@ -1668,7 +1669,17 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
-    return res.json({ task: writeRow(access, task), leaseRenewed });
+    // F822: nor may a claim that didn't come back look like one that did. In
+    // words, and first, because agents read past `leaseRenewed`.
+    const refusal = waitsFor ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now) : null;
+    return res.json({
+      ...(refusal ? {
+        message: `Your note was saved, but you don't hold ${taskId}: its lease lapsed and it went back to the board. ${refusal.message}`,
+        dependency: refusal.dependency,
+      } : {}),
+      task: writeRow(access, task),
+      leaseRenewed,
+    });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/updates error:', err);
