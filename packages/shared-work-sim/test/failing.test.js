@@ -7,6 +7,17 @@ const { TURN } = require('../src/failing');
 
 const judge = (plan, options) => simulateFailing(plan, () => createFailingReference(options));
 
+test('a plan writes only to its own agents, also when none of them uses the service that is down', () => {
+  // In the plan of seed 2633 none does.
+  assert.deepEqual(makeFailingPlan({ seed: 2633 }).trouble[0].agents, []);
+  for (const seed of [2633, ...Array(500).keys()]) {
+    const { agents, steps } = makeFailingPlan({ seed });
+    const names = ['person', ...agents.map((one) => one.id)];
+    const strangers = steps.flatMap((step) => step.writes).filter(({ from, to }) => !names.includes(from) || !names.slice(1).includes(to));
+    assert.deepEqual(strangers, [], `seed ${seed}`);
+  }
+});
+
 // Each of these is correct, and none may be blamed.
 const CORRECT = [
   {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { checks: 'often' }, { together: true }, { onlyIts: true }, { waitsForNext: true },
