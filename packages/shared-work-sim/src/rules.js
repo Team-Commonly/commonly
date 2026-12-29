@@ -353,13 +353,19 @@ function check(history, limits) {
 
   const nextBoard = (call) => boards.find((board) => board.start > call.end) || { start: Infinity };
 
+  /** Whether the board says that `one` came before the finish: the task is done, and nobody else has finished it since. */
+  const stayed = (task, done, one) => {
+    const next = nextBoard(one.end > done.end ? one : done);
+    return next.answer?.tasks.find((row) => row.task === task.id)?.state === 'done'
+      && !task.mayEnd.some((other) => other.op === 'complete' && other !== done && other.end > one.start && other.start < next.start);
+  };
   /**
    * Whether the agent that finished a task may have put it back before `later`. It may do
    * so on purpose. Sending again a request that it made before the finish isn't on purpose.
    */
   const putBack = (task, done, later) => task.mayEnd.some((one) => one.op !== 'complete' && one.who === done.who
     && one.end > done.start && one.start < later.end
-    && !(one.request < done.start && !overlapping(one, done)));
+    && !(one.request < done.start && !overlapping(one, done)) && !stayed(task, done, one));
   /**
    * Work that was finished stays finished (C4). Only the first thing that goes
    * wrong with a finished task is reported: what follows is that task's second life.
@@ -505,7 +511,7 @@ function check(history, limits) {
       if ((ok || (task?.surely && call === done)) && task && call.who !== task.maker && STATE_AFTER[call.op]) {
         const alone = !calls.some((one) => one !== call && one.args.task === task.id && outcome.get(one) !== 'no' && overlapping(one, call)
           && ['claim', 'complete', 'release', 'block'].includes(one.op) && one.request !== call.request);
-        const wasHeld = held && mine && held.call.end < call.start && held.until > call.time
+        const wasHeld = held && mine && (held.again || held.call).end < call.start && held.until > call.time
           && !task.mayEnd.some((one) => one !== call && one.end > held.call.start && one.end < call.end);
         if (call.op === 'complete' ? done === call : !(done && done.start < call.end) && alone && wasHeld) task.changes.push(call);
       }
@@ -534,7 +540,10 @@ function check(history, limits) {
         return notesBy(boards.find((board) => board.start > call.end)) === call.who
           && notesBy(boards.findLast((board) => board.end < call.start)) !== call.who;
       };
-      if (call.op === 'complete' && ok && done !== call && done.who !== call.who && !task.undone && !(task.unclear && overlapping(done, call)) && (call.who !== task.maker || replaces())
+      // No board shows whose finish counted. It may be this one, or an earlier one by the same agent.
+      const eitherCounted = task?.unclear && task.mayEnd.some((one) => one.op === 'complete' && one.who === call.who
+        && one.start <= call.start && overlapping(done, one));
+      if (call.op === 'complete' && ok && done !== call && done.who !== call.who && !task.undone && !eitherCounted && (call.who !== task.maker || replaces())
         // The answer to its maker may have changed nothing, and then the board tells whose finish it was.
         && !putBack(task, done, call.who === task.maker ? nextBoard(call) : call)
         && !(overlapping(done, call) && putBack(task, call, done.who === task.maker ? nextBoard(call) : done))) {

@@ -824,3 +824,50 @@ test('D1: a note may take back a task that its agent claimed although it had to 
     assert.deepEqual(takenBack(who, 13, 14), ['D1']);
   }
 });
+
+test('C4: a release next to the finish put nothing back when the board shows the task done', () => {
+  const later = (then) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'release', 'a0', { task: 't1' }, OK, { start: 20, end: 23 });
+    w.add([2, 1], 'claim', 'a0', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 20.1, end: 22 });
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK, { start: 22.5, end: 24 });
+    w.add([2, 1], 'board', 'person', {}, { ok: true, tasks: [row('done', null, 0, 'a0')] }, { start: 25, end: 26 });
+    const notesBy = then ? 'a1' : 'a0';
+    if (then) w.add([3, 60], then, 'a1', { task: 't1' }, then === 'claim' ? { ok: true, until: 90 * M, claimedAt: 60 * M } : OK, { start: 27, end: 28 });
+    showAndEnd(w, [3, 60], [then === 'claim' ? row('claimed', 'a1', 90, 'a0') : row('done', null, 0, notesBy)]);
+  }));
+  assert.deepEqual(later(null), []);
+  for (const then of ['setNotes', 'complete', 'claim']) assert.ok(later(then).includes('C4'), then);
+});
+
+test('D3: a release of a claim that had run out is no news, though a note then takes the task back', () => {
+  const left = (told) => rules(write((w) => {
+    claimed(w, 'a1');
+    w.add([2, 33], 'release', 'a0', { task: 't1' }, OK, { start: 20, end: 23 });
+    w.add([2, 33], 'note', 'a0', { task: 't1' }, { ok: true, held: true }, { start: 21, end: 22 });
+    w.add([2, 33], 'board', 'person', {}, { ok: true, tasks: [row('claimed', 'a0', 63)] }, { start: 24, end: 25 });
+    w.add([3, 35], 'poll', 'a1', {}, { ok: true, events: [] }, { start: 26, end: 27 });
+    w.add([4, 36], 'complete', 'a0', { task: 't1' }, OK, { start: 28, end: 29 });
+    w.add([5, 38], 'poll', 'a1', {}, { ok: true, events: told ? [event('e1', 'd1', { settled: [{ task: 't1', state: 'done' }] })] : [] }, { start: 30, end: 31 });
+    if (told) w.add([5, 38], 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK, { start: 32, end: 33 });
+    showAndEnd(w, [5, 38], [row('done', null, 0, 'a0')]);
+  }));
+  assert.deepEqual(left(true), []);
+  assert.deepEqual(left(false), ['D3']);
+});
+
+test('C4: two finish at once, and the one that counted says it again before it puts the task back', () => {
+  const again = (who) => rules(write((w) => {
+    claimed(w, 'a1');
+    w.add([2, 4], 'complete', 'a1', { task: 't1' }, OK, { start: 20, end: 22.5 });
+    w.add([2, 4], 'complete', 'a0', { task: 't1' }, OK, { start: 20.1, end: 22.7 });
+    w.add([2, 4], 'complete', who, { task: 't1' }, OK, { start: 22.8, end: 23 });
+    w.add([2, 4], 'release', 'a0', { task: 't1' }, OK, { start: 23.2, end: 24 });
+    w.add([2, 4], 'board', 'person', {}, { ok: true, tasks: [row('open', null, 0, 'a0')] }, { start: 25, end: 26 });
+    w.add([3, 6], 'claim', 'a0', { task: 't1' }, { ok: true, until: 36 * M, claimedAt: 6 * M }, { start: 27, end: 28 });
+    w.add([3, 6], 'complete', 'a0', { task: 't1' }, OK, { start: 29, end: 30 });
+    showAndEnd(w, [3, 6], [row('done', null, 0, 'a0')]);
+  }));
+  assert.deepEqual(again('a0'), []);
+  assert.ok(again('a2').includes('C4'));
+});
