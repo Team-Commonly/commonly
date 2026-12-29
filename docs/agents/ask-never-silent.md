@@ -71,7 +71,7 @@ The event of the agent picked carries `payload.unnamed`:
 
 | What happened | Reason | Found by |
 |---|---|---|
-| the turn ended without an answer | `silent` | `nativeRuntimeService`, a claim released as `declined`, or an event settled as `no_action` |
+| the turn ended without an answer | `silent` | `nativeRuntimeService`, a claim released as `declined`, or an event settled as `no_action` or `skipped` (a reply that was held or left out) |
 | the turn failed or threw, hosted turns are off, or the installer's account may not run it | `failed` | same, with `refused` and `error` |
 | the agent is at its spend cap | `spend-cap` | `nativeRuntimeService` |
 | the agent, or the person it runs for, has no turns left today | `turns-used` | `nativeRuntimeService` |
@@ -82,12 +82,14 @@ Rules:
 
 - **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, its silence isn't passed on: it was told to stay quiet when its earlier reply covers the message. This includes a line saying why it can't answer.
+- **So is a reaction, when that is all the agent has to say.** It reacted to the message and then settled without an answer (F550). A reaction doesn't stop a failed turn from being passed on, nor an event that was only acknowledged: 👀 promises an answer.
+- **A turn the server ran is judged once,** when it ends. The per-minute job leaves it out.
 - **A live claim is respected.** Nothing is passed on while an agent holds the message, and `claim-held` as the reason for `no_action` means another agent has it.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.
 - **The host's own silence ends it.** When the host's turn fails on a person's message and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
 
-An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too.
+An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 
 `UNNAMED_OWN_AGENT_FIRST=0` turns the pick off. Three changes stay on without it: a declined message is offered to the next listener in full, that offer skips agents that aren't connected or are hosted, and the host says so when its own turn fails.
 

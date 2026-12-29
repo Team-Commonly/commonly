@@ -19,7 +19,7 @@
 import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
-import { CLAIM_HELD_REASON, HEARD_FIRST } from './unnamedMessage';
+import { CLAIM_HELD_REASON, declinedReason, HEARD_FIRST } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
 
@@ -147,7 +147,7 @@ async function enqueueNextDeclineHandoff({
 
 type UnnamedRow = {
   _id: unknown; agentName?: string; instanceId?: string; podId?: unknown; createdAt?: unknown; attempts?: number;
-  payload?: Record<string, unknown>;
+  payload?: Record<string, unknown>; delivery?: { outcome?: string };
 };
 
 /**
@@ -166,6 +166,28 @@ const alreadyAnswered = async (row: UnnamedRow): Promise<boolean> => {
     return posted.has(String(row._id));
   } catch (err) {
     console.warn('[unnamed-message] earlier answer not looked up:', (err as Error).message);
+    return false;
+  }
+};
+
+/**
+ * Whether the agent reacted to the message. A reaction closes a wake (F550): it
+ * is the whole answer to a "thanks", and its driver can only report silence.
+ */
+const reactedTo = async (row: UnnamedRow): Promise<boolean> => {
+  try {
+    /* eslint-disable global-require, @typescript-eslint/no-require-imports */
+    const MessageReaction = require('../models/pg/MessageReaction');
+    const AgentIdentityService = require('./agentIdentityService');
+    /* eslint-enable global-require, @typescript-eslint/no-require-imports */
+    const agent = await User.findOne({
+      isBot: true,
+      'botMetadata.agentName': AgentIdentityService.resolveAgentType(String(row.agentName || '')),
+      'botMetadata.instanceId': String(row.instanceId || 'default'),
+    }).select('_id').lean() as { _id: unknown } | null;
+    return Boolean(agent) && await MessageReaction.hasReactionBy(String(row.payload?.messageId), String(agent?._id));
+  } catch (err) {
+    console.warn('[unnamed-message] reaction not looked up:', (err as Error).message);
     return false;
   }
 };
@@ -283,7 +305,7 @@ async function passDeclinedOn(row: UnnamedRow, reason: 'silent' | 'failed'): Pro
   // Whoever holds the message is answering it, another turn of this agent too.
   if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) return false;
   // passRowOn asks this about a silent turn. A turn can also fail after its answer.
-  if (reason === 'failed' && await alreadyAnswered(row)) return false;
+  if (reason === 'failed' ? await alreadyAnswered(row) : await reactedTo(row)) return false;
   return (await passRowOn(row, reason, [identityKey(row.agentName, row.instanceId)])).queued;
 }
 
@@ -346,7 +368,9 @@ const QUIET_WINDOW_MS = 60 * 60 * 1000;
  * A wake its agent acknowledged with no answer after it. "Received" is all an
  * acknowledgement has to say (it is the SDK's and a webhook's default), and the
  * answer may follow as its own post, so this waits before it asks anyone else.
- * Each event is looked at once.
+ * A reaction doesn't settle that one: it may have meant "I'll look at this". A
+ * wake its agent did decline is judged again as it was then, in case the server
+ * stopped before it passed the message on. Each event is looked at once.
  */
 const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
   const unchecked = { 'payload.silenceChecked': { $exists: false } };
@@ -357,7 +381,7 @@ const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }
     createdAt: { $gte: new Date(now.getTime() - QUIET_WINDOW_MS) },
     // Set again by the acknowledgement.
     deliveredAt: { $lte: new Date(now.getTime() - QUIET_AFTER_MS) },
-    'delivery.outcome': { $nin: ['posted', 'skipped'] },
+    'delivery.outcome': { $ne: 'posted' },
     'delivery.reason': { $ne: CLAIM_HELD_REASON },
     'payload.unnamed': { $in: HEARD_FIRST },
     ...unchecked,
@@ -369,7 +393,11 @@ const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }
       // A turn that is still working on it renews its claim.
       if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) continue;
       const taken = await AgentEvent.updateOne({ _id: row._id, ...unchecked }, { $set: { 'payload.silenceChecked': true } });
-      if (taken?.modifiedCount && await passDeclinedOn(row, 'silent')) passedOn += 1;
+      if (!taken?.modifiedCount) continue;
+      const declined = declinedReason(row.delivery?.outcome);
+      const passed = declined ? await passDeclinedOn(row, declined)
+        : (await passRowOn(row, 'silent', [identityKey(row.agentName, row.instanceId)])).queued;
+      if (passed) passedOn += 1;
       /* eslint-enable no-await-in-loop */
     } catch (err) {
       console.warn('[unnamed-message] quiet wake not passed on:', (err as Error).message);

@@ -4,7 +4,7 @@
  * When it alone heard an unnamed message, that acknowledgement passes it on.
  */
 jest.mock('../../../models/AgentEvent', () => ({
-  findOneAndUpdate: jest.fn(), findByIdAndUpdate: jest.fn().mockResolvedValue({}),
+  findOneAndUpdate: jest.fn(), findByIdAndUpdate: jest.fn().mockResolvedValue({}), updateOne: jest.fn(),
 }));
 jest.mock('../../../models/AgentMemory', () => ({ updateOne: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../../models/AgentRegistry', () => ({
@@ -19,10 +19,19 @@ jest.mock('../../../services/agentDigestFoldService', () => ({
   settleFoldedDigest: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../../services/messageClaimHandoffService', () => ({ passDeclinedOn: jest.fn(), passUnnamedOn: jest.fn() }));
+jest.mock('../../../services/agentIdentityService', () => ({
+  ...jest.requireActual('../../../services/agentIdentityService'),
+  getOrCreateAgentUser: jest.fn(async () => ({ _id: 'bot-1', username: 'echo' })),
+}));
+jest.mock('../../../services/agentMessageService', () => ({ postMessage: jest.fn() }));
+jest.mock('../../../services/agentMentionService', () => ({ enqueueAgentPost: jest.fn().mockResolvedValue({}) }));
+jest.mock('../../../services/agentSendFreshness', () => ({ unseenMessages: jest.fn() }));
 
 const AgentEvent = require('../../../models/AgentEvent');
 const { postToPublicAddress } = require('../../../services/outboundUrlGuard');
 const { passDeclinedOn } = require('../../../services/messageClaimHandoffService');
+const { postMessage } = require('../../../services/agentMessageService');
+const { unseenMessages } = require('../../../services/agentSendFreshness');
 const AgentEventService = require('../../../services/agentEventService');
 
 const event = (unnamed = 'own') => ({
@@ -38,6 +47,8 @@ const event = (unnamed = 'own') => ({
 beforeEach(() => {
   jest.clearAllMocks();
   passDeclinedOn.mockResolvedValue(true);
+  AgentEvent.updateOne.mockResolvedValue({ modifiedCount: 1 });
+  unseenMessages.mockResolvedValue(null);
   AgentEventService.attachLegacyDigest = jest.fn().mockResolvedValue(undefined);
   AgentEventService.settleLegacyDigest = jest.fn().mockResolvedValue(undefined);
 });
@@ -51,13 +62,16 @@ describe('an agent that polls', () => {
     return AgentEventService.acknowledge(event()._id, 'echo', 'default', delivery, null, consumer);
   };
 
-  test.each([['no_action', 'silent'], ['error', 'failed']])('acknowledges %s: the message is passed on', async (outcome, reason) => {
+  // `skipped` is a reply that was held or left out, so nothing was posted.
+  test.each([
+    ['no_action', 'silent'], ['skipped', 'silent'], ['error', 'failed'],
+  ])('acknowledges %s: the message is passed on', async (outcome, reason) => {
     await ack({ outcome });
     expect(passDeclinedOn).toHaveBeenCalledTimes(1);
     expect(passDeclinedOn).toHaveBeenCalledWith(expect.objectContaining({ _id: event()._id, agentName: 'echo' }), reason);
   });
 
-  test.each(['posted', 'acknowledged', 'skipped'])('acknowledges %s: it answered, or may still', async (outcome) => {
+  test.each(['posted', 'acknowledged'])('acknowledges %s: it answered, or may still', async (outcome) => {
     await ack({ outcome });
     expect(passDeclinedOn).not.toHaveBeenCalled();
   });
@@ -67,9 +81,25 @@ describe('an agent that polls', () => {
     expect(passDeclinedOn).not.toHaveBeenCalled();
   });
 
-  test('a hosted turn passed its message on before it settled', async () => {
-    await ack({ outcome: 'no_action' }, { consumer: 'native' });
+  // Scout and hosted agents. A finished turn may have left a card, which isn't a
+  // post, so the once-a-minute check must not judge its silence again.
+  test.each([
+    [{ outcome: 'acknowledged', reason: 'native-runtime-completed' }],
+    [{ outcome: 'no_action', reason: 'native-no-turn' }],
+  ])('a turn the server ran passed its message on before it settled: %j', async (delivery) => {
+    await ack(delivery, { consumer: 'native' });
     expect(passDeclinedOn).not.toHaveBeenCalled();
+    expect(AgentEvent.updateOne).toHaveBeenCalledWith({ _id: event()._id }, { $set: { 'payload.silenceChecked': true } });
+  });
+
+  test('marking it can\'t fail the acknowledgement, and other events aren\'t marked', async () => {
+    AgentEvent.updateOne.mockRejectedValue(new Error('db down'));
+    const settled = { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+    expect(await ack(settled, { consumer: 'native' })).toMatchObject({ status: 'acked' });
+    AgentEvent.updateOne.mockClear();
+    await ack(settled, { consumer: 'native', unnamed: null });
+    await ack({ outcome: 'acknowledged' });
+    expect(AgentEvent.updateOne).not.toHaveBeenCalled();
   });
 
   test('another agent claimed the message: it has it, and may have answered already', async () => {
@@ -102,6 +132,25 @@ describe('an agent behind a webhook', () => {
     answers({ outcome: 'no_action' });
     await AgentEventService.deliverEventViaWebhook(installation, event());
     expect(passDeclinedOn).toHaveBeenCalledWith(expect.objectContaining({ _id: event()._id }), 'silent');
+  });
+
+  test.each([
+    ['held for messages it had not seen', () => unseenMessages.mockResolvedValue({ messages: [{ id: '902' }] })],
+    ['a bare NO_REPLY', () => postMessage.mockResolvedValue({ skipped: true, reason: 'silent_or_empty' })],
+  ])('its reply was left out (%s): the message is passed on', async (_why, given) => {
+    given();
+    answers({ outcome: 'posted', content: 'NO_REPLY' });
+    await AgentEventService.deliverEventViaWebhook(installation, event());
+    expect(AgentEvent.findByIdAndUpdate.mock.calls[0][1].delivery).toMatchObject({ outcome: 'skipped' });
+    expect(passDeclinedOn).toHaveBeenCalledWith(expect.objectContaining({ _id: event()._id }), 'silent');
+  });
+
+  test('its reply was posted: nobody else is asked', async () => {
+    postMessage.mockResolvedValue({ success: true, message: { id: '903' } });
+    answers({ outcome: 'posted', content: 'It ships on Friday.' });
+    await AgentEventService.deliverEventViaWebhook(installation, event());
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(passDeclinedOn).not.toHaveBeenCalled();
   });
 
   // It may post through the API later; the once-a-minute check looks again.

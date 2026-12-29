@@ -5,6 +5,8 @@
  *
  * The hand-over to the host runs for real, so its frame is what is checked.
  */
+const mockReactedBy = jest.fn();
+jest.mock('../../../models/pg/MessageReaction', () => ({ hasReactionBy: (...args) => mockReactedBy(...args) }));
 const mockEvent = {
   find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn(), exists: jest.fn(),
 };
@@ -44,6 +46,7 @@ const {
 const PRIYA = '64b000000000000000000001';
 const MAYA = '64b000000000000000000002';
 const SCOUT_BOT = '64b000000000000000000009';
+const NOVA_BOT = '64b00000000000000000000a';
 const LONG = `${'Here is the background. '.repeat(40)}The last line matters.`;
 
 const lean = (value) => ({
@@ -82,7 +85,7 @@ beforeEach(() => {
   AgentInstallation.find.mockImplementation(() => lean(scoutInPod ? [{ agentName: 'scout', instanceId: 'u-1', installedBy: PRIYA }] : []));
   AgentInstallation.findOne.mockImplementation(() => lean({ _id: 'install-1' }));
   User.findById.mockImplementation(() => lean({ _id: PRIYA, isBot: false }));
-  User.findOne.mockImplementation(() => lean({ username: 'nova', botMetadata: { displayName: 'Nova' } }));
+  User.findOne.mockImplementation(() => lean({ _id: NOVA_BOT, username: 'nova', botMetadata: { displayName: 'Nova' } }));
   User.find.mockImplementation(() => lean([
     ...people.map((id) => ({ _id: id, isBot: false })), { _id: SCOUT_BOT, isBot: true },
   ]));
@@ -93,6 +96,7 @@ beforeEach(() => {
   MessageClaimService.release.mockResolvedValue({ released: true, podId: 'pod-1', declinedBy: ['nova:default'] });
   MessageClaimService.holder.mockResolvedValue({ claimed: false });
   rowsPostedSince.mockResolvedValue(new Set());
+  mockReactedBy.mockResolvedValue(false);
 });
 
 const asked = () => enqueue.mock.calls.map(([event]) => event);
@@ -245,6 +249,26 @@ describe('an agent that acknowledged the message without answering', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  // F550: a reaction is the whole answer to "thanks", and closes the wake.
+  test('it reacted to the message and said nothing more: nobody else is asked', async () => {
+    mockReactedBy.mockResolvedValue(true);
+    expect(await passDeclinedOn(taken(), 'silent')).toBe(false);
+    expect(mockReactedBy).toHaveBeenCalledWith('901', NOVA_BOT);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  test('it reacted, and its turn failed: Scout is asked', async () => {
+    mockReactedBy.mockResolvedValue(true);
+    expect(await passDeclinedOn(taken(), 'failed')).toBe(true);
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
+  test('its reactions can\'t be read: Scout is asked', async () => {
+    mockReactedBy.mockRejectedValue(new Error('db down'));
+    expect(await passDeclinedOn(taken(), 'silent')).toBe(true);
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
   test('its declined claim passed the message on before this: nobody is asked twice', async () => {
     mockEvent.exists.mockResolvedValue({ _id: 'the-next-listener' });
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
@@ -394,7 +418,7 @@ describe('an agent on a computer that took the message and went quiet', () => {
       deliveryMode: 'wake',
       createdAt: { $gte: new Date('2026-12-28T11:00:00Z') },
       deliveredAt: { $lte: new Date('2026-12-28T11:55:00Z') },
-      'delivery.outcome': { $nin: ['posted', 'skipped'] },
+      'delivery.outcome': { $ne: 'posted' },
       'delivery.reason': { $ne: 'claim-held' },
       'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent'] },
       'payload.silenceChecked': { $exists: false },
@@ -412,6 +436,31 @@ describe('an agent on a computer that took the message and went quiet', () => {
     sweep([], [acked()]);
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(mockEvent.updateOne).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  // Only "received" was said. An "I'll look" reaction promises an answer; it isn't one.
+  test('it reacted, and never came back: Scout is asked', async () => {
+    mockEvent.findOne.mockReturnValue(lean(acked()));
+    mockReactedBy.mockResolvedValue(true);
+    sweep([], [acked()]);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+  });
+
+  // The server can stop between the acknowledgement and the hand-over.
+  test.each([['no_action', 'silent'], ['skipped', 'silent'], ['error', 'failed']])(
+    'it said %s and nobody was asked then: Scout is asked now',
+    async (outcome, reason) => {
+      sweep([], [acked({ outcome })]);
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+      expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: reason } });
+    },
+  );
+
+  test('it reacted, and said it had nothing to add: nobody is asked five minutes later either', async () => {
+    mockReactedBy.mockResolvedValue(true);
+    sweep([], [acked({ outcome: 'no_action' })]);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(enqueue).not.toHaveBeenCalled();
   });
 
