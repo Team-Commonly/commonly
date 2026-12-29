@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 interface V2ConfirmOptions {
   message: string;
   confirmLabel: string;
+  /** Sentences under the question, one paragraph each. With them, `message` reads as a title. */
+  details?: string[];
 }
 
 interface V2ConfirmRequest extends V2ConfirmOptions {
@@ -20,6 +22,7 @@ interface V2ConfirmDialogProps {
 const V2ConfirmDialog: React.FC<V2ConfirmDialogProps> = ({ request, onSettle }) => {
   const { t } = useTranslation();
   const messageId = useId();
+  const detailsId = useId();
   const [value, setValue] = useState('');
   const dialogRef = useRef<HTMLFormElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -80,6 +83,7 @@ const V2ConfirmDialog: React.FC<V2ConfirmDialogProps> = ({ request, onSettle }) 
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={messageId}
+        aria-describedby={request.details?.length ? detailsId : undefined}
         onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -87,6 +91,11 @@ const V2ConfirmDialog: React.FC<V2ConfirmDialogProps> = ({ request, onSettle }) 
         }}
       >
         <p className="v2-confirm__message" id={messageId}>{request.message}</p>
+        {request.details?.length ? (
+          <div className="v2-confirm__details" id={detailsId}>
+            {request.details.map((detail, index) => <p key={`${index}-${detail}`}>{detail}</p>)}
+          </div>
+        ) : null}
         {request.input && (
           <input
             ref={inputRef}

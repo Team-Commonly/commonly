@@ -58,6 +58,7 @@ interface V2ThreadMessagesProps {
   onOpenFile?: (fileName: string) => void;
   onReply?: (message: V2Message) => void;
   onThread?: (message: V2Message) => void;
+  onDelete?: (message: V2Message) => void;
   // Scout's starts, keyed by the message that offers them; already filtered to
   // the ones still available to this person (V2Thread).
   startsByMessageId?: Map<string, V2Start[]>;
@@ -175,6 +176,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   onOpenFile,
   onReply,
   onThread,
+  onDelete,
   startsByMessageId,
   welcomePick,
   onStart,
@@ -568,6 +570,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                 onOpenFile={onOpenFile}
                 onReply={onReply}
                 onThread={onThread}
+                onDelete={onDelete}
                 onQuoteNavigate={onQuoteNavigate}
                 grouped={!newSince && isGroupedWithPrevious(renderedMessage, previousMessage)}
               />
@@ -784,6 +787,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                     onOpenFile={onOpenFile}
                     onReply={onReply}
                     onThread={onThread}
+                    onDelete={onDelete}
                     onQuoteNavigate={onQuoteNavigate}
                     grouped={isGroupedWithPrevious(reply, renderedReplies[replyIndex - 1]?.message)}
                     insideThreadRoot={item.rootId}
