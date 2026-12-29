@@ -154,17 +154,21 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     const cut = { t: 'kill', at, done: n, load, req, ms: Date.now() + 1 };
     one.lines = [...lines.slice(0, n), cut];
     written.push(...one.lines);
-    for (const thing of one.owed.slice(Math.max(0, n - first.length))) { thing.undo(); owing.push({ ...thing, at: cut.ms }); }
+    for (const thing of one.owed.slice(Math.max(0, n - first.length))) { thing.undo(); owing.push({ ...thing, at: cut.ms, killedAt: cut.ms }); }
   };
   const owing = [];
   const repair = () => {
-    for (const { key, agent, redo, at } of owing.splice(0)) {
+    for (const { key, agent, redo, at, killedAt } of owing.splice(0)) {
       if (broken.has('repair') || (broken.has('gives up') && Date.now() - at > 24 * 3600_000)) continue;
       redo();
-      written.push({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: Math.max(Date.now(), at + 1) });
+      written.push({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: Math.max(Date.now(), killedAt + 1) });
     }
   };
-  stack.pass = (hours) => owing.forEach((thing) => { thing.at -= hours * 3600_000; });
+  stack.pass = (hours) => {
+    owing.forEach((thing) => { thing.at -= hours * 3600_000; });
+    // As if the ageing itself lost the last thing.
+    if (broken.has('ageing')) { events.pop(); owing.pop(); }
+  };
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const path = req.url.split('?')[0];
@@ -183,6 +187,8 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       const own = first.findIndex((key) => !/users|agentcredentials/.test(key)) + 1;
       // A key that isn't one of the first is a later write.
       const early = landed && (at.startsWith('after:') && !first.includes(at.slice(6)) ? false : reach(at, first) < own);
+      // A close in two writes: a kill after the first one loses the event.
+      if (early && broken.has('close in two') && found.event && at.includes('agentcredentials')) events.find((e) => e._id === found.event).status = 'closed';
       if (early) { logWrites(current, first, at, id); req.socket.destroy(); return; }
       const result = run({ ...found, marked: Boolean(id), body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}, who: byToken.get((req.headers.authorization || '').slice(7)) });
       if (current && killable && (landed || !at)) logWrites(current, first, at, id);

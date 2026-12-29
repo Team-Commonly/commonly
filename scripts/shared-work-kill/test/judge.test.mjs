@@ -111,6 +111,15 @@ test('a kill after what is owed was saved proves nothing, in either mode', () =>
     assert.deepEqual([good.verdict, good.killsAtRisk], [random ? 'nothing lost' : 'kept', 1]);
   }
 });
+test('a landed kill without a verdict keeps a rule from being called kept, in either mode', () => {
+  const results = [control, kill('after:a', 'kept'), { ...kill('after:b', null), missing: 'why' }];
+  for (const random of [false, true]) {
+    const [row] = summarize(results, { repeats: 1, random });
+    assert.deepEqual([row.verdict, row.missing, row.doubt], ['not tested', 'why', true]);
+  }
+  // It doesn't hide what another kill broke.
+  assert.equal(verdictOf([...results, kill('after:a', 'broken')]).verdict, 'broken');
+});
 test('one run that can\'t be told keeps a rule from being called kept', () => {
   const row = verdictOf([control, kill('after:a', 'kept'), { ...kill('after:a', null), doubt: true, missing: 'why' }]);
   assert.deepEqual([row.verdict, row.missing, row.killsAtRisk], ['not tested', 'why', 1]);

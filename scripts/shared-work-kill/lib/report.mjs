@@ -18,6 +18,7 @@ export function merge(reports, expected) {
     rows: randoms.length ? joinRandom(good.flatMap((r) => r.rows)) : good.flatMap((r) => r.rows),
     ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), ...addTraffic(randoms) } } : {}),
     kills: addKills(good.map((r) => killsOf(r.results || []))),
+    skipped: good.flatMap((r) => r.skipped || []),
     polls: addPolls(good.map((r) => r.polls).filter(Boolean)),
     // A missed fault is listed too: it's what the reader needs to see.
     ...(reports.some((r) => r.faults) ? { faults: reports.flatMap((r) => r.faults || []) } : {}),
@@ -122,6 +123,7 @@ export function toMarkdown(report) {
   const good = report.random ? `${count('nothing lost')} with nothing lost` : `${count('kept') - quiet} kept`;
   lines.push(`${good}, ${count('broken')} broken, ${count('not tested')} not tested${quiet ? `, ${quiet} kept without a kill (the case has none)` : ''}. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
   if (report.polls?.sent) lines.push(`The agents sent ${report.polls.sent} polls while waiting; ${countsOf(report.polls.failed) || 'none'} failed.`, '');
+  if (report.skipped?.length) lines.push(`No kill in: ${report.skipped.join('; ')}.`, '');
   lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | after something was saved | kills that put it at risk | reminders |', '|---|---|---|---|---|---|---|---|---|---|');
   for (const r of report.rows) {
     const where = [r.missing, r.brokenGaps && `at ${r.brokenGaps.join('; ')}`, r.gaps && `gaps: ${r.gaps}`,

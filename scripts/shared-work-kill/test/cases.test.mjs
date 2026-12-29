@@ -1,7 +1,7 @@
 // Every case, run to its verdict against the stand-in, without kills.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pace } from '../lib/api.mjs';
+import { call, pace } from '../lib/api.mjs';
 import { actions } from '../lib/actions.mjs';
 import { summarize } from '../lib/judge.mjs';
 import { HOURS } from '../lib/ageing.mjs';
@@ -61,6 +61,13 @@ test('a delivery that waits and is never handed over again is neither closed nor
   assert.deepEqual([at('before'), at('after:mongo:agentevents:update:1')], [['broken'], ['kept']]);
   // Something was written, and the log doesn't show whether it was the close.
   assert.deepEqual(at('after:mongo:users:update:1'), [null]);
+});
+
+test('a close that a kill may have lost is not called kept', async () => {
+  const { found, rows } = await brokenRules(['close in two'], only('closes a delivery'), killed);
+  assert.ok(found.some((f) => f.landed && f.atRisk && f.verdict === 'kept'));
+  assert.deepEqual(rows.map((r) => [r.verdict, r.missing]), [['not tested', 'can\'t tell whether it was closed']]);
+  assert.ok(found.filter((f) => f.landed && f.verdict === null).every((f) => f.doubt));
 });
 
 for (const status of [200, 404, 409, 410]) {
@@ -170,15 +177,16 @@ test('random kills go on until enough have landed, the same for the same seed', 
 });
 
 /** The case with the 25 hours, and what the servers were doing when the time passed. */
-async function outage(breaks, cases) {
+async function outage(breaks, cases, say = () => {}) {
   const stack = await standIn({ breaks, ...killed });
   const up = [];
   const off = async () => { up.push(...stack.servers.filter((s) => s.alive).map((s) => s.name)); stack.pass(HOURS); };
   try {
-    const found = await new Runner({ stack, waitMs: 3000, say: () => {} }).outage(cases, { repeats: 1, off });
+    const runner = new Runner({ stack, waitMs: 3000, say });
+    const found = await runner.outage(cases, { repeats: 1, off });
     assert.ok(stack.servers.every((s) => s.alive));
     assert.deepEqual(up, [], 'a server was up while the time passed');
-    return summarize(found, { repeats: 1 });
+    return Object.assign(summarize(found, { repeats: 1 }), { found, skipped: runner.skipped });
   } finally { stack.stop(); }
 }
 
@@ -198,4 +206,43 @@ test('a server that gives up on what it owes after 24 hours is caught by this ca
   const off = (await outage(['gives up'], cases)).filter((r) => r.rule !== 'told once');
   assert.ok(off.length >= 3 && off.every((r) => r.verdict === 'broken' && r.killsAtRisk === 1), JSON.stringify(off));
   assert.match(off[0].brokenGaps[0], /^after:.*, then off for 25 hours \(1 of 1\)$/);
+});
+
+test('a repair in the very millisecond of the kill is logged after it, also when 25 hours pass', async () => {
+  const stack = await standIn(killed);
+  const { now } = Date;
+  try {
+    const ask = async (method, path, options) => (await call(stack.web.base, method, path, options)).json;
+    await ask('POST', '/api/auth/register', { body: { email: 'e', username: 'n' } });
+    const { token } = await ask('POST', '/api/auth/login', { body: { email: 'e' } });
+    const { _id } = await ask('POST', '/api/pods', { token, body: {} });
+    const still = now();
+    Date.now = () => still;
+    await ask('POST', `/api/v1/tasks/${_id}`, { token, body: { title: 't', assignee: 'b' }, killId: 'k', killAt: 'after:mongo:tasks:insert:1' });
+    stack.pass(HOURS);
+    await ask('GET', `/api/v1/tasks/${_id}`, { token });
+    const [kill, repair] = stack.web.log().slice(-2);
+    assert.deepEqual([kill.t, repair.key], ['kill', 'mongo:agentevents:insert:1']);
+    assert.ok(repair.ms > kill.ms, `kill at ${kill.ms}, repair at ${repair.ms}`);
+  } finally { Date.now = now; stack.stop(); }
+});
+
+test('what the 25 hours lose without a kill is not blamed on a kill', async () => {
+  const cases = only('give a task').map((a) => ({ ...a, variants: undefined }));
+  const wakes = (await outage(['ageing'], cases)).filter((r) => r.rule !== 'told once');
+  assert.deepEqual(wakes.map((r) => r.verdict).sort(), ['kept', 'not tested']);
+  assert.match(wakes.find((r) => r.verdict === 'not tested').missing, /^after 25 hours without a kill: the wake never came/);
+});
+
+test('the outage says which cases it kills nothing in, and why', async () => {
+  const said = [];
+  const [create, claim, message] = [...only('create a task'), ...only('claim a task'), ...only('a person\'s message')].map((a) => ({ ...a, variants: undefined }));
+  const rows = await outage(['message wake'], [{ ...create, own: 'mongo:elsewhere:insert' }, claim, message], (text) => said.push(text));
+  assert.deepEqual(rows.skipped, [
+    `${create.name} (new agents): its own write isn't in the log`,
+    `${claim.name} (new agents): it owes no agent a wake`,
+    `${message.name} (new agents): nothing it owes came without a kill`,
+  ]);
+  for (const one of rows.skipped) assert.ok(said.some((text) => text.includes(one)));
+  assert.equal(rows.find((r) => r.action === create.name).missing, 'its own write isn\'t in the log');
 });

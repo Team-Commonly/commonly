@@ -58,7 +58,7 @@ const env = {
 
 const named = actions.filter((a) => a.name.includes(args.only));
 const mine = (list) => list.filter((_, i) => i % shards === shard - 1);
-const report = { mode: args.mode, shard: args.shard, repeats: args.repeats, waitMs: WAIT_MS, faulty: null, polls: { sent: 0, failed: {} }, serverStartMs: [], rows: [], results: [] };
+const report = { mode: args.mode, shard: args.shard, repeats: args.repeats, waitMs: WAIT_MS, faulty: null, polls: { sent: 0, failed: {} }, serverStartMs: [], skipped: [], rows: [], results: [] };
 
 // Results that failed polls made worthless: this part is at fault then.
 const unsure = [];
@@ -75,6 +75,7 @@ async function withServers(name, fault, work) {
   } finally {
     report.polls = addPolls([report.polls, runner.polls]);
     unsure.push(...runner.unsure);
+    report.skipped.push(...runner.skipped);
     report.serverStartMs.push(...stack.servers.flatMap((s) => s.startMs));
     await stack.stop();
   }

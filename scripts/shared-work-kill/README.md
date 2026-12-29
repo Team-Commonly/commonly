@@ -51,7 +51,8 @@ None of this is called broken. Where the test can't tell, it says "not tested" a
 
 - Send the wakes for several changes as one event. A task may be named by its id or title.
 - Send a later wake that also lists the task. Two wakes are one too many only if both carry
-  the same message or the same words.
+  the same message or the same words. A later list of open work that isn't marked as a
+  reminder counts as being told, so it can hide a lost wake.
 - Deliver the same event again, or remind an agent of an open task in a wake that says so.
 - Answer a repeated close with 200, 404, 409 or 410. What counts is whether the event comes back.
 - Repair later than the test waits. The row then says how long it waited, such as "not within 150 s".
@@ -85,8 +86,8 @@ Then each rule has a verdict:
 - **kept (no kill in this case)**: the case is an agent's silence. It proves nothing about kills.
 - **broken**: something owed never came, came twice under two ids, or was saved by half.
 - **broken (without a kill)**: it fails even when nothing is killed, so its kills say nothing.
-- **not tested**: a kill didn't land, none put the rule at risk, or the test can't tell. The random
-  mode never tests polls and closes: their own write comes last. The gaps mode does.
+- **not tested**: a kill didn't land, none put the rule at risk, or the test can't tell for
+  one of them. The random mode never tests polls and closes: their own write comes last. The gaps mode does.
 
 "Never came" means not within 150 s with both servers running again. The server's own
 times are shortened by its settings to fit in that. A reminder about open work is counted
@@ -110,6 +111,12 @@ the job fails. Not moved: dates kept as text or numbers, calendar days without a
 inside an id, and Redis, where today's server keeps only rate limits and its message bus.
 
 The other server is stopped before the action, so that nobody pays what is owed too early.
+Every case also runs once with the 25 hours and without a kill. What is lost there says nothing
+about the kill, so the outage doesn't call it broken: it says "not tested". A case in which
+nothing is killed is named above the table, with the reason.
+
+This mode can't see a server that gives up by an age it keeps in one of the places that don't
+move, or that gives up only after more than 25 hours.
 
 No fault is planted for this in the real servers yet: a kill at this moment loses the wake on
 today's server, so there is nothing that it could give up on later. The unit tests plant it in

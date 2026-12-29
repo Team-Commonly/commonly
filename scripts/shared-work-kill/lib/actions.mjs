@@ -285,7 +285,7 @@ const deliveryActions = [
       if (await isOpen(base, w.b1, c.event)) return says({ verdict: 'broken', never: true, missing: 'still open, and it never came back', missed: w.b1 });
       // Neither back nor open. What a repeated close answers proves nothing: each server has its own way.
       if (run.answer.ok || ownWrite(run.writes, this.own) > 0) return says({ verdict: 'kept' });
-      return says(run.writes.some((l) => l.t !== 'kill') ? { verdict: null, missing: 'can\'t tell whether it was closed' }
+      return says(run.writes.some((l) => l.t !== 'kill') ? { verdict: null, doubt: true, missing: 'can\'t tell whether it was closed' }
         : { verdict: 'broken', never: true, missing: 'never closed, and it never came back', missed: w.b1 });
     },
   },

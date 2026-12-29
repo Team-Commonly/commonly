@@ -101,6 +101,8 @@ test('a missed fault is listed, and random parts add up', () => {
   assert.deepEqual([good.rows[0].verdict, good.rows[0].killsAtRisk], ['nothing lost', 3]);
   assert.match(toMarkdown(good), /^1 with nothing lost, 0 broken, 0 not tested\./m);
   assert.doesNotMatch(toMarkdown(good), /kept/);
+  // Cases that were left out are named, whichever part they were in.
+  assert.match(toMarkdown(merge([{ mode: 'outage', rows: [], skipped: ['x: why'] }, { mode: 'outage', rows: [], skipped: ['y: why'] }], 2)), /No kill in: x: why; y: why\./);
   // What one part can't tell, the others can't make up for.
   assert.equal(joined({ verdict: 'nothing lost', killsAtRisk: 2 }, { verdict: 'not tested', doubt: true, missing: 'm' }).rows[0].verdict, 'not tested');
 });
@@ -116,6 +118,8 @@ test('a kill counts once however many rules it broke, not for what is always bro
     // Killed before anything was saved: nothing is owed, so it says nothing about losses.
     r(6, 'x', 'kept', { saved: false }), r(7, 'x', 'kept', { saved: false, action: 'c' }),
   ];
+  // Nor is what a run without a kill couldn't tell.
+  assert.equal(killsOf([{ ...results[0], action: 'd', gap: null, verdict: null, doubt: true }, { ...results[0], action: 'd', gap: 'x', landed: true, saved: true, verdict: 'broken' }]).d.lost, 0);
   assert.deepEqual(killsOf(results), { a: { landed: 3, saved: 2, lost: 1 }, b: { landed: 1, saved: 1, lost: 1 }, c: { landed: 1, saved: 0, lost: 0 } });
   for (const part of [{ mode: 'random', random: { seed: 1, sent: 4 } }, { mode: 'gaps' }]) {
     const table = toMarkdown(merge([part, part].map((p) => ({ ...p, shard: '1/2', rows: [], results })), 2));

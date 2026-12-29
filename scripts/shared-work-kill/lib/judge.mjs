@@ -151,11 +151,11 @@ export function cutAfterEventOf(lines, nameOf) {
  * Per action: kills that landed, those of them after something was saved, and
  * those of these that lost something. A kill before the action's own write has
  * nothing to lose, unless something is lost all the same. A kill counts once, however many rules it broke, and what is
- * broken without a kill too is not its doing.
+ * broken, or can't be told, without a kill too is not its doing.
  */
 export function killsOf(results) {
   const keyOf = (r) => [r.action, r.variant, r.rule, r.part].join('/');
-  const always = new Set(results.filter((r) => r.gap === null && r.verdict === 'broken').map(keyOf));
+  const always = new Set(results.filter((r) => r.gap === null && (r.verdict === 'broken' || r.doubt)).map(keyOf));
   const kills = new Map();
   for (const r of results.filter((x) => x.gap !== null && x.landed)) {
     const kill = kills.get(r.run) || { action: r.action, saved: Boolean(r.saved), lost: false };
@@ -193,8 +193,9 @@ export function summarize(results, { repeats, random = false }) {
     row.reminders = group.filter((r) => r.reminders > 0).length;
     const failed = controls.find((r) => r.verdict === 'broken');
     const unseen = controls.find((r) => r.verdict !== 'kept' && r.verdict !== 'broken');
-    // `doubt`: something was seen that may be wrong, and the test can't tell.
-    const doubt = group.find((r) => r.doubt);
+    const counted = group.filter((r) => r.gap !== null && r.landed);
+    // `doubt`: something was seen that may be wrong, and the test can't tell. A landed kill without a verdict is one too.
+    const doubt = group.find((r) => r.doubt) || counted.find((r) => !r.verdict);
     if (failed) {
       rows.push({ ...row, verdict: 'broken (without a kill)', missing: failed.missing, gaps: 'not tested' });
       continue;
@@ -214,7 +215,6 @@ export function summarize(results, { repeats, random = false }) {
     const optional = [...gaps.entries()].filter(([, gap]) => !gap.required && gap.landed < repeats).map(([at]) => at);
     row.gapsTried = gaps.size;
     row.killsLanded = landed;
-    const counted = group.filter((r) => r.gap !== null && r.landed);
     row.killsSaved = counted.filter((r) => r.saved).length;
     row.killsAtRisk = counted.filter((r) => r.verdict === 'broken' || (r.verdict && r.atRisk)).length;
     if (optional.length) row.sometimesWritten = optional;
@@ -235,8 +235,7 @@ export function summarize(results, { repeats, random = false }) {
     else if (short.length) rows.push({ ...row, verdict: 'not tested', missing: `kill didn't land at: ${short.join(', ')}` });
     else if (!row.killsSaved) rows.push({ ...row, verdict: 'not tested', missing: 'no kill came after something was saved, so nothing was at risk' });
     else if (!row.killsAtRisk) {
-      const untold = counted.find((r) => r.atRisk) || counted.find((r) => r.cantTell);
-      rows.push({ ...row, verdict: 'not tested', missing: untold?.missing || untold?.cantTell || 'no kill is known to have come before what was owed was saved' });
+      rows.push({ ...row, verdict: 'not tested', missing: counted.find((r) => r.cantTell)?.cantTell || 'no kill is known to have come before what was owed was saved' });
     } else rows.push({ ...row, verdict: random ? 'nothing lost' : 'kept' });
   }
   return rows;

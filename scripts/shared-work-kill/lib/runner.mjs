@@ -45,6 +45,8 @@ export class Runner {
     // The polls while waiting, and the results that failed polls made worthless.
     this.polls = { sent: 0, failed: {} };
     this.unsure = [];
+    // The cases in which an outage kills nothing, and why.
+    this.skipped = [];
   }
 
   get server() { return this.stack.web.alive ? this.stack.web : this.stack.jobs; }
@@ -109,7 +111,7 @@ export class Runner {
       }
       if (run.off && run.landed) { await server.stop(); await run.off(); }
       if (!server.alive) this.kills += 1;
-      for (const one of this.stack.servers) if (!one.alive) await one.start();
+      await this.startAll();
     } else {
       run.writes = await server.quiet(id);
       run.landed = false;
@@ -117,6 +119,10 @@ export class Runner {
     if (!run.gap && !run.answer.ok) {
       throw new Error(`"${run.action.name}" answered ${run.answer.status} without a kill: ${JSON.stringify(run.answer.json)?.slice(0, 300)}`);
     }
+  }
+
+  async startAll() {
+    for (const one of this.stack.servers) if (!one.alive) await one.start();
   }
 
   /** Every agent of every run polls, on both servers in turn, until the time is up. */
@@ -196,8 +202,11 @@ export class Runner {
     return found;
   }
 
-  /** With `load`, each action runs in the middle of other traffic. The setup and the waiting don't. */
-  async batch(plans, load = null) {
+  /**
+   * With `load`, each action runs in the middle of other traffic. The setup and the waiting don't.
+   * With `off`, the servers are off for a while between the actions and the waiting.
+   */
+  async batch(plans, { load = null, off = null } = {}) {
     const results = [];
     for (let i = 0; i < plans.length; i += BATCH) {
       const runs = await inPool(plans.slice(i, i + BATCH), 6, (plan) => this.prepare(plan));
@@ -205,6 +214,11 @@ export class Runner {
       for (const run of runs) {
         await this.ready(run);
         await (load ? load.during(() => this.act(run)) : this.act(run));
+      }
+      if (off) {
+        for (const one of this.stack.servers) await one.stop();
+        await off();
+        await this.startAll();
       }
       this.say(`${runs.length} runs done, ${runs.filter((r) => r.landed).length} kills landed; waiting ${this.waitMs / 1000} s`);
       const counted = runs.filter((run) => !run.gap || run.landed);
@@ -256,11 +270,23 @@ export class Runner {
    */
   async outage(actions, { repeats, off }) {
     const { jobs, web } = this.stack;
-    const controls = casesOf(actions.filter((a) => !a.keepsEvents)).map((c) => ({ ...c, wakesOnly: true, server: web }));
+    const plain = () => casesOf(actions.filter((a) => !a.keepsEvents)).map((c) => ({ ...c, wakesOnly: true, server: web }));
+    const controls = plain();
     const results = await this.batch(controls);
-    for (const { action, variant, writes, found } of controls) {
+    // The same 25 hours without a kill. What they lose by themselves can't be told, whatever a kill does.
+    const aged = plain();
+    results.push(...(await this.batch(aged, { off })).map((f) => (f.verdict === 'kept' ? f
+      : { ...f, verdict: null, doubt: true, missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
+    for (const [i, { action, variant, writes, found }] of controls.entries()) {
       const own = writes.filter((l) => l.t === 'done' && l.ok)[ownWrite(writes, action.own) - 1];
-      if (!own || !worthKilling(found)) continue;
+      const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && 'nothing it owes came without a kill')
+        || (!worthKilling(aged[i].found) && `nothing it owes came after ${HOURS} hours without a kill`) || (!own && 'its own write isn\'t in the log');
+      if (noKill) {
+        for (const one of found) one.noKill = noKill;
+        this.skipped.push(`${action.name} (${variant}): ${noKill}`);
+        this.say(`no kill in ${this.skipped.at(-1)}`);
+        continue;
+      }
       const gap = `after:${own.key}`;
       for (let n = 0; n < repeats; n += 1) {
         for (let attempt = 0; attempt <= TRIES; attempt += 1) {
@@ -292,7 +318,7 @@ export class Runner {
     const calm = await this.batch(cases.map((c) => ({ ...c, server: web })));
     this.slowestMs = 0;
     const controls = cases.flatMap((c) => [{ ...c, server: jobs }, { ...c, server: web }]);
-    const results = await this.batch(controls, load);
+    const results = await this.batch(controls, { load });
     const spoiled = brokenByLoad(calm, results);
     const usable = [];
     for (let i = 0; i < controls.length; i += 2) {
@@ -315,7 +341,7 @@ export class Runner {
         const gap = `done:${1 + Math.floor(next() * (writes - 1))}+${Math.floor(next() * 6)}`;
         return { ...one, gap, label: 'random', required: true, between: writes, server: pick([jobs, web]) };
       });
-      const found = await this.batch(plans, load);
+      const found = await this.batch(plans, { load });
       sent += plans.length;
       landed += plans.filter((run) => run.landed).length;
       saved += plans.filter((run) => run.landed && run.found.some((f) => f.saved)).length;
