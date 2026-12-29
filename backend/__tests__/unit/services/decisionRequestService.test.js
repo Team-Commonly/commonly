@@ -354,6 +354,30 @@ describe('DecisionRequestService', () => {
     expect(mockDeliver.mock.calls[0][0]).not.toHaveProperty('suppressImplicitReply');
   });
 
+  test('a taken-back reply that left only its place is gone: nobody is woken for it', async () => {
+    const row = pending();
+    mockDecision.findById.mockResolvedValue(row);
+    mockUser.findById.mockReturnValue(userChain({ _id: 'human-1', username: 'Sam', isBot: false }));
+    mockPod.findById.mockImplementation(() => podChain({ createdBy: 'human-1', members: ['human-1'], type: 'team' }));
+    mockDecision.findOneAndUpdate
+      .mockResolvedValueOnce({ ...row, rulingLock: { token: 'lock' } })
+      .mockResolvedValueOnce(null);
+    // Somebody replied to it, and the delete failed after the words went.
+    mockPGMessage.delete.mockImplementation(async () => {
+      mockPGMessage.findById.mockResolvedValue({
+        id: '901', content: 'This message was deleted.', message_type: 'system',
+        payload: { kind: 'system-action', action: 'message-deleted' },
+      });
+      throw new Error('pg unavailable');
+    });
+
+    await expect(chooseDecision({ decisionId: 'decision-1', callerUserId: 'human-1', value: 'Canary' }))
+      .resolves.toMatchObject({ status: 409 });
+
+    expect(mockDeliver).not.toHaveBeenCalled();
+    expect(mockEmit).not.toHaveBeenCalledWith('newMessage', expect.anything());
+  });
+
   test('announces the stored reply if finalization rejects and store state is unreadable', async () => {
     const row = pending();
     mockDecision.findById

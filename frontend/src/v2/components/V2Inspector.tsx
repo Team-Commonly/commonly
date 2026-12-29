@@ -10,6 +10,7 @@ import V2PodConventions from './V2PodConventions';
 import { V2AttentionItem } from '../hooks/useV2PodAttention';
 import type { V2PodMember } from '../hooks/useV2Pods';
 import V2Lightbox from './V2Lightbox';
+import { isDeletedMessage } from '../utils/deletedMessages';
 import { compactAge, compactNow } from '../utils/compactTime';
 import V2Segmented from './V2Segmented';
 import { useCloseAgentRoom } from '../agentRoomClose';
@@ -59,7 +60,14 @@ const whenLabel = (value: string | null | undefined): string => {
 
 type InspectorView = 'pod' | 'threads';
 
-interface ThreadRow { rootId: string; author: string; snippet: string; lastAt: string | null }
+interface ThreadRow {
+  rootId: string;
+  author: string;
+  snippet: string;
+  lastAt: string | null;
+  /** The first message is gone: the row says so instead of naming an author. */
+  deleted?: boolean;
+}
 
 /**
  * The pod's threads, newest activity first, from the messages already loaded.
@@ -87,6 +95,10 @@ export const threadRowsFrom = (messages: UseV2PodDetailResult['messages']): Thre
   lastAt.forEach((at, rootId) => {
     const root = byId.get(rootId);
     if (!root) return;
+    if (isDeletedMessage(root)) {
+      rows.push({ rootId, author: '', snippet: '', lastAt: at || null, deleted: true });
+      return;
+    }
     const author = root.user?.username
       || (typeof root.userId === 'object' ? root.userId?.username : undefined)
       || '';
@@ -500,7 +512,7 @@ const V2Inspector: React.FC<V2InspectorProps> = ({ detail, currentUserId, onPodC
                   <span className="v2-workspace-inspector__thread-author">{thread.author}</span>
                   {thread.lastAt && <span className="v2-workspace-inspector__thread-when">{whenLabel(thread.lastAt)}</span>}
                 </span>
-                <span className="v2-workspace-inspector__thread-text">{thread.snippet}</span>
+                <span className="v2-workspace-inspector__thread-text">{thread.deleted ? t('attentionText.messageDeleted') : thread.snippet}</span>
               </button>
             ))}
           </div>

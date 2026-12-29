@@ -154,6 +154,16 @@ test('an approval whose decider is hidden reads "someone in this pod"', async ()
   expect(rows[1]).toHaveTextContent(/Turned down “ship the patch” · someone in this pod · .+ · Ops/);
 });
 
+test("a ruling whose reply was deleted says so in the reader's language", async () => {
+  wire(card({
+    approvals: [{ id: 'a4', kind: 'ruling', summary: 'Pick one', decision: 'ruled', detail: 'This message was deleted.', decidedAt: null, podId: 'p-ops', podName: 'Ops', decidedBy: { userId: 'u-ana', username: 'Ana' } }],
+  }));
+  setup();
+  expect(await screen.findByText(/Ruled “This message was deleted\.” on “Pick one”/)).toBeInTheDocument();
+  await act(async () => { await i18n.changeLanguage('zh-CN'); });
+  expect(screen.getByText(/就“Pick one”裁定：“这条消息已被删除。”/)).toBeInTheDocument();
+});
+
 test('an approval with no time, or a decider with no name left, still reads plainly', async () => {
   wire(card({
     approvals: [{ id: 'a3', kind: 'action', summary: 'add to pod', decision: 'resolved', detail: null, decidedAt: null, podId: 'p-ops', podName: 'Ops', decidedBy: { userId: 'u-gone', username: null } }],

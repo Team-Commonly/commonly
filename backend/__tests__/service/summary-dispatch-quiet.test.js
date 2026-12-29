@@ -299,7 +299,7 @@ describe('F819 hourly pod summary dispatch', () => {
     const remove = async (message) => {
       const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
       await deleteMessage({ params: { id: String(message._id) }, userId: String(person._id) }, res);
-      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted', message: null, files: [] });
     };
     beforeEach(() => { jest.spyOn(console, 'info').mockImplementation(() => {}); });
 

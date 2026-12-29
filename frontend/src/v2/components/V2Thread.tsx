@@ -34,6 +34,7 @@ import {
 import { useCloseAgentRoom } from '../agentRoomClose';
 import './V2CloseDm.css';
 import { useV2Api } from '../hooks/useV2Api';
+import { useDeleteMessage } from '../hooks/useDeleteMessage';
 import V2DailySchedule, { ScheduleTarget } from './V2DailySchedule';
 import { usePodReadPoint } from '../hooks/usePodReadPoint';
 import { firstNewSinceId } from '../utils/newSince';
@@ -55,6 +56,7 @@ import { useWelcomeHostedStart, WELCOME_HOSTED_ACTION } from '../hooks/useWelcom
 import { isHostedStart, type WelcomePick } from '../utils/welcomePick';
 import { isDefaultWorkspaceName } from '../utils/defaultWorkspacePod';
 import { buildThreadView, freezeOrphanReplyIds } from '../utils/threadView';
+import { isDeletedMessage } from '../utils/deletedMessages';
 import { agentKeyFor } from '../utils/agentKey';
 import { runtimeChipLabel } from '../utils/runtimeChip';
 import { localizeRelativeTime } from '../utils/localizeRelativeTime';
@@ -420,6 +422,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     activePodIdRef.current = pod?._id || null;
     starterHostedGenerationRef.current += 1;
     sentMessageIdRef.current = null;
+    setComposerError(null);
     setSendFollowVersion((version) => version + 1);
   }, [pod?._id]);
 
@@ -441,6 +444,22 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // re-render the whole transcript for one new message.
   const messagesRef = useRef(messages);
   useLayoutEffect(() => { messagesRef.current = messages; }, [messages]);
+  const { dropDeletedMessage, checkDeleted, deletionOf } = detail;
+  const onMessageDeleted = useCallback((messageId: string, left?: import('../hooks/useV2PodDetail').V2Message | null) => {
+    dropDeletedMessage?.(messageId, left);
+  }, [dropDeletedMessage]);
+  const { deleteMessage, dialog: deleteDialog } = useDeleteMessage({
+    podId: pod?._id || null,
+    onDeleted: onMessageDeleted,
+    checkDeleted,
+    report: setComposerError,
+  });
+  // The composer can't stay aimed at a message that was deleted. A thread whose
+  // first message left a placeholder still takes replies.
+  useEffect(() => {
+    setReplyTarget((target) => (target && deletionOf?.(String(target.id)) ? null : target));
+    setThreadTarget((target) => (target && deletionOf?.(target.id) === 'removed' ? null : target));
+  }, [messages, deletionOf]);
   const aimAtMessageThread = useCallback((m: import('../hooks/useV2PodDetail').V2Message) => {
     // The action is available on every visible message, including replies.
     // Explicit roots may not themselves be inside a thread (#1128), so a
@@ -695,6 +714,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const [readOnlyCards, setReadOnlyCards] = useState<ThreadDecision[]>([]);
   // F711: cards closed without a ruling, read back from history.
   const [closedDecisions, setClosedDecisions] = useState<ThreadDecision[]>([]);
+  const reloadDecisionsRef = useRef<(() => Promise<void>) | null>(null);
   const loadedMessageIdsRef = useRef<string[]>([]);
   loadedMessageIdsRef.current = [...new Set(messages
     .map((message) => String(message.id || ''))
@@ -861,10 +881,25 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         }
       }
     };
+    reloadDecisionsRef.current = load;
     void load();
     const timer = window.setInterval(load, 15_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [api, pod?._id, detailInitialLoadComplete]);
+
+  // A decision keeps the words of the reply that answered it. When that reply is
+  // deleted, they leave the open page with it rather than at the next poll.
+  const answersShown = useMemo(() => {
+    const answers = new Set([...settledDecisionByMessageId.values()].map((ruling) => String(ruling.messageId || '')));
+    return messages.filter((message) => answers.has(String(message.id)) && !isDeletedMessage(message))
+      .map((message) => String(message.id));
+  }, [messages, settledDecisionByMessageId]);
+  const answersShownBeforeRef = useRef<string[]>([]);
+  useEffect(() => {
+    const gone = answersShownBeforeRef.current.some((id) => !answersShown.includes(id));
+    answersShownBeforeRef.current = answersShown;
+    if (gone) void reloadDecisionsRef.current?.();
+  }, [answersShown]);
 
   const decisionByMessageId = useMemo(() => {
     const withRecord = (decision: ThreadDecision): [string, ThreadDecision] => {
@@ -1490,8 +1525,16 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     watch?.el.removeEventListener('scroll', watch.onScroll);
     resizeWatchRef.current = null;
   }, []);
+  const newestAtRef = useRef(Number.NEGATIVE_INFINITY);
   useEffect(() => {
-    if (!newestMessageId) return;
+    if (!newestMessageId) { newestAtRef.current = Number.NEGATIVE_INFINITY; return; }
+    const newest = messages[messages.length - 1];
+    const newestAt = new Date(newest.created_at || newest.createdAt || 0).getTime();
+    // Deleting the newest message uncovers an older one. Nothing arrived, so
+    // the list doesn't move and the pill doesn't count it.
+    const uncovered = newestAt < newestAtRef.current;
+    newestAtRef.current = newestAt;
+    if (uncovered) return;
     if (atBottomRef.current) {
       // The first read's rows don't animate in from the top; see the landing below.
       scrollListToEnd(initialLoadComplete ? 'smooth' : 'instant');
@@ -2956,6 +2999,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             onOpenFile={onOpenFile}
             onReply={isReadOnly ? undefined : aimAtMessage}
             onThread={isReadOnly ? undefined : aimAtMessageThread}
+            onDelete={isReadOnly ? undefined : deleteMessage}
             startsByMessageId={isReadOnly ? undefined : startsByMessageId}
             renderStart={(start) => (start.action === 'schedule-daily' && pod?._id && start.prompt
               ? <V2DailySchedule api={api} podId={pod._id} prompt={start.prompt} target={scheduleTarget} />
@@ -3351,6 +3395,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             </>
             )}
       </div>
+      {deleteDialog}
     </main>
     </MentionIdentityLabelsContext.Provider>
     </MentionLabelsContext.Provider>

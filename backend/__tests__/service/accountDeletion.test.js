@@ -443,6 +443,37 @@ describe('Self-serve account deletion', () => {
     await expectWithout(late);
   });
 
+  it('keeps the decisions they made, without their name, on both delete paths', async () => {
+    const mongoose = require('mongoose');
+    const DecisionRequest = require('../../models/DecisionRequest');
+    const admin = await makeUser({ role: 'admin' });
+    const [user, other, stays] = [await makeUser(), await makeUser(), await makeUser()];
+    const card = (more) => DecisionRequest.create({
+      podId: new mongoose.Types.ObjectId(), agentUserId: new mongoose.Types.ObjectId(), agentName: 'nova',
+      decisionClass: 'strategy', title: 'Pick one', question: 'Which?', options: [{ label: 'Ship' }, { label: 'Hold' }], ...more,
+    });
+    const named = (who) => ({ userId: who._id, username: who.username });
+    const rows = await Promise.all([user, other].flatMap((who) => [
+      card({
+        status: 'ruled', deciders: [named(who), named(stays)],
+        ruling: { value: 'after lunch', byUserId: who._id, byUsername: who.username, at: new Date(), messageId: '1' },
+      }),
+      card({ status: 'closed', closedAt: new Date(), closedBy: named(who) }),
+    ]));
+    const read = () => Promise.all(rows.map((row) => DecisionRequest.findById(row._id).lean()));
+    const before = await read();
+
+    await deletion(app, issueSessionToken(user)).expect(204);
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+
+    const gone = 'Deleted user';
+    const anonymous = (row) => (row.ruling ? {
+      ...row, ruling: { ...row.ruling, byUsername: gone }, deciders: [{ ...row.deciders[0], username: gone }, row.deciders[1]],
+    } : { ...row, closedBy: { ...row.closedBy, username: gone } });
+    expect(await read()).toEqual(before.map(anonymous));
+  });
+
   it('counts a recap pass only once the name is gone (F819)', async () => {
     const mongoose = require('mongoose');
     const Summary = require('../../models/Summary');

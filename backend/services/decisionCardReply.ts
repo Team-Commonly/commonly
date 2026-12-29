@@ -116,7 +116,7 @@ export const resolveDecisionCardReply = async (input: {
       else rel = ` ${Math.floor(minutes / 1440)}d ago`;
     }
     return {
-      ...answer(`Already ruled${rel} by ${ruling.by || ruling.byUsername || 'Human'}: ${ruling.value || ''}.`
+      ...answer(`Already ruled${rel} by ${ruling.by || ruling.byUsername || 'Human'}: ${(ruling.value || '').replace(/\.$/, '')}.`
         + ` To change it, the agent asks again — say so in the workspace: ${link}`),
       lateReply: {
         podId, messageId: card.podMessageId, ...(row.threadRootId ? { threadRootId: row.threadRootId } : {}),

@@ -19,6 +19,7 @@ jest.mock('../../../services/objectStore', () => ({
 
 jest.mock('../../../models/File', () => ({
   findByFileName: jest.fn(),
+  exists: jest.fn(async () => null),
 }));
 
 jest.mock('jsonwebtoken', () => ({ verify: jest.fn() }));

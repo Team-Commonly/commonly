@@ -207,6 +207,21 @@ describe('V2Inspector', () => {
     ]);
   });
 
+  test('a thread whose first message was deleted says so, and names nobody', () => {
+    const messages = [
+      { id: '10', content: 'This message was deleted.', message_type: 'system', payload: { kind: 'system-action', action: 'message-deleted' }, created_at: '2026-12-29T01:00:00Z', user: { username: 'ada' }, thread_root_id: null },
+      { id: '11', content: 'reply', created_at: '2026-12-29T01:05:00Z', user: { username: 'bo' }, thread_root_id: 10 },
+    ];
+    // The words are chosen when the row renders, so they follow the app language.
+    expect(threadRowsFrom(messages as any)).toEqual([
+      { rootId: '10', author: '', snippet: '', lastAt: '2026-12-29T01:05:00Z', deleted: true },
+    ]);
+    renderInspector({ detail: { ...detail, messages } as any });
+    fireEvent.click(screen.getByRole('radio', { name: 'Thread' }));
+    const row = screen.getByRole('button', { name: /This message was deleted\./ });
+    expect(row).not.toHaveTextContent('ada');
+  });
+
   test('the threads view says so when the pod has none', () => {
     renderInspector();
     fireEvent.click(screen.getByRole('radio', { name: 'Thread' }));

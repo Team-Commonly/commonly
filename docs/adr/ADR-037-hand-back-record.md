@@ -67,7 +67,7 @@ such as `handBackService` can.
 
 | Extension | Effect on any card that sets it |
 |---|---|
-| `ruling.reason` | Stored with the ruling. Posted in the ruling reply. Added to the `decision.ruled` payload as `reason` |
+| `ruling.reason` | Stored with the ruling. Posted in the ruling reply. Added to the `decision.ruled` payload as `reason`. Follows that reply: an edit changes it, and a deletion by hand leaves "This message was deleted." here and in the record's copy (`decisionAnswerText`). The 30-day message clean-up leaves it |
 | `allowedValues: [{ value, reasonRequired }]` | `chooseDecision` refuses a value outside the list (`400 value_not_allowed`), and a missing or empty reason where one is required (`400 reason_required`), on every path |
 | `deciderFallback: 'none'` | When no named decider is still in the pod, nobody else may rule (`403 not_a_decider`), and `recordDecision` writes no attention rows for the other members. The default stays `'members'`, today's behaviour |
 | status `closed` | A third status beside `pending` and `ruled`. `chooseDecision` refuses any card not `pending` (`409 decision_closed`), and `recordDecision` skips it |
