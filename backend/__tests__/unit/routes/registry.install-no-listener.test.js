@@ -185,4 +185,16 @@ describe('registry install — an identity with no listener', () => {
     expect(AgentRegistry.create).not.toHaveBeenCalled();
     expect(introPosts()).toHaveLength(0);
   });
+
+  it('refuses a heartbeat interval that is not a number before any write', async () => {
+    const res = makeRes();
+    const req = makeReq({ runtimeType: 'webhook' });
+    req.body.config.heartbeat = { everyMinutes: { value: 30 } };
+    await installHandler(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid_config' }));
+    expect(AgentRegistry.create).not.toHaveBeenCalled();
+    expect(AgentInstallation.install).not.toHaveBeenCalled();
+  });
 });

@@ -370,6 +370,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (requestedListens !== undefined && typeof requestedListens !== 'boolean') {
       return res.status(400).json({ code: 'invalid_runtime_listens', error: 'config.runtime.listens must be true or false' });
     }
+    const badMinutes = invalidMinutes(normalizeConfigMap(config) || {});
+    if (badMinutes) return res.status(400).json({ code: 'invalid_config', ...badMinutes });
 
     let agent = await AgentRegistry.getByName(agentName);
 
@@ -676,8 +678,6 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         fields: environmentErrors,
       });
     }
-    const badMinutes = invalidMinutes(installConfig);
-    if (badMinutes) return res.status(400).json({ code: 'invalid_config', ...badMinutes });
     // A push webhook's replies are posted as the agent identity, so supplying
     // one takes the sole-installer rule the runtime-token routes apply
     // (services/runtimeIdentityOwnership), and an admin theirs. This install creates
