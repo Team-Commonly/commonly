@@ -247,6 +247,10 @@ describe('an agent name a person runs', () => {
     });
 
     describe('and somebody who only talked to it', () => {
+      const note = (table, column, id, at) => mockPg.query(
+        `INSERT INTO ${table} (agent_name, instance_id, ${column}, first_installed_at) VALUES ($1, 'default', $2, $3)`,
+        [NAME, String(id), new Date(at)],
+      );
       const talkedTo = async (user, type, config, note = recordInstaller) => {
         const pod = await Pod.create({ name: 'Talk', type, createdBy: user._id, members: [user._id] });
         await note(NAME, 'default', String(user._id), String(pod._id));
@@ -259,12 +263,27 @@ describe('an agent name a person runs', () => {
       it.each([
         ['in a DM', 'agent-room', {}],
         ['by a mention', 'chat', { autoJoinSource: 'mention-resolution' }],
-      ])('%s, stays with the person who has it, even once an old pod is gone', async (_label, type, config) => {
+      ])('%s, stays with the person who has it while every pod it was in is still there', async (_label, type, config) => {
         const oldPod = await podOf(maya);
         await olderInstall(maya, oldPod);
         await talkedTo(devon, type, config);
-        await AgentInstallation.deleteMany({ podId: oldPod._id });
         expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(false);
+        await AgentInstallation.deleteMany({ podId: oldPod._id });
+        expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(true);
+      });
+
+      it('counts someone who installed it in a pod noted long before their DM, once that pod is gone', async () => {
+        const shared = await podOf(maya);
+        await olderInstall(maya, shared);
+        const dm = await talkedTo(devon, 'agent-room', {}, async () => {});
+        const later = Date.now() + 20_000;
+        await note('agent_install_pods', 'pod_id', dm._id, later);
+        await note('agent_installers', 'user_id', devon._id, later + 10);
+        // Devon installs it there too, which the ledger has nothing new to note for.
+        await recordInstaller(NAME, 'default', String(devon._id), String(shared._id));
+        await AgentInstallation.deleteMany({ podId: shared._id });
+        expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(true);
+        expect((await mint(maya, mayaPod)).body.code).toBe('held_before');
       });
 
       it('stays with the person who has it when two DMs were noted at once', async () => {
@@ -276,10 +295,6 @@ describe('an agent name a person runs', () => {
         }
         // Both pods land before either person does.
         const start = Date.now() + 1000;
-        const note = (table, column, id, at) => mockPg.query(
-          `INSERT INTO ${table} (agent_name, instance_id, ${column}, first_installed_at) VALUES ($1, 'default', $2, $3)`,
-          [NAME, String(id), new Date(at)],
-        );
         await note('agent_install_pods', 'pod_id', pods[0]._id, start);
         await note('agent_install_pods', 'pod_id', pods[1]._id, start + 10);
         await note('agent_installers', 'user_id', devon._id, start + 20);

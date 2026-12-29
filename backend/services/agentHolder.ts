@@ -101,19 +101,15 @@ const PLACED_WITHIN_MS = 10_000;
  * agent or mentioned it. The install paths note the pod, then the person, then
  * write the row, so a pod they came by was noted just before them, and they have
  * a row there that holds nothing. Other people's pods can be noted in between.
- * The ledger keeps only a person's first note, and doesn't say who used a pod.
- * So a pod noted since they came that has no row left (`hasRow`) may be one they
- * installed it in, and then they count as having had it.
+ * Only asked while every pod the ledger noted has a row (ledgerNamesAnother).
  */
 const onlyTalkedToIt = (
-  firstNoted: number, theirRows: Row[], pods: { podId: string; at: number }[], hasRow: Set<string>,
+  firstNoted: number, theirRows: Row[], pods: { podId: string; at: number }[],
 ): boolean => {
-  const allSeenSince = (from: number) => pods.every((pod) => pod.at < from || hasRow.has(pod.podId));
-  const cameBy = pods.filter((pod) => pod.at <= firstNoted && firstNoted - pod.at <= PLACED_WITHIN_MS
-    && theirRows.some((row) => String(row.podId) === pod.podId));
-  if (cameBy.length) return allSeenSince(Math.min(...cameBy.map((pod) => pod.at)));
+  if (pods.some((pod) => pod.at <= firstNoted && firstNoted - pod.at <= PLACED_WITHIN_MS
+    && theirRows.some((row) => String(row.podId) === pod.podId))) return true;
   // The pod was noted long before, or before pods were noted at all.
-  return allSeenSince(firstNoted - PLACED_WITHIN_MS) && theirRows.some((row) => {
+  return theirRows.some((row) => {
     const pod = pods.find((noted) => noted.podId === String(row.podId));
     const wrote = row.createdAt ? new Date(row.createdAt).getTime() : NaN;
     return !(pod && pod.at > firstNoted) && Math.abs(wrote - firstNoted) <= PLACED_WITHIN_MS;
@@ -133,9 +129,12 @@ const ledgerNamesAnother = async (
   }).select('_id').lean();
   const agents = new Set(bots.map((bot: { _id: unknown }) => String(bot._id)));
   const holdsNothing = all.filter((row) => !rows.includes(row));
-  const hasRow = new Set(all.map((row) => String(row.podId)));
-  return others.some(({ userId: id, at }) => !agents.has(id)
-    && !onlyTalkedToIt(at, holdsNothing.filter((row) => String(row.installedBy) === id), pods, hasRow));
+  // The ledger keeps a pod's first note and a person's, not who used which pod.
+  // So a pod with no row left may be one any of them installed it in.
+  const rowPods = new Set(all.map((row) => String(row.podId)));
+  const everyPodHasRow = pods.every((pod) => rowPods.has(pod.podId));
+  return others.some(({ userId: id, at }) => !agents.has(id) && !(everyPodHasRow
+    && onlyTalkedToIt(at, holdsNothing.filter((row) => String(row.installedBy) === id), pods)));
 };
 
 /**
