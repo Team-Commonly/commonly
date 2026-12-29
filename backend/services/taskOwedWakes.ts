@@ -56,7 +56,7 @@ export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | n
       },
     ));
     // Second, because a line in the pod's news can stand in for the creator's notice.
-    const creatorTold = owed.creatorTold || await attempt(() => tellTaskCreator(podId, task, owed, agentsTold));
+    const creatorTold = await attempt(() => tellTaskCreator(podId, task, owed, agentsTold));
     if (agentsTold && creatorTold) await settle(task._id, owed.id);
     // Kept, because a later try could decide differently: the creator's own next
     // task may no longer be waiting on this one.
