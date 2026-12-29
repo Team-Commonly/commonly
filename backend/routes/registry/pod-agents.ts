@@ -628,12 +628,10 @@ podAgentsRouter.get('/pods/:podId/agents/:name', auth, async (req: any, res: any
       return res.status(404).json({ error: 'Pod not found' });
     }
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    const membership = pod.members?.find((m: any) => {
-      if (!m) return false;
-      const memberId = m.userId?.toString?.() || m.toString?.();
-      return memberId && memberId === userId.toString();
-    });
-    if (!membership && !isCreator && !(await adminMayActOnPod(pod, userId))) {
+    // The same rule as the list above.
+    // eslint-disable-next-line global-require
+    const DMService = require('../../services/dmService');
+    if (!isCreator && !(await DMService.canViewPod(userId, pod))) {
       return res.status(403).json({ error: 'Access denied' });
     }
     if (!installation || installation.status === 'uninstalled') {

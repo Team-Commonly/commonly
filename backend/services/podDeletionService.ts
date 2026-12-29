@@ -713,16 +713,12 @@ const withMirrorRowGone = async (
   return gone;
 };
 
-// Read before the pod goes, for the re-check after it. A failed read costs only
-// that re-check, never the delete.
+// Read before the pod goes, for the re-check after it. A failed read stops the
+// delete before anything is removed: without the members, the re-check would
+// miss people who could read a direct chat only through this pod.
 const membersOf = async (podId: string): Promise<unknown[]> => {
-  try {
-    const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
-    return pod?.members || [];
-  } catch (error) {
-    console.warn('[pod-delete] reading the members of pod %s failed:', podId, (error as Error)?.message);
-    return [];
-  }
+  const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+  return pod?.members || [];
 };
 
 /**

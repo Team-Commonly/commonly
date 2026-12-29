@@ -59,8 +59,9 @@ export const leaveUnviewablePodRooms = async (userId: string): Promise<void> => 
       if (room.startsWith(POD_ROOM_PREFIX)) podIds.add(room.slice(POD_ROOM_PREFIX.length));
     }));
     await Promise.all([...podIds].map(async (podId) => {
+      // A pod that can't be read counts as a no, like a check that fails.
       const pod = mongoose.isValidObjectId(podId)
-        ? await Pod.findById(podId).select('type members').lean()
+        ? await Promise.resolve(Pod.findById(podId).select('type members').lean()).catch(() => null)
         : null;
       await leaveUnlessViewable(io, userId, podId, pod);
     }));
@@ -78,9 +79,13 @@ const CHATS_AT_ONCE = 10;
 // where its two agents are and who owns them, so when an agent leaves a pod or
 // changes owner, everyone watching its direct chats is asked about again.
 // `podIds` names chats the agent has already left, which its membership no
-// longer finds. Never throws.
+// longer finds. Never throws: when the chats can't be found, it tries again
+// later, without holding up the caller.
+export const directChatRetry = { delaysMs: [1_000, 5_000, 30_000, 120_000, 600_000] };
+
 export const recheckDirectChatViewers = async (
   { agentIds = [], podIds = [] }: { agentIds?: unknown[]; podIds?: unknown[] },
+  attempt = 0,
 ): Promise<void> => {
   const io = getIOOrNull();
   if (!io || (!agentIds.length && !podIds.length)) return;
@@ -106,5 +111,8 @@ export const recheckDirectChatViewers = async (
     }
   } catch (err) {
     console.warn('[session-socket] direct chat re-check failed:', (err as Error).message);
+    const delay = directChatRetry.delaysMs[attempt];
+    if (delay === undefined) return;
+    setTimeout(() => { void recheckDirectChatViewers({ agentIds, podIds }, attempt + 1); }, delay).unref();
   }
 };
