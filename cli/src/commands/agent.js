@@ -159,7 +159,7 @@ import { createSeatStop } from '../lib/seat-stop.js';
 import { armForegroundHandoff } from '../lib/seat-handoff.js';
 import { claimDaemonParent, watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
-import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
+import { refusedRoute } from '../lib/provider-text.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
 import { describeFirstOutputWatch } from '../lib/first-output-watchdog.js';
 import {
@@ -173,6 +173,7 @@ import {
   EXTERNAL_SIGNAL_GRACE,
   HOST_DEFERRAL_MAX_MS,
   SPAWN_RETRY_MAX_MS,
+  classifySpawnFailure,
   formatRetryDelay,
   isExternalSignal,
   isHostDeferral,
@@ -2373,6 +2374,12 @@ export const superviseRunsByDefault = (adapterName, env = process.env) => {
   return env.COMMONLY_SUPERVISE_RUNS === '1';
 };
 
+// A refused model route, for the seat log: `upstream refused 429 (quota)`.
+const refusedRouteLine = (upstream) => {
+  const refusal = refusedRoute(upstream);
+  return `${refusal.message} (${classifySpawnFailure(refusal)})`;
+};
+
 /**
  * Start the run loop. Polls /events, spawns the adapter per event, posts the
  * result into the pod, acks.
@@ -3942,7 +3949,7 @@ export const performRun = ({
           ? { outcome: 'completed' }
           : {
             outcome: 'failed',
-            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            reason: spawnFailureReason(refusedRoute(upstream)),
             // The status only: the refusal's detail is text.
             failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
           });
@@ -3960,7 +3967,7 @@ export const performRun = ({
         // The same naming rule as the chat path below: an ask that went
         // unanswered because the route refused must not read as the agent
         // having nothing to say.
-        if (upstream) log(`[${event.type}] ${describeUpstreamRefusal(upstream)} — no private response`);
+        if (upstream) log(`[${event.type}] ${refusedRouteLine(upstream)} — no private response`);
         else log(`[${event.type}] no private response (${reason})`);
         turnOutcome = upstream ? 'upstream_refused' : 'silent';
       } else {
@@ -4018,10 +4025,10 @@ export const performRun = ({
           + `via ${suppressedBy.basis})`,
         );
       } else if (upstream) {
-        // The status is always named; the body only when the keep-list kept one.
+        // The status and our own word for the cause, never the provider's text.
         // No retry is added: the adapter's own ladder has already run, and a
         // refused route is refused on the next attempt too.
-        log(`[${event.type}] ${describeUpstreamRefusal(upstream)} — nothing posted this turn`);
+        log(`[${event.type}] ${refusedRouteLine(upstream)} — nothing posted this turn`);
       } else {
         log(`[${event.type}] no wrapper-post (${reason}) — nothing posted this turn`);
       }
@@ -4191,11 +4198,11 @@ export const performRun = ({
     // it was (TASK-099). The kernel routes from there: on a human wake the
     // message is handed to one remaining listener exactly as a decline is
     // (this seat's upstream route being down says nothing about theirs), and on
-    // any other wake it is terminal. The free-text detail stays in the seat
-    // log and the event ack; the kernel records the class.
+    // any other wake it is terminal. The provider's own words go nowhere: the
+    // seat log and the event ack carry the status, and the kernel the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
-      const refusal = new Error(describeUpstreamRefusal(upstream));
+      const refusal = refusedRoute(upstream);
       // Nor countSpawnFailure, and a batch turn that ended this way doesn't
       // count as spawned, so the unmatched count is kept here. A refusal with
       // a line of its own starts it again. Any other refused route counts, so
@@ -4213,10 +4220,7 @@ export const performRun = ({
           ...(Number.isInteger(upstream.status) ? { status: upstream.status } : {}),
         },
         reason: `upstream-refused-${upstream.status}`,
-        details: {
-          status: upstream.status,
-          ...(upstream.detail ? { detail: upstream.detail } : {}),
-        },
+        details: { status: upstream.status },
       };
     }
     // Empty output is not the sentinel. A seat that answered `NO_REPLY` read

@@ -658,7 +658,7 @@ describe('the line for failures no wording matches', () => {
 
   test('says the tries failed and where to look, and nothing about why', () => {
     expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/my last few tries to answer failed\./);
-    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/can see why in my log/);
+    expect(UNRECOGNISED_FAILURE_NOTICE).toMatch(/can look in my log/);
     expect(UNRECOGNISED_FAILURE_NOTICE).not.toMatch(/exit|code \d|error/i);
   });
 
