@@ -77,6 +77,8 @@ export function auditLogStore(): DualStore {
 }
 
 export interface AuditFields {
+  /** Set only to make a repeat of the same event the same row; a repeat rejects with 11000. */
+  _id?: Types.ObjectId;
   action: string;
   fileName?: string | null;
   target?: string | null;

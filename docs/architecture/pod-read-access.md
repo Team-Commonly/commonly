@@ -23,6 +23,42 @@ every pod-scoped read calls it before it returns content.
 - **A public pod** (`publicRead`) is served without signing in by its own routes.
 - **Load `type`.** For a pod passed without one, only members are let in.
 
+## What the admin role opens
+
+An instance admin can open a private pod they aren't in, and each time is
+written down. The role doesn't open anyone's `agent-room`, `agent-dm` or
+`agent-admin`, by any route:
+
+- **Focus, conventions, contacts, an agent's settings and keys** follow the
+  same line (`adminRoleReachesPod` in `routes/registry/helpers.ts` for the
+  registry). An admin can't join someone's `agent-admin` pod uninvited.
+- **`GET /api/pods?scope=all`** leaves out other people's personal pods, and
+  shows a last message only for pods the admin is in.
+- **Connectors.** An admin can remove one anywhere. On a personal pod they
+  can't change it or point it at an outside chat, and the lines a connector
+  stored are shown only to whoever made it.
+- **The agent events page** shows the queue's state, never a payload. An error
+  or a reason is cut to its code.
+- **An agent's memory** stays open to admins, and is logged.
+
+**The log.** `services/auditService.ts` writes one row per admin, action,
+target and hour. The row's id is made from those four, so a second process
+writing the same hour is a duplicate key and not a second row.
+
+| Action | Target | When |
+|---|---|---|
+| `pod.admin_access` | the pod | opened or acted in a private pod by the role alone |
+| `pod.admin_join` | the pod | joined a pod that isn't open to join |
+| `agent_memory.admin_access` | `name:instance` | opened or edited the memory of an agent they don't own |
+
+A public pod isn't logged. A row that can't be written is an error in the
+server log and never blocks the read.
+
+**A new read** passes `{ opening: true }` to `canViewPod` when a yes shows the
+caller what's in the pod. Leave it out where the answer only filters a list, or
+is about someone other than the caller. A route with its own admin clause calls
+`logAdminPodAccess` itself.
+
 Reading isn't writing: posting needs membership
 (`services/podWriteAccessService.ts`).
 

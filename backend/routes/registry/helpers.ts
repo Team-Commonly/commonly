@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../../utils/escape';
+import { logAdminPodAccess } from '../../services/auditService';
 // Shared helper utilities — extracted from registry.js (GH#112)
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
@@ -529,19 +530,20 @@ const userHasPodAccess = (pod: any, userId: any) => {
   return Boolean(pod.members?.some((m: any) => (m.userId?.toString?.() || m.toString()) === userIdStr));
 };
 
-// An agent-room or agent-admin pod is private to its members, admins included,
-// the same line getPodById draws (callerMayReadPod): there the admin role
-// counts only for an admin who is a member. agent-dm keeps the admin reach
-// getPodById gives it. Every route that lets the admin role act on one pod's
-// agent asks this, rather than the bare role.
-const adminRoleReachesPod = (pod: any, userId: any) => {
-  const membersOnly = isPersonalPodType(pod?.type) && pod?.type !== 'agent-dm';
-  return !membersOnly || userHasPodAccess(pod, userId);
-};
-
-const adminMayActOnPod = async (pod: any, userId: any) => (
-  adminRoleReachesPod(pod, userId) && isGlobalAdminUser(userId)
+// A personal pod (agent-room, agent-dm, agent-admin) is private from admins, the
+// same line canViewPod draws: there the admin role counts only for an admin who
+// is a member. Every route that lets the admin role act on one pod's agent asks
+// this, rather than the bare role.
+const adminRoleReachesPod = (pod: any, userId: any) => (
+  !isPersonalPodType(pod?.type) || userHasPodAccess(pod, userId)
 );
+
+// An admin let in by the role alone, on a private pod, is logged.
+const adminMayActOnPod = async (pod: any, userId: any) => {
+  if (!adminRoleReachesPod(pod, userId) || !await isGlobalAdminUser(userId)) return false;
+  if (!userHasPodAccess(pod, userId)) await logAdminPodAccess(userId, pod);
+  return true;
+};
 
 // The instance a per-agent route acts on: the query string for a GET, the body
 // otherwise. An object or function is refused here so it never reaches a
@@ -563,7 +565,7 @@ const getRequestedInstanceId = (req: any): string => {
 // matched on its exact instanceId with no fallback to a sibling instance, and
 // an uninstalled row does not count. Errors carry `status` (and `code` for
 // the installer refusal, the same `installer_only` the config PATCH answers).
-// On an agent-room or agent-admin pod the admin role counts only for a member
+// On a personal pod the admin role counts only for a member
 // (adminMayActOnPod).
 const resolveAuthorizedInstallation = async ({ podId, name, instanceId, userId }: any) => {
   const pod = await Pod.findById(podId).lean();

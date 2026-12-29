@@ -652,7 +652,7 @@ const gateGrantRead = async (
   }
   const pod = await loadPod(grant.target.id);
   if (!pod) return { status: 404, error: 'target_not_found' };
-  if (!await DMService.canViewPod(agentId || humanId, pod)) return { status: 403, error: 'access_denied' };
+  if (!await DMService.canViewPod(agentId || humanId, pod, { opening: true })) return { status: 403, error: 'access_denied' };
   return { members: memberIdsOf(pod), granter, pod, viewerId: agentId || humanId, isAgent };
 };
 
@@ -787,7 +787,7 @@ podGrantsRouter.get('/:podId/grants', grantRateLimit, auth, async (req: Authenti
     if (!Types.ObjectId.isValid(podId)) return res.status(403).json({ error: 'access_denied' });
     const pod = await loadPod(podId);
     if (!pod) return res.status(404).json({ error: 'pod_not_found' });
-    if (!await DMService.canViewPod(userId, pod)) return res.status(403).json({ error: 'access_denied' });
+    if (!await DMService.canViewPod(userId, pod, { opening: true })) return res.status(403).json({ error: 'access_denied' });
     const members = memberIdsOf(pod);
     const grants = await RoomGrant.find({
       $or: [

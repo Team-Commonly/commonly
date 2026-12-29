@@ -76,8 +76,8 @@ const agentTokensRouter = express.Router();
  * or to issue or revoke the agent's user token. Either one acts as the agent in
  * every pod where that identity is installed, so these routes apply the same
  * sole-installer rule as the daemon routes. Admins are exempt, because
- * operators renew shared fleet seats, except in an agent-room or agent-admin
- * pod they are not a member of (adminMayActOnPod).
+ * operators renew shared fleet seats, except in a personal pod they are not a
+ * member of (adminMayActOnPod).
  */
 const credentialRefusal = async (
   pod: unknown, userId: unknown, agentName: string, instanceId: string,

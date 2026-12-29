@@ -12,6 +12,26 @@ const toPositiveInt = (value: any, fallback: any, { min = 1, max = 500 } = {}) =
   return Math.min(max, Math.max(min, parsed));
 };
 
+// This page is the queue's state, never what is in it: a payload holds the
+// message that woke the agent, and an error or an agent's reason for not
+// answering is free text that can quote one. A code is kept; other text only
+// says that there was some.
+const CODE = /^[\w.-]{1,64}$/;
+const codeOnly = (value: unknown): string | null => {
+  if (value == null || value === '') return null;
+  const head = String(value).split(':')[0].trim();
+  return CODE.test(head) ? head : 'text_not_shown';
+};
+const triggerOf = (event: any): string | null => (
+  event.type === 'heartbeat' ? codeOnly(event.payload?.trigger) : null
+);
+const deliveryOf = (event: any) => (event.delivery ? {
+  outcome: event.delivery.outcome || null,
+  reason: codeOnly(event.delivery.reason),
+  messageId: event.delivery.messageId || null,
+  updatedAt: event.delivery.updatedAt || null,
+} : null);
+
 router.get('/', auth, adminAuth, async (req: any, res: any) => {
   try {
     const limitPending = toPositiveInt(req.query.limitPending, 100);
@@ -138,8 +158,7 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
       status: event.status,
       attempts: event.attempts || 0,
       createdAt: event.createdAt,
-      payload: event.payload || {},
-      error: event.error || null,
+      error: codeOnly(event.error),
     }));
 
     const recentEvents = recentEventsRaw.map((event: any) => ({
@@ -152,9 +171,9 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
       attempts: event.attempts || 0,
       createdAt: event.createdAt,
       deliveredAt: event.deliveredAt || null,
-      payload: event.payload || {},
-      delivery: event.delivery || null,
-      error: event.error || null,
+      trigger: triggerOf(event),
+      delivery: deliveryOf(event),
+      error: codeOnly(event.error),
     }));
 
     const lastHeartbeatMap = new Map(
@@ -212,7 +231,7 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
         count: row.count || 0,
         oldestCreatedAt: row.oldestCreatedAt || null,
         newestCreatedAt: row.newestCreatedAt || null,
-        newestError: row.newestError || null,
+        newestError: codeOnly(row.newestError),
       })),
       failedEvents: failedEventsRaw.map((event: any) => ({
         id: String(event._id),
@@ -224,8 +243,7 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
         attempts: event.attempts || 0,
         createdAt: event.createdAt,
         deliveredAt: event.deliveredAt || null,
-        payload: event.payload || {},
-        error: event.error || null,
+        error: codeOnly(event.error),
       })),
       recentEvents,
       recentDeliveredHeartbeats: recentEvents
@@ -240,9 +258,9 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
           createdAt: event.createdAt,
           deliveredAt: event.deliveredAt || null,
           attempts: event.attempts || 0,
-          trigger: event.payload?.trigger || null,
+          trigger: event.trigger,
           delivery: event.delivery || { outcome: 'acknowledged' },
-          error: event.error || null,
+          error: codeOnly(event.error),
         })),
       heartbeatInstallations: installationHeartbeatStatus,
     });

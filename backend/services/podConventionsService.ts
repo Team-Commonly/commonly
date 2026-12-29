@@ -11,6 +11,8 @@
  * overwrite each other.
  */
 import mongoose from 'mongoose';
+import { logAdminPodAccess } from './auditService';
+import { isPersonalPodType } from './podTypePolicyService';
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
@@ -121,15 +123,20 @@ export const formatPodConventionsFrame = (read: PodConventionsRead | null | unde
   ].join('\n');
 };
 
+// The admin role doesn't open a personal pod (dmService.canViewPod).
+const adminRoleReaches = (pod: Record<string, unknown>, userId: string): boolean => (
+  !isPersonalPodType(pod.type) || memberIds(pod).has(userId)
+);
+
 class PodConventionsService {
   static async permissions({ podId, userId }: { podId: string; userId: string }): Promise<{ canEdit: boolean }> {
     const [pod, actor] = await Promise.all([
-      Pod.findById(podId).select('_id createdBy members').lean() as Promise<Record<string, unknown> | null>,
+      Pod.findById(podId).select('_id type createdBy members').lean() as Promise<Record<string, unknown> | null>,
       User.findById(userId).select('_id isBot role').lean() as Promise<{ isBot?: boolean; role?: string } | null>,
     ]);
     if (!pod || !actor || actor.isBot !== false) return { canEdit: false };
     const isMemberCreator = idString(pod.createdBy) === idString(userId) && memberIds(pod).has(idString(userId));
-    return { canEdit: isMemberCreator || actor.role === 'admin' };
+    return { canEdit: isMemberCreator || (actor.role === 'admin' && adminRoleReaches(pod, idString(userId))) };
   }
 
   static async readForPod({ pod, podId }: { pod: Record<string, unknown>; podId?: string }): Promise<PodConventionsRead> {
@@ -179,12 +186,15 @@ class PodConventionsService {
     if (!actor || actor.isBot !== false) {
       throw fail('CONVENTIONS_HUMAN_REQUIRED', 'Only a human account may edit pod conventions', 403);
     }
-    const pod = await Pod.findById(podId).select('_id createdBy members conventionsRevision').lean() as Record<string, unknown> | null;
+    const pod = await Pod.findById(podId).select('_id type createdBy members publicRead conventionsRevision').lean() as Record<string, unknown> | null;
     if (!pod) throw fail('POD_NOT_FOUND', 'Pod not found', 404);
     // A creator who has left the pod no longer writes what its agents read.
     const isMemberCreator = idString(pod.createdBy) === idString(userId) && memberIds(pod).has(idString(userId));
-    if (!isMemberCreator && actor.role !== 'admin') {
-      throw fail('CONVENTIONS_EDIT_FORBIDDEN', 'Only the pod creator, while a member, or a global admin may edit pod conventions', 403);
+    if (!isMemberCreator) {
+      if (actor.role !== 'admin' || !adminRoleReaches(pod, idString(userId))) {
+        throw fail('CONVENTIONS_EDIT_FORBIDDEN', 'Only the pod creator, while a member, or a global admin may edit pod conventions', 403);
+      }
+      if (!memberIds(pod).has(idString(userId))) await logAdminPodAccess(userId, pod);
     }
     const normalized = text === null ? null : normalizeText(text);
     const currentRevision = revisionFromPod(pod);

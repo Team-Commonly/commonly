@@ -19,7 +19,7 @@ export async function requirePodMember(podId: string, userId: unknown, { write =
     if (write || memberOnly) return { error: 'Write access denied', status: 403 };
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
     if (!canView) return { error: 'Access denied', status: 403 };
     return { pod, canWrite: false };
   }

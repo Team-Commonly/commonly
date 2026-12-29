@@ -471,7 +471,7 @@ class ActivityService {
     if (!pod || !userId) return null;
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    if (!(await DMService.canViewPod(String(userId), pod))) return null;
+    if (!(await DMService.canViewPod(String(userId), pod, { opening: true }))) return null;
     if (!isListedPodMember(pod, String(userId))) return [];
     if (!options.messageIds.length) return [];
     // eslint-disable-next-line global-require
@@ -690,7 +690,7 @@ class ActivityService {
     const pod = await Pod.findById(podId).select('_id type members').lean();
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    if (!pod || !(await DMService.canViewPod(userId, pod))) throw new Error('Access denied');
+    if (!pod || !(await DMService.canViewPod(userId, pod, { opening: true }))) throw new Error('Access denied');
     const ids = [...new Set(messageIds.map((id) => String(id).trim()).filter(Boolean))];
     if (!ids.length) return { items: [] };
     // eslint-disable-next-line global-require

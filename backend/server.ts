@@ -587,7 +587,7 @@ const authorizeSocketPodAccess = async (socket: any, podId: any, action: any) =>
   // post, regardless of pod type.
   const isReadAction = action === 'join';
   const allowed = isReadAction
-    ? await DMServiceForSocketAuth.canViewPod(socket.userId, pod)
+    ? await DMServiceForSocketAuth.canViewPod(socket.userId, pod, { opening: true })
     : isListedPodMember(pod, socket.userId);
 
   if (!allowed) {

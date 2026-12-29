@@ -1185,7 +1185,7 @@ export const listForPod = async (podId: string, viewerUserId: string, ids?: stri
   const pod = await Pod.findById(podId).select('_id type members publicRead communityListed joinPolicy').lean();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
-  if (!pod || !(await DMService.canViewPod(viewerUserId, pod))) {
+  if (!pod || !(await DMService.canViewPod(viewerUserId, pod, { opening: true }))) {
     return fail('Pod not found', 404, 'pod_not_found');
   }
   const asked = ids?.length ? await repo.findByIds(podId, ids) : await repo.listForPod(podId);

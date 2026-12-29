@@ -163,22 +163,25 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(res.body.pods.find((p) => p.id === SHARED_POD).lastMessage).not.toBeNull();
   });
 
-  test('leaves a non-member\'s agent-room and agent-admin pods out of an admin\'s list, keeps agent-dm', async () => {
+  test('leaves a non-member\'s personal pods out of an admin\'s list', async () => {
     mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
     mockInstallFind.mockReturnValue(leanOf([
       { podId: oid(ROOM_POD) },
       { podId: oid(ADMIN_POD) },
       { podId: oid(DM_POD) },
+      { podId: oid(SHARED_POD) },
     ]));
     mockPodFind.mockReturnValue(leanOf([
       { _id: oid(ROOM_POD), name: 'Alice <> Scout', type: 'agent-room', members: [oid(ALICE_ID), BOT_ID] },
       { _id: oid(ADMIN_POD), name: 'Admin: Scout', type: 'agent-admin', members: [oid(ALICE_ID), BOT_ID] },
       { _id: oid(DM_POD), name: 'Scout <> Helper', type: 'agent-dm', members: [BOT_ID, oid(OTHER_BOT_ID)] },
+      { _id: oid(SHARED_POD), name: 'Team Beta', type: 'team', members: [oid(ALICE_ID), BOT_ID] },
     ]));
     mockFindMostRecentPodActivity.mockResolvedValue([
       { podId: ROOM_POD, lastAt: '2026-12-10T11:00:00.000Z' },
       { podId: ADMIN_POD, lastAt: '2026-12-10T10:30:00.000Z' },
       { podId: DM_POD, lastAt: '2026-12-10T10:00:00.000Z' },
+      { podId: SHARED_POD, lastAt: '2026-12-10T09:00:00.000Z' },
     ]);
 
     const res = await request(app)
@@ -186,14 +189,14 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
       .set('x-test-user-id', ADMIN_ID);
 
     expect(res.status).toBe(200);
-    expect(mockFindMostRecentPodActivity).toHaveBeenCalledWith([DM_POD], expect.any(Date));
-    expect(mockFindLastMessageByUserPerPod).toHaveBeenCalledWith(BOT_ID, [DM_POD]);
-    expect(res.body.pods.map((p) => p.id)).toEqual([DM_POD]);
+    expect(mockFindMostRecentPodActivity).toHaveBeenCalledWith([SHARED_POD], expect.any(Date));
+    expect(mockFindLastMessageByUserPerPod).toHaveBeenCalledWith(BOT_ID, [SHARED_POD]);
+    expect(res.body.pods.map((p) => p.id)).toEqual([SHARED_POD]);
     expect(JSON.stringify(res.body)).not.toContain(ROOM_POD);
     expect(JSON.stringify(res.body)).not.toContain('Alice <> Scout');
     expect(JSON.stringify(res.body)).not.toContain(ADMIN_POD);
-    expect(res.body.pods[0].name).toBe('Scout <> Helper');
-    expect(res.body.pods[0].lastMessage).not.toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain('Scout <> Helper');
+    expect(res.body.pods[0].name).toBe('Team Beta');
   });
 
   test('an owner keeps an agent-admin row they installed after leaving it, without its lastMessage', async () => {

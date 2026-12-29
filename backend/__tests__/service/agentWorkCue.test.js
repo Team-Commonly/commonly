@@ -784,7 +784,7 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
       expect(content).not.toContain('f12-auth');
     });
 
-    test('the admin events list shows the marker, never a peer path, branch or owner', async () => {
+    test('the admin events list shows the event, never its payload', async () => {
       const { alice, nova, pod } = await pair();
       await say(pod, alice, '@nova check auth');
       const listed = async () => {
@@ -799,8 +799,7 @@ describe('peers\' work in an agent\'s turn (ADR-038 §9, F767)', () => {
         return res.body;
       };
       const before = await listed();
-      expect(before.pendingEvents.find((e) => e.agentName === 'nova').payload.workCue)
-        .toEqual({ podId: String(pod._id) });
+      expect(before.pendingEvents.find((e) => e.agentName === 'nova')).not.toHaveProperty('payload');
       // Delivered with the frame, and the list still shows none.
       expect(await contentFor(nova)).toContain(FRAME);
       const after = await listed();

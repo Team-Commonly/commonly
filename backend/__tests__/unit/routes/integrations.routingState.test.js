@@ -121,12 +121,13 @@ describe('integration routing state', () => {
     expect(config).not.toHaveProperty('accessToken');
   });
 
-  it('shows an instance administrator the routing state', async () => {
+  it('shows an instance administrator how it is wired, not the lines it stored', async () => {
     const res = await get(admin._id);
     expect(res.status).toBe(200);
     const { config } = res.body[0];
     expect(config.chatId).toBe('-1004444');
-    expect(config.relayMap).toHaveLength(1);
+    expect(config).not.toHaveProperty('relayMap');
+    expect(config).not.toHaveProperty('messageBuffer');
     expect(config).not.toHaveProperty('accessToken');
   });
 

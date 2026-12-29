@@ -75,7 +75,7 @@ router.get('/', artifactsRateLimit, dualAuth, async (req: AuthReq, res: Res) => 
       // Agents never widen here: their scope is AgentInstallation, not membership.
       // A malformed id is a 403 too, not a CastError 500.
       const pod = req.agentUser || !mongoose.isValidObjectId(podId) ? null : await Pod.findById(podId).select('type members').lean();
-      const canView = pod ? await DMService.canViewPod(req.userId || req.user?.id, pod) : false;
+      const canView = pod ? await DMService.canViewPod(req.userId || req.user?.id, pod, { opening: true }) : false;
       if (!canView) return res.status(403).json({ msg: 'not a member of this pod' });
       scopePodIds = [podId];
     }

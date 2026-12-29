@@ -137,7 +137,7 @@ router.get('/agents/:name/manage-settings', settingsRateLimit, auth, async (req:
     const pods = await Pod.find({ _id: { $in: installations.map((entry: any) => entry.podId) } })
       .select('name type members').lean();
     const podById = new Map<string, any>(pods.map((pod: any) => [String(pod._id), pod]));
-    // F617: on someone else's agent-room or agent-admin pod the admin role
+    // F617: on someone else's personal pod the admin role
     // counts only for a member (adminRoleReachesPod), so a non-member admin
     // sees those pods as a non-admin would.
     // A row whose pod is gone never takes the admin path.
@@ -290,7 +290,7 @@ router.patch('/agents/:name/manage-settings/pods/:podId', settingsRateLimit, aut
       status: { $ne: 'uninstalled' },
     });
     if (!installation) return res.status(404).json({ error: 'Agent not installed in this pod' });
-    // On an agent-room or agent-admin pod the admin role counts only for a member.
+    // On a personal pod the admin role counts only for a member.
     const isAdmin = await adminMayActOnPod(await Pod.findById(installation.podId).lean(), userId);
     // The agent's owner may manage its row too: a mention auto-join records
     // whoever mentioned it as installedBy (runRequestService.ownerOfInstall).
