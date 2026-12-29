@@ -726,6 +726,8 @@
     "agentLoginFailed": "{{name}}'s key or login isn't working",
     "agentDarkDetail": "{{who}} is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
     "agentDarkDetailUnnamed": "Someone is waiting on {{name}} in {{pod}}, and it has stopped checking in. Start it again on the computer it runs on: open the Pod and click the agent, and its panel has the command.",
+    "agentDarkPlacedDetail": "{{who}} is waiting on {{name}} in {{pod}}, and it has stopped checking in. Check that the computer it runs on is turned on and online.",
+    "agentDarkPlacedDetailUnnamed": "Someone is waiting on {{name}} in {{pod}}, and it has stopped checking in. Check that the computer it runs on is turned on and online.",
     "agentSignedOutDetail": "{{name}} couldn't answer because Claude Code isn't signed in on the computer it runs on. Open Claude Code there and sign in (/login).",
     "agentLoginFailedDetail": "{{name}} couldn't answer because the key or login on the computer it runs on isn't working. Fix it there and start {{name}} again.",
     "aHandBack": "a hand-back",

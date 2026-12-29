@@ -181,6 +181,37 @@ describe('#1080 part 2 — liveness gates the rescue, and only liveness', () => 
     expect(update.$set.rescueDeferrals).toBe(1);
   });
 
+  // F844: read through the real derivation, which called this holder unknown.
+  it('a listening agent placed on a computer is a live holder too', async () => {
+    withCandidate();
+    mockHolderResolves('listening');
+    User.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          username: 'placed-seat',
+          botMetadata: { agentName: 'claude-code', instanceId: 'sprint-impl' },
+          agentRuntimeTokens: [{ lastListenedAt: new Date(NOW.getTime() - 30 * 1000) }],
+        }),
+      }),
+    });
+    AgentInstallation.findOne.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          agentName: 'claude-code', instanceId: 'sprint-impl', config: { runtime: { runtimeType: 'wrapper' } },
+        }),
+      }),
+    });
+    mockDeriveAgentState.mockImplementation(
+      jest.requireActual('../../../services/agentStateService').deriveAgentState,
+    );
+
+    const { rescued, deferred } = await KernelWorkSweepService.rescueLapsed(NOW);
+
+    expect(rescued).toHaveLength(0);
+    expect(deferred).toHaveLength(1);
+    expect(mockNotifyLeaseWarning).toHaveBeenCalledTimes(1);
+  });
+
   it('deferral does NOT extend the lease — the row stays claimable by peers', async () => {
     withCandidate();
     mockHolderResolves('listening');

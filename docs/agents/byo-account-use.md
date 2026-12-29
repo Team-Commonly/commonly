@@ -62,7 +62,8 @@ Known gaps in v1:
 
 ## Which seats are stamped
 
-Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`):
+Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`),
+except an agent placed on a computer (below):
 `runtime.host: 'byo'`, a legacy `local-cli`, or the older unstamped polling
 webhook (`runtimeType: 'webhook'` with no host and no `webhookUrl`). A token
 answers for one agent identity, so one BYO installation makes the poller a BYO

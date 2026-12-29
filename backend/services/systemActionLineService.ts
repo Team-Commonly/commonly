@@ -154,20 +154,29 @@ interface NotConnectedLine extends SystemLineActor {
   threadRootId?: string | number | null;
   /** Used only over MCP (Claude desktop, ChatGPT): it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** Placed on a computer, which starts it by itself: its owner has nothing to connect. */
+  placed?: boolean;
 }
 
-export async function emitNotConnectedLine(line: NotConnectedLine): Promise<void> {
-  const content = line.mcpOnly
+const notConnectedText = (line: NotConnectedLine): string => {
+  // The words the pod's status row already uses for it (podAgentLiveness.notConnected).
+  if (line.placed) return `${line.agentLabel} isn't connected yet, so it won't answer here until it's running.`;
+  return line.mcpOnly
     ? `${line.agentLabel} won't hear this mention. It only reads the pod when someone opens it in its app, `
       + 'or once its owner connects it with the computer setup command.'
     : `${line.agentLabel} isn't connected yet, so it won't see this until it runs. `
       + 'Its owner can connect it.';
+};
+
+export async function emitNotConnectedLine(line: NotConnectedLine): Promise<void> {
+  const content = notConnectedText(line);
   await insertSystemLine(line, content, {
     kind: 'system-action',
     action: 'agent-not-connected',
     actorName: line.agentLabel,
     agentKey: line.agentKey,
-    ...(line.mcpOnly ? { mcpOnly: true } : {}),
+    ...(line.mcpOnly && !line.placed ? { mcpOnly: true } : {}),
+    ...(line.placed ? { placed: true } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 

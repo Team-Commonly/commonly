@@ -336,6 +336,23 @@ describe('V2MessageRow', () => {
     expect(screen.getByText('Pixel and codex started a DM').closest('.v2-syscard')).toHaveClass('v2-syscard--action');
   });
 
+  // F844: an agent placed on a computer is started by that computer.
+  it('tells nobody to connect a placed agent that has not connected yet', () => {
+    render(
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '46', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-28T20:00:00.000Z',
+          payload: { kind: 'system-action', action: 'agent-not-connected', actorName: 'Forge', placed: true },
+          user: { username: 'forge-agent', isBot: true },
+        }} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Forge isn't connected yet, so it won't answer here until it's running.")).toBeInTheDocument();
+    expect(screen.queryByText(/owner can connect/)).not.toBeInTheDocument();
+  });
+
   it.each([
     ['agent-stopped', "Forge is stopped, so it can't answer until its owner starts it."],
     ['agent-removed', "Forge was removed, so it can't answer here."],
