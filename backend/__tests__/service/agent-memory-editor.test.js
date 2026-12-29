@@ -156,6 +156,36 @@ describe('owner memory editor', () => {
     }
   });
 
+  it('labels heartbeat cycles with the full UTC day in the memory index', async () => {
+    await AgentMemory.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' }, { $set: {
+      'sections.cycles.entries': [
+        { ts: new Date('2026-01-01T00:15:00Z'), content: 'New year' },
+        { ts: new Date('2025-01-01T23:45:00Z'), content: 'Last year' },
+      ],
+    } });
+    const index = await request(app).get('/api/agent-memory/editor-agent/machine-1')
+      .set('Authorization', `Bearer ${token(owner)}`);
+    expect(index.status).toBe(200);
+    expect(index.body.sections.find((s) => s.key === 'cycles').notes).toEqual([
+      { header: '2026-01-01', snippet: 'New year' },
+      { header: '2025-01-01', snippet: 'Last year' },
+    ]);
+  });
+
+  it('keeps cycles readable when a stored timestamp is missing or invalid', async () => {
+    // Seed raw records because the current schema requires a valid Date.
+    await AgentMemory.collection.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' }, { $set: {
+      'sections.cycles.entries': [{ content: 'Undated' }, { ts: 'invalid', content: 'Bad date' }],
+    } });
+    const index = await request(app).get('/api/agent-memory/editor-agent/machine-1')
+      .set('Authorization', `Bearer ${token(owner)}`);
+    expect(index.status).toBe(200);
+    expect(index.body.sections.find((s) => s.key === 'cycles').notes).toEqual([
+      { header: 'cycle', snippet: 'Undated' },
+      { header: 'cycle', snippet: 'Bad date' },
+    ]);
+  });
+
   it('index returns a null section update time when the section has none', async () => {
     await AgentMemory.updateOne({ agentName: 'editor-agent', instanceId: 'machine-1' }, {
       $set: { 'sections.long_term.content': '## Rules\nNever merge.' },
