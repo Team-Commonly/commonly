@@ -1,7 +1,7 @@
 import uiCardRevision from '../cards/uiCardCatalogueRevision.json';
 import React from 'react';
 import { TextEncoder } from 'util';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from '../../i18n';
 import V2MessageRow from '../components/V2MessageRow';
@@ -408,6 +408,54 @@ describe('V2MessageRow', () => {
     render(<MemoryRouter><V2MessageRow message={refusal({ ownerName: '周屿' })} /></MemoryRouter>);
     expect(screen.getByText('Forge 没有接 Scout 的请求。它用的是周屿自己的登录账号，所以只接周屿的请求。'
       + '要办成这件事，周屿可以直接 @ 它，或者让它改用 API 密钥，这样其他智能体也能 @ 它。')).toBeInTheDocument();
+  });
+
+  describe('a request only the owner can send', () => {
+    const asked = (payload: Record<string, unknown> = {}) => refusal({
+      action: 'owner-asked', askId: 'ask-1', actorName: 'Nova', askerName: 'Ben', ownerName: 'Ana', ...payload,
+    });
+    const show = (message: ReturnType<typeof refusal>, owned: string[] = [], onOwnerAsk = jest.fn()) => {
+      render(<MemoryRouter><V2MessageRow message={message} ownedAskIds={new Set(owned)} onOwnerAsk={onOwnerAsk} /></MemoryRouter>);
+      return onOwnerAsk;
+    };
+    const button = () => screen.queryByRole('button', { name: /Ask it yourself|我来问/ });
+
+    it.each([
+      ['en', {}, [], 'Ana has been asked to send this to Nova.', false],
+      ['en', {}, ['ask-1'], 'Ben asked Nova, which takes requests only from you.', true],
+      ['en', { sent: true }, ['ask-1'], 'Ana has asked Nova.', false],
+      ['en', { task: 'TASK-012' }, [], 'Ana has been asked to send TASK-012 to Nova.', false],
+      ['en', { task: 'TASK-012' }, ['ask-1'], 'Ben asked Nova to do TASK-012, but Nova takes requests only from you.', true],
+      ['en', { task: 'TASK-012', sent: true }, [], 'Ana has asked Nova to do TASK-012.', false],
+      ['zh-CN', {}, [], '这条请求需要 Ana 亲自发给 Nova，已通知 Ana。', false],
+      ['zh-CN', {}, ['ask-1'], 'Ben 向 Nova 提了请求，但 Nova 只接受你的请求。', true],
+      ['zh-CN', { sent: true }, [], 'Ana 已向 Nova 提出请求。', false],
+      ['zh-CN', { ownerName: '周屿' }, [], '这条请求需要周屿亲自发给 Nova，已通知周屿。', false],
+      ['zh-CN', { task: 'TASK-012' }, [], 'TASK-012 需要 Ana 亲自发给 Nova，已通知 Ana。', false],
+      ['zh-CN', { task: 'TASK-012' }, ['ask-1'], 'Ben 想让 Nova 做 TASK-012，但 Nova 只接受你的请求。', true],
+      ['zh-CN', { task: 'TASK-012', sent: true }, [], 'Ana 已让 Nova 做 TASK-012。', false],
+    ])('%s %j seen by an owner of %j', async (language, payload, owned, text, hasButton) => {
+      await act(async () => { await i18n.changeLanguage(language as string); });
+      show(asked(payload as Record<string, unknown>), owned as string[]);
+      expect(screen.getByText(text as string)).toBeInTheDocument();
+      expect(Boolean(button())).toBe(hasButton);
+    });
+
+    it('the button opens that request', () => {
+      const onOwnerAsk = show(asked(), ['ask-1']);
+      fireEvent.click(button() as HTMLElement);
+      expect(onOwnerAsk).toHaveBeenCalledWith('ask-1');
+    });
+
+    it.each([
+      ['its owner', ['ask-1'], {}, true],
+      ['anyone else', [], {}, false],
+      ['its owner once sent', ['ask-1'], { sent: true }, false],
+    ])('a request-not-taken line keeps its words for %s', (_who, owned, payload, hasButton) => {
+      show(refusal({ ownerName: 'Bo', askId: 'ask-1', ...payload }), owned as string[]);
+      expect(screen.getByText(/^Forge didn't take Scout's request\./)).toBeInTheDocument();
+      expect(Boolean(button())).toBe(hasButton);
+    });
   });
 
   // F449: the decline line rendered as an ordinary message from the owner,

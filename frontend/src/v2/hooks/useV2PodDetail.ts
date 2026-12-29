@@ -123,6 +123,12 @@ export interface V2Message {
     askerName?: string;
     ownerName?: string | null;
     open?: boolean;
+    /** A request only the agent's owner can send: its id, the task it came from, and whether the owner has sent it. */
+    askId?: string;
+    task?: string;
+    sent?: boolean;
+    /** On a run-request card: approving can't run it, the owner has to ask. */
+    ownerMustAsk?: boolean;
     taskId?: string;
     elements?: unknown[];
     v?: number;
@@ -271,6 +277,7 @@ export interface UseV2PodDetailResult {
     messageType?: string,
     replyToMessageId?: string,
     threadRootId?: string,
+    ownerAskId?: string,
   ) => Promise<V2Message | null>;
 }
 
@@ -907,6 +914,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     messageType = 'text',
     replyToMessageId?: string,
     threadRootId?: string,
+    ownerAskId?: string,
   ): Promise<V2Message | null> => {
     if (!podId || !content.trim()) return null;
     try {
@@ -918,6 +926,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
           messageType,
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(threadRootId ? { threadRootId } : {}),
+          ...(ownerAskId ? { ownerAskId } : {}),
         },
         { timeout: SEND_TIMEOUT_MS },
       );

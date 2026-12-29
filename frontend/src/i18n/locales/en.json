@@ -1051,6 +1051,14 @@
     "firstTask": {
       "addFailed": "Couldn’t add the task. Try again."
     },
+    "ownerAsk": {
+      "button": "Ask it yourself",
+      "heading": "{{asker}} asked:",
+      "note": "Write what you want {{agent}} to do. {{asker}}'s words stay below as a quote.",
+      "sent": "You've already sent this request to {{agent}}.",
+      "gone": "This request was deleted.",
+      "failed": "Couldn't open this request."
+    },
     "systemActions": {
       "agentStopped": "{{name}} is stopped, so it can't answer until its owner starts it.",
       "agentRemoved": "{{name}} was removed, so it can't answer here.",
@@ -1062,6 +1070,12 @@
       "requestNotTaken": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login, so it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly, or move it to an API key so other agents can ask it too.",
       "requestNotTakenOpen": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login or API key, so here it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly.",
       "requestNotTakenOwner": "its owner",
+      "ownerAsked": "{{owner}} has been asked to send this to {{name}}.",
+      "ownerAskedYou": "{{asker}} asked {{name}}, which takes requests only from you.",
+      "ownerAskedSent": "{{owner}} has asked {{name}}.",
+      "ownerAskedTask": "{{owner}} has been asked to send {{task}} to {{name}}.",
+      "ownerAskedYouTask": "{{asker}} asked {{name}} to do {{task}}, but {{name}} takes requests only from you.",
+      "ownerAskedSentTask": "{{owner}} has asked {{name}} to do {{task}}.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
@@ -2398,6 +2412,7 @@
       "narrowApprove": "Approve this version",
       "narrowCancel": "Cancel",
       "waiting": "Waiting for {{agent}}'s owner to decide.",
+      "ownerMustAsk": "{{agent}} runs on your own login, so approving can't run this. Ask it yourself instead.",
       "approved": "Approved. {{agent}} has the request.",
       "approvedNarrowed": "Approved as: {{text}}",
       "declined": "Declined. {{agent}} won't run it."

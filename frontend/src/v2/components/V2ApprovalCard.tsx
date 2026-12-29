@@ -20,6 +20,8 @@ interface V2ApprovalCardProps {
   message: V2Message;
   authorLabel: string;
   time: string | null;
+  /** Opens the held request as the owner's own draft. Set only for the owner it belongs to. */
+  onOwnerAsk?: () => void;
 }
 
 interface ToolCallEnvelope {
@@ -97,7 +99,7 @@ const describeAction = (
 // A code with no wording shows as itself, so a new grant is never hidden.
 const reachKey = (code: string) => `approvalCard.runRequest.reach_${code.replace(/[^a-z]/gi, '_')}`;
 
-const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, time }) => {
+const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, time, onOwnerAsk }) => {
   const { t } = useTranslation();
   const { currentUser } = useAuth();
   const api = useV2Api();
@@ -219,6 +221,8 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
   const readable = !pendingToolCall?.tool ? null
     : hasArgs ? toolCallView(pendingToolCall.tool, pendingToolCall.canonicalArgs as Record<string, unknown>)
       : prWriteView(pendingToolCall.tool, pendingToolCall.summary as Record<string, unknown>);
+
+  const ownerAskNames = { owner: payload.ownerName || t('podChat.systemActions.requestNotTakenOwner'), name: authorLabel };
 
   const decide = async (decision: 'approved' | 'declined', narrowedTo?: string) => {
     if (
@@ -410,6 +414,20 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
                   </button>
                 </div>
               </form>
+            ) : isOwner && payload.ownerMustAsk ? (
+              <>
+                <div className="v2-approval__state">{t('approvalCard.runRequest.ownerMustAsk', { agent: authorLabel })}</div>
+                <div className="v2-approval__actions">
+                  {onOwnerAsk && (
+                    <button type="button" className="v2-approval__btn v2-approval__btn--approve" disabled={deciding} onClick={onOwnerAsk}>
+                      {t('podChat.ownerAsk.button')}
+                    </button>
+                  )}
+                  <button type="button" className="v2-approval__btn v2-approval__btn--decline" disabled={deciding} onClick={() => decide('declined')}>
+                    {t('approvalCard.decline')}
+                  </button>
+                </div>
+              </>
             ) : isOwner ? (
               <div className="v2-approval__actions">
                 <button
@@ -441,7 +459,8 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
               </div>
             ) : (
               <div className="v2-approval__state">
-                {isRunRequest ? t('approvalCard.runRequest.waiting', { agent: authorLabel }) : t('approvalCard.waitingForOwner')}
+                {payload.ownerMustAsk ? t('podChat.systemActions.ownerAsked', ownerAskNames)
+                  : isRunRequest ? t('approvalCard.runRequest.waiting', { agent: authorLabel }) : t('approvalCard.waitingForOwner')}
               </div>
             )}
           </>
@@ -506,10 +525,11 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
             {t('approvalCard.expired')}
           </div>
         )}
-        {/* No 'moot' face: its only writer is the delivery-failure branch,
-            which fires precisely when no card message exists to render it
-            (pod-architect, fleet review 2026-08-13). The model keeps the
-            state for audit; the UI declares only reachable faces. */}
+        {/* 'moot' shows only once the owner has asked the agent themselves. Its
+            other writer is a failed delivery, where no card exists to render. */}
+        {status === 'moot' && payload.ownerMustAsk && (
+          <div className="v2-approval__state">{t('podChat.systemActions.ownerAskedSent', ownerAskNames)}</div>
+        )}
 
         {error && <div className="v2-approval__error" role="alert">{error}</div>}
       </div>
