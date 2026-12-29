@@ -498,6 +498,28 @@ test('E3: a task that its finisher put back has to be finished again, and so has
   assert.deepEqual(putBackBy('a1', 't1'), ['C4']);
 });
 
+test('D2: an agent need not hear that its task can start once somebody has claimed it', () => {
+  /** t2 is a1's and waits for t1. After the finish `who` claims it, and a1 has a turn that says nothing of it. */
+  const unsaid = (who, turnFirst) => rules(write((w) => {
+    claimed(w);
+    w.add([1, 0], 'createTask', 'person', { after: 't1', to: 'a1' }, { ok: true, task: 't2', held: [] });
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK);
+    const rows = (second) => [row('done', null, 0, 'a0'), second];
+    w.board([2, 1], rows(row('open', null, 0, null, 't2')));
+    if (turnFirst) w.add([3, 2], 'poll', 'a1', {}, { ok: true, events: [] });
+    w.add([4, 3], 'claim', who, { task: 't2' }, { ok: true, until: 33 * M, claimedAt: 3 * M });
+    w.board([4, 3], rows(row('claimed', who, 33, null, 't2')));
+    w.add([5, 4], 'poll', 'a1', {}, { ok: true, events: [] });
+    w.add([6, 5], 'complete', who, { task: 't2' }, OK);
+    w.board([6, 5], rows(row('done', null, 0, who, 't2')));
+    w.end([7, 6]);
+  }));
+  for (const who of ['a1', 'a2']) {
+    assert.deepEqual(unsaid(who, false), []);
+    assert.deepEqual(unsaid(who, true), ['D2']);
+  }
+});
+
 test('C2: a second claim that was cut off takes nothing from the turn that has said it is done with the event', () => {
   const renewedTo = (minute) => rules(write((w) => {
     w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [event('e1', 'd1')] });

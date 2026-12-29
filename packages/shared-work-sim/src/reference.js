@@ -23,6 +23,8 @@
  *   putsBack      an agent may release a task that it has finished, and the board then shows
  *                 the notes from before the finish. The random runs leave this out: a
  *                 release that is sent again looks the same to this server
+ *   leavesTaken   an event doesn't say that a task can start if somebody has claimed that
+ *                 task by the time the event is handed out
  *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
@@ -41,7 +43,7 @@ const LIMITS = {
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
   closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
-  putsBack = false, redeliverMs = LIMITS.redeliverMs,
+  putsBack = false, leavesTaken = false, redeliverMs = LIMITS.redeliverMs,
 } = {}) {
   let now = 0;
   let random;
@@ -221,6 +223,7 @@ function createReference({
       return {
         ok: true,
         events: page.map((event) => {
+          if (leavesTaken && !event.count) event.finished = event.finished.filter((one) => !['claimed', 'done'].includes(tasks.get(one.task).state));
           Object.assign(event, { state: 'delivered', delivery: newId('d'), count: event.count + 1, at: now });
           return {
             event: event.id,

@@ -654,9 +654,11 @@ function check(history, limits) {
     if (limits.restartMayLoseWake && restarted) continue;
     if (task.claims.some((call) => call.args.override && call.start < done.end)) continue;
     const own = finishing(task);
-    // It had a turn in between, or the work is still waiting for it.
+    // It had a turn in between, or the work is still waiting for it. Not decided: whether it
+    // still has to hear of a task that somebody, perhaps itself, has claimed by then.
     const hadTurn = of('poll').some((call) => call.who === task.to && call.answer.ok && call.step > done.step
-      && (!own || call.end < own.start));
+      && (!own || call.end < own.start)
+      && !task.claims.some((claim) => claim.end > done.start && claim.start < call.end));
     const told = notes.some((one) => one.task === task.id && one.after === task.after && one.event.to === task.to);
     const crowded = limits.maxFinished && notes.some((one) => one.event.to === task.to && one.event.finished.length >= limits.maxFinished);
     if (hadTurn && !told && !crowded) {

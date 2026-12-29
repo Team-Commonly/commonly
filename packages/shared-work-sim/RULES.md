@@ -51,6 +51,8 @@ clean.
   pod, source and title. Two titles from one source make two tasks, and so do two creates
   without a source.
 - **News may join an event** that was never handed out.
+- **News that a task can start** may be left out once somebody has claimed that task, its
+  own agent included. The contract doesn't say whether it is still due then.
 - **Held news in a turn that fails** may stay with that event and come again with it, or go
   back to being held and come in another one. A scheduled turn need not be given any. Once a
   person writes to anyone or makes a task, held news may go out at once, also while a
