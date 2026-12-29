@@ -3,6 +3,7 @@ jest.mock('../../config/db-pg', () => ({
 }));
 jest.mock('../../models/pg/Message', () => ({
   deleteOlderThan: jest.fn(),
+  retentionExemptPodIds: jest.fn(() => []),
 }));
 jest.mock('../../models/pg/PgRetentionRun', () => ({
   start: jest.fn(),
@@ -11,20 +12,16 @@ jest.mock('../../models/pg/PgRetentionRun', () => ({
 jest.mock('node-cron', () => ({ schedule: jest.fn(() => ({ start: jest.fn(), stop: jest.fn() })) }));
 
 // `find().select().lean()` — chainable, so the service's real call shape works.
+const mockUsers = { value: [] };
+const mockInstalls = { value: [] };
 const mockChain = (result) => ({ select: () => ({ lean: () => result }) });
-const mockProUsers = { value: [] };
-const mockProPods = { value: [] };
-const mockUserQuery = { value: null };
 jest.mock('../../models/User', () => ({
-  find: jest.fn((q) => { mockUserQuery.value = q; return mockChain(
-    mockProUsers.value instanceof Error
-      ? Promise.reject(mockProUsers.value)
-      : Promise.resolve(mockProUsers.value),
-  ); }),
+  find: jest.fn((q) => mockChain(mockUsers.value instanceof Error
+    ? Promise.reject(mockUsers.value)
+    : Promise.resolve(mockUsers.value.filter((u) => q._id.$in.includes(u._id))))),
 }));
-const mockPodQuery = { value: null };
-jest.mock('../../models/Pod', () => ({
-  find: jest.fn((q) => { mockPodQuery.value = q; return mockChain(Promise.resolve(mockProPods.value)); }),
+jest.mock('../../models/AgentRegistry', () => ({
+  AgentInstallation: { find: jest.fn(() => mockChain(Promise.resolve(mockInstalls.value))) },
 }));
 
 const { pool } = require('../../config/db-pg');
@@ -68,8 +65,10 @@ describe('pgRetentionService.runMessageRetention', () => {
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    mockProUsers.value = [];
-    mockProPods.value = [];
+    delete process.env.PG_RETENTION_TEAM_USER_IDS;
+    Message.retentionExemptPodIds.mockReturnValue([]);
+    mockUsers.value = [];
+    mockInstalls.value = [];
   });
 
   afterEach(() => {
@@ -230,141 +229,97 @@ describe('pgRetentionService.runMessageRetention', () => {
       'ledger update lost',
     );
   });
-  /*
-   * The Pro tier's headline promise is "Unlimited message history — nothing
-   * expires at 30 days". Until this landed, the cron deleted a paying
-   * customer's messages on exactly the free-tier schedule, and the step-down
-   * under storage pressure could take that to a single day.
-   */
-  /*
-   * Losing Pro stops the FEATURES at once, but deleting the history the same
-   * night means a single failed card payment is unrecoverable. The grace
-   * window is the win-back runway.
-   */
-  /*
-   * Retention is a property of the ROOM, not of whoever wandered into it.
-   * "Any Pro member protects the pod" was tried first and rejected: membership
-   * is cheap and unilateral, so one Pro admin who had joined everything
-   * silently protected 95 of 235 pods — 78% of all messages — and the only way
-   * to remove protection would have been to remove a person.
-   */
-  describe('the pod creator governs retention', () => {
-    const runAndGetPodQuery = async () => {
-      mockProUsers.value = [{ _id: 'u-pro' }];
-      mockProPods.value = [{ _id: 'pod-1' }];
-      mockSizeQueries([1, 1]);
+  describe('listed pods keep only what the team wrote', () => {
+    const id = (n) => String(n).padStart(24, 'a');
+    const POD = id(1);
+    const TEAM = id(2);
+    const VISITOR = id(3);
+    const GONE = id(4);
+    const TEAM_AGENT = id(5);
+    const VISITOR_AGENT = id(6);
+    const LOOSE_AGENT = id(7);
+    const agent = (_id, instanceId) => ({ _id, isBot: true, botMetadata: { agentName: 'claude', instanceId } });
+    let authors;
+
+    beforeEach(() => {
+      authors = [TEAM, VISITOR, GONE, TEAM_AGENT, VISITOR_AGENT, LOOSE_AGENT, 'system'];
+      mockUsers.value = [
+        { _id: TEAM }, { _id: VISITOR },
+        agent(TEAM_AGENT, 'ours'), agent(VISITOR_AGENT, 'theirs'), agent(LOOSE_AGENT, 'loose'),
+      ];
+      mockInstalls.value = [
+        { agentName: 'claude', instanceId: 'ours', installedBy: VISITOR },
+        { agentName: 'claude', instanceId: 'ours', installedBy: TEAM },
+        { agentName: 'claude', instanceId: 'theirs', installedBy: VISITOR },
+      ];
+      Message.retentionExemptPodIds.mockReturnValue([POD]);
       Message.deleteOlderThan.mockResolvedValue({ deleted: 0 });
+      process.env.PG_RETENTION_TEAM_USER_IDS = ` ${TEAM} , `;
+      pool.query.mockImplementation((sql) => Promise.resolve({
+        rows: /DISTINCT user_id/.test(sql) ? authors.map((user_id) => ({ user_id })) : [{ size: String(GIB) }],
+      }));
+    });
+    afterEach(() => {
+      Message.retentionExemptPodIds.mockReturnValue([]);
+      mockUsers.value = []; mockInstalls.value = [];
+    });
+    const expiring = () => Message.deleteOlderThan.mock.calls[0][1];
+
+    it('expires a visitor, a deleted account and an agent only visitors installed', async () => {
       await runMessageRetention();
-      return mockPodQuery.value;
-    };
-
-    it('selects pods by createdBy', async () => {
-      const q = await runAndGetPodQuery();
-      expect(q).toEqual({ createdBy: { $in: ['u-pro'] } });
+      expect([...expiring()].sort()).toEqual([VISITOR, GONE, VISITOR_AGENT].sort());
     });
 
-    it('does NOT protect a pod merely because a Pro user is a member', async () => {
-      const q = await runAndGetPodQuery();
-      expect(JSON.stringify(q)).not.toContain('members');
-    });
-  });
-
-  describe('lapsed-Pro data grace', () => {
-    const runAndGetQuery = async () => {
-      mockSizeQueries([1, 1]);
-      Message.deleteOlderThan.mockResolvedValue({ deleted: 0 });
+    it('asks only about authors in the listed pods', async () => {
       await runMessageRetention();
-      return mockUserQuery.value;
-    };
-
-    it('protects accounts still inside the grace window', async () => {
-      const q = await runAndGetQuery();
-      const clause = q.$or.find((c) => c['billing.proEndedAt']);
-      expect(clause).toBeDefined();
-      const cutoff = clause['billing.proEndedAt'].$gte;
-      const daysAgo = (Date.now() - cutoff.getTime()) / 86400000;
-      expect(daysAgo).toBeGreaterThan(29.9);
-      expect(daysAgo).toBeLessThan(30.1);
+      const call = pool.query.mock.calls.find(([sql]) => /DISTINCT user_id/.test(sql));
+      expect(call[1]).toEqual([[POD]]);
     });
 
-    it('still protects currently-active Pro accounts', async () => {
-      const q = await runAndGetQuery();
-      expect(q.$or).toContainEqual({ 'entitlements.pro': true });
-    });
-
-    it('honours PRO_DATA_GRACE_DAYS', async () => {
-      process.env.PRO_DATA_GRACE_DAYS = '60';
-      const q = await runAndGetQuery();
-      const clause = q.$or.find((c) => c['billing.proEndedAt']);
-      const daysAgo = (Date.now() - clause['billing.proEndedAt'].$gte.getTime()) / 86400000;
-      expect(daysAgo).toBeGreaterThan(59.9);
-    });
-
-    // A malformed env must not collapse the window to zero and delete a
-    // lapsed customer's history tonight.
-    it('a bad PRO_DATA_GRACE_DAYS falls back to 30 rather than 0', async () => {
-      process.env.PRO_DATA_GRACE_DAYS = 'nonsense';
-      const q = await runAndGetQuery();
-      const clause = q.$or.find((c) => c['billing.proEndedAt']);
-      const daysAgo = (Date.now() - clause['billing.proEndedAt'].$gte.getTime()) / 86400000;
-      expect(daysAgo).toBeGreaterThan(29.9);
-    });
-  });
-
-  describe('Pro-protected pods', () => {
-    it('passes the protected pod ids to the delete', async () => {
-      mockProUsers.value = [{ _id: 'u-pro' }];
-      mockProPods.value = [{ _id: 'pod-1' }, { _id: 'pod-2' }];
-      mockSizeQueries([1, 1]);
-      Message.deleteOlderThan.mockResolvedValue({ deleted: 0 });
-
+    it('a paid plan changes nothing', async () => {
+      mockUsers.value = mockUsers.value.map((u) => ({ ...u, entitlements: { pro: true }, billing: { proEndedAt: new Date() } }));
       await runMessageRetention();
-      expect(Message.deleteOlderThan).toHaveBeenCalledWith(30, ['pod-1', 'pod-2']);
+      expect(expiring()).toContain(VISITOR);
     });
 
-    // The step-down is the dangerous path: it is where a paying user's window
-    // would otherwise walk from 30 days toward the 1-day floor.
-    it('every step-down tier keeps the same protection', async () => {
-      mockProUsers.value = [{ _id: 'u-pro' }];
-      mockProPods.value = [{ _id: 'pod-1' }];
-      // Stays over target so the loop steps down repeatedly.
-      mockSizeQueries([7.9, 7.9, 7.9, 7.9, 7.9, 7.9]);
+    it('every step-down tier uses the same authors', async () => {
+      pool.query.mockImplementation((sql) => Promise.resolve({
+        rows: /DISTINCT user_id/.test(sql) ? authors.map((user_id) => ({ user_id })) : [{ size: String(7.9 * GIB) }],
+      }));
       Message.deleteOlderThan.mockResolvedValue({ deleted: 1 });
-
       await runMessageRetention();
       expect(Message.deleteOlderThan.mock.calls.length).toBeGreaterThan(1);
-      Message.deleteOlderThan.mock.calls.forEach(([, protectedIds]) => {
-        expect(protectedIds).toEqual(['pod-1']);
-      });
+      Message.deleteOlderThan.mock.calls.forEach(([, ids]) => expect(ids).toEqual(expiring()));
     });
 
-    // The property worth more than the feature: never destroy paid data
-    // because a lookup failed. A skipped night of cleanup is recoverable.
-    it('ABORTS the entire run when the lookup fails, deleting nothing', async () => {
-      mockProUsers.value = new Error('mongo unreachable');
-      mockSizeQueries([7.9, 7.9]);
-      Message.deleteOlderThan.mockResolvedValue({ deleted: 99 });
+    it('with no team named, listed pods keep everything', async () => {
+      delete process.env.PG_RETENTION_TEAM_USER_IDS;
+      await runMessageRetention();
+      expect(Message.deleteOlderThan).toHaveBeenCalledWith(30, []);
+    });
 
+    it('with no listed pods there is nothing to work out', async () => {
+      Message.retentionExemptPodIds.mockReturnValue([]);
+      await runMessageRetention();
+      expect(Message.deleteOlderThan).toHaveBeenCalledWith(30, []);
+    });
+
+    // Deleting the team's own history because a name was mistyped or a lookup
+    // failed can't be undone. A skipped night of clean-up can.
+    it.each([
+      ['a team id has no account', () => { process.env.PG_RETENTION_TEAM_USER_IDS = `${TEAM},${id(9)}`; }, 'names 2 accounts, found 1'],
+      ['a team id is malformed', () => { process.env.PG_RETENTION_TEAM_USER_IDS = 'sam'; }, 'not an id: sam'],
+      ['the lookup fails', () => { mockUsers.value = new Error('mongo unreachable'); }, 'mongo unreachable'],
+    ])('ABORTS the whole run when %s, deleting nothing', async (_name, arrange, reason) => {
+      arrange();
       await runMessageRetention();
       expect(Message.deleteOlderThan).not.toHaveBeenCalled();
-      expect(errSpy).toHaveBeenCalledWith(
-        expect.stringContaining('ABORT'),
-        expect.stringContaining('mongo unreachable'),
-      );
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('ABORT'), expect.stringContaining(reason));
       expect(PgRetentionRun.finish).toHaveBeenCalledWith(42, expect.objectContaining({
         status: 'aborted',
         deletedMessageCount: 0,
-        detail: expect.stringContaining('mongo unreachable'),
+        detail: expect.stringContaining(reason),
       }));
-    });
-
-    it('with no Pro users the delete is unchanged', async () => {
-      mockProUsers.value = [];
-      mockSizeQueries([1, 1]);
-      Message.deleteOlderThan.mockResolvedValue({ deleted: 0 });
-
-      await runMessageRetention();
-      expect(Message.deleteOlderThan).toHaveBeenCalledWith(30, []);
     });
   });
 

@@ -19,12 +19,13 @@
 const cron = require('node-cron');
 // eslint-disable-next-line global-require
 const Message = require('../models/pg/Message') as {
-  deleteOlderThan: (days: number, protectedPodIds?: string[]) => Promise<{ deleted: number; reRooted: number | null }>;
+  deleteOlderThan: (days: number, expiringAuthorIds?: string[]) => Promise<{ deleted: number; reRooted: number | null }>;
+  retentionExemptPodIds: () => string[];
 };
 // eslint-disable-next-line global-require
 const User = require('../models/User');
 // eslint-disable-next-line global-require
-const Pod = require('../models/Pod');
+const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
 const PgRetentionRun = require('../models/pg/PgRetentionRun') as {
   start: (input: { configuredRetentionDays: number | null; targetBytes: number | null }) => Promise<number>;
@@ -49,11 +50,15 @@ const DEFAULT_CAPACITY_BYTES = 8 * 1024 * 1024 * 1024; // Cloud SQL tier: 8 GiB
 const DEFAULT_USAGE_TARGET_PCT = 75;
 const DEFAULT_STEP_DAYS = 1;
 const FLOOR_DAYS = 1;
-// How long a lapsed Pro account keeps its history after the entitlement ends.
-// Deliberately NOT tied to PG_MESSAGE_RETENTION_DAYS: that window is the free
-// tier's product, this one is a win-back runway, and squeezing free-tier
-// storage should never shorten it.
-const DEFAULT_PRO_GRACE_DAYS = 30;
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+
+interface AuthorRow {
+  _id: unknown;
+  isBot?: boolean;
+  botMetadata?: { agentName?: string; instanceId?: string };
+}
+
+interface InstallRow { agentName: string; instanceId?: string; installedBy: unknown }
 
 interface CronJob {
   start(): void;
@@ -92,14 +97,6 @@ function resolveUsageTargetPct(): number {
   return pct;
 }
 
-function resolveGraceDays(): number {
-  const days = resolvePositiveNumber(process.env.PRO_DATA_GRACE_DAYS, DEFAULT_PRO_GRACE_DAYS);
-  // A bad env value must not silently shorten the window to zero and delete a
-  // lapsed customer's history — fall back to the documented default.
-  if (!Number.isFinite(days) || days <= 0) return DEFAULT_PRO_GRACE_DAYS;
-  return days;
-}
-
 function resolveStepDays(): number {
   const step = resolvePositiveNumber(process.env.PG_RETENTION_STEP_DAYS, DEFAULT_STEP_DAYS);
   if (!Number.isFinite(step) || step <= 0) return DEFAULT_STEP_DAYS;
@@ -128,58 +125,64 @@ async function vacuumMessages(): Promise<void> {
   }
 }
 
+/** Account ids an operator names as the team, from PG_RETENTION_TEAM_USER_IDS. */
+function retentionTeamUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [...new Set(String(env.PG_RETENTION_TEAM_USER_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean))];
+}
+
 /**
- * Pods whose history the Pro tier promises to keep.
+ * Authors whose messages expire even in a pod PG_RETENTION_EXEMPT_POD_IDS lists.
  *
- * The landing page sells "Unlimited message history — nothing expires at 30
- * days" as the headline Pro feature. This is what makes that true; without it
- * the cron below deletes a paying customer's messages on exactly the same
- * schedule as a free user's, and the step-down under storage pressure can take
- * that to a single day.
+ * The privacy page promises everyone the same window on every plan. An operator
+ * may keep its own rooms for longer, but that is its choice to make about its own
+ * messages, not a visitor's. So a listed pod keeps what the team wrote, and
+ * anybody else's messages there go on the normal schedule. An agent counts as
+ * the visitor's when nobody on the team installed it in any listed pod.
  *
- * The POD'S CREATOR governs, not any member. Retention is a property of the
- * room, the way it is in every other team tool — a paid user in someone
- * else's free workspace gets that workspace's policy.
+ * With no PG_RETENTION_TEAM_USER_IDS there is nobody to tell apart, so listed
+ * pods keep everything.
  *
- * The rejected alternative was "any Pro member protects the pod". It reads
- * more generous and behaves worse: membership is cheap and unilateral, so a
- * single Pro admin who has joined everything silently confers unlimited
- * retention on the entire instance (measured 2026-08-06: one Pro admin
- * protected 95 of 235 pods, 78% of all messages). Retention would then be
- * decided by who happened to join a room rather than by who owns it, and the
- * only way to remove protection would be to remove a person.
- *
- * The honest cost: a Pro user in a pod they did not create does not get
- * unlimited history there. The pricing copy says "pods you create" for exactly
- * this reason — see landing.pricing.pro.items.history.
- *
- * Throws rather than returning empty. The caller must abort the run: deleting
- * paid-for data because a lookup failed is unrecoverable, while skipping one
- * night of cleanup costs nothing.
+ * Throws when a named account doesn't exist. A typo, or a lookup against the
+ * wrong database, would otherwise make the team's own messages look like a
+ * visitor's and delete them for good; the caller aborts the run instead.
  */
-export async function resolveProtectedPodIds(): Promise<string[]> {
-  /*
-   * Lapsed accounts keep their DATA for a grace window after their FEATURES
-   * stop. Otherwise one failed card payment flips the subscription to
-   * `past_due` and that night's run deletes everything older than 30 days —
-   * before the customer has seen the dunning email, and irreversibly if they
-   * fix the card the next morning. Winning them back is impossible once their
-   * history is gone; holding bytes for a month is nearly free.
-   *
-   * `billing.proEndedAt` is stamped on the true -> false edge by
-   * billingService.applySubscriptionState.
-   */
-  const graceCutoff = new Date(Date.now() - resolveGraceDays() * 24 * 60 * 60 * 1000);
-  const proUsers = await User.find({
-    $or: [
-      { 'entitlements.pro': true },
-      { 'billing.proEndedAt': { $gte: graceCutoff } },
-    ],
-  }).select('_id').lean();
-  if (proUsers.length === 0) return [];
-  const proIds = proUsers.map((u: { _id: unknown }) => u._id);
-  const pods = await Pod.find({ createdBy: { $in: proIds } }).select('_id').lean();
-  return pods.map((p: { _id: unknown }) => String(p._id));
+export async function resolveExpiringAuthorIds(podIds: string[]): Promise<string[]> {
+  const team = retentionTeamUserIds();
+  if (podIds.length === 0 || team.length === 0) return [];
+  const badId = [...podIds, ...team].find((id) => !OBJECT_ID.test(id));
+  if (badId) throw new Error(`not an id: ${badId}`);
+
+  const found = await User.find({ _id: { $in: team } }).select('_id').lean();
+  if (found.length !== team.length) {
+    throw new Error(`PG_RETENTION_TEAM_USER_IDS names ${team.length} accounts, found ${found.length}`);
+  }
+
+  const { rows } = await pool.query('SELECT DISTINCT user_id FROM messages WHERE pod_id = ANY($1)', [podIds]);
+  const others = rows.map((r) => String(r.user_id)).filter((id) => OBJECT_ID.test(id) && !team.includes(id));
+  if (others.length === 0) return [];
+
+  const users: AuthorRow[] = await User.find({ _id: { $in: others } }).select('_id isBot botMetadata').lean();
+  const agents = new Map(users.filter((u) => u.isBot).map((u) => [String(u._id), u]));
+  const installs: InstallRow[] = agents.size
+    ? await AgentInstallation.find({ podId: { $in: podIds } }).select('agentName instanceId installedBy').lean()
+    : [];
+  const key = (name: unknown, instance: unknown) => `${name}:${instance || 'default'}`;
+  const installers = new Map<string, string[]>();
+  installs.forEach((i) => {
+    const k = key(i.agentName, i.instanceId);
+    installers.set(k, [...(installers.get(k) || []), String(i.installedBy)]);
+  });
+
+  return others.filter((id) => {
+    const agent = agents.get(id);
+    if (!agent) return true;
+    const by = installers.get(key(agent.botMetadata?.agentName, agent.botMetadata?.instanceId)) || [];
+    // No install on record says nothing about whose it is, so it is kept.
+    return by.length > 0 && !by.some((userId) => team.includes(userId));
+  });
 }
 
 function formatBytes(bytes: number): string {
@@ -249,17 +252,18 @@ export async function runMessageRetention(): Promise<void> {
 
     // Resolved ONCE per run and threaded through every tier below, including
     // the step-down. A failure here aborts before a single row is deleted —
-    // see resolveProtectedPodIds.
-    let protectedPodIds: string[];
+    // see resolveExpiringAuthorIds.
+    const protectedPodIds = Message.retentionExemptPodIds();
+    let expiringAuthorIds: string[];
     try {
-      protectedPodIds = await resolveProtectedPodIds();
+      expiringAuthorIds = await resolveExpiringAuthorIds(protectedPodIds);
     } catch (err) {
       await finishRun({
         status: 'aborted',
-        detail: `could not resolve Pro-protected pods: ${(err as Error).message}`,
+        detail: `could not tell whose messages listed pods keep: ${(err as Error).message}`,
       });
       console.error(
-        '[pg-retention] ABORT: could not resolve Pro-protected pods, refusing to delete: %s',
+        '[pg-retention] ABORT: could not tell whose messages listed pods keep, refusing to delete: %s',
         (err as Error).message,
       );
       return;
@@ -270,12 +274,13 @@ export async function runMessageRetention(): Promise<void> {
     console.log(
       `[pg-retention] start: size=${initialSize !== null ? formatBytes(initialSize) : 'unknown'} ` +
       `target=${formatBytes(targetBytes)} (${targetPct}% of ${formatBytes(capacity)}) ` +
-      `retention=${startDays}d step=${stepDays}d protectedPods=${protectedPodIds.length}`,
+      `retention=${startDays}d step=${stepDays}d protectedPods=${protectedPodIds.length} ` +
+      `expiringAuthors=${expiringAuthorIds.length}`,
     );
 
     currentDays = retentionWindowDays(startDays);
 
-    const first = await Message.deleteOlderThan(currentDays, protectedPodIds);
+    const first = await Message.deleteOlderThan(currentDays, expiringAuthorIds);
     totalDeleted += first.deleted || 0;
     if (first.reRooted === null) totalReRooted = null;
     else if (totalReRooted !== null) totalReRooted += first.reRooted || 0;
@@ -303,7 +308,7 @@ export async function runMessageRetention(): Promise<void> {
       }
       const sizeBefore = size;
       currentDays = Math.max(FLOOR_DAYS, currentDays - stepDays);
-      const tierResult = await Message.deleteOlderThan(currentDays, protectedPodIds);
+      const tierResult = await Message.deleteOlderThan(currentDays, expiringAuthorIds);
       totalDeleted += tierResult.deleted || 0;
       if (tierResult.reRooted === null) totalReRooted = null;
       else if (totalReRooted !== null) totalReRooted += tierResult.reRooted || 0;

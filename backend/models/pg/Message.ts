@@ -611,7 +611,9 @@ class Message {
    * (pgRetentionService) to enforce the 30-day message retention window on
    * the PostgreSQL chat store.
    *
-   * Pods named in PG_RETENTION_EXEMPT_POD_IDS (comma-separated) are skipped.
+   * Pods named in PG_RETENTION_EXEMPT_POD_IDS (comma-separated) are skipped,
+   * except for messages by `expiringAuthorIds`: people outside the team, whose
+   * window is the same everywhere (pgRetentionService.resolveExpiringAuthorIds).
    * The exemption exists because the delete used to be unconditional and, on
    * 2026-08-05, was discovered to have silently emptied the public showcase
    * pod the landing page points at — the room the product uses to prove
@@ -619,18 +621,9 @@ class Message {
    * anywhere said so. A showroom, or any publicly-linked pod, must not be on
    * a rolling 30-day self-destruct.
    *
-   * Env-var rather than a pod flag, deliberately, for now: the paid tier
-   * being designed makes retention a per-account entitlement, and THAT
-   * mechanism should own per-pod retention when it lands. An env list is the
-   * smallest honest stopgap that cannot drift into being a second tier
-   * system — it names specific operator-owned pods, nothing more.
-   */
-  /*
-   * `protectedPodIds` is the entitlement half the comment above anticipated.
-   * The caller resolves it (retention policy is not this model's business, and
-   * the answer lives in Mongo), and it is UNIONED with the env list rather
-   * than replacing it — operator-pinned pods and paid pods are both exempt,
-   * for different reasons.
+   * An env list rather than a pod flag, deliberately: it names specific
+   * operator-owned pods and cannot drift into a paid tier. Retention is the
+   * same on every plan.
    */
   /**
    * Re-root chains an ancestor's deletion orphaned (TASK-043).
@@ -728,19 +721,23 @@ class Message {
 
   static async deleteOlderThan(
     days: number,
-    protectedPodIds: string[] = [],
+    expiringAuthorIds: string[] = [],
   ): Promise<{ deleted: number; reRooted: number | null }> {
     if (!Number.isFinite(days) || days <= 0) {
       return { deleted: 0, reRooted: 0 };
     }
-    const fromEnv = Message.retentionExemptPodIds();
-    const exempt = [...new Set([...fromEnv, ...protectedPodIds.map(String).filter(Boolean)])];
-    const query = exempt.length > 0
-      ? `DELETE FROM messages WHERE created_at < NOW() - $1::interval AND pod_id != ALL($2) RETURNING id, pod_id, created_at`
-      : `DELETE FROM messages WHERE created_at < NOW() - $1::interval RETURNING id, pod_id, created_at`;
-    const params: unknown[] = exempt.length > 0
-      ? [`${Math.trunc(days)} days`, exempt]
-      : [`${Math.trunc(days)} days`];
+    const exempt = [...new Set(Message.retentionExemptPodIds())];
+    const params: unknown[] = [`${Math.trunc(days)} days`];
+    let keep = '';
+    if (exempt.length > 0) {
+      params.push(exempt);
+      keep = ' AND pod_id != ALL($2)';
+      if (expiringAuthorIds.length > 0) {
+        params.push(expiringAuthorIds);
+        keep = ' AND (pod_id != ALL($2) OR user_id = ANY($3))';
+      }
+    }
+    const query = `DELETE FROM messages WHERE created_at < NOW() - $1::interval${keep} RETURNING id, pod_id, created_at`;
     const result = await (pool as PgPool).query(query, params);
     const deleted = typeof result.rowCount === 'number'
       ? result.rowCount
