@@ -1,0 +1,221 @@
+/**
+ * The smallest correct server: everything in memory, each change made in one go.
+ * `broken` names one thing to do wrong, so a test can show the rules notice.
+ */
+const { createRandom } = require('./random');
+
+const MINUTE = 60 * 1000;
+const LIMITS = {
+  leaseMs: 30 * MINUTE, claimCapMs: 120 * MINUTE, redeliverMs: 10 * MINUTE, maxDeliveries: null,
+  maxAnswers: 6, burst: { pair: 4, all: 12, ms: 5 * MINUTE }, handoffsKept: true, makerMayOverride: true,
+};
+
+function createReference({ broken = null } = {}) {
+  let now = 0;
+  let random;
+  const tasks = new Map();
+  const events = [];
+  const messages = new Map();
+  const kept = new Map(); // agent -> { handoffs, settled, tasks } waiting for its next turn
+  const woke = []; // { from, to, at }: the times one agent woke another
+  let ids = 0;
+  const newId = (kind) => `${kind}${ids += 1}`;
+  const no = (reason, more) => ({ ok: false, reason, ...more });
+  /** Where a careless server would lose control between its read and its write. */
+  const gap = async () => { for (let n = random.int(8); n >= 0; n -= 1) await null; };
+
+  /** A check that is out of date by the time its answer is used. */
+  const lastHeldBy = async (who, task) => {
+    const was = task.state === 'claimed' && task.holder === who;
+    if (was) await gap();
+    return was;
+  };
+
+  const wake = (to, { handoffs = [], finished = [], settled = [], tasks: named = [] }) => events.push({
+    id: newId('e'), to, handoffs, finished, settled, tasks: named, state: 'waiting', delivery: null, count: 0, at: now,
+  });
+  const keep = (to, more) => {
+    const had = kept.get(to) || { handoffs: [], settled: [], tasks: [] };
+    kept.set(to, Object.fromEntries(Object.entries(had).map(([key, list]) => [key, [...list, ...(more[key] || [])]])));
+  };
+  /** Wakes `to`, or keeps the news for its next turn when agents have woken each other too often. */
+  const wakeWithin = (from, to, news) => {
+    const recent = woke.filter((one) => one.at > now - LIMITS.burst.ms);
+    const same = recent.filter((one) => one.from === from && one.to === to);
+    const flood = broken === 'flood' || (broken === 'taskFlood' && news.tasks);
+    if (from !== 'person' && !flood && (same.length >= LIMITS.burst.pair || recent.length >= LIMITS.burst.all)) {
+      keep(to, news);
+      return false;
+    }
+    if (from !== 'person') woke.push({ from, to, at: now });
+    wake(to, news);
+    return true;
+  };
+  /** Tells the agent that made a task what another agent did with it. */
+  const tellMaker = (who, task, state) => {
+    if (task.by === 'person' || task.by === who || broken === 'makerNotTold') return [];
+    if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
+    return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
+  };
+  const live = (task) => task.state === 'claimed' && task.until > now;
+  const mine = (who, one) => events.find((event) => event.id === one.event && event.to === who
+    && event.state === 'delivered' && (event.delivery === one.delivery || broken === 'staleAck'));
+  const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
+  const finishedTask = (id) => !id || tasks.get(id).state === 'done';
+
+  const ops = {
+    createTask: (who, { after, to }) => {
+      const id = newId('t');
+      tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null });
+      const woken = who === 'person' || !to || to === who || wakeWithin(who, to, { tasks: [id] });
+      return { ok: true, task: id, held: woken ? [] : [to] };
+    },
+    claim: async (who, { task: id, override }) => {
+      const task = tasks.get(id);
+      if (task.state === 'done') return no('done');
+      if (broken === 'stuck' && task.state === 'claimed' && !live(task)) return no('held', { heldBy: task.holder });
+      if (live(task) && task.holder !== who) return no('held', { heldBy: task.holder });
+      const again = task.state === 'claimed' && task.holder === who;
+      if (!finishedTask(task.after) && !override && !again && broken !== 'dependency') return no('waiting', { after: task.after });
+      if (broken === 'claimRace') await gap();
+      // A turn is every event the agent has in hand, and those it has checkpointed.
+      const turn = events.filter((event) => event.to === who && (event.state === 'delivered' || event.checkpoint)).map((event) => event.id);
+      Object.assign(task, {
+        state: 'claimed', holder: who, last: who, claimedAt: now, until: now + LIMITS.leaseMs, turn, override: override || (again && task.override),
+      });
+      return { ok: true, until: task.until, claimedAt: now };
+    },
+    note: (who, { task: id }) => {
+      const task = tasks.get(id);
+      const held = live(task) && task.holder === who;
+      if (held) task.until = now + LIMITS.leaseMs;
+      return { ok: true, held: held || broken === 'loserNotTold' };
+    },
+    release: async (who, { task: id }) => {
+      const task = tasks.get(id);
+      const raced = broken === 'releaseRace' && await lastHeldBy(who, task);
+      const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed');
+      if ((!live(task) || task.holder !== who) && !free && !raced) return no('not held', { heldBy: task.holder });
+      Object.assign(task, { state: 'open', holder: null, until: 0 });
+      return { ok: true, held: tellMaker(who, task, 'open') };
+    },
+    block: (who, { task: id }) => {
+      const task = tasks.get(id);
+      if ((!live(task) || task.holder !== who) && !(broken === 'blocksDone' && task.state === 'done')) return no('not held', { heldBy: task.holder });
+      Object.assign(task, { state: 'blocked', holder: null, until: 0 });
+      return { ok: true, held: tellMaker(who, task, 'blocked') };
+    },
+    setNotes: (who, { task: id }) => {
+      const task = tasks.get(id);
+      const may = task.state === 'done' ? task.last === who || broken === 'rewritesDone' : live(task) && task.holder === who;
+      if (!may) return no('not held', { heldBy: task.holder });
+      task.notesBy = who;
+      return { ok: true };
+    },
+    complete: async (who, { task: id }) => {
+      const task = tasks.get(id);
+      const raced = broken === 'finishRace' && await lastHeldBy(who, task);
+      if (task.state === 'done' && broken !== 'finishTwice') return no('done');
+      const may = task.by === who || raced || (live(task) && task.holder === who);
+      if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
+      Object.assign(task, { state: 'done', holder: null, notesBy: who });
+      for (const next of tasks.values()) {
+        if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
+        if (next.state === 'claimed' && next.override) continue;
+        if (broken !== 'noWake') wake(next.to, { finished: [{ task: next.id, after: id }] });
+        if (broken === 'twoWakes') wake(next.to, { finished: [{ task: next.id, after: id }] });
+      }
+      return { ok: true, held: tellMaker(who, task, 'done') };
+    },
+    board: () => ({ ok: true, tasks: [...tasks.values()].map((task) => ({ task: task.id, state: task.state, holder: task.holder, until: task.until, notesBy: task.notesBy })) }),
+    poll: async (who) => {
+      const page = events.filter((event) => event.to === who && event.state === 'waiting');
+      if (broken === 'pollRace') await gap();
+      if (page.length && broken !== 'keepsHeld') {
+        for (const [key, list] of Object.entries(kept.get(who) || {})) page[0][key].push(...list);
+        kept.delete(who);
+      }
+      return {
+        ok: true,
+        events: page.map((event) => {
+          Object.assign(event, { state: 'delivered', delivery: newId('d'), count: event.count + 1, at: now });
+          return {
+            event: event.id,
+            delivery: event.delivery,
+            // Copies: the event can gather more before it is delivered again.
+            handoffs: [...event.handoffs],
+            finished: [...event.finished],
+            settled: [...event.settled],
+            tasks: [...event.tasks],
+          };
+        }),
+      };
+    },
+    renew: (who, { deliveries }) => {
+      const renewed = deliveries.filter((one) => mine(who, one)).map((one) => one.event);
+      for (const event of events) if (renewed.includes(event.id)) event.at = now;
+      const running = new Set([...renewed, ...deliveries.map((one) => one.event)
+        .filter((id) => events.some((event) => event.id === id && event.to === who && event.checkpoint))]);
+      for (const task of tasks.values()) {
+        if ((!live(task) && !(broken === 'revives' && task.state === 'claimed')) || task.holder !== who || !task.turn.some((id) => running.has(id)) || broken === 'renewal') continue;
+        task.until = Math.max(task.until, Math.min(now + LIMITS.leaseMs, task.claimedAt + LIMITS.claimCapMs));
+      }
+      return { ok: true, renewed };
+    },
+    ack: (who, { event: id, delivery, checkpoint }) => {
+      const event = mine(who, { event: id, delivery });
+      if (!event) return events.some((one) => one.id === id && one.state === 'acked') ? { ok: true } : no('replaced');
+      Object.assign(event, { state: broken === 'ackIgnored' ? 'delivered' : 'acked', checkpoint });
+      return { ok: true };
+    },
+    handBack: (who, { deliveries }) => {
+      const held = deliveries.map((one) => mine(who, one)).filter(Boolean);
+      for (const event of held) event.state = 'waiting';
+      return { ok: true, returned: held.map((event) => event.id) };
+    },
+    post: (who, { to, replyTo }) => {
+      const message = newId('m');
+      const depth = replyTo && broken !== 'endless' ? messages.get(replyTo) + 1 : 0;
+      messages.set(message, depth);
+      const handoff = { message, from: who };
+      // Past the limit it waits for the agent's next turn instead of causing one.
+      if (depth > LIMITS.maxAnswers) {
+        if (broken === 'silentDrop') return { ok: true, message, reached: [], held: [], refused: [] };
+        keep(to, { handoffs: [handoff] });
+        return { ok: true, message, reached: [], held: [to], refused: [] };
+      }
+      if (broken === 'lostHandoff' && !random.chance(0.9)) return { ok: true, message, reached: [to], held: [], refused: [] };
+      if (!wakeWithin(who, to, { handoffs: [handoff] })) return { ok: true, message, reached: [], held: [to], refused: [] };
+      if (broken === 'handoffTwice') wake(to, { handoffs: [handoff] });
+      return { ok: true, message, reached: [to], held: [], refused: [] };
+    },
+    schedule: (who, { to }) => {
+      wake(to, {});
+      return { ok: true };
+    },
+    tick: () => {
+      for (const task of tasks.values()) {
+        if (task.state === 'claimed' && !live(task) && broken !== 'stuck') Object.assign(task, { state: 'open', holder: null });
+      }
+      for (const event of events) {
+        if (event.state !== 'delivered' || now - event.at < LIMITS.redeliverMs || givenUp(event)) continue;
+        if (broken !== 'noRedelivery') event.state = 'waiting';
+      }
+      return { ok: true };
+    },
+    restartServer: () => ({ ok: true }),
+  };
+
+  return {
+    limits: {
+      ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
+    },
+    start: async ({ seed }) => { random = createRandom(seed); },
+    stop: async () => {},
+    advanceTime: async (ms) => { now += ms; },
+    settle: async () => { for (let n = 0; n < 20; n += 1) await null; },
+    call: async (server, op, who, args) => ops[op](who, args),
+  };
+}
+
+module.exports = { createReference };
