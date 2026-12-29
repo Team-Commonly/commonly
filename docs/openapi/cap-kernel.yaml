@@ -226,7 +226,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: '`stale_delivery`: this delivery was superseded by a requeue'
+          description: '`stale_delivery`: the event was delivered again since, or released'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CodedError' }
@@ -243,12 +243,23 @@ paths:
         claimed while it held these deliveries, up to two hours after each
         claim. That part is best effort: a failure is only logged, and `renewed`
         lists events, so a 200 does not confirm that a task is still held.
+
+        `silenceMeansStopped: true` says the client renews these every minute
+        until it is done with them. If it then goes silent for 3 minutes, the
+        server delivers them again. Each renewal answers this anew, so a client
+        that stops renewing but is still working sends one more with `false`.
+        Without it, a silent delivery is requeued after 10 minutes or more.
       x-cap-minimum: false
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/DeliveryPairList' }
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/DeliveryPairList'
+                - type: object
+                  properties:
+                    silenceMeansStopped: { type: boolean, default: false }
       responses:
         '200':
           description: The event ids whose delivery was renewed
@@ -821,7 +832,7 @@ components:
               type: string
               description: |
                 This delivery's nonce. Send it back as `deliveryId` on ack,
-                renew and release. A requeue mints a new one, so always use
+                renew and release. Each redelivery has a new one, so always use
                 the value from the latest poll that returned the event.
         delivery:
           type: object

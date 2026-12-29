@@ -122,6 +122,10 @@ export interface IAgentEvent extends Document {
   deliveryMode: AgentEventDeliveryMode;
   attempts: number;
   deliveredAt?: Date;
+  // F846: the delivery whose client last said that its silence would mean it had
+  // stopped. It counts only while it equals `deliveryNonce`, so nothing has to
+  // clear it. Never selected by default: a nonce is its holder's.
+  silenceEndsNonce?: string | null;
   expiredAt?: Date;
   // F452: when the person waiting on this event was told it hasn't been
   // answered yet. One marker for every unanswered line, so a row never gets a
@@ -185,6 +189,7 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
+    silenceEndsNonce: { type: String, select: false },
     error: String,
     memoryRevisionAtDelivery: { type: Number, default: null },
     deliveryNonce: { type: String, default: null },
