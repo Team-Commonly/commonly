@@ -87,6 +87,8 @@ describe('Clawdbot E2E Integration Tests', () => {
       username: 'podadmin',
       email: 'podadmin@test.com',
       password: 'password123',
+      // Only an admin holds a key for commonly-bot.
+      role: 'admin',
       entitlements: { cloudAgents: true },
     });
 
