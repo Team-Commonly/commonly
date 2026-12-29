@@ -1,6 +1,7 @@
 /**
  * F850: the end of the Postgres-only records about a person (pod visits,
- * mention-email windows, email sends, read points, tool calls). What keeps
+ * mention-email windows, email sends, read points, tool calls, refused
+ * sign-ins and file links). What keeps
  * each one, and why, is in services/personRecordRetention.ts. Domain
  * operations only, returning plain values. Without PG_HOST there is no pool
  * and nothing is stored, so every count is 0.
@@ -24,6 +25,7 @@ const AGED = {
   mentionEmailWindows: ['mention_email_state', 'last_email_at', 'last_email_at'],
   emailSends: ['email_sends', 'sent_at', 'sent_at'],
   toolCalls: ['tool_calls', 'occurred_at', 'occurred_at'],
+  refusedAccess: ['refused_access', 'hour', 'hour'],
 } as const;
 
 /** $1 is the cutoff, $2 and $3 the slice's ends. */
@@ -83,6 +85,7 @@ const PERSON_ROWS = [
   ['emailSends', 'email_sends', 'recipient_user_id'],
   ['readPoints', 'pod_read_points', 'user_id'],
   ['threadStates', 'thread_user_state', 'user_id'],
+  ['refusedAccess', 'refused_access', 'account_id'],
 ] as const;
 
 /**

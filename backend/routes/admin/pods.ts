@@ -92,7 +92,6 @@ router.post(
             cascadedCommunityUnlist ? 'communityListed=false cascade=unlisted' : null,
           ].filter(Boolean).join(' '),
           userId: req.userId || req.user?.id,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr) {
@@ -154,7 +153,6 @@ router.post(
           target: pod._id.toString(),
           detail: `communityListed=${communityListed} publicRead=${pod.publicRead} type=${pod.type}`,
           userId: req.userId || req.user?.id,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr) {

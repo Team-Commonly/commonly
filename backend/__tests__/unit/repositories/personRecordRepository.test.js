@@ -7,7 +7,7 @@ const mockQuery = jest.fn();
 jest.mock('../../../config/db-pg', () => ({ pool: { query: (...args) => mockQuery(...args) } }));
 const { clearPersonRows } = require('../../../repositories/personRecordRepository');
 
-const TABLES = ['pod_visits', 'mention_email_state', 'email_sends', 'pod_read_points', 'thread_user_state', 'tool_calls'];
+const TABLES = ['pod_visits', 'mention_email_state', 'email_sends', 'pod_read_points', 'thread_user_state', 'refused_access', 'tool_calls'];
 const tableOf = (sql) => /(?:DELETE FROM|UPDATE) (\w+)/.exec(sql)[1];
 
 describe('clearPersonRows', () => {
@@ -15,7 +15,7 @@ describe('clearPersonRows', () => {
 
   it('reports what each table gave up', async () => {
     expect(await clearPersonRows('u1')).toEqual({
-      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, toolCalls: 1,
+      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, refusedAccess: 1, toolCalls: 1,
     });
   });
 

@@ -13,10 +13,10 @@ const tombstoneSqlFor = (table) => {
 };
 
 // The Postgres-only tables an account's deletion clears, for a pg-mem suite.
-// The shipped 0012 to 0014, and the two tables from 0001 reduced to what the
+// The shipped 0012 to 0014 and 0052, and the two tables from 0001 reduced to what the
 // deletion touches; personRecordRetention.realPg.test.js runs the real ones.
 const createPersonRecordTables = async (pool) => {
-  for (const file of ['0012_mention_email.sql', '0013_email_sends.sql', '0014_pod_read_point.sql']) {
+  for (const file of ['0012_mention_email.sql', '0013_email_sends.sql', '0014_pod_read_point.sql', '0052_refused_access.sql']) {
     // eslint-disable-next-line no-await-in-loop
     await pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8'));
   }

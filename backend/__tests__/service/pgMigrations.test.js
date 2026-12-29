@@ -33,7 +33,8 @@ const SHIPPED = ['0001_legacy_schema.sql', '0002_record_chains.sql', '0003_self_
   '0048_agent_reviews.sql',
   '0049_agent_turn_usage.sql',
   '0050_agent_run_reports.sql',
-  '0051_person_record_tombstones.sql'];
+  '0051_person_record_tombstones.sql',
+  '0052_refused_access.sql'];
 // The three tables 0003 took over from runtime DDL, and every column each must
 // end with (0004 adds tool_calls' provider columns). Shared by the fresh and the
 // retrofit case: both must reach it.

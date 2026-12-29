@@ -56,6 +56,11 @@ jest.mock('../../../services/attachmentAccess', () => ({
 const mockJwtVerify = jest.fn();
 jest.mock('jsonwebtoken', () => ({ verify: (...args) => mockJwtVerify(...args) }));
 
+const mockNoteRefused = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../services/refusedAccessService', () => ({
+  noteRefusedFileLinks: (...args) => mockNoteRefused(...args),
+}));
+
 const mockLog = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../services/auditService', () => ({
   logAttachmentTokenMint: (...args) => mockLog(...args),
@@ -91,6 +96,7 @@ describe('GET /api/uploads/:fileName/url (ADR-002 Phase 1b mint)', () => {
     expect(res.body.msg).toMatch(/no access/);
     expect(mockSignToken).not.toHaveBeenCalled();
     expect(mockLog).not.toHaveBeenCalled();
+    expect(mockNoteRefused.mock.calls).toEqual([['user-1', ['pic.png']]]);
   });
 
   it('mints a token, returns a signed URL, and writes an audit log when allowed', async () => {
@@ -111,6 +117,8 @@ describe('GET /api/uploads/:fileName/url (ADR-002 Phase 1b mint)', () => {
     expect(mockLog).toHaveBeenCalledWith(
       expect.objectContaining({ fileName: 'pic.png', userId: 'user-1' }),
     );
+    expect(mockLog.mock.calls[0][0]).not.toHaveProperty('ip');
+    expect(mockNoteRefused).not.toHaveBeenCalled();
   });
 
   it('500s when the ACL check throws', async () => {

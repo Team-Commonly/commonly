@@ -128,7 +128,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
 
     const requesterId = userId?.toString?.() || userId;
     console.log(
-      `[agent-provision] request pod=${podId} agent=${name} instance=${normalizedInstanceId} user=${requesterId} ip=${req.ip}`,
+      `[agent-provision] request pod=${podId} agent=${name} instance=${normalizedInstanceId} user=${requesterId}`,
     );
     const runtimeTokens = installation.runtimeTokens || [];
     const lastRuntimeToken = runtimeTokens.length ? runtimeTokens[runtimeTokens.length - 1] : null;
@@ -140,7 +140,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
       const minutesSinceProvision = (Date.now() - new Date(lastProvisionedAt).getTime()) / 60000;
       if (Number.isFinite(minutesSinceProvision) && minutesSinceProvision < 10) {
         console.warn(
-          `[agent-provision] throttled pod=${podId} agent=${name} instance=${normalizedInstanceId} user=${requesterId} ip=${req.ip} minutes=${minutesSinceProvision.toFixed(2)}`,
+          `[agent-provision] throttled pod=${podId} agent=${name} instance=${normalizedInstanceId} user=${requesterId} minutes=${minutesSinceProvision.toFixed(2)}`,
         );
         return res.status(429).json({
           error: 'Provision already completed recently. Try again later or use force=true.',

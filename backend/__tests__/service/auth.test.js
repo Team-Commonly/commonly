@@ -9,6 +9,9 @@ const { issueSessionToken } = require('../../services/sessionTokenService');
 const Pod = require('../../models/Pod');
 const DeviceAuthorization = require('../../models/DeviceAuthorization');
 const { hashDeviceCredential } = require('../../services/deviceAuthorizationService');
+const refusedAccess = require('../../services/refusedAccessService');
+
+const noteRefused = jest.spyOn(refusedAccess, 'noteRefusedSignIn');
 const authRoutes = require('../../routes/auth');
 const {
   setupMongoDb,
@@ -276,6 +279,21 @@ describe('Auth Routes Integration Tests', () => {
   });
 
   describe('POST /api/auth/login', () => {
+    it('notes a refused sign-in by account, and answers the same when there is none', async () => {
+      noteRefused.mockClear();
+      const user = await User.create({
+        username: 'refused', email: 'refused@example.com', password: 'Password123!', verified: true,
+      });
+      const signIn = (email, password) => request(app).post('/api/auth/login').send({ email, password });
+      const known = await signIn('refused@example.com', 'WrongPassword123!');
+      const unknown = await signIn('nobody@example.com', 'WrongPassword123!');
+      expect([unknown.status, unknown.body]).toEqual([known.status, known.body]);
+      expect(known.status).toBe(400);
+      expect((await signIn('refused@example.com', 'Password123!')).status).toBe(200);
+      // Only the account's id is handed over: never the email or the password.
+      expect(noteRefused.mock.calls.map((args) => args.map((arg) => arg && String(arg)))).toEqual([[String(user._id)], [undefined]]);
+    });
+
     it('should login a verified user successfully', async () => {
       // Create a verified user
       const user = new User({
