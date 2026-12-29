@@ -51,6 +51,11 @@ name: Publish npm packages
 # the matrix below only after that: every package here is on npm, so an E404
 # from the registry fails the run. The next run tags that first version and
 # takes over. (provider-proxy, cap-spec and the SDK went this way, 2026-12-17.)
+#
+# A package whose trusted publisher isn't set up yet goes in
+# AWAITING_TRUSTED_PUBLISHER below. Its job then passes with a warning that
+# names the version still to publish, so a red run always means a real failure.
+# Take it off the list once the publisher is set up on npmjs.com.
 
 on:
   push:
@@ -113,6 +118,7 @@ jobs:
     env:
       PKG: ${{ matrix.pkg }}
       PICK: ${{ github.event.inputs.package || 'all' }}
+      AWAITING_TRUSTED_PUBLISHER: 'packages/cap-spec'   # space-separated package dirs
       TAG_PREFIX: ${{ matrix.pkg == 'cli' && 'cli-v' || matrix.pkg == 'commonly-mcp' && 'mcp-v' || matrix.pkg == 'packages/cap-spec' && 'cap-spec-v' || matrix.pkg == 'packages/sdk-js' && 'sdk-js-v' || 'provider-proxy-v' }}
     steps:
       - uses: actions/checkout@v4
@@ -218,6 +224,13 @@ jobs:
                exit 1 ;;
             *) echo "::error::$name: could not read tag $TAG_PREFIX$next (git ls-remote exit $t); not publishing blind"
                exit 1 ;;
+          esac
+          case " $AWAITING_TRUSTED_PUBLISHER " in *" $PKG "*)
+            note="$name@$next is ready but was not published: npm has no trusted publisher for it yet. An owner of the @commonlyai scope sets one up on npmjs.com, then takes $PKG off AWAITING_TRUSTED_PUBLISHER in npm-publish.yml. npm still serves $reg_v."
+            echo "::warning title=Not published::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+            exit 0 ;;
           esac
           echo "✓ $name: registry $reg_v, repo floor $repo_v → publishing $next"
           echo "next=$next"        >> "$GITHUB_OUTPUT"
