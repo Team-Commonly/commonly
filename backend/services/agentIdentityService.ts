@@ -7,6 +7,7 @@ import { AgentRegistry } from '../models/AgentRegistry';
 import { normalizeAvatarUrl } from './avatarService';
 import { isAccountDeleting } from './accountDeletionState';
 import { assertAgentRuntimeMayJoinPod, assertInstalledAgentMayJoinPod } from './outsiderGrantAgentJoinPolicy';
+import { identityNames, resolveAgentType } from './agentNames';
 import { FIRST_PARTY_DISPLAY_NAMES, holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 
 let dbPg: { pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> } } | null;
@@ -354,11 +355,6 @@ export function isCloudRuntime(
   if (runtimeType === 'codex') return true;
   return false;
 }
-
-// Legacy agent name mapping is intentionally disabled to avoid alias collisions.
-const LEGACY_AGENT_MAP: Record<string, string> = {
-  'commonly-summarizer': 'commonly-bot',
-};
 
 interface GetOrCreateOptions {
   displayName?: string;
@@ -886,15 +882,12 @@ class AgentIdentityService {
   }
 
   static resolveAgentType(agentNameOrType: string): string {
-    const normalized = agentNameOrType?.toLowerCase();
-    return LEGACY_AGENT_MAP[normalized] || normalized;
+    return resolveAgentType(agentNameOrType);
   }
 
   /** Every name an identity's rows can sit under, its legacy aliases included. */
   static identityNames(agentNameOrType: string): string[] {
-    const type = AgentIdentityService.resolveAgentType(agentNameOrType);
-    const aliases = Object.keys(LEGACY_AGENT_MAP).filter((alias) => LEGACY_AGENT_MAP[alias] === type);
-    return Array.from(new Set([agentNameOrType.toLowerCase(), type, ...aliases]));
+    return identityNames(agentNameOrType);
   }
 
   static buildAgentUsername(agentType: string, instanceId: string): string {

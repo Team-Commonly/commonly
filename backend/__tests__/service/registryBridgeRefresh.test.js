@@ -213,6 +213,8 @@ describe('refreshBridgeRow and the sweep refresh', () => {
     const others = await unmarked();
     await publish(MARKED).expect(200);
     await publish(LISTING).expect(200);
+    // An official entry's name is reserved, so an admin publishes it.
+    await User.updateOne({ _id: alice._id }, { $set: { role: 'admin' } });
     await publish(NATIVE).expect(200);
 
     const after = await raw(MARKED);

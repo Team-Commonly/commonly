@@ -170,7 +170,9 @@ describe('POST /connect/hosted-mcp/:entryId/operator-key', () => {
     expect(res.body).toEqual({
       integrationId: ROW_ID, status: 'connected', scopeCheck: 'self_report', toolCount: 1,
     });
-    expect(AgentInstallation.find).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'openclaw', instanceId: 'latch' }));
+    expect(AgentInstallation.find).toHaveBeenCalledWith(expect.objectContaining({
+      $or: [{ agentName: 'openclaw', instanceId: 'latch' }],
+    }));
   });
 
   test('a caller with no installation of the agent is refused 403 before any probe or write', async () => {

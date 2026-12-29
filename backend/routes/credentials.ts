@@ -12,6 +12,7 @@ import { createHash } from 'crypto';
 import AgentCredential from '../models/AgentCredential';
 import Machine from '../models/Machine';
 import { AgentInstallation } from '../models/AgentRegistry';
+import { isPlatformAgent, platformAgentNames } from '../services/agentNames';
 import { ownsRuntimeIdentity, standingInstaller } from '../services/runtimeIdentityOwnership';
 import { revokeRuntimeTokenEverywhere } from './registry/tokens';
 
@@ -42,6 +43,11 @@ const credentialRateLimit = rateLimit({
   },
 });
 
+/** The platform's own agents: only an instance admin sees or ends a key of theirs, whoever a record names. */
+const platformAgentIds = async (): Promise<unknown[]> => User.distinct('_id', {
+  isBot: true, 'botMetadata.agentName': { $in: platformAgentNames() },
+});
+
 type AuthReq = express.Request & { user?: { id?: string } };
 
 router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Response) => {
@@ -49,9 +55,12 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
     const agentName = String(req.query.agentName || '').trim().toLowerCase();
     const instanceId = String(req.query.instanceId || '').trim();
     let filter: Record<string, unknown> = { ownerUserId: req.user?.id };
+    const caller = await User.findById(req.user?.id).select('role').lean();
+    if (!agentName && !instanceId && caller?.role !== 'admin') {
+      filter.agentUserId = { $nin: await platformAgentIds() };
+    }
     if (agentName || instanceId) {
       if (!agentName || !instanceId) return res.status(400).json({ message: 'Agent name and instance id are required' });
-      const caller = await User.findById(req.user?.id).select('role').lean();
       if (caller?.role !== 'admin') {
         const ownership = await ownsRuntimeIdentity(req.user?.id, agentName, instanceId);
         if (!ownership.owned) return res.status(403).json({ message: 'Access denied' });
@@ -68,8 +77,9 @@ router.get('/', credentialRateLimit, auth, async (req: AuthReq, res: express.Res
       const installations = await AgentInstallation.find({ agentName, instanceId })
         .select('installedBy runtimeTokens').lean();
       // Past the check above a caller who isn't an admin owns the identity. An
-      // admin has no row of their own, and a DM's row names who opened it.
-      const ownerUserId = caller?.role === 'admin'
+      // admin has no row of their own, and a DM's row names who opened it. The
+      // platform's own agent belongs to no installer.
+      const ownerUserId = caller?.role === 'admin' && !isPlatformAgent(agentName)
         ? await standingInstaller(agentName, instanceId) || req.user?.id : req.user?.id;
       type EmbeddedToken = { tokenHash?: string; label?: string; createdAt?: Date; lastUsedAt?: Date };
       const embedded: EmbeddedToken[] = [...(agent.agentRuntimeTokens || []),
@@ -139,6 +149,10 @@ router.delete('/:id', credentialRateLimit, auth, async (req: AuthReq, res: expre
     }
     const isOwner = String(credential.ownerUserId) === String(req.user?.id);
     if (!agentName && !isOwner && caller?.role !== 'admin') {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+    if (caller?.role !== 'admin' && credential.agentUserId
+      && (await platformAgentIds()).some((agentId) => String(agentId) === String(credential.agentUserId))) {
       return res.status(403).json({ message: 'Access denied' });
     }
     // Revoke first, then collect descendant hashes. A daemon can mint a child

@@ -23,6 +23,7 @@ jest.mock('../../../models/AgentTemplate', () => ({}));
 
 jest.mock('../../../services/agentIdentityService', () => ({
   getAgentTypes: jest.fn(() => ({})),
+  getAgentTypeConfig: jest.fn(() => null),
 }));
 jest.mock('../../../services/agentEventService', () => ({}));
 jest.mock('../../../services/dmService', () => ({}));
