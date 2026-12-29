@@ -128,6 +128,14 @@
 .v2-feature--byo .v2-byo__phone { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .v2-feature--byo .v2-byo__line-new { margin: 8px 0 0; }
 .v2-feature--byo .v2-byo__stopped .v2-byo__line-new, .v2-feature--byo .v2-byo__listen-note .v2-byo__line-new { display: flex; width: fit-content; }
+/* F826: what the chosen computer lacks. A few lines and a command each, so the
+   dot sits by the first line, and a long install command wraps inside itself. */
+.v2-feature--byo .v2-byo__tool-stop { align-items: flex-start; }
+.v2-feature--byo .v2-byo__tool-stop::before { margin-top: 6px; }
+.v2-feature--byo .v2-byo__tool-stop > div { min-width: 0; }
+.v2-feature--byo .v2-byo__tool-stop p { margin: 0; }
+.v2-feature--byo .v2-byo__tool-stop p + p { margin-top: 6px; }
+.v2-feature--byo .v2-byo__tool-stop code { font-family: var(--v2-font-mono); font-size: 12px; overflow-wrap: anywhere; }
 .v2-feature--byo .v2-byo__submit:hover:not(:disabled) { background: var(--v2-ink-hover); border-color: var(--v2-ink-hover); }
 .v2-feature--byo .v2-byo__copy:hover { background: var(--v2-surface-hover); }
 .v2-feature--byo .v2-byo__copy--next { color: var(--v2-on-fill); background: linear-gradient(180deg, var(--v2-fill-a), var(--v2-fill-b)); border-color: var(--v2-fill-edge); }

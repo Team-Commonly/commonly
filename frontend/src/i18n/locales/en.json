@@ -2740,7 +2740,17 @@
       "waiting": "Waiting for the daemon on {{machine}} to pick it up…",
       "slow": "Still waiting — check that commonly daemon run is active on {{machine}}. The agent starts the moment it's back.",
       "openPod": "Open the pod",
-      "signedOut": "Running on {{machine}}, but {{harness}} isn’t signed in there, so it can’t answer yet. On {{machine}}, run {{command}} once and sign in. This page updates by itself."
+      "signedOut": "Running on {{machine}}, but {{harness}} isn’t signed in there, so it can’t answer yet. On {{machine}}, run {{command}} once and sign in. This page updates by itself.",
+      "toolStop": {
+        "neither": "{{machine}} has neither Claude Code nor Codex, and your agent runs on one of them. Install one there:",
+        "step": "{{tool}}: run <cmd>{{install}}</cmd>, then <cmd>{{signIn}}</cmd> to sign in.",
+        "missing": "{{tool}} isn’t installed on {{machine}}, and your agent runs on it. On that computer, run <cmd>{{install}}</cmd>, then <cmd>{{signIn}}</cmd> to sign in.",
+        "signedOut": "{{tool}} is installed on {{machine}} but not signed in, so your agent couldn’t answer yet. On that computer, run <cmd>{{signIn}}</cmd> and sign in.",
+        "rechecks": "This page checks again by itself.",
+        "rechecksInstall": "This page checks again by itself. If it’s already installed, put it on the PATH the daemon starts with.",
+        "ownKey": "Giving this agent its own API key instead?",
+        "addAnyway": "Add it anyway"
+      }
     },
     "quickTry": "Quick try: you’ll run a command in Terminal, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
     "quickTryWindows": "Quick try: you’ll run a command in PowerShell, and it stops when that window closes. For an agent that should keep running, add this computer once with the command below.",
@@ -2758,9 +2768,15 @@
     "addComputer": {
       "title": "Add a computer",
       "recommended": "Recommended for an agent that keeps running. Add this computer once. That sets up the daemon, a background service that starts when you log in, keeps your agents running after you close the window, and brings them back if they stop.",
+      "remove": "You can take that service out again with <cmd>{{command}}</cmd>.",
       "windowsNote": "On Windows there’s no sandbox. With <cmd>--unsandboxed</cmd> you agree to run the agents on this computer without one. Connectors don’t work there, and Claude Code can’t run commands. Codex can: in an invite-only pod it runs with your own access to files and commands. On your own login it answers only you. With an API key, anyone in that pod can direct it, people you invite later included.",
       "needs": "It needs Node 22 or newer (check with <cmd>node --version</cmd>), plus Claude Code or Codex installed and signed in, because your agent runs on it. The command installs the Commonly CLI in your home folder, then prints a sign-in link to open in your browser and approve (or press o in the terminal to open it).",
       "after": "Your computer appears in the list by its name, marked online.",
+      "moveOn": "When it connects, this page moves on by itself: you pick Claude Code or Codex, name the agent and start it.",
+      "singleCommand": "Connect one agent with a command instead",
+      "singleCommandNote": "It answers only while that window stays open.",
+      "arrived": "{{machine}} is connected. Now add an agent to it.",
+      "checking": "Checking for your computers…",
       "watching": "Waiting for your computer. This page updates on its own when setup finishes.",
       "quiet": "Nothing has arrived from that computer yet. If the line printed an error, <cmd>npx: command not found</cmd> means Node isn’t installed, and “needs Node 22 or newer” means yours is too old, so update it from nodejs.org. For anything else, ask us on Discord below.",
       "quietUpdate": "That computer hasn’t checked in with the new version yet. If the line printed an error, ask us on Discord below.",
