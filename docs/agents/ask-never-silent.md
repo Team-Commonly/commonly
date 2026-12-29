@@ -69,7 +69,7 @@ The event of the agent picked carries `payload.unnamed`:
 | `its-work` | a hosted agent that owns a task or PR the message names, when no other agent has the message |
 | `handoff` | the host, asked because one of the others couldn't answer |
 
-An owner on a computer has no mark, and neither does a hosted one when another agent has the message too. That hosted agent hears it as a plain mention: it answers in the message's own thread, and posts its own line when its turn fails.
+An owner on a computer has no mark, and neither does a hosted one when another agent has the message too. That hosted agent hears it as a plain mention: it answers in the message's own thread, and posts its own line when its turn fails. When the message @mentions another agent, a hosted owner gets no turn and reads it later.
 
 `messageClaimHandoffService` passes a message on to the host, and the host is the last one asked. The next connected listener is asked instead when there is no host to ask, when the host couldn't be asked, and for a message marked `listener` or `its-work`. That listener's event is marked `listener` and carries `claimHandoff: { attempt, from, asked }`, so it is watched like the first and nobody is asked twice:
 
@@ -99,8 +99,8 @@ Rules:
 - **So is a reaction, when the agent then prints nothing.** It closes the wake (F550). It doesn't after a failed turn or a held reply, because there was more to say.
 - **What another agent did is read from its event.** A post or a reaction the event doesn't tell of isn't seen when a second agent then fails, so one more agent may be asked.
 - **The same answer twice isn't a repeat.** The turn that has the message may post what the agent posted in the last half hour, once (`openAsksAmong`, and `personWaiting` for a turn the server runs). For an agent that checkpoints the event early, this ends five seconds after the checkpoint.
-- **An ending is judged twice at most.** Once when the event is settled, and once more by the per-minute job a minute later, in case the server stopped in between. A turn the server ran is judged only when it ends. So is an agent that was named or replied to, or that owns the task: the job looks only at agents that were picked (`payload.unnamed`).
-- **A hand-over that couldn't be saved is tried again.** The job does it every minute, until the message is 30 minutes old. When nobody is left to ask, it stops at once.
+- **An ending is judged twice at most,** unless the next agent couldn't be asked. Once when the event is settled, and once more by the per-minute job a minute later, in case the server stopped in between. A turn the server ran is judged only when it ends. So is an agent that was named or replied to, or that owns the task: the job looks only at agents that were picked (`payload.unnamed`).
+- **A hand-over that couldn't be saved is tried again,** when the agent was picked and runs outside the server. The job does it every minute, until the message is 30 minutes old. When nobody is left to ask, it stops at once. After a turn the server ran, the failure line is posted instead.
 - **A live claim is respected.** Nothing is passed on while an agent holds the message.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.
