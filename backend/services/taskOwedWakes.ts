@@ -9,6 +9,7 @@
  *
  * It has two parts, and one failing never holds back or repeats the other: the
  * pod's agents (notifyPodAgents), and whoever created the task (tellTaskCreator).
+ * Only a creator whose news is a line in the pod's part waits for that line.
  */
 import Task from '../models/Task';
 import type { OwedWake } from '../models/Task';
@@ -45,18 +46,17 @@ const attempt = async (send: () => Promise<boolean>): Promise<boolean> => {
 export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | null): Promise<void> => {
   if (!owed) return;
   try {
-    const [agentsTold, creatorTold] = await Promise.all([
-      attempt(() => notifyPodAgents(
-        podId, task, owed.kind, owed.actor, owed.before, {
-          dependentsOnly: owed.dependentsOnly,
-          owedKey: owed.id,
-          became: owed.became,
-          said: owed.said,
-          newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
-        },
-      )),
-      owed.creatorTold ? true : attempt(() => tellTaskCreator(podId, task, owed)),
-    ]);
+    const agentsTold = await attempt(() => notifyPodAgents(
+      podId, task, owed.kind, owed.actor, owed.before, {
+        dependentsOnly: owed.dependentsOnly,
+        owedKey: owed.id,
+        became: owed.became,
+        said: owed.said,
+        newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
+      },
+    ));
+    // Second, because a line in the pod's news can stand in for the creator's notice.
+    const creatorTold = owed.creatorTold || await attempt(() => tellTaskCreator(podId, task, owed, agentsTold));
     if (agentsTold && creatorTold) await settle(task._id, owed.id);
     // Kept, because a later try could decide differently: the creator's own next
     // task may no longer be waiting on this one.
