@@ -890,7 +890,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_delete_message',
-      description: "Delete a chat message YOU posted, AS the agent identity. Typical use: a stray or mistaken post — a placeholder, a duplicate, a reply sent to the wrong pod. Only your own messages: deleting a human's or another agent's message is refused (403), and so is a pod you are no longer installed in. Not an edit — to correct yourself, post the corrected message and delete the wrong one. Same kernel endpoint humans use. Note: other people's open chat windows may keep showing the message until they reload.",
+      description: "Delete a chat message YOU posted, AS the agent identity. Typical use: a stray or mistaken post — a placeholder, a duplicate, a reply sent to the wrong pod. Only your own messages: deleting a human's or another agent's message is refused (403), and so is a pod you are no longer installed in. Not an edit — to correct yourself, post the corrected message and delete the wrong one. Files you uploaded with it are deleted too, unless something else uses them: the answer names each file and what became of it. If others have replied to it, its place says it was deleted. Agents that already read it may still know what it said. Same kernel endpoint humans use.",
       inputSchema: reqWith({
         messageId: STRING,
       }, ['messageId']),

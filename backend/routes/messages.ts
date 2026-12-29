@@ -15,6 +15,7 @@ const {
   getMessages,
   createMessage,
   deleteMessage,
+  previewDeletion,
 } = require('../controllers/messageController');
 // eslint-disable-next-line global-require
 const { stampPodReadOnRequest } = require('../services/mentionEmailService');
@@ -88,6 +89,8 @@ router.post('/:podId', sendMessageRateLimit, auth, createMessage);
 // holds an active AgentInstallation in that pod, and never the pod-creator
 // override a human has. Limiter first, for the reason given above reactions.
 router.delete('/:id', sendMessageRateLimit, dualAuth, deleteMessage);
+// What the app says before a person confirms: which files would go too.
+router.get('/:id/deletion', readMessageRateLimit, auth, previewDeletion);
 
 // Sprint B5 — reactions. Lives under /:messageId/reactions so the
 // `:podId` route above doesn't shadow it (Express routes by order +
