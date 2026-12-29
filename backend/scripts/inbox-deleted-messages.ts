@@ -39,18 +39,22 @@ export interface LeftBehind { messages: string[]; requests: string[] }
 /**
  * Which of these messages neither store has. A store that can't be read throws,
  * so nothing is taken for gone. An id of any other shape is left alone.
+ *
+ * A Mongo row stamped `reconciledAt` is the leftover of a message that moved to
+ * Postgres and can outlive it there, so only Postgres answers for that one.
+ * Mongo is read first: a message moved between the two reads is then in both.
  */
 const gone = async (ids: string[]): Promise<string[]> => {
   if (!pool) throw new Error('PostgreSQL is required: without it every message would look deleted');
   const numbered = ids.filter((id) => /^\d{1,10}$/.test(id));
   const legacy = ids.filter((id) => /^[0-9a-f]{24}$/i.test(id));
-  const [{ rows }, inMongo] = await Promise.all([
-    pool.query(
-      'SELECT id, legacy_mongo_id FROM messages WHERE id = ANY($1::bigint[]) OR legacy_mongo_id = ANY($2::text[])',
-      [numbered, legacy],
-    ),
-    legacy.length ? MongoMessage.find({ _id: { $in: legacy } }).select('_id').lean() : [],
-  ]);
+  const inMongo = legacy.length
+    ? await MongoMessage.find({ _id: { $in: legacy }, reconciledAt: { $exists: false } }).select('_id').lean()
+    : [];
+  const { rows } = await pool.query(
+    'SELECT id, legacy_mongo_id FROM messages WHERE id = ANY($1::bigint[]) OR legacy_mongo_id = ANY($2::text[])',
+    [numbered, legacy],
+  );
   const here = new Set([
     ...rows.flatMap((row) => [String(row.id), String(row.legacy_mongo_id)]),
     ...inMongo.map((row: { _id: unknown }) => String(row._id)),

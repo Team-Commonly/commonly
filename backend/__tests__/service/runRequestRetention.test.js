@@ -442,6 +442,7 @@ describe('a held request, its card and its copy of the message', () => {
     const res = await resolveApproval({ approvalId: String(row._id), callerUserId: String(owner._id), decision: 'approved' });
     expect(res.status).toBe(409);
     expect(await openItems(row)).toBe(0);
+    expect(await AttentionItem.findOne({ 'source.id': String(row._id) }).lean()).not.toHaveProperty('detail');
   });
 
   test('a shorter window, when the disk is full, ends the requests whose cards it takes', async () => {

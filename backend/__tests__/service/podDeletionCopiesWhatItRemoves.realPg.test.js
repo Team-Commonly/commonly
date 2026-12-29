@@ -49,6 +49,7 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
   let deleteSoloPod;
   let soloPodSettle;
   let Pod;
+  let AttentionItem;
   const SETTLE_MS = 15 * 60 * 1000;
 
   beforeAll(async () => {
@@ -61,6 +62,7 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
     ({ deletePodCascade } = require('../../services/podDeletionService'));
     ({ deleteSoloPod, soloPodSettle } = require('../../services/soloPodService'));
     Pod = require('../../models/Pod');
+    AttentionItem = require('../../models/AttentionItem');
     /* eslint-enable global-require */
     soloPodSettle.ms = 0;
   });
@@ -147,6 +149,21 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
     jest.restoreAllMocks();
     writers.forEach((client) => client.release());
     writers = [];
+  });
+
+  test("inbox items about its messages are copied without the messages' words", async () => {
+    const { id, root } = await seed({ shared: true });
+    const legacyId = String(new mongoose.Types.ObjectId());
+    await pool.query('UPDATE messages SET legacy_mongo_id = $2 WHERE id = $1', [root, legacyId]);
+    await AttentionItem.create([String(root), legacyId].map((messageId) => ({
+      recipientUserId: PERSON, podId: id, podName: 'Doomed', kind: 'mention', title: 'Ben mentioned you', detail: 'a thread',
+      source: { type: 'message', id: messageId }, sourceCreatedAt: new Date(),
+    })));
+    const { copy, copiedRows } = recorder();
+
+    await deletePodCascade(id, { copy });
+
+    expect(copiedRows('AttentionItem').map((row) => row.detail)).toEqual(['This message was deleted.', 'This message was deleted.']);
   });
 
   // The Postgres session of each connection the delete takes, in order; the

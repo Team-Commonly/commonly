@@ -181,18 +181,24 @@ d('the words an inbox item copies from a message', () => {
     const leaveSome = async () => {
       const podId = await newPod();
       const [here, legacyId] = [await say(podId), hex()];
-      const moved = hex();
+      const inMongo = async (more = {}) => String((await MongoMessage.collection.insertOne({
+        podId: new mongoose.Types.ObjectId(podId), content: WORDS, ...more,
+      })).insertedId);
+      // Both moved to Postgres, which leaves a stamped row in Mongo. One was deleted there since.
+      const [moved, movedThenDeleted] = [await inMongo({ reconciledAt: ago(60) }), await inMongo({ reconciledAt: ago(60) })];
       await say(podId, { legacyId: moved });
-      const { insertedId } = await MongoMessage.collection.insertOne({ podId: new mongoose.Types.ObjectId(podId), content: WORDS });
+      const onlyInMongo = await inMongo();
       const [over, waiting] = [await request(podId, 'resolved'), await request(podId, 'flagged')];
       const toolCall = await ApprovalAction.create({
         podId, ownerUserId: hex(), agentName: 'nova', actionType: 'create_pod', status: 'resolved', summary: 'Open a pod', params: {},
       });
       return {
-        gone: [await item(podId, '99999'), await item(podId, '99999'), await item(podId, legacyId)],
+        gone: [
+          await item(podId, '99999'), await item(podId, '99999'), await item(podId, legacyId), await item(podId, movedThenDeleted),
+        ],
         over: await approvalItem(podId, over),
         kept: [
-          await item(podId, here), await item(podId, here, open), await item(podId, moved), await item(podId, String(insertedId)),
+          await item(podId, here), await item(podId, here, open), await item(podId, moved), await item(podId, onlyInMongo),
           await approvalItem(podId, waiting, open), await approvalItem(podId, toolCall),
           await item(podId, 'not-a-message-id'),
           await item(podId, '99999', { kind: 'handoff', source: { type: 'task', id: 'TASK-1:99999' } }),
@@ -204,9 +210,9 @@ d('the words an inbox item copies from a message', () => {
     it('counts them, and changes nothing', async () => {
       const { gone, over, kept } = await leaveSome();
       const found = await script([]);
-      expect(found.messages.sort()).toEqual(['99999', gone[2].source.id].sort());
+      expect(found.messages.sort()).toEqual(['99999', gone[2].source.id, gone[3].source.id].sort());
       expect(found.requests).toEqual([over.source.id]);
-      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/2 deleted messages \(3 items\), 1 finished requests$/));
+      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/3 deleted messages \(4 items\), 1 finished requests$/));
       await expect(script(['--all'])).rejects.toThrow('unknown argument');
       for (const row of [...gone, over, ...kept]) await expectKept(row);
     });
