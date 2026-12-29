@@ -97,7 +97,7 @@ export interface IApprovalAction extends Document {
    * run_request only: approving can't run it, so the card offers its owner this
    * ask instead (ownerAskService).
    */
-  ownerAskId?: string;
+  ownerAsk?: { id: string; ownerName: string };
   /**
    * tool_call only (F184): which of the seat's open-card slots in this pod the
    * row holds, 0..MAX_OPEN_TOOL_CALL_APPROVALS-1. Two partial unique indexes
@@ -224,7 +224,7 @@ const ApprovalActionSchema = new Schema<IApprovalAction>(
     // the required envelope fields before a tool_call row is created.
     toolCall: { type: Schema.Types.Mixed },
     heldEvent: { type: Schema.Types.Mixed },
-    ownerAskId: { type: String },
+    ownerAsk: { type: Schema.Types.Mixed },
     toolCallSlot: { type: Number },
     waitingRuns: {
       type: [{

@@ -667,7 +667,7 @@ describe('the card of an agent that asks first', () => {
     const ask = await theAsk();
     const approval = await ApprovalAction.findOne({}).lean();
     expect(ask).toMatchObject({ source_type: 'run_request', source_id: String(approval._id), asker_user_id: String(ben._id) });
-    expect((await card()).payload).toMatchObject({ status: 'flagged', ownerMustAsk: true, askId: String(ask.id) });
+    expect((await card()).payload).toMatchObject({ status: 'flagged', ownerMustAsk: true, askId: String(ask.id), ownerName: 'Ana' });
     // The card is its own notice.
     expect(await lines()).toHaveLength(0);
     expect(await AttentionItem.countDocuments({ 'source.type': 'owner_ask' })).toBe(0);
@@ -676,7 +676,7 @@ describe('the card of an agent that asks first', () => {
     expect(draft.request).toBe(`nova ${REQUEST}`);
     await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
     expect(await until(async () => (await card()).payload.status === 'moot')).toBe(true);
-    expect((await card()).payload).toMatchObject({ ownerMustAsk: true, askId: String(ask.id) });
+    expect((await card()).payload).toMatchObject({ ownerMustAsk: true, askId: String(ask.id), ownerName: 'Ana' });
     await request(app).post(`/api/approvals/${approval._id}/resolve`).set(as(ana)).send({ decision: 'approved' })
       .expect((res) => { if (res.status === 200) throw new Error('approved after it was asked'); });
     expect((await wakes()).map((row) => row.payload.userId)).toEqual([String(ana._id)]);

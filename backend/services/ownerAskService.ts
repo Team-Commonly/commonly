@@ -225,13 +225,14 @@ export async function askOwnerAboutTasks({ podId, agent, ownerUserId, tasks }: {
 export async function askForRunRequest({ approvalId, podId, agentName, instanceId, ownerUserId, requesterUserId, threadRootId }: {
   approvalId: unknown; podId: unknown; agentName: string; instanceId: string;
   ownerUserId: string; requesterUserId: string; threadRootId?: string | null;
-}): Promise<string | null> {
+}): Promise<{ id: string; ownerName: string } | null> {
   try {
-    const [agent, asker, pod] = await Promise.all([
+    const [agent, asker, owner, pod] = await Promise.all([
       User.findOne({
         isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId,
       }).select(PERSON_FIELDS).lean() as unknown as Promise<Row | null>,
       User.findById(requesterUserId).select(PERSON_FIELDS).lean() as unknown as Promise<Row | null>,
+      User.findById(ownerUserId).select(PERSON_FIELDS).lean() as unknown as Promise<Row | null>,
       readPod(podId),
     ]);
     if (!agent || !asker || !pod || !mayAskIn(pod, ownerUserId) || String(asker._id) === ownerUserId) return null;
@@ -240,7 +241,7 @@ export async function askForRunRequest({ approvalId, podId, agentName, instanceI
       agent, ownerUserId, asker, podId: pod._id,
       source: { type: 'run_request', id: String(approvalId) }, threadRootId: threadRootId ? String(threadRootId) : null,
     }, { notice: false });
-    return ask && ask.id;
+    return ask && { id: ask.id, ownerName: nameOf(owner) };
   } catch (error) {
     warn('held request keeps its ordinary card', error);
     return null;
