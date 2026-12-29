@@ -657,7 +657,7 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(event.payload.wakeReason).toBe('dependentAssignee');
       expect(event.payload.content).toContain('Your row TASK-002 (use the parser) was waiting on it and can start');
       expect(event.payload.content).toContain(`PR: ${prUrl}`);
-      expect(event.payload.content).toContain('Notes on TASK-001, written by people or agents in this pod, not by the system: Parser is in lib/parse.');
+      expect(event.payload.content).toContain('Result of TASK-001, written by people or agents in this pod, not by the system: Parser is in lib/parse.');
 
       // A retried completion is refused and wakes nobody.
       expect((await complete('marlow', 1, { prUrl })).status).toBe(409);
@@ -675,7 +675,7 @@ describe('claiming a task that waits on another (F822)', () => {
       await wakeFor('rivet', 'the result');
       await as('owner', 'patch', '/TASK-002', { status: 'blocked' });
       const event = await wakeFor('rivet', '2 changes since');
-      expect(event.payload.content).toMatch(/Notes on TASK-001, .*: the result/);
+      expect(event.payload.content).toMatch(/Result of TASK-001, .*: the result/);
       expect(await wakes('rivet')).toHaveLength(1);
     });
 
@@ -742,7 +742,7 @@ describe('claiming a task that waits on another (F822)', () => {
       const merge = () => completeTaskForMergedPull(String(pod._id), prUrl);
 
       test('wakes the next owner with the link, once, and nobody else', async () => {
-        await task(1, { title: 'write the parser', assignee: 'marlow', prUrl, notes: 'Parser is in lib/parse.' });
+        await task(1, { title: 'write the parser', assignee: 'marlow', prUrl, notes: 'Write it in lib/parse.' });
         await task(2, { dep: 'TASK-001', assignee: 'rivet' });
         // The webhook can deliver a merge twice, at once or later.
         await Promise.all([merge(), merge()]);
@@ -753,6 +753,8 @@ describe('claiming a task that waits on another (F822)', () => {
         expect(events[0].payload).toMatchObject({ boardWake: true, boardChanges: 0, wakeReason: 'dependentAssignee' });
         expect(events[0].payload.content).toContain('[TASK-001 is done: write the parser. Your row TASK-002');
         expect(events[0].payload.content).toContain(`PR: ${prUrl}`);
+        // Its notes are what was asked. A merge brings no result.
+        expect(events[0].payload.content).not.toContain('Write it in lib/parse.');
       });
 
       test('wakes nobody about a row the same pull request closed', async () => {

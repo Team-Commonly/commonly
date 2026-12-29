@@ -727,18 +727,12 @@ describe('an edit to a task', () => {
     expect(JSON.stringify([list.body, await read(admin, task)])).not.toMatch(/red button|replaced/);
   });
 
-  it('keeps the notes a finish really replaced, when they changed as it was sent', async () => {
+  it('leaves the notes alone when the agent finishes, and keeps what it said as the result', async () => {
     const task = await withNotes();
     await claim(task);
-    const write = Task.findOneAndUpdate.bind(Task);
-    const spy = jest.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce((...args) => ({
-      then: (ok, fail) => Task.collection.updateOne({ taskId: task.taskId }, { $set: { notes: 'Use the green one.' } })
-        .then(() => write(...args)).then(ok, fail),
-    }));
     await request(app).post(`${board()}/${task.taskId}/complete`).set(asSeat(novaToken)).send({ notes: 'Done.' }).expect(200);
-    spy.mockRestore();
-    expect((await history(task)).filter((entry) => entry.replaced).map((entry) => entry.replaced.notes))
-      .toEqual(['Use the green one.']);
+    expect(await stored(task)).toMatchObject({ notes: 'Use the red button.', result: 'Done.' });
+    expect((await history(task)).filter((entry) => entry.replaced)).toEqual([]);
   });
 
   it('still says the edit was saved when the old words cannot be read back', async () => {
