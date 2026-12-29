@@ -1665,7 +1665,8 @@ export async function dispatchTool(
             const titles = Object.values(SCOUT_OFFER_COPY).map((entry) => entry.firstTask);
             if (!await Task.exists({ podId: ctx.podId, title: { $in: titles }, status: { $ne: 'done' } })) {
               const taskNum = (await Task.countDocuments({ podId: ctx.podId })) + 1;
-              const created = await Task.create({
+              const { createTask } = require('./taskWriteService');
+              const created = await createTask({
                 podId: ctx.podId,
                 taskNum,
                 taskId: `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`,
@@ -1821,7 +1822,8 @@ export async function dispatchTool(
         const existing = await Task.countDocuments({ podId: ctx.podId });
         const taskNum = existing + 1;
         const taskId = `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`;
-        const created = await Task.create({
+        const { createTask } = require('./taskWriteService');
+        const created = await createTask({
           podId: ctx.podId,
           taskNum,
           taskId,

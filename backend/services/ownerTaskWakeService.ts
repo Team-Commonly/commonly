@@ -29,6 +29,7 @@ import {
   AUTHORSHIP_FIELDS, claimHolder, dependencySetBySeat, ownerNotes, ownerWroteTask, type OwnedSeat,
 } from './taskAuthorship';
 import { rowKey, unfinishedDependencies } from './taskDependencyService';
+import { stampTasks } from './taskWriteService';
 
 type Row = Record<string, any>;
 export interface SeatRef { agentName: string; instanceId: string; podId: string }
@@ -311,7 +312,8 @@ export async function noteTaskWakeAnswer(
       Pod.findById(event.podId as never).select('publicRead communityListed').lean() as Promise<Row | null>,
     ]);
     const open = !pod || pod.publicRead || pod.communityListed;
-    await Task.updateMany({ _id: { $in: notOwners.map((row) => row._id) } }, {
+    // Not a change to the task: it wakes nobody and offers it to nobody again.
+    await stampTasks({ _id: { $in: notOwners.map((row) => row._id) } }, {
       $set: {
         ownerOnlyAgent: {
           agentUserId: seat.agentUserId,
@@ -320,8 +322,7 @@ export async function noteTaskWakeAnswer(
           ownerName: open ? null : owner?.displayName || owner?.username || null,
         },
       },
-      // Not a change to the task: it wakes nobody and offers it to nobody again.
-    }, { timestamps: false });
+    });
   } catch (error) {
     console.warn('[owner-task] refusal not shown on the board:', (error as Error).message);
   }
