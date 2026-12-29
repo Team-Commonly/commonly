@@ -4,7 +4,8 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
-import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
+import { isAlreadyTold } from './owedWakeOnce';
+import { ownerKeyOf, wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
 import type { OwedWakeBecame, OwedWakeBefore } from '../models/Task';
 /**
@@ -92,12 +93,6 @@ const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => cla
     console.warn('[task-event] holder lookup failed:', err.message);
     return undefined;
   });
-
-// One event per agent for each owed wake (the `owed_wake_once` index).
-const isAlreadyTold = (err: unknown): boolean => {
-  const duplicate = err as { code?: number; message?: string };
-  return duplicate.code === 11000 && Boolean(duplicate.message?.includes('owed_wake_once'));
-};
 
 function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
   if (!holderKey) return false;
@@ -519,13 +514,21 @@ export async function notifyPodAgents(
     );
     // Asked before anything is built for an agent: building a hosted agent's event
     // uses up the note about access it lost, even when the event is refused after.
-    const told = new Set(owedKey ? (await AgentEvent.find(
-      { owedKeys: { $type: 'string', $eq: owedKey }, podId: normalizedPodId },
-    ).select('agentName instanceId').lean()).map(seatKey) : []);
+    //
+    // A wake has two halves: the board's news, and the owner's own tasks in a wake
+    // apart (ownerTaskWakeService). An event holds the key of each half it settles,
+    // so a later try sends an agent only the half it's missing.
+    const bothHalves = owedKey ? [owedKey, ownerKeyOf(owedKey)] : [];
+    const earlier: Array<Record<string, any>> = owedKey ? await AgentEvent.find(
+      { owedKeys: { $type: 'string', $in: bothHalves }, podId: normalizedPodId },
+    ).select('agentName instanceId payload.ownerTaskIds +owedKeys').lean() : [];
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
       const installKey = seatKey(install);
       if (actorKey && installKey === actorKey) return null;
-      if (told.has(installKey)) return true;
+      const had = earlier.filter((event) => seatKey(event) === installKey);
+      const hadBoard = had.some((event) => event.owedKeys.includes(owedKey));
+      const hadOwners = had.find((event) => event.owedKeys.includes(bothHalves[1]));
+      if (hadBoard && hadOwners) return true;
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
       const reopened = seatHoldsClaim(install, settler) ? [reopenedLine] : [];
@@ -544,20 +547,32 @@ export async function notifyPodAgents(
       if (dependentsOnly && !wakeReason) return null;
       let ready = dependentRows
         .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]));
+      let settles = bothHalves;
+      let done: true | undefined = true;
       if (wakeReason) {
         // An owner's own task goes to their agent in a wake of its own.
         const addressed = OWNED_ROW_WAKE_REASONS.has(wakeReason);
         try {
           const rest = await wakeForOwnerChange(
             { agentName: String(agentName), instanceId: String(instanceId), podId: normalizedPodId },
-            { changed: addressed ? task : null, actor, unblocked: ready },
+            {
+              changed: addressed ? task : null,
+              actor,
+              unblocked: ready,
+              otherNews: !addressed && !wakeReason.startsWith('dependent'),
+              owedKey,
+              carried: hadOwners && (hadOwners.payload?.ownerTaskIds || []).map(String),
+            },
           );
-          const nothingElse = !rest.unblocked.length && (addressed ? !rest.changed : wakeReason.startsWith('dependent'));
-          if (nothingElse) return true;
+          if (rest.failed) done = undefined;
+          if (rest.nothingElse || hadBoard) return done;
           ready = rest.unblocked;
+          if (rest.asked || rest.failed) settles = bothHalves.slice(0, 1);
         } catch (err) {
-          // The ordinary wake below still tells the seat.
           console.warn(`[task-event] owner's wake failed for ${agentName}:`, (err as Error).message);
+          // An owed wake is sent again. Sending all of it in the ordinary wake now
+          // would hide that, or tell the seat twice.
+          if (owedKey) return undefined;
         }
       }
       const unblocked: UnblockedRow[] = ready
@@ -578,7 +593,7 @@ export async function notifyPodAgents(
           if (ownersUnread && !install.digestOnlyWatcher) return undefined;
           await AgentEventService.enqueue({
             agentName, instanceId, podId: normalizedPodId, type: 'message.posted',
-            deliveryMode: 'digest', owedKey,
+            deliveryMode: 'digest', owedKeys: settles,
             payload: {
               podId: normalizedPodId, boardDigest: true, taskId, taskKind: kind,
               content: `${taskId} ${kind}: ${title}`,
@@ -647,7 +662,7 @@ export async function notifyPodAgents(
             agentName, instanceId, podId: normalizedPodId, status: 'pending', 'payload.boardWake': true,
           }).select('payload +owedKeys').lean();
           if (!waiting) break;
-          if (owedKey && waiting.owedKeys?.includes(owedKey)) return true;
+          if (owedKey && waiting.owedKeys?.includes(owedKey)) return done;
           const { payload = {} } = waiting;
           const news = {
             reopened: [...(payload.reopened || []), ...reopened].slice(-MAX_REOPENED_ROWS),
@@ -667,10 +682,10 @@ export async function notifyPodAgents(
                 ...(reopened.length ? { 'payload.reopened': news.reopened } : {}),
                 ...(unblocked.length ? { 'payload.unblocked': news.unblocked } : {}),
               },
-              ...(owedKey ? { $push: { owedKeys: owedKey } } : {}),
+              ...(settles.length ? { $push: { owedKeys: { $each: settles } } } : {}),
             },
           );
-          if (joined.matchedCount) return true;
+          if (joined.matchedCount) return done;
         }
 
         await AgentEventService.enqueue({
@@ -678,7 +693,7 @@ export async function notifyPodAgents(
           instanceId,
           podId: normalizedPodId,
           type: eventType,
-          owedKey,
+          owedKeys: settles,
           payload: {
             content: buildContent(0, assignedRows, openingLines(reopened, unblocked)),
             // No messageId; ownership itself is the address.
@@ -694,10 +709,10 @@ export async function notifyPodAgents(
             dmKind,
           },
         });
-        return true;
+        return done;
       } catch (err) {
         // Told already, by an earlier send of the same wake.
-        if (owedKey && isAlreadyTold(err)) return true;
+        if (owedKey && isAlreadyTold(err)) return done;
         console.warn(`[task-event] enqueue failed for ${agentName}:`, (err as Error).message);
         return undefined;
       }
