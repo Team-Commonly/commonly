@@ -5,7 +5,8 @@
  *   noRetry           it tries a message or a task once, not three times
  *   namesAll          a notice to an owner names all of their agents that keep failing
  *   fromSchedule      a wait counts from the last scheduled run, not from the last failure
- *   checks            in an outage it tries the service itself, and starts no agent for that
+ *   checks            in an outage it tries the service itself, and starts no agent for that;
+ *                     with 'often', in every pass and not once an hour
  *   together          after an outage its agents are all due at once, in the same quarter of an hour
  *   waitsForNext      after an outage it tells an owner only if the agent fails again
  *   slow              it looks whom to tell only now and then
@@ -47,15 +48,17 @@ function createFailingReference({
     one.told = true;
     say({ to: 'admins', cause, service: agent.service, says: 'failing' });
   };
-  const itWorks = (service) => {
+  const itWorks = (service, byCheck = false) => {
     for (const one of outages.values()) {
       if (one.service !== service) continue;
-      if (one.told && broken !== 'overNever') say({ to: 'admins', cause: one.cause, service: one.service, says: 'working' });
+      if (!byCheck && one.told && broken !== 'overNever') say({ to: 'admins', cause: one.cause, service: one.service, says: 'working' });
       if (one.since !== null) {
         const theirs = [...agents.values()].filter((each) => each.row && each.cause === one.cause && each.service === service);
         // Back to their schedule, one after another.
         for (const [n, each] of theirs.entries()) Object.assign(each, { after: true, ...(broken === 'staysSlow' ? {} : { until: Math.min(each.until, now + (together ? 0 : (n % 4) * 15 * MINUTE)) }) });
       }
+      // The runs may still fail. Then it is the same outage.
+      if (byCheck && one.since !== null) continue;
       if (broken !== 'timeoutsAddUp' || one.since !== null) one.recent.clear();
       Object.assign(one, { since: null, told: false });
     }
@@ -134,7 +137,9 @@ function createFailingReference({
   /** In an outage the service is tried once an hour, so that somebody notices when it works again. */
   const retry = async () => {
     for (const { service, cause, since } of [...outages.values()]) {
-      if (since === null || outageOf(cause, service).since === null || now - tried.get(service) < LIMITS.retryMs) continue;
+      if (since === null || outageOf(cause, service).since === null || now - tried.get(service) < (checks === 'often' ? 1 : LIMITS.retryMs)) continue;
+      // Its own page says "fine" whatever happens to the runs.
+      if (broken === 'healthPage') { itWorks(service); continue; }
       const waiting = [...agents.values()].filter((one) => one.everyMs && one.row && one.cause === cause && one.service === service);
       for (const agent of broken === 'allRetry' ? waiting : waiting.slice(0, checks ? 0 : 1)) {
         agent.next = now + agent.everyMs;
@@ -143,7 +148,7 @@ function createFailingReference({
       if (tried.get(service) === now) continue;
       const { ok } = await check(service);
       tried.set(service, now);
-      if (ok) itWorks(service);
+      if (ok) itWorks(service, broken !== 'trustsCheck');
     }
   };
   const skipping = skips || ['skipsAfterFailure', 'skipFails'].includes(broken);

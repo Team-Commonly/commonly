@@ -24,7 +24,10 @@
  * of this agent's own that it is told have failed. The answer is { ok: true },
  * { ok: false, cause }, or { silent: true }: a program on somebody's own computer
  * that never reports back. `check(service)` is a cheap try of the server's own, which
- * wakes nobody. It answers { ok: true } or { ok: false, cause }.
+ * wakes nobody. It stands for one that goes the same way a run does, with the same key
+ * and model, and gets a real answer: { ok: true } or { ok: false, cause }. It can work
+ * while runs still fail. A check that goes another way, such as a health page, isn't
+ * reported here, and counts for nothing.
  *
  * limits: failures (in a row), waitsMs (a list; the last one stays), outage ({ agents,
  * ms }: so many agents, with one cause, in this time), outageLastsMs (until the owners
@@ -61,6 +64,8 @@ function makeFailingPlan({ seed, hours = 96 }) {
   const down = random.chance(0.75);
   const hit = agents.filter((one) => one.service === 'm1').map((one) => one.id);
   trouble.unshift({ agents: hit, cause: down ? 'down' : 'own-key', ...(down ? { service: 'm1' } : {}), from, to: from + (random.chance(0.5) ? 4 + random.int(60) : 110 + random.int(60)) });
+  // A check may get a good answer while every run still fails.
+  if (down && createRandom(seed + 7919).chance(0.4)) trouble[0].checksWork = true;
   const steps = Array.from({ length: turns }, () => ({
     writes: Array.from({ length: random.chance(0.12) ? 1 + random.int(2) : 0 }, () => {
       const to = random.int(size);
@@ -86,7 +91,7 @@ async function runFailingPlan(plan, server) {
     return !quiet() && plan.steps[turn].slips.includes(id) ? { ok: false, cause: 'timeout' } : { ok: true };
   };
   const check = async (service) => {
-    const why = plan.trouble.find((one) => !quiet() && one.service === service && one.from <= turn && turn < one.to);
+    const why = plan.trouble.find((one) => !quiet() && one.service === service && !one.checksWork && one.from <= turn && turn < one.to);
     const result = why ? { ok: false, cause: why.cause } : { ok: true };
     note({ op: 'check', service, result });
     return result;

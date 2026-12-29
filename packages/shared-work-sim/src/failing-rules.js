@@ -4,7 +4,7 @@ const { TURN } = require('./failing');
 const FAILING_RULES = {
   F1: 'After too many failures in a row the server waits longer before a scheduled run, and it keeps trying. After an outage it goes back to the usual schedule.',
   F2: 'The owner is told once that an agent keeps failing, and once that it works again.',
-  F3: 'An outage goes to the admins, once when it starts and once when it is over, and to the owners only when it lasts. The server keeps trying the service, so that it finds out.',
+  F3: 'An outage goes to the admins, once when it starts and once when it is over, and to the owners only when it lasts. The server keeps trying the service, so that it finds out. Only a run that worked ends it.',
   F4: "A person's message is always tried, and the person is told in one line if it fails.",
   F5: 'An agent whose message or task failed is told once, in its next turn, and is never woken for it. The task gets one line.',
 };
@@ -21,7 +21,7 @@ function checkFailing(history, { agents }, limits) {
   const outages = new Map();
   const outageOf = (cause, service) => {
     const key = `${cause} ${service}`;
-    if (!outages.has(key)) outages.set(key, { cause, service, recent: [], since: null, told: false, over: null, triedIn: null });
+    if (!outages.has(key)) outages.set(key, { cause, service, recent: [], since: null, told: false, over: null, triedIn: null, eased: false, again: 0 });
     return outages.get(key);
   };
   const tried = new Map(); // service -> when it was last tried, by a run or by a check
@@ -47,16 +47,21 @@ function checkFailing(history, { agents }, limits) {
         if (one.over !== null) may.over.add(one);
       }
     };
-    /** Something went through this service without an error: whatever was wrong with it is over. */
-    const itWorks = (service) => {
+    /**
+     * A run or a check went through this service without an error. Either way its agents
+     * go back to their schedule. Only a run says that the outage is over: a check may
+     * work while runs still fail.
+     */
+    const itWorks = (service, byCheck) => {
       for (const one of outages.values()) {
         if (one.service !== service) continue;
         if (one.since !== null) {
           for (const other of state.values()) if (outageAt(other) === one) other.mended = now.time;
+          if (byCheck) { one.eased = true; continue; }
           may.over.add(one);
           if (one.told) one.over = now.time;
         }
-        Object.assign(one, { recent: [], since: null, told: false });
+        Object.assign(one, { recent: [], since: null, told: false, eased: false });
       }
     };
     look();
@@ -66,7 +71,7 @@ function checkFailing(history, { agents }, limits) {
       if (event.op === 'write') state.get(event.to).newsAt ??= now.time;
       if (event.op === 'check') {
         tried.set(event.service, now.time);
-        if (event.result.ok) itWorks(event.service);
+        if (event.result.ok) itWorks(event.service, true);
         look();
       }
       if (event.op !== 'run') continue;
@@ -95,12 +100,13 @@ function checkFailing(history, { agents }, limits) {
       if (result.ok) {
         if (agent.told) agent.back = now.time;
         Object.assign(agent, { row: 0, cause: null, told: false, owedSince: null, newsAt: null, mended: null, keepsAt: null });
-        itWorks(agent.service);
+        itWorks(agent.service, false);
       } else {
         Object.assign(agent, { row: agent.row + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null });
         const one = outageOf(result.cause, agent.service);
         one.recent = [...one.recent.filter((other) => other.id !== agent.id && now.time - other.time <= outage.ms), { id: agent.id, time: now.time }];
         if (!result.cause.startsWith('own') && one.recent.length >= outage.agents) one.since ??= now.time;
+        if (one.eased) Object.assign(one, { eased: false, again: now.time });
         if (agent.row >= failures) agent.keepsAt ??= now.time;
         // A run that failed outside an outage is what the owner has to hear of.
         if (agent.row >= failures && !agent.told && one.since === null) agent.owedSince ??= now.time;
@@ -140,7 +146,7 @@ function checkFailing(history, { agents }, limits) {
           else if (one.told) fail('F3', event, `the admins were told again of the same outage (${one.cause})`);
           if (one.since !== null) one.told = true;
         } else {
-          if (!may.over.has(one) && one.since !== null) fail('F3', event, `the admins were told that the outage (${one.cause}) is over, and it isn't`);
+          if (!may.over.has(one) && one.since !== null) fail('F3', event, `the admins were told that the outage (${one.cause}) is over, and no run has worked`);
           one.over = null;
         }
       } else {
@@ -155,7 +161,7 @@ function checkFailing(history, { agents }, limits) {
       const down = at && at.since !== null;
       // An outage began before the owner was told: now it's for the admins.
       if (down) agent.owedSince = null;
-      if (late(agent.owedSince) || (down && !agent.told && agent.row >= failures && late(Math.max(at.since + outageLastsMs, agent.keepsAt)))) {
+      if (late(agent.owedSince) || (down && !at.eased && !agent.told && agent.row >= failures && late(Math.max(at.since + outageLastsMs, agent.keepsAt, at.again)))) {
         fail(agent.owedSince !== null ? 'F2' : 'F3', now, `${agent.id} failed ${agent.row} times in a row, and ${agent.owner} was never told`);
         Object.assign(agent, { told: true, owedSince: null });
       }
@@ -169,12 +175,18 @@ function checkFailing(history, { agents }, limits) {
       // Its outage is over, so what it waited for is gone.
       const due = Math.min(since + slowed, agent.mended === null ? Infinity : Math.max(agent.mended, since) + backMs);
       if (now.time > due + agent.everyMs + soonMs) {
-        fail('F1', now, `${agent.id} has a schedule and got no run for ${minutes(now.time - since)}, after ${agent.row} failure(s) in a row${agent.mended === null ? '' : `, although the outage is over since ${minutes(now.time - agent.mended)}`}`);
+        fail('F1', now, `${agent.id} has a schedule and got no run for ${minutes(now.time - since)}, after ${agent.row} failure(s) in a row${agent.mended === null ? '' : `, although its model service works again since ${minutes(now.time - agent.mended)}`}`);
         agent.lastTry = now.time;
       }
     }
     for (const one of outages.values()) {
-      if (!one.told && late(one.since)) {
+      if (late(one.over)) {
+        fail('F3', now, `the outage (${one.cause}) is over, and the admins were never told`);
+        one.over = null;
+      }
+      // After a check that worked, nothing more is owed until a run fails or works.
+      if (one.eased) continue;
+      if (!one.told && one.since !== null && late(Math.max(one.since, one.again))) {
         fail('F3', now, `there was an outage (${one.cause}), and the admins were never told`);
         one.told = true;
       }
@@ -182,10 +194,6 @@ function checkFailing(history, { agents }, limits) {
       if (one.since !== null && now.time - last > retryMs + soonMs) {
         fail('F3', now, `in the outage (${one.cause}) nothing tried ${one.service} again for ${minutes(now.time - last)}, so nobody would notice that it is over`);
         tried.set(one.service, now.time);
-      }
-      if (late(one.over)) {
-        fail('F3', now, `the outage (${one.cause}) is over, and the admins were never told`);
-        one.over = null;
       }
     }
   }
