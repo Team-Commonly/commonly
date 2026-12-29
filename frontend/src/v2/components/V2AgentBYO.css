@@ -124,6 +124,10 @@
 .v2-feature--byo .v2-byo__mode:focus-visible, .v2-feature--byo .v2-byo__os .v2-byo__link:focus-visible { box-shadow: var(--v2-focus-ring); }
 /* hover and select focus: states the frame doesn't draw, kept from the old page in its tokens */
 .v2-feature--byo .v2-byo__mode:not([aria-pressed="true"]):hover, .v2-feature--byo .v2-byo__os .v2-byo__link:not([aria-pressed="true"]):not(:disabled):hover, .v2-feature--byo .v2-byo__secondary:hover { background: var(--v2-surface-hover); }
+/* F847: a phone has no terminal, and a line that ran out has one action. */
+.v2-feature--byo .v2-byo__phone { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.v2-feature--byo .v2-byo__line-new { margin: 8px 0 0; }
+.v2-feature--byo .v2-byo__stopped .v2-byo__line-new, .v2-feature--byo .v2-byo__listen-note .v2-byo__line-new { display: flex; width: fit-content; }
 .v2-feature--byo .v2-byo__submit:hover:not(:disabled) { background: var(--v2-ink-hover); border-color: var(--v2-ink-hover); }
 .v2-feature--byo .v2-byo__copy:hover { background: var(--v2-surface-hover); }
 .v2-feature--byo .v2-byo__copy--next { color: var(--v2-on-fill); background: linear-gradient(180deg, var(--v2-fill-a), var(--v2-fill-b)); border-color: var(--v2-fill-edge); }
@@ -456,9 +460,9 @@
 }
 /* Codex on Windows: the routes that work, as a short list under its note.
    F773: the needs list above "Get my connect command" takes the same shape. */
-.v2-feature--byo .v2-byo__codex-ways p, .v2-feature--byo .v2-byo__prereqs p { margin: 0 0 4px; }
-.v2-feature--byo .v2-byo__codex-ways ul, .v2-feature--byo .v2-byo__prereqs ul { margin: 0; padding-left: 18px; }
-.v2-feature--byo .v2-byo__codex-ways li + li, .v2-feature--byo .v2-byo__prereqs li + li { margin-top: 4px; }
+.v2-feature--byo .v2-byo__codex-ways p, .v2-feature--byo .v2-byo__prereqs p, .v2-feature--byo .v2-byo__fixes p { margin: 0 0 4px; }
+.v2-feature--byo .v2-byo__codex-ways ul, .v2-feature--byo .v2-byo__prereqs ul, .v2-feature--byo .v2-byo__fixes ul { margin: 0; padding-left: 18px; }
+.v2-feature--byo .v2-byo__codex-ways li + li, .v2-feature--byo .v2-byo__prereqs li + li, .v2-feature--byo .v2-byo__fixes li + li { margin-top: 4px; }
 .v2-byo__prereqs code { font-family: var(--v2-font-mono); font-size: 12px; white-space: nowrap; }
 /* Commands named inside the Windows notes: a flag never splits at its hyphens. */
 .v2-byo__listen-note code, .v2-byo__add-computer > .v2-byo__hint code { font-family: var(--v2-font-mono); font-size: 12px; white-space: nowrap; }

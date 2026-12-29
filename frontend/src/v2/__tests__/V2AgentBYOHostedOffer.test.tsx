@@ -84,14 +84,24 @@ test('30s offer starts a distinct hosted identity in the same pod', async () => 
   expect(axios.post).toHaveBeenCalledWith('/api/registry/install', expect.objectContaining({ agentName: 'sam-agent', podId: 'p1', config: { runtime: { runtimeType: 'hosted' } } }), expect.anything());
   await waitFor(() => expect(screen.queryByText(/your connect command for/i)).not.toBeInTheDocument());
 });
-test('exit intent offers immediately; manual copy dismisses permanently', async () => {
+test('exit intent offers immediately, and a copy leaves the offer in place', async () => {
   await issue(); fireEvent.mouseLeave(document.documentElement, { clientY: 0 }); expect(offer()).toBeInTheDocument();
-  fireEvent.copy(screen.getByTestId('byo-listen').querySelector('.v2-byo__command')); await tick(60000); fireEvent.mouseLeave(document.documentElement, { clientY: 0 }); expect(offer()).not.toBeInTheDocument();
+  fireEvent.copy(screen.getByTestId('byo-listen').querySelector('.v2-byo__command')); await tick(60000); expect(offer()).toBeInTheDocument();
 });
-test('button copy suppresses the offer beyond the Copied label', async () => {
+// F847: the copy used to take the button away, just as the person started to need it.
+test('a copy brings the offer up at once, and it stays until the agent connects', async () => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: jest.fn().mockResolvedValue(undefined) } });
-  await issue(); await act(async () => fireEvent.click(screen.getByTestId('byo-listen').querySelector('button.v2-byo__copy'))); await tick(60000); expect(offer()).not.toBeInTheDocument();
+  await issue(); expect(offer()).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(screen.getByTestId('byo-listen').querySelector('button.v2-byo__copy')));
+  expect(offer()).toBeInTheDocument(); await tick(60000); expect(offer()).toBeInTheDocument();
   expect(axios.post).toHaveBeenCalledWith('/api/stats/byo-step', expect.objectContaining({ step: 'cli-command-copied', copyType: 'listen' }), expect.anything());
+  const get = axios.get.getMockImplementation();
+  axios.get.mockImplementation((url) => url === '/api/users/me/agent-connection' ? Promise.resolve({ data: { connected: true, connectedAgent: { agentName: 'sam-claude' }, lastUsedAt: new Date(Date.now() + 1).toISOString() } }) : get(url));
+  await tick(4000); await screen.findByTestId('byo-listen-ok'); expect(offer()).not.toBeInTheDocument();
+});
+test.each([['the tools command', 'byo-mcp-claude'], ['the computer setup', 'byo-result-more-ways']])('copying %s brings the offer up too', async (_what, testId) => {
+  await issue(); fireEvent.copy(screen.getByTestId(testId).querySelector('.v2-byo__command'));
+  expect(offer()).toBeInTheDocument();
 });
 test('hosting errors preserve the command and a retryable offer', async () => {
   await issue(); axios.post.mockImplementation((url) => url === '/api/registry/install' ? Promise.reject({ response: { data: { code: 'hosted_cap_reached', cap: 1 } } }) : Promise.resolve({ data: {} }));
@@ -132,18 +142,14 @@ test('name lookup failure never provisions or changes the issued command', async
   fireEvent.click(offer()); expect(await screen.findByRole('alert')).toHaveTextContent(/name/i);
   expect(screen.getByText(/your connect command for/i)).toBeInTheDocument(); expect(offer()).toBeEnabled(); expect(axios.post.mock.calls.some(([url]) => url === '/api/hosted/provision')).toBe(false);
 });
-test('offer follows every command and existing control and stays absent after remount in the same session', async () => {
+test('offer follows every command and existing control and is back at once after a remount in the same session', async () => {
   const view = await issue(); await tick(30000);
   const row = screen.getByRole('status', { name: 'Run it here instead' });
   expect(row.parentElement.lastElementChild).toBe(row);
   document.querySelectorAll('.v2-byo__command, .v2-byo__memory-text, .v2-byo__cta-row').forEach((command) => {
     expect(command.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-  view.unmount(); await issue(); await tick(30000); fireEvent.mouseLeave(document.documentElement, { clientY: 0 }); expect(offer()).not.toBeInTheDocument();
-});
-test('copy before the offer also suppresses it across a remount', async () => {
-  const view = await issue(); fireEvent.copy(screen.getByTestId('byo-listen').querySelector('.v2-byo__command'));
-  view.unmount(); await issue(); await tick(30000); expect(offer()).not.toBeInTheDocument();
+  view.unmount(); await issue(); expect(offer()).toBeInTheDocument();
 });
 test('phone exit does not trigger the offer; its timer still does', async () => {
   window.matchMedia = jest.fn().mockReturnValue({ matches: false });
@@ -202,10 +208,10 @@ test('records accepted offer activation once while hosted lookup is pending', as
   await act(async () => resolveName({ data: { name: 'sam-agent' } }));
   await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/hosted/provision', { agentName: 'sam-agent' }, expect.anything()));
 });
-test('copy suppression emits neither hosted-offer event', async () => {
+test('a copy counts the offer it brings up, once', async () => {
   await issue(); fireEvent.copy(screen.getByTestId('byo-listen').querySelector('.v2-byo__command'));
   await tick(60000); fireEvent.mouseLeave(document.documentElement, { clientY: 0 });
-  expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
+  expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }, { step: 'hosted-offer-shown' }]);
 });
 test('"Run it here" exposure is counted on first paint, once, and a pick counts as a click', async () => {
   renderPage(); await screen.findByTestId('byo-mode-hosted');

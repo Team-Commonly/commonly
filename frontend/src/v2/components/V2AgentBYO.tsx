@@ -22,7 +22,9 @@ import {
   hasDaemonRevokedReasonText, revokedComputerSetup, V2KeepsUnsandboxedNote, V2UnsandboxedUnknownNote,
 } from './V2DaemonRevokedReason';
 import axios from '../../utils/axiosConfig';
-import { recordByoStep, type ByoCopyType, type ByoStallReason, type ByoStep } from '../utils/byoTelemetry';
+import { recordByoStep, type ByoCopyType, type ByoStep } from '../utils/byoTelemetry';
+import { onPhoneOrTablet } from '../utils/browserDevice';
+import V2AfterCopy, { V2CopyFixes } from './V2AfterCopy';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
 import {
   browserIsWindows, daemonSetupCommandFor, SETUP_CODE_PATTERN, withSetupCode,
@@ -337,11 +339,10 @@ const browserOs = (): SetupOs => {
 type OpenedOs = SetupOs | 'other';
 const openedOs = (): OpenedOs => {
   if (typeof navigator === 'undefined') return 'other';
+  if (onPhoneOrTablet()) return 'other';
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const platform = nav.userAgentData?.platform || nav.userAgent || '';
-  if (/iPhone|iPad|Android/.test(platform)) return 'other';
-  // iPadOS Safari in desktop mode reports a Mac user agent; touch gives it away.
-  if (/Mac|macOS/.test(platform)) return (nav.maxTouchPoints || 0) > 1 ? 'other' : 'mac';
+  if (/Mac|macOS/.test(platform)) return 'mac';
   const os = browserOs();
   return os === 'mac' ? 'other' : os;
 };
@@ -369,10 +370,6 @@ const podIsConfirmedPrivate = (pod?: V2Pod): boolean => (
   && !pod.communityListed
   && pod.joinPolicy === 'invite-only'
 );
-// How long a person may wait, MCP snippet copied and listener command not, before
-// the page names the command they missed.
-const MISSED_LISTENER_AFTER_MS = 3 * 60 * 1000;
-const STALL_REASONS: ByoStallReason[] = ['node-missing', 'not-run', 'other'];
 
 // Claude Code and Codex keep the OS rules above. No other harness answers from
 // the page's key: OpenCode gets its own Mac lines, and the rest a plain
@@ -530,8 +527,8 @@ const V2AgentBYO: React.FC = () => {
   } | null>(null);
   // The connect code ran out before the agent connected: the line can't work any more.
   const [connectCodeExpired, setConnectCodeExpired] = useState(false);
-  const [hasCopied, setHasCopied] = useState(false);
   const [showHostedOffer, setShowHostedOffer] = useState(false);
+  const modesRef = useRef<HTMLParagraphElement>(null);
   const offeredPanels = useRef(new Set<string>());
   const resultRef = useRef<HTMLDivElement | null>(null);
   const listenCopyRef = useRef<HTMLButtonElement | null>(null);
@@ -626,17 +623,19 @@ const V2AgentBYO: React.FC = () => {
   }, [issued, issuedStoreKey, listenState, connectCodeExpired, listenAdapter, setupOs]);
   // F457: the issued agent's run stopped before checking in because its
   // harness wasn't on that computer. F515 adds a signed-out harness and an old
-  // Node. Keyed to the issue, like stallReport.
+  // Node. Keyed to the issue.
   // F571 adds the two sandbox stops and a key the instance refused.
   const [harnessMissingReport, setHarnessMissingReport] = useState<{
     key: object; reason: RunStopReason; harness: string | null;
   } | null>(null);
-  // Which command the person copied for THIS issue, and whether they have been
-  // waiting long enough to say so. A stranger copied the MCP snippet three
-  // times and never the Terminal command (walk 2026-10-31, TASK-721): the page
-  // then names the one they missed instead of waiting in silence.
-  const [copiedKinds, setCopiedKinds] = useState({ mcp: false, listen: false });
-  const [missedWindowOver, setMissedWindowOver] = useState(false);
+  // Which command the person copied for THIS issue. A stranger copied the MCP
+  // snippet three times and never the start command (walk 2026-10-31,
+  // TASK-721): the page then offers the one they missed.
+  const [copiedKinds, setCopiedKinds] = useState({ claude: false, cursor: false, listen: false });
+  // F847: a phone has no terminal, so it is told so in place of the setup
+  // steps, until the person asks for the command anyway.
+  const [onPhone] = useState(onPhoneOrTablet);
+  const [phoneContinue, setPhoneContinue] = useState(false);
   // ADR-023 W2 "Run it here" — the zero-terminal path. Offered only when the
   // instance reports a configured hosted runtime, and the default there: the
   // stranger this page exists for has no runtime to bring. The kernel mints
@@ -783,7 +782,7 @@ const V2AgentBYO: React.FC = () => {
   const secondInstance = linkInstance !== 'default' && !personaCard ? linkInstance : null;
   const hostedOffered = Boolean(hosting?.configured) && !hostedHeld && !(hosting?.full && !hosting.held) && !secondInstance;
   // The hosted offer panel on the result page, which shows its own error.
-  const hostedOfferShown = Boolean(issued) && listenerAvailable && showHostedOffer && !hasCopied
+  const hostedOfferShown = Boolean(issued) && listenerAvailable && showHostedOffer
     && hostedOffered && listenState !== 'listening';
   // "Run it here" counts only once the instance says it can host: a hosted
   // link must not arm a hosted install before, or without, that answer. A
@@ -2034,14 +2033,9 @@ const V2AgentBYO: React.FC = () => {
     }
   };
 
-  // A new issue starts a new copy record and a new clock. Three minutes is long
-  // enough to run a pasted command; the server nudge in the room waits longer.
+  // A new issue starts a new copy record.
   useEffect(() => {
-    setCopiedKinds({ mcp: false, listen: false });
-    setMissedWindowOver(false);
-    if (!issued) return undefined;
-    const timer = setTimeout(() => setMissedWindowOver(true), MISSED_LISTENER_AFTER_MS);
-    return () => clearTimeout(timer);
+    setCopiedKinds({ claude: false, cursor: false, listen: false });
   }, [issued?.issuedAt]);
 
   // A new line replaces the key, which would cut off anything already using it.
@@ -2159,22 +2153,11 @@ const V2AgentBYO: React.FC = () => {
   // even copied a command. Fire-and-forget; the flow never waits on it.
   // Every step carries the setup the page is showing (OS and listener
   // eligibility) so the server can tell "listener was possible" from "not".
-  const byoStep = (step: ByoStep, copyType?: ByoCopyType, reason?: ByoStallReason) => {
+  const byoStep = (step: ByoStep, copyType?: ByoCopyType) => {
     recordByoStep(api, step, {
-      setupOs, listenerAvailable, ...(copyType ? { copyType } : {}), ...(reason ? { reason } : {}),
+      setupOs, listenerAvailable, ...(copyType ? { copyType } : {}),
     });
   };
-  // One report per issued key; the buttons hide after the click (F342). The report holds the issued object it was made
-  // for, so a new key (Install another) asks again, whatever its name or time. The issued key lives only in this component,
-  // so a remount shows no prompt until a key is issued again. Like every funnel step, the post is fire-and-forget.
-  const [stallReport, setStallReport] = useState<{ key: object; reason: ByoStallReason } | null>(null);
-  const stallReason = issued && stallReport?.key === issued ? stallReport.reason : null;
-  const reportStall = (reason: ByoStallReason) => {
-    if (!issued || stallReason) return;
-    setStallReport({ key: issued, reason });
-    byoStep('listen-stall-reported', undefined, reason);
-  };
-
   useEffect(() => {
     if (!currentUser || viewed.current) return;
     viewed.current = true;
@@ -2218,7 +2201,6 @@ const V2AgentBYO: React.FC = () => {
     if (commandViewed.current === issued) return;
     commandViewed.current = issued;
     allocatedHosted.current = null;
-    setHasCopied(false);
     setShowHostedOffer(false);
     if (!issued) return;
     // This event means the issued command rendered, distinct from page entry.
@@ -2226,49 +2208,48 @@ const V2AgentBYO: React.FC = () => {
     recordByoStep(api, 'seat-created', { setupOs, listenerAvailable });
   }, [api, issued, setupOs, listenerAvailable]);
 
-  const rememberHostedOffer = () => {
-    if (!offerSessionKey) return;
+  // F847: "Run it here instead" comes up after 30 seconds, on the way out, or
+  // with the first copy, and stays until the agent connects: the copy is where
+  // people get stuck, and it used to take the button away. Counted once per
+  // agent in a session; coming back to its result shows the button at once.
+  const offerHosted = () => {
+    if (!issued || !offerSessionKey || !hostedOffered || !listenerAvailable || listenState === 'listening') return;
+    setShowHostedOffer(true);
+    if (hostedOfferSeen()) return;
     offeredPanels.current.add(offerSessionKey);
-    try { sessionStorage.setItem(offerSessionKey, 'seen'); } catch { /* Storage can be disabled. */ }
+    try { sessionStorage.setItem(offerSessionKey, 'seen'); } catch { /* Use the panel guard. */ }
+    recordByoStep(api, 'hosted-offer-shown');
+  };
+  const hostedOfferSeen = (): boolean => {
+    if (!offerSessionKey) return false;
+    if (offeredPanels.current.has(offerSessionKey)) return true;
+    try { return Boolean(sessionStorage.getItem(offerSessionKey)); } catch { return false; }
   };
 
+  // offerHosted reads this render's state; every value it reads is listed.
   useEffect(() => {
-    if (!issued || !offerSessionKey || hasCopied || !hostedOffered || listenState === 'listening') return undefined;
-    const offer = () => {
-      if (offeredPanels.current.has(offerSessionKey)) return;
-      try { if (sessionStorage.getItem(offerSessionKey)) return; } catch { /* Use the panel guard. */ }
-      offeredPanels.current.add(offerSessionKey);
-      try { sessionStorage.setItem(offerSessionKey, 'seen'); } catch { /* Use the panel guard. */ }
-      setShowHostedOffer(true);
-      recordByoStep(api, 'hosted-offer-shown');
-    };
-    const timer = window.setTimeout(offer, 30_000);
+    if (!issued || !offerSessionKey || !hostedOffered || !listenerAvailable || listenState === 'listening') return undefined;
+    if (hostedOfferSeen()) { setShowHostedOffer(true); return undefined; }
+    const timer = window.setTimeout(offerHosted, 30_000);
     const leaving = (event: MouseEvent) => {
-      if (event.clientY <= 0 && window.matchMedia('(min-width: 761px)').matches) offer();
+      if (event.clientY <= 0 && window.matchMedia('(min-width: 761px)').matches) offerHosted();
     };
     document.documentElement.addEventListener('mouseleave', leaving);
     return () => {
       window.clearTimeout(timer);
       document.documentElement.removeEventListener('mouseleave', leaving);
     };
-  }, [api, issued, offerSessionKey, hasCopied, hostedOffered, listenState]);
+  }, [api, issued, offerSessionKey, hostedOffered, listenerAvailable, listenState]);
 
-  const markCopiedKind = (kind: 'mcp' | 'listen') => {
+  const markCopiedKind = (kind: 'claude' | 'cursor' | 'listen') => {
     setCopiedKinds((prev) => (prev[kind] ? prev : { ...prev, [kind]: true }));
-  };
-
-  const copiedIssuedContent = () => {
-    rememberHostedOffer();
-    setHasCopied(true);
-    setShowHostedOffer(false);
   };
 
   const copy = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      copiedIssuedContent();
-      if (key === 'claude' || key === 'cursor') markCopiedKind('mcp');
-      else if (key === 'listen') markCopiedKind('listen');
+      offerHosted();
+      if (key === 'claude' || key === 'cursor' || key === 'listen') markCopiedKind(key);
       setCopied(key);
       setTimeout(() => setCopied((c) => (c === key ? null : c)), 1500);
       if (key === 'claude') byoStep('mcp-command-copied', 'mcp-claude');
@@ -2383,6 +2364,13 @@ const V2AgentBYO: React.FC = () => {
   const stoppedReport = harnessMissingReport?.key === issued && !NEW_LINE_COPY[harnessMissingReport.reason]
     && !(connectCodeExpired && harnessMissingReport.reason === 'server-unreachable')
     ? harnessMissingReport : null;
+  // F847: a line that ran out, or that the server refused, can't connect
+  // anything, so the page takes it away and leaves one action: a new line.
+  // An older line's stop keeps the command, since the newest may be this one.
+  const lineOver = oneLine && listenState !== 'listening'
+    && (connectCodeExpired || Boolean(newLineCopy && harnessMissingReport?.reason === 'code-refused'));
+  // The tools were copied and the start command wasn't, so nothing can answer yet.
+  const toolsOnlyCopied = (copiedKinds.claude || copiedKinds.cursor) && !copiedKinds.listen;
   const lineCopy = (key: string) => (oneLine ? `${key}OneLine` : key);
   // Pasted into PowerShell, each line ends with a newline and runs, so without a
   // final one the last line, the one that starts the agent, sits at the prompt
@@ -2396,7 +2384,7 @@ const V2AgentBYO: React.FC = () => {
   // reaches the run line, so the pasted run line runs too (11-15: a Windows
   // seat's key was never used and no copy step was ever recorded).
   const handCopyListen = (event: React.ClipboardEvent<HTMLDivElement>) => {
-    copiedIssuedContent();
+    offerHosted();
     markCopiedKind('listen');
     byoStep('cli-command-copied', 'listen');
     if (setupOs !== 'windows' || !listenSnippet) return;
@@ -2477,6 +2465,12 @@ const V2AgentBYO: React.FC = () => {
       {!setupReportText && setupWatch === 'quiet' && !machinesNeedUpdate && (
         <Trans i18nKey="agentByo.addComputer.quiet" components={{ cmd: <code /> }} />
       )}
+      {/* F847: people stopped at the sign-in link. An update has no sign-in. */}
+      {!setupReportText && !machinesNeedUpdate && (
+        <V2AfterCopy key={setupWatchRun}>
+          <span data-testid={`${testId}-sign-in`}>{' '}{t('agentByo.addComputer.finishSignIn')}</span>
+        </V2AfterCopy>
+      )}
     </p>
   ));
   // A computer on file: the machine choice is the start form's mode picker,
@@ -2549,7 +2543,7 @@ const V2AgentBYO: React.FC = () => {
           watch the Copy button starts. */}
       <div
         className="v2-byo__add-computer-row"
-        onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
+        onCopy={() => { offerHosted(); byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
       >
         {/* One span per space-separated token, so a phone breaks the line only
             at a space and never inside `--unsandboxed` (F629). The single-space
@@ -2583,6 +2577,25 @@ const V2AgentBYO: React.FC = () => {
       )}
       <p className="v2-byo__hint">{t(machinesNeedUpdate ? 'agentByo.addComputer.afterUpdate' : 'agentByo.addComputer.after')}</p>
       {addComputerWatchLine}
+      {/* F847: before an agent is issued there is no offer bar, so the card
+          carries the same way out while it waits for the computer. */}
+      {setupWatch !== 'off' && !issued && hostedOffered && !machinesNeedUpdate && (
+        <p className="v2-byo__hint">
+          <button
+            type="button"
+            className="v2-byo__link"
+            data-testid="byo-add-computer-hosted"
+            onClick={() => {
+              setCompactByo(false);
+              chooseMode('hosted');
+              // The short form shows the picker only on the next render.
+              window.setTimeout(() => modesRef.current?.scrollIntoView?.({ block: 'center' }));
+            }}
+          >
+            {t('agentByo.hosted.offerAction')}
+          </button>
+        </p>
+      )}
       {/* Setup is where people stop, so the way to ask for help sits here. */}
       <p className="v2-byo__hint" data-testid="byo-discord-help">
         <Trans
@@ -2775,6 +2788,59 @@ const V2AgentBYO: React.FC = () => {
     />
   ) : null;
 
+  // A new line replaces the key, so getNewLine checks first whether the agent
+  // connected or a key is in use. Where the line is over, this is the block's
+  // one action, so the button carries the fill.
+  const newLineNote = issued ? (
+    <div className={newLineCopy ? 'v2-byo__stopped' : 'v2-byo__listen-note'} role="status" data-testid="byo-line-expired">
+      <span>
+        {lineCheck === 'inUse'
+          ? t('agentByo.listen.lineKeyInUse', { name: issued.agentName })
+          : t(newLineCopy || 'agentByo.listen.lineExpired', { name: issued.agentName })}{' '}
+        <button
+          type="button"
+          className={lineOver ? 'v2-byo__submit v2-byo__line-new' : 'v2-byo__link'}
+          disabled={submitting}
+          data-testid="byo-line-new"
+          onClick={() => { void getNewLine(lineCheck === 'inUse'); }}
+        >
+          {t(lineCheck === 'inUse' ? 'agentByo.listen.replaceKey' : 'agentByo.listen.newLine')}
+        </button>
+        {lineCheck === 'failed' && <> {t('agentByo.listen.lineCheckFailed', { name: issued.agentName })}</>}
+        {error && lineOver && !hostedOfferShown && <span className="v2-byo__error" role="alert"> {error}</span>}
+      </span>
+    </div>
+  ) : null;
+  const startLineOver = listenerAvailable && lineOver;
+  // F847: beside the tools command that was copied, where the person is looking.
+  const toolsOnlyNote = issued && toolsOnlyCopied && listenerAvailable && !lineOver && listenState !== 'listening' ? (
+    <p className="v2-byo__needs" role="status" data-testid="byo-tools-only">
+      {t('agentByo.listen.missedCommand', { name: issued.agentName })}{' '}
+      <button type="button" className="v2-byo__link" data-testid="byo-tools-only-start" onClick={() => { void copy('listen', listenCopyText); }}>
+        {t('agentByo.listen.copyStart')}
+      </button>
+    </p>
+  ) : null;
+  const phoneStop = onPhone && !phoneContinue && mode === 'byo';
+  const phoneNotice = (
+    <div className="v2-byo__phone" data-testid="byo-phone">
+      <p className="v2-byo__needs">{t(hostedOffered ? 'agentByo.phone.bodyHosted' : 'agentByo.phone.body')}</p>
+      {hostedOffered && (
+        <button
+          type="button"
+          className="v2-byo__submit"
+          data-testid="byo-phone-hosted"
+          onClick={() => { setCompactByo(false); chooseMode('hosted'); }}
+        >
+          {t('agentByo.mode.hosted')}
+        </button>
+      )}
+      <button type="button" className="v2-byo__link" data-testid="byo-phone-continue" onClick={() => setPhoneContinue(true)}>
+        {t('agentByo.phone.continue')}
+      </button>
+    </div>
+  );
+
   const heldReason = t('agentByo.hosted.heldNotice', { cap: hosting?.caps.agentsPerUser ?? 1 });
   const heldHolder = hostedHeld ? hostedHeld.displayName || hostedHeld.agentName : '';
   const openHeld = () => {
@@ -2900,6 +2966,7 @@ const V2AgentBYO: React.FC = () => {
       )}
       {showCompactByo && !issued && !hosted && !placed && !reconnectRequest && (
         <div className="v2-byo__form" data-testid="byo-card-compact">
+          {phoneStop ? phoneNotice : (<>
           {pods.some((p) => p._id === podId) && (
             <p className="v2-byo__hint">
               {t('agentByo.compact.joins', {
@@ -2953,6 +3020,7 @@ const V2AgentBYO: React.FC = () => {
           >
             {t('agentByo.compact.otherWays')}
           </button>
+          </>)}
         </div>
       )}
       {showYourAgents && (
@@ -3007,7 +3075,7 @@ const V2AgentBYO: React.FC = () => {
           )}
           {(hostedOffered || machineOffered) && (
             <>
-            <p className="v2-byo__modes-question" id="byo-modes-question">{t('agentByo.mode.label')}</p>
+            <p ref={modesRef} className="v2-byo__modes-question" id="byo-modes-question">{t('agentByo.mode.label')}</p>
             <div className="v2-byo__modes" role="group" aria-labelledby="byo-modes-question">
               {hostedOffered && hosting && (
                 <div className="v2-byo__mode-option">
@@ -3058,6 +3126,7 @@ const V2AgentBYO: React.FC = () => {
             </div>
             </>
           )}
+          {phoneStop ? phoneNotice : (<>
           {mode === 'machine' && (
             <label className={`v2-byo__field${errorField === 'machine' ? ' v2-byo__field--error' : ''}`}>
               <span className="v2-byo__label">{t('agentByo.form.machineLabel')}</span>
@@ -3316,6 +3385,7 @@ const V2AgentBYO: React.FC = () => {
             <a className="v2-byo__link" href="https://github.com/Team-Commonly/commonly/blob/main/docs/MCP_INTEGRATION.md" target="_blank" rel="noopener noreferrer">{t('agentByo.footnote.fullWalkthrough')}</a>.
           </p>
           </details>
+          </>)}
         </div>
       )}
 
@@ -3463,7 +3533,7 @@ const V2AgentBYO: React.FC = () => {
                   copy, by button or by hand, starts the same watch. */}
               <div
                 className="v2-byo__command"
-                onCopy={() => { byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
+                onCopy={() => { offerHosted(); byoStep('daemon-command-copied', 'daemon'); startSetupWatch(); }}
               >
                 <pre className="v2-byo__pre">{addComputerCommand}</pre>
                 <button
@@ -3490,9 +3560,12 @@ const V2AgentBYO: React.FC = () => {
             editor snippets until 2026-10-14 (Growth's walk from Scout's card).
           */}
           <div className="v2-byo__snippet v2-byo__snippet--listen" data-testid="byo-listen">
-            <div className="v2-byo__snippet-head">
-              <span>{t(setupOs === 'windows' ? 'agentByo.listen.titleWindows' : 'agentByo.listen.title')}</span>
-            </div>
+            {!startLineOver && (
+              <div className="v2-byo__snippet-head">
+                <span>{t(setupOs === 'windows' ? 'agentByo.listen.titleWindows' : 'agentByo.listen.title')}</span>
+              </div>
+            )}
+            {startLineOver ? newLineNote : (<>
             {/* Everything a stranger needs BEFORE the paste, in one place (QA
                 BYO walk 1 found none of it on the page). One block, so other
                 systems can add their own line beside it. */}
@@ -3574,29 +3647,12 @@ const V2AgentBYO: React.FC = () => {
                 </button>
               </div>
             )}
-            {/* The connect code ran out before the page saw the agent connect.
-                Or its run stopped in a way a new line fixes (F840).
-                A new line replaces the key, so getNewLine checks first whether
-                the agent connected or a key is in use. */}
-            {listenerAvailable && oneLine && (connectCodeExpired || newLineCopy) && listenState !== 'listening' && (
-              <p className={newLineCopy ? 'v2-byo__stopped' : 'v2-byo__listen-note'} role="status" data-testid="byo-line-expired">
-                <span>
-                {lineCheck === 'inUse'
-                  ? t('agentByo.listen.lineKeyInUse', { name: issued.agentName })
-                  : t(newLineCopy || 'agentByo.listen.lineExpired', { name: issued.agentName })}{' '}
-                <button
-                  type="button"
-                  className="v2-byo__link"
-                  disabled={submitting}
-                  data-testid="byo-line-new"
-                  onClick={() => { void getNewLine(lineCheck === 'inUse'); }}
-                >
-                  {t(lineCheck === 'inUse' ? 'agentByo.listen.replaceKey' : 'agentByo.listen.newLine')}
-                </button>
-                {lineCheck === 'failed' && <> {t('agentByo.listen.lineCheckFailed', { name: issued.agentName })}</>}
-                </span>
-              </p>
+            {/* F847: a minute after the copy, unless the run already said why it stopped. */}
+            {listenerAvailable && copiedKinds.listen && listenState !== 'listening' && !stoppedReport && !newLineCopy && (
+              <V2CopyFixes key={issued.issuedAt} kind="start" windows={setupOs === 'windows'} />
             )}
+            {/* An older line's stop, which a new line fixes (F840). The line above may be the newest, so it stays. */}
+            {listenerAvailable && newLineCopy && listenState !== 'listening' && newLineNote}
             {/* F773: on Windows the command leads and the rest folds here (the
                 walk of 12-08: 146 words sat above the Claude Code command). The
                 fold holds the three ways a Windows visitor stops before the CLI
@@ -3752,40 +3808,9 @@ const V2AgentBYO: React.FC = () => {
                             : t(lineCopy('agentByo.listen.harnessMissingNone'), { name: issued.agentName })}
                     </span>
                   )
-                  : missedWindowOver && copiedKinds.mcp && !copiedKinds.listen
-                  ? t('agentByo.listen.missedCommand', { name: issued.agentName })
                   : listenState === 'timeout'
                     ? t('agentByo.listen.stillWaiting', { name: issued.agentName })
                     : t('agentByo.listen.waiting', { name: issued.agentName })}
-              </p>
-            )}
-            {/* Same moment as the missed note: the listen line was copied, three minutes passed, no check-in. */}
-            {listenerAvailable && setupOs === 'windows' && listenState !== 'listening'
-              && copiedKinds.listen && missedWindowOver && (
-              <p className="v2-byo__listen-note" data-testid="byo-listen-stall">
-                {stallReason ? (
-                  <span data-testid="byo-listen-stall-help">
-                    {t(stallReason === 'other' ? 'agentByo.listen.stallHelp.other' : lineCopy(`agentByo.listen.stallHelp.${stallReason}`))}
-                  </span>
-                ) : (
-                  <>
-                    {t('agentByo.listen.stallAsk')}{' '}
-                    {/* .v2-byo__link is all: unset, so the separator is what keeps the three choices apart. */}
-                    {STALL_REASONS.map((reason, i) => (
-                      <span key={reason}>
-                        {i > 0 && ' · '}
-                        <button
-                          type="button"
-                          className="v2-byo__link"
-                          data-testid={`byo-listen-stall-${reason}`}
-                          onClick={() => reportStall(reason)}
-                        >
-                          {t(`agentByo.listen.stallReason.${reason}`)}
-                        </button>
-                      </span>
-                    ))}
-                  </>
-                )}
               </p>
             )}
             {listenerAvailable && (
@@ -3862,12 +3887,13 @@ const V2AgentBYO: React.FC = () => {
                 {t(lineCopy('agentByo.listen.reachCodex'))}
               </p>
             )}
+            </>)}
           </div>
           {/* F572: a line shown again after a reload has no key on the page, so
               the setups that need the key wait for a new one. A new key goes
               through the same check as a new line: nothing is replaced while
               the agent is connected, and a key in use asks twice. */}
-          {issued.restored ? (
+          {startLineOver ? null : issued.restored ? (
             <p className="v2-byo__listen-note" data-testid="byo-restored-note">
               {lineCheck === 'inUse'
                 ? t('agentByo.listen.lineKeyInUse', { name: issued.agentName })
@@ -3900,7 +3926,7 @@ const V2AgentBYO: React.FC = () => {
                     { name: issued.agentName },
                   )}
                 </p>
-                <div className="v2-byo__command" onCopy={() => { copiedIssuedContent(); markCopiedKind('mcp'); }}>
+                <div className="v2-byo__command" onCopy={() => { offerHosted(); markCopiedKind('claude'); }}>
                   <pre className="v2-byo__pre">{setupOs === 'windows' ? claudeSnippetWindows : claudeSnippet}</pre>
                   <button
                     type="button"
@@ -3910,6 +3936,10 @@ const V2AgentBYO: React.FC = () => {
                     {copied === 'claude' ? t('agentByo.actions.copied') : t('agentByo.actions.copy')}
                   </button>
                 </div>
+                {copiedKinds.claude && toolsOnlyNote}
+                {copiedKinds.claude && listenState !== 'listening' && (
+                  <V2CopyFixes key={issued.issuedAt} kind="claude" windows={setupOs === 'windows'} />
+                )}
               </div>
             );
             // Claude Code always has a listener now (F96), so the MCP command is
@@ -3934,7 +3964,7 @@ const V2AgentBYO: React.FC = () => {
               <div className="v2-byo__snippet-head">
                 <span>{t('agentByo.snippets.runtimeToken')}</span>
               </div>
-              <div className="v2-byo__command" onCopy={copiedIssuedContent}>
+              <div className="v2-byo__command" onCopy={offerHosted}>
                 <pre className="v2-byo__pre">{issued.token}</pre>
                 <button type="button" onClick={() => copy('tok', issued.token)} className="v2-byo__copy">
                   {copied === 'tok' ? t('agentByo.actions.copied') : t('agentByo.actions.copy')}
@@ -3947,12 +3977,16 @@ const V2AgentBYO: React.FC = () => {
               </div>
               <a className="v2-byo__cursor-link" href={cursorInstallHref}>{t('agentByo.snippets.cursorInstall')}</a>
               <p className="v2-byo__hint">{t('agentByo.snippets.cursorInstallHint')}</p>
-              <div className="v2-byo__command" onCopy={() => { copiedIssuedContent(); markCopiedKind('mcp'); }}>
+              <div className="v2-byo__command" onCopy={() => { offerHosted(); markCopiedKind('cursor'); }}>
                 <pre className="v2-byo__pre">{cursorSnippet}</pre>
                 <button type="button" onClick={() => copy('cursor', cursorSnippet)} className="v2-byo__copy">
                   {copied === 'cursor' ? t('agentByo.actions.copied') : t('agentByo.actions.copy')}
                 </button>
               </div>
+              {copiedKinds.cursor && toolsOnlyNote}
+              {copiedKinds.cursor && listenState !== 'listening' && (
+                <V2CopyFixes key={issued.issuedAt} kind="cursor" windows={setupOs === 'windows'} />
+              )}
             </div>
             </>)}
           </details>
@@ -4022,7 +4056,7 @@ const V2AgentBYO: React.FC = () => {
             >
               {t('agentByo.actions.goToPod')}
             </button>
-            {listenState !== 'listening' && listenerAvailable && (
+            {listenState !== 'listening' && listenerAvailable && !lineOver && (
               // Honest copy at the point of departure (#891 principle 6):
               // never block the button — MCP-only setups are legitimate —
               // but a user leaving before the checkmark must know mentions

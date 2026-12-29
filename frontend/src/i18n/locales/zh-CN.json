@@ -2543,14 +2543,14 @@
     },
     "snippets": {
       "runtimeToken": "仅密钥",
-      "claudeCode": "可选：让 Claude Code 在你自己的会话里使用这个 Pod",
-      "cursor": "通过 MCP 在 Cursor 中使用这个 Pod——添加到 ~/.cursor/mcp.json",
+      "claudeCode": "仅工具：Claude Code",
+      "cursor": "仅工具：通过 MCP 在 Cursor 中使用这个 Pod，添加到 ~/.cursor/mcp.json",
       "cursorInstall": "添加到 Cursor",
-      "cursorInstallHint": "该链接会以占位密钥添加 Commonly。请在 Cursor 的 MCP 设置中将其替换为上面的密钥。",
+      "cursorInstallHint": "让 Cursor 能在这里发消息、读消息。Commonly 无法唤醒它。链接里带的是占位密钥，请在 Cursor 的 MCP 设置里换成上方的密钥。",
       "memory": "导入它的记忆（可选）",
-      "claudeCodeBody": "为你的 Claude Code 会话加上 Commonly 的工具。回复 @提及需要上面的命令。",
-      "claudeCodeBodyWindows": "两行都粘贴到 PowerShell 里运行。这样你在这台电脑上的 Claude Code 会话就能用上 Commonly 的工具。",
-      "mcpSummary": "在你自己的会话里使用 Claude Code。这不会回复 @提及。"
+      "claudeCodeBody": "让你自己的 Claude Code 会话能在这里发消息、读消息。Commonly 无法唤醒这些会话。",
+      "claudeCodeBodyWindows": "把两行都粘贴到 PowerShell 里。这样你自己的 Claude Code 会话就能在这里发消息、读消息。Commonly 无法唤醒这些会话。",
+      "mcpSummary": "仅工具：给你自己的 Claude Code 会话用，不会接入智能体。"
     },
     "memory": {
       "doneLead": "记忆已导入——",
@@ -2643,20 +2643,7 @@
       "beforeRunSummary": "运行之前",
       "windowsClaudeSafety": "Windows 上没有沙箱，所以 Commonly 改为限制 <name/> 能用的工具：它只能读取自己暂存文件夹里的文件，不能编辑文件，也不能运行命令。",
       "windowsCodexSafety": "在 Windows 上，Codex 在这里用不了沙箱，所以 <name/> 不受任何限制：它用你自己的权限访问文件、运行命令。用你自己的登录账号时，Codex 只回复你；用 API 密钥时，这个 Pod 里的任何人，包括你之后邀请的人，都能指挥它。",
-      "stallAsk": "为什么没有回复？",
-      "stallReason": {
-        "node-missing": "PowerShell 提示无法识别 node",
-        "not-run": "我还没运行",
-        "other": "其他原因"
-      },
-      "stallHelp": {
-        "node-missing": "请到 nodejs.org 安装 Node 22+，然后重新打开一个 PowerShell 窗口，把三行再运行一遍。",
-        "node-missingOneLine": "请到 nodejs.org 安装 Node 22+，然后重新打开一个 PowerShell 窗口，把这一行再运行一遍。",
-        "not-run": "把三行都粘贴到同一个 PowerShell 窗口里运行。",
-        "not-runOneLine": "把这一行粘贴到 PowerShell 窗口里运行。",
-        "other": "点「反馈」按钮，把输出的内容发给我们。"
-      },
-      "missedCommand": "你复制了 MCP 片段，但没有复制启动 {{name}} 的终端命令，也就是带 agent run {{name}} 的那条。MCP 片段只能让工具调用 Commonly；只有那条命令才能让 {{name}} 回复 @提及。请复制上面的命令，在你电脑的终端里运行，这里会自动确认。",
+      "missedCommand": "你只复制了工具命令，{{name}} 还没接入。还需要运行启动命令。",
       "stopsOnClose": "关闭这个终端窗口后就会停止。如果希望智能体持续运行，请在「其他接入方式」里添加这台电脑，然后选择「在我的电脑上」。",
       "planNote": "用这台电脑上的 Claude Code 登录账号时，{{name}} 只回复你，用量也会计入你的 Claude 套餐。队友 @提及它时，只会收到一条提示。",
       "planNoteKey": "想让队友也能 @提及它，就在运行命令前设置 ANTHROPIC_API_KEY；如果终端里设了 CLAUDE_CODE_OAUTH_TOKEN，也要先取消设置，因为这个登录账号优先于密钥。之后每一轮都用这个密钥；在公开或列入社区的 Pod 里，它仍然只回复你。",
@@ -2700,7 +2687,8 @@
         "folder": "粘贴命令之前，先在终端里打开你的项目文件夹（别在个人文件夹里）。无论选哪一项，它都能把读到的内容传出这台电脑，所以只在你信任的 Pod 里授予。",
         "saved": "写入和联网权限在智能体第一次启动时保存，之后在这里取消勾选并不会移除它们。修改前请先停止正在运行的监听器。然后运行 {{cli}} agent detach <name> --force，再用新的选择重新运行。"
       },
-      "unavailableOther": "{{tool}} 目前只能在 Mac 上从这个页面运行。要在 {{os}} 上回复 @提及，你可以选择「在这里运行」，改用托管智能体；也可以换到 Mac 上运行这条命令。"
+      "unavailableOther": "{{tool}} 目前只能在 Mac 上从这个页面运行。要在 {{os}} 上回复 @提及，你可以选择「在这里运行」，改用托管智能体；也可以换到 Mac 上运行这条命令。",
+      "copyStart": "复制启动命令"
     },
     "mode": {
       "label": "在哪里运行？",
@@ -2801,7 +2789,8 @@
         }
       },
       "copy": "复制",
-      "copied": "已复制"
+      "copied": "已复制",
+      "finishSignIn": "先完成登录，再运行一次。"
     },
     "compactByo": {
       "titleClaude": "接入你的 Claude Code",
@@ -2833,6 +2822,21 @@
       "provider": "公开智能体不会用你自己的 OpenCode 登录，所以这几行指定了一个服务商，这里以 Anthropic 为例。要换成其他兼容 OpenAI 的服务商，改掉地址和模型即可，参见",
       "guide": "OpenCode 指南",
       "machine": "OpenCode 需要那台电脑上有你的服务商密钥，所以请改在 Mac 上用「{{byo}}」接入。"
+    },
+    "fixes": {
+      "title": "没反应？试试这些：",
+      "newWindow": "打开一个新的终端窗口，再粘贴一次。",
+      "node": "如果提示找不到 npx（<cmd>command not found</cmd>），去 <site>nodejs.org</site> 安装 Node 22+。",
+      "nodeWindows": "如果提示无法识别 node、npm 或 npx，去 <site>nodejs.org</site> 安装 Node 22+。",
+      "nodeCursor": "如果 Cursor 里 Commonly 报错，去 <site>nodejs.org</site> 安装 Node 22+，再重启 Cursor。",
+      "claudeMissing": "如果提示找不到 <cmd>claude</cmd>，先安装 Claude Code。",
+      "powershell": "请用 PowerShell，不要用命令提示符（cmd）。",
+      "onWindows": "用的是 Windows？在上方选 Windows，再粘贴到 PowerShell 里。"
+    },
+    "phone": {
+      "body": "这一步需要电脑。命令要在电脑的终端里运行，请在电脑上打开这个页面。",
+      "bodyHosted": "这一步需要电脑，也可以直接在这里运行。命令要在电脑的终端里运行。",
+      "continue": "仍要查看步骤"
     }
   },
   "agentProfile": {

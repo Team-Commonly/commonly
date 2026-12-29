@@ -273,7 +273,7 @@ describe('V2AgentBYO on Windows', () => {
     await act(async () => { release(); });
   });
 
-  test('after the command is copied, a failed hosted start shows its error beside the hosted way', async () => {
+  test('after the command is copied, a failed hosted start shows its error once, in the offer bar the copy brought up', async () => {
     setUserAgent(WINDOWS);
     window.history.replaceState({}, '', '/?adapter=codex');
     renderPage();
@@ -283,7 +283,8 @@ describe('V2AgentBYO on Windows', () => {
       ? Promise.reject(new Error('down'))
       : Promise.resolve({ data: {} })));
     await act(async () => { fireEvent.click(screen.getByTestId('byo-codex-way-hosted-button')); });
-    expect(within(screen.getByTestId('byo-codex-way-hosted')).getByRole('alert')).toHaveTextContent(/\S/);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(within(screen.getByRole('status', { name: 'Run it here instead' })).getByRole('alert')).toHaveTextContent(/\S/);
   });
 
   test('a pod whose privacy never loaded is not described as invite-only; WSL and hosted stay', async () => {
