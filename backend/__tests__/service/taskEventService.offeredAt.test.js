@@ -21,7 +21,7 @@ jest.mock('../../models/AgentRegistry', () => ({
 }));
 
 jest.mock('../../models/AgentEvent', () => ({
-  findOne: jest.fn(),
+  findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
 }));

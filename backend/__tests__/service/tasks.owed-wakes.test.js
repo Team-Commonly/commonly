@@ -32,6 +32,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { dispatchTool } = require('../../services/nativeRuntimeService');
 const taskEvents = require('../../services/taskEventService');
 const { sendDueWakes } = require('../../services/taskOwedWakes');
+const AgentEventService = require('../../services/agentEventService');
 const hostedRuntime = require('../../services/hostedRuntimeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const RoomGrant = require('../../models/RoomGrant').default || require('../../models/RoomGrant');
@@ -402,6 +403,54 @@ describe('a task change and the wake it owes (F846)', () => {
     expect(told[0].owedKeys).toEqual(expect.arrayContaining(['a', 'b', 'c', 'd']));
   });
 
+  // The turn a requeued wake was first handed to can still close it, without having
+  // read what joined since. A chat message stays out of one the same way (ADR-018 D6.5).
+  describe('a wake that was handed out once and put back', () => {
+    const seat = { agentName: 'rivet', instanceId: 'default', label: 'rivet' };
+    const events = () => AgentEvent.find({ agentName: 'rivet' }).sort({ createdAt: 1 }).lean();
+    const joinedBy = async (change) => {
+      expect(await AgentEventService.list({ ...seat, limit: 10 })).toHaveLength(1);
+      await AgentEvent.updateMany({}, { $set: { deliveredAt: later(-11) } });
+      await AgentEventService.garbageCollect();
+      const [first, ...none] = await events();
+      expect(none).toHaveLength(0);
+      expect(first).toMatchObject({ status: 'pending', attempts: 1 });
+      await change();
+      await settled();
+      const [same, second, ...rest] = await events();
+      expect(same.payload).toEqual(first.payload);
+      expect(rest).toHaveLength(0);
+      return second?.payload.content;
+    };
+    const row = () => Task.findOne({ taskId: 'TASK-001' }).lean();
+
+    beforeEach(() => task(1, { assignee: 'rivet' }));
+
+    test('a board change makes its own', async () => {
+      await as('owner', 'post', '/TASK-001/updates', { text: 'one' });
+      await settled();
+      expect(await joinedBy(() => as('owner', 'post', '/TASK-001/updates', { text: 'two' }))).toContain('TASK-001 was updated');
+    });
+
+    test('found work makes its own', async () => {
+      await AgentInstallation.updateOne({ agentName: 'rivet' }, {
+        $set: { 'config.boardWake': { enabled: true }, 'config.workDiscovery': { enabled: true, role: 'implementer' } },
+      });
+      await as('owner', 'post', '/TASK-001/updates', { text: 'one' });
+      await settled();
+      // It is offered only to an agent with nothing of its own to do.
+      await Task.updateMany({}, { $set: { assignee: null } });
+      expect(await joinedBy(async () => taskEvents.notifyFoundWork(pod._id, [await row()], 1)))
+        .toContain('[The kernel found unclaimed work in this pod');
+    });
+
+    test('a lease warning makes its own', async () => {
+      const warn = async (used) => taskEvents.notifyLeaseWarning(pod._id, seat, await row(), used, 3);
+      await warn(1);
+      expect(await joinedBy(() => warn(2))).toContain('1 deferral left');
+    });
+  });
+
   test('a holder that claims its task again owes nobody a wake', async () => {
     await task(1, { assignee: 'rivet' });
     await claim('rivet', 1);
@@ -413,13 +462,90 @@ describe('a task change and the wake it owes (F846)', () => {
     expect(write.mock.calls.some(([, update]) => update.$push?.owedWakes)).toBe(false);
   });
 
-  test('a wake that cannot be sent for a day is dropped, and the log says so', async () => {
-    await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
-    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
-    await sendDueWakes(later(25 * 60));
-    expect(await owedRows()).toHaveLength(0);
-    expect(await wakes('rivet')).toHaveLength(0);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('gave up on TASK-001'));
+  describe('a wake that waits long', () => {
+    const HOUR = 60;
+    const change = () => as('owner', 'patch', '/TASK-001', { assignee: 'rivet' });
+    const lines = async () => (await Task.findOne({ taskId: 'TASK-001' }).lean()).updates.map(({ text }) => text);
+    const gaveUp = (text) => text.includes('Not every agent could be told');
+    // The job runs each minute; each round here is the moment the wake is due again.
+    const tryUntilDropped = async () => {
+      const times = [];
+      for (let row = (await owedRows())[0]; row; [row] = await owedRows()) { // eslint-disable-line no-await-in-loop
+        const due = row.owedWakes[0].tryAfter;
+        times.push(due.getTime());
+        if (times.length > 100) throw new Error('never dropped');
+        await sendDueWakes(due); // eslint-disable-line no-await-in-loop
+      }
+      return times;
+    };
+
+    beforeEach(async () => {
+      await task(1);
+      await beforeTheWake(change);
+    });
+
+    test('is sent when the server was off for more than a day', async () => {
+      await sendDueWakes(later(25 * HOUR));
+      const told = await wakes('rivet');
+      expect(told).toHaveLength(1);
+      expect(told[0].payload.content).toContain('TASK-001');
+      expect(await owedRows()).toHaveLength(0);
+      expect((await lines()).some(gaveUp)).toBe(false);
+    });
+
+    test('is tried again after a shutdown that came between two tries', async () => {
+      const enqueue = jest.spyOn(AgentEventService, 'enqueue').mockRejectedValue(new Error('no database'));
+      for (const minutes of [2, 5, 10]) await sendDueWakes(later(minutes)); // eslint-disable-line no-await-in-loop
+      expect(await owedRows()).toHaveLength(1);
+      enqueue.mockRestore();
+      await sendDueWakes(later(80 * HOUR));
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(await owedRows()).toHaveLength(0);
+    });
+
+    test('is dropped after a day of failed tries, and the task and the log say so', async () => {
+      const before = await Task.findOne({ taskId: 'TASK-001' }).lean();
+      const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const emit = jest.spyOn(taskEvents, 'emitTaskUpdated');
+      const enqueue = jest.spyOn(AgentEventService, 'enqueue').mockRejectedValue(new Error('no database'));
+      const times = await tryUntilDropped();
+      // Dropped by the try that failed last, never by the clock alone.
+      expect(enqueue.mock.calls.filter(([event]) => event.agentName === 'rivet')).toHaveLength(times.length);
+      const hours = (times.at(-1) - times[0]) / (HOUR * MINUTE);
+      expect(hours).toBeGreaterThanOrEqual(24);
+      expect(hours).toBeLessThan(25);
+      expect(await wakes('rivet')).toHaveLength(0);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('gave up on TASK-001'));
+
+      const after = await Task.findOne({ taskId: 'TASK-001' }).lean();
+      expect(after.updates).toHaveLength(before.updates.length + 1);
+      expect(after.updates.at(-1)).toMatchObject({ author: 'kernel-sweep', authorId: null });
+      expect(after.updates.at(-1).text).toBe(
+        'Not every agent could be told about this change: "owed-owner updated: reassigned to rivet". '
+        + 'The server tried for a day and has stopped. Mention whoever should act on it.',
+      );
+      // It starts nothing: the task isn't news to its agents because of it.
+      expect(after.updatedAt).toEqual(before.updatedAt);
+      expect(emit).toHaveBeenCalledWith(pod._id, expect.objectContaining({ taskId: 'TASK-001' }), 'updated');
+      expect(emit.mock.calls.at(-1)[1]).not.toHaveProperty('owedWakes');
+    });
+
+    test('is not called lost when the last try went out and only the row could not be cleared', async () => {
+      await Task.updateOne({ taskId: 'TASK-001' }, { $set: { 'owedWakes.0.tries': 29 } }, { timestamps: false });
+      const write = Task.updateOne.bind(Task);
+      const spy = jest.spyOn(Task, 'updateOne').mockImplementation((filter, update, ...rest) => {
+        if (update.$pull?.owedWakes) throw new Error('no database');
+        return write(filter, update, ...rest);
+      });
+      await sendDueWakes(later(2));
+      spy.mockRestore();
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect((await lines()).some(gaveUp)).toBe(false);
+      await sendDueWakes(later(2 * HOUR));
+      expect(await owedRows()).toHaveLength(0);
+      expect((await lines()).some(gaveUp)).toBe(false);
+      expect(await wakes('rivet')).toHaveLength(1);
+    });
   });
 
   test('an agent\'s events don\'t carry what they were sent for', async () => {

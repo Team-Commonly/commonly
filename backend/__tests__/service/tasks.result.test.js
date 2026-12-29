@@ -172,7 +172,7 @@ describe('the result of a task', () => {
   test('of two new results at the same moment, the second is refused', async () => {
     await complete('agent');
     justBeforeTheWrite({ result: 'Fixed in 2.1.' });
-    const res = await as('person', 'patch', '/TASK-001', { notes: 'Fixed in 2.2.' });
+    const res = await as('person', 'patch', '/TASK-001', { status: 'done', notes: 'Fixed in 2.2.' });
     expect([res.status, (await row()).result]).toEqual([409, 'Fixed in 2.1.']);
   });
 

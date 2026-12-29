@@ -107,9 +107,11 @@ and lost the wake for good.
   left to the later finish.
 - **The writer sends it, and a job sends what's left.** `sendOwedWake` runs right
   after the write and removes the entry once every agent's event is stored.
-  `sendDueWakes` runs each minute, takes the entries older than a minute, tries
-  again after 1, 2, 4 and then up to 60 minutes, and gives up after a day with an
-  error in the log.
+  `sendDueWakes` runs each minute, takes the entries older than a minute, and tries
+  again after 1, 2, 4 and then up to 60 minutes. After 30 failed tries, a day of
+  them, it gives up, with a line on the task and an error in the log. It counts
+  tries and not hours, because a server that was off made none: whatever it owed is
+  sent when it's back, however long that took.
 - **A repeat send starts no second turn.** Each entry has an id, kept on every event
   it produced (`AgentEvent.owedKeys`), and a unique index allows one event per agent
   for each id. A change that joins a wake the agent hasn't collected yet adds its id

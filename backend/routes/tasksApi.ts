@@ -1,7 +1,7 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
 import {
-  dependencyName, quotedTitle, rowKey, stuckDependencies, unfinishedDependencies,
+  dependencyName, quotedTitle, rowKey, shownName, stuckDependencies, unfinishedDependencies,
   type UnfinishedDependency, type WaitingRow,
 } from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
@@ -148,13 +148,13 @@ const podClosedReply = (res: Res, err: unknown): boolean => {
 // The authorship entries for a change and the words it replaces
 // (services/taskAuthorship.ts), read against the row as it is now. A write that
 // lands in between can't make the record name the wrong person: it then no longer
-// matches the stored text. `history` puts those words beside the last of these lines,
-// the one that says what replaced them, under its id.
+// matches the stored text. `history` puts those words beside the update that
+// replaced them, under its id.
 const recordAuthorship = async (
   req: AuthReq, podId: string, taskId: string, changes: Record<string, unknown>, seen?: SeenTask,
 ): Promise<{
   authorship: Record<string, unknown>;
-  history: (lines: Array<Record<string, unknown>>) => Record<string, Record<string, unknown>>;
+  history: (update: Record<string, unknown>) => Record<string, Record<string, unknown>>;
   current: Record<string, any> | null;
 }> => {
   const { userId, isAgent } = actorOf(req);
@@ -164,10 +164,10 @@ const recordAuthorship = async (
   const words = current ? replacedWords(current, changes, userId, writer) : undefined;
   return {
     authorship: current ? authorshipOnChange(current, changes, userId, writer) : {},
-    history: (lines) => {
+    history: (update) => {
       const updateId = new mongoose.Types.ObjectId();
       return {
-        updates: { $each: lines.map((line, i) => (i === lines.length - 1 ? { _id: updateId, ...line } : line)) },
+        updates: { _id: updateId, ...update },
         ...(words && { replacedWords: { $each: [{ updateId, ...words }], $slice: -REPLACED_WORDS_KEPT } }),
       };
     },
@@ -731,8 +731,7 @@ router.post('/:podId', rateLimit({
               $set: {
                 status: 'pending', assignee: assignee || null, claimedBy: null, claimedByUserId: null, claimedAt: null,
                 claimExpiresAt: null, claimedOverDep: null, rescueDeferrals: 0, result: null, updatedAt: writeTime,
-                // The caller only replayed a source, so nobody is recorded as having
-                // put the task back or assigned it.
+                // The caller only replayed a source, so nobody is recorded as having assigned it.
                 ...authorshipOnChange(existing, { status: 'pending', assignee: assignee || null }, null),
               },
               $push: { updates: { $each: history } },
@@ -1389,10 +1388,11 @@ type TaskClaimResult = { status: 200; task: unknown } | { status: number; body: 
  * `message`, the CLI shows `error`, so both carry the sentence). An outside
  * assignee can't read the board, so it learns only the id its own row carries.
  */
+const IGNORE_DEPENDENCY_HINT = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
 const dependencyRefusal = async (
   podId: string, taskId: string, dependency: UnfinishedDependency, outside: boolean, now: Date,
 ): Promise<Record<string, unknown>> => {
-  const retry = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
+  const retry = IGNORE_DEPENDENCY_HINT;
   const depName = dependencyName(dependency);
   const answer = (sentence: string, detail: Record<string, unknown>) => ({
     error: sentence, message: sentence, code: 'dependency_unfinished', dependency: { taskId: depName, ...detail },
@@ -1412,8 +1412,8 @@ const dependencyRefusal = async (
   const holder = live ? await claimHolder(String(row.claimedBy)) : null;
   const until = live && row.claimExpiresAt ? ` until ${new Date(row.claimExpiresAt).toISOString()}` : '';
   const state = holder
-    ? `claimed by ${holder.displayName}${until}`
-    : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${row.assignee})` : ''}`;
+    ? `claimed by ${shownName(holder.displayName)}${until}`
+    : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${shownName(row.assignee)})` : ''}`;
   const key = rowKey(podId, taskId);
   const stuck = (await stuckDependencies(new Map([[key, dependency]]))).get(key);
   const cycle = stuck?.cycle;
@@ -2063,7 +2063,18 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // indistinguishable from one that did — that silence is the whole bug.
     // F822: nor may a claim that didn't come back look like one that did. In
     // words, and first, because agents read past `leaseRenewed`.
-    const refusal = waitsFor ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now) : null;
+    // The note is saved by now, so a failed read here costs only the details. And a
+    // claim can have landed since the row was read.
+    const refusal = waitsFor && String(task.status) === 'pending'
+      ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now).catch((err: Error) => {
+        console.warn('POST /tasks/updates dependency details failed:', err.message);
+        const depName = dependencyName(waitsFor);
+        return {
+          message: `${taskId} waits on ${depName}, which isn't finished. ${IGNORE_DEPENDENCY_HINT}`,
+          dependency: { taskId: depName },
+        };
+      })
+      : null;
     return res.json({
       ...(refusal ? {
         message: `Your note was saved, but you don't hold ${taskId}: its lease lapsed and it went back to the board. ${refusal.message}`,
@@ -2213,6 +2224,14 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     const unlinked = await unlinkedRefusal(podId || '', taskId || '', linkConditions);
     if (unlinked) return res.status(409).json(unlinked);
     const rowConditions = [...settledConditions, ...linkConditions];
+    const seen = isSeatCaller(req) ? undefined : seenTask(body.seen);
+    const words = ['title', 'notes'] as const;
+    // A person edits an open task. A finished one is reopened first, so its words
+    // stay what the finished work was asked for. An agent may still add its result,
+    // and so may a person whose finish is sent twice.
+    const editsOpenTask = words.some((part) => fieldUpdates[part] !== undefined) && !setsStatus && !isSeatCaller(req);
+    const finishedReply = { error: 'This task is finished. Reopen it to edit it.', code: 'task_finished', status: 'done' };
+    if (editsOpenTask && wasDone) return res.status(409).json(finishedReply);
     // F843: `notes` on a finish, or on a finished row, are the result; the row's own
     // `notes` are the request. A finished row that goes back keeps its result in the
     // history. Which of these it is depends on whether the row is done, and on the
@@ -2225,22 +2244,13 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       rowConditions.push(wasDone
         ? { status: 'done', ...(replacesResult ? { result: current.result ?? null } : {}) } : { status: { $ne: 'done' } });
     }
-    // What a person saves from a form is the request it showed them, so on a finished
-    // row that is refused below and never becomes the result.
-    const seen = isSeatCaller(req) ? undefined : seenTask(body.seen);
-    const savesResult = fieldUpdates.status === 'done' || (wasDone && !goesBack && (setsStatus || !seen));
-    if (fieldUpdates.notes !== undefined && savesResult) {
+    if (fieldUpdates.notes !== undefined && (fieldUpdates.status === 'done' || (wasDone && !goesBack))) {
       fieldUpdates.result = fieldUpdates.notes;
       delete fieldUpdates.notes;
     }
     if (goesBack) fieldUpdates.result = null;
     const { authorship, history, current: before } = await recordAuthorship(req, podId || '', taskId || '', fieldUpdates, seen);
-    const words = ['title', 'notes'] as const;
     const rewrites = words.filter((part) => fieldUpdates[part] !== undefined);
-    // A person edits an open task. A finished one is reopened first, so its words
-    // stay what the finished work was asked for. Its result may still change.
-    const editsOpenTask = rewrites.length > 0 && !setsStatus && !isSeatCaller(req);
-    const finishedReply = { error: 'This task is finished. Reopen it to edit it.', code: 'task_finished', status: 'done' };
     if (editsOpenTask && before?.status === 'done') return res.status(409).json(finishedReply);
     // A form that was open while someone else changed the words: saving it would
     // put this person's name on text they never saw replaced. They get the task as
@@ -2273,22 +2283,26 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (['title', 'notes', 'assignee', 'status'].some((field) => fieldUpdates[field] !== undefined)) {
       update.$unset = { ownerOnlyAgent: 1 };
     }
-    const lines: HistoryLine[] = goesBack ? previousResultLine(current?.result, { author, authorId: userId?.toString() || null }) : [];
-    if (changeParts.length > 0) lines.push({ text: `${author} updated: ${changeParts.join(', ')}`, author, authorId: userId?.toString() || null, createdAt: new Date() });
-    if (lines.length > 0) update.$push = history(lines);
-    const taskFilter = {
+    if (changeParts.length > 0) {
+      const by = { author, authorId: userId?.toString() || null };
+      const { updates: line, ...replaced } = history({ text: `${author} updated: ${changeParts.join(', ')}`, ...by, createdAt: new Date() });
+      const lines = [...(goesBack ? previousResultLine(current?.result, by) : []), line];
+      update.$push = { updates: { $each: lines }, ...replaced };
+    }
+    const taskFilter: Record<string, unknown> = {
       podId: mongoose.Types.ObjectId.createFromHexString(podId || ''),
       taskId,
       ...outsideOnly(access, userId),
       ...writableLeaseCondition(req, userId, new Date(), { creatorOverride: true }),
+      // Checked again here for an edit that sent only a title.
       ...(editsOpenTask ? { status: { $ne: 'done' } } : {}),
+      ...(rowConditions.length > 0 ? { $and: rowConditions } : {}),
       // The history keeps the words this replaces, and the record says what it took
       // away, so both must be what it read. So must what this person's form showed.
       ...Object.fromEntries((seen ? words.filter((part) => seen[part] !== undefined || rewrites.includes(part)) : rewrites)
         .map((part) => [part, before?.[part] ?? null])),
       ...(authorship['authorship.dep'] ? { dep: before?.dep ?? null, depMockOk: before?.depMockOk ? true : { $ne: true } } : {}),
       ...(authorship['authorship.blocked'] && fieldUpdates.status !== 'done' ? { status: before?.status } : {}),
-      ...(rowConditions.length > 0 ? { $and: rowConditions } : {}),
     };
     const change = await updateTaskWithRevisionSnapshot(taskFilter, (row: { status: string; claimedBy?: string | null }, at: Date) => {
       // F841: a person's Start takes a row that no agent holds. It names no holder, so

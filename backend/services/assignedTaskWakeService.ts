@@ -11,7 +11,7 @@ import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityServic
 import { formatBoardPodLine } from './boardPodCue';
 import { ownerSeatFor, queueOwnerTaskWake, type OwnerSeat } from './ownerTaskWakeService';
 import {
-  AUTHORSHIP_FIELDS, blockLiftedByAnother, dependencySetBySeat, ownerWroteTask, type TaskAuthorship,
+  AUTHORSHIP_FIELDS, dependencySetBySeat, holdLiftedByAnother, ownerWroteTask, type TaskAuthorship,
 } from './taskAuthorship';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
@@ -38,8 +38,9 @@ type Row = {
   // When the row became ready with no update by anyone: its dep was completed
   // (actionableRows), or its claim ran out (ownersRow).
   readyAt?: Date | null;
-  // The owner's own request to this seat, as ownersRow left it.
+  // The owner's own request to this seat, and whether it rests (ownersRow).
   fromOwner?: boolean;
+  resting?: boolean;
 };
 type RowState = {
   _id: string; lastWakeAt?: Date | null; lastWakeEventId?: Types.ObjectId | null; countedEventId?: Types.ObjectId | null;
@@ -257,6 +258,14 @@ async function wakeableRows(
       else logSkip(install, [row], 'awaiting-human', now);
       continue;
     }
+    // Anyone can finish a dependency again and again. Its own wake is recorded
+    // here too, so counting from that keeps an owner's task to one in an interval.
+    const justWoken = row.fromOwner && state?.lastWakeAt
+      && now.getTime() - new Date(state.lastWakeAt).getTime() < INTERVAL_MS;
+    if (row.resting || justWoken) {
+      logSkip(install, [row], 'unchanged', now);
+      continue;
+    }
     if (!state) {
       wakeable.push(row);
       continue;
@@ -281,12 +290,9 @@ async function wakeableRows(
     }
     if (seenByCompletedRun(state)) {
       const since = new Date(state.lastWakeAt as Date);
-      const owner = row.fromOwner && ownerSeat ? ownerSeat : null;
-      // The seat blocked this one, and a teammate put it back. That alone restarts
-      // nothing the owner pays for, and nor does the seat moving another task on.
-      const putBack = Boolean(owner) && blockLiftedByAnother(row, owner as OwnerSeat);
+      const owner = row.fromOwner ? ownerSeat?.ownerUserId : undefined;
       // eslint-disable-next-line no-await-in-loop
-      if (!changedSince(row, since, principalId) && (putBack || !await seatMovedOnSince(since, owner?.ownerUserId))) {
+      if (!changedSince(row, since, principalId) && !await seatMovedOnSince(since, owner)) {
         logSkip(install, [row], 'unchanged', now);
         continue;
       }
@@ -342,18 +348,23 @@ async function actionableRows(rows: Row[]): Promise<Row[]> {
 
 // A task the agent's owner wrote for it wakes it again only for what the owner
 // or the agent did, or when its own claim ran out. A teammate's update must not
-// restart a run the owner pays for.
+// restart a run the owner pays for. Nor must one who lifts a block or a wait the
+// agent set: from the agent's own last word on the task, it rests until one of those.
 function ownersRow(row: Row, seat: OwnerSeat): Row {
   const lapsedAt = row.status === 'pending' && row.lapsedFrom && row.authorship?.lapsedBy === seat.agentUserId
     ? [...(row.updates || [])].reverse().find((update) => update.author === kernelActor())?.createdAt : null;
   const times = [dependencySetBySeat(row, seat) ? row.readyAt : null, lapsedAt]
     .filter((at): at is Date => Boolean(at)).map((at) => new Date(at).getTime());
-  return {
+  const own = {
     ...row,
     fromOwner: true,
     updates: (row.updates || []).filter((update) => String(update.authorId) === seat.ownerUserId),
     readyAt: times.length ? new Date(Math.max(...times)) : null,
   };
+  const wroteAt = [...(row.updates || [])].reverse().find((update) => String(update.authorId) === seat.agentUserId)?.createdAt;
+  const resting = holdLiftedByAnother(row, seat)
+    && !(wroteAt && changedSince(own, new Date(wroteAt), seat.agentUserId));
+  return { ...own, resting };
 }
 
 export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eligible: number; woken: number }> {

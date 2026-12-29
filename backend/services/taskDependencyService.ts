@@ -91,8 +91,10 @@ const oneLine = (text: unknown, max: number): string => {
   const line = String(text).replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
-/** A board title inside a sentence: one line, and short. */
-export const quotedTitle = (title: unknown): string => `"${oneLine(title || '(untitled)', 80)}"`;
+/** A board title inside a sentence: one line, short, and unable to close its own quotes. */
+export const quotedTitle = (title: unknown): string => `"${oneLine(title || '(untitled)', 80).replace(/["“”]/g, "'")}"`;
+/** Who holds a row or has it assigned, inside a sentence. Free text as well. */
+export const shownName = (name: unknown): string => oneLine(String(name).replace(/[()]/g, ''), 40);
 /**
  * A `dep` as an agent reads it. The field is free text that any writer in the
  * pod can set on somebody else's row, so never print it as stored.

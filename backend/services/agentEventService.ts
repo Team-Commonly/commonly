@@ -218,16 +218,14 @@ const RENEWED_SILENCE_MS = 3 * 60 * 1000;
 // it answers it. So its silence means nothing.
 const NOT_RENEWED_DURING_TURN = ['agent.ask', 'agent.ask.response'];
 
-// ADR-026 D6: clearing the nonce IS the invalidation. The child whose delivery
-// this was can no longer ack it, whether or not a replacement has claimed yet,
-// so a supervisor restart can no longer let a stale child terminate the new
-// child's delivery mid-turn.
+// ADR-026 D6: the next claim mints another nonce, and that is what stops the child
+// whose delivery this was from ending the new child's turn. Until then its nonce
+// stays: a laptop that slept through its renewals is still the only one that was
+// handed the event, so it can take it back (renewDelivery) or close it (F846).
 // F452: a requeued row was not handed back, so it loses any release stamp; only
 // a release reaches the unclaimed-release retire. The notice pass reads a
 // requeued row too, but only once its agent has stopped listening (F690).
-const REQUEUED = {
-  status: 'pending', deliveredAt: null, deliveryNonce: null, releasedAt: null,
-} as const;
+const REQUEUED = { status: 'pending', deliveredAt: null, releasedAt: null } as const;
 
 interface EventDoc {
   _id?: unknown;
@@ -378,8 +376,8 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
-  /** The owed task wakes, or parts of one, this event is for (F846). A second event for any is refused as a duplicate. */
-  owedKeys?: string[];
+  /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
+  owedKey?: string;
 }
 
 interface ListOptions {
@@ -2969,7 +2967,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKeys = [],
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -3042,7 +3040,7 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
-      ...(owedKeys.length ? { owedKeys } : {}),
+      ...(owedKey ? { owedKeys: [owedKey] } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
@@ -3464,7 +3462,8 @@ class AgentEventService {
 
   // Keep a live wrapper's delivery from aging into the GC requeue while its
   // child is handling a batch. A nonce is mandatory; never renew a replacement
-  // runner's delivery, a pending row or a terminal checkpoint.
+  // runner's delivery or a terminal checkpoint. A requeued row that nobody has
+  // claimed since is taken back.
   // `silenceMeansStopped` (F846): the client renews until it is done with this
   // delivery, and says so when it stops renewing for another reason. Each renewal
   // answers it anew, so the last one counts.
@@ -3477,9 +3476,13 @@ class AgentEventService {
       _id: eventId,
       agentName: String(agentName).toLowerCase(),
       instanceId: String(instanceId || 'default'),
-      status: 'delivered',
+      status: { $in: ['pending', 'delivered'] },
       deliveryNonce: deliveryId,
-    }, { $set: { deliveredAt: new Date(), silenceEndsNonce: silenceMeansStopped ? deliveryId : null } });
+    }, {
+      $set: {
+        status: 'delivered', deliveredAt: new Date(), silenceEndsNonce: silenceMeansStopped ? deliveryId : null,
+      },
+    });
     return result.modifiedCount === 1;
   }
 

@@ -3868,10 +3868,10 @@ describe('performRun', () => {
       expect(deadlines).toHaveLength(1);
       expect(deadlines[0].delay).toBe(1000);
       deadlines[0].callback(); // child deliberately remains unresolved
-      expect(clearIntervalImpl).toHaveBeenCalledWith(renewal);
       await drainMicrotasks();
       // It may still be at work, so its silence no longer means it has stopped.
       expect(said()).toEqual([true, true, false]);
+      expect(clearIntervalImpl).toHaveBeenCalledWith(renewal);
       await renewal.callback(); // even an already queued interval cannot renew
       expect(said()).toEqual([true, true, false]);
       expect(ackPosts(post)).toHaveLength(0);
@@ -3901,6 +3901,45 @@ describe('performRun', () => {
       answers[0]();
       await drainMicrotasks();
       expect(said()).toEqual([true, false]);
+    } finally { handle.stop(); }
+  });
+
+  // The last word is what keeps the server from starting this turn a second time.
+  test.each([
+    ['is sent again until the server has it', 1, [true, false, false]],
+    ['is given up after three tries', 9, [true, false, false, false]],
+  ])('a last word that fails at the turn deadline %s (F846)', async (_name, failures, expected) => {
+    let failed = 0;
+    const post = jest.fn(async (_route, body) => {
+      if (body?.silenceMeansStopped === false && failed < failures) {
+        failed += 1;
+        throw new Error('offline');
+      }
+      return {};
+    });
+    createClient.mockReturnValue({ get: jest.fn(async (route) => {
+      if (route.endsWith('/events')) return { events: [makeEvent({ payload: { content: 'hang', deliveryId: 'nonce' } })] };
+      if (route.endsWith('/messages')) return { messages: [] };
+      return {};
+    }), post });
+    let deadline;
+    const timers = [];
+    const handle = performRun({ instanceUrl: 'https://example.test', token: 'cm_agent_test',
+      adapter: { name: 'stub', detect: stubAdapter.detect, spawn: jest.fn(() => new Promise(() => {})) }, agentName: 'my-stub',
+      setTimeoutImpl: noopTimeout,
+      setIntervalImpl: (callback, delay) => { const timer = { callback, delay }; timers.push(timer); return timer; },
+      clearIntervalImpl: (timer) => { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); },
+      setDeadlineTimeoutImpl: (callback) => { deadline = callback; return 0; }, clearDeadlineTimeoutImpl: () => {} });
+    try {
+      await drainMicrotasks();
+      deadline();
+      await drainMicrotasks();
+      for (let minute = 0; minute < 5; minute += 1) {
+        timers.filter((timer) => timer.delay === 60_000).forEach((timer) => { timer.callback(); });
+        // eslint-disable-next-line no-await-in-loop
+        await drainMicrotasks();
+      }
+      expect(callsTo(post, '/events/renew').map(([, body]) => body.silenceMeansStopped)).toEqual(expected);
     } finally { handle.stop(); }
   });
 
@@ -6670,6 +6709,65 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       expect(run.beforeSecond).toEqual([true, false]);
       expect(run.afterSecond).toEqual([true, false, true]);
       expect(server.ackedIds()).toEqual(['a', 'b', 'c']);
+    });
+
+    // F846: the row waits for the next tick, which the second pod's turn holds up.
+    test('an item left out of the first pod\'s turn is renewed while the second pod\'s turn runs', async () => {
+      const server = fakeServer({ pages: [[inbox('a'), inbox('late'), inbox('b', { podId: 'pod-xyz' })]] });
+      const started = Date.now();
+      let run;
+      const during = [];
+      const spawn = jest.fn(async () => {
+        if (spawn.mock.calls.length === 2) {
+          for (const minutes of [1, 16]) {
+            const before = server.silencesOf('late').length;
+            const now = jest.spyOn(Date, 'now').mockReturnValue(started + minutes * 60 * 1000);
+            // eslint-disable-next-line no-await-in-loop
+            try { for (const timer of [...run.intervals]) await timer.callback(); } finally { now.mockRestore(); }
+            during.push(server.silencesOf('late').slice(before));
+          }
+        }
+        return { text: 'answered' };
+      });
+      run = startRun({ spawn, limit: 1 });
+      await drainMicrotasks();
+      expect(during).toEqual([[true], [false]]);
+      await run.nextTick();
+      run.handle.stop();
+      expect(server.ackedIds()).toEqual(['a', 'b', 'late']);
+    });
+
+    test('a last word the server didn\'t get is sent again the next minute (F846)', async () => {
+      const server = fakeServer({ pages: twoPods() });
+      const { post } = createClient();
+      const answer = post.getMockImplementation();
+      const lastWords = [];
+      post.mockImplementation(async (route, body) => {
+        if (body?.silenceMeansStopped === false) {
+          lastWords.push(body.events.map((entry) => entry.eventId));
+          if (lastWords.length === 1) throw new Error('offline');
+        }
+        return answer(route, body);
+      });
+      const started = Date.now();
+      let run;
+      const spawn = jest.fn(async () => {
+        if (spawn.mock.calls.length === 1) {
+          const now = jest.spyOn(Date, 'now').mockReturnValue(started + 16 * 60 * 1000);
+          try {
+            for (let minute = 0; minute < 3; minute += 1) {
+              // eslint-disable-next-line no-await-in-loop
+              for (const timer of [...run.intervals]) await timer.callback();
+            }
+          } finally { now.mockRestore(); }
+        }
+        return { text: 'answered' };
+      });
+      run = startRun({ spawn, limit: 2 });
+      await drainMicrotasks();
+      run.handle.stop();
+      expect(lastWords).toEqual([['b'], ['b']]);
+      expect(server.silencesOf('b')).toEqual([true, false, true]);
     });
   });
 

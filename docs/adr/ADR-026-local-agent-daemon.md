@@ -116,6 +116,14 @@ with backoff, one log location, `commonly daemon status`, harness upgrades
 applied by the daemon. Existing `agent run` remains supported forever; the
 daemon is its supervisor, not its successor.
 
+*Amended 2026-12-28 (F846): the nonce is invalidated when the event is handed out
+again, not when it is requeued.* Every claim mints a new one, so an old child still
+can't end the new child's turn. Between the two nobody else holds the event. A
+laptop that slept for a few minutes mid-turn takes it back at its next renewal, or
+closes it when the turn ends. Clearing the nonce at the requeue answered that
+child's ack with 409, which tells a wrapper another copy has replaced it, so it
+stopped.
+
 **D7 — The operator fleet migrates first.** The 15-process laptop is the
 worst current deployment and the best test bed. Migration = attach existing
 token files to the daemon's adoption list; no seat identity changes (rule 8:
