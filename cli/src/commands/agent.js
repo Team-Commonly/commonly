@@ -3921,7 +3921,14 @@ export const performRun = ({
       // As in runTurn: a refused prompt stays in the thread and would refuse
       // every later turn in this pod, so the next turn starts fresh.
       const refused = Boolean(failure) && isContentRefusal(failure);
-      if (refused) clearSession(stateKey, eventPodId);
+      if (refused) {
+        try {
+          clearSession(stateKey, eventPodId);
+        } catch (error) {
+          // The reply still goes out, and this session isn't saved again below.
+          log(`[${event.type}] the refused session could not be cleared: ${error.message}`);
+        }
+      }
       let answer;
       if (suppressedBy) answer = { word: 'posted_itself' };
       else if (failure) answer = { word: 'failed' };

@@ -318,22 +318,30 @@ describe('a message from the person who asked lands while the reply is written (
     expect(getSession('rhea', POD_ID)).toBeNull();
   });
 
-  test('a session that cannot be cleared then never posts the first reply beside the agent\'s own', async () => {
+  describe('when the refused session cannot be cleared', () => {
     const file = path.join(homeDir, '.commonly', 'sessions', 'rhea.json');
-    const t = setup({
-      during: [[followUp], [ownPost]],
-      runs: [first, () => {
-        // Can still be read, so the clear is tried, and its write fails.
-        fs.chmodSync(file, 0o400);
-        throw new Error('codex exited with code 1: This content was flagged for possible cybersecurity risk.');
-      }],
-      // Only the clear fails: the turn goes on to its reply.
-      extra: { log: (line) => { if (line.includes('could not be checked')) fs.chmodSync(file, 0o600); } },
+    const refusedAndStuck = () => {
+      // Can still be read, so the clear is tried, and its write fails. So would
+      // any later save of a session.
+      fs.chmodSync(file, 0o400);
+      throw new Error('codex exited with code 1: This content was flagged for possible cybersecurity risk.');
+    };
+
+    test('the first reply still goes out, marked', async () => {
+      const t = setup({ runs: [first, refusedAndStuck] });
+      try { await t.run(); } finally { fs.chmodSync(file, 0o600); }
+      expect(t.spawn).toHaveBeenCalledTimes(2);
+      expect(t.posts().map((body) => body.content)).toEqual([`_Written before the newest message in this pod._\n\n${FIRST}`]);
+      expect(t.acks()).toEqual([{ id: 'evt-1', result: { outcome: 'posted', details: newerMessages('failed') } }]);
     });
-    try { await t.run(); } finally { fs.chmodSync(file, 0o600); }
-    expect(t.spawn).toHaveBeenCalledTimes(2);
-    expect(t.posts()).toEqual([]);
-    expect(t.acks()).toEqual([{ id: 'evt-1', result: { outcome: 'posted', details: newerMessages('skipped') } }]);
+
+    test('it never goes out beside the agent\'s own post', async () => {
+      const t = setup({ during: [[followUp], [ownPost]], runs: [first, refusedAndStuck] });
+      try { await t.run(); } finally { fs.chmodSync(file, 0o600); }
+      expect(t.spawn).toHaveBeenCalledTimes(2);
+      expect(t.posts()).toEqual([]);
+      expect(t.acks()).toEqual([{ id: 'evt-1', result: { outcome: 'posted', details: newerMessages('posted_itself') } }]);
+    });
   });
 
   test('a second run that posts with its own tool is not posted again', async () => {
@@ -487,9 +495,12 @@ describe('the wrapper reads the pod without marking it read (F839)', () => {
     expect(t.acks()).toEqual([{ id: 'evt-1', result: { outcome: 'posted' } }]);
   });
 
-  test('that longer read never takes an old post of the agent\'s for a new one', async () => {
+  test.each([
+    ['older than the messages it began with', 0],
+    ['from the same moment as the oldest of them', 1],
+  ])('that longer read never takes an old post of the agent\'s for a new one: %s', async (_when, minute) => {
     const old = [
-      { ...ownPost, _id: '80001', id: '80001', createdAt: at(0) },
+      { ...ownPost, _id: '80001', id: '80001', createdAt: at(minute) },
       ...Array.from({ length: 10 }, (_, i) => message(`8100${i}`, { createdAt: at(1) })),
     ];
     const crowd = Array.from({ length: 12 }, (_, i) => message(`9100${i}`, {

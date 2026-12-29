@@ -61,7 +61,9 @@ export const readNewestMessages = async ({ client, podId, limit = PAGE }) => {
 /**
  * The rows in `page` that came after `before` was read. A row missing from
  * `before` may only be older than it reached (a longer page, or a deletion
- * that let an old row back in), so one older than all of it is left out. One
+ * that let an old row back in), so one that isn't later than the oldest known
+ * row is left out. At the very same time it can be the old row just before it,
+ * and an old post of the agent's taken for a new one loses the reply. One
  * between two known rows was not there yet: two posts can commit in the other
  * order than their times say.
  */
@@ -69,7 +71,7 @@ export const messagesSince = (before, page) => {
   const known = idsOf(before);
   const times = before.map(timeOf).filter(Number.isFinite);
   const oldestKnown = times.length ? Math.min(...times) : -Infinity;
-  return page.filter((message) => !known.has(messageIdOf(message)) && !(timeOf(message) < oldestKnown));
+  return page.filter((message) => !known.has(messageIdOf(message)) && !(timeOf(message) <= oldestKnown));
 };
 
 /** What arrived since `before`, or null when the pod can't be read. */

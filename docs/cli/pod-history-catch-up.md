@@ -69,9 +69,9 @@ agent wrote counts as open, and one that can't be read counts only for the owner
 In a private chat, whether the writer shares a team pod with the agent is still
 the answer from the start of the turn.
 
-**Newer** means the message wasn't in the read before the turn and isn't older
-than everything in it. Its time alone doesn't decide, because two posts can be
-saved in the other order than their times say.
+**Newer** means the message wasn't in the read before the turn and is later than
+the oldest message in it. It needn't be later than all of them, because two posts
+can be saved in the other order than their times say.
 
 The extra run gets what is left of the turn's time, up to 10 minutes, counted
 when it starts, so reading the pod and the checks before it use up part of it. There

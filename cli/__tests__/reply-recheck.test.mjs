@@ -19,6 +19,11 @@ describe('messagesSince', () => {
     expect(messagesSince(before, [timed('4', 4), ...before, timed('8', 8)]).map((m) => m._id)).toEqual(['8']);
   });
 
+  test('nor is a row from the very time of the oldest known one', () => {
+    const before = [timed('5', 5), timed('7', 7)];
+    expect(messagesSince(before, [timed('4', 5), ...before, timed('8', 8)]).map((m) => m._id)).toEqual(['8']);
+  });
+
   // Two posts can commit in the other order than their times say.
   test('a row the earlier read should have held, but did not, is news', () => {
     const before = [timed('5', 5), timed('7', 7)];
