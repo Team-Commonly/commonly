@@ -57,11 +57,11 @@ test('a shape that is counted apart is a problem once no run shows it', () => {
   const problems = (count, broken) => report([plants, one, fix, { ...runs, count, apart: ['late'] },
     ...Array.from({ length: count }, () => ({ ...run, broken }))]).problems;
   const late = { rule: 'C3', step: 1, text: 'late' };
-  assert.deepEqual(problems(20, [{ ...late, kind: 'late', apart: true }]), []);
-  assert.match(problems(20, [late])[0], /^late is counted apart, yet none of 20 runs shows it/);
-  assert.match(problems(20, [{ ...late, kind: 'other', apart: true }])[0], /^late is counted apart/);
+  assert.deepEqual(problems(40, [{ ...late, kind: 'late', apart: true }]), []);
+  assert.match(problems(40, [late])[0], /^late is counted apart, yet none of 40 runs shows it/);
+  assert.match(problems(40, [{ ...late, kind: 'other', apart: true }])[0], /^late is counted apart/);
   // Too few to tell.
-  assert.deepEqual(problems(19, []), []);
+  assert.deepEqual(problems(39, []), []);
 });
 
 test('a plant that waits for its code is a problem once its bug is no longer seen', () => {
