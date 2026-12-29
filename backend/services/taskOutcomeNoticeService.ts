@@ -75,7 +75,7 @@ const outcomeOf = (task: Row, owed: OwedWake, actor: Row | undefined): TaskOutco
   // Only its holder can give a task up. A person who pressed Start holds it without a claim.
   const released = before.status === 'claimed' && became.status === 'pending'
     && names(actor, before.claimedBy || before.lastHolderUserId);
-  const handedOn = became.assignee !== undefined && names(actor, before.assignee) && !names(actor, became.assignee);
+  const handedOn = became.assignee !== undefined && Boolean(before.assignee) && before.assignee !== became.assignee;
   return released || handedOn ? 'given_up' : null;
 };
 
@@ -106,7 +106,7 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
 
 async function wakeAgent(task: Row, owed: OwedWake, state: TaskOutcomeState, creator: Row, podId: string): Promise<void> {
   const install = await AgentInstallation.findOne({
-    ...resolveTokenAgentIdentity(creator), podId, status: 'active',
+    ...resolveTokenAgentIdentity(creator), podId,
   } as never).collation({ locale: 'en', strength: 2 }).lean() as Row | null;
   if (!install) return;
   if (state === 'done' && await hearsItCanStart(task, owed, install)) return;
@@ -170,12 +170,12 @@ async function tellPerson(task: Row, owed: OwedWake, state: TaskOutcomeState, cr
 export async function tellTaskCreator(podId: unknown, task: Row, owed: OwedWake): Promise<boolean> {
   const creatorId = idOf(task.createdByUserId);
   const actorId = idOf(owed.actor?.userId);
-  if (!creatorId || !owed.before || actorId === creatorId) return true;
+  if (!creatorId || !owed.before) return true;
   const users = await User.find({ _id: { $in: [creatorId, actorId].filter(Boolean) } })
     .select('username isBot botMetadata').lean() as Row[];
   const creator = users.find((user) => idOf(user._id) === creatorId);
   const state = outcomeOf(task, owed, users.find((user) => idOf(user._id) === actorId));
-  if (!creator || !state || (!owed.actor && hadIt(task, creator))) return true;
+  if (!creator || !state) return true;
   try {
     await (creator.isBot
       ? wakeAgent(task, owed, state, creator, idOf(podId))
@@ -262,5 +262,5 @@ export async function ownOutcomeWakes(events: Row[], agentUserId: string | null)
   const rows = await Task.find({ _id: { $in: wakes.flatMap(taskIdsOf) as never[] }, createdByUserId: agentUserId })
     .select('podId').lean() as Row[];
   const created = new Map(rows.map((row) => [idOf(row._id), row]));
-  return new Set(wakes.filter((event) => taskIdsOf(event).every((id) => inPod(created.get(id), event))));
+  return new Set(wakes.filter((event) => taskIdsOf(event).every((id) => !created.has(id) || inPod(created.get(id), event))));
 }
