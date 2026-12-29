@@ -29,7 +29,7 @@ const crypto = require('crypto');
 const GithubGigDelivery = require('../../../models/GithubGigDelivery');
 const {
   githubGigDeliveryStore, claimGithubGigDelivery, releaseGithubGigDelivery,
-  finishGithubGigDelivery, takeUnfinishedGithubGigDelivery,
+  finishGithubGigDelivery, noteGithubGigTasksDone, takeUnfinishedGithubGigDelivery,
 } = require('../../../repositories/githubGigDeliveryRepository');
 const { setupMongoDb, closeMongoDb } = require('../../utils/testUtils');
 const { fakePg } = require('../../utils/fakePgAdapter');
@@ -160,6 +160,22 @@ describe('github gig delivery repository (ADR-034 step 2, tombstone deletes)', (
       // The receipt itself stays.
       expect(await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork())).toBe(false);
       expect(JSON.stringify([...mockPg.current.rows.values()])).not.toContain('example-repo');
+      if (mode !== 'mongo') {
+        expect(await githubGigDeliveryStore().verify()).toMatchObject({ missing: 0, differs: 0, extra: 0 });
+      }
+    });
+
+    it('says when its tasks are finished, to the next run and not to Postgres', async () => {
+      const deliveryId = fakeDelivery();
+      await claimGithubGigDelivery(deliveryId, fakeHash(), fakeWork());
+      await noteGithubGigTasksDone(deliveryId);
+      expect(await takeUnfinishedGithubGigDelivery(minutesOn(1), minutesOn(3)))
+        .toMatchObject({ deliveryId, work: { tasksDone: true, tries: 1 } });
+      expect(JSON.stringify([...mockPg.current.rows.values()])).not.toContain('tasksDone');
+      // A run that another one overtook doesn't give a done event work again.
+      await finishGithubGigDelivery(deliveryId);
+      await noteGithubGigTasksDone(deliveryId);
+      expect(await raw(deliveryId)).not.toHaveProperty('work');
       if (mode !== 'mongo') {
         expect(await githubGigDeliveryStore().verify()).toMatchObject({ missing: 0, differs: 0, extra: 0 });
       }

@@ -55,9 +55,9 @@ signature gets an empty 401. A 3,000/min source-IP limit counts all requests;
 on overflow a bad signature still gets an empty 401, while a valid one gets
 an empty 429.
 `X-GitHub-Delivery` is claimed atomically in a
-permanent `GithubGigDelivery` receipt only after a binding is found. GitHub
-supports manual redelivery after its automatic retry window, so the receipt
-has no 24-hour TTL. A replay cannot post or complete a task twice.
+permanent `GithubGigDelivery` receipt only after a binding is found. A
+delivery can be sent again by hand days later, so the receipt has no 24-hour
+TTL. A replay cannot post or complete a task twice.
 
 GitHub sends an event once and never comes back to one that failed. So the
 receipt keeps what the event asks for (`work`: event type, action, repository
@@ -65,11 +65,22 @@ coordinates, merged flag and review state) from the write that claims it until i
 is done. The route does it at once and answers 204, or 202 when that failed. Then,
 or when the server stopped in between, `sweepGithubDeliveries`
 (`services/githubDeliveryService.ts`) does it within about three minutes, and every
-few minutes until it works. A run that repeats changes nothing: the task is already
-done, and the card carries the delivery ID and is looked for first. After about a
-day of failures the sweep logs `gave up on a delivery` and releases the receipt, so
-the event can be redelivered from the App's settings. Logs hold only the delivery
-ID, event type and bound pod.
+few minutes until it works, at most 50 events a sweep. After about a day of tries,
+counting those that hung or stopped the server, the sweep logs `gave up on a
+delivery` and releases the receipt, so the event can be redelivered from the App's
+settings. Log lines about a delivery hold only its ID, event type and bound pod;
+`[github-gig] sweep failed` also holds the error's message.
+
+A run that repeats, or overlaps one that stalled, changes nothing:
+
+- **Tasks.** Once a merge's tasks are finished the receipt says so (`work.tasksDone`)
+  and later runs leave tasks alone, so a task reopened since stays open. A server that
+  stops or stalls just before that mark leaves one gap: a task with the same `prUrl`
+  that was reopened or added before the next run, and that this merge hadn't finished
+  itself, is closed.
+- **Card.** It carries the delivery ID, and the chat takes one per delivery. In Postgres
+  the look for it and the insert share a transaction under an advisory lock on that ID;
+  in Mongo the ID gives the message its `_id`.
 
 The card payload has a closed component catalog: Stack, Text, Badge,
 KeyValue, List (at most ten rows), and a Link restricted to HTTPS

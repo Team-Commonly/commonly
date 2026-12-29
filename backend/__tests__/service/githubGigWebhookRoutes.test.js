@@ -45,6 +45,7 @@ const SECRET = 'test-webhook-secret';
 const Model = require('../../models/GithubGigDelivery');
 const { githubGigDeliveryStore } = require('../../repositories/githubGigDeliveryRepository');
 const { sweepGithubDeliveries } = require('../../services/githubDeliveryService');
+const { boundPodForGithubEvent } = require('../../services/githubGigService');
 const route = require('../../routes/webhooks/github');
 
 const app = express();
@@ -89,15 +90,20 @@ const deliver = (raw, id) => request(app).post('/api/webhooks/github')
   .set('X-GitHub-Event', 'pull_request')
   .set('X-GitHub-Delivery', id)
   .send(raw);
-const later = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
-// The delivery fails, and so does every later run, until the last one gives up.
-const failForGood = async (raw, id) => {
-  mockHandle.mockRejectedValueOnce(new Error('handler failed')).mockRejectedValueOnce(new Error('handler failed'));
+// The time so many minutes on, as a clock.
+const later = (minutes) => () => new Date(Date.now() + minutes * 60 * 1000);
+// The first run of a delivery fails, so the sweep owes it.
+const failFirst = async (raw, id) => {
+  mockHandle.mockRejectedValueOnce(new Error('handler failed'));
   expect((await deliver(raw, id)).status).toBe(202);
-  await Model.updateOne({ deliveryId: id }, { $set: { 'work.tries': 499 } });
-  await sweepGithubDeliveries(later(3));
-  expect(mockHandle).toHaveBeenCalledTimes(2);
   mockHandle.mockClear();
+};
+// So does every later run, until the sweep gives up instead of running it again.
+const failForGood = async (raw, id) => {
+  await failFirst(raw, id);
+  await Model.updateOne({ deliveryId: id }, { $set: { 'work.tries': 500 } });
+  await sweepGithubDeliveries(later(3));
+  expect(mockHandle).not.toHaveBeenCalled();
 };
 
 describe(`github gig webhook receipts (${MODE})`, () => {
@@ -229,6 +235,67 @@ describe(`github gig webhook receipts (${MODE})`, () => {
       expect(copyFailures()).toEqual([]);
       expect(await pgAll()).toEqual([tombstoneRow(releasedId), liveRow(String(docs[0]._id), id, hashOf(raw))]);
     }
+  });
+
+  it('one that never comes back is given up too, without being run again', async () => {
+    const id = deliveryId();
+    await failFirst(body(10), id);
+    await Model.updateOne({ deliveryId: id }, { $set: { 'work.tries': 499 } });
+    // The last try hangs, so its sweep never ends either.
+    await new Promise((resolve) => {
+      mockHandle.mockImplementationOnce(() => { resolve(); return new Promise(() => {}); });
+      sweepGithubDeliveries(later(3));
+    });
+    expect(await Model.findOne({ deliveryId: id }).lean()).toMatchObject({ work: { tries: 500 } });
+    await sweepGithubDeliveries(later(6));
+    expect(mockHandle).toHaveBeenCalledTimes(1);
+    expect(await Model.countDocuments({})).toBe(0);
+    expect(console.error.mock.calls).toEqual([[
+      '[github-gig] gave up on a delivery', { deliveryId: id, eventType: 'pull_request', podId: POD_ID },
+    ]]);
+  });
+
+  it('a failed pod lookup is that event\'s failed try, and the others are still done', async () => {
+    await failFirst(body(11), deliveryId());
+    await failFirst(body(12), deliveryId());
+    boundPodForGithubEvent.mockRejectedValueOnce(new Error('lookup failed'));
+    await sweepGithubDeliveries(later(3));
+    expect(mockHandle).toHaveBeenCalledTimes(1);
+    const owed = await Model.find({ work: { $exists: true } }).lean();
+    expect(owed.map(({ work }) => work.tries)).toEqual([1]);
+    await sweepGithubDeliveries(later(6));
+    expect(mockHandle).toHaveBeenCalledTimes(2);
+    expect(await Model.countDocuments({ work: { $exists: true } })).toBe(0);
+  });
+
+  it('an event taken late in a slow sweep is not taken by the next sweep beside it', async () => {
+    const ids = [deliveryId(), deliveryId()];
+    await failFirst(body(13), ids[0]);
+    await failFirst(body(14), ids[1]);
+    let minutes = 3;
+    const clock = () => later(minutes)();
+    const ran = [];
+    mockHandle.mockImplementation(async (event) => {
+      ran.push(event.deliveryId);
+      // The first event takes three minutes; the next sweep starts during the second.
+      if (ran.length === 1) minutes = 6;
+      if (ran.length === 2) await sweepGithubDeliveries(clock);
+    });
+    await sweepGithubDeliveries(clock);
+    expect(ran.sort()).toEqual(ids);
+    expect(await Model.countDocuments({ work: { $exists: true } })).toBe(0);
+  });
+
+  it('a sweep ends though its events fail so slowly that they are due again', async () => {
+    await failFirst(body(15), deliveryId());
+    mockHandle.mockRejectedValue(new Error('store away'));
+    let minutes = 0;
+    await sweepGithubDeliveries(() => {
+      minutes += 3;
+      return later(minutes)();
+    });
+    expect(mockHandle).toHaveBeenCalledTimes(50);
+    expect(await Model.countDocuments({ 'work.tries': 50 })).toBe(1);
   });
 
   const outsideMongo = MODE === 'mongo' ? it.skip : it;

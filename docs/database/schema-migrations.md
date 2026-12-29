@@ -744,15 +744,18 @@ is nullable, so a tombstone holds none, and a `CHECK` keeps a live row's
 `delivery_id` set. `delivery_id` is unique, `body_hash` is unique `WHERE
 body_hash IS NOT NULL` (Mongo's partial index), and a partial index on
 `deleted_at` `WHERE pg_deleted` serves a later prune; there is no TTL in either
-store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its one caller,
-`routes/webhooks/github.ts`, imports `repositories/githubGigDeliveryRepository`;
-ESLint fences the model. `0045` must be applied after `0044`, never before it.
+store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its callers,
+`routes/webhooks/github.ts` (the claim), `services/githubDeliveryService.ts` (take,
+finish and release) and `services/githubGigService.ts` (the tasks' mark), import
+`repositories/githubGigDeliveryRepository`; ESLint fences the model. `0045` must be
+applied after `0044`, never before it.
 
 - `claimGithubGigDelivery(deliveryId, bodyHash, work)` takes the receipt: true, or
   false on a duplicate key (a redelivery, or the same body under a new id).
 - `finishGithubGigDelivery(deliveryId)` drops `work`, what the event asked for, and
   `takeUnfinishedGithubGigDelivery(startedBefore, now)` takes one that still has it.
-  Both use Mongo alone in every mode: `work` lasts seconds, and has no column.
+  `noteGithubGigTasksDone(deliveryId)` marks in `work` that a merge's tasks are finished.
+  All three use Mongo alone in every mode: `work` lasts seconds, and has no column.
 - `releaseGithubGigDelivery(deliveryId)` removes it after about a day of failed
   tries, so a redelivery can claim again.
 

@@ -12,9 +12,11 @@ export interface GithubDeliveryWork {
   /** When the last run began, and how many came after the first. */
   startedAt: Date;
   tries: number;
+  /** A merge's tasks are finished, so a later run leaves tasks alone. */
+  tasksDone?: boolean;
 }
 
-/** Permanent replay receipt: manual GitHub redelivery has no 24-hour limit. */
+/** Permanent replay receipt: a delivery can be sent again by hand days later. */
 interface IGithubGigDelivery extends Document {
   deliveryId: string;
   bodyHash: string;

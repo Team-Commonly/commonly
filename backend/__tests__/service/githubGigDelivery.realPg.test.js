@@ -13,16 +13,20 @@ const crypto = require('crypto');
 
 const mockDb = { pool: null };
 jest.mock('../../config/db-pg', () => ({
-  pool: { query: (...args) => mockDb.pool.query(...args) },
+  pool: {
+    query: (...args) => mockDb.pool.query(...args),
+    connect: (...args) => mockDb.pool.connect(...args),
+  },
 }));
 
 const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { createRealPgSchema } = require('../utils/realPgSchema');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const GithubGigDelivery = require('../../models/GithubGigDelivery');
+const Pod = require('../../models/Pod');
 const AgentIdentityService = require('../../services/agentIdentityService');
-const AgentMessageService = require('../../services/agentMessageService');
 const { handleGithubGig } = require('../../services/githubGigService');
+const PGMessage = require('../../models/pg/Message');
 const {
   githubGigDeliveryStore, claimGithubGigDelivery, releaseGithubGigDelivery,
 } = require('../../repositories/githubGigDeliveryRepository');
@@ -172,32 +176,68 @@ real('GithubGigDelivery on real PostgreSQL (ADR-034 step 2)', () => {
     });
   });
 
-  it('finds the card of its own event among the pod\'s messages, and posts it when there is none', async () => {
-    const POD = 'aaaaaaaaaaaaaaaaaaaaaa45';
-    const BOT = 'bbbbbbbbbbbbbbbbbbbbbb45';
+  it('one card per event in the pod, whether its runs overlap or come later', async () => {
     await runPgMigrations(database.pool);
-    await database.pool.query("INSERT INTO users (_id, username, is_bot) VALUES ($1, 'commonly-bot', true)", [BOT]);
-    await database.pool.query("INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Merges', 'team', $2)", [POD, BOT]);
-    const posted = fakeDelivery();
+    const bot = await AgentIdentityService.getOrCreateAgentUser('commonly-bot');
+    await AgentIdentityService.syncUserToPostgreSQL(bot);
+    const pod = await Pod.create({ name: 'Merges', type: 'team', createdBy: bot._id, members: [bot._id] });
+    const podId = String(pod._id);
     await database.pool.query(
-      `INSERT INTO messages (pod_id, user_id, content, message_type, payload)
-        VALUES ($1, $2, '[GitHub activity]', 'card', $3), ($1, $2, 'hello', 'text', NULL)`,
-      [POD, BOT, JSON.stringify({ kind: 'gig-card', deliveryId: posted })],
+      "INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Merges', 'team', $2)", [podId, String(bot._id)],
     );
-    jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser').mockResolvedValue({ _id: BOT });
-    const post = jest.spyOn(AgentMessageService, '_postToTarget').mockResolvedValue({});
     const run = (deliveryId) => handleGithubGig({
       eventType: 'issues',
       payload: { action: 'opened' },
-      podId: POD,
+      podId,
       location: { installationId: '123', owner: 'example-org', repo: 'example-repo', number: '7' },
       deliveryId,
       receivedAt: new Date(),
     });
-    await run(posted);
-    expect(post).not.toHaveBeenCalled();
+    const cards = async () => (await database.pool.query(
+      "SELECT payload->>'deliveryId' AS delivery FROM messages WHERE pod_id = $1 AND message_type = 'card' ORDER BY id", [podId],
+    )).rows.map(({ delivery }) => delivery);
+
+    const first = fakeDelivery();
+    await Promise.all([run(first), run(first), run(first), run(first)]);
+    await run(first);
+    expect(await cards()).toEqual([first]);
     const other = fakeDelivery();
     await run(other);
-    expect(post.mock.calls.map(([{ payload }]) => payload.deliveryId)).toEqual([other]);
+    expect(await cards()).toEqual([first, other]);
+  });
+
+  it('a run waits for one that is posting the same card, and then posts none', async () => {
+    await runPgMigrations(database.pool);
+    const POD = 'aaaaaaaaaaaaaaaaaaaaaa45';
+    const BOT = 'bbbbbbbbbbbbbbbbbbbbbb45';
+    await database.pool.query("INSERT INTO users (_id, username, is_bot) VALUES ($1, 'commonly-bot', true)", [BOT]);
+    await database.pool.query("INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Merges', 'team', $2)", [POD, BOT]);
+    const deliveryId = fakeDelivery();
+    const create = () => PGMessage.create(
+      POD, BOT, '[GitHub activity]', 'card', null, { kind: 'gig-card', deliveryId },
+      null, null, null, null, false, null, null, { deliveryId, since: new Date(Date.now() - 60 * 1000) },
+    );
+    const connect = database.pool.connect.bind(database.pool);
+    let goOn;
+    // The first run stalls between its look and its insert.
+    jest.spyOn(database.pool, 'connect').mockImplementationOnce(async () => {
+      const client = await connect();
+      const query = client.query.bind(client);
+      // The pool uses this connection again later, with a callback, so every argument goes along.
+      jest.spyOn(client, 'query').mockImplementation((sql, ...rest) => (/INSERT INTO messages/.test(sql)
+        ? new Promise((resolve) => { goOn = resolve; }).then(() => query(sql, ...rest))
+        : query(sql, ...rest)));
+      return client;
+    });
+    const first = create();
+    while (!goOn) await new Promise((resolve) => { setTimeout(resolve, 10); });
+    let ended = false;
+    const second = create().then(() => 'posted', (error) => error.code).finally(() => { ended = true; });
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+    expect(ended).toBe(false);
+    goOn();
+    expect(await first).toMatchObject({ message_type: 'card' });
+    expect(await second).toBe('MESSAGE_ALREADY_POSTED');
+    expect((await database.pool.query('SELECT 1 FROM messages')).rows).toHaveLength(1);
   });
 });

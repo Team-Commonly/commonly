@@ -265,10 +265,11 @@ Its watch must see, on staging by hand (a signed `pull_request` delivery to a bo
 redelivered from the App's settings) if no real delivery makes them in the hour: an insert (204, processed,
 one document and one live row); a dedupe 204 for a redelivery of the same `X-GitHub-Delivery` and for the
 same body under a new delivery id (not processed, no new document or row); and a release followed by
-a redelivery that inserts (an event that fails, answered 202, with its `work.tries` set to 499 by hand, so the
-sweep's next failure turns its row into a tombstone with `pg_deleted`, then a 204 that is
+a redelivery that inserts (an event that fails, answered 202, with its `work.tries` set to 500 by hand, so the
+sweep's next take turns its row into a tombstone with `pg_deleted`, then a 204 that is
 processed, with a new live row under the same `delivery_id`). Watch `mismatch`/`repair` lines for
-`model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] sweep failed`, `repair`
+`model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] sweep failed` and
+`[github-gig] owed delivery could not be run`, `repair`
 reporting `deleted` for any release whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the releases since that baseline. Take the baseline from the first `--verify` after the reset that runs while no document of the model is marked (none with `pgDeleted: true` in its Mongo collection), and count only what happened after it. A reset keeps every tombstone, including any an earlier attempt left, so one written between the reset and that `--verify` is already in the baseline. A delete whose tombstone write failed stays marked until the repair job finishes it; taken while one is marked, the baseline would miss a tombstone that lands later with nothing since the baseline behind it.
 
 The seventeenth is `GithubGigBinding` (table `github_gig_bindings`, migration `0046`,

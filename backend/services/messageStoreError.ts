@@ -6,6 +6,13 @@
  */
 type MessageStoreUnavailable = Error & { code: 'MESSAGE_STORE_UNAVAILABLE'; statusCode: 503 };
 
+export const MESSAGE_ALREADY_POSTED = 'MESSAGE_ALREADY_POSTED';
+
+/** A post given `once` whose message is in the chat already. Nothing was written. */
+export const messageAlreadyPosted = (): Error => Object.assign(
+  new Error('This message is already posted.'), { code: MESSAGE_ALREADY_POSTED },
+);
+
 export function messageStoreUnavailable(op: string, cause: unknown): MessageStoreUnavailable {
   console.error(`[message-store] PostgreSQL message ${op} failed:`, (cause as Error)?.message);
   return Object.assign(

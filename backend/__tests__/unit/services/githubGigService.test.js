@@ -2,12 +2,12 @@ const mockIntegrationFind = jest.fn();
 const mockTaskUpdate = jest.fn();
 const mockPost = jest.fn();
 const mockEmit = jest.fn();
-const mockCardExists = jest.fn();
-const mockQuery = jest.fn();
+const mockNoteTasksDone = jest.fn();
 jest.mock('../../../models/GithubGigBinding', () => ({ findOne: (...args) => mockIntegrationFind(...args) }));
 jest.mock('../../../models/Task', () => ({ findOneAndUpdate: (...args) => mockTaskUpdate(...args) }));
-jest.mock('../../../models/Message', () => ({ exists: (...args) => mockCardExists(...args) }));
-jest.mock('../../../config/db-pg', () => ({ pool: { query: (...args) => mockQuery(...args) } }));
+jest.mock('../../../repositories/githubGigDeliveryRepository', () => ({
+  noteGithubGigTasksDone: (...args) => mockNoteTasksDone(...args),
+}));
 jest.mock('../../../services/agentIdentityService', () => ({ getOrCreateAgentUser: jest.fn().mockResolvedValue({ _id: 'bot' }) }));
 jest.mock('../../../services/agentMessageService', () => ({ _postToTarget: (...args) => mockPost(...args) }));
 jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: (...args) => mockEmit(...args), notifyPodAgents: jest.fn(async () => true) }));
@@ -16,6 +16,7 @@ const {
   githubLocation, boundPodForGithubEvent, buildGithubGigCard,
   completeTaskForMergedPull, handleGithubGig,
 } = require('../../../services/githubGigService');
+const { messageAlreadyPosted } = require('../../../services/messageStoreError');
 
 const podId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const location = { installationId: '7654321', owner: 'Team-Commonly', repo: 'commonly', number: '42' };
@@ -25,15 +26,15 @@ const payload = {
   pull_request: { number: 42, merged: true, title: '<script>outsider</script>' },
 };
 const receivedAt = new Date('2026-05-04T03:02:01Z');
-const run = () => handleGithubGig({
-  eventType: 'pull_request', payload, podId, location, deliveryId: 'delivery-1', receivedAt,
+const run = (fields = {}) => handleGithubGig({
+  eventType: 'pull_request', payload, podId, location, deliveryId: 'delivery-1', receivedAt, ...fields,
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockPost.mockResolvedValue({ message: { id: 'm1' } });
   mockTaskUpdate.mockResolvedValue(null);
-  mockCardExists.mockResolvedValue(null);
+  mockNoteTasksDone.mockResolvedValue(undefined);
 });
 
 test('accepts only structural repository coordinates and numeric ids', () => {
@@ -99,35 +100,43 @@ test('a task write failure prevents the card post, allowing a retry', async () =
   expect(mockPost).not.toHaveBeenCalled();
 });
 
-describe('a card that an earlier run posted', () => {
-  const since = new Date('2026-05-04T03:01:01Z');
+test('says on the receipt that the tasks are finished, after them and before the card', async () => {
+  await run();
+  expect(mockNoteTasksDone.mock.calls).toEqual([['delivery-1']]);
+  const [noted] = mockNoteTasksDone.mock.invocationCallOrder;
+  expect(noted).toBeGreaterThan(mockTaskUpdate.mock.invocationCallOrder[0]);
+  expect(noted).toBeLessThan(mockPost.mock.invocationCallOrder[0]);
+});
 
-  test('is not posted again', async () => {
-    mockCardExists.mockResolvedValueOnce({ _id: 'm1' });
+test('a later run leaves tasks alone once they are finished, and still posts the card', async () => {
+  await run({ tasksDone: true });
+  expect(mockTaskUpdate).not.toHaveBeenCalled();
+  expect(mockNoteTasksDone).not.toHaveBeenCalled();
+  expect(mockPost).toHaveBeenCalledTimes(1);
+});
+
+test('an event that finishes no task notes nothing', async () => {
+  await run({ eventType: 'issues', payload: { action: 'opened' } });
+  expect(mockTaskUpdate).not.toHaveBeenCalled();
+  expect(mockNoteTasksDone).not.toHaveBeenCalled();
+  expect(mockPost).toHaveBeenCalledTimes(1);
+});
+
+describe('the card', () => {
+  test('is posted as the one card of its delivery', async () => {
     await run();
-    expect(mockCardExists).toHaveBeenCalledWith({
-      podId, createdAt: { $gte: since }, 'payload.deliveryId': 'delivery-1',
+    expect(mockPost.mock.calls[0][0].once).toEqual({
+      deliveryId: 'delivery-1', since: new Date('2026-05-04T03:01:01Z'),
     });
-    expect(mockTaskUpdate).toHaveBeenCalledTimes(1);
-    expect(mockPost).not.toHaveBeenCalled();
   });
 
-  test('is looked for in Postgres where the chat is there', async () => {
-    process.env.PG_HOST = 'db.test';
-    try {
-      mockQuery.mockResolvedValueOnce({ rows: [{}] }).mockResolvedValueOnce({ rows: [] });
-      await run();
-      expect(mockPost).not.toHaveBeenCalled();
-      await run();
-    } finally { delete process.env.PG_HOST; }
-    expect(mockQuery.mock.calls.map(([, params]) => params)).toEqual([[podId, since, 'delivery-1'], [podId, since, 'delivery-1']]);
-    expect(mockCardExists).not.toHaveBeenCalled();
-    expect(mockPost).toHaveBeenCalledTimes(1);
+  test('that another run posted already is no failure', async () => {
+    mockPost.mockRejectedValueOnce(messageAlreadyPosted());
+    await expect(run()).resolves.toBeUndefined();
   });
 
-  test('that cannot be looked for leaves the event to a later run', async () => {
-    mockCardExists.mockRejectedValueOnce(new Error('store away'));
+  test('that cannot be posted leaves the event to a later run', async () => {
+    mockPost.mockRejectedValueOnce(new Error('store away'));
     await expect(run()).rejects.toThrow('store away');
-    expect(mockPost).not.toHaveBeenCalled();
   });
 });

@@ -4,8 +4,9 @@
  * same write that says we have the event. The route does it at once. The sweep
  * does what is left when that failed, or the server stopped.
  *
- * A second run changes nothing: a task finishes once per merge, the task itself
- * keeps the wakes it owes (taskOwedWakes), and the card is looked for first.
+ * A second run changes nothing: a merge's tasks are finished once and the receipt
+ * says so, the task itself keeps the wakes it owes (taskOwedWakes), and the chat
+ * takes an event's card once.
  */
 import {
   finishGithubGigDelivery, releaseGithubGigDelivery, takeUnfinishedGithubGigDelivery, type GithubDeliveryWork,
@@ -13,11 +14,15 @@ import {
 import { boundPodForGithubEvent } from './githubGigService';
 import { eventHandlers } from './installable/eventHandlers';
 
-// Far longer than a run takes, so a second one never starts beside the first.
+// Far longer than a run takes. One that stalls for longer can end up beside the
+// next, which is why no step relies on running alone.
 const RUN_MS = 2 * 60 * 1000;
 // About a day of them. Tries are counted, not hours, because only a running
 // server makes one: after a weekend off it still does what it owes.
 const GIVE_UP_AFTER_TRIES = 500;
+// While a store is away each run fails slowly, and by the end of a long line the
+// first event is due again. So a sweep stops here, and the next minute's goes on.
+const EVENTS_PER_SWEEP = 50;
 
 /** What a run needs of the event. Nothing anyone wrote in it goes along. */
 export const githubDeliveryWork = (
@@ -42,10 +47,12 @@ export const githubDeliveryWork = (
 
 /** Does what one saved event asks for. False when it has to be tried again. */
 export const runGithubDelivery = async (
-  deliveryId: string, { podId, eventType, payload, location, receivedAt }: GithubDeliveryWork,
+  deliveryId: string, { podId, eventType, payload, location, receivedAt, tasksDone }: GithubDeliveryWork,
 ): Promise<boolean> => {
   try {
-    await eventHandlers['github.gig']({ podId, eventType, payload, location, receivedAt, deliveryId } as any);
+    await eventHandlers['github.gig']({
+      podId, eventType, payload, location, receivedAt, tasksDone, deliveryId,
+    } as any);
     await finishGithubGigDelivery(deliveryId);
     return true;
   } catch {
@@ -55,25 +62,31 @@ export const runGithubDelivery = async (
 };
 
 /** Every minute, on every replica. Whoever moves `startedAt` has the run. */
-export const sweepGithubDeliveries = async (now = new Date()): Promise<void> => {
+export const sweepGithubDeliveries = async (clock = () => new Date()): Promise<void> => {
   if (process.env.GITHUB_GIG_ENABLED !== 'true') return;
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
+  for (let n = 0; n < EVENTS_PER_SWEEP; n += 1) {
+    // Read for each event: with the sweep's own start, one taken late in a slow
+    // sweep would look long overdue to the next sweep, which would take it too.
+    const now = clock();
     const taken = await takeUnfinishedGithubGigDelivery(new Date(+now - RUN_MS), now);
     if (!taken) return;
     const { deliveryId, work } = taken;
-    // The pod no longer follows the repository, so nothing more is posted or closed there.
-    // eslint-disable-next-line no-await-in-loop
-    if (await boundPodForGithubEvent(work.location) !== work.podId) {
-      // eslint-disable-next-line no-await-in-loop
-      await finishGithubGigDelivery(deliveryId);
-      continue;
+    const names = { deliveryId, eventType: work.eventType, podId: work.podId };
+    try {
+      if (work.tries > GIVE_UP_AFTER_TRIES) {
+        // Decided before the run, so an event that hangs or stops the server is given
+        // up too. Without its receipt, it is taken again when somebody resends it.
+        await releaseGithubGigDelivery(deliveryId);
+        console.error('[github-gig] gave up on a delivery', names);
+      } else if (await boundPodForGithubEvent(work.location) !== work.podId) {
+        // The pod no longer follows the repository, so nothing more is posted or closed there.
+        await finishGithubGigDelivery(deliveryId);
+      } else {
+        await runGithubDelivery(deliveryId, work);
+      }
+    } catch {
+      // The take counted this try, and the other events still get theirs.
+      console.warn('[github-gig] owed delivery could not be run', names);
     }
-    // eslint-disable-next-line no-await-in-loop
-    if (await runGithubDelivery(deliveryId, work) || work.tries < GIVE_UP_AFTER_TRIES) continue;
-    // Without its receipt, the event is taken again when somebody resends it on GitHub.
-    // eslint-disable-next-line no-await-in-loop
-    await releaseGithubGigDelivery(deliveryId);
-    console.error('[github-gig] gave up on a delivery', { deliveryId, eventType: work.eventType, podId: work.podId });
   }
 };

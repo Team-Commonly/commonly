@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+import type { PostOnce } from '../models/pg/Message';
 import type { ByoReceipt } from './byoReceipt';
 import type { DecisionRelayCard } from './decisionCardRelay';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
@@ -129,7 +131,7 @@ const ATTACH_CLAIM_SCAN_LIMIT = 2000;
 const BARE_RUNTIME_ARTIFACTS = new Set(['RGCTX']);
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { messageStoreUnavailable } = require('./messageStoreError');
+const { MESSAGE_ALREADY_POSTED, messageAlreadyPosted, messageStoreUnavailable } = require('./messageStoreError');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { normalizeMessageContract } = require('./messageContract');
 const { normalizeReceipt } = require('./byoReceipt');
@@ -334,6 +336,9 @@ interface PostTargetOptions {
   authorKind?: 'kernel' | null;
   // Already normalized; stored beside the content.
   contract?: { summary: string | null; kind: string | null; receipt?: ByoReceipt | null } | null;
+  // Posts nothing, and throws MESSAGE_ALREADY_POSTED, when an earlier run of the
+  // same event posted this. The payload carries the same `deliveryId`.
+  once?: PostOnce | null;
 }
 
 interface HeartbeatFallbackOptions {
@@ -2247,6 +2252,7 @@ class AgentMessageService {
       inferAnswerThread = false,
       authorKind = null,
       contract = null,
+      once = null,
     } = options;
 
     // The installation label belongs to this pod; the User label belongs to
@@ -2338,6 +2344,7 @@ class AgentMessageService {
             contract?: { summary: string | null; kind: string | null; receipt?: ByoReceipt | null } | null,
             topLevelAnswer?: boolean, greetedUserId?: string | null,
             actor?: { ownerUserId?: string; onBehalfOfUserId?: string } | null,
+            once?: PostOnce | null,
           ): Promise<Record<string, unknown>>;
         };
         // F655: whose agent this is (by the installation key this post
@@ -2351,7 +2358,13 @@ class AgentMessageService {
         });
         // Only a greeting carries greetedUserId, and only a post with an actor
         // carries one, so every other post keeps the shorter calls below.
-        const newMessage = actor
+        const newMessage = once
+          ? await pgMessageStore.create(
+            String(podId), String(agentUser._id), content, messageType,
+            replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,
+            false, greetedUserId, actor, once,
+          )
+          : actor
           ? await pgMessageStore.create(
             String(podId), String(agentUser._id), content, messageType,
             replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,
@@ -2427,6 +2440,7 @@ class AgentMessageService {
           thread_root_id: (newMessage.thread_root_id as number | string | null) ?? null,
         };
       } catch (pgError) {
+        if ((pgError as { code?: string })?.code === MESSAGE_ALREADY_POSTED) throw pgError;
         // PostgreSQL is the only message store once it is configured
         // (TASK-503). A failed write fails the post so the caller can retry;
         // a MongoDB row here would be invisible to pod chat, which reads PG.
@@ -2438,6 +2452,8 @@ class AgentMessageService {
     // configured store that fails has already thrown above.
     if (!message) {
       const mongoMessage = new Message({
+        // The same event always gets the same id, so Mongo refuses its second message.
+        ...(once ? { _id: createHash('sha256').update(once.deliveryId).digest('hex').slice(0, 24) } : {}),
         content,
         userId: agentUser._id,
         podId,
@@ -2450,7 +2466,12 @@ class AgentMessageService {
         ...(payload != null ? { payload } : {}),
       });
 
-      await mongoMessage.save();
+      try {
+        await mongoMessage.save();
+      } catch (saveError) {
+        if (once && (saveError as { code?: number })?.code === 11000) throw messageAlreadyPosted();
+        throw saveError;
+      }
       // F307: the same reopen as the PostgreSQL path above.
       if (authorKind !== 'kernel') await reopenIfClosed(podId);
       await mongoMessage.populate('userId', 'username profilePicture isBot');

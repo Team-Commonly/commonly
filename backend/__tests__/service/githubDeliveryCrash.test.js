@@ -133,7 +133,7 @@ describe('a merge that GitHub sends once', () => {
   };
   // The server runs again: both jobs that finish what is left, as they are 3 minutes on.
   const startAgain = async (at = later(3)) => {
-    await sweepGithubDeliveries(at);
+    await sweepGithubDeliveries(() => at);
     await sendDueWakes(at);
   };
   // What is there after a merge, counted, so that anything done twice shows.
@@ -164,8 +164,9 @@ describe('a merge that GitHub sends once', () => {
     ['finishing the task', () => stopAt(Task, 'findOneAndUpdate', (_filter, update) => update.$set?.status === 'done')],
     ['waking the agent whose task waited', () => stopAt(taskEvents, 'notifyPodAgents')],
     ["telling the task's creator", () => stopAt(outcomeNotice, 'tellTaskCreator')],
+    ['noting that the tasks are finished', () => stopAt(GithubGigDelivery, 'updateOne', (_filter, update) => Boolean(update.$set))],
     ['posting the card', () => stopAt(AgentMessageService, '_postToTarget')],
-    ['noting that the event is done', () => stopAt(GithubGigDelivery, 'updateOne')],
+    ['noting that the event is done', () => stopAt(GithubGigDelivery, 'updateOne', (_filter, update) => Boolean(update.$unset))],
   ])('with a server that stops before %s', (_step, stop) => {
     test('is done after the restart, everything once, without being sent again', async () => {
       await stop();
@@ -180,7 +181,7 @@ describe('a merge that GitHub sends once', () => {
 
   test('waits until the first run must be over', async () => {
     await stopAt(AgentMessageService, '_postToTarget');
-    await sweepGithubDeliveries(later(1));
+    await sweepGithubDeliveries(() => later(1));
     expect(await state()).toMatchObject({ cards: 0, receipts: ['unfinished'] });
   });
 
@@ -191,8 +192,42 @@ describe('a merge that GitHub sends once', () => {
     expect(await state()).toEqual(ONCE);
   });
 
-  test("doesn't close a task again that somebody opened again since", async () => {
+  test('posts one card when the first run stalls before it, and goes on beside the next', async () => {
+    const real = AgentMessageService._postToTarget.bind(AgentMessageService);
+    let goOn;
+    let answer;
+    await new Promise((stalled) => {
+      jest.spyOn(AgentMessageService, '_postToTarget').mockImplementationOnce(async (post) => {
+        await new Promise((resolve) => { goOn = resolve; stalled(); });
+        return real(post);
+      });
+      answer = deliver().then((res) => res.status);
+    });
+    await startAgain();
+    expect(await state()).toEqual(ONCE);
+    goOn();
+    expect(await answer).toBe(204);
+    expect(await state()).toEqual(ONCE);
+  });
+
+  test("doesn't close what an agent finished before the merge and somebody opened again, or a new task", async () => {
+    const task = { podId: pod._id, taskId: 'TASK-001' };
+    await Task.updateOne(task, { $set: { status: 'done', completedAt: new Date() } });
     await stopAt(AgentMessageService, '_postToTarget');
+    await Task.updateOne(task, { $set: { status: 'pending', completedAt: null } });
+    await Task.create({
+      podId: pod._id, taskNum: 3, taskId: 'TASK-003', title: 'Follow up', status: 'pending', prUrl: PR,
+    });
+    await startAgain();
+    expect(await state()).toMatchObject({ status: 'pending', merges: 0, cards: 1, receipts: ['finished'] });
+    expect(await Task.findOne({ podId: pod._id, taskId: 'TASK-003' }).lean()).toMatchObject({ status: 'pending' });
+  });
+
+  test.each([
+    ['after', () => stopAt(AgentMessageService, '_postToTarget')],
+    ['before', () => stopAt(GithubGigDelivery, 'updateOne', (_filter, update) => Boolean(update.$set))],
+  ])("doesn't close a task again that somebody opened again, when the server stopped %s noting its tasks", async (_name, stop) => {
+    await stop();
     await Task.updateOne({ podId: pod._id, taskId: 'TASK-001' }, { $set: { status: 'pending', completedAt: null } });
     await startAgain();
     expect(await state()).toMatchObject({ status: 'pending', merges: 1, cards: 1, receipts: ['finished'] });

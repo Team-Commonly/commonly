@@ -110,6 +110,16 @@ export async function claimGithubGigDelivery(
   }
 }
 
+/**
+ * The merge's tasks are finished, though the event isn't. Nothing is written to a
+ * receipt whose event is done: that would give it work again.
+ */
+export async function noteGithubGigTasksDone(deliveryId: string): Promise<void> {
+  await GithubGigDelivery.updateOne(
+    { deliveryId, 'work.startedAt': { $exists: true } }, { $set: { 'work.tasksDone': true } },
+  );
+}
+
 /** The event is done. Its receipt stays. */
 export async function finishGithubGigDelivery(deliveryId: string): Promise<void> {
   await GithubGigDelivery.updateOne({ deliveryId }, { $unset: { work: 1 } });

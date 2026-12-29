@@ -1,10 +1,19 @@
 import { resolvePgMessageId } from '../../services/pgMessageId';
+import { MESSAGE_ALREADY_POSTED, messageAlreadyPosted } from '../../services/messageStoreError';
 import { replyExcerpt } from '../../utils/replyExcerpt';
+interface PgResult {
+  rows: Record<string, unknown>[];
+  rowCount?: number;
+}
+interface PgClient {
+  query: (sql: string, params?: unknown[]) => Promise<PgResult>;
+  on: (event: 'error', listener: () => void) => void;
+  removeListener: (event: 'error', listener: () => void) => void;
+  release: () => void;
+}
 interface PgPool {
-  query: (sql: string, params?: unknown[]) => Promise<{
-    rows: Record<string, unknown>[];
-    rowCount?: number;
-  }>;
+  query: (sql: string, params?: unknown[]) => Promise<PgResult>;
+  connect: () => Promise<PgClient>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -146,6 +155,47 @@ function formatMessage(raw: MessageRow): FormattedMessage {
   };
 }
 
+/** A message that is posted once however many runs try, known by its payload's `deliveryId`. */
+export interface PostOnce {
+  deliveryId: string;
+  /** The message is no older than this, so the look for it stays short. */
+  since: Date;
+}
+
+/**
+ * The look and the insert run in one transaction under the delivery's own lock,
+ * so a run that stalled and one that took over can't both find nothing: the
+ * second waits, then sees the first one's row.
+ */
+const insertOnce = async (podId: string, once: PostOnce, query: string, values: unknown[]): Promise<PgResult> => {
+  const client = await pool.connect();
+  // A connection lost while it is checked out also emits 'error', and one that
+  // nobody listens for ends the process. The query itself rejects as well.
+  const lost = () => {};
+  client.on('error', lost);
+  try {
+    await client.query('BEGIN');
+    // The insert holds the pod's revision row until the commit, so a server that
+    // vanishes in between must not keep the pod from taking messages.
+    await client.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [once.deliveryId]);
+    const { rows } = await client.query(
+      "SELECT 1 FROM messages WHERE pod_id = $1 AND created_at >= $2 AND payload->>'deliveryId' = $3 LIMIT 1",
+      [podId, once.since, once.deliveryId],
+    );
+    if (rows.length) throw messageAlreadyPosted();
+    const inserted = await client.query(query, values);
+    await client.query('COMMIT');
+    return inserted;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.removeListener('error', lost);
+    client.release();
+  }
+};
+
 class Message {
   static async create(
     podId: string,
@@ -178,6 +228,8 @@ class Message {
     // installation, the claimed wake message), not from request fields;
     // written only when a value is present, and never returned.
     actor: MessageActor | null = null,
+    // Refuses with MESSAGE_ALREADY_POSTED when the message is there already.
+    once: PostOnce | null = null,
   ): Promise<MessageRow> {
     if (replyToMessageId != null && replyToMessageId !== '') {
       const resolvedReply = await Message.resolveId(replyToMessageId);
@@ -256,13 +308,14 @@ class Message {
       RETURNING *
     `;
     try {
-      const result = await (pool as PgPool).query(query, [
+      const values = [
         podId, userId, content || '', messageType, authorKind,
         replyToMessageId || null,
         payload == null ? null : JSON.stringify(payload),
         resolvedThreadRootId ?? null,
         ...contractValues,
-      ]);
+      ];
+      const result = once ? await insertOnce(podId, once, query, values) : await (pool as PgPool).query(query, values);
       // No row: the reply target or the named root is not in this pod
       // (services/threadRootResolver). Callers check first; this is the
       // backstop for a path that does not, and for a message deleted in between.
@@ -305,7 +358,8 @@ class Message {
       }
       return withoutActor(row);
     } catch (error) {
-      const e = error as { message?: string };
+      const e = error as { message?: string; code?: string };
+      if (e.code === MESSAGE_ALREADY_POSTED) throw error;
       console.error('SQL Error in Message.create:', e.message);
       console.error('Query parameters:', { podId, userId, content, messageType });
       throw error;
