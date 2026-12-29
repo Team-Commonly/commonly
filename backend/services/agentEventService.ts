@@ -2996,7 +2996,9 @@ class AgentEventService {
     // Memory-changed cue applies to message-driven events only. Heartbeat
     // already has the HEARTBEAT.md trailer (Phase 2.J) telling agents to
     // pull memory; double-cueing inflates the prompt for no benefit.
-    const isMention = type === 'chat.mention' || type === 'thread.mention';
+    // News of tasks an agent created is written as it's served, so a cue put here
+    // would be spent unseen. It waits for the next mention.
+    const isMention = (type === 'chat.mention' || type === 'thread.mention') && !payload?.createdTaskOutcomes;
     const memoryCuedPayload = isMention
       ? await this.prependMemoryCue(agentName, instanceId, baseEventPayload)
       : baseEventPayload;
