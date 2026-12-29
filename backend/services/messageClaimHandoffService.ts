@@ -16,12 +16,14 @@
  * it as a digest. When that agent doesn't answer, the pod's host is asked first,
  * then the same chain of listeners as before. A message that was nobody's in
  * particular went to one listener, so it skips the host and goes to the next.
+ * Whoever it is passed to is watched like the first one, and carries who was
+ * asked already, because an agent needn't claim a message to leave it unanswered.
  */
 import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
 import {
-  CLAIM_HELD_REASON, declinedReason, HEARD_FIRST, heardAsListener,
+  CLAIM_HELD_REASON, declinedReason, HEARD_FIRST, heardAsListener, type UnnamedVia,
 } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
@@ -70,15 +72,21 @@ const cannotHear = async (podId: string, agentName: string, instanceId: string):
  * Re-offer one human wake to the next original target that has not declined.
  * Old events without `senderIsHuman` deliberately do not qualify: treating an
  * unknown sender as human would turn a compatibility gap into an agent loop.
+ *
+ * `from` is the agent that didn't answer. With it, the next one is watched too
+ * (F842): in the channel nobody else has the message. In a thread every listener
+ * that follows it woke, so the re-offer there stays as it was.
  */
 async function enqueueNextDeclineHandoff({
   messageId,
   podId,
   declinedBy,
+  from,
 }: {
   messageId: string;
   podId: string;
   declinedBy: string[];
+  from?: string;
 }): Promise<HandoffResult> {
   const sourceEvents = await AgentEvent.find({
     podId,
@@ -131,9 +139,18 @@ async function enqueueNextDeclineHandoff({
         type: 'message.posted',
         payload: {
           ...payload,
-          claimHandoff: { attempt: declined.size },
+          ...(from && !payload.threadRootId
+            ? { unnamed: 'listener' satisfies UnnamedVia, claimHandoff: { attempt: declined.size, from, asked: [...declined] } }
+            : { claimHandoff: { attempt: declined.size } }),
         },
       });
+      // Its digest copy would tell it about the same message again.
+      if (sourceEvent.deliveryMode === 'digest') {
+        await AgentEvent.updateOne(
+          { _id: sourceEvent._id, status: 'pending', deliveryMode: 'digest' },
+          { $set: { status: 'acked', deliveredAt: new Date() } },
+        ).catch((err: Error) => console.warn('[message-claim] digest copy not settled:', err.message));
+      }
       return { queued: true, agentName, instanceId };
     } catch (err) {
       console.warn('[message-claim] handoff enqueue failed', {
@@ -208,6 +225,12 @@ const passRowOn = async (
   const { silenceChecked: _silenceChecked, ...payload } = row.payload || {};
   const agentName = String(row.agentName || '').toLowerCase();
   const instanceId = String(row.instanceId || 'default');
+  const from = identityKey(agentName, instanceId);
+  // An agent that never claimed the message isn't in the claim's own history.
+  const askedBefore = (payload.claimHandoff as { asked?: string[] } | undefined)?.asked || [];
+  const next = {
+    messageId: String(payload.messageId), podId, from, declinedBy: [...new Set([...askedBefore, ...declinedBy, from])],
+  };
   if (reason === 'silent' && await alreadyAnswered(row)) return { queued: false, reason: 'already_answered' };
   try {
     /* eslint-disable global-require, @typescript-eslint/no-require-imports */
@@ -222,10 +245,10 @@ const passRowOn = async (
       'payload.messageId': String(payload.messageId),
       $or: [
         { 'payload.handoffFrom': `${agentName}:${instanceId}`.toLowerCase() },
-        { 'payload.claimHandoff': { $exists: true } },
+        { 'payload.claimHandoff.from': from },
       ],
     })) return { queued: true, agentName: HOST_AGENT_NAME };
-    if (heardAsListener(payload)) return await enqueueNextDeclineHandoff({ messageId: String(payload.messageId), podId, declinedBy });
+    if (heardAsListener(payload)) return await enqueueNextDeclineHandoff(next);
     const [sender, pod, agent] = await Promise.all([
       User.findById(payload.userId).select('isBot botMetadata').lean() as Promise<{ isBot?: boolean; botMetadata?: unknown } | null>,
       Pod.findById(podId).select('members').lean() as Promise<{ members?: unknown[] } | null>,
@@ -241,7 +264,7 @@ const passRowOn = async (
       payload,
       storedPayload: payload,
       sender,
-      excludeKeys: new Set(declinedBy.map((key) => key.toLowerCase())),
+      excludeKeys: new Set(next.declinedBy.map((key) => key.toLowerCase())),
       forSomeoneElse: !await isOnlyPerson(pod?.members, String(payload.userId)),
     });
     if (hostKey) {
@@ -251,7 +274,7 @@ const passRowOn = async (
   } catch (err) {
     console.warn('[unnamed-message] host not asked, trying the other listeners:', (err as Error).message);
   }
-  return enqueueNextDeclineHandoff({ messageId: String(payload.messageId), podId, declinedBy });
+  return enqueueNextDeclineHandoff(next);
 };
 
 const heardFirstRow = async (options: {
@@ -452,6 +475,8 @@ async function release(options: {
   reason?: string;
   status?: number;
 }): Promise<Record<string, unknown>> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { ownAgentFirstOn } = require('./unnamedListenerService') as typeof import('./unnamedListenerService');
   const result = await MessageClaimService.release(options);
   const handoffOutcome = options.outcome === 'declined' || options.outcome === 'refused';
   if (!result?.released || !handoffOutcome || !result.podId) return result;
@@ -463,7 +488,9 @@ async function release(options: {
     const first = await heardFirstRow({ ...options, messageId, podId });
     const handoff = first
       ? await passRowOn(first, options.outcome === 'declined' ? 'silent' : 'failed', declinedBy)
-      : await enqueueNextDeclineHandoff({ messageId, podId, declinedBy });
+      : await enqueueNextDeclineHandoff({
+        messageId, podId, declinedBy, ...(ownAgentFirstOn() ? { from: identityKey(options.agentName, options.instanceId) } : {}),
+      });
     return { ...result, handoff };
   } catch (err) {
     // A release must remain successful even if Mongo is unavailable: holding a

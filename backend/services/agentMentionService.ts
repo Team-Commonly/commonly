@@ -2228,10 +2228,11 @@ const enqueueWakeOnMessage = async ({
   const messageId = message?._id || message?.id;
   if (ownAgentFirstOn() && sender?.isBot === false && !threadRootId && !addressedElsewhere && messageId) {
     try {
-      const itsWork = targets.filter((inst) => (
-        addressedTargets.has(installKey(inst)) && !(unnamed && installKey(inst) === answersQuestionKey)
-      ));
-      const having = [...alreadyWith, ...itsWork];
+      const itsWork = targets.filter((inst) => addressedTargets.has(installKey(inst)));
+      // An answer to an agent's question, and nothing more, is picked for below.
+      const nobodysYet = unnamed && alreadyWith.length === 0 && !namesAHandle(rawContent)
+        && itsWork.every((inst) => installKey(inst) === answersQuestionKey);
+      const having = nobodysYet ? [] : [...alreadyWith, ...itsWork];
       withSomeone = having.length > 0 && await anyCanRunNow(String(podId), having);
       const botIdOf = async (key: string) => {
         if (!cachedBotUserIds?.size) cachedBotUserIds = await resolveBotUserIds(targets);
@@ -2243,7 +2244,6 @@ const enqueueWakeOnMessage = async ({
         alone = alone ?? isOnlyPerson(podRow?.members, String(userId));
         return alone;
       };
-      const nobodysYet = unnamed && having.length === 0 && !namesAHandle(rawContent);
       const listener = withSomeone || nobodysYet ? null : await oneListener({
         podId: String(podId), userId: String(userId), targets: targets.filter((inst) => !itsWork.includes(inst)), botIdOf,
       });
@@ -2289,13 +2289,14 @@ const enqueueWakeOnMessage = async ({
     }
   }
 
-  await Promise.all(targets.map(async (inst) => {
+  // Whether the agent has the message now.
+  const deliver = async (inst: Record<string, unknown>): Promise<boolean> => {
     const agentName = String(inst.agentName || '').toLowerCase();
-    if (!agentName) return;
+    if (!agentName) return false;
     const instanceId = String(inst.instanceId || 'default');
     const key = `${agentName}:${instanceId.toLowerCase()}`;
-    if (key === senderKey) return;
-    if (excludeKeys?.has(key)) return;
+    if (key === senderKey) return false;
+    if (excludeKeys?.has(key)) return false;
     const addressed = addressedTargets.has(key);
     const hearsFirst = picked?.key === key ? picked : null;
     let deliveryMode = addressed || hearsFirst || (wakeOnMessageEnabled(inst)
@@ -2360,10 +2361,20 @@ const enqueueWakeOnMessage = async ({
       });
       if (deliveryMode === 'wake') woken.push(agentName);
       if (hearsFirst && hearsFirst.via !== 'listener') first = agentName;
+      return true;
     } catch (error) {
       console.warn('Failed to enqueue wake-on-message event:', (error as Error).message);
+      return false;
     }
-  }));
+  };
+  // Whoever has this message goes first. If none of them got it, the listeners do.
+  const starting = targets.filter((inst) => addressedTargets.has(installKey(inst)) || picked?.key === installKey(inst));
+  const started = await Promise.all(starting.map(deliver));
+  if (starting.length > 0 && !started.some(Boolean)) {
+    picked = null;
+    withSomeone = withSomeone && alreadyWith.length > 0;
+  }
+  await Promise.all(targets.filter((inst) => !starting.includes(inst)).map(deliver));
   return { woken, first };
 };
 
@@ -2617,6 +2628,7 @@ const enqueueMentions = async ({
       } catch (error) {
         // Best-effort, like every other routing step here: the message is
         // already persisted, so a lookup failure must not become a 500.
+        if (!adjacentTook) adjacentHears = false;
         console.warn('[adjacent-reply] routing failed:', (error as Error).message);
       }
     }
@@ -3265,7 +3277,7 @@ const enqueueMentions = async ({
             },
           });
           if (hostKey) enqueuedIdentityKeys.add(hostKey);
-          hostAsked = Boolean(hostKey);
+          hostAsked = Boolean(hostKey) && ownAgentFirstOn() && !threadRootId;
         }
       } catch (error) {
         // The mention itself is already queued; a failed hand-off leaves today's delivery.
@@ -3279,7 +3291,7 @@ const enqueueMentions = async ({
     try {
       ({ woken } = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: enqueuedIdentityKeys, authorFrame, resolvedBotUserIds, replyToMessageId,
-        // Explicit @mentions, and an ask the pod's host now has.
+        // Explicit @mentions, and an ask in the channel that the pod's host now has.
         addressedElsewhere: sender?.isBot === false
           && (hostAsked || [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key))),
         alreadyWith: installations.filter((inst) => installKey(inst) === repliedToKey),

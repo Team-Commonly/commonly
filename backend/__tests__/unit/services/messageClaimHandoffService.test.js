@@ -84,7 +84,7 @@ describe('messageClaimHandoffService', () => {
       payload: expect.objectContaining({
         content: 'wake for seat-b',
         senderIsHuman: true,
-        claimHandoff: { attempt: 1 },
+        claimHandoff: { attempt: 1, from: 'seat-a:default', asked: ['seat-a:default'] },
       }),
     }));
     expect(result).toMatchObject({ handoff: { queued: true, agentName: 'seat-b' } });
