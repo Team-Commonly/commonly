@@ -10,6 +10,8 @@ const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentMessageService = require('./agentMessageService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { resolveTaskAttention } = require('./attentionItemService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { emitTaskUpdated } = require('./taskEventService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { recordTaskTransition } = require('./taskRecordService');
@@ -100,6 +102,9 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
     recordTaskTransition({ podId, task, from: null, to: 'done', at });
     // eslint-disable-next-line no-await-in-loop
     await onTaskClosed(task);
+    // A done task needs no human, whichever path finished it.
+    // eslint-disable-next-line no-await-in-loop
+    await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
   }
 };
