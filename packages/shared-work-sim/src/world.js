@@ -99,7 +99,8 @@ const HIT_BY_RESTART = { claim: 1, complete: 1, renew: 1, ack: 1, poll: 1 };
  * the agent that made it ('back') or for the next agent ('on'). A reminder of an
  * old task isn't such a wake. `talk` adds one of
  * messages: every agent answers every message ('answers'), or, with no answers, one
- * agent writes to another again and again, and later all write in a ring ('burst').
+ * agent writes to another again and again, a turn that may have read what was kept
+ * back for that one fails, and later all write in a ring ('burst').
  */
 function makePlan({
   seed, agents, steps, restarts = false, alwaysAnswer = false, posts = true,
@@ -554,6 +555,15 @@ async function runPlan(plan, server) {
       // more than all may wake each other, with no pair over its own limit.
       // The server's timer wakes the last agent in the middle: that is no person.
       for (let n = 0; n < 7; n += 1) await turn(LOOP.turn, [[0, 1]], n === 4 && agents.at(-1));
+      // It wakes the second agent too, which may read what was kept back for it. That
+      // turn fails: it hands everything back, or it goes silent for good.
+      await runStep(LOOP.turn, async () => {
+        await record(0, 'schedule', 'server', { to: agents[1].id });
+        const { events = [] } = await record(0, 'poll', agents[1].id, {});
+        const deliveries = events.map(({ event, delivery }) => ({ event, delivery }));
+        if (deliveries.length && plan.seed % 2) await record(0, 'handBack', agents[1].id, { deliveries });
+      });
+      await runStep(11 * MINUTE, () => record(0, 'tick', 'server', {}));
       const ring = agents.map((_, from) => [from, (from + 1) % agents.length]);
       for (let n = 0; n < 4; n += 1) await turn(n ? LOOP.turn : 6 * MINUTE, ring);
       for (let n = 0; n < LOOP.quiet; n += 1) await turn(LOOP.turn, []);
