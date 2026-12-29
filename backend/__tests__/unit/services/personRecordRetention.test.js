@@ -19,6 +19,7 @@ const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AttentionItem = require('../../../models/AttentionItem');
 const AuditLog = require('../../../models/AuditLog');
 const HookLedgerEvent = require('../../../models/HookLedgerEvent');
+const InvitationCode = require('../../../models/InvitationCode');
 const NeedsYouEmail = require('../../../models/NeedsYouEmail');
 const NeedsYouEmailQuota = require('../../../models/NeedsYouEmailQuota');
 const OnboardingSilenceEpisode = require('../../../models/OnboardingSilenceEpisode');
@@ -204,6 +205,26 @@ describe('records about a person (F850)', () => {
       expect(await due()).toBe(true);
       await deletePersonRecords(String(person), later);
       expect(await due()).toBeUndefined();
+    });
+
+    it('one store failing doesn\'t hold back the others', async () => {
+      const person = oid();
+      await recordsOf(person);
+      await receipt(person);
+      jest.spyOn(AuditLog, 'deleteMany').mockRejectedValue(new Error('down'));
+      jest.spyOn(AuditLog, 'find').mockImplementation(() => { throw new Error('down'); });
+      await expect(deletePersonRecords(String(person), NOW)).rejects.toThrow('down');
+      expect(await counts()).toEqual([1, 0, 0, 0, 0]);
+      expect(mockPgRecords.clearPersonRows).toHaveBeenCalledWith(String(person));
+    });
+
+    it('takes their email off the note of a code made for their request, and leaves the code', async () => {
+      const code = (over) => put(InvitationCode, { code: String(oid()), createdBy: oid(), ...over });
+      const theirs = await code({ note: 'waitlist:ada@example.test' });
+      const others = await code({ note: 'waitlist:ben@example.test' });
+      await deleteInvitationRequestsOf(' Ada@Example.test ');
+      expect((await InvitationCode.findById(theirs).lean()).note).toBe('waitlist');
+      expect((await InvitationCode.findById(others).lean()).note).toBe('waitlist:ben@example.test');
     });
 
     it('finds their invitation request by email, whatever its case', async () => {

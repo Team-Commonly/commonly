@@ -72,6 +72,7 @@ real('NeedsYouEmailQuota on real PostgreSQL (ADR-034 step 2)', () => {
     const { rows } = await database.pool.query('SELECT * FROM needs_you_email_quotas');
     expect(rows).toEqual([{
       id: String(doc._id), recipient_user_id: String(recipient), day: DAY, count: LIMIT, pg_version: LIMIT + 1,
+      pg_deleted: false, deleted_at: null,
     }]);
     const verified = await emailQuotaStore().verify();
     expect(verified).toMatchObject({

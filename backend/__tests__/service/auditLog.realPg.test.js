@@ -99,6 +99,8 @@ real('AuditLog on real PostgreSQL (ADR-034 step 2)', () => {
         user_agent: 'test-agent/1.0',
         created_at: docs[0].createdAt,
         pg_version: 1,
+        pg_deleted: false,
+        deleted_at: null,
       },
       {
         id: String(docs[1]._id),
@@ -111,6 +113,8 @@ real('AuditLog on real PostgreSQL (ADR-034 step 2)', () => {
         user_agent: null,
         created_at: docs[1].createdAt,
         pg_version: 1,
+        pg_deleted: false,
+        deleted_at: null,
       },
     ]);
     const verified = await auditLogStore().verify();

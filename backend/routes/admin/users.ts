@@ -439,9 +439,6 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
         // The pods to check go in the same write, so no receipt is without
         // them and no membership is removed before they're saved.
         const soloPodIds = await candidatePodIdsOf(String(target._id));
-        // F850: only their email finds an invitation request, so it goes while
-        // the row is still here. The sweep takes the rest (personRecordsDue).
-        await deleteInvitationRequestsOf(target.email);
         await AccountDeletion.updateOne({ _id: target._id },
           { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
           { upsert: true });
@@ -449,6 +446,12 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
         await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
         throw error;
       }
+      // F850: only their email finds an invitation request, so it goes while the
+      // row is still here. The receipt decided the deletion, so a failure from
+      // here on keeps the claim, and the sweep finishes. Handing the account
+      // back would let the sweep clear a live person's records. The sweep takes
+      // the rest too (personRecordsDue).
+      await deleteInvitationRequestsOf(target.email);
       const deleted = await User.findOneAndDelete({ _id: target._id, accountDeletionRequestedAt: claimedAt });
       if (!deleted) return changed();
       // Their record lines stay and still verify (ADR-033 D7). The person is gone

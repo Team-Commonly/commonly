@@ -109,6 +109,8 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
       created_at: doc.createdAt,
       updated_at: doc.updatedAt,
       pg_version: 4,
+      pg_deleted: false,
+      deleted_at: null,
     }]);
     const verified = await repo.stalledConnectEpisodeStore().verify();
     expect(verified).toMatchObject({

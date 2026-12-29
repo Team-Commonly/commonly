@@ -19,6 +19,7 @@ import AccountDeletion from '../models/AccountDeletion';
 import { AgentInstallation } from '../models/AgentRegistry';
 import AttentionItem from '../models/AttentionItem';
 import HookLedgerEvent from '../models/HookLedgerEvent';
+import InvitationCode from '../models/InvitationCode';
 import Pod from '../models/Pod';
 import { expireAuditLogs } from '../repositories/auditLogRepository';
 import { expireEmailQuotas } from '../repositories/needsYouEmailQuotaRepository';
@@ -133,18 +134,29 @@ export const expirePersonRecords = async (
 
 /** Everything here about one person, except an invitation request, which only their email finds. */
 const clearPersonRecords = async (userId: string): Promise<void> => {
-  await expireAuditLogs({ userId }, true);
-  await removeEpisodesForPurge({ userId });
-  await expireStalledConnectEpisodes({ installedBy: userId }, true);
-  await expireNeedsYouEmails({ recipientUserId: userId }, true);
-  await expireEmailQuotas({ recipientUserId: userId }, true);
-  await clearPersonRows(userId);
+  // All of them run, whichever fails: one store that is down doesn't hold back
+  // the rest. A failure then reaches the caller, whose receipt repeats the pass.
+  const results = await Promise.allSettled([
+    expireAuditLogs({ userId }, true),
+    removeEpisodesForPurge({ userId }),
+    expireStalledConnectEpisodes({ installedBy: userId }, true),
+    expireNeedsYouEmails({ recipientUserId: userId }, true),
+    expireEmailQuotas({ recipientUserId: userId }, true),
+    clearPersonRows(userId),
+  ]);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
 };
 
-/** Run this before the User row goes: afterwards nothing links the request to them. */
+/**
+ * Run this before the User row goes: afterwards nothing links the request to
+ * them. A code made for a request before F850 kept their email in its note.
+ */
 export const deleteInvitationRequestsOf = async (email: unknown): Promise<void> => {
   const address = typeof email === 'string' ? email.trim().toLowerCase() : '';
-  if (address) await expireWaitlistRequests({ email: address }, true);
+  if (!address) return;
+  await InvitationCode.updateMany({ note: `waitlist:${address}` }, { $set: { note: 'waitlist' } });
+  await expireWaitlistRequests({ email: address }, true);
 };
 
 /**
