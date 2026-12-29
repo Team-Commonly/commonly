@@ -50,7 +50,8 @@ name: Publish npm packages
 # scope, who names this workflow as its trusted publisher. Add the package to
 # the matrix below only after that: every package here is on npm, so an E404
 # from the registry fails the run. The next run tags that first version and
-# takes over. (provider-proxy, cap-spec and the SDK went this way, 2026-12-17.)
+# takes over. (provider-proxy and the SDK went this way, 2026-12-17. cap-spec's
+# first version is there too, but its publishes are still refused: see below.)
 #
 # A package npm still refuses this workflow for (ENEEDAUTH: its trusted
 # publisher is missing, or names another workflow or environment) goes in
@@ -230,7 +231,7 @@ jobs:
           # A run by hand that picks the package goes on and publishes: that
           # is how its setup is tried.
           [ "$PICK" = "$PKG" ] || case " $AWAITING_TRUSTED_PUBLISHER " in *" $PKG "*)
-            note="$name@$next is ready but was not published: npm refuses this workflow for it until its trusted publisher is set up on npmjs.com. npm still serves $reg_v. What to do next is at the top of npm-publish.yml, under AWAITING_TRUSTED_PUBLISHER."
+            note="$name@$next is ready but was not published: npm refuses this workflow for it until its trusted publisher is set up on npmjs.com. npm still serves $reg_v. What to do next is in the comment at the top of npm-publish.yml."
             echo "::warning title=Not published::$note"
             echo "$note" >> "$GITHUB_STEP_SUMMARY"
             echo "action=skip" >> "$GITHUB_OUTPUT"
