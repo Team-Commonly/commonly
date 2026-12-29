@@ -427,4 +427,14 @@ describe('Scout running-state claims', () => {
     expect(prompt).toContain('within the last 5 minutes');
     expect(prompt).not.toContain('nothing needs fixing');
   });
+
+  // F844: the restart command and the connect page are for an agent somebody
+  // runs by hand. A computer that starts its agents has neither.
+  test('gives no command or connect page for an agent its computer starts', () => {
+    const at = prompt.indexOf('startedByComputer');
+    expect(at).toBeGreaterThan(prompt.indexOf('never-connected means'));
+    const rule = prompt.slice(at, at + 420);
+    expect(rule).toContain('is turned on and online');
+    expect(rule).toContain('never give a command to run or send them to the connect page');
+  });
 });

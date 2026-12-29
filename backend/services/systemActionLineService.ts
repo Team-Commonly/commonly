@@ -175,7 +175,7 @@ export async function emitNotConnectedLine(line: NotConnectedLine): Promise<void
     action: 'agent-not-connected',
     actorName: line.agentLabel,
     agentKey: line.agentKey,
-    ...(line.mcpOnly && !line.placed ? { mcpOnly: true } : {}),
+    ...(line.mcpOnly ? { mcpOnly: true } : {}),
     ...(line.placed ? { placed: true } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }

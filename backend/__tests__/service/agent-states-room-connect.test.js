@@ -61,6 +61,7 @@ describe('GET /api/pods/:podId/agent-states in an agent room', () => {
     expect(row.state).toBe('never-connected');
     expect(row.fixCommand).toBeUndefined();
     expect(row.connectPodId).toBeUndefined();
+    expect(row.placed).toBe(true);
   });
 
   it('gives a seat bound to a machine none, whatever its install says', async () => {

@@ -112,6 +112,8 @@ export interface AgentStateRow {
    * set up on a computer. Set only with `state: 'never-connected'`.
    */
   mcpOnly?: true;
+  /** Placed on a computer, which starts it: nobody has a command to run or anything to connect. */
+  placed?: true;
   /** Placed on a computer: it takes no daily schedule, so the shell offers none. */
   noSchedule?: true;
 }
@@ -313,7 +315,9 @@ export function deriveAgentState(
 ): AgentStateRow {
   const agentName = String(installation.agentName || '').toLowerCase();
   const instanceId = String(installation.instanceId || 'default');
-  const { isNative, isPushWebhook, isByo } = classifyRuntime(installation);
+  const {
+    isNative, isPushWebhook, isByo, isComputerPlaced,
+  } = classifyRuntime(installation);
   const runtimeType = String(installation.config?.runtime?.runtimeType || '').toLowerCase();
 
   let state: AgentReachState;
@@ -346,8 +350,10 @@ export function deriveAgentState(
     ...(isOwner && needsFix && runInstructionFor(installation)
       ? { fixCommand: runInstructionFor(installation) as string } : {}),
     ...(deliveryError ? { deliveryError } : {}),
-    ...(state === 'never-connected' && usedOnlyOverMcp([installation.runtimeTokens || [], userTokens || []])
+    // Opening it in an app is no way to a placed agent, so it is never mcpOnly.
+    ...(state === 'never-connected' && !isComputerPlaced && usedOnlyOverMcp([installation.runtimeTokens || [], userTokens || []])
       ? { mcpOnly: true as const } : {}),
+    ...(isComputerPlaced ? { placed: true as const } : {}),
     ...(keepsPlacedLimits(installation) ? { noSchedule: true as const } : {}),
   };
 }

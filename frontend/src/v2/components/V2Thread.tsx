@@ -125,6 +125,8 @@ interface AgentStateRow {
   listenReason?: { reason: string; harness: string | null };
   /** Never connected, but its key was used over MCP: it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** Placed on a computer, which starts it, so nobody has to connect it. Absent from an older backend. */
+  placed?: boolean;
   /** Placed on a computer: the server refuses it a daily schedule. Absent from an older backend. */
   noSchedule?: boolean;
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
