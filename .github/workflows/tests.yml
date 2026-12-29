@@ -153,6 +153,18 @@ jobs:
       # guard block (exit 3) into a green deploy, or dropped the rollback clause, fails CI.
       - name: Deploy-dev canary wiring regression test
         run: node --test scripts/guard-canary-wiring.test.mjs
+      # A wrong "true" from the lookup above would skip a suite after a merge, and
+      # nothing would go red. The test runs that step's script against a fake gh.
+      - name: Merge queue lookup regression test
+        run: node --test scripts/merge-queue-lookup.test.mjs
+      # The service tests run as background processes: one that fails must fail
+      # the script, and no two may share a database.
+      - name: Service test groups regression test
+        run: node --test scripts/run-service-tests.test.mjs
+      # The PR guards are steps of one job, where a failed step skips the ones
+      # after it unless their conditions say otherwise.
+      - name: PR guards wiring regression test
+        run: node --test scripts/pr-guards.test.mjs
       # The agent plugin packages: the Hermes one takes its token through Hermes
       # (the Hermes catalog's credential rule) and each pins an exact @commonlyai/mcp.
       - name: Agent plugin packages regression test
