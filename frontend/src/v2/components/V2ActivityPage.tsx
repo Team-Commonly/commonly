@@ -437,8 +437,8 @@ const V2ActivityPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [actingApprovalId, setActingApprovalId] = useState<string | null>(null);
-  // F659: handovers the server refused for good (it ended them). Their line
-  // stays until the next read drops the row, with Accept and Decline off.
+  // F659, F371: handovers and run requests the server says are over. Their line
+  // stays until the next read drops the row, with both answers off.
   const [endedOfferIds, setEndedOfferIds] = useState<ReadonlySet<string>>(() => new Set());
   const [acknowledgingAttentionId, setAcknowledgingAttentionId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1224,7 +1224,12 @@ const V2ActivityPage: React.FC = () => {
       notifyAttentionChanged();
       setReloadKey((value) => value + 1);
     } catch (err) {
-      const failure = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
+      const failure = (err as {
+        response?: {
+          status?: number;
+          data?: { error?: string; approval?: { actionType?: string; status?: string; params?: { requesterName?: string } } };
+        };
+      })?.response;
       const refused = failure?.data?.error;
       setActionErrorItemId(item.id);
       if (item.sourceType === 'ownership_transfer') {
@@ -1240,6 +1245,11 @@ const V2ActivityPage: React.FC = () => {
         // The row stays with its line until the next read, which drops an
         // offer that ended (the server resolved it). Its keys go off now.
         if (!retryable) setEndedOfferIds((current) => new Set(current).add(item.id));
+      } else if (failure?.data?.approval?.actionType === 'run_request' && failure.data.approval.status === 'expired') {
+        setActionError(t('approvalCard.runRequest.ended', {
+          requester: failure.data.approval.params?.requesterName || t('approvalCard.runRequest.someone'),
+        }));
+        setEndedOfferIds((current) => new Set(current).add(item.id));
       } else {
         setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
       }
@@ -1436,7 +1446,7 @@ const V2ActivityPage: React.FC = () => {
     }
     if (item.kind === 'approval') {
       return [{
-        key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id,
+        key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id || endedOfferIds.has(item.id),
       }, ...(item.reviewOnCard ? [] : [openAct(item)])];
     }
     if (item.kind === 'mention') {
@@ -1462,7 +1472,7 @@ const V2ActivityPage: React.FC = () => {
     if (item.kind === 'approval') {
       const handover = item.sourceType === 'ownership_transfer';
       return (
-        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id || (handover && endedOfferIds.has(item.id))}>
+        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id || endedOfferIds.has(item.id)}>
           {actingApprovalId === item.id ? t('activity.approval.working') : t(handover ? 'activity.ownership.accept' : 'activity.approval.approve')}
         </button>
       );

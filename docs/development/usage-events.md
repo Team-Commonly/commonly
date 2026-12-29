@@ -21,7 +21,7 @@ Commonly records which screens signed-in people open and which buttons they pres
 - **Pods:** the server loads the pod and derives `podKind` from `Pod.type`. It keeps `podId` only for `chat` and `team` pods that pass `DMService.canViewPod`. Inside `agent-room`, `agent-dm` and `agent-admin` it stores only `{ name, screen, podKind }`. For a pod the person can't see, it stores nothing about the pod.
 - **Consent:**
   - `DNT: 1` or `Sec-GPC: 1` drops every event on both endpoints, whatever the switch says.
-  - `User.preferences.usageEvents` set to `true` records and `false` doesn't.
+  - `User.preferences.usageEvents` set to `true` records and `false` doesn't. A person's own agents' turns need a separate yes, `preferences.agentTurnUsage` ([turn usage](../agents/turn-usage.md)).
   - When it's unset, the region decides. Accounts carry no country, so the request's `CF-IPCountry` is used. The EU, EEA and UK are off until the person turns it on. So are Cloudflare's `XX` and `T1`, and a request with no country at all. Everywhere else is on.
 - **Limits:**
   - `ui-event`: 120/min per real IP before auth and 60/min per person after.

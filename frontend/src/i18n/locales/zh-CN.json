@@ -451,8 +451,11 @@
     },
     "usage": {
       "label": "与 Commonly 分享产品使用情况",
-      "detail": "只记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
-      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录产品使用情况。",
+      "detail": "记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
+      "agents": "打开后，也会记录你自己运行的智能体：每轮的模型名称、token 数、工具调用次数、因何唤醒、结果如何。不记对话内容，最多保留180天。",
+      "agentsNotYet": "目前还没有记录你的智能体。",
+      "agentsTurnOn": "也记录我的智能体",
+      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录浏览器里的产品使用情况。这不影响你自己运行的智能体。",
       "error": "无法保存，请重试。",
       "on": "开",
       "off": "关"
@@ -1054,6 +1057,7 @@
       "requestNotTaken": "{{name, gap(side: end)}}没有接{{asker, gap}}的请求。它用的是{{owner, gap}}自己的登录账号，所以只接{{owner, gap}}的请求。要办成这件事，{{owner, gap(side: end)}}可以直接 @ 它，或者让它改用 API 密钥，这样其他智能体也能 @ 它。",
       "requestNotTakenOpen": "{{name, gap(side: end)}}没有接{{asker, gap}}的请求。它用的是{{owner, gap}}自己的登录账号或 API 密钥，所以在这里只接{{owner, gap}}的请求。要办成这件事，{{owner, gap(side: end)}}可以直接 @ 它。",
       "requestNotTakenOwner": "所有者",
+      "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -2359,7 +2363,8 @@
       "waiting": "等待 {{agent}} 的所有者决定。",
       "approved": "已批准，{{agent}} 已收到请求。",
       "approvedNarrowed": "已按此批准：{{text}}",
-      "declined": "已拒绝，{{agent}} 不会运行它。"
+      "declined": "已拒绝，{{agent}} 不会运行它。",
+      "ended": "此请求没有得到答复，现已结束。{{requester}} 可以重新提出。"
     }
   },
   "byoHandoff": {

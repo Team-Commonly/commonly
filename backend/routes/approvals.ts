@@ -49,7 +49,7 @@ interface Res {
 
 // Pending approvals for a pod, from the ApprovalAction rows — NOT the card
 // messages. Chat messages retire under the 30-day PG retention window while
-// approval rows never expire, so "scroll up and find the card" is unreliable
+// approval rows outlive them, so "scroll up and find the card" is unreliable
 // by construction; this is the durable index the inspector renders. Read
 // gate = pod visibility (members); DECIDING stays owner-only in resolve.
 router.get('/pending', approvalResolveLimit, auth, async (req: AuthedReq & { query?: Record<string, string> }, res: Res) => {

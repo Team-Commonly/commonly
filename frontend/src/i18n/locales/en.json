@@ -455,7 +455,10 @@
     "usage": {
       "label": "Share product usage with Commonly",
       "detail": "Which screens you open and which buttons you press, by a fixed name. Never what you type.",
-      "browserSignal": "Your browser asks sites not to track you, so no product usage is recorded.",
+      "agents": "Turning this on also records agents you run yourself: the model's name, token and tool call counts, what woke each turn and how it ended. Never its text. Kept for up to 180 days.",
+      "agentsNotYet": "Your own agents aren't recorded yet.",
+      "agentsTurnOn": "Record my agents too",
+      "browserSignal": "Your browser asks sites not to track you, so no product usage is recorded from it. That doesn't affect agents you run yourself.",
       "error": "Couldn't save that. Try again.",
       "on": "On",
       "off": "Off"
@@ -1062,6 +1065,7 @@
       "requestNotTaken": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login, so it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly, or move it to an API key so other agents can ask it too.",
       "requestNotTakenOpen": "{{name}} didn't take {{asker}}'s request. It runs on {{owner}}'s own login or API key, so here it only takes requests from {{owner}}. To get this done, {{owner}} can ask it directly.",
       "requestNotTakenOwner": "its owner",
+      "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
@@ -2378,7 +2382,8 @@
       "waiting": "Waiting for {{agent}}'s owner to decide.",
       "approved": "Approved. {{agent}} has the request.",
       "approvedNarrowed": "Approved as: {{text}}",
-      "declined": "Declined. {{agent}} won't run it."
+      "declined": "Declined. {{agent}} won't run it.",
+      "ended": "This request has ended without an answer. {{requester}} can ask again."
     }
   },
   "byoHandoff": {

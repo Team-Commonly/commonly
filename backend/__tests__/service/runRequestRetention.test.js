@@ -1,0 +1,471 @@
+/* eslint-disable import/no-unresolved, import/extensions -- TypeScript modules expose CJS exports. */
+/**
+ * F371: a request nobody answered ends with its card. The daily clean-up deletes
+ * the card; without this the request stayed open where nobody could see it, and
+ * every later request from that person folded into it.
+ *
+ * The clean-up is the real one (runMessageRetention and the model's delete) and
+ * Mongo is real. The message store is the tier's: pg-mem on the shipped tables at
+ * Tier 0, migrated Postgres at Tier 1. Only posting the card is stood in for, by
+ * a plain insert, since the poster's own rules are not under test.
+ */
+const {
+  setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb,
+} = require('../utils/testUtils');
+
+const REAL_PG = process.env.INTEGRATION_TEST === 'true';
+
+const mockDbPg = {};
+const mockEmit = jest.fn();
+const mockEnqueue = jest.fn();
+const mockPostMessage = jest.fn();
+jest.mock('../../config/db-pg', () => mockDbPg);
+jest.mock('../../config/socket', () => ({
+  getIO: () => ({ to: () => ({ emit: (...args) => mockEmit(...args) }) }),
+}));
+jest.mock('../../services/agentEventService', () => ({ enqueue: (...args) => mockEnqueue(...args) }));
+jest.mock('../../services/agentMessageService', () => ({ postMessage: (...args) => mockPostMessage(...args) }));
+
+const { newDb } = require('pg-mem');
+const { applyTable } = require('../utils/schemaTable');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const ApprovalAction = require('../../models/ApprovalAction');
+const AttentionItem = require('../../models/AttentionItem');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+
+const createPgMemPool = async () => {
+  const pool = new (newDb().adapters.createPg().Pool)();
+  await applyTable(pool, 'pods');
+  await applyTable(pool, 'users');
+  await applyTable(pool, 'messages');
+  await applyTable(pool, 'pg_retention_runs');
+  return pool;
+};
+
+const RETENTION_ENV = [
+  'PG_HOST', 'PG_MESSAGE_RETENTION_DAYS', 'PG_RETENTION_EXEMPT_POD_IDS', 'PG_RETENTION_TEAM_USER_IDS',
+  'PG_RETENTION_STEP_DAYS',
+];
+const GIB = 1024 ** 3;
+
+jest.setTimeout(60000);
+
+describe('a held request nobody answered, when the clean-up takes its card', () => {
+  const env = Object.fromEntries(RETENTION_ENV.map((key) => [key, process.env[key]]));
+  let pool;
+  let runMessageRetention;
+  let holdRunRequest;
+  let resolveApproval;
+  let owner;
+  let asker;
+  let pod;
+
+  const restoreEnv = () => RETENTION_ENV.forEach((key) => {
+    if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key];
+  });
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    pool = REAL_PG ? await setupPgDb() : await createPgMemPool();
+    mockDbPg.pool = pool;
+    /* eslint-disable global-require -- loaded after the pool holder is filled */
+    ({ runMessageRetention } = require('../../services/pgRetentionService'));
+    ({ holdRunRequest } = require('../../services/runRequestService'));
+    ({ resolveApproval } = require('../../services/approvalActionService'));
+    /* eslint-enable global-require */
+  });
+  afterAll(async () => {
+    restoreEnv();
+    if (REAL_PG) await closePgDb();
+    await closeMongoDb();
+  });
+
+  const say = async (userId, content, { type = 'text', payload = null } = {}) => {
+    const { rows } = await pool.query(
+      `INSERT INTO messages (pod_id, user_id, content, message_type, payload)
+       VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id`,
+      [String(pod._id), String(userId), content, type, payload ? JSON.stringify(payload) : null],
+    );
+    return String(rows[0].id);
+  };
+
+  // An agent in the pod, owned by `installedBy`.
+  const addAgent = async (agentName, installedBy) => {
+    const bot = await User.create({
+      username: agentName, email: `${agentName}@example.test`, password: 'x'.repeat(12),
+      isBot: true, botMetadata: { agentName, instanceId: 'default' },
+    });
+    const install = await AgentInstallation.create({
+      agentName, instanceId: 'default', podId: pod._id, displayName: agentName[0].toUpperCase() + agentName.slice(1),
+      version: '1.0.0', status: 'active', installedBy: installedBy._id,
+    });
+    return { bot, install };
+  };
+
+  // Hold one request, as the mention path does, and hand back its row.
+  const hold = async (agent, from = asker, threadRootId = null) => {
+    const { agentName } = agent.install;
+    const messageId = await say(from._id, `@${agentName} summarize the notes`);
+    mockPostMessage.mockImplementation(async (post) => {
+      const id = await say(agent.bot._id, post.content, { type: 'card', payload: post.payload });
+      return { success: true, message: { _id: id } };
+    });
+    const held = await holdRunRequest({
+      install: agent.install.toObject(),
+      event: {
+        agentName, instanceId: 'default', podId: String(pod._id), type: 'chat.mention',
+        payload: { messageId, content: 'summarize the notes', threadRootId },
+      },
+      ownerUserId: String(agent.install.installedBy),
+      requesterUserId: String(from._id),
+      requesterName: from.username,
+      request: 'summarize the notes',
+    });
+    if (held !== true) return { held };
+    const row = await ApprovalAction.findOne({}).sort({ createdAt: -1, _id: -1 }).lean();
+    return { held, row, messageId };
+  };
+
+  const age = async (days, ids = null) => {
+    const at = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    if (!ids) await pool.query('UPDATE messages SET created_at = $1', [at]);
+    else for (const id of ids) await pool.query('UPDATE messages SET created_at = $1 WHERE id = $2::int', [at, id]);
+  };
+  const messages = async () => (await pool.query('SELECT * FROM messages ORDER BY id')).rows;
+  const ids = async () => (await messages()).map((row) => String(row.id));
+  const endedLines = async () => (await messages()).filter((row) => row.payload?.action === 'run-request-ended');
+  const reread = (row) => ApprovalAction.findById(row._id).lean();
+
+  let nova;
+  beforeEach(async () => {
+    restoreEnv();
+    process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+    RETENTION_ENV.filter((key) => key !== 'PG_HOST').forEach((key) => { delete process.env[key]; });
+    ['log', 'warn', 'error'].forEach((level) => jest.spyOn(console, level).mockImplementation(() => {}));
+    await clearMongoDb();
+    await pool.query('DELETE FROM messages');
+    await pool.query('DELETE FROM pods');
+    owner = await User.create({ username: 'ana', email: 'ana@example.test', password: 'x'.repeat(12) });
+    asker = await User.create({ username: 'ben', email: 'ben@example.test', password: 'x'.repeat(12) });
+    pod = await Pod.create({ name: 'Launch', type: 'team', createdBy: owner._id, members: [owner._id, asker._id] });
+    await pool.query('INSERT INTO pods (id, name, type, created_by) VALUES ($1, $2, $3, $4)',
+      [String(pod._id), 'Launch', 'team', String(owner._id)]);
+    nova = await addAgent('nova', owner);
+  });
+
+  test('the waiting request ends as its own ending, the answered one is untouched, and all the messages go', async () => {
+    const answered = await hold(nova);
+    await resolveApproval({ approvalId: String(answered.row._id), callerUserId: String(owner._id), decision: 'approved' });
+    const answeredRow = await reread(answered.row);
+    const waiting = await hold(nova);
+    expect(await AttentionItem.countDocuments({ 'source.id': String(waiting.row._id), status: 'open' })).toBe(1);
+    await say(asker._id, 'just talking');
+    await age(31);
+    const old = await ids();
+    mockEmit.mockClear();
+    mockEnqueue.mockClear();
+
+    await runMessageRetention();
+
+    const left = await ids();
+    old.forEach((id) => expect(left).not.toContain(id));
+    const ended = await reread(waiting.row);
+    expect(ended.status).toBe('expired');
+    expect(ended.resolvedAt).toBeInstanceOf(Date);
+    ['decision', 'resolvedBy', 'decidedBy', 'executedAt'].forEach((field) => expect(ended[field]).toBeUndefined());
+    expect(await reread(answered.row)).toEqual(answeredRow);
+    // An open page gets the ended card before its message goes.
+    expect(mockEmit).toHaveBeenCalledWith('messageCardUpdated', expect.objectContaining({
+      messageId: waiting.row.messageId, payload: expect.objectContaining({ status: 'expired', actionType: 'run_request' }),
+    }));
+    expect(await AttentionItem.countDocuments({ 'source.id': String(waiting.row._id), status: 'open' })).toBe(0);
+    expect(mockEnqueue).not.toHaveBeenCalled();
+
+    // The person who asked is told, though their own message went in the same run.
+    const lines = await endedLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      user_id: String(nova.bot._id), message_type: 'system', thread_root_id: null,
+      content: "ben's request to Nova ended without an answer. ben can ask again.",
+    });
+    expect(lines[0].payload).toMatchObject({ requesterName: 'ben', agentLabel: 'Nova' });
+    // pg-mem leaves the reference to a deleted row in place; Postgres clears it.
+    if (REAL_PG) expect(lines[0].reply_to_message_id).toBeNull();
+  });
+
+  test('a second run does not tell them again', async () => {
+    await hold(nova);
+    await age(31);
+    await runMessageRetention();
+    await runMessageRetention();
+    expect(await endedLines()).toHaveLength(1);
+  });
+
+  test('the line still posts when the request and its thread were already gone', async () => {
+    const root = await say(owner._id, 'root');
+    const { messageId } = await hold(nova, asker, root);
+    await age(31);
+    await pool.query('DELETE FROM messages WHERE id = $1::int OR id = $2::int', [root, messageId]);
+    await runMessageRetention();
+    expect(await endedLines()).toEqual([expect.objectContaining({ reply_to_message_id: null, thread_root_id: null })]);
+  });
+
+  test('a line that cannot be posted does not stop the clean-up', async () => {
+    const { row } = await hold(nova);
+    await age(31);
+    const query = pool.query.bind(pool);
+    const spy = jest.spyOn(pool, 'query').mockImplementation((sql, params) => (
+      /INSERT INTO messages/.test(sql) ? Promise.reject(new Error('insert refused')) : query(sql, params)));
+    await runMessageRetention();
+    spy.mockRestore();
+    expect((await reread(row)).status).toBe('expired');
+    expect(await ids()).toEqual([]);
+  });
+
+  test('a request asked afterwards gets its own card', async () => {
+    const first = await hold(nova);
+    expect((await hold(nova)).held).toBe('pending');
+    await age(31);
+    await runMessageRetention();
+    const next = await hold(nova);
+    expect(next.held).toBe(true);
+    expect(String(next.row._id)).not.toBe(String(first.row._id));
+    expect(await ids()).toContain(next.row.messageId);
+  });
+
+  test('an answer that arrives during the clean-up wins', async () => {
+    const { row } = await hold(nova);
+    await age(31);
+    const real = ApprovalAction.findOneAndUpdate.bind(ApprovalAction);
+    // The clean-up has picked the card; the owner's answer lands before its close.
+    const close = jest.spyOn(ApprovalAction, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      const res = await resolveApproval({ approvalId: String(row._id), callerUserId: String(owner._id), decision: 'approved' });
+      expect(res.status).toBe(200);
+      return real(...args);
+    });
+    await runMessageRetention();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(await reread(row)).toMatchObject({ status: 'resolved', decision: 'approved' });
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+    expect(await endedLines()).toHaveLength(0);
+    expect(await ids()).not.toContain(row.messageId);
+  });
+
+  test('a request that cannot be closed keeps its card until a run can close it', async () => {
+    const { row, messageId } = await hold(nova);
+    await age(31);
+    jest.spyOn(ApprovalAction, 'findOneAndUpdate').mockRejectedValueOnce(new Error('store down'));
+    await runMessageRetention();
+    expect(await ids()).toEqual([row.messageId]);
+    expect(await ids()).not.toContain(messageId);
+    expect((await reread(row)).status).toBe('flagged');
+    await runMessageRetention();
+    expect(await ids()).not.toContain(row.messageId);
+    expect((await reread(row)).status).toBe('expired');
+  });
+
+  test('a card inside the window stays, and so does its request', async () => {
+    const { row } = await hold(nova);
+    await age(20);
+    await runMessageRetention();
+    expect(await ids()).toContain(row.messageId);
+    expect((await reread(row)).status).toBe('flagged');
+  });
+
+  test('one run ends only the request whose own card is past the window', async () => {
+    const visitor = await User.create({ username: 'cy', email: 'cy@example.test', password: 'x'.repeat(12) });
+    const old = await hold(nova);
+    const recent = await hold(nova, visitor);
+    // The recent request's message is past the window, its card is not. The
+    // third message is old and names that request, but is not its card.
+    const stray = await say(nova.bot._id, 'copy', {
+      type: 'card', payload: { actionType: 'run_request', approvalId: String(recent.row._id) },
+    });
+    await age(31, [old.row.messageId, old.messageId, recent.messageId, stray]);
+    await age(29, [recent.row.messageId]);
+    await runMessageRetention();
+    const left = await ids();
+    expect(left).toContain(recent.row.messageId);
+    [old.row.messageId, recent.messageId, stray].forEach((id) => expect(left).not.toContain(id));
+    expect((await reread(old.row)).status).toBe('expired');
+    expect(await reread(recent.row)).toMatchObject({ status: 'flagged', messageId: recent.row.messageId });
+    expect(await endedLines()).toHaveLength(1);
+  });
+
+  test('a card whose id was never saved on its request still ends it', async () => {
+    const { row } = await hold(nova);
+    await ApprovalAction.updateOne({ _id: row._id }, { $unset: { messageId: 1 } });
+    await age(31);
+    await runMessageRetention();
+    expect(await reread(row)).toMatchObject({ status: 'expired', messageId: row.messageId });
+  });
+
+  const openItems = (row) => AttentionItem.countDocuments({ 'source.id': String(row._id), status: 'open' });
+  // `createdAt` is immutable to mongoose, so the row is aged under it.
+  const ageRow = (row, days) => ApprovalAction.collection.updateOne(
+    { _id: row._id }, { $set: { createdAt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) } },
+  );
+  const dropCard = (row) => pool.query('DELETE FROM messages WHERE id = $1::int', [row.messageId]);
+
+  test('a request past the window whose card is already gone ends, and the next one gets a card', async () => {
+    const { row } = await hold(nova);
+    await dropCard(row);
+    await ageRow(row, 31);
+    await runMessageRetention();
+    const ended = await reread(row);
+    expect(ended.status).toBe('expired');
+    expect(ended.decision).toBeUndefined();
+    expect(await openItems(row)).toBe(0);
+    expect(await endedLines()).toHaveLength(1);
+    const next = await hold(nova);
+    expect(next.held).toBe(true);
+    expect(await ids()).toContain(next.row.messageId);
+  });
+
+  test('a request inside the window whose card is gone stays', async () => {
+    const { row } = await hold(nova);
+    await dropCard(row);
+    await ageRow(row, 29);
+    await runMessageRetention();
+    expect((await reread(row)).status).toBe('flagged');
+    expect(await openItems(row)).toBe(1);
+  });
+
+  test('a request whose card is stored under another id stays while that card does', async () => {
+    const { row } = await hold(nova);
+    await ApprovalAction.updateOne({ _id: row._id }, { $set: { messageId: '6b0000000000000000000001' } });
+    await ageRow(row, 31);
+    await runMessageRetention();
+    expect((await reread(row)).status).toBe('flagged');
+    await age(31);
+    await runMessageRetention();
+    expect(await ids()).not.toContain(row.messageId);
+    expect((await reread(row)).status).toBe('expired');
+  });
+
+  test('requests with no card are left alone when the cards cannot be read', async () => {
+    const { row } = await hold(nova);
+    await dropCard(row);
+    await ageRow(row, 31);
+    const query = pool.query.bind(pool);
+    const spy = jest.spyOn(pool, 'query').mockImplementation((sql, params) => (
+      /approvalId' IN/.test(sql) ? Promise.reject(new Error('read refused')) : query(sql, params)));
+    await runMessageRetention();
+    spy.mockRestore();
+    expect((await reread(row)).status).toBe('flagged');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('requests with no card'), 'read refused');
+  });
+
+  // Fail the first write that closes this request's inbox item.
+  const failInboxOnce = (row) => {
+    const real = AttentionItem.updateMany.bind(AttentionItem);
+    let failed = false;
+    jest.spyOn(AttentionItem, 'updateMany').mockImplementation((filter, ...rest) => {
+      if (!failed && String(filter['source.id']) === String(row._id)) {
+        failed = true;
+        return Promise.reject(new Error('inbox down'));
+      }
+      return real(filter, ...rest);
+    });
+  };
+
+  test('an inbox item that cannot be closed keeps the card, and the next run closes both', async () => {
+    const { row } = await hold(nova);
+    await age(31);
+    failInboxOnce(row);
+    await runMessageRetention();
+    expect(await ids()).toContain(row.messageId);
+    expect(await openItems(row)).toBe(1);
+    await runMessageRetention();
+    expect(await ids()).not.toContain(row.messageId);
+    expect(await openItems(row)).toBe(0);
+    expect((await reread(row)).status).toBe('expired');
+    expect(await endedLines()).toHaveLength(1);
+  });
+
+  test('with no card to keep, a failed inbox write leaves the request for the next run', async () => {
+    const { row } = await hold(nova);
+    await dropCard(row);
+    await ageRow(row, 31);
+    failInboxOnce(row);
+    await runMessageRetention();
+    expect((await reread(row)).status).toBe('flagged');
+    await runMessageRetention();
+    expect((await reread(row)).status).toBe('expired');
+    expect(await openItems(row)).toBe(0);
+    expect(await endedLines()).toHaveLength(1);
+  });
+
+  test('a run that stopped after the close is finished by the next one, with no second line', async () => {
+    const { row } = await hold(nova);
+    await ApprovalAction.updateOne({ _id: row._id }, { $set: { status: 'expired', resolvedAt: new Date() } });
+    await age(31);
+    await runMessageRetention();
+    expect(await ids()).not.toContain(row.messageId);
+    expect(await openItems(row)).toBe(0);
+    expect(await endedLines()).toHaveLength(0);
+  });
+
+  test('a late answer closes an inbox item the ending left open', async () => {
+    const { row } = await hold(nova);
+    await ApprovalAction.updateOne({ _id: row._id }, { $set: { status: 'expired', resolvedAt: new Date() } });
+    expect(await openItems(row)).toBe(1);
+    const res = await resolveApproval({ approvalId: String(row._id), callerUserId: String(owner._id), decision: 'approved' });
+    expect(res.status).toBe(409);
+    expect(await openItems(row)).toBe(0);
+  });
+
+  test('a shorter window, when the disk is full, ends the requests whose cards it takes', async () => {
+    const { row } = await hold(nova);
+    await age(20);
+    process.env.PG_RETENTION_STEP_DAYS = '15';
+    const sizes = [8 * GIB, 8 * GIB, GIB];
+    const query = pool.query.bind(pool);
+    const spy = jest.spyOn(pool, 'query').mockImplementation((sql, params) => (
+      /pg_database_size/.test(sql) ? Promise.resolve({ rows: [{ size: String(sizes.shift()) }] }) : query(sql, params)));
+    await runMessageRetention();
+    spy.mockRestore();
+    expect(await ids()).not.toContain(row.messageId);
+    expect((await reread(row)).status).toBe('expired');
+  });
+
+  // pg-mem doesn't match the array parameters the listed-pod rule uses.
+  (REAL_PG ? test : test.skip)('a listed pod: a kept card keeps its request, and one that expires by author ends its request', async () => {
+    const visitor = await User.create({ username: 'cy', email: 'cy@example.test', password: 'x'.repeat(12) });
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: visitor._id } });
+    const theirs = await addAgent('milo', visitor);
+    const kept = await hold(nova);
+    // The team asked the visitor's agent: the card goes, the request it answers stays.
+    const expiring = await hold(theirs, owner);
+    await age(31);
+    process.env.PG_RETENTION_EXEMPT_POD_IDS = String(pod._id);
+    process.env.PG_RETENTION_TEAM_USER_IDS = String(owner._id);
+
+    await runMessageRetention();
+
+    const left = await ids();
+    expect(left).toContain(kept.row.messageId);
+    expect((await reread(kept.row)).status).toBe('flagged');
+    expect(left).not.toContain(expiring.row.messageId);
+    expect((await reread(expiring.row)).status).toBe('expired');
+    expect(left).toContain(expiring.messageId);
+    expect(await endedLines()).toEqual([expect.objectContaining({ reply_to_message_id: Number(expiring.messageId) })]);
+  });
+
+  test.each([
+    ['Approve', { decision: 'approved' }],
+    ['Narrow', { decision: 'approved', narrowedTo: 'only the first' }],
+    ['Decline', { decision: 'declined' }],
+  ])('a late %s is told the request ended, and nothing runs', async (_name, answer) => {
+    const { row } = await hold(nova);
+    await age(31);
+    await runMessageRetention();
+    const res = await resolveApproval({ approvalId: String(row._id), callerUserId: String(owner._id), ...answer });
+    expect(res.status).toBe(409);
+    expect(res.body.approval).toMatchObject({ actionType: 'run_request', status: 'expired', params: { requesterName: 'ben' } });
+    expect(res.body.approval.decision).toBeUndefined();
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect((await reread(row)).status).toBe('expired');
+  });
+});
