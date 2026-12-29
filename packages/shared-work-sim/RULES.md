@@ -40,7 +40,8 @@ clean.
   releasing one that is free, or blocking one that is blocked. Another agent that hears
   "fine" for finishing a finished task is reported (C4).
 - **The agent that finished a task may put it back,** by a release or a block that it makes
-  after the finish. The same request sent again from before the finish may not.
+  after the finish. The same request sent again from before the finish may not. The board
+  may then show the notes from before the finish again.
 - **A claim that ran out** may be used as long as nobody else has the task: a note may take
   it back, and its agent may still finish the task. Whether it has to say again that it means
   to go ahead with a task that has to wait is up to the server.

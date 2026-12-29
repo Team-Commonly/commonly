@@ -436,6 +436,32 @@ test('C2: renewing keeps a claim for the turn that made it, and maybe not for th
   assert.deepEqual(keeps(false), ['C2']);
 });
 
+test('C3: older notes that show again when a finished task is put back blame nobody', () => {
+  /** a0 lost the task and its new notes are cut off, while a2 holds the task. */
+  const notesOf = (writer, putBack) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'setNotes', 'a0', { task: 't1' }, OK);
+    w.board([2, 1], [row('claimed', 'a0', 30, 'a0')]);
+    w.add([3, 31], 'claim', 'a1', { task: 't1' }, { ok: true, until: 61 * M, claimedAt: 31 * M });
+    w.add([3, 31], 'setNotes', 'a1', { task: 't1' }, OK);
+    w.board([3, 31], [row('claimed', 'a1', 61, 'a1')]);
+    if (putBack) {
+      w.add([4, 32], 'complete', 'a1', { task: 't1' }, OK);
+      w.board([4, 32], [row('done', null, 0, 'a1')]);
+    }
+    w.add([5, 33], 'release', 'a1', { task: 't1' }, OK);
+    w.add([5, 33], 'claim', 'a2', { task: 't1' }, { ok: true, until: 63 * M, claimedAt: 33 * M });
+    w.add([5, 33], 'setNotes', 'a0', { task: 't1' }, CUT);
+    w.board([5, 33], [row('claimed', 'a2', 63, writer)]);
+    w.add([6, 34], 'complete', 'a2', { task: 't1' }, OK);
+    w.board([6, 34], [row('done', null, 0, 'a2')]);
+    w.end([7, 35]);
+  }));
+  assert.deepEqual(notesOf('a0', true), []);
+  assert.deepEqual(notesOf('a0', false), ['C3']);
+  assert.deepEqual(notesOf('a1', false), []);
+});
+
 test('C2: a renewal keeps no claim that was made without its event', () => {
   /** a0 claims t1 with no event in hand, gets one later and renews that. */
   const renewedTo = (minute, first = { ok: true, events: [] }) => rules(write((w) => {

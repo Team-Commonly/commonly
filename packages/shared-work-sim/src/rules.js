@@ -97,8 +97,11 @@ function outcomeOf(call, boards, calls) {
   const others = calls.filter((one) => one !== call && one.step === call.step && (one.op === 'tick'
     || (one.args.task === call.args.task && (one.answer.ok || one.answer.unknown))));
   const by = (...ops) => others.some((one) => ops.includes(one.op));
+  const before = rowOf(boards.findLast((board) => board.end < call.start));
+  // The notes on a finished task can be its result, kept apart. When it is put back,
+  // the older notes show again, and don't tell whether this call wrote anything.
+  if (call.op === 'setNotes' && before?.state === 'done' && after.state !== 'done') return 'maybe';
   if (shows(after)) {
-    const before = rowOf(boards.findLast((board) => board.end < call.start));
     // A task whose claim ran out is open again without anyone's release.
     if (call.op === 'release' && before?.state === 'claimed' && before.until <= call.time) return 'maybe';
     const another = {

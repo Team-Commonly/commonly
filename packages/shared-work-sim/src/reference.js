@@ -20,8 +20,9 @@
  *   personClears  a person who writes clears the count of the agents' wakes
  *   byDelivery    a claim is kept by renewing the very delivery it was made under, and not
  *                 by the turn that gets the same event after it went back
- *   putsBack      an agent may release a task that it has finished. The random runs leave
- *                 this out: a release that is sent again looks the same to this server
+ *   putsBack      an agent may release a task that it has finished, and the board then shows
+ *                 the notes from before the finish. The random runs leave this out: a
+ *                 release that is sent again looks the same to this server
  *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
@@ -170,7 +171,9 @@ function createReference({
         const isOpen = task.state === 'open' || (task.state === 'claimed' && !live(task));
         return (already && isOpen) || broken === 'saysYes' ? { ok: true, held: [] } : no('not held', { heldBy: task.holder });
       }
-      Object.assign(task, { state: 'open', holder: null, until: 0 });
+      Object.assign(task, {
+        state: 'open', holder: null, until: 0, ...(putsBack && task.state === 'done' ? { notesBy: task.olderNotes } : {}),
+      });
       return { ok: true, held: tellMaker(who, task, 'open') };
     },
     block: (who, { task: id }) => {
@@ -194,7 +197,7 @@ function createReference({
       if (task.state === 'done' && broken !== 'finishTwice') return no('done');
       const may = task.by === who || raced || (live(task) && task.holder === who);
       if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
-      Object.assign(task, { state: 'done', holder: null, notesBy: who, finisher: who });
+      Object.assign(task, { state: 'done', holder: null, olderNotes: task.notesBy, notesBy: who, finisher: who });
       for (const next of tasks.values()) {
         if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
         if (next.state === 'claimed' && next.override) continue;
