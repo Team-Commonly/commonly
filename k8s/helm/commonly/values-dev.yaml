@@ -427,7 +427,8 @@ litellm:
     fromSecret: true
   # The base image pin must match the shared boot script. v1.106.2 and later include
   # spend-log tool-index retention and the headless device-login guard;
-  # BerriAI/litellm#48153 tracks the remaining ChatGPT Responses input patch.
+  # BerriAI/litellm#41522 (merged upstream, not in v1.108.35) replaces the
+  # remaining ChatGPT Responses input patch.
   # All Codex traffic goes via LiteLLM's chatgpt/ bridge and the rotator below
   # handles 429-driven account swaps.
   # Re-enable the codex-auth-rotator sidecar — swaps /chatgpt-auth/auth.json

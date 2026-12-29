@@ -59,7 +59,9 @@ spec:
           - |
             # v1.106.2 and later prune SpendLogToolIndex with spend logs and refuse
             # interactive device login in proxy workers (upstream #39585).
-            # Until upstream #48153 ships, wrap bare ChatGPT Responses input.
+            # Wrap bare ChatGPT Responses input until the pin includes upstream
+            # #41522, which does this itself. Drop the patch in that bump: #41522
+            # rewrites the line the patch looks for, so boot would stop here.
             # Resolve through the proxy's interpreter and strip CWD from sys.path:
             # /app contains a source tree that shadows the installed package in
             # this boot shell. Both copies must be patched; verify the proxy copy.
