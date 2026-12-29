@@ -253,11 +253,10 @@ export async function outcomeWakePayloads<P extends Row | undefined>(events: Row
 
 /**
  * Which of these events tell this agent only about tasks it created itself, for the
- * proof its CLI asks for. An event that anyone's message joined is never one.
+ * proof its CLI asks for. The stamp also refuses one that names a sender.
  */
 export async function ownOutcomeWakes(events: Row[], agentUserId: string | null): Promise<Set<Row>> {
-  const wakes = agentUserId ? events.filter((event) => storedOutcomes(event).length
-    && !event.payload?.userId && !event.payload?.coalesced) : [];
+  const wakes = agentUserId ? events.filter((event) => storedOutcomes(event).length) : [];
   if (!wakes.length) return new Set();
   const rows = await Task.find({ _id: { $in: wakes.flatMap(taskIdsOf) as never[] }, createdByUserId: agentUserId })
     .select('podId').lean() as Row[];
