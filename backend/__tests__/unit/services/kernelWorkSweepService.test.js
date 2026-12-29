@@ -267,6 +267,26 @@ describe('#1080 part 2 — liveness gates the rescue, and only liveness', () => 
   });
 });
 
+describe("F841 — somebody else's assignment outlives a lapsed holder", () => {
+  // Over a real database in __tests__/service/tasks.who-holds.test.js.
+  it("a row whose assignee can't be checked waits for the next pass, and the others go on", async () => {
+    const rows = [
+      lapsedTask({ claimedBy: HOLDER_ID, assignee: 'somebody-else' }),
+      lapsedTask({ taskId: 'TASK-008', claimedBy: HOLDER_ID, assignee: 'sprint-impl' }),
+    ];
+    mockHolderResolves('gone-dark');
+    require('../../../models/Pod').findById.mockImplementationOnce(() => { throw new Error('no database'); });
+    Task.find.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) }),
+    });
+    Task.findOneAndUpdate.mockResolvedValue({ ...rows[1], status: 'pending' });
+
+    await KernelWorkSweepService.rescueLapsed(NOW);
+
+    expect(Task.findOneAndUpdate.mock.calls.map(([filter]) => filter._id)).toEqual([rows[1]._id]);
+  });
+});
+
 describe('#1080 part 3 — provenance survives the clearing', () => {
   it('the rescue records who held it, in the field AND the audit trail', async () => {
     const t = lapsedTask({ claimedBy: HOLDER_ID, assignee: 'sprint-impl' });

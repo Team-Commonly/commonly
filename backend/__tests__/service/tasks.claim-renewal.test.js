@@ -366,7 +366,7 @@ describe('a live turn renews the task claims made in it (F820)', () => {
       await renew(turn);
       expect(await row()).toEqual(released);
       // A person starts it by hand: `claimed` again, but not by this turn.
-      expect((await as('owner', 'patch', path, { status: 'claimed' })).status).toBe(200);
+      expect((await as('owner', 'patch', path, { status: 'claimed', assignee: 'holder' })).status).toBe(200);
       const started = await row();
       await renew(turn);
       expect(await row()).toEqual(started);

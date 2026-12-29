@@ -48,6 +48,15 @@ beforeEach(async () => {
   AgentEventService.enqueue.mockReset().mockResolvedValue({});
 });
 
+// A person's Start names no holder: the row waits for its assignee to claim it (F841).
+it('wakes the assigned seat for a row a person started, and never for one another agent holds', async () => {
+  await completed();
+  await Task.updateOne({ taskId: 'TASK-1' }, { $set: { status: 'claimed', claimedBy: String(new mongoose.Types.ObjectId()) } });
+  expect(await dispatchAssignedTaskWakes(NOW)).toEqual({ eligible: 0, woken: 0 });
+  await Task.updateOne({ taskId: 'TASK-1' }, { $set: { claimedBy: null } });
+  expect(await dispatchAssignedTaskWakes(NOW)).toEqual({ eligible: 1, woken: 1 });
+});
+
 it('wakes an assigned seat after five minutes, even with ambient board wake disabled', async () => {
   await completed({}, 5);
   expect(await dispatchAssignedTaskWakes(NOW)).toEqual({ eligible: 1, woken: 1 });
