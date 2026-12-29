@@ -9,7 +9,7 @@ enforces it with bubblewrap. A cloud-codex pod keeps its own policy.
 
 | | Private seat (`commonly_private`) | Public seat (`commonly_public`) |
 |---|---|---|
-| Read the disk | yes, all of it except the denied folders | only Codex's minimal set and the workspace |
+| Read the disk | yes, all of it except the denied folders | only Codex's minimal set, the workspace, and on a Mac the folder OpenAI's installer keeps Codex in (below) |
 | Write | the workspace; what a commit writes in `.git` (below); one temp folder of the turn's own | the workspace |
 | Network | on | off |
 | Shell environment | inherited, with Codex's secret-name filter on; `TMPDIR`, `TMPPREFIX` and `xcrun_db` point at the turn's temp folder | an allowlist (`PATH`, `HOME`, `LANG` …) |
@@ -56,6 +56,19 @@ and records no upstream, so a later bare `git push` or `git pull` fails with
 "no upstream". `git remote add`, `git branch -u` and `git config` fail the same
 way. Push with the remote and branch named, `git push origin <branch>` (measured
 on codex-cli 0.162.1).
+
+**A Codex from OpenAI's own installer, on a Mac** (F829). That installer keeps
+Codex in `~/.codex/packages/standalone` (`$CODEX_HOME`'s, when set) and links
+`~/.local/bin/codex` to it. Codex starts its sandboxed helpers by running its
+own binary again, so with `~/.codex` denied whole every turn, private or public,
+stopped at start: `sandbox-exec: execvp() of …/codex failed: Operation not
+permitted`. When the first `codex` on the turn's PATH is one of those, the
+profile opens that folder for reading, and the turn starts Codex by its real
+path, because a public seat can't read `~/.local/bin` to follow the link. The
+folder holds Codex's releases and nothing of yours; the login, sessions and
+databases beside it stay denied. On Linux this isn't done: bwrap doesn't run a
+program from inside a denied folder even with a read key on it, so install Codex
+with npm there (F832).
 
 **On Linux.** Codex runs its sandbox helper from `<Codex home>/tmp/arg0-linux`
 inside bubblewrap, so the home a seat runs from can't be denied whole: that stops
@@ -173,6 +186,12 @@ committed in its workspace and `gh api user` answered. A script it ran was
 refused `~/.ssh`, another seat's file under `~/.commonly`, and another turn's
 token and reply file in the temp root ("Operation not permitted"), and wrote its
 own `TMPDIR`. No xcrun cache errors.
+
+With Codex laid out as OpenAI's installer leaves it (F829, 2026-12-28, codex-cli
+0.162.1), `codex-private-linux-probe.mjs` passed on macOS, its real turn and an
+`apply_patch` edit included, and so did a public seat's turn with
+`codex-public-temp-home-probe.mjs`. Both turns stopped at start before the
+change.
 
 **A model asked to read a denied path may decline instead of trying**, because
 Codex lists the denied paths to it, so a check that a path is refused has to run
