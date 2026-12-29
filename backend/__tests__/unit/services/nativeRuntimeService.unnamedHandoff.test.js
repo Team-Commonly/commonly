@@ -31,6 +31,11 @@ jest.mock('../../../services/grantBrokerProjectionService', () => ({
   dispatchHostedBrokerTool: jest.fn().mockResolvedValue(null),
 }));
 jest.mock('../../../models/pg/Message', () => ({ findByPodId: jest.fn().mockResolvedValue([]) }));
+const mockMayRun = jest.fn();
+jest.mock('../../../services/cloudRuntimeOwnership', () => ({
+  ...jest.requireActual('../../../services/cloudRuntimeOwnership'),
+  cloudRuntimeMayRun: (...args) => mockMayRun(...args),
+}));
 const mockSpentToday = jest.fn();
 jest.mock('../../../services/spendAlarmService', () => ({
   ...jest.requireActual('../../../services/spendAlarmService'),
@@ -45,6 +50,7 @@ const MessageClaimService = require('../../../services/messageClaimService');
 const MessageClaimHandoffService = require('../../../services/messageClaimHandoffService');
 const {
   runAgent, forgetStopLines, NATIVE_RUN_FAILED_LINE, HOSTED_RUN_FAILED_LINE, SPEND_CAP_LINE, TURN_UNAVAILABLE_LINE,
+  HOSTED_TURNS_USED_LINE, ROOM_TURNS_USED_LINE,
 } = require('../../../services/nativeRuntimeService');
 
 const POD = '507f1f77bcf86cd799439011';
@@ -109,6 +115,7 @@ beforeEach(() => {
   passUnnamedOn.mockResolvedValue(true);
   postMessage.mockImplementation(async ({ content }) => (content === 'NO_REPLY' ? { skipped: true } : { success: true }));
   mockSpentToday.mockResolvedValue(0);
+  mockMayRun.mockResolvedValue(true);
   says('We decided to ship Friday.');
 });
 afterAll(() => { process.env = previous; });
@@ -182,7 +189,60 @@ describe('the agent that heard it first', () => {
     expect(posted().map((message) => message.content)).toEqual([TURN_UNAVAILABLE_LINE]);
   });
 
-  test.each(['own', 'talking-to', 'handoff'])('stands down when somebody else holds the message (%s)', async (via) => {
+  // Every way a turn can end before it starts. Each used to leave a person who
+  // wrote to the pod with nobody answering and nothing said.
+  describe.each([
+    ['its turns for today are used', hosted(), () => {
+      AgentRun.countDocuments.mockImplementation(async (query) => (query.agentName ? 999 : 0));
+    }, 'turns-used', HOSTED_TURNS_USED_LINE],
+    ['its owner\'s turns for today are used', hosted(), () => {
+      AgentRun.countDocuments.mockImplementation(async (query) => (query.agentName ? 0 : 9999));
+    }, 'turns-used', HOSTED_TURNS_USED_LINE],
+    ['its owner\'s turns can\'t be counted', hosted(), () => {
+      AgentRun.countDocuments.mockImplementation(async (query) => {
+        if (query.agentName) return 0;
+        throw new Error('db down');
+      });
+    }, 'failed', HOSTED_RUN_FAILED_LINE],
+    ['no model is set up', hosted(), () => { delete process.env.LITELLM_BASE_URL; }, 'failed', TURN_UNAVAILABLE_LINE],
+    ['the model setup goes away as it starts', hosted(), () => {
+      AgentRun.create.mockImplementation(async (doc) => {
+        delete process.env.LITELLM_BASE_URL;
+        return { _id: 'run-1', ...doc, save: jest.fn().mockResolvedValue(undefined) };
+      });
+    }, 'failed', TURN_UNAVAILABLE_LINE],
+    ['its account may no longer run agents here', { ...scout, agentName: 'kit', displayName: 'Kit' }, () => {
+      mockMayRun.mockResolvedValue(false);
+    }, 'failed', TURN_UNAVAILABLE_LINE],
+  ])('%s', (_label, install, arrange, reason, line) => {
+    beforeEach(arrange);
+
+    test('the message is passed on, with no line of its own', async () => {
+      await runAgent(install, heard());
+      expect(passUnnamedOn).toHaveBeenCalledTimes(1);
+      expect(passUnnamedOn).toHaveBeenCalledWith(expect.objectContaining({ messageId: '901', reason }));
+      expect(posted()).toEqual([]);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    test('nobody took it: its own line says so', async () => {
+      passUnnamedOn.mockResolvedValue(false);
+      await runAgent(install, heard());
+      expect(posted().map((message) => message.content)).toEqual([line]);
+    });
+  });
+
+  test('the model setup went away after the claim: the claim goes with the message', async () => {
+    AgentRun.create.mockImplementation(async (doc) => {
+      delete process.env.LITELLM_BASE_URL;
+      return { _id: 'run-1', ...doc, save: jest.fn().mockResolvedValue(undefined) };
+    });
+    await runAgent(hosted(), heard());
+    expect(passUnnamedOn).toHaveBeenCalledWith(expect.objectContaining({ claimHeld: true }));
+    expect(MessageClaimService.release).not.toHaveBeenCalled();
+  });
+
+  test.each(['own', 'talking-to', 'adjacent', 'handoff'])('stands down when somebody else holds the message (%s)', async (via) => {
     MessageClaimService.claim.mockResolvedValue({ claimed: false, claimedBy: 'seat-b' });
     await runAgent(hosted(), heard(via));
     expect(AgentRun.create).not.toHaveBeenCalled();
@@ -201,6 +261,36 @@ describe('the agent that heard it first', () => {
     await runAgent(scout, heard('handoff'));
     expect(passUnnamedOn).not.toHaveBeenCalled();
     expect(MessageClaimService.release).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'completed' }));
+  });
+});
+
+// Someone already talking to the guide: it hears the message as an ambient wake,
+// so nothing said it was the only one that did.
+describe('the guide, stopped before its turn on a message only it heard', () => {
+  beforeEach(() => { passUnnamedOn.mockResolvedValue(false); });
+
+  test('its turns in this pod are used', async () => {
+    AgentRun.countDocuments.mockImplementation(async (query) => (query.agentName ? 9999 : 0));
+    await runAgent(scout, ambient({ unnamed: 'talking-to' }));
+    expect(posted().map((message) => message.content)).toEqual([ROOM_TURNS_USED_LINE]);
+  });
+
+  test('it is at its spend cap', async () => {
+    mockSpentToday.mockResolvedValue(5);
+    await runAgent({ ...scout, config: { ...scout.config, spendCapUsdPerDay: 1 } }, ambient({ unnamed: 'talking-to' }));
+    expect(posted().map((message) => message.content)).toEqual([SPEND_CAP_LINE]);
+  });
+
+  test('asked by another agent\'s silence, and its account may not run it: it says so', async () => {
+    mockMayRun.mockResolvedValue(false);
+    await runAgent(scout, heard('handoff'));
+    expect(posted().map((message) => message.content)).toEqual([TURN_UNAVAILABLE_LINE]);
+  });
+
+  test('every listener woke on the message: it says nothing, as before', async () => {
+    AgentRun.countDocuments.mockImplementation(async (query) => (query.agentName ? 9999 : 0));
+    await runAgent(scout, ambient());
+    expect(posted()).toEqual([]);
   });
 });
 

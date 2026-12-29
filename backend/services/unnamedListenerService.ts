@@ -16,7 +16,8 @@
  */
 import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';
 import { classifyRuntime } from './agentStateService';
-import { hostedStoppedAt } from './hostedEngine';
+import { cloudRuntimeMayRun } from './cloudRuntimeOwnership';
+import { hostedRunsNative, hostedStoppedAt } from './hostedEngine';
 import { agentReach } from './neverConnectedMentionService';
 import { joinedByMention, ownerOfInstall } from './runRequestService';
 
@@ -50,9 +51,12 @@ const keyOf = (install: Install): string => (
 
 const canRunNow = async (podId: string, install: Install): Promise<boolean> => {
   if (hostedStoppedAt(install)) return false;
-  const reach = await agentReach({
-    podId, agentName: String(install.agentName || ''), instanceId: String(install.instanceId || 'default'),
-  });
+  const agentName = String(install.agentName || '');
+  const instanceId = String(install.instanceId || 'default');
+  // The rule its turn is refused by, before it starts. A hosted agent is metered
+  // per owner instead.
+  if (!hostedRunsNative(install) && !await cloudRuntimeMayRun(agentName, instanceId)) return false;
+  const reach = await agentReach({ podId, agentName, instanceId });
   return reach?.state === 'reachable' || reach?.state === 'listening';
 };
 

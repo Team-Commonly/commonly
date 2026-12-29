@@ -9,6 +9,7 @@
  */
 
 import { Types } from 'mongoose';
+import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
 
 type Payload = Record<string, unknown>;
 
@@ -91,8 +92,9 @@ export const samePlaceFilter = (payload: Payload): Record<string, unknown> => {
     'payload.handoffFrom': null,
     'payload.threadRootId': typeof root === 'string' || typeof root === 'number' ? root : null,
     // An unnamed message is answered in the main channel and a mention in its own
-    // thread, and only the first is passed on when nobody answers it (F842).
-    'payload.unnamed': typeof payload.unnamed === 'string' ? payload.unnamed : null,
+    // thread, and only the first is passed on when nobody answers it (F842). Why
+    // the agent heard an unnamed one first can differ between two messages.
+    'payload.unnamed': heardItFirst(payload) ? { $in: HEARD_FIRST } : null,
   };
 };
 

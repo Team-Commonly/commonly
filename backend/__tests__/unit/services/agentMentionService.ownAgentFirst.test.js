@@ -22,6 +22,7 @@ jest.mock('../../../services/chatSummarizerService', () => ({
   summarizePodMessages: jest.fn(),
 }));
 jest.mock('../../../models/AgentEvent', () => ({ countDocuments: jest.fn() }));
+jest.mock('../../../services/cloudRuntimeOwnership', () => ({ cloudRuntimeMayRun: jest.fn() }));
 jest.mock('../../../services/welcomeWakeService', () => ({ maybeFireWelcomeWake: jest.fn() }));
 jest.mock('../../../models/pg/Message', () => ({
   findById: jest.fn(async () => null),
@@ -48,6 +49,7 @@ const User = require('../../../models/User');
 const AgentEvent = require('../../../models/AgentEvent');
 const PGMessage = require('../../../models/pg/Message');
 const { agentReach } = require('../../../services/neverConnectedMentionService');
+const { cloudRuntimeMayRun } = require('../../../services/cloudRuntimeOwnership');
 
 const maya = { _id: 'maya', username: 'maya', isBot: false };
 const omar = { _id: 'omar', username: 'omar', isBot: false };
@@ -140,6 +142,7 @@ beforeEach(() => {
   AgentEvent.countDocuments.mockResolvedValue(0);
   AgentEventService.enqueue.mockResolvedValue({});
   AgentEventService.resolveEffectiveInstallation.mockResolvedValue(null);
+  cloudRuntimeMayRun.mockResolvedValue(true);
 });
 
 describe('a message that names nobody goes to the sender\'s own agent (F842)', () => {
@@ -159,6 +162,26 @@ describe('a message that names nobody goes to the sender\'s own agent (F842)', (
     expect(to('scout')).toEqual([expect.objectContaining({ deliveryMode: 'digest' })]);
     // The client shows "nobody was notified" only when nobody heard it.
     expect(result.implicit).toContain('kit');
+  });
+
+  // A native agent runs on Commonly's model account, so its turn is refused
+  // before it starts when its installer may no longer have one.
+  it('passes over an agent whose account may not run it here', async () => {
+    room([scoutInstall, { ...hosted('kit', 'maya'), config: { runtime: { runtimeType: 'native' } } }]);
+    await say();
+    expect(heard()).toContain('kit');
+
+    AgentEventService.enqueue.mockClear();
+    cloudRuntimeMayRun.mockImplementation(async (agentName) => agentName !== 'kit');
+    await say();
+    expect(heard()).toEqual(['scout']);
+  });
+
+  it('a hosted agent is metered per owner instead, and is not asked about', async () => {
+    room([scoutInstall, hosted('kit', 'maya')]);
+    cloudRuntimeMayRun.mockResolvedValue(false);
+    await say();
+    expect(heard()).toEqual(['kit']);
   });
 
   it('gives an agent on its owner\'s computer an ordinary wake', async () => {

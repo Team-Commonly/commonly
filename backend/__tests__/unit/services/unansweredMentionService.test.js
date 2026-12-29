@@ -7,7 +7,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn(), findOne: jest.fn
 jest.mock('../../../config/db-pg', () => ({ pool: { query: jest.fn() } }));
 jest.mock('../../../models/Post', () => ({ findById: jest.fn() }));
 
-const { noteUnansweredMention } = require('../../../services/unansweredMentionService');
+const { noteUnansweredMention, rowsPostedSince } = require('../../../services/unansweredMentionService');
 const { coalescedEntry } = require('../../../services/mentionCoalesce');
 const { emitUnansweredMentionLine } = require('../../../services/systemActionLineService');
 const User = require('../../../models/User');
@@ -135,5 +135,24 @@ describe('a message that asked someone else (F299)', () => {
       messageId: '900', ...askedOther, coalesced: [{ messageId: '901', userId: 'b'.repeat(24) }],
     }));
     expect(emitUnansweredMentionLine.mock.calls.map(([line]) => line.messageId)).toEqual(['901']);
+  });
+});
+
+describe('which delivered rows the agent has posted since', () => {
+  const row = { _id: 'row-1', podId: 'pod-1', since: new Date(0), payload: { messageId: '900', threadRootId: '880' } };
+  const asked = () => pool.query.mock.calls[0];
+
+  it('the mark counts any post in the pod: the agent is told to check', async () => {
+    pool.query.mockResolvedValue({ rows: [{}] });
+    expect([...await rowsPostedSince('nova', 'default', [row])]).toEqual(['row-1']);
+    expect(asked()[0]).not.toContain('thread_root_id');
+  });
+
+  // F842: a post in some other thread doesn't answer the message.
+  it('as an answer, only a post where one would sit counts', async () => {
+    await rowsPostedSince('nova', 'default', [row], { answersOnly: true });
+    expect(asked()[0]).toContain('thread_root_id IS NULL');
+    expect(asked()[0]).toContain("author_kind <> 'kernel'");
+    expect(asked()[1]).toEqual(['pod-1', 'bot-1', row.since, 900, 880]);
   });
 });

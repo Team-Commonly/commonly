@@ -36,7 +36,7 @@ type CannotRunReason = 'never-connected' | 'offline' | 'stopped' | 'out-of-turns
  * F842: why the agent that heard an unnamed message first didn't answer it
  * (messageClaimHandoffService.passUnnamedOn).
  */
-export type UnansweredReason = 'silent' | 'failed' | 'spend-cap' | 'not-picked-up';
+export type UnansweredReason = 'silent' | 'failed' | 'spend-cap' | 'turns-used' | 'not-picked-up';
 
 const REASON_TEXT: Record<CannotRunReason, string> = {
   'never-connected': 'it has never connected',
@@ -60,7 +60,8 @@ const UNANSWERED_TEXT: Record<UnansweredReason, string> = {
   silent: 'ended its turn without answering',
   failed: 'couldn\'t finish its turn',
   'spend-cap': 'has reached its spend cap for today',
-  'not-picked-up': 'hasn\'t picked it up (its computer may be asleep, or it may still be busy)',
+  'turns-used': 'has no turns left today',
+  'not-picked-up': 'hasn\'t got to it yet (its computer may be asleep, or it may still be busy)',
 };
 
 const isUnanswered = (reason: CannotRunReason | UnansweredReason): reason is UnansweredReason => (
