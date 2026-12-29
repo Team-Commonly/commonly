@@ -781,3 +781,46 @@ test('C3: a late write after a takeover blames nobody when something else may ha
     assert.deepEqual(lateWrite('block', row('blocked'), row('blocked'), more, false), ['E3']);
   }
 });
+
+/** The last board and the end, after calls that say themselves when they start. */
+const showAndEnd = ({ add }, [step, minute], tasks) => {
+  add([step, minute], 'board', 'person', {}, { ok: true, tasks }, { start: 100, end: 101 });
+  add([step + 1, minute + 1], 'end', 'world', { quiet: true }, OK, { start: 102, end: 103 });
+};
+
+test('C4: a finish that got no answer did not land when the task was claimed after it', () => {
+  /** a1 claims a0's task, whose maker finishes it in the same step as `finisher`. */
+  const both = (finisher, start) => rules(write((w) => {
+    w.add([0, 0], 'createTask', 'a0', { after: null, to: null }, { ok: true, task: 't1', held: [] });
+    w.board([0, 0], [row('open')]);
+    w.add([1, 1], 'complete', 'a1', { task: 't1' }, CUT, { start: 10.9, end: 11.5 });
+    w.add([1, 1], 'claim', 'a1', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 11.8, end: 12.1 });
+    w.add([1, 1], 'complete', 'a0', { task: 't1' }, OK, { start: 14.2, end: 15.1 });
+    w.add([1, 1], 'complete', finisher, { task: 't1' }, OK, { start, end: start + 2.4 });
+    w.add([1, 1], 'claim', 'a1', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 10.1, end: 16.3 });
+    showAndEnd(w, [1, 1], [row('done', null, 0, finisher)]);
+  }));
+  assert.deepEqual(both('a1', 12.8), []);
+  // Another agent finished it again, after the one that made it.
+  assert.ok(both('a2', 15.2).includes('C4'));
+});
+
+test('D1: a note may take back a task that its agent claimed although it had to wait', () => {
+  /** t1 waits for t0. a1 claims it all the same, and `who` releases it from `start` to `end`. */
+  const takenBack = (who, start, end) => rules(write((w) => {
+    w.add([0, 0], 'createTask', 'person', { after: null, to: null }, { ok: true, task: 't0', held: [] });
+    w.add([0, 0], 'createTask', 'a0', { after: 't0', to: null }, { ok: true, task: 't1', held: [] });
+    w.board([0, 0], [row('open', null, 0, null, 't0'), row('open')]);
+    w.add([1, 1], 'release', who, { task: 't1' }, OK, { start, end });
+    w.add([1, 1], 'claim', 'a1', { task: 't1', override: true }, { ok: true, until: 31 * M, claimedAt: M }, { start: 10, end: 12 });
+    w.add([2, 2], 'note', 'a1', { task: 't1' }, { ok: true, held: true }, { start: 20, end: 21 });
+    showAndEnd(w, [2, 2], [row('open', null, 0, null, 't0'), row('claimed', 'a1', 32)]);
+  // Nobody finishes the two here, which E3 reports.
+  })).filter((rule) => rule !== 'E3');
+  for (const who of ['a0', 'a1']) {
+    // The two overlapped, so the release may have come first and ended nothing.
+    assert.deepEqual(takenBack(who, 9.5, 12.5), []);
+    // It let go of the task after the claim, so the note is a new claim, and says nothing of the wait.
+    assert.deepEqual(takenBack(who, 13, 14), ['D1']);
+  }
+});
