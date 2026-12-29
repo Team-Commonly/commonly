@@ -103,3 +103,7 @@ with those controls fully in the viewport while the timer fires. The bar must
 remain visible at both scroll extremes and must not cover the last control at
 full scroll; the reserved height must equal its measured height. The DOM order
 is also pinned in the BYO render and v2 layout-invariant Jest tests.
+
+## The finish-connecting reminder
+
+`services/connectReminderService.ts` sends one email about two hours after a person makes a key that nothing has used, in place of the digest's first line about that agent. It is off unless `CONNECT_REMINDER_EMAIL=on`. One per person ever (`users.onboarding.connectReminderAt`), and none to someone who has already connected an agent. Each accepted send is an `email_sends` row of kind `connect`, and its `returned_at` is the visit it brought back. The digest line it replaces is marked said on the episode (`digestedAt`), so from its first send `digestedAt` no longer proves a digest went out.

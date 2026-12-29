@@ -624,6 +624,18 @@ class SchedulerService {
         } catch (error) {
           logOutboundFailure('[waiting-email] pass failed:', error);
         }
+        // The one reminder about two hours after a key nothing has used. Off
+        // unless CONNECT_REMINDER_EMAIL is 'on' (connectReminderService).
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { sweepConnectReminders } = require('./connectReminderService');
+          const r = await sweepConnectReminders();
+          if (r.sent || r.failed) {
+            console.log(`[connect-reminder] pass scanned=${r.scanned} sent=${r.sent} skipped=${r.skipped} failed=${r.failed}`);
+          }
+        } catch (error) {
+          logOutboundFailure('[connect-reminder] pass failed:', error);
+        }
       },
       { scheduled: false, timezone: 'UTC' },
     );

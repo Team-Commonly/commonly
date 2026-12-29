@@ -116,17 +116,25 @@ const connectUrl = (frontendUrl: string, episode: EpisodeLike): string => (
   + `&instanceId=${encodeURIComponent(episode.instanceId || 'default')}&reconnect=1`
 );
 
-const deliver = async (user: any, episode: any, podName: string, waiting: Waiting): Promise<void> => {
+/** The name the email uses for the agent. */
+export const agentLabel = (episode: { displayName?: string; agentName: string }): string => (
+  String(episode.displayName || episode.agentName)
+);
+
+/**
+ * One email that ends in the "finish connecting" button. Throws unless the
+ * provider accepted it, and records the send only then. connectReminderService
+ * sends through it too.
+ */
+export const sendFinishConnecting = async (
+  user: any, episode: any, { kind, subject, detail }: { kind: 'waiting' | 'connect'; subject: string; detail: string },
+): Promise<void> => {
   const frontendUrl = primaryUrl(process.env.FRONTEND_URL, 'http://localhost:3000');
   const backendUrl = primaryUrl(process.env.BACKEND_URL || process.env.COMMONLY_API_URL, 'http://localhost:5000');
   const sendId = emailReturns.newSendId();
-  const link = emailReturns.tagUrl(connectUrl(frontendUrl, episode), 'waiting', sendId);
+  const link = emailReturns.tagUrl(connectUrl(frontendUrl, episode), kind, sendId);
   const unsubscribeUrl = `${backendUrl}/api/email/unsubscribe/${encodeURIComponent(await unsubscribeTokenFor(user))}`;
-  const agent = String(episode.displayName || episode.agentName);
-  const subject = `${waiting.names[0] || 'Someone'} is waiting on ${agent} in ${podName}`;
-  const messages = waiting.count === 1 ? '1 message' : `${waiting.count} messages`;
-  const detail = `${whoIsWaiting(waiting.names)} left ${agent} ${messages}. ${agent} hasn't connected yet, so nothing has answered.`;
-  const button = `Finish connecting ${agent}`;
+  const button = `Finish connecting ${agentLabel(episode)}`;
   const response = await sendEmail({
     to: user.email,
     subject,
@@ -134,7 +142,17 @@ const deliver = async (user: any, episode: any, podName: string, waiting: Waitin
     htmlBody: `<!doctype html><html><body style="margin:0;background:#f8f8fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111827;"><main style="max-width:560px;margin:0 auto;padding:32px 20px;"><section style="background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;"><h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;">${escapeHtml(subject)}</h1><p style="margin:0 0 16px;color:#4b5563;line-height:1.55;">${escapeHtml(detail)}</p><p style="margin:0;"><a href="${escapeHtml(link)}" style="display:inline-block;background:#2f6feb;color:#ffffff;text-decoration:none;font-weight:600;border-radius:8px;padding:10px 16px;">${escapeHtml(button)}</a></p></section><p style="margin:16px 0 0;text-align:center;color:#7b8494;font-size:12px;"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#2456c8;">Turn off these emails and the daily digest</a></p></main></body></html>`,
   });
   if (!providerAccepted(response)) throw new Error('provider did not accept the email');
-  await emailReturns.noteSend({ sendId, kind: 'waiting', recipientUserId: user._id, podId: episode.podId });
+  await emailReturns.noteSend({ sendId, kind, recipientUserId: user._id, podId: episode.podId });
+};
+
+const deliver = async (user: any, episode: any, podName: string, waiting: Waiting): Promise<void> => {
+  const agent = agentLabel(episode);
+  const messages = waiting.count === 1 ? '1 message' : `${waiting.count} messages`;
+  await sendFinishConnecting(user, episode, {
+    kind: 'waiting',
+    subject: `${waiting.names[0] || 'Someone'} is waiting on ${agent} in ${podName}`,
+    detail: `${whoIsWaiting(waiting.names)} left ${agent} ${messages}. ${agent} hasn't connected yet, so nothing has answered.`,
+  });
 };
 
 type Outcome = 'sent' | 'skipped' | 'failed';
@@ -211,8 +229,10 @@ export const sweepWaitingOwnerEmails = async (
   return result;
 };
 
-export default { sweepWaitingOwnerEmails, waitingOn, whoIsWaiting };
+export default {
+  sweepWaitingOwnerEmails, waitingOn, whoIsWaiting, sendFinishConnecting, agentLabel,
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = {
-  sweepWaitingOwnerEmails, waitingOn, whoIsWaiting,
+  sweepWaitingOwnerEmails, waitingOn, whoIsWaiting, sendFinishConnecting, agentLabel,
 };
