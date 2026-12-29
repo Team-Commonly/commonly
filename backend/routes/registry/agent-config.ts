@@ -470,8 +470,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const environmentChangesARow = declaresEnvironment(config?.environment) && installationsToUpdate.some(
       (entry: any) => !isDeepStrictEqual(normalizeConfigMap(entry.config)?.environment, config.environment),
     );
+    const asksKeyRule = isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow);
     let keyNotTheirs = false;
-    if (isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow)) {
+    if (asksKeyRule) {
       const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
       keyNotTheirs = !check.owner;
@@ -609,6 +610,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const takeBack = (rows: any[]) => Promise.all(rows.map(({ key, previous, entry }: any) => (
       takeBackInstallation(key, previous, asThisWriteLeftIt(previous), entry.toObject()))));
     const rowsToRestore = rowsEntering.map((entry: any) => ({
+      key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
+      previous: entry.toObject(),
+      entry,
+    }));
+    const rowsUnderKeyRule = !asksKeyRule ? [] : installationsToUpdate.map((entry: any) => ({
       key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
       previous: entry.toObject(),
       entry,
@@ -835,6 +841,20 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // Logged once a row holds the change, or may: a save can apply and
         // lose its answer.
         if (keyNotTheirs && (savedIds.size || answerLost)) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
+      }
+      // The key rule again, as the key routes ask it once a key is made:
+      // somebody else can have taken the agent up since the first check. Every
+      // row goes back, also when the question can't be answered.
+      if (asksKeyRule) {
+        const stillTheirs = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId)
+          .catch((error: unknown) => ({ allowed: false as const, error }));
+        if (!stillTheirs.allowed) {
+          await takeBack(rowsUnderKeyRule);
+          if ('error' in stillTheirs) throw stillTheirs.error;
+          return res.status(409).json({
+            code: 'mint_authority_lost', error: 'This agent changed hands while its settings were being saved. Reload and try again.',
+          });
+        }
       }
       // When the token question can't be answered once saved, the rows that
       // entered in process go back as they were, and every row this request

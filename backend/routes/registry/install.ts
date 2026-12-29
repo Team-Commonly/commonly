@@ -688,8 +688,9 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const requestedWebhookUrl = (installConfig.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl;
     // An admin takes the same rule for an environment as in settings, whoever
     // installed the row it lands on: it runs where the agent's key is.
+    const asksKeyRule = isAdminInstaller && (requestedWebhookUrl || declaresEnvironment(installConfig.environment));
     let keyNotTheirs = false;
-    if (isAdminInstaller && (requestedWebhookUrl || declaresEnvironment(installConfig.environment))) {
+    if (asksKeyRule) {
       const check = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId);
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
       keyNotTheirs = !check.owner;
@@ -1204,6 +1205,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       instanceId: normalizedInstanceId,
       displayName: effectiveDisplayName,
       ...(isAdminInstaller ? {} : { keepStoredConfig: ['spendCapUsdPerDay'] }),
+      ...(asksKeyRule ? { leaveDmRows: true } : {}),
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
@@ -1215,6 +1217,32 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       throw error;
     });
     if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+    // The key rule again, as in settings: somebody else can have taken the
+    // agent up since the first check. Only while the row is still as this
+    // install left it, so one that person has made theirs since stands.
+    if (asksKeyRule) {
+      const stillTheirs = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId)
+        .catch((error: unknown) => ({ allowed: false as const, error }));
+      if (!stillTheirs.allowed) {
+        await takeBackInstallation(installationKey, rowBefore?.toObject() || null, {
+          installedBy: installation.installedBy,
+          installGeneration: installation.installGeneration || { $in: [null, 0] },
+        }, installation.toObject());
+        // It leaves an agent whose row is installed, now or again. In a DM the
+        // agent was a member already, and couldn't be added again.
+        if ((!rowBefore || rowBefore.status === 'uninstalled')
+          && !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type))) {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+          const { takeAgentOutOfPod } = require('./uninstallCleanup');
+          await takeAgentOutOfPod(safeAgentName, normalizedInstanceId, podId);
+        }
+        if ('error' in stillTheirs) throw stillTheirs.error;
+        return res.status(409).json({
+          code: 'mint_authority_lost', error: 'This agent changed hands while it was being installed. Reload and try again.',
+        });
+      }
+      await AgentInstallation.reviveDmRows(safeAgentName, normalizedInstanceId, installConfig);
+    }
     if (installsInProcess && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)) {
       await takeBackInstallation(installationKey, previousRow);
       if (!previousRow || previousRow.status === 'uninstalled') {

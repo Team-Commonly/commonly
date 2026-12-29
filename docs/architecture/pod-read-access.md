@@ -52,7 +52,8 @@ written down. The role doesn't open anyone's `agent-room`, `agent-dm` or
   setting a webhook URL or a declared environment (which can run a command
   beside the key), and reading the container log of an agent they didn't
   install in that pod. Listing and ending keys, and clearing a webhook URL,
-  don't ask it.
+  don't ask it. A new key, webhook URL or environment is checked again once
+  it's written, and taken back if the agent changed hands in between.
 - **`/api/analytics`** covers public pods, the admin's own and the feed. A
   private pod is read one at a time with `?podId=`, which is logged.
 - **Connectors.** An admin can remove one anywhere. On a personal pod they

@@ -573,10 +573,12 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
    * read and the save is kept, not overwritten.
    */
   keepStoredConfig?: string[];
+  /** Leaves the DM rows the agent left with to the caller, who may still undo this install (reviveDmRows). */
+  leaveDmRows?: boolean;
 }) {
   const {
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName, stampInstaller,
-    keepStoredConfig = [],
+    keepStoredConfig = [], leaveDmRows = false,
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
@@ -653,14 +655,14 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       existing.$where = previousWhere;
     }
     // eslint-disable-next-line no-await-in-loop
-    await reviveDmRows(this, agentName, instanceId, rowConfig);
+    if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, rowConfig);
     return saved;
   }
   const created = await this.create({
     agentName: agentName.toLowerCase(), podId, instanceId, displayName, version, config, scopes, installedBy,
     githubIssueWrite: githubIssueWrite === true,
   });
-  await reviveDmRows(this, agentName, instanceId, config);
+  if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, config);
   return created;
 };
 

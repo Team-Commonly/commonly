@@ -547,7 +547,6 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       },
       { upsert: true, returnDocument: 'before' },
     );
-    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     // Always issue a fresh token for this session (never reuse — each session is independent)
     const expiresInSeconds = Number(expiresIn) || 86400; // default 24h
@@ -568,20 +567,21 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!stillTheirs.allowed) {
       await revokeRuntimeTokenEverywhere(hash(rawToken));
       // Nor does a row this attach made active stay: it would refuse the other
-      // person their own key. A quiet one is quiet again. One that was active or
-      // paused before is left, and so is one another admin has put their name on
-      // since.
-      const wasQuiet = rowBefore?.status === 'stale';
-      if (!rowBefore || wasQuiet || rowBefore.status === 'uninstalled') {
+      // person their own key. A quiet one is quiet again and a paused one paused.
+      // One that was active before is left, and so is one another admin has put
+      // their name on, or somebody has resumed, since.
+      const rested = rowBefore?.status === 'stale' || rowBefore?.status === 'paused';
+      if (rowBefore?.status !== 'active') {
         const undone = await AgentInstallation.updateOne(
           {
             agentName: 'claude-code',
             podId: pod._id,
             instanceId: { $eq: instanceId },
             status: 'active',
-            installedBy: wasQuiet ? rowBefore.installedBy : attachingUserId,
+            installedBy: rested ? rowBefore.installedBy : attachingUserId,
+            resumeOp: { $in: [null] },
           },
-          { $set: { status: wasQuiet ? 'stale' : 'uninstalled' } },
+          { $set: { status: rested ? rowBefore.status : 'uninstalled' } },
         );
         // It puts the agent back when another attach came in since the write above.
         if (joinedNow && undone.modifiedCount) await takeAgentOutOfPod('claude-code', instanceId, pod._id);
@@ -592,6 +592,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       });
     }
     if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
+    // Its direct chats come back only now, so a refused attach wakes none.
+    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     console.log(`Issued claude-code session token: instanceId=${instanceId} pod=${pod.name} expires=${expiresAt.toISOString()}`);
 

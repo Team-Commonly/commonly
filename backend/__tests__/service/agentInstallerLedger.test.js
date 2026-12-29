@@ -354,7 +354,7 @@ describe('the installer ledger (F722)', () => {
       // above check the ledger names the admin attaching.
       'routes/registry/admin.ts: reactivate',
       // The same attach undone when its key is refused: only ever sets
-      // 'stale' or 'uninstalled'.
+      // 'stale', 'paused' or 'uninstalled'.
       'routes/registry/admin.ts: reactivate',
       'routes/registry/admin.ts: upsert',
       // pauseAgain: puts a row this request resumed back to the status it had

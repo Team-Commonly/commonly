@@ -324,6 +324,76 @@ describe('when an admin is given an agent\'s key', () => {
       expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`]);
     });
 
+    it.each([
+      ['webhook URL', { runtime: { webhookUrl: HOOK } }],
+      ['environment', { environment: { version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] } }],
+    ])('take back a %s saved while somebody else installed the agent', async (_label, config) => {
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin, { status: 'paused' });
+      const realSave = AgentInstallation.prototype.save;
+      jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function save(...args) {
+        const saved = await realSave.apply(this, args);
+        await row(team, owner);
+        return saved;
+      });
+      const res = await send('patch', `/pods/${home._id}/agents/${NAME}`, { config, status: 'active' });
+      expect([res.status, res.body.code]).toEqual([409, 'mint_authority_lost']);
+      const kept = await AgentInstallation.findOne({ podId: home._id }).lean();
+      expect([kept.status, kept.config.runtime.webhookUrl, kept.config.environment]).toEqual(['paused', undefined, undefined]);
+    });
+
+    it('take a webhook URL back when the second check can\'t be made', async () => {
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin);
+      const realSave = AgentInstallation.prototype.save;
+      jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function save(...args) {
+        const saved = await realSave.apply(this, args);
+        jest.spyOn(User, 'findOne').mockImplementationOnce(() => { throw new Error('store away'); });
+        return saved;
+      });
+      expect((await webhook(home)).status).toBe(500);
+      expect((await AgentInstallation.findOne({ podId: home._id }).lean()).config.runtime.webhookUrl).toBeUndefined();
+    });
+
+    it('take back an install that brings an environment while the agent changes hands', async () => {
+      await AgentRegistry.create({
+        agentName: NAME, displayName: 'Relay', description: 'd', registry: 'commonly-official', latestVersion: '1.0.0',
+        manifest: { name: NAME, version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+        versions: [{ version: '1.0.0', publishedAt: new Date() }],
+      });
+      const agent = await bot();
+      const home = await pod([admin]);
+      const chat = await pod([admin, agent], { type: 'agent-room' });
+      await row(chat, admin, { status: 'uninstalled', retiredWithAgentAt: new Date() });
+      const inChat = async () => (await AgentInstallation.findOne({ podId: chat._id }).lean()).status;
+      const realInstall = AgentInstallation.install.bind(AgentInstallation);
+      jest.spyOn(AgentInstallation, 'install').mockImplementationOnce(async (...args) => {
+        const installed = await realInstall(...args);
+        await User.updateOne({ _id: agent._id }, { $set: { 'botMetadata.ownerUserId': String(owner._id) } });
+        return installed;
+      });
+      const install = () => send('post', '/install', {
+        agentName: NAME,
+        podId: String(home._id),
+        scopes: [],
+        config: {
+          runtime: { runtimeType: 'webhook' },
+          environment: { version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] },
+        },
+      });
+      const res = await install();
+      expect([res.status, res.body.code]).toEqual([409, 'mint_authority_lost']);
+      expect(await AgentInstallation.countDocuments({ podId: home._id })).toBe(0);
+      expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
+      expect(await inChat()).toBe('uninstalled');
+      // Given once the agent is nobody else's, and its direct chat comes back with it.
+      await User.updateOne({ _id: agent._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
+      expect((await install()).status).toBe(200);
+      expect(await inChat()).toBe('active');
+    });
+
     it('take back a key made while somebody else installed the agent', async () => {
       await bot();
       const home = await pod([admin]);
@@ -369,17 +439,56 @@ describe('when an admin is given an agent\'s key', () => {
     expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
   });
 
-  it('makes a quiet place quiet again when a session\'s key is refused', async () => {
-    const home = await pod([admin]);
-    await row(home, admin, { agentName: 'claude-code', instanceId: 'quiet', status: 'stale' });
+  it.each([
+    ['quiet', 'stale', false],
+    ['paused', 'paused', true],
+  ])('makes a %s place so again when a session\'s key is refused', async (_label, status, inPod) => {
+    const agent = await bot('claude-code', undefined, 'quiet');
+    const before = inPod ? [admin, agent] : [admin];
+    const home = await pod(before);
+    await row(home, admin, { agentName: 'claude-code', instanceId: 'quiet', status });
     const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
     jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
       await row(team, owner, { agentName: 'claude-code', instanceId: 'quiet' });
       return realUpsert(...args);
     });
     expect((await attach(home, 'quiet')).body.code).toBe('mint_authority_lost');
-    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('stale');
-    expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe(status);
+    expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual(before.map((m) => String(m._id)));
+  });
+
+  it('leaves a paused place somebody resumed while a session\'s key was refused', async () => {
+    const home = await pod([admin]);
+    await row(home, admin, { agentName: 'claude-code', instanceId: 'resumed', status: 'paused' });
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await row(team, owner, { agentName: 'claude-code', instanceId: 'resumed' });
+      const before = await realUpsert(...args);
+      await AgentInstallation.updateOne({ podId: home._id }, { $set: { resumeOp: 'a-later-resume' } });
+      return before;
+    });
+    expect((await attach(home, 'resumed')).body.code).toBe('mint_authority_lost');
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('active');
+  });
+
+  it('brings back the agent\'s direct chats with a session\'s key, and none when it is refused', async () => {
+    const agent = await bot('claude-code', undefined, 'chats');
+    const home = await pod([admin]);
+    const chat = await pod([admin, agent], { type: 'agent-room' });
+    await row(chat, admin, {
+      agentName: 'claude-code', instanceId: 'chats', status: 'uninstalled', retiredWithAgentAt: new Date(),
+    });
+    const inChat = async () => (await AgentInstallation.findOne({ podId: chat._id }).lean()).status;
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await row(team, owner, { agentName: 'claude-code', instanceId: 'chats' });
+      return realUpsert(...args);
+    });
+    expect((await attach(home, 'chats')).body.code).toBe('mint_authority_lost');
+    expect(await inChat()).toBe('uninstalled');
+    await AgentInstallation.deleteOne({ podId: team._id });
+    expect((await attach(home, 'chats')).status).toBe(200);
+    expect(await inChat()).toBe('active');
   });
 
   it('ends the keys other people made when a session wakes its quiet place', async () => {

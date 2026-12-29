@@ -31,6 +31,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     rowInPod: jest.fn().mockResolvedValue(null),
     find: jest.fn(),
     install: jest.fn(),
+    reviveDmRows: jest.fn().mockResolvedValue(undefined),
   },
 }));
 
