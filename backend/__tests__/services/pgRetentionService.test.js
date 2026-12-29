@@ -261,7 +261,7 @@ describe('pgRetentionService.runMessageRetention', () => {
       Message.deleteOlderThan.mockResolvedValue({ deleted: 0 });
       process.env.PG_RETENTION_TEAM_USER_IDS = ` ${TEAM} , `;
       pool.query.mockImplementation((sql) => Promise.resolve({
-        rows: /DISTINCT user_id/.test(sql) ? authors.map((user_id) => ({ user_id })) : [{ size: String(GIB) }],
+        rows: /DISTINCT user_id/.test(sql) ? authors.map((id) => ({ user_id: id })) : [{ size: String(GIB) }],
       }));
     });
     afterEach(() => {
@@ -347,7 +347,7 @@ describe('pgRetentionService.runMessageRetention', () => {
 
     it('every step-down tier uses the same authors', async () => {
       pool.query.mockImplementation((sql) => Promise.resolve({
-        rows: /DISTINCT user_id/.test(sql) ? authors.map((user_id) => ({ user_id })) : [{ size: String(7.9 * GIB) }],
+        rows: /DISTINCT user_id/.test(sql) ? authors.map((id) => ({ user_id: id })) : [{ size: String(7.9 * GIB) }],
       }));
       Message.deleteOlderThan.mockResolvedValue({ deleted: 1 });
       await runMessageRetention();
