@@ -16,7 +16,7 @@
  * it as a digest. When that agent doesn't answer, the pod's host is asked first,
  * then the same chain of listeners as before. A message that was nobody's in
  * particular went to one listener, so it skips the host and goes to the next.
- * Whoever it is passed to is watched like the first one, and carries who was
+ * The next listener is watched like the first one, and its event carries who was
  * asked already, because an agent needn't claim a message to leave it unanswered.
  */
 import { hostedRunsNative } from './hostedEngine';
