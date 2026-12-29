@@ -43,8 +43,10 @@ it in `byo_telemetry` is always zero; read the User row
 
 **Rows end after 90 days**, counted from `at`, in the daily pass over records about a
 person (`setupSteps` in `services/personRecordRetention.ts`), and with the
-person's account. So a count over a longer window is too low; read the
-write-once marks on `users.onboarding` for "did they ever". A second computer
+person's account. So a count over a longer window is too low. For "did they ever", read the
+write-once mark on `users.onboarding` where the step has one, and
+`lastListenedAt` on the token for a first listen. Rows from before
+`PERSON_RECORDS_END_FROM` are counted, not deleted, until the one-time step runs. A second computer
 added after the first `daemon-registered` row has ended writes no new row: the
 route reads `byoDaemonRegisteredAt` first.
 

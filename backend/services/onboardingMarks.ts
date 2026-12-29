@@ -348,8 +348,8 @@ export function markByoConnectionAttempt(
 /**
  * The first `commonly daemon register` for a person (TASK-661). Written from
  * the machine route, after registration succeeds, so a failed register writes
- * nothing. The byo_telemetry row is keyed per person by the caller, so the
- * row and this mark each land once however many machines are registered.
+ * nothing. This mark stays; the byo_telemetry row ends after 90 days, so the
+ * route reads the mark first and writes that row only for a first registration.
  */
 const daemonRegisteredMarked = new Set<string>();
 
