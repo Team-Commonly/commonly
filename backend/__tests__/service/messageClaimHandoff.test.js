@@ -25,7 +25,7 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
   const messageId = 'human-message-claim-handoff';
 
   // A thread, where every listener that follows it woke. In the channel one agent
-  // has the message, and its decline ends it (F842).
+  // has the message, and how its event is settled decides (F842).
   const inThread = { threadRootId: '88' };
   const sourcePayload = (agentName, place) => ({
     messageId,
@@ -99,14 +99,31 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
     })).toMatchObject({ claimed: true, declinedBy: ['seat-a:default'] });
   });
 
-  test('in the channel a decline ends it, and a refusal still reaches the next one', async () => {
+  test('in the channel a decline waits for the event\'s own ending, and a refusal reaches the next one', async () => {
     await seedCohort(['seat-a', 'seat-b'], {});
+    const readsItLater = () => AgentEvent.updateOne(
+      { agentName: 'seat-b' }, { $set: { deliveryMode: 'digest', status: 'pending' } },
+    );
+    await readsItLater();
     const claim = () => MessageClaimService.claim({ messageId, podId: String(podId), agentName: 'seat-a' });
     await claim();
     expect(await MessageClaimHandoffService.release({
       messageId, agentName: 'seat-a', outcome: 'declined',
-    })).toMatchObject({ handoff: { queued: false, reason: 'stayed_silent' } });
+    })).toMatchObject({ handoff: { queued: false, reason: 'left_to_ending' } });
     expect(await AgentEvent.countDocuments({ 'payload.claimHandoff': { $exists: true } })).toBe(0);
+    const settled = await AgentEvent.findOne({ agentName: 'seat-a' }).lean();
+    const empty = { outcome: 'no_action', reason: 'empty-output' };
+    // While another agent that woke on it has it still, it is with that one.
+    const rex = { ...sourcePayload('rex', {}), wakeOnMessage: false };
+    await AgentEvent.create({ agentName: 'rex', instanceId: 'default', podId, type: 'chat.mention', payload: rex });
+    expect(await MessageClaimHandoffService.passFailedOn(settled, 'failed', empty)).toBe(false);
+    await AgentEvent.deleteMany({ agentName: 'rex' });
+    expect(await MessageClaimHandoffService.passFailedOn(settled, 'failed', empty)).toBe(true);
+    expect(await MessageClaimHandoffService.passFailedOn(settled, 'failed', empty)).toBe(true);
+    const next = await AgentEvent.find({ 'payload.claimHandoff': { $exists: true } }).lean();
+    expect(next.map((event) => event.agentName)).toEqual(['seat-b']);
+    await AgentEvent.deleteMany({ 'payload.claimHandoff': { $exists: true } });
+    await readsItLater();
 
     await pool.query('DELETE FROM message_claims');
     await claim();

@@ -85,7 +85,7 @@ These end it, and nobody else is asked:
 - `no_action` without a reason, or with `silent_or_empty` (a bare `NO_REPLY`), `claim-held` (another agent has it) or `duplicate-delivery`;
 - `acknowledged`, though a webhook agent that crashes after saying it leaves the message unanswered.
 
-A claim released as `declined` passes nothing on in the channel. For the agent that heard the message first, the event's own ending decides, because the CLI also declines a turn that printed nothing. In a thread, where every listener that follows it woke, a declined claim still goes to the next one (ADR-018 D6.1).
+In the channel, a claim released as `declined`, or as `refused` with `delivery-refused`, passes nothing on by itself (`left_to_ending`). The event's own ending decides, because the CLI also declines a turn that printed nothing, and refuses a reply the server took a bare `NO_REPLY` out of. The same holds for an agent that was named or replied to, or that owns the task: its ending is judged once its claim shows it let the message go, and not while another agent that woke on the message has it still, or after that one answered. Such a message goes to the next listener, not the host. One of these that never claims isn't judged. In a thread, where every listener that follows it woke, a declined claim still goes to the next one (ADR-018 D6.1).
 
 Rules:
 
@@ -102,7 +102,7 @@ Rules:
 
 An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 
-**An agent that comes back late stays quiet.** One that hadn't taken the message finds only its digest. One that had taken it and stopped reporting, such as a laptop that slept, may still run its turn, so the message's claim records that it was asked (`recordPassedOn`) before the next agent is. Then whichever of the two finishes first leaves the claim as `completed`, and the other can't claim the message. This works between agents that claim. The CLI and hosted agents do. An SDK or webhook agent that doesn't claim can still answer second.
+**An agent that comes back late stays quiet.** One that hadn't taken the message finds only its digest. One that had taken it and stopped reporting, such as a laptop that slept, may still run its turn, so the message's claim records that it was asked (`recordPassedOn`) before the next agent is. Then whichever of the two finishes first leaves the claim as `completed`, and the other can't claim the message. This works between agents that claim. The CLI and hosted agents do. An SDK or webhook agent that doesn't claim can still answer second. So can a computer that slept in the middle of a turn: the CLI renews its claim every 45 seconds and learns only then that it lost it, so a reply it finishes before that goes out.
 
 ### Counting how messages end
 

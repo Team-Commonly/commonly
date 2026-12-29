@@ -56,9 +56,11 @@ beforeEach(() => {
 
 describe('an agent that polls', () => {
   // The row as the write leaves it.
-  const ack = async (delivery, { unnamed = 'own', consumer = 'commonly-sdk' } = {}) => {
+  const ack = async (delivery, {
+    unnamed = 'own', consumer = 'commonly-sdk', payload = {}, deliveryMode = 'wake',
+  } = {}) => {
     AgentEvent.findOneAndUpdate.mockImplementation(async (_filter, update) => ({
-      ...event(unnamed), status: 'acked', delivery: update.$set.delivery,
+      ...event(unnamed), deliveryMode, payload: { ...event(unnamed).payload, ...payload }, status: 'acked', delivery: update.$set.delivery,
     }));
     return AgentEventService.acknowledge(event()._id, 'echo', 'default', delivery, null, consumer);
   };
@@ -93,8 +95,28 @@ describe('an agent that polls', () => {
     expect(passFailedOn).not.toHaveBeenCalled();
   });
 
-  test('other agents woke on the message too: its failure is its own', async () => {
-    await ack({ outcome: 'error' }, { unnamed: null });
+  // Its claim says whether it had the message to itself (passFailedOn).
+  test('it owns the task a person asked about: its ending is judged too', async () => {
+    const byPerson = { unnamed: null, payload: { senderIsHuman: true, addressed: true } };
+    await ack({ outcome: 'no_action' }, byPerson);
+    expect(passFailedOn).not.toHaveBeenCalled();
+    await ack({ outcome: 'no_action', reason: 'empty-output' }, byPerson);
+    expect(passFailedOn).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'echo' }), 'failed', expect.anything());
+  });
+
+  test('it only read the message later, as a digest: that is no ending', async () => {
+    await ack({ outcome: 'no_action', reason: 'digest-read' }, {
+      unnamed: null, deliveryMode: 'digest', payload: { senderIsHuman: true, wakeOnMessage: true },
+    });
+    expect(passFailedOn).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['in a thread, where the others woke too', { senderIsHuman: true, threadRootId: '88' }],
+    ['on another agent\'s message', { senderIsHuman: false }],
+    ['on no message at all', {}],
+  ])('it woke %s: its failure is its own', async (_where, payload) => {
+    await ack({ outcome: 'error' }, { unnamed: null, payload });
     expect(passFailedOn).not.toHaveBeenCalled();
   });
 

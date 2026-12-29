@@ -13,7 +13,7 @@ import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemov
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { digestConsumedBy } from './wakeOutcome';
-import { heardItFirst, unansweredBecause } from './unnamedMessage';
+import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -507,13 +507,15 @@ const webhookFailureOutcome = (err: unknown): WebhookDeliveryOutcome => {
 };
 
 /**
- * F842: the agent that heard an unnamed message first says how its turn ended in
- * the event's outcome. A turn that didn't run or failed passes the message on;
- * one that ran and chose to say nothing doesn't. Never throws: the event is
- * settled either way.
+ * F842: an agent that has a person's message from the channel says how its turn
+ * ended in the event's outcome. A turn that didn't run or failed passes the
+ * message on; one that ran and chose to say nothing doesn't. Never throws: the
+ * event is settled either way.
  */
 const passOnIfUnanswered = (event: EventDoc, delivery: DeliveryMeta | null | undefined): void => {
-  const because = heardItFirst(event.payload) ? unansweredBecause(delivery) : null;
+  // A digest is only read: its agent had no turn to answer in.
+  if (event.deliveryMode === 'digest' || !(heardItFirst(event.payload) || heardUnmarked(event.payload))) return;
+  const because = unansweredBecause(delivery);
   if (!because) return;
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { passFailedOn } = require('./messageClaimHandoffService');
