@@ -32,6 +32,7 @@ const { notifyPodAgents } = require('../../services/taskEventService');
 const { emitSystemActionLine } = require('../../services/systemActionLineService');
 const Pod = require('../../models/Pod');
 const Task = require('../../models/Task');
+const AttentionItem = require('../../models/AttentionItem');
 const User = require('../../models/User');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
@@ -683,4 +684,22 @@ describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D
     expect((await Task.findOne({ podId: pod._id, taskId: 'T-1' })).status).toBe('pending');
   });
 
+  test('claiming a blocked task closes its blocked card and leaves an earlier handoff ask open', async () => {
+    const stored = await seedTask({ status: 'claimed', claimedBy: String(owner._id), claimedAt: new Date(), claimExpiresAt: new Date(Date.now() + LEASE_MS) });
+    await AttentionItem.create({
+      recipientUserId: owner._id, podId: pod._id, kind: 'handoff', status: 'open',
+      source: { type: 'task', id: `${stored._id}:earlier` }, title: 'Review the copy',
+    });
+    const blocked = await request(app)
+      .patch(`/api/v1/tasks/${pod._id}/T-1`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'blocked' });
+    expect(blocked.status).toBe(200);
+    expect(await AttentionItem.countDocuments({ kind: 'blocked', status: 'open' })).toBe(1);
+
+    expect((await claim(rivalToken)).status).toBe(200);
+
+    expect(await AttentionItem.countDocuments({ kind: 'blocked', status: 'open' })).toBe(0);
+    expect(await AttentionItem.countDocuments({ kind: 'handoff', status: 'open' })).toBe(1);
+  });
 });
