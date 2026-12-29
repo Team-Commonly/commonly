@@ -50,8 +50,9 @@ const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const AgentEvent = require('../../../models/AgentEvent');
 const PGMessage = require('../../../models/pg/Message');
-const { agentReach } = require('../../../services/neverConnectedMentionService');
+const { agentReach, isNeverConnectedAgent } = require('../../../services/neverConnectedMentionService');
 const { cloudRuntimeMayRun } = require('../../../services/cloudRuntimeOwnership');
+const { resetHandoffsForTest } = require('../../../services/askFallbackService');
 
 const maya = { _id: 'maya', username: 'maya', isBot: false };
 const omar = { _id: 'omar', username: 'omar', isBot: false };
@@ -145,6 +146,8 @@ beforeEach(() => {
   AgentEventService.enqueue.mockResolvedValue({});
   AgentEventService.resolveEffectiveInstallation.mockResolvedValue(null);
   cloudRuntimeMayRun.mockResolvedValue(true);
+  isNeverConnectedAgent.mockResolvedValue(false);
+  resetHandoffsForTest();
 });
 
 describe('a message that names nobody goes to the sender\'s own agent (F842)', () => {
@@ -511,6 +514,21 @@ describe('a message that is already with an agent starts no listener too (F842)'
     }
   });
 
+  it('an answer to one agent that names another\'s task starts no listener while either can run', async () => {
+    const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['rex:default']));
+    try {
+      room(crew, { people: [maya, omar], reach: { rex: 'gone-dark' } });
+      PGMessage.findPreviousTopLevel.mockResolvedValue({
+        id: 1, user_id: 'bot-ada', created_at: new Date(), message_type: 'text', content: '@maya shall I close TASK-12?',
+      });
+      await say('yes, close TASK-12');
+      expect(heard()).toEqual(['ada', 'rex']);
+      expect(to('ada')[0].payload.answersYourQuestion).toBe(true);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   it('a first message the greeter took starts nobody else', async () => {
     const greeter = { ...onComputer('greeter', 'omar'), config: { ...rex.config, welcomeWake: { enabled: true } } };
     room([...crew, greeter], { people: [maya, omar] });
@@ -535,5 +553,44 @@ describe('a message that is already with an agent starts no listener too (F842)'
     expect(heard()).toEqual(['rex', 'scout']);
     expect(to('scout')).toHaveLength(1);
     expect(to('scout')[0].payload.handoffFrom).toBe('rex:default');
+  });
+
+  it.each([
+    ['with the switch off', {}, () => { process.env.UNNAMED_OWN_AGENT_FIRST = '0'; }],
+    ['in a thread', { threadRootId: '88' }, () => {}],
+  ])('that ask %s is heard as before', async (_when, extra, setUp) => {
+    room(crew, { people: [maya, omar], reach: { rex: 'never-connected' } });
+    isNeverConnectedAgent.mockResolvedValue(true);
+    setUp();
+    await say('@rex can you check the build?', extra);
+    expect(heard()).toEqual(['ada', 'rex', 'scout']);
+    expect(to('scout')[0].payload.handoffFrom).toBe('rex:default');
+  });
+});
+
+describe('an event that could not be saved leaves the message to the others (F842)', () => {
+  const ada = onComputer('ada', 'maya');
+  const rex = onComputer('rex', 'omar');
+  const failFor = (name) => AgentEventService.enqueue.mockImplementation(async (event) => {
+    if (event.agentName === name && event.deliveryMode !== 'digest') throw new Error('db down');
+    return {};
+  });
+  const saved = async () => (await Promise.all(AgentEventService.enqueue.mock.results.map(
+    (result, i) => result.value.then(() => sent()[i], () => null),
+  ))).filter((event) => event && event.deliveryMode !== 'digest').map((event) => event.agentName).sort();
+
+  it('the agent picked to hear it first', async () => {
+    room([scoutInstall, ada, rex], { people: [maya, omar] });
+    failFor('ada');
+    await say();
+    expect(await saved()).toEqual(['rex', 'scout']);
+  });
+
+  it('the hosted agent that had just spoken', async () => {
+    room([scoutInstall, ada, hosted('kit', 'maya')], { people: [maya] });
+    PGMessage.findPreviousTopLevel.mockResolvedValue({ user_id: 'bot-kit', created_at: new Date(), message_type: 'text' });
+    failFor('kit');
+    await say('yes, do that');
+    expect(await saved()).not.toEqual([]);
   });
 });

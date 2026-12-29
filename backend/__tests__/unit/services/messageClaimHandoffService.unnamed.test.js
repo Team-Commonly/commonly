@@ -179,7 +179,7 @@ describe('the hosted agent that heard it first', () => {
     expect(mockEvent.exists).toHaveBeenCalledWith({
       podId: 'pod-1',
       'payload.messageId': '901',
-      $or: [{ 'payload.handoffFrom': 'nova:default' }, { 'payload.claimHandoff': { $exists: true } }],
+      $or: [{ 'payload.handoffFrom': 'nova:default' }, { 'payload.claimHandoff.from': 'nova:default' }],
     });
   });
 });
@@ -336,7 +336,10 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
     expect(asked()).toHaveLength(1);
     expect(asked()[0]).toMatchObject({ type: 'message.posted', payload: { claimHandoff: { attempt: 1 } } });
     expect(asked()[0].payload.content).toContain('[Wake-on-message:');
-    expect(asked()[0].payload).not.toHaveProperty('unnamed');
+    // Nobody else has the message now, so this one is watched too.
+    expect(asked()[0].payload).toMatchObject({
+      unnamed: 'listener', claimHandoff: { from: 'nova:default', asked: ['nova:default'] },
+    });
     expect(asked()[0].payload).not.toHaveProperty('handoffReason');
   });
 
@@ -351,6 +354,45 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
     mockEvent.find.mockReturnValueOnce(lean([picked('nova')])).mockReturnValueOnce(lean([digest('seat-b')]));
     expect(await passOnUnheard(new Date('2026-12-28T12:00:00Z'))).toEqual({ due: 1, passedOn: 1 });
     expect(asked().map((event) => event.agentName)).toEqual(['seat-b']);
+  });
+
+  // The second one's copy: Scout failed, so seat-b was asked.
+  const passedTo = (agentName, ...before) => picked(agentName, {
+    _id: `event-${agentName}-asked`,
+    payload: { ...picked(agentName).payload, claimHandoff: { attempt: before.length, from: before[before.length - 1], asked: before } },
+  });
+
+  test('the second one never picks it up: the third has it, and neither is asked again', async () => {
+    mockEvent.find.mockReturnValueOnce(lean([passedTo('seat-b', 'scout:u-1')]))
+      .mockReturnValueOnce(lean([{ ...picked('scout'), instanceId: 'u-1' }, digest('seat-b'), digest('seat-c')]));
+    expect(await passOnUnheard(new Date('2026-12-28T12:00:00Z'))).toEqual({ due: 1, passedOn: 1 });
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]).toMatchObject({
+      agentName: 'seat-c',
+      payload: { unnamed: 'listener', claimHandoff: { attempt: 2, from: 'seat-b:default', asked: ['scout:u-1', 'seat-b:default'] } },
+    });
+  });
+
+  test.each([
+    ['says so without claiming it', () => passDeclinedOn(passedTo('seat-b', 'nova:default'), 'silent')],
+    ['declines its claim', () => release({ messageId: '901', agentName: 'seat-b', outcome: 'declined' })],
+  ])('the second one %s: the third has it, though the first never claimed either', async (_how, end) => {
+    mockEvent.findOne.mockReturnValue(lean(passedTo('seat-b', 'nova:default')));
+    mockEvent.find.mockReturnValue(lean([picked('nova'), digest('seat-b'), digest('seat-c')]));
+    MessageClaimService.release.mockResolvedValue({ released: true, podId: 'pod-1', declinedBy: ['seat-b:default'] });
+    await end();
+    expect(asked().map((event) => event.agentName)).toEqual(['seat-c']);
+  });
+
+  test('a listener asked now keeps one copy of the message, not its digest too', async () => {
+    mockEvent.findOne.mockReturnValue(lean(picked('nova')));
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    mockEvent.updateOne.mockRejectedValueOnce(new Error('db down'));
+    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: false })).toBe(true);
+    expect(mockEvent.updateOne).toHaveBeenCalledWith(
+      { _id: 'event-seat-b', status: 'pending', deliveryMode: 'digest' },
+      { $set: { status: 'acked', deliveredAt: expect.any(Date) } },
+    );
   });
 
   test('with no listener left, nobody is asked, Scout included', async () => {
@@ -554,5 +596,31 @@ describe('an agent on a computer that took the message and went quiet', () => {
     sweep([], [acked()]);
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+// Every other message a listener is handed after a declined claim: a reply, a
+// mention, a task's owner. In the channel only one agent had it.
+describe('an agent that was addressed and declined', () => {
+  const decline = () => release({ messageId: '901', agentName: 'nova', outcome: 'declined' });
+  beforeEach(() => { mockEvent.findOne.mockReturnValue(lean(null)); });
+  afterEach(() => { delete process.env.UNNAMED_OWN_AGENT_FIRST; });
+
+  test('the listener asked next is watched', async () => {
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    await decline();
+    expect(asked()[0]).toMatchObject({ agentName: 'seat-b', payload: { unnamed: 'listener', claimHandoff: { from: 'nova:default' } } });
+  });
+
+  test.each([
+    ['in a thread, where its other listeners woke too', () => ({ threadRootId: '88' }), () => {}],
+    ['with the switch off', () => ({}), () => { process.env.UNNAMED_OWN_AGENT_FIRST = '0'; }],
+  ])('%s, the re-offer is as it was', async (_when, extra, setUp) => {
+    setUp();
+    const source = digest('seat-b');
+    mockEvent.find.mockReturnValue(lean([{ ...source, payload: { ...source.payload, ...extra() } }]));
+    await decline();
+    expect(asked()[0].payload.claimHandoff).toEqual({ attempt: 1 });
+    expect(asked()[0].payload).not.toHaveProperty('unnamed');
   });
 });

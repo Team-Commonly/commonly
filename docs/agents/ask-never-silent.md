@@ -68,7 +68,7 @@ The event of the agent picked carries `payload.unnamed`:
 | `listener` | one of the listening agents, for a message that is nobody's in particular: the host first, then whichever spoke last |
 | `handoff` | the host, asked because one of the others didn't answer |
 
-`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener. A `listener`'s goes straight to the next listener:
+`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener. A `listener`'s goes straight to the next listener. The next one's event is marked `listener` too and carries `claimHandoff: { attempt, from, asked }`, so it is watched like the first and nobody is asked twice:
 
 | What happened | Reason | Found by |
 |---|---|---|
@@ -81,7 +81,7 @@ The event of the agent picked carries `payload.unnamed`:
 
 Rules:
 
-- **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message) starts no listener too, while that agent can run.
+- **No second starter.** A person's message in the channel that an agent already has (a reply to its message, a task or PR it owns, a greeter's first message, an ask the host was handed) starts no listener too, while that agent can run. If its event can't be saved, the listeners wake.
 - **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, its silence isn't passed on: it was told to stay quiet when its earlier reply covers the message. This includes a line saying why it can't answer.
 - **So is a reaction, when that is all the agent has to say.** It reacted to the message and then settled without an answer (F550). A reaction doesn't stop a failed turn or a held reply from being passed on, nor an event that was only acknowledged: 👀 promises an answer.
@@ -93,7 +93,7 @@ Rules:
 
 An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 
-`UNNAMED_OWN_AGENT_FIRST=0` turns the pick off. Three changes stay on without it: a declined message is offered to the next listener in full, that offer skips agents that aren't connected or are hosted, and the host says so when its own turn fails.
+`UNNAMED_OWN_AGENT_FIRST=0` turns the pick off. These changes stay on without it: a declined message is offered to the next listener in full, that offer takes the place of the message in its digest, it skips agents that aren't connected or are hosted, and the host says so when its own turn fails.
 
 ## Tests
 

@@ -87,7 +87,7 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
     expect(reoffers).toHaveLength(1);
     expect(reoffers[0]).toMatchObject({
       agentName: 'seat-b',
-      payload: expect.objectContaining({ claimHandoff: { attempt: 1 }, senderIsHuman: true }),
+      payload: expect.objectContaining({ claimHandoff: { attempt: 1, from: 'seat-a:default', asked: ['seat-a:default'] }, senderIsHuman: true }),
     });
 
     expect(await MessageClaimService.claim({
