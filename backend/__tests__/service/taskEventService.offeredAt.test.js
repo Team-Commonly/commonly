@@ -21,6 +21,7 @@ jest.mock('../../models/AgentRegistry', () => ({
 }));
 
 jest.mock('../../models/AgentEvent', () => ({
+  findOne: jest.fn(),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
 }));
@@ -58,6 +59,13 @@ const install = (agentName = 'scout') => ({
 const setInstalls = (installs) => {
   AgentInstallation.find.mockReturnValue({
     lean: jest.fn().mockResolvedValue(installs),
+  });
+};
+
+// The board wake this agent hasn't collected yet, if there is one.
+const setWaitingWake = (wake) => {
+  AgentEvent.findOne.mockReturnValue({
+    select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(wake) }),
   });
 };
 
@@ -103,9 +111,10 @@ beforeEach(async () => {
   taskNum = 0;
   setInstalls([install()]);
   AgentEvent.findOneAndUpdate.mockResolvedValue(null);
+  setWaitingWake(null);
   AgentInstallation.findOneAndUpdate.mockResolvedValue({});
   AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 1 });
-  AgentEvent.updateOne.mockResolvedValue({});
+  AgentEvent.updateOne.mockResolvedValue({ matchedCount: 1 });
   AgentEventService.enqueue.mockResolvedValue({});
   mockBoardWakeEnabled.mockReturnValue(true);
   AgentInstallation.findOne.mockReturnValue({
@@ -349,9 +358,7 @@ describe('board wake assigned work', () => {
         assignee: 'scout',
       }));
     }
-    AgentEvent.findOneAndUpdate.mockResolvedValue({
-      _id: 'pending-wake', payload: { boardChanges: 1 },
-    });
+    setWaitingWake({ _id: 'pending-wake', payload: { boardChanges: 0 } });
 
     // A new edit must not displace the P0 or reshuffle equal-priority rows.
     const newestAt = new Date(NOW.getTime() + 10000);
@@ -482,12 +489,12 @@ describe('own-row board wake routing', () => {
   it('promotes a pending hosted sweep wake when an own-row change folds into it', async () => {
     setInstalls([{ ...install('maya-agent'), config: { runtime: { runtimeType: 'hosted' } } }]);
     const changed = await createTask({ taskId: 'TASK-HOSTED-FOLD', updatedAt: NOW, assignee: 'maya-agent' });
-    AgentEvent.findOneAndUpdate.mockResolvedValueOnce({ _id: 'pending-sweep', payload: { boardChanges: 1 } });
+    setWaitingWake({ _id: 'pending-sweep', payload: { boardChanges: 0 } });
 
     await notifyPodAgents(POD_ID, changed, 'updated', { isAgent: false });
 
-    expect(AgentEvent.findOneAndUpdate.mock.calls[0][1].$set.type).toBe('chat.mention');
     expect(AgentEvent.updateOne).toHaveBeenCalledTimes(1);
+    expect(AgentEvent.updateOne.mock.calls[0][1].$set.type).toBe('chat.mention');
   });
 
   it('wakes the waiting row owner only when its exact dependency clears', async () => {
@@ -514,7 +521,7 @@ describe('own-row board wake routing', () => {
 
   it('still folds a second own-row change into the pending board wake', async () => {
     const changed = await createTask({ taskId: 'TASK-FOLD-OWNER', updatedAt: NOW, assignee: 'scout' });
-    AgentEvent.findOneAndUpdate.mockResolvedValueOnce({ _id: 'pending-wake', payload: { boardChanges: 1 } });
+    setWaitingWake({ _id: 'pending-wake', payload: { boardChanges: 0 } });
 
     await notifyPodAgents(POD_ID, changed, 'updated', { isAgent: false });
 

@@ -9,6 +9,8 @@ const Integration = require('../models/Integration');
 const IntegrationSummaryService = require('./integrationSummaryService');
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { sendDueWakes } = require('./taskOwedWakes') as typeof import('./taskOwedWakes');
 // eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
@@ -431,6 +433,20 @@ class SchedulerService {
           await AgentEventService.requeueSilentRenewed();
         } catch (error) {
           logOutboundFailure('Error requeueing silent deliveries:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F846: a task change saves the wakes it owes. This sends the ones its writer
+    // didn't get to, because the server stopped or an agent couldn't be told.
+    const owedTaskWakeJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          await sendDueWakes();
+        } catch (error) {
+          logOutboundFailure('Error sending owed task wakes:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -988,6 +1004,7 @@ class SchedulerService {
       externalFeedJob,
       agentEventGcJob,
       silentRenewedRequeueJob,
+      owedTaskWakeJob,
       ownershipTransferExpiryJob,
       dailyDigestJob,
       cleanupJob,

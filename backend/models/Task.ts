@@ -20,6 +20,39 @@ export interface ITaskUpdate {
   createdAt: Date;
 }
 
+/** The owners a change moved the row between, for the wake that tells them. */
+export interface OwedWakeBefore {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  settledByUserId?: string | null;
+}
+
+/** What a change made of its row. A field it didn't set and couldn't read is left out. */
+export interface OwedWakeBecame {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  completedAt?: Date | null;
+}
+
+export interface OwedWake {
+  /** Also kept on each event it sends, so a repeat send finds the ones already out. */
+  id: string;
+  kind: 'created' | 'updated';
+  actor: { userId?: string; isAgent?: boolean; agentName?: string; instanceId?: string } | null;
+  before: OwedWakeBefore | null;
+  /** Saved with the change: the row may have moved on by the time the wake is sent. */
+  became?: OwedWakeBecame;
+  /** The history line written with the change. */
+  said?: string | null;
+  /** Only the owners of rows that waited on this one (a merged pull request). */
+  dependentsOnly: boolean;
+  at: Date;
+  tryAfter: Date;
+  tries: number;
+}
+
 export interface ITask extends Document {
   podId: Types.ObjectId;
   taskNum: number;
@@ -61,6 +94,10 @@ export interface ITask extends Document {
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
   claimDeliveries?: string[];
+  // F846: agents this row's changes still have to wake. Saved in the write that
+  // made each change and removed once every agent's event is stored, so a server
+  // that stops in between still owes them (taskOwedWakes). Never selected by default.
+  owedWakes?: OwedWake[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -90,6 +127,19 @@ export interface ITask extends Document {
   createdAt: Date;
   updatedAt: Date;
 }
+
+const OwedWakeSchema = new Schema<OwedWake>({
+  id: { type: String, required: true },
+  kind: { type: String, required: true },
+  actor: { type: Schema.Types.Mixed, default: null },
+  before: { type: Schema.Types.Mixed, default: null },
+  became: { type: Schema.Types.Mixed },
+  said: String,
+  dependentsOnly: { type: Boolean, default: false },
+  at: { type: Date, required: true },
+  tryAfter: { type: Date, required: true },
+  tries: { type: Number, default: 0 },
+}, { _id: false, id: false });
 
 const TaskSchema = new Schema<ITask>(
   {
@@ -133,6 +183,7 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
@@ -159,6 +210,8 @@ const TaskSchema = new Schema<ITask>(
 TaskSchema.index({ podId: 1, status: 1 });
 TaskSchema.index({ watchers: 1, podId: 1, updatedAt: -1 });
 TaskSchema.index({ watcherDeliveryPendingAt: 1, _id: 1 }, { partialFilterExpression: { watcherDeliveryPendingAt: { $type: 'date' } } });
+// F846: the job that sends owed wakes reads what is due every minute.
+TaskSchema.index({ 'owedWakes.tryAfter': 1 }, { partialFilterExpression: { 'owedWakes.tryAfter': { $type: 'date' } }, name: 'owed_wakes_due' });
 TaskSchema.index({ podId: 1, assignee: 1, status: 1 });
 // F820: every running turn looks up its own live claims once a minute.
 TaskSchema.index({ claimedByUserId: 1 }, { partialFilterExpression: { status: 'claimed' }, name: 'live_claims_by_holder' });
