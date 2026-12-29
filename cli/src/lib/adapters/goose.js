@@ -362,7 +362,6 @@ export default {
   // its provider fixed, so no stored goose login is reached. On the operator's
   // own Goose setup, which can be a login, it counts as one.
   settingsCredential: (environment) => (environment?.provider ? 'key' : 'login'),
-  usesOwnSetup: true,
   requireProvider,
   supportsProvider: true,
 

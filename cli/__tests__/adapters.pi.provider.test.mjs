@@ -21,7 +21,7 @@ import { Writable } from 'stream';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { jest } from '@jest/globals';
-import { PROVIDER_EXAMPLE } from '../src/lib/adapters/provider-setting.js';
+import { PROVIDER_EXAMPLES } from '../src/lib/adapters/provider-setting.js';
 import pi, { TESTED_PI_VERSIONS, piHasOwnProvider, resolveProvider, seatHome } from '../src/lib/adapters/pi.js';
 import { getAdapter, providerKeyEnvNames } from '../src/lib/adapters/index.js';
 import { providerRefusal } from '../src/lib/environment.js';
@@ -281,15 +281,25 @@ describe('a pi seat with no provider block', () => {
     const { impl, calls } = makeSpawnImpl();
     const turn = pi.spawn('hi', bare({ _spawnImpl: impl, _hasOwnProvider: async () => false }));
     await expect(turn).rejects.toMatchObject({ code: 'seat_provider_missing' });
-    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.openai\.com\/v1".*\/login/);
+    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.deepseek\.com".*\/login/);
     await expect(turn).rejects.not.toThrow(/commonly\.me/);
     expect(calls).toHaveLength(0);
   });
 
   test('the example in that message is an environment this adapter takes', () => {
-    expect(providerRefusal(PROVIDER_EXAMPLE, getAdapter('pi'))).toBeNull();
-    expect(providerRefusal(PROVIDER_EXAMPLE, getAdapter('goose'))).toBeNull();
-    expect(resolveProvider(PROVIDER_EXAMPLE).baseUrl).toBe('https://api.openai.com/v1');
+    expect(providerRefusal(PROVIDER_EXAMPLES.pi, getAdapter('pi'))).toBeNull();
+    expect(providerRefusal(PROVIDER_EXAMPLES.goose, getAdapter('goose'))).toBeNull();
+    expect(resolveProvider(PROVIDER_EXAMPLES.pi).baseUrl).toBe('https://api.deepseek.com');
+  });
+
+  test('a public seat\'s example keeps it confined, since saving it replaces the whole environment', async () => {
+    for (const trust of ['public', 'internal']) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(pi.requireProvider({ environment: { model: 'm', sandbox: { trust } }, env: {}, _hasOwnProvider: async () => true }))
+        .rejects.toThrow(/"sandbox":\{"trust":"public"\}\}\.$/);
+    }
+    await expect(pi.requireProvider({ environment: { model: 'm' }, env: {}, _hasOwnProvider: async () => false }))
+      .rejects.not.toThrow(/sandbox/);
   });
 
   test('it runs on pi\'s own provider, with that setup left as it is', async () => {
