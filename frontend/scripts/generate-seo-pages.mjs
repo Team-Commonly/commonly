@@ -1033,7 +1033,7 @@ export const buildPageDefinitions = ({ landing, compare, useCases, guides = {}, 
     description,
     content: renderLegal(title, sections, siteLinks),
     // V2LegalPage.tsx's last change on main when this was written.
-    dateModified: '2026-11-09',
+    dateModified: '2026-12-29',
     schema: webPage(title, description, path),
   })) : [];
 
