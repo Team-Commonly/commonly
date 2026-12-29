@@ -155,7 +155,7 @@ describe('notifyPodAgents', () => {
     mockInstalls([install('scout', HUMAN_ID), install('sprint-impl', HUMAN_ID)]);
     const change = [POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false }, null, { owedKey: 'owed-1' }];
     await expect(notifyPodAgents(...change)).resolves.toBe(true);
-    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.owedKey)).toEqual(['owed-1', 'owed-1']);
+    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.owedKeys[0])).toEqual(['owed-1', 'owed-1']);
 
     AgentEventService.enqueue.mockRejectedValueOnce(new Error('event store unavailable'));
     await expect(notifyPodAgents(...change)).resolves.toBe(false);

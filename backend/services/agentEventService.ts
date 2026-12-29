@@ -364,8 +364,8 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
-  /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
-  owedKey?: string;
+  /** The owed task wakes, or parts of one, this event is for (F846). A second event for any is refused as a duplicate. */
+  owedKeys?: string[];
 }
 
 interface ListOptions {
@@ -2955,7 +2955,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey,
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKeys = [],
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -3028,7 +3028,7 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
-      ...(owedKey ? { owedKeys: [owedKey] } : {}),
+      ...(owedKeys.length ? { owedKeys } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
