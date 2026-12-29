@@ -1095,6 +1095,43 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await AuditLog.countDocuments({ action: 'agent.delete' })).toBe(0);
     });
 
+    test('and so does one whose write time a handover left as the clear had read it', async () => {
+      const made = await scene();
+      const { ana, ben, seat } = made;
+      const read = await memoryOf(seat);
+      let accepted = null;
+      beforeTheClear(async () => {
+        await User.updateOne({ _id: seat.bot._id }, { $set: { retiringUntil: new Date(0) } });
+        accepted = await throughBensHands(made);
+        await appendLongTermMemory({ agentName: seat.name, instanceId: seat.instanceId, content: 'Ben likes tea' });
+        // Two servers' clocks can give the same time. Written past mongoose, which would move it.
+        await AgentMemory.collection.updateOne({ _id: read._id }, { $set: { updatedAt: read.updatedAt } });
+      });
+      const res = await remove(ana, seat, { clearMemory: true });
+      expect(accepted).toBe(200);
+      expect(await ownerOf(seat)).toBe(String(ben._id));
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      const kept = await memoryOf(seat);
+      expect(kept.updatedAt).toEqual(read.updatedAt);
+      expect(kept.sections.long_term.content).toContain('what it learned');
+      expect(kept.sections.long_term.content).toContain('Ben likes tea');
+      // The handover's number is ours, not the agent's: a plain read doesn't show it.
+      expect(kept).not.toHaveProperty('ownershipFence');
+      const stored = await AgentMemory.findById(read._id).select('+ownershipFence').lean();
+      expect(stored.ownershipFence).toBeGreaterThan(0);
+    });
+
+    test('the new owner can clear a memory that came with a handover', async () => {
+      const made = await scene();
+      const { ana, ben, seat } = made;
+      const offered = await offer(ana, seat, ben);
+      const accepted = await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben));
+      expect(accepted.status).toBe(200);
+      const res = await remove(ben, seat, { clearMemory: true });
+      expect([res.status, res.body.memoryCleared]).toEqual([200, true]);
+      expect(await memoryOf(seat)).toBeNull();
+    });
+
     test('a listed agent somebody else is on record for meanwhile keeps what it noted for them', async () => {
       const { ana, ben, seat } = await scene({ recorded: false });
       await register(ana, { registry: 'commonly-community', ephemeral: false });

@@ -1054,12 +1054,17 @@ const acceptAgent = async (transfer: Transfer) => {
     // change of owner moves it once. It clears the binding again, in case the
     // last owner bound a computer while the steps above ran.
     if (!moved && await stillTheirs()) {
-      // Its memory comes along. Moving each record's write time first keeps it
-      // from a delete by the last owner that is still on its way: that one
-      // clears a record only as it was read (agentDeletionService).
+      // Its memory comes along. Each record takes this run's generation first,
+      // which keeps it from a delete by the last owner that is still on its
+      // way: that one clears a record only as it was read (agentDeletionService),
+      // and no record read before this carries this number. The write time moves
+      // too, but two servers' clocks can give the same one.
       await AgentMemory.updateMany(
-        installationIdentityFilterForNames(AgentIdentityService.identityNames(name), instance),
-        { $set: { updatedAt: new Date() } },
+        {
+          ...installationIdentityFilterForNames(AgentIdentityService.identityNames(name), instance),
+          ownershipFence: { $not: { $gt: generation } },
+        },
+        { $set: { ownershipFence: generation, updatedAt: new Date() } },
       ).collation(IDENTITY_COLLATION);
       const movedNow = await User.updateOne(lastOwners, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED_BINDING } });
       if (!movedNow.modifiedCount) {

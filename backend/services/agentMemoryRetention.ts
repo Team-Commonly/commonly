@@ -87,6 +87,7 @@ type MemoryRow = {
   _id?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  ownershipFence?: number;
   sections?: {
     system_exchanges?: { entries?: { surfacePodId?: unknown }[] };
     cycles?: { entries?: { podId?: unknown }[] };
@@ -119,7 +120,10 @@ const judge = async (
   // the same argument.
   const memories = await (AgentMemory.find({ agentName: { $in: names }, ...instanceFilter(instanceId) })
     .collation(IDENTITY_COLLATION)
-    .select('_id createdAt updatedAt sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId')
+    .select([
+      '_id createdAt updatedAt ownershipFence',
+      'sections.system_exchanges.entries.surfacePodId sections.cycles.entries.podId',
+    ].join(' '))
     .lean() as Promise<MemoryRow[]>);
   const [ledger, rows, bots] = await Promise.all([
     installersOf(names, instanceId),
@@ -215,8 +219,9 @@ export type MemoryOutcome = 'deleted' | 'kept' | 'changed';
 
 /**
  * Deletes the identity's memory when the verdict is 'goes'. Only the records
- * as judged go: one written after the read (a later updatedAt, or a record
- * that's new) stays, and the outcome says so, so the caller can judge again.
+ * as judged go: one written after the read (a later updatedAt, the number of a
+ * handover since, or a record that's new) stays, and the outcome says so, so
+ * the caller can judge again.
  */
 export const deleteMemoryThatGoes = async (
   identity: AgentIdentity, personId: string, podCheck: PodCheck,
@@ -225,7 +230,9 @@ export const deleteMemoryThatGoes = async (
   if (verdict !== 'goes') return 'kept';
   // A record without a stored updatedAt can't be matched as read; it stays.
   if (memories.some((memory) => !(memory.updatedAt instanceof Date))) return 'kept';
-  const asJudged = memories.map((memory) => ({ _id: memory._id, updatedAt: memory.updatedAt }));
+  const asJudged = memories.map((memory) => ({
+    _id: memory._id, updatedAt: memory.updatedAt, ownershipFence: memory.ownershipFence ?? null,
+  }));
   if (asJudged.length) await AgentMemory.deleteMany({ $or: asJudged });
   const left = await AgentMemory.exists({
     agentName: { $in: namesOf(identity.agentName) }, ...instanceFilter(identity.instanceId || 'default'),

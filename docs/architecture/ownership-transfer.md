@@ -385,9 +385,10 @@ about the owner rather than "you" (F788).
    conversations.
 4. The owner moves with a compare-and-set on `botMetadata.ownerUserId`, which
    clears the binding again in case the old owner bound a computer meanwhile.
-   Just before it, `updatedAt` moves on each of the agent's memory records, so
-   a [delete by the old owner](agent-deletion.md#clearing-the-memory) that is
-   still on its way can't clear a memory that comes along.
+   Just before it, each of the agent's memory records takes this accept's
+   generation (`ownershipFence`, hidden) and a new `updatedAt`, so a
+   [delete by the old owner](agent-deletion.md#clearing-the-memory) that is still
+   on its way can't clear a memory that comes along.
    If the owner changed since the offer, it is cancelled, unless another run
    of this accept already moved it to the recipient; then this run carries on.
 5. The old owner's rows that are still installed get `installedBy` set to the

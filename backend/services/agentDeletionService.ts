@@ -293,19 +293,21 @@ const stillHeld = async ({ ours }: AgentHold, ownerId: string): Promise<void> =>
  * name or from before instance ids. This can't be undone, so a record goes only
  * as it was read, and it's read before the checks that the agent is still held,
  * installed nowhere and its owner's alone. One written since stays. A handover
- * writes each before the owner moves (acceptAgent), so a delete that lands long
- * after the checks never takes a new owner's. With nobody on record, somebody
- * else can have had it for a moment since its installs ended, and it may have
- * noted something for them. A turn that was already running can write a note
- * meanwhile, so it looks again until it finds nothing. An agent installed again
- * by now keeps what it has.
+ * puts its own number on each before the owner moves (acceptAgent), so a delete
+ * that lands long after the checks never takes a new owner's, whatever the
+ * servers' clocks say. With nobody on record, somebody else can have had it for
+ * a moment since its installs ended, and it may have noted something for them.
+ * A turn that was already running can write a note meanwhile, so it looks again
+ * until it finds nothing. An agent installed again by now keeps what it has.
  */
 const clearMemory = async (agent: Agent, hold: AgentHold, ownerId: string): Promise<void> => {
   const mine = installationIdentityFilterForNames(AgentIdentityService.identityNames(agent.name), agent.instance);
   for (let pass = 0; pass <= PASSES; pass += 1) {
     // eslint-disable-next-line no-await-in-loop
     const read = await AgentMemory.find(mine).collation(IDENTITY_COLLATION)
-      .select('_id updatedAt').lean() as Array<{ _id: unknown; updatedAt?: Date }>;
+      .select('_id updatedAt ownershipFence').lean() as Array<{
+        _id: unknown; updatedAt?: Date; ownershipFence?: number;
+      }>;
     // eslint-disable-next-line no-await-in-loop
     await nothingInstalls(agent);
     // eslint-disable-next-line no-await-in-loop
@@ -317,7 +319,9 @@ const clearMemory = async (agent: Agent, hold: AgentHold, ownerId: string): Prom
     if (pass < PASSES) {
       // eslint-disable-next-line no-await-in-loop
       await AgentMemory.deleteMany({
-        $or: read.map(({ _id, updatedAt }) => ({ _id, updatedAt: updatedAt ?? null })),
+        $or: read.map(({ _id, updatedAt, ownershipFence }) => ({
+          _id, updatedAt: updatedAt ?? null, ownershipFence: ownershipFence ?? null,
+        })),
       }).exec();
     }
   }

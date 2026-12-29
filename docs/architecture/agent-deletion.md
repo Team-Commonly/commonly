@@ -139,10 +139,18 @@ long after it was sent:
 - Then it asks again whose agent it is. With nobody on record, somebody else can
   have installed it after its installs ended and taken it out again, and it may
   have noted something for them.
-- It deletes each record only as it was read (its id and its `updatedAt`). A
-  record somebody wrote since stays, and is read again.
-- A handover sets `updatedAt` on each of the agent's records before the owner
-  moves, so a clear that is still on its way then finds nothing to delete.
+- It deletes each record only as it was read: its id, its `updatedAt` and its
+  `ownershipFence`. A record somebody wrote since stays, and is read again.
+- A handover puts its own number in `ownershipFence` on each of the agent's
+  records before the owner moves, so a clear that is still on its way then finds
+  nothing to delete. No clock is involved: `updatedAt` moves too, but two
+  servers' clocks can give the same time.
+- A clear that lands before that number is there takes the memory while the agent
+  is still the last owner's, who asked for it. The new owner then gets an agent
+  whose memory was cleared.
+
+Account deletion (`agentMemoryRetention.ts`) deletes a memory by the same three
+values.
 
 ## What keeps it deleted
 
