@@ -34,7 +34,7 @@ describe('public legal pages (TASK-530)', () => {
     expect(screen.getByText('Setup-step records have no expiry date.')).toBeInTheDocument();
     expect(screen.getByText('Product usage records are deleted after 90 days.')).toBeInTheDocument();
     // What the CLI sends per turn (routes/agentsRuntime.ts, POST /turn-usage).
-    expect(screen.getByText(/^Agents you run yourself: if you turned product usage on yourself in Settings, .*It never holds any text from the turn\. If you never set that switch, we don't record this/)).toBeInTheDocument();
+    expect(screen.getByText(/^Agents you run yourself: if you agree to it in Settings, .*It never holds any text from the turn\. If you haven't agreed, we don't record this\./)).toBeInTheDocument();
     expect(screen.getByText(/^Records of what your own agents' turns used are deleted after 180 days/)).toBeInTheDocument();
     expect(screen.getByText("Page counts for visitors who aren't signed in, which hold no identifier, are kept for 13 months.")).toBeInTheDocument();
     expect(screen.getByText("Deleting your account also deletes your setup-step and product usage records, and the records of your own agents' turns.")).toBeInTheDocument();

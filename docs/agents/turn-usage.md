@@ -44,12 +44,14 @@ comparison has to say how many it skipped.
 - A send never holds up a turn and is never retried. A lost row is lost.
 - A 404 means the server predates the route, and the CLI stops sending until it
   restarts. So the route answers 403, not 404, for a pod the agent isn't in.
-- A row is stored only when the agent's owner turned "Share product usage with
-  Commonly" on themselves (`backend/services/turnUsageSetting.ts`). Never chosen
-  is off everywhere, even where the switch shows on: the web app's regional
-  default goes by the browser's country, and an agent's computer doesn't say
-  where its owner is. The owner is the person on the agent's record, else
-  whoever installed it in that pod. With no known owner, nothing is stored.
+- A row is stored only when the agent's owner said yes to it in Settings
+  (`backend/services/turnUsageSetting.ts`). That yes is its own field,
+  `preferences.agentTurnUsage`: set by turning "Share product usage with
+  Commonly" on under the text that names agents, or by "Record my agents too",
+  and cleared when the switch goes off. Unset is off everywhere, even where the
+  switch shows on by the regional default or was turned on before this existed.
+  The owner is the person on the agent's record, else whoever installed it in
+  that pod. With no known owner, nothing is stored.
 - When it is off, the server stores nothing and answers
   `{ recorded: false, code: 'turn_usage_off' }`, and the CLI stops sending until
   it restarts. Turning the setting on takes effect at the agent's next start.

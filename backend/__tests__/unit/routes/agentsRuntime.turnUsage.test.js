@@ -44,7 +44,7 @@ describe('POST /api/agents/runtime/turn-usage', () => {
     mockAgentUser = { _id: 'seat-1' };
     mockExists.mockReset().mockResolvedValue({ _id: POD });
     mockOwners.mockReset().mockResolvedValue({ ownerUserId: 'owner', installedBy: 'installer' });
-    mockOwner = { preferences: { usageEvents: true } };
+    mockOwner = { preferences: { usageEvents: true, agentTurnUsage: true } };
     jest.spyOn(User, 'findById').mockImplementation(() => ({ select: () => ({ lean: async () => mockOwner }) }));
     mockDb.pool = new (newDb().adapters.createPg().Pool)();
     await mockDb.pool.query(MIGRATION);
@@ -110,11 +110,14 @@ describe('POST /api/agents/runtime/turn-usage', () => {
 
   const OFF = { recorded: false, code: 'turn_usage_off' };
   test.each([
-    ['on', true, true],
-    ['off', false, false],
-    ['never chosen', undefined, false],
-  ])('stores a turn only when its owner turned product usage on: %s', async (_name, usageEvents, stored) => {
-    mockOwner = { preferences: { usageEvents } };
+    ['yes to both', { usageEvents: true, agentTurnUsage: true }, true],
+    ['switch on from before agents were asked about', { usageEvents: true }, false],
+    ['agents declined', { usageEvents: true, agentTurnUsage: false }, false],
+    ['switch off', { usageEvents: false, agentTurnUsage: true }, false],
+    ['never chosen', {}, false],
+    ['no preferences at all', undefined, false],
+  ])('stores a turn only when its owner said yes to their agents: %s', async (_name, preferences, stored) => {
+    mockOwner = { preferences };
     const response = await post(TURN);
     expect(response.status).toBe(200);
     expect(response.body).toEqual(stored ? { recorded: true } : OFF);

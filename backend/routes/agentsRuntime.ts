@@ -802,7 +802,7 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
     if (!(await Pod.exists({ _id: body.podId, members: req.agentUser._id }))) {
       return res.status(403).json({ code: 'not_a_pod_member' });
     }
-    // Only for an owner who turned product usage on. `recorded: false` tells
+    // Only for an owner who said yes to recording their agents. `recorded: false` tells
     // the CLI to stop sending until it restarts.
     const ownerUserId = await turnUsageOwner(req.agentUser, body.podId);
     if (!ownerUserId) return res.json({ recorded: false, code: 'turn_usage_off' });

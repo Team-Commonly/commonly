@@ -612,7 +612,7 @@ const V2AdminSection: React.FC = () => {
 // The switch for first-party usage events. The server holds the default
 // (off in the EU, EEA and UK until turned on, on elsewhere) and says when the
 // browser's Do Not Track or Global Privacy Control keeps recording off anyway.
-type UsageSetting = { usageEvents: boolean; chosen: boolean; browserSignal: boolean };
+type UsageSetting = { usageEvents: boolean; agentTurnUsage: boolean; browserSignal: boolean };
 const V2UsageSection: React.FC = () => {
   const { t } = useTranslation();
   const [setting, setSetting] = useState<UsageSetting | null>(null);
@@ -627,7 +627,8 @@ const V2UsageSection: React.FC = () => {
   const choose = (value: 'on' | 'off') => {
     const next = value === 'on';
     setError(false);
-    axios.put<UsageSetting>('/api/users/me/usage-events', { usageEvents: next })
+    // `agentTurnUsage` is the yes to the agents text shown under the switch.
+    axios.put<UsageSetting>('/api/users/me/usage-events', { usageEvents: next, agentTurnUsage: next })
       .then(({ data }) => {
         setSetting(data);
         setUsageEventsEnabled(data.usageEvents && !data.browserSignal);
@@ -650,10 +651,13 @@ const V2UsageSection: React.FC = () => {
       <div className="v2-settings__usage-notes">
         <p className="v2-settings__message">{t('settings.usage.detail')}</p>
         <p className="v2-settings__message">{t('settings.usage.agents')}</p>
-        {/* On by the regional default: the server records their agents only after a choice of their own. */}
-        {setting?.usageEvents && !setting.chosen && <button type="button" className="v2p-b v2p-b-s v2p-b-sm" onClick={() => choose('on')}>
-          {t('settings.usage.agentsTurnOn')}
-        </button>}
+        {/* On by the regional default, or from before this text named agents: they haven't said yes to that. */}
+        {setting?.usageEvents && !setting.agentTurnUsage && <>
+          <p className="v2-settings__message">{t('settings.usage.agentsNotYet')}</p>
+          <button type="button" className="v2p-b v2p-b-s v2p-b-sm" onClick={() => choose('on')}>
+            {t('settings.usage.agentsTurnOn')}
+          </button>
+        </>}
         {setting?.browserSignal && <p className="v2-settings__message" role="status">{t('settings.usage.browserSignal')}</p>}
         {error && <p className="v2-settings__message v2-settings__message--error" role="alert">{t('settings.usage.error')}</p>}
       </div>

@@ -1,11 +1,11 @@
 /**
  * Whose setting lets a self-run agent's turn usage be stored, and under whose
- * id: its owner, only once they have turned "Share product usage with
- * Commonly" on themselves.
+ * id: its owner, only once they have said yes to that in Settings.
  *
- * The web app's regional default (services/usageEvents.ts) doesn't count here.
- * The request comes from the agent's computer, whose country says nothing about
- * where its owner is, so an owner who never chose is a no.
+ * That yes is its own field, `preferences.agentTurnUsage`. Neither the web
+ * app's regional default (services/usageEvents.ts) nor an earlier choice of
+ * "Share product usage with Commonly" counts: that text named screens and
+ * buttons, not agents. Unset is a no, and turning the main switch off ends it.
  *
  * The owner is the person on the agent's record, else the person who installed
  * it in this pod. A failed read throws, so the route stores nothing and the
@@ -16,11 +16,16 @@ import { resolveAgentOwnersOrThrow } from './agentOwnerService';
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const User = require('../models/User');
 
-/** The owner's id when they turned the setting on themselves, else null. */
+/** Did this person say yes to recording their agents' turns, with product usage still on? */
+export const agentTurnUsageOn = (
+  preferences: { usageEvents?: unknown; agentTurnUsage?: unknown } | null | undefined,
+): boolean => preferences?.usageEvents === true && preferences.agentTurnUsage === true;
+
+/** The owner's id when they said yes, else null. */
 export const turnUsageOwner = async (agentUser: { _id?: unknown }, podId: string): Promise<string | null> => {
   const owners = await resolveAgentOwnersOrThrow({ podId, agentUser });
   const ownerId = owners.ownerUserId || owners.installedBy;
   if (!ownerId) return null;
-  const owner = await User.findById(ownerId).select('preferences').lean() as { preferences?: { usageEvents?: unknown } } | null;
-  return owner?.preferences?.usageEvents === true ? ownerId : null;
+  const owner = await User.findById(ownerId).select('preferences').lean() as { preferences?: Parameters<typeof agentTurnUsageOn>[0] } | null;
+  return agentTurnUsageOn(owner?.preferences) ? ownerId : null;
 };

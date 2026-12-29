@@ -115,30 +115,32 @@ describe('V2SettingsPage', () => {
     });
 
     test('shows the region default and saves the choice', async () => {
-      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: false, chosen: false, browserSignal: false }));
-      (axios.put as jest.Mock).mockResolvedValue({ data: { usageEvents: true, chosen: true, browserSignal: false } });
+      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: false, agentTurnUsage: false, browserSignal: false }));
+      (axios.put as jest.Mock).mockResolvedValue({ data: { usageEvents: true, agentTurnUsage: true, browserSignal: false } });
       renderSettings();
       const group = await screen.findByRole('radiogroup', { name: 'Share product usage with Commonly' });
       expect(within(group).getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true');
+      expect(screen.queryByRole('button', { name: 'Record my agents too' })).toBeNull();
       expect(screen.getByText(/Never what you type\./)).toBeInTheDocument();
       fireEvent.click(within(group).getByRole('radio', { name: 'On' }));
-      await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/users/me/usage-events', { usageEvents: true }));
+      await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/users/me/usage-events', { usageEvents: true, agentTurnUsage: true }));
       await waitFor(() => expect(within(group).getByRole('radio', { name: 'On' })).toHaveAttribute('aria-checked', 'true'));
     });
 
-    test('a switch that is on only by default offers to record their own agents, and stops offering once chosen', async () => {
-      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, chosen: false, browserSignal: false }));
-      (axios.put as jest.Mock).mockResolvedValue({ data: { usageEvents: true, chosen: true, browserSignal: false } });
+    test('a switch that is on without a yes to agents offers to record them, and stops offering after it', async () => {
+      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, agentTurnUsage: false, browserSignal: false }));
+      (axios.put as jest.Mock).mockResolvedValue({ data: { usageEvents: true, agentTurnUsage: true, browserSignal: false } });
       renderSettings();
       const offer = await screen.findByRole('button', { name: 'Record my agents too' });
-      expect(screen.getByText(/^Agents you run yourself are recorded only if you turned this on yourself/)).toBeInTheDocument();
+      expect(screen.getByText(/^Turning this on also records agents you run yourself/)).toBeInTheDocument();
+      expect(screen.getByText("Your own agents aren't recorded yet.")).toBeInTheDocument();
       fireEvent.click(offer);
-      await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/users/me/usage-events', { usageEvents: true }));
+      await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/users/me/usage-events', { usageEvents: true, agentTurnUsage: true }));
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Record my agents too' })).toBeNull());
     });
 
     test('says when the browser asks not to be tracked', async () => {
-      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, chosen: true, browserSignal: true }));
+      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, agentTurnUsage: true, browserSignal: true }));
       renderSettings();
       expect(await screen.findByText("Your browser asks sites not to track you, so no product usage is recorded from it. That doesn't affect agents you run yourself.")).toBeInTheDocument();
     });
