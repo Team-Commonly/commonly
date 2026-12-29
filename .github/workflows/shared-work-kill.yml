@@ -1,0 +1,88 @@
+name: Shared work, kill test
+
+# Two real backend processes with a real MongoDB and Postgres. One of them is
+# killed in the middle of an action, and the test looks for what was owed
+# afterwards. See scripts/shared-work-kill/README.md.
+# A rule the server breaks is a result in the job summary, never a red job.
+# The job fails only when the test itself is at fault.
+on:
+  pull_request:
+    paths:
+      - 'scripts/shared-work-kill/**'
+      - '.github/workflows/shared-work-kill.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'What to run'
+        type: choice
+        options: [gaps]
+        default: gaps
+      repeats:
+        description: 'Kills per gap'
+        default: '3'
+      only:
+        description: 'Only actions whose name contains this'
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-work-kill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: unit tests of the test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/shared-work-kill/test/*.test.mjs
+
+  kill:
+    name: kill test
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Start the databases and the stand-in model
+        run: bash scripts/shared-work-kill/databases.sh
+      - name: Build the backend
+        working-directory: backend
+        env:
+          OPENUI_TELEMETRY_DISABLED: 1
+        # As backend/Dockerfile does it, without the image.
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          if [ -d external ]; then cp -r external dist/external; fi
+      - name: Run
+        env:
+          MODE: ${{ inputs.mode || 'gaps' }}
+          REPEATS: ${{ inputs.repeats || '1' }}
+          ONLY: ${{ inputs.only || '' }}
+          MONGO_URI: mongodb://127.0.0.1:27017/commonly?replicaSet=rs0
+          PG_HOST: 127.0.0.1
+          PG_USER: kill_test
+          PG_PASSWORD: kill_test
+          PG_DATABASE: kill_test
+        run: |
+          node scripts/shared-work-kill/run.mjs --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --out "$RUNNER_TEMP/kill-test"
+      - name: Keep the report and the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kill-test
+          path: ${{ runner.temp }}/kill-test
+          if-no-files-found: ignore
+          retention-days: 14

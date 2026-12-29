@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import trackerModule from '../preload/tracker.cjs';
+import hooks from '../preload/hooks.cjs';
+
+const { createTracker, parseKillAt } = trackerModule;
+const TASK = { store: 'mongo', table: 'tasks', kind: 'update' };
+const EVENT = { store: 'mongo', table: 'agentevents', kind: 'insert' };
+
+function setup(extra = {}) {
+  const lines = [];
+  const state = { kills: 0 };
+  const tracker = createTracker({ log: (l) => lines.push(l), kill: () => { state.kills += 1; }, ...extra });
+  return { lines, state, tracker, killsAt: () => lines.filter((l) => l.t === 'kill').map((l) => `${l.req}@${l.at}`) };
+}
+const write = async (tracker, what, outcome) => { const finish = tracker.begin(what); await sleep(1); finish(outcome); };
+
+test('kill points are read strictly', () => {
+  assert.deepEqual(parseKillAt('done:3+12'), { type: 'done', count: 3, delayMs: 12 });
+  assert.equal(parseKillAt(undefined), null);
+  assert.throws(() => parseKillAt('done:0'));
+  assert.throws(() => parseKillAt('soon'));
+});
+
+test('kills right after the named write, once it is confirmed', async () => {
+  const { tracker, lines, killsAt } = setup();
+  await tracker.runRequest('r1', 'after:mongo:tasks:update:2', async () => {
+    await write(tracker, TASK);
+    await write(tracker, EVENT);
+    await write(tracker, TASK);
+  });
+  assert.deepEqual(killsAt(), ['r1@mongo:tasks:update:2']);
+  assert.equal(lines[lines.length - 2].t, 'done');
+});
+
+test('kills before the first write is sent', async () => {
+  const { tracker, lines } = setup();
+  await tracker.runRequest('r1', 'before', () => write(tracker, TASK));
+  assert.equal(lines[0].t, 'kill');
+  assert.equal(lines[0].sent, 0);
+});
+
+test('a write that was refused does not count as confirmed', async () => {
+  const { tracker, state } = setup();
+  await tracker.runRequest('r1', 'after:mongo:tasks:update:1', () => write(tracker, TASK, { ok: false }));
+  await tracker.runRequest('r2', 'done:1', () => write(tracker, TASK, { ok: false }));
+  assert.equal(state.kills, 0);
+});
+
+test('work that goes on after the answer still belongs to its request', async () => {
+  const { tracker, killsAt } = setup();
+  let later;
+  tracker.runRequest('r1', 'after:mongo:agentevents:insert:1', () => { later = sleep(5).then(() => write(tracker, EVENT)); });
+  await write(tracker, EVENT);
+  assert.deepEqual(killsAt(), []);
+  await later;
+  assert.deepEqual(killsAt(), ['r1@mongo:agentevents:insert:1']);
+});
+
+test('a delayed kill comes after its count, and only once', async () => {
+  const { tracker, state } = setup();
+  await tracker.runRequest('r1', 'done:1+20', async () => { await write(tracker, TASK); await write(tracker, TASK); });
+  assert.equal(state.kills, 0);
+  await sleep(40);
+  assert.equal(state.kills, 1);
+});
+
+test('work outside requests is armed by the control file', async () => {
+  let armed = null;
+  const { tracker, killsAt } = setup({ armBackground: () => armed });
+  await write(tracker, EVENT);
+  armed = 'after:mongo:agentevents:insert:1';
+  await write(tracker, EVENT);
+  assert.deepEqual(killsAt(), ['null@mongo:agentevents:insert:1']);
+});
+
+test('MongoDB hook: confirms before the caller sees the answer, and passes reads through', async () => {
+  const { tracker, lines } = setup();
+  class Connection { async command(ns, cmd) { return cmd.find ? { cursor: {} } : { n: 1, ok: 1 }; } }
+  hooks.hookMongo(Connection, tracker);
+  const connection = new Connection();
+  await tracker.runRequest('r1', undefined, async () => {
+    await connection.command('db.$cmd', { find: 'tasks' });
+    await connection.command('db.$cmd', { update: 'tasks' });
+    lines.push({ t: 'caller' });
+  });
+  assert.deepEqual(lines.map((l) => l.t), ['sent', 'done', 'caller']);
+  assert.equal(lines[1].changed, 1);
+});
+
+test('MongoDB hook: a duplicate-key answer is not a confirmed write', async () => {
+  const { tracker, lines } = setup();
+  class Connection { async command() { return { n: 0, ok: 1, writeErrors: [{ code: 11000 }] }; } }
+  hooks.hookMongo(Connection, tracker);
+  await new Connection().command('db.$cmd', { insert: 'tasks' });
+  assert.equal(lines[1].ok, false);
+});
+
+test('Postgres hook: callback and promise forms, transactions, errors', async () => {
+  const { tracker, lines } = setup();
+  class Client {
+    query(text, values, cb) {
+      const callback = typeof values === 'function' ? values : cb;
+      const bad = text.includes('bad');
+      if (callback) { setImmediate(callback, bad ? new Error('x') : null, { rowCount: 2 }); return undefined; }
+      return bad ? Promise.reject(new Error('x')) : Promise.resolve({ rowCount: 2 });
+    }
+  }
+  hooks.hookPgClient(Client, tracker);
+  const client = new Client();
+  assert.equal((await client.query('UPDATE pods SET a = 1')).rowCount, 2);
+  await new Promise((resolve) => { client.query('UPDATE pods SET a = $1', [1], resolve); });
+  await new Promise((resolve) => { client.query('UPDATE pods SET a = 1', resolve); });
+  await assert.rejects(client.query('UPDATE bad SET a = 1'));
+  await client.query('BEGIN');
+  await client.query('INSERT INTO t VALUES (1)');
+  await client.query('COMMIT');
+  await client.query('SELECT 1');
+  const done = lines.filter((l) => l.t === 'done');
+  assert.deepEqual(done.map((l) => `${l.key} ${l.ok}`), ['pg:pods:update:1 true', 'pg:pods:update:2 true',
+    'pg:pods:update:3 true', 'pg:bad:update:1 false', 'pg:t:insert:1 true', 'pg:-:commit:1 true']);
+  assert.deepEqual(lines.filter((l) => l.t === 'sent' && l.tx).map((l) => l.key), ['pg:t:insert:1', 'pg:-:commit:1']);
+});
+
+test('pool hook: a query that waited in the queue is counted for its own request', async () => {
+  const { tracker, lines } = setup();
+  // One connection, handed on by whoever releases it, as pg-pool does.
+  class Pool {
+    constructor() { this.waiting = []; this.busy = false; }
+    connect(cb) { if (this.busy) this.waiting.push(cb); else { this.busy = true; setImmediate(cb); } }
+    release() { const next = this.waiting.shift(); if (next) next(); else this.busy = false; }
+  }
+  hooks.hookPgPool(Pool);
+  const pool = new Pool();
+  const query = () => new Promise((resolve) => {
+    pool.connect(async () => { await write(tracker, EVENT); pool.release(); resolve(); });
+  });
+  await Promise.all(['a', 'b', 'c'].map((id) => tracker.runRequest(id, undefined, query)));
+  assert.deepEqual(lines.filter((l) => l.t === 'done').map((l) => l.req), ['a', 'b', 'c']);
+});
+
+test('HTTP hook: takes the request id and the kill point from the headers', async () => {
+  const { tracker, killsAt, lines } = setup();
+  class Server extends EventEmitter {}
+  hooks.hookHttp(Server, tracker);
+  const server = new Server();
+  server.on('request', () => tracker.begin(TASK)());
+  server.emit('request', { headers: { 'x-kill-id': 'r9', 'x-kill-at': 'done:1' } });
+  server.emit('request', { headers: {} });
+  assert.deepEqual(killsAt(), ['r9@done:1']);
+  assert.equal(lines[lines.length - 1].req, null);
+});

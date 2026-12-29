@@ -1,0 +1,111 @@
+// What a case showed. Pure functions: no network, no clock.
+
+export const isReminder = (event) => event?.payload?.assignedTaskWake === true;
+export const isDigest = (event) => event?.deliveryMode === 'digest' || event?.payload?.boardDigest === true;
+const textOf = (event) => String(event?.payload?.content || '');
+
+/** Does this wake tell the agent about one of these tasks? */
+export const aboutTask = (taskIds) => (event) => !isDigest(event)
+  && taskIds.some((id) => event?.payload?.taskId === id || new RegExp(`\\b${id}\\b`).test(textOf(event)));
+export const aboutMessage = (messageId) => (event) => !isDigest(event)
+  && String(event?.payload?.messageId ?? '') === String(messageId);
+
+/**
+ * A wake owed to an agent: told, and told once.
+ * The same event again is allowed. Two events for one change are not. The
+ * server's reminder about open work is neither: it's counted apart.
+ */
+export function judgeWake(received, matches) {
+  const all = [...received.values()].map((entry) => entry.event).filter(matches);
+  const wakes = all.filter((event) => !isReminder(event));
+  const reminders = all.length - wakes.length;
+  const base = { wakes: wakes.length, reminders };
+  if (wakes.length === 0) {
+    return { ...base, verdict: 'broken', part: 'told', missing: reminders ? 'the wake never came; a reminder came later' : 'the wake never came' };
+  }
+  if (wakes.length > 1) return { ...base, verdict: 'broken', part: 'once', missing: `${wakes.length} different wakes for one change` };
+  return { ...base, verdict: 'kept' };
+}
+
+/** The same as two answers: was the agent told, and was it told only once? */
+export function toldAndOnce(received, matches, { killed }) {
+  const seen = judgeWake(received, matches);
+  const counts = { wakes: seen.wakes, reminders: seen.reminders };
+  const told = seen.part === 'told' ? { ...counts, verdict: 'broken', missing: seen.missing } : { ...counts, verdict: 'kept' };
+  if (seen.part === 'once') return { told, once: { ...counts, verdict: 'broken', missing: seen.missing } };
+  // Without any wake a run says nothing about "once", unless a kill explains it.
+  if (seen.wakes === 0 && !killed) return { told, once: { ...counts, verdict: null, missing: 'no wake came, so "once" was not seen' } };
+  return { told, once: { ...counts, verdict: 'kept' } };
+}
+
+/** Every field a saved change must carry; an empty list means it was saved whole. */
+export function judgeWhole(checks) {
+  const wrong = Object.entries(checks).filter(([, fine]) => !fine).map(([name]) => name);
+  return wrong.length ? { verdict: 'broken', part: 'whole', missing: `saved without: ${wrong.join(', ')}` } : { verdict: 'kept' };
+}
+
+/** The gaps to try, from two runs without a kill. Writes seen in only one of them are optional. */
+export function gapsOf(first, second) {
+  const keys = (lines) => lines.filter((l) => l.t === 'done' && l.ok).map((l) => l.key);
+  const [one, two] = [keys(first), keys(second)];
+  const all = [...new Set([...one, ...two])];
+  const always = (key) => one.includes(key) && two.includes(key);
+  return [
+    ...(all.length ? [{ at: 'before', required: true }] : []),
+    ...all.map((key) => ({ at: `after:${key}`, required: always(key) })),
+  ];
+}
+
+/**
+ * One line per rule and part. `results` holds one entry per owed thing per run:
+ * { rule, part, action, variant, gap, landed, verdict, missing, reminders }, gap null for a run without a kill.
+ */
+export function summarize(results, { repeats }) {
+  const groups = new Map();
+  for (const result of results) {
+    const key = `${result.rule}\u0000${result.part}\u0000${result.action}\u0000${result.variant}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(result);
+  }
+  const rows = [];
+  for (const group of groups.values()) {
+    const { rule, part, action, variant } = group[0];
+    const controls = group.filter((r) => r.gap === null);
+    const row = { rule, part, action, variant };
+    row.reminders = group.filter((r) => r.reminders > 0).length;
+    const failed = controls.find((r) => r.verdict === 'broken');
+    const unseen = controls.length === 0 || controls.some((r) => r.verdict !== 'kept' && r.verdict !== 'broken');
+    if (failed) {
+      rows.push({ ...row, verdict: 'broken (without a kill)', missing: failed.missing, gaps: 'not tested' });
+      continue;
+    }
+    if (unseen) { rows.push({ ...row, verdict: 'not tested', missing: controls[0]?.missing || 'no run without a kill' }); continue; }
+    const gaps = new Map();
+    for (const r of group.filter((x) => x.gap !== null)) {
+      if (!gaps.has(r.gap)) gaps.set(r.gap, { landed: 0, broken: [], required: r.required });
+      const gap = gaps.get(r.gap);
+      if (!r.landed) continue;
+      gap.landed += 1;
+      if (r.verdict === 'broken') gap.broken.push(r);
+    }
+    const landed = [...gaps.values()].reduce((sum, gap) => sum + gap.landed, 0);
+    const broken = [...gaps.entries()].filter(([, gap]) => gap.broken.length);
+    const short = [...gaps.entries()].filter(([, gap]) => gap.required && gap.landed < repeats).map(([at]) => at);
+    const optional = [...gaps.entries()].filter(([, gap]) => !gap.required && gap.landed < repeats).map(([at]) => at);
+    row.gapsTried = gaps.size;
+    row.killsLanded = landed;
+    if (optional.length) row.sometimesWritten = optional;
+    if (short.length) row.notReached = short;
+    if (broken.length) {
+      rows.push({
+        ...row,
+        verdict: 'broken',
+        missing: broken[0][1].broken[0].missing,
+        brokenGaps: broken.map(([at, gap]) => `${at} (${gap.broken.length} of ${gap.landed})`),
+      });
+    } else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: 'only run without a kill' });
+    else if (short.length) rows.push({ ...row, verdict: 'not tested', missing: `kill didn't land at: ${short.join(', ')}` });
+    else rows.push({ ...row, verdict: 'kept' });
+  }
+  return rows;
+}
