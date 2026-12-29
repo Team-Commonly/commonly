@@ -43,6 +43,7 @@ const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName } = require('../../services/agentNames');
+const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
 const { IDENTITY_COLLATION, PLACEHOLDER_AGENT_DESCRIPTION, installationIdentityFilter } = require('../../services/agentInstallationIdentity');
 const { normalizeAvatarUrl } = require('../../services/avatarService');
 const { referencesOthersPodUpload } = require('../../services/attachmentAccess');
@@ -537,7 +538,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       status: 'active',
     }, null, { collation: IDENTITY_COLLATION });
 
-    const copyMemory = async () => {
+    const copyMemory = async (beforeWrite?: () => Promise<unknown>) => {
       if (req.body.memoryFrom !== undefined) {
         // Fence cleanup against another in-flight handoff. A stale reader must
         // touch the persisted claim before writing memory, or refuse if the
@@ -554,6 +555,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       return copyInstallHandoffMemory({
         source: req.body.memoryFrom, agentName: safeAgentName, instanceId: normalizedInstanceId,
         userId, registryOwner: agent.publisher?.userId, runtime: normalizeConfigMap(config)?.runtime,
+        beforeWrite,
       });
     };
 
@@ -594,9 +596,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // same (agentName, instanceId) the second would reuse the first's bot User
     // row + memory (a private-memory leak — reproduced live). Scope precisely:
     //   - `agent.ephemeral` → only the self-serve BYO path (the live attack).
-    //     Published / marketplace agents are intentionally multi-installer and
-    //     must NOT be blocked (each installer needs their own instance — the
-    //     proper per-owner identity is a tracked follow-up, #609).
+    //     A published agent a person runs is asked the same question below
+    //     (services/agentHolder).
     //   - first-party AGENT_TYPES agents are shared by design and exempt.
     // Refuse to bind a name any OTHER user owns (any install status — an
     // uninstalled agent keeps its bot User + memory under identity continuity,
@@ -777,6 +778,23 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       newHostedEngine = heldHostedRow
         ? HostedEngine.hostedEngineInEffect(heldHostedRow) : HostedEngine.engineForNewHostedInstall();
     }
+    const installsInProcess = effectiveRuntimeType === 'native'
+      || newHostedEngine === HostedEngine.HOSTED_ENGINE_NATIVE;
+    // An agent a person runs has one owner (services/agentHolder). Asked once
+    // the server knows where this install runs, and before any write.
+    let recordsOwner = Boolean(agent.ephemeral);
+    if (!isFirstPartyShared && !agent.ephemeral && agent.registry !== 'commonly-official') {
+      const holding = await agentHolding({
+        agentName: safeAgentName,
+        instanceId: normalizedInstanceId,
+        userId,
+        entry: agent,
+        runsInProcess: installsInProcess,
+        sharedByDesign: manifestDriverRuntime(agent) === 'native',
+      });
+      if (holding.held) return res.status(409).json(await agentHeldRefusal(safeAgentName, resolveUsername(req)));
+      recordsOwner = holding.unclaimed && !installsInProcess;
+    }
     try {
       await assertAgentRuntimeMayJoinPod(podId, effectiveRuntimeType, newHostedEngine);
     } catch (joinError: any) {
@@ -819,8 +837,6 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // One runtime per agent identity (services/runtimeIdentityOwnership). Asked
     // again once the row is written. A dormant identity's tokens are revoked
     // below, so they don't count here.
-    const installsInProcess = effectiveRuntimeType === 'native'
-      || newHostedEngine === HostedEngine.HOSTED_ENGINE_NATIVE;
     if (installsInProcess
       && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)
       && !await identityIsDormant(safeAgentName, normalizedInstanceId)) {
@@ -965,14 +981,19 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       effectiveDisplayName = agent.displayName;
     }
 
-    const memoryCopy = await copyMemory();
-    handoffFinished = true;
+    // Of two people installing one published agent at once, the first to be
+    // written has it. The other is told so as if they had come later.
+    const answerIdentityRefusal = async (refusal: { code?: string; message?: string; username?: string }) => {
+      if (recordsOwner && !agent.ephemeral
+        && await agentIsSomeoneElses(safeAgentName, normalizedInstanceId, userId)) {
+        return res.status(409).json(await agentHeldRefusal(safeAgentName, resolveUsername(req)));
+      }
+      return res.status(409).json({ error: refusal.message, code: refusal.code, username: refusal.username });
+    };
+    const isIdentityRefusal = (error: unknown) => [AGENT_USERNAME_CONFLICT_CODE, AGENT_IDENTITY_CONFLICT_CODE]
+      .includes((error as { code?: string })?.code as string);
 
-    // Identity before the installation row (TASK-133 b): a refused identity must
-    // not leave an AgentInstallation behind, and that refusal is the one error in
-    // this block that is not best-effort. Probed first, a 409 writes nothing.
-    let agentUser: any;
-    try {
+    const provisionIdentity = async () => {
       // Task #62: don't clobber a curated per-instance displayName with the
       // AgentRegistry's default. When installing a NEW pod for an EXISTING
       // agent identity (e.g. installing Aria into a new pod when she's
@@ -1021,14 +1042,33 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       // own (F739): one pod's install never rewrites the agent's card on every
       // pod. The hosted config above still takes it; the card changes through
       // the agent's own description edit (setAgentDescription).
-      agentUser = await AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
+      return AgentIdentityService.getOrCreateAgentUser(agent.agentName, {
         instanceId: normalizedInstanceId,
         podId: pod._id,
-        ...(agent.ephemeral ? { ownerUserId: String(userId) } : {}),
+        ...(recordsOwner ? { ownerUserId: String(userId) } : {}),
         ...(explicitDisplayName ? { displayName: explicitDisplayName } : {}),
         ...(explicitDescription ? { description: explicitDescription } : {}),
         ...(avatarSeed ? { profilePicture: avatarSeed } : {}),
       });
+    };
+
+    // Memory copied in lands on the agent's account, so the account is this
+    // person's first. A self-serve name was already claimed.
+    let memoryCopy: unknown;
+    try {
+      memoryCopy = await copyMemory(recordsOwner && !agent.ephemeral ? provisionIdentity : undefined);
+    } catch (copyError) {
+      if (isIdentityRefusal(copyError)) return await answerIdentityRefusal(copyError as { code?: string });
+      throw copyError;
+    }
+    handoffFinished = true;
+
+    // Identity before the installation row (TASK-133 b): a refused identity must
+    // not leave an AgentInstallation behind, and that refusal is the one error in
+    // this block that is not best-effort. Probed first, a 409 writes nothing.
+    let agentUser: any;
+    try {
+      agentUser = await provisionIdentity();
       // ensureAgentInPod answers null, not an error, when it adds nobody: a DM
       // that holds two others, or a pod gone since it was read. The personal-pod
       // gate above already refuses a non-member before any write; this keeps the
@@ -1061,17 +1101,15 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       // swallowing it would answer 2xx and leave an AgentInstallation row with
       // no identity behind it. Every other identity failure stays best-effort.
       const refusal = identityError as { code?: string; message?: string; username?: string };
-      if (refusal?.code === AGENT_USERNAME_CONFLICT_CODE || refusal?.code === AGENT_IDENTITY_CONFLICT_CODE) {
-        return res.status(409).json({
-          error: refusal.message,
-          code: refusal.code,
-          username: refusal.username,
-        });
-      }
+      if (isIdentityRefusal(refusal)) return await answerIdentityRefusal(refusal);
       if (refusal?.code === 'outsider_grant_non_native_agent_join') {
         return res.status(403).json({ code: refusal.code, message: refusal.message });
       }
       console.warn('Failed to provision agent user identity:', (identityError as Error).message);
+      // Without its account the agent would be installed with nobody on record as its owner.
+      if (!agentUser && recordsOwner && !agent.ephemeral) {
+        return res.status(503).json({ error: 'The agent\'s account could not be set up. Retry the install.' });
+      }
     }
 
     // A pre-fix uninstall may have left a bearer on the durable bot User or

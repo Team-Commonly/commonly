@@ -24,10 +24,12 @@ class HandoffRefusal extends Error {
 }
 
 export async function copyInstallHandoffMemory({
-  source, agentName, instanceId, userId, registryOwner, runtime,
+  source, agentName, instanceId, userId, registryOwner, runtime, beforeWrite,
 }: {
   source: any; agentName: string; instanceId: string; userId: string;
   registryOwner: unknown; runtime: any;
+  /** Runs once the copy is allowed and before anything is written; a throw stops it. */
+  beforeWrite?: () => Promise<unknown>;
 }) {
   if (source === undefined) return undefined;
   if (runtime?.host !== 'byo' || !runtime?.adapter
@@ -76,6 +78,7 @@ export async function copyInstallHandoffMemory({
   if (priorContent || target?.content) {
     throw new HandoffRefusal(409, 'Local agent already has different memory; choose a new local name', 'memory_handoff_target_has_memory');
   }
+  await beforeWrite?.();
   const incoming = stampSectionsForWrite({ long_term: { content, visibility: 'private' } });
   const decorated = decorateSectionsWithProvenance(target?.sections, incoming, { via: 'memory-owner' });
   try {
