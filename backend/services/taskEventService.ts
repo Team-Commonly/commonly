@@ -4,6 +4,7 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
+import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
 /**
  * taskEventService
@@ -495,8 +496,25 @@ export async function notifyPodAgents(
         || (dependentHolders.some((holder) => seatHoldsClaim(install, holder)) && 'dependentClaimant')
       );
       if (dependentsOnly && !wakeReason) return null;
-      const unblocked: UnblockedRow[] = dependentRows
-        .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]))
+      let ready = dependentRows
+        .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]));
+      if (wakeReason) {
+        // An owner's own task goes to their agent in a wake of its own.
+        const addressed = OWNED_ROW_WAKE_REASONS.has(wakeReason);
+        try {
+          const rest = await wakeForOwnerChange(
+            { agentName: String(agentName), instanceId: String(instanceId), podId: normalizedPodId },
+            { changed: addressed ? task : null, actor, unblocked: ready },
+          );
+          const nothingElse = !rest.unblocked.length && (addressed ? !rest.changed : wakeReason.startsWith('dependent'));
+          if (nothingElse) return true;
+          ready = rest.unblocked;
+        } catch (err) {
+          // The ordinary wake below still tells the seat.
+          console.warn(`[task-event] owner's wake failed for ${agentName}:`, (err as Error).message);
+        }
+      }
+      const unblocked: UnblockedRow[] = ready
         .slice(0, MAX_UNBLOCKED_ROWS)
         .map((row) => ({
           taskId: String(row.taskId),
@@ -913,7 +931,7 @@ export async function notifyFoundWork(
 export async function notifyLeaseWarning(
   podId: unknown,
   holder: { agentName: string; instanceId: string; label: string },
-  task: { taskId?: string; title?: string },
+  task: { _id?: unknown; taskId?: string; title?: string },
   deferralsUsed: number,
   maxDeferrals: number,
   now: Date = new Date(),
@@ -941,6 +959,7 @@ export async function notifyLeaseWarning(
   ].join('\n');
 
   try {
+    if (await wakeForOwnerLease({ ...holder, podId: normalizedPodId }, task._id)) return { warned: true };
     // Fold rather than stack: three deferrals on one task must not become three
     // pending events. Keyed on the task, so a seat holding two lapsed rows is
     // warned once about each.
