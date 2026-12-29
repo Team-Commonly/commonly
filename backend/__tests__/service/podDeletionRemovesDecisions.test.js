@@ -25,7 +25,7 @@ const AttentionItem = require('../../models/AttentionItem');
 const { deletePodCascade } = require('../../services/podDeletionService');
 
 // 0041 (F765) adds the work snapshot columns the hand-back writes clear.
-const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql', '0051_owner_asks.sql']
+const MIGRATION = ['0029_hand_backs.sql', '0041_hand_back_work_snapshot.sql', '0052_owner_asks.sql']
   .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 const ownerId = new mongoose.Types.ObjectId();
 const makePod = (name) => Pod.create({ name, type: 'chat', createdBy: ownerId, members: [ownerId] });

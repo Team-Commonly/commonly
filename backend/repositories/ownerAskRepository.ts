@@ -1,5 +1,5 @@
 /**
- * The "ask it yourself" record store (0051_owner_asks.sql). Domain operations
+ * The "ask it yourself" record store (0052_owner_asks.sql). Domain operations
  * only, returning plain records; callers never see SQL. Without a pool (no
  * PG_HOST) there is no store: nothing is created and reads find nothing.
  */

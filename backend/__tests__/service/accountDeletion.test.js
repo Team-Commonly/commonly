@@ -94,7 +94,7 @@ describe('Self-serve account deletion', () => {
       // A person's turn usage rows go with their account.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0049_agent_turn_usage.sql'), 'utf8'));
       // A pod's asks go with it, and a person's with their account.
-      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0051_owner_asks.sql'), 'utf8'));
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0052_owner_asks.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);

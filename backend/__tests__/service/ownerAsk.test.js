@@ -201,7 +201,7 @@ beforeAll(async () => {
     top_level_answer BOOLEAN, owner_user_id VARCHAR(24), on_behalf_of_user_id VARCHAR(24),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
   )`);
-  await pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0051_owner_asks.sql'), 'utf8'));
+  await pool.query(fs.readFileSync(path.join(__dirname, '../../config/migrations/0052_owner_asks.sql'), 'utf8'));
   await Promise.all([Task.init(), AttentionItem.init()]);
   app = express();
   app.use(express.json());

@@ -67,7 +67,7 @@ describe('account deletion and the memory Commonly keeps for agents (F722)', () 
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
       // A pod's asks go with it, and a person's with their account.
-      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0051_owner_asks.sql'), 'utf8'));
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0052_owner_asks.sql'), 'utf8'));
     }
   });
   beforeEach(async () => {
