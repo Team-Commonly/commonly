@@ -17,6 +17,7 @@ A code is letters, digits, `-` and `_`, at most 32 characters, and is lower-case
 A visit is the **first** ref a browser ever arrives with, not a click.
 
 - A browser that first came with `?ref=x` and later with `?ref=email` counts once, for `x`, and its signup is attributed to `x`.
+- A browser that sends Do Not Track or Global Privacy Control is never counted, and a signup's ref is kept only where usage data is on ([signup-source.md](../development/signup-source.md)). So both numbers are floors, and signups miss more than visits do: anyone in the EU, the EEA or the UK.
 - A signed-in visitor counts as a visit, if it's their browser's first ref, but never as a signup.
 - Crawlers that run no JavaScript never count.
 

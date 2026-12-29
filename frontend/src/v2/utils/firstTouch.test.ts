@@ -1,4 +1,6 @@
-import { captureFirstTouchRef, cleanRef, readFirstTouchRef } from './firstTouch';
+import {
+  captureFirstTouchRef, cleanRef, readFirstTouchRef, readFirstTouchSource,
+} from './firstTouch';
 
 afterEach(() => {
   localStorage.clear();
@@ -35,6 +37,22 @@ describe('first-touch ref', () => {
     jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
     expect(captureFirstTouchRef('?ref=x')).toBeNull();
     expect(readFirstTouchRef()).toBeUndefined();
+  });
+
+  test('with Do Not Track or Global Privacy Control on, nothing is kept or sent, an earlier touch included', () => {
+    localStorage.setItem('commonly.signupSource.v1', JSON.stringify({ ref: 'x' }));
+    expect(readFirstTouchSource()).toMatchObject({ ref: 'x' });
+    for (const [name, value] of [['doNotTrack', '1'], ['globalPrivacyControl', true]] as const) {
+      localStorage.removeItem('commonly.firstTouchRef');
+      Object.defineProperty(navigator, name, { value, configurable: true });
+      expect(captureFirstTouchRef('?ref=x')).toBeNull();
+      expect(localStorage.getItem('commonly.firstTouchRef')).toBeNull();
+      localStorage.setItem('commonly.firstTouchRef', JSON.stringify({ ref: 'x' }));
+      expect(readFirstTouchRef()).toBeUndefined();
+      expect(readFirstTouchSource()).toBeUndefined();
+      delete (navigator as unknown as Record<string, unknown>)[name];
+    }
+    expect(readFirstTouchRef()).toBe('x');
   });
 
   test('the same rule as the backend: short, plain, lower-cased', () => {

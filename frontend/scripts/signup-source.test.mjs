@@ -7,14 +7,15 @@ import { renderStaticPage, buildPageDefinitions } from './generate-seo-pages.mjs
 const script = await readFile(new URL('../public/signup-source.js', import.meta.url), 'utf8');
 const key = 'commonly.signupSource.v1';
 
-function visit(storage, url, referrer = '') {
+function visit(storage, url, referrer = '', navigator = {}) {
   const location = new URL(url);
   vm.runInNewContext(script, {
     window: { location, localStorage: {
       getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
-    } }, document: { referrer }, URL, URLSearchParams, Date,
+      removeItem: (k) => storage.delete(k),
+    } }, navigator, document: { referrer }, URL, URLSearchParams, Date,
   });
-  return JSON.parse(storage.get(key));
+  return JSON.parse(storage.get(key) || 'null');
 }
 
 test('captures first public-page touch without query, fragment, or credentials', () => {
@@ -27,6 +28,16 @@ test('captures first public-page touch without query, fragment, or credentials',
   assert.ok(Number.isFinite(Date.parse(first.firstSeenAt)));
   assert.deepEqual(visit(storage, 'https://commonly.me/v2/register?ref=later'), first);
   assert.equal(JSON.stringify(first).includes('secret'), false);
+});
+
+test('Do Not Track or Global Privacy Control keeps nothing and drops an earlier touch', () => {
+  for (const signal of [{ doNotTrack: '1' }, { globalPrivacyControl: true }]) {
+    const storage = new Map([['commonly.firstTouchRef', '{"ref":"x"}'], ['token', 't']]);
+    visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/');
+    assert.equal(visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/', signal), null);
+    assert.deepEqual([...storage.keys()], ['token']);
+  }
+  assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', { doNotTrack: '0' }).ref, 'x');
 });
 
 test('never captures invite capabilities in landing or referrer paths', () => {

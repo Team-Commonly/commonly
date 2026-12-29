@@ -77,11 +77,24 @@ describe('needs-you email', () => {
     const unsubscribeToken = (await User.findById(user._id).select('+digestUnsubscribeToken')).digestUnsubscribeToken;
     expect(mockSendEmail.mock.calls.every(([mail]) => mail.textBody.includes(`/unsubscribe/needs-you/${unsubscribeToken}`))).toBe(true);
     const delivered = await NeedsYouEmail.findOne({ recipientUserId: user._id, status: 'sent' }).select('+clickToken');
-    const response = await request(app).get(`/api/email/needs-you/open/${delivered.clickToken}`);
+    const open = (headers) => request(app).get(`/api/email/needs-you/open/${delivered.clickToken}`).set(headers);
+    const clicked = async () => (await NeedsYouEmail.findById(delivered._id)).clickedAt;
+    // The link always works; the click is noted only where usage data is on.
+    for (const headers of [{ 'cf-ipcountry': 'US', dnt: '1' }, { 'cf-ipcountry': 'US', 'sec-gpc': '1' }, { 'cf-ipcountry': 'DE' }]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await open(headers)).status).toBe(302);
+      // eslint-disable-next-line no-await-in-loop
+      expect(await clicked()).toBeUndefined();
+    }
+    await User.updateOne({ _id: user._id }, { $set: { 'preferences.usageEvents': false } });
+    expect((await open({ 'cf-ipcountry': 'US' })).status).toBe(302);
+    expect(await clicked()).toBeUndefined();
+    await User.updateOne({ _id: user._id }, { $unset: { 'preferences.usageEvents': 1 } });
+    const response = await open({ 'cf-ipcountry': 'US' });
     expect(response.status).toBe(302);
     expect(response.headers.location).toBe(`https://commonly.me/v2/activity?item=${delivered.attentionItemId}`);
     const firstClick = (await NeedsYouEmail.findById(delivered._id)).clickedAt;
-    await request(app).get(`/api/email/needs-you/open/${delivered.clickToken}`);
+    await open({ 'cf-ipcountry': 'US' });
     expect((await NeedsYouEmail.findById(delivered._id)).clickedAt.getTime()).toBe(firstClick.getTime());
     const deliveredBody = JSON.stringify(mockSendEmail.mock.calls[0][0]);
     expect(deliveredBody).not.toContain('review this');

@@ -110,7 +110,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
       const claim = newClaim();
 
       const { id, found, first, second } = await sentAndClicked(claim);
-      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId });
+      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect([first, second]).toEqual([true, false]);
       const overflowClaim = newClaim(claim.recipientUserId);
       const overflowId = await claimNeedsYouEmail(overflowClaim);
@@ -169,7 +169,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
 
       const claim = newClaim();
       const run = await sentAndClicked(claim);
-      expect(run.found).toEqual({ _id: run.id, attentionItemId: claim.attentionItemId });
+      expect(run.found).toEqual({ _id: run.id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect([run.first, run.second]).toEqual([mongoRun.first, mongoRun.second]);
       expect(await claimNeedsYouEmail(claim)).toBeNull();
 
@@ -273,7 +273,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
       mockPg.current.rows.delete(String(id));
       mockPg.current.calls.length = 0;
       const found = await findNeedsYouClick(claim.clickToken);
-      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId });
+      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect(mockPg.current.calls).toEqual([]);
       expect(await findNeedsYouClick(fakeToken())).toBeNull();
     });

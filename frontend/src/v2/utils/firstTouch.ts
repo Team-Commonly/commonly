@@ -1,3 +1,5 @@
+import { browserSignal } from './usageEvents';
+
 /**
  * First-touch attribution: the ref code of the link that first brought this
  * browser to Commonly (?ref=x on any page). It is kept once, and signup sends it
@@ -7,12 +9,14 @@
  * Codes are short and plain: letters, digits, '-' and '_', at most 32, the same
  * rule as backend/utils/signupRef.ts. Storage can be missing (a private window,
  * blocked site data), so every read and write is guarded, and a missing value
- * just means "no ref".
+ * just means "no ref". With Do Not Track or Global Privacy Control on, nothing
+ * is kept, counted or sent.
  */
 const KEY = 'commonly.firstTouchRef';
 
 /** Captured by /signup-source.js on the first public page, including static guides. */
 export const readFirstTouchSource = (): Record<string, unknown> | undefined => {
+  if (browserSignal()) return undefined;
   try {
     const raw = window.localStorage.getItem('commonly.signupSource.v1');
     if (!raw || raw.length > 4096) return undefined;
@@ -35,7 +39,7 @@ export const cleanRef = (raw: unknown): string | null => {
 /** Keeps the first valid ?ref= this browser arrives with. Returns it only when this call kept it. */
 export const captureFirstTouchRef = (search: string): string | null => {
   const ref = cleanRef(new URLSearchParams(search).get('ref'));
-  if (!ref) return null;
+  if (!ref || browserSignal()) return null;
   try {
     if (window.localStorage.getItem(KEY)) return null;
     window.localStorage.setItem(KEY, JSON.stringify({ ref, at: new Date().toISOString() }));
@@ -47,6 +51,7 @@ export const captureFirstTouchRef = (search: string): string | null => {
 
 /** The kept first-touch ref, or undefined. */
 export const readFirstTouchRef = (): string | undefined => {
+  if (browserSignal()) return undefined;
   try {
     const stored = JSON.parse(window.localStorage.getItem(KEY) || 'null') as { ref?: unknown } | null;
     return cleanRef(stored?.ref) || undefined;

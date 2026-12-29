@@ -108,6 +108,7 @@ describe('Auth Controller Tests', () => {
         body: {
           username: 'refuser', email: 'ref@example.com', password: 'Password123!', signupRef: sent,
         },
+        headers: { 'cf-ipcountry': 'US' },
       }, res);
 
       expect(res.status).toHaveBeenCalledWith(201);

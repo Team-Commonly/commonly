@@ -17,6 +17,13 @@
     });
   }
   try {
+    // Do Not Track or Global Privacy Control: keep nothing, and drop what an
+    // earlier visit kept. Same check as browserSignal in v2/utils/usageEvents.ts.
+    if (navigator.doNotTrack === '1' || navigator.globalPrivacyControl || window.doNotTrack === '1') {
+      window.localStorage.removeItem(key);
+      window.localStorage.removeItem('commonly.firstTouchRef');
+      return;
+    }
     if (window.localStorage.getItem(key)) return;
     var source = { firstSeenAt: new Date().toISOString() };
     try {

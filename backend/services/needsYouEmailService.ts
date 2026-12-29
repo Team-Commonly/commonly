@@ -6,6 +6,8 @@ import {
   claimNeedsYouEmail, setNeedsYouEmailStatus, findNeedsYouClick, markNeedsYouClicked,
 } from '../repositories/needsYouEmailRepository';
 // eslint-disable-next-line global-require
+const { usageAllowed } = require('./usageEvents');
+// eslint-disable-next-line global-require
 const User = require('../models/User');
 // eslint-disable-next-line global-require
 const { sendEmail } = require('./emailService');
@@ -110,11 +112,19 @@ export const sendNeedsYouEmail = async (item: EmailItem): Promise<void> => {
 };
 
 // F519: `returnTag` is the link's ?em=; only a well-formed tag is handed on.
-export const recordNeedsYouClick = async (token: string, returnTag?: unknown): Promise<string | null> => {
+/**
+ * The page a "needs you" email's link opens. The click itself is usage data, so
+ * it is noted only where the recipient's usage setting and this browser's
+ * signal allow it. The link works either way.
+ */
+export const recordNeedsYouClick = async (
+  token: string, req: Parameters<typeof usageAllowed>[0], returnTag?: unknown,
+): Promise<string | null> => {
   if (!/^[a-f0-9]{48}$/.test(token)) return null;
   const row = await findNeedsYouClick(token);
   if (!row) return null;
-  await markNeedsYouClicked(row._id);
+  const recipient = await User.findById(row.recipientUserId).select('preferences').lean();
+  if (recipient && usageAllowed(req, recipient.preferences?.usageEvents)) await markNeedsYouClicked(row._id);
   const frontendUrl = primaryUrl(process.env.FRONTEND_URL, 'http://localhost:3000');
   const url = `${frontendUrl}/v2/activity?item=${encodeURIComponent(String(row.attentionItemId))}`;
   const tag = emailReturns.parseTag(returnTag);

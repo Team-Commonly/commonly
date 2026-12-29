@@ -43,7 +43,8 @@ export const screenPodId = (pathname: string): string | undefined => {
   return podId && /^[a-f0-9]{24}$/i.test(podId) ? podId : undefined;
 };
 
-const browserSignal = (): boolean => {
+// signup-source.js repeats this check; change both together.
+export const browserSignal = (): boolean => {
   if (typeof navigator === 'undefined') return true;
   const nav = navigator as Navigator & { globalPrivacyControl?: boolean };
   return nav.doNotTrack === '1' || Boolean(nav.globalPrivacyControl)

@@ -86,7 +86,7 @@ real('NeedsYouEmail on real PostgreSQL (ADR-034 step 2)', () => {
       const winner = await NeedsYouEmail.findById(sentId).select('+clickToken').lean();
       await setNeedsYouEmailStatus(sentId, { status: 'sent', sentAt: at(1) });
       const found = await findNeedsYouClick(winner.clickToken);
-      expect(found).toEqual({ _id: sentId, attentionItemId: sentItem });
+      expect(found).toEqual({ _id: sentId, attentionItemId: sentItem, recipientUserId: recipient });
       expect(await markNeedsYouClicked(sentId, at(2))).toBe(true);
       expect(await markNeedsYouClicked(sentId, at(3))).toBe(false);
 

@@ -9,7 +9,8 @@ browser-reported attribution, not verified identity or authorization facts.
 `frontend/public/signup-source.js` runs from the real `frontend/index.html`
 before React or redirects. Static public pages keep the script when the SEO
 generator removes the React bundle. The first stored touch wins even when it
-has no ref. Previously saved `commonly.firstTouchRef` codes remain usable for
+has no ref. A browser that sends Do Not Track or Global Privacy Control stores
+nothing, and loses what an earlier visit stored. Previously saved `commonly.firstTouchRef` codes remain usable for
 older browsers. The old `onboarding.signupRef` is retained for Growth's readers.
 
 Only a short ref code, an HTTP(S) referrer **origin**, an optional app-relative
@@ -28,6 +29,13 @@ New token-bearing routes must extend this rule or use a static route template.
 The whole browser payload is bounded at 4096. The server independently sanitizes
 the input before temporary OAuth storage and again before creating the account,
 including input from an older browser that still has an unsanitized saved touch.
+
+The server keeps a source only where usage data is on (`usageAllowed` in
+`services/usageEvents.ts`). A new person has made no choice yet, so their
+browser's signal and region decide: off with Do Not Track or Global Privacy
+Control, and off in the EU, the EEA, the UK or an unknown region. The auth
+method and `recordedAt` are kept either way. A missing source therefore doesn't
+mean a direct visit.
 
 Password registration sends the source in its JSON body. OAuth buttons with
 attribution use a form POST to `/api/auth/oauth/:provider/start`; the source
