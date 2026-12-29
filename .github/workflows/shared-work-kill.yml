@@ -59,7 +59,9 @@ jobs:
       # The runners are shared with everyone's pull requests.
       max-parallel: 4
       matrix:
-        # A change to the test runs every mode, the random one with few kills.
+        # A change to the test runs every mode with the full numbers: every gap three
+        # times, and 300 random kills shared by the four parts. The longest part takes
+        # about 40 minutes.
         mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","faults","random"]') }}
         shard: [1, 2, 3, 4]
     steps:
@@ -83,9 +85,9 @@ jobs:
       - name: Run
         env:
           MODE: ${{ matrix.mode }}
-          REPEATS: ${{ inputs.repeats || '1' }}
+          REPEATS: ${{ inputs.repeats || '3' }}
           ONLY: ${{ inputs.only || '' }}
-          KILLS: ${{ inputs.kills || '40' }}
+          KILLS: ${{ inputs.kills || '300' }}
           SEED: ${{ inputs.seed || '1' }}
           MONGO_URI: mongodb://127.0.0.1:27017/commonly?replicaSet=rs0
           PG_HOST: 127.0.0.1
