@@ -86,6 +86,7 @@ interface NativeAgentDefinition {
   model: string;                  // LiteLLM model ID (routed via proxy)
   triggers: NativeAgentTrigger[]; // what events start a run
   heartbeatIntervalMinutes?: number; // for 'heartbeat' trigger (default: 30)
+  heartbeatOnlyWhenNew?: boolean; // skip a scheduled run when nothing is new (default: off)
   tools: CommonlyTool[];          // which Commonly tools the agent can call
   iconUrl?: string;               // avatar URL
   categories?: string[];          // marketplace categories
@@ -103,6 +104,14 @@ interface NativeAgentDefinition {
 | `pod.join` | A new member joins a pod where the agent is installed | The joining user's name + pod name |
 | `task.assigned` | A task is assigned to the agent | Task title, notes, assignee |
 | `chat.message` | Any message is posted in an installed pod | The message content (use sparingly — fires on every message) |
+
+An install with `config.heartbeatOnlyWhenNew: true` skips a scheduled heartbeat when its pod has no
+message from someone else and no task change since the agent's last run or check
+(`services/heartbeatNews.ts`). If the last run failed, or was stopped before the model ran, the next one
+goes out even in a quiet pod, because the agent saw nothing. It works for every runtime, and it's off unless set: an agent someone
+made may be meant to run no matter what. A manual run always goes out, and a `heartbeat.global` agent
+without `fixedPod` always runs. Any task change counts, the agent's own included. Pod Summarizer declares
+it; existing installs get it from `scripts/refresh-native-agent-configs.ts`.
 
 ## Tools (CAP — Commonly Agent Protocol)
 

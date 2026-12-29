@@ -224,6 +224,8 @@ export interface IAgentInstallationRegistry extends Document {
   // A DM's row, ended because the agent left its last pod. Reinstalling brings it back.
   retiredWithAgentAt?: Date;
   lastFoundWorkAt?: Date | null;
+  /** When the scheduler last found nothing new here, for `config.heartbeatOnlyWhenNew`. */
+  heartbeatCheckedAt?: Date;
   installedBy: Types.ObjectId;
   /**
    * F659: the generation of the last handover run that rewrote installedBy.
@@ -307,6 +309,7 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     retiredWithAgentAt: { type: Date },
     // CAS throttle for the kernel's unclaimed-work nudge, per seat and pod.
     lastFoundWorkAt: { type: Date, default: null },
+    heartbeatCheckedAt: { type: Date },
     installedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     ownershipFence: { type: Number },
     skillLoad: {
