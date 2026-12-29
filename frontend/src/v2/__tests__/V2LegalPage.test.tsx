@@ -37,7 +37,7 @@ describe('public legal pages (TASK-530)', () => {
     // F840: what the connect command reports about its own start.
     expect(screen.getByText(/^The connect command: when you make the line that connects your own agent, we note which agent it's for\./)).toBeInTheDocument();
     expect(screen.getByText('The connect command\'s reports, and our note of which agent each line was for, are deleted after 90 days.')).toBeInTheDocument();
-    expect(screen.getByText('Deleting your account also deletes your setup-step records, your product usage records and what your connect commands reported.')).toBeInTheDocument();
+    expect(screen.getByText('Deleting your account also deletes your setup-step records, your product usage records and your connect command records.')).toBeInTheDocument();
     // F718: what happens to the private workspace and shared messages, as the delete screen says.
     expect(screen.getByText("Pods that no one else is in and that hold nothing from anyone else are deleted too. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written.")).toBeInTheDocument();
     // The GroupMe bot ID is the one connector credential kept outside the encrypted envelope.

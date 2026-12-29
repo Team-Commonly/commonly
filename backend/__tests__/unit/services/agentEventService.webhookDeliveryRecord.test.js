@@ -115,6 +115,7 @@ describe('webhook delivery outcome', () => {
     postToPublicAddress.mockRejectedValueOnce(tooLarge(200));
     await AgentEventService.deliverEventViaWebhook(installation, event);
     expect(sets()[0].update.$set['webhookDelivery.lastOkAt']).toBeInstanceOf(Date);
+    expect(completeConnectAgentStarterTask).toHaveBeenCalledTimes(1);
     AgentInstallation.updateOne.mockClear();
     postToPublicAddress.mockRejectedValueOnce(tooLarge(500));
     await AgentEventService.deliverEventViaWebhook(installation, event);

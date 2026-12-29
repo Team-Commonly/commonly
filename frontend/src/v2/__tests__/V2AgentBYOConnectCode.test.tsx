@@ -126,7 +126,6 @@ describe('BYO one-line connect', () => {
     ['node-too-old', /Node/],
     ['name-clash', /already runs an agent with this name/],
     ['server-unreachable', /couldn.t get an answer from Commonly/],
-    ['old-line', /that was an older line\. Copy the one above/],
   ])('a line that stopped with %s says so where the page waits', async (reason, copy) => {
     await withStop(reason);
     expect(screen.getByTestId('byo-listen-harness-missing')).toHaveTextContent(copy);
@@ -136,6 +135,7 @@ describe('BYO one-line connect', () => {
   test.each([
     ['code-refused', /no longer works/],
     ['first-call-failed', /first call to Commonly failed/],
+    ['old-line', /replaced by a newer one\. Run the newest line/],
   ])('a line that stopped with %s offers a new line, and says it once', async (reason, copy) => {
     await withStop(reason);
     expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(copy);
@@ -146,10 +146,10 @@ describe('BYO one-line connect', () => {
 
   const expired = () => ({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() - 1000).toISOString() });
 
-  test('once the line has run out, a failed first call no longer says to run it again', async () => {
-    await withStop('first-call-failed', expired());
+  test.each(['first-call-failed', 'server-unreachable'])('once the line has run out, %s no longer says to run it again', async (reason) => {
+    await withStop(reason, expired());
     expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(/ran out before/i);
-    expect(screen.getByTestId('byo-line-expired')).not.toHaveTextContent(/run the line again/i);
+    expect(document.body).not.toHaveTextContent(/run the line again/i);
   });
 
   test('asking for a new line after the agent connected shows it connected, and its key is not replaced', async () => {

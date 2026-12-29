@@ -459,6 +459,15 @@ const recordWebhookDelivery = async (
 ): Promise<void> => {
   if (!installation?._id) return;
   const urlHash = webhookUrlHash(webhookUrl);
+  // A pushed agent never listens. One given its URL after its key was first
+  // used is connected from its first answer, so its "Connect" card closes here.
+  if (outcome.ok && !(installation as { webhookDelivery?: { lastOkAt?: unknown } }).webhookDelivery?.lastOkAt) {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { completeConnectAgentStarterTask } = require('./starterTaskService');
+    void completeConnectAgentStarterTask({
+      podIds: [installation.podId], agentLabel: installation.displayName || installation.agentName,
+    });
+  }
   const fields: Record<string, unknown> = outcome.ok
     ? { lastAttemptAt: now, lastOkAt: now }
     : {
@@ -555,15 +564,6 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     // whether it can be reached is settled here.
     answered = true;
     await recordWebhookDelivery(installation, webhookUrl, { ok: true });
-    // A pushed agent never listens. One given its URL after its key was first
-    // used is connected from here, so the "Connect your first agent" card closes.
-    if (!(installation as { webhookDelivery?: { lastOkAt?: unknown } }).webhookDelivery?.lastOkAt) {
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      const { completeConnectAgentStarterTask } = require('./starterTaskService');
-      void completeConnectAgentStarterTask({
-        podIds: [installation.podId], agentLabel: installation.displayName || installation.agentName,
-      });
-    }
 
     let response: Record<string, unknown> = {};
     try { response = JSON.parse(res.text) as Record<string, unknown>; } catch (_) { /* no body is fine */ }

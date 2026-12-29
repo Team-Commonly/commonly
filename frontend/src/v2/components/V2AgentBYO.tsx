@@ -210,6 +210,8 @@ const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set([
 const NEW_LINE_COPY: Partial<Record<RunStopReason, string>> = {
   'code-refused': 'agentByo.listen.lineRefused',
   'first-call-failed': 'agentByo.listen.firstCallFailed',
+  // This page may be the stale one, so it offers a line too.
+  'old-line': 'agentByo.listen.oldLine',
 };
 // The stops whose copy names only the agent (each has a OneLine twin).
 const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
@@ -222,7 +224,6 @@ const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
 const LINE_STOP_COPY: Partial<Record<RunStopReason, string>> = {
   'name-clash': 'agentByo.listen.nameClash',
   'server-unreachable': 'agentByo.listen.serverUnreachable',
-  'old-line': 'agentByo.listen.oldLine',
 };
 const HOSTED_STATUS_POLL_MS = 4000;
 const HOSTED_STATUS_MAX_TICKS = 15;
@@ -2378,9 +2379,10 @@ const V2AgentBYO: React.FC = () => {
   // F840: this line's stop is one a new line fixes, so it shows beside that button.
   // Once the line has run out, running it again can't help, so that note wins.
   const newLineCopy = oneLine && harnessMissingReport && harnessMissingReport.key === issued
-    && !(connectCodeExpired && harnessMissingReport.reason === 'first-call-failed')
+    && !(connectCodeExpired && harnessMissingReport.reason !== 'code-refused')
     ? NEW_LINE_COPY[harnessMissingReport.reason] : undefined;
   const stoppedReport = harnessMissingReport?.key === issued && !NEW_LINE_COPY[harnessMissingReport.reason]
+    && !(connectCodeExpired && harnessMissingReport.reason === 'server-unreachable')
     ? harnessMissingReport : null;
   const lineCopy = (key: string) => (oneLine ? `${key}OneLine` : key);
   // Pasted into PowerShell, each line ends with a newline and runs, so without a
