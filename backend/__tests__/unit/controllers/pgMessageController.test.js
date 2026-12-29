@@ -296,7 +296,7 @@ describe('pgMessageController', () => {
       const res = await del('real-owner');
       expect(res.status).not.toHaveBeenCalledWith(401);
       expect(PGMessage.delete).toHaveBeenCalledWith('42');
-      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted', files: [] });
     });
 
     it('refuses a non-author when Mongo has no such pod, whatever the mirror says', async () => {

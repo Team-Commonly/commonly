@@ -34,6 +34,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const MongoMessage = require('../../models/Message');
 const PGMessage = require('../../models/pg/Message');
+const File = require('../../models/File');
+const { getObjectStore } = require('../../services/objectStore');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
@@ -168,6 +170,48 @@ describe('DELETE /api/messages/:id — agent delete-own-message (Mongo store)', 
     const res = await del(msg._id, builder.token);
     expect(res.status).toBe(403);
     expect(await exists(msg)).toBe(true);
+  });
+
+  describe('the file an agent posted with it', () => {
+    const withFile = async (builder) => {
+      const name = `agent-${new mongoose.Types.ObjectId()}.pdf`;
+      await getObjectStore().put(name, Buffer.from('pdf'), 'application/pdf');
+      await File.create({
+        fileName: name, originalName: 'plan.pdf', contentType: 'application/pdf', size: 3, uploadedBy: builder.user._id, podId: pod._id,
+      });
+      return { name, msg: await post(builder.user, `see [[upload:${name}|plan.pdf|3|pdf]]`) };
+    };
+    const stored = async (name) => [Boolean(await getObjectStore().get(name)), Boolean(await File.collection.findOne({ fileName: name }))];
+
+    test('goes with it', async () => {
+      const builder = await agent('builder', owner, [pod]);
+      const { name, msg } = await withFile(builder);
+      const res = await del(msg._id, builder.token);
+      expect(res.body.files).toEqual([{ name: 'plan.pdf', outcome: 'deleted' }]);
+      expect(await stored(name)).toEqual([false, false]);
+    });
+
+    test.each([
+      ['another message', (name) => post(owner, `again: /api/uploads/${name}`)],
+      ['a card', (name) => MongoMessage.create({
+        podId: pod._id, userId: owner._id, content: 'card', messageType: 'card', payload: { kind: 'ui', url: `/api/uploads/${name}` },
+      })],
+    ])('stays when %s uses it too', async (_what, use) => {
+      const builder = await agent('builder', owner, [pod]);
+      const { name, msg } = await withFile(builder);
+      await use(name);
+      const res = await del(msg._id, builder.token);
+      expect(res.body.files).toEqual([{ name: 'plan.pdf', outcome: 'used' }]);
+      expect(await stored(name)).toEqual([true, true]);
+    });
+
+    test('stays when the pod creator deletes the message', async () => {
+      const builder = await agent('builder', owner, [pod]);
+      const { name, msg } = await withFile(builder);
+      const res = await del(msg._id, generateTestToken(owner._id));
+      expect(res.body).toEqual({ msg: 'Message deleted', files: [] });
+      expect(await stored(name)).toEqual([true, true]);
+    });
   });
 
   describe('human paths are unchanged', () => {

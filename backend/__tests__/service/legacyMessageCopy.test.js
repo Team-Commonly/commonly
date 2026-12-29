@@ -209,7 +209,7 @@ d('TASK-503: copy a legacy Mongo message into PostgreSQL', () => {
     const controller = require('../../controllers/messageController');
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     await controller.deleteMessage({ params: { id: idKind === 'mongo' ? String(doc._id) : pgId }, userId: USER }, res);
-    expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted' });
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Message deleted', files: [] });
     expect(await MongoMessage.findById(doc._id).lean()).toBeNull();
     expect(await pgRowsFor(doc._id)).toHaveLength(0);
     expect(await pgRowsFor(doc._id)).toHaveLength(0);

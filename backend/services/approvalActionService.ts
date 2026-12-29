@@ -1732,8 +1732,8 @@ export const takeBackDeletedRequests = async (
   const ids = messageIds.filter(Boolean).map(String);
   if (!ids.length || !Types.ObjectId.isValid(String(podId))) return [];
   const rows = await ApprovalAction.find({
-    podId, actionType: 'run_request', 'heldEvent.payload.messageId': { $in: ids },
-  });
+    podId: String(podId), actionType: 'run_request', 'heldEvent.payload.messageId': { $in: ids },
+  }) as IApprovalAction[];
   // eslint-disable-next-line global-require
   const { resolve: resolveAttention } = require('./attentionItemService');
   const ended: IApprovalAction[] = [];
