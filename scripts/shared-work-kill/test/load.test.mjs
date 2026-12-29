@@ -14,13 +14,14 @@ import { standIn } from './stand-in.mjs';
 pace.factor = 0.02;
 const later = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const claimOnly = actions.filter((a) => a.name === 'claim a task');
-const random = async (options, how = {}) => {
+const random = async (options, how = {}, cases = claimOnly) => {
   const stack = await standIn({ killable: true, ...options });
-  try { return randomReport(await new Runner({ stack, waitMs: 1500, say() {} }).random(claimOnly, { wanted: 3, seed: 1, ...how })); } finally { stack.stop(); }
+  try { return randomReport(await new Runner({ stack, waitMs: 1500, say() {} }).random(cases, { wanted: 3, seed: 1, ...how })); } finally { stack.stop(); }
 };
 
 test('the load keeps 8 going, does every kind of work, and is refused nothing', async () => {
-  const stack = await standIn();
+  // Nothing is taken back here: on a slow machine a late close would be refused.
+  const stack = await standIn({ comesBackMs: 60_000 });
   try {
     const load = new Load({ servers: stack.servers });
     await load.prepare(stack.web.base);
@@ -59,12 +60,26 @@ test('a server that is down gives its share to the other one, and gets it back',
 test('a kill counts only with 3 load requests open', async () => {
   const enough = await random({ load: 3 });
   assert.equal(enough.faulty, null);
-  assert.ok(enough.random.landed >= 3 && enough.random.open.every((n) => n === 3));
+  assert.ok(enough.random.saved >= 3 && enough.random.open.every((n) => n === 3));
   const few = await random({ load: 2 });
   assert.equal(few.random.landed, 0);
   assert.ok(few.random.tooQuiet > 0);
   assert.match(few.faulty, /fewer than 3/);
   assert.ok(few.rows.every((r) => r.verdict === 'not tested'));
+});
+
+test('random goes on until enough kills came after something was saved, and says so if they never do', async () => {
+  // The killed request of every second case leaves nothing behind.
+  const nothingAt = (every) => {
+    let n = 0;
+    return claimOnly.map((a) => ({ ...a, after: async (base, w, c, run) => { if (run.gap) n += 1; return run.gap && n % every === 0 ? null : a.after(base, w, c, run); } }));
+  };
+  const some = await random({}, {}, nothingAt(2));
+  assert.equal(some.faulty, null);
+  assert.ok(some.random.saved >= 3 && some.random.landed > some.random.saved);
+  const none = await random({}, {}, nothingAt(1));
+  assert.deepEqual([none.random.saved, none.random.landed > 0], [0, true]);
+  assert.match(none.faulty, /only 0 of 3 kills came after something was saved/);
 });
 
 test('a load that is switched off is caught, and one that runs is not mistaken for it', async () => {
@@ -80,13 +95,13 @@ test('what only the load breaks is the test\'s own fault', () => {
   const calm = [r('x', 'kept'), r('y', 'broken'), r('z', 'kept')];
   const spoiled = brokenByLoad(calm, [r('x', 'broken'), r('y', 'broken'), r('z', 'kept'), r('z', 'broken', 'random')]);
   assert.deepEqual(spoiled, ['x / p / a / v']);
-  const done = { results: [], wanted: 0, landed: 0, sent: 0, tooQuiet: 0, traffic: { idle: 0 } };
+  const done = { results: [], wanted: 0, landed: 0, saved: 0, sent: 0, tooQuiet: 0, traffic: { idle: 0 } };
   assert.match(randomReport({ ...done, spoiled }).faulty, /load itself broke: x/);
   assert.equal(randomReport({ ...done, spoiled: [] }).faulty, null);
 });
 
 test('the report shows how many were open: lowest, middle, highest', () => {
-  const part = (open, n) => ({ mode: 'random', rows: [], random: { seed: 1, sent: 9, landed: 3, losses: {}, open, tooQuiet: 2, slowestMs: 4000 * n, traffic: { sent: 100, refused: { 429: n } } } });
+  const part = (open, n) => ({ mode: 'random', rows: [], random: { seed: 1, sent: 9, open, tooQuiet: 2, slowestMs: 4000 * n, traffic: { sent: 100, refused: { 429: n } } } });
   const table = toMarkdown(merge([part([4, 3, 4], 1), part([8, 5], 2)], 2));
   assert.match(table, /lowest 3, middle 4, highest 8\. 4 more kills/);
   assert.match(table, /sent 200 requests; the server refused 3 with 429\. .*took 8 s/);

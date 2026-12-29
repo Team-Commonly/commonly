@@ -1,4 +1,6 @@
 // The report as a short table.
+import { killsOf } from './judge.mjs';
+
 const cell = (text) => String(text ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 
 /** Shards run different cases, kills or faults, so their results only need putting together. */
@@ -14,7 +16,8 @@ export function merge(reports, expected) {
     faulty: problems.join('\n\n') || null,
     partly: problems.length > 0 && good.length > 0,
     rows: randoms.length ? joinRandom(good.flatMap((r) => r.rows)) : good.flatMap((r) => r.rows),
-    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), landed: sum('landed'), losses: addLosses(randoms.map((r) => r.losses)), ...addTraffic(randoms) } } : {}),
+    ...(randoms.length ? { random: { seed: randoms.map((r) => r.seed).join(', '), sent: sum('sent'), ...addTraffic(randoms) } } : {}),
+    kills: addKills(good.map((r) => killsOf(r.results || []))),
     // A missed fault is listed too: it's what the reader needs to see.
     ...(reports.some((r) => r.faults) ? { faults: reports.flatMap((r) => r.faults || []) } : {}),
   };
@@ -42,14 +45,28 @@ function loadLine({ open = [], tooQuiet = 0, slowestMs = 0, traffic = {} }) {
   ].join(' ');
 }
 
-function addLosses(parts) {
+/** The kills of all parts, per action. */
+function addKills(parts) {
   const all = {};
-  for (const [action, { lost, landed }] of parts.flatMap((part) => Object.entries(part || {}))) {
-    all[action] ||= { lost: 0, landed: 0 };
-    all[action].lost += lost;
-    all[action].landed += landed;
+  for (const [action, one] of parts.flatMap((part) => Object.entries(part))) {
+    all[action] ||= { landed: 0, saved: 0, lost: 0 };
+    for (const key of Object.keys(all[action])) all[action][key] += one[key];
   }
   return all;
+}
+
+const lostOf = ({ saved, lost }) => (saved ? `${lost} (${Math.round((100 * lost) / saved)}%)` : '0');
+
+function killLines(kills) {
+  const actions = Object.entries(kills).sort(([a], [b]) => a.localeCompare(b));
+  if (!actions.length) return [];
+  const total = Object.values(addKills(actions.map(([, one]) => ({ all: one }))))[0];
+  return [
+    `**${total.landed} kills landed. ${total.saved} of them came after something was saved, and ${lostOf(total)} of those lost something.**`,
+    'A kill before anything was saved has nothing to lose, so the rate leaves it out. Each kill counts once. Rules that are broken without a kill too are left out.', '',
+    '| action | kills landed | after something was saved | lost something |', '|---|---|---|---|',
+    ...actions.map(([action, one]) => `| ${cell(action)} | ${one.landed} | ${one.saved} | ${lostOf(one)} |`), '',
+  ];
 }
 
 /** The report for each expected mode. One that sent nothing is said to have no result. */
@@ -86,13 +103,8 @@ export function toMarkdown(report) {
     for (const f of report.faults) lines.push(`| ${[f.what, f.where, f.rule, f.caught ? `**yes** (${f.seenIn} results)` : '**NO**', f.problems.join('. ')].map(cell).join(' | ')} |`);
     return `${lines.join('\n')}\n`;
   }
-  if (report.random) {
-    const actions = Object.entries(report.random.losses || {}).sort(([a], [b]) => a.localeCompare(b));
-    const total = (key) => actions.reduce((n, [, one]) => n + one[key], 0);
-    lines.push(`**${total('lost')} of ${total('landed')} landed kills lost something.** Each kill counts once. Rules that are broken without a kill too are left out.`, '');
-    if (actions.length) lines.push('| action | kills that lost something | landed kills |', '|---|---|---|', ...actions.map(([action, one]) => `| ${cell(action)} | ${one.lost} | ${one.landed} |`), '');
-  }
-  if (report.random) lines.push(`${report.random.landed} random kills landed between a request's first and last write, of ${report.random.sent} sent. Seeds: ${report.random.seed}.`, '', loadLine(report.random), '');
+  lines.push(...killLines(report.kills || killsOf(report.results || [])));
+  if (report.random) lines.push(`${report.random.sent} random kills were sent. Only those that land between a request's first and last write, under load, are counted above. Seeds: ${report.random.seed}.`, '', loadLine(report.random), '');
   const count = (start) => report.rows.filter((r) => r.verdict.startsWith(start)).length;
   lines.push(`${count('kept')} kept, ${count('broken')} broken, ${count('not tested')} not tested. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
   lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | reminders |', '|---|---|---|---|---|---|---|---|');

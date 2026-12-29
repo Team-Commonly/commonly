@@ -92,9 +92,9 @@ export function randomReport({ results, ...done }) {
   const faulty = [
     idle && `the load didn't run in ${done.traffic.idle} actions`,
     done.spoiled.length && `the load itself broke: ${done.spoiled.join('; ')}`,
-    done.landed < done.wanted && `only ${done.landed} of ${done.wanted} kills counted, of ${done.sent} sent; ${done.tooQuiet} had fewer than ${LOAD_NEEDED} load requests open`,
+    done.saved < done.wanted && `only ${done.saved} of ${done.wanted} kills came after something was saved: ${done.sent} sent, ${done.landed} landed, ${done.tooQuiet} had fewer than ${LOAD_NEEDED} load requests open`,
   ].filter(Boolean).join('. ') || null;
-  return { rows, random: { ...done, losses: lossesOf(results) }, faulty };
+  return { rows, random: done, faulty };
 }
 
 /** Whose event the kill came right after, if that write names an agent: "b2", or "b1, the assigned agent". */
@@ -106,23 +106,26 @@ export function cutAfterEventOf(lines, nameOf) {
 }
 
 /**
- * How many landed kills lost something, in all and per action. A kill counts once,
- * however many rules it broke. What is broken without a kill too is not its doing.
+ * Per action: kills that landed, those of them after something was saved, and
+ * those of these that lost something. A kill before anything was saved has
+ * nothing to lose. A kill counts once, however many rules it broke, and what is
+ * broken without a kill too is not its doing.
  */
-export function lossesOf(results) {
+export function killsOf(results) {
   const keyOf = (r) => [r.action, r.variant, r.rule, r.part].join('/');
   const always = new Set(results.filter((r) => r.gap === null && r.verdict === 'broken').map(keyOf));
   const kills = new Map();
   for (const r of results.filter((x) => x.gap !== null && x.landed)) {
-    const kill = kills.get(r.run) || { action: r.action, lost: false };
-    if (r.verdict === 'broken' && !always.has(keyOf(r))) kill.lost = true;
+    const kill = kills.get(r.run) || { action: r.action, saved: Boolean(r.saved), lost: false };
+    if (kill.saved && r.verdict === 'broken' && !always.has(keyOf(r))) kill.lost = true;
     kills.set(r.run, kill);
   }
   const byAction = {};
-  for (const { action, lost } of kills.values()) {
-    byAction[action] ||= { lost: 0, landed: 0 };
-    byAction[action].landed += 1;
-    if (lost) byAction[action].lost += 1;
+  for (const { action, saved, lost } of kills.values()) {
+    const one = byAction[action] ||= { landed: 0, saved: 0, lost: 0 };
+    one.landed += 1;
+    if (saved) one.saved += 1;
+    if (lost) one.lost += 1;
   }
   return byAction;
 }

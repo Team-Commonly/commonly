@@ -55,8 +55,8 @@ test('random kills go on until enough have landed, the same for the same seed', 
   for (let i = 0; i < 2; i += 1) {
     const stack = await standIn({ killable: true });
     try {
-      const { results, sent, landed } = await new Runner({ stack, waitMs: 400, say() {} }).random(cases, { wanted: 5, seed: 7 });
-      assert.ok(landed >= 5);
+      const { results, sent, landed, saved } = await new Runner({ stack, waitMs: 400, say() {} }).random(cases, { wanted: 5, seed: 7 });
+      assert.ok(saved >= 5);
       assert.ok(sent > landed);
       const kills = results.filter((r) => r.gap);
       assert.ok(kills.every((r) => r.gap === 'random' && /^done:[12]\+[0-5]$/.test(r.at)));

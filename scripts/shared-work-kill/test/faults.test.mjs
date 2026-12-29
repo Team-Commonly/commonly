@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { lossesOf } from '../lib/judge.mjs';
+import { killsOf } from '../lib/judge.mjs';
 import { faults, judgeFault, judgeNoKill } from '../lib/faults.mjs';
 import { allModes, merge, toMarkdown } from '../lib/report.mjs';
 
@@ -74,25 +74,29 @@ test('kills that never fire may prove nothing', () => {
 test('a missed fault is listed, and random parts add up', () => {
   const missed = { mode: 'faults', shard: '1/1', faulty: 'missed', rows: [], faults: [{ what: 'f', caught: false, problems: ['p'] }] };
   assert.match(toMarkdown(merge([missed], 1)), /\| f \|.*\*\*NO\*\*/);
-  const part = (seed, verdict, kills, broken) => ({ mode: 'random', rows: [{ ...row('r', verdict), killsLanded: kills, reminders: 0, brokenGaps: broken }], random: { seed, sent: 5, landed: kills } });
+  const part = (seed, verdict, kills, broken) => ({ mode: 'random', rows: [{ ...row('r', verdict), killsLanded: kills, reminders: 0, brokenGaps: broken }], random: { seed, sent: 5 } });
   const all = merge([part(1, 'kept', 3), part(2, 'broken', 4, ['random (1 of 4)'])], 2);
-  assert.deepEqual([all.rows.length, all.rows[0].verdict, all.rows[0].killsLanded, all.random.landed, all.random.sent], [1, 'broken', 7, 7, 10]);
+  assert.deepEqual([all.rows.length, all.rows[0].verdict, all.rows[0].killsLanded, all.random.sent], [1, 'broken', 7, 10]);
 });
 
-test('a kill counts once however many rules it broke, and not for what is always broken', () => {
-  const r = (run, rule, verdict, extra = {}) => ({ run, action: 'a', variant: 'v', part: 'p', rule, gap: 'random', landed: true, verdict, ...extra });
+test('a kill counts once however many rules it broke, not for what is always broken, and not before anything was saved', () => {
+  const r = (run, rule, verdict, extra = {}) => ({ run, action: 'a', variant: 'v', part: 'p', rule, gap: 'random', landed: true, saved: true, verdict, ...extra });
   const results = [
     r(1, 'x', 'kept', { gap: null, landed: false }), r(1, 'always', 'broken', { gap: null, landed: false }),
     r(2, 'x', 'broken'), r(2, 'y', 'broken'), r(2, 'always', 'broken'),
     r(3, 'x', 'kept'), r(3, 'always', 'broken'),
     r(4, 'x', null, { landed: false }),
     r(5, 'x', 'broken', { action: 'b' }),
+    // Killed before anything was saved: nothing is owed, so it says nothing about losses.
+    r(6, 'x', 'kept', { saved: false }), r(7, 'x', 'kept', { saved: false, action: 'c' }),
   ];
-  assert.deepEqual(lossesOf(results), { a: { lost: 1, landed: 2 }, b: { lost: 1, landed: 1 } });
-  const part = { mode: 'random', shard: '1/2', rows: [], random: { seed: 1, sent: 4, landed: 3, losses: lossesOf(results) } };
-  const table = toMarkdown(merge([part, part], 2));
-  assert.match(table, /\*\*4 of 6 landed kills lost something/);
-  assert.match(table, /\| a \| 2 \| 4 \|/);
+  assert.deepEqual(killsOf(results), { a: { landed: 3, saved: 2, lost: 1 }, b: { landed: 1, saved: 1, lost: 1 }, c: { landed: 1, saved: 0, lost: 0 } });
+  for (const part of [{ mode: 'random', random: { seed: 1, sent: 4 } }, { mode: 'gaps' }]) {
+    const table = toMarkdown(merge([part, part].map((p) => ({ ...p, shard: '1/2', rows: [], results })), 2));
+    assert.match(table, /\*\*10 kills landed\. 6 of them came after something was saved, and 4 \(67%\) of those lost something/);
+    assert.match(table, /\| a \| 6 \| 4 \| 2 \(50%\) \|/);
+    assert.match(table, /\| c \| 2 \| 0 \| 0 \|/);
+  }
 });
 test('a mode that sent no report is said to have no result', () => {
   const table = allModes([{ mode: 'gaps', shard: '1/1', rows: [] }], 1, ['gaps', 'random']);

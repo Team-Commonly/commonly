@@ -9,6 +9,8 @@ import {
 
 const BATCH = 24;
 const TRIES = 2;
+// Random kills sent at most, for each one that is wanted. About 6 in 10 come after something was saved.
+const MOST_SENT = 6;
 
 async function inPool(items, size, work) {
   const results = new Array(items.length);
@@ -211,7 +213,7 @@ export class Runner {
 
   /**
    * Kills at random moments of random cases, under load, until `wanted` of them
-   * have landed between two writes. The runs without a kill are done without
+   * have landed after something was saved. The runs without a kill are done without
    * the load first, then with it: it may not break anything by itself.
    */
   async random(actions, { wanted, seed, loadOff = false }) {
@@ -233,11 +235,12 @@ export class Runner {
       if (writes > 1 && worthKilling(pair.flatMap((run) => run.found))) usable.push({ action, variant, writes, owes: owesOf(pair[0].found) });
     }
     let landed = 0;
+    let saved = 0;
     let sent = 0;
     let tooQuiet = 0;
     const open = [];
-    while (usable.length && landed < wanted && sent < wanted * 4) {
-      const plans = Array.from({ length: Math.min(BATCH, Math.ceil((wanted - landed) * 1.5)) }, () => {
+    while (usable.length && saved < wanted && sent < wanted * MOST_SENT) {
+      const plans = Array.from({ length: Math.min(BATCH, Math.ceil((wanted - saved) * 1.7)) }, () => {
         const { writes, ...one } = pick(usable);
         const gap = `done:${1 + Math.floor(next() * (writes - 1))}+${Math.floor(next() * 6)}`;
         return { ...one, gap, label: 'random', required: true, between: writes, server: pick([jobs, web]) };
@@ -245,12 +248,13 @@ export class Runner {
       const found = await this.batch(plans, load);
       sent += plans.length;
       landed += plans.filter((run) => run.landed).length;
+      saved += plans.filter((run) => run.landed && run.found.some((f) => f.saved)).length;
       tooQuiet += plans.filter((run) => run.tooQuiet).length;
       open.push(...plans.filter((run) => run.landed).map((run) => run.load));
       results.push(...found);
     }
     return {
-      results, seed, wanted, sent, landed, tooQuiet, open, spoiled, slowestMs: this.slowestMs, traffic: { sent: load.sent, refused: load.refused, idle: load.idle },
+      results, seed, wanted, sent, landed, saved, tooQuiet, open, spoiled, slowestMs: this.slowestMs, traffic: { sent: load.sent, refused: load.refused, idle: load.idle },
     };
   }
 }
