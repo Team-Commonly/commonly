@@ -56,6 +56,8 @@ import { askerStartCommandCue } from './askerStartCommandCue';
 import { asksThisAgent, carriesOtherAuthors } from './mentionCoalesce';
 import { answerRootOfWake, threadOfMessage, NON_ANSWER_KINDS } from './agentAnswerService';
 import { isPersonalPodType } from './podTypePolicyService';
+import { heardItFirst, singleAnswerWake } from './unnamedMessage';
+import type { UnansweredReason } from './askFallbackService';
 import { agentComputerBroker, agentComputerEnabled } from './agentComputerBroker';
 import { parseAssignee, toSingleLineTitle } from '../utils/taskFieldNormalization';
 import { canonicalAssignee } from './taskAssigneeService';
@@ -2789,6 +2791,36 @@ export async function runAgent(
     installation.displayName || agentName,
   );
 
+  // The message this turn claimed, held until emitStop or passOn lets it go.
+  let claimHeld = false;
+
+  // F842: this agent heard an unnamed message before anyone else, so its silence
+  // or its failure would be the whole pod's. True when another agent has the
+  // message now; its answer says why, so no line is posted here.
+  const passOn = async (reason: UnansweredReason): Promise<boolean> => {
+    if (!heardItFirst(trigger.payload)) return false;
+    const held = claimHeld;
+    claimHeld = false;
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { passUnnamedOn } = require('./messageClaimHandoffService') as {
+        passUnnamedOn: (options: Record<string, unknown>) => Promise<boolean>;
+      };
+      return await passUnnamedOn({
+        messageId: String((trigger.payload as { messageId?: unknown }).messageId || ''),
+        podId,
+        agentName,
+        instanceId,
+        label: displayName,
+        reason,
+        claimHeld: held,
+      });
+    } catch (err) {
+      console.warn('[native-runtime] unnamed message not passed on:', (err as Error).message);
+      return false;
+    }
+  };
+
   // F234: a turn stopped before it ran still owes a waiting person a word.
   // Kernel wakes arrive as chat.mention too, and nobody is waiting on those; the
   // sweep would repeat the line all day. An agent's @ gets nothing, as it did
@@ -2839,7 +2871,7 @@ export async function runAgent(
     if (hostedNativeDecline(triggerType, hostedTurnsPerDay)) {
       // An event type hosted agents never take gets no line: it isn't an ask
       // this agent could answer later. Only the switched-off case is a stop.
-      if (HOSTED_NATIVE_EVENT_TYPES.has(triggerType)) {
+      if (HOSTED_NATIVE_EVENT_TYPES.has(triggerType) && !await passOn('failed')) {
         await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
       }
       // Acked by the caller, with no AgentRun: nothing ran.
@@ -3060,7 +3092,9 @@ export async function runAgent(
       };
       spentToday = await agentSpendForDay(spendScope);
     } catch (err) {
-      await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      if (!await passOn('failed')) {
+        await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      }
       return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
     }
     if (spentToday >= spendCap) {
@@ -3070,6 +3104,7 @@ export async function runAgent(
         + `in pod ${podId} — declining until UTC midnight`,
       );
       await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+      await passOn('spend-cap');
       await tellOwnerOfSpendCap(hitAt);
       return failedResult('', 'spend_cap', `daily spend cap ($${spendCap}) reached`);
     }
@@ -3091,7 +3126,6 @@ export async function runAgent(
   const claimMessageId = CLAIMABLE_RAW_TYPES.has(String(trigger.type))
     ? String((trigger.payload as { messageId?: unknown } | null)?.messageId || '')
     : '';
-  let claimHeld = false;
   // Set when this turn lost the claim but was directly addressed and the
   // holder was addressed too: the wrapper's peer-aware notice.
   let peerClaimFrame = '';
@@ -3104,7 +3138,7 @@ export async function runAgent(
       });
       if (claim?.claimed) {
         claimHeld = true;
-      } else if (claim && !wasDirectlyAddressed(trigger)) {
+      } else if (claim && (!wasDirectlyAddressed(trigger) || singleAnswerWake(trigger.payload))) {
         console.log(
           `[native-runtime] ${agentName}:${instanceId} stood down — message ${claimMessageId} `
           + `claimed by ${claim.claimedBy || 'another agent'}`,
@@ -4389,6 +4423,7 @@ export async function runAgent(
     if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
     // Beside the partial answer: in the thread the turn answered in.
     await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true, threadRootId: dispatchCtx.answeringThreadRootId ?? null });
+    if (!postedViaTool && !finalMessage) await passOn('spend-cap');
     await tellOwnerOfSpendCap(spendCapHitAt || new Date());
   }
   // A count that failed after part of the answer went out: say it stopped
@@ -4403,14 +4438,51 @@ export async function runAgent(
   // on native turns; a hosted run past its budget says so (F479); other hosted
   // failures keep the fixed line. A turn that declined (NO_REPLY, a silent
   // group-pod turn) ended succeeded and never reaches this. The per-user spend ceiling still counts the run.
-  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage
-    && run.errorKind !== 'spend_cap') {
+  const failedUnanswered = run.status === 'failed' && !postedViaTool && !finalMessage && run.errorKind !== 'spend_cap';
+  // F842: a person wrote to the pod and this agent took the message, so the ones
+  // that stood down on its claim won't answer it. One line per pod in ten
+  // minutes: this agent hears every message, and people may be talking to each other.
+  const heardAPerson = !personAsked && claimHeld && trigger.type === 'message.posted'
+    && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true;
+  const passedOn = failedUnanswered && await passOn('failed');
+  if (failedUnanswered && heardAPerson && !passedOn) {
+    const saidKey = [agentName, instanceId, podId, 'ambient-failed'].join(':');
+    if (!stopLineAlreadySaid(saidKey)) {
+      const line = kernelLine(NATIVE_RUN_FAILED_LINE);
+      try {
+        const AgentMessageService = require('./agentMessageService');
+        await AgentMessageService.postMessage({
+          agentName,
+          instanceId,
+          podId,
+          content: line.content,
+          ...(line.payload ? { payload: line.payload } : {}),
+          messageType: 'text',
+          displayName,
+          installationConfig: cfg,
+          metadata: { source: 'native-runtime', runFailed: true },
+          authorKind: 'kernel',
+          failureNotice: true,
+          personWaiting: true,
+          kind: 'error',
+          noOutboundRelay: Boolean(dispatchCtx.webTainted || dispatchCtx.brokerCallSeen),
+          threadRootId: dispatchCtx.answeringThreadRootId ?? null,
+          runId,
+          runPodId: String(podId),
+        });
+      } catch (postErr) {
+        stopLinesSaid.delete(saidKey);
+        console.warn('[native-runtime] failed-run line not posted:', (postErr as Error).message);
+      }
+    }
+  }
+  if ((hostedNative || modelFailureReason || personAsked) && failedUnanswered) {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
     // tainted turn can't post it in a bridged pod. Every other line is our own
     // fixed text, and noOutboundRelay keeps it in Commonly (F56).
     const providerLine = !hostedNative && Boolean(modelFailureReason);
-    if (personAsked
+    if (personAsked && !passedOn
       && !(providerLine && (dispatchCtx.webTainted || dispatchCtx.brokerCallSeen) && await podBridgedNow())) {
       try {
         const AgentMessageService = require('./agentMessageService');
@@ -4572,6 +4644,7 @@ export async function runAgent(
   const completedSilently = run.status === 'succeeded'
     && !finalMessage
     && !postedViaTool;
+  if (completedSilently) await passOn('silent');
   const claimOutcome = run.status === 'succeeded'
     ? (trigger.type === 'message.posted'
       && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true

@@ -1,6 +1,6 @@
-# A person's ask never dies in silence (F390)
+# A person's ask never dies in silence (F390, F842)
 
-Two gaps left a person's message with no answer, though every agent involved was "working as designed".
+Three gaps left a person's message with no answer, or with an answer from the wrong agent, though every agent involved was "working as designed".
 
 ## A. The agent they asked can't run
 
@@ -54,8 +54,42 @@ Thread replies are left to the thread rules, since thread authors are already ad
 
 The rule costs one `findPreviousTopLevel` read per person's top-level message. It adds a second read and the bot-id lookup only once that message turns out to be a question.
 
+## C. The message names nobody (F842)
+
+One agent hears it first (ADR-018 D8.7): the one the person is talking to, else their own agent in the pod, else the pod's listening agents as before. Everyone else reads it later as a digest, so an agent that doesn't answer has to pass it on.
+
+The event of the agent picked carries `payload.unnamed`:
+
+| Value | Who has it |
+|---|---|
+| `own` | the sender's own agent |
+| `talking-to` | the agent they were already talking to |
+| `adjacent` | a hosted agent that had just spoken to the pod's one person (D6.4) |
+| `handoff` | the host, asked because one of the others didn't answer |
+
+`messageClaimHandoffService` passes a message on, to the host and then to the next connected listener:
+
+| What happened | Reason | Found by |
+|---|---|---|
+| the turn ended without an answer | `silent` | `nativeRuntimeService`, or a claim released as `declined` |
+| the turn failed or threw, or hosted turns are off | `failed` | same, or a claim released as `refused` |
+| the agent is at its spend cap | `spend-cap` | `nativeRuntimeService` |
+| an agent on a computer hasn't taken it in 60 seconds | `not-picked-up` | the per-minute `passOnUnheard` job |
+
+Rules:
+
+- **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
+- **The next agent reads the whole message,** not the 500-character preview its digest row holds.
+- **An agent that isn't connected is skipped,** and so is one that already had the message.
+- **The host's own silence ends it.** When the host's turn fails on a person's message and nobody else has it, the pod gets one plain line saying so, at most once in ten minutes.
+
+`UNNAMED_OWN_AGENT_FIRST=0` turns the pick off.
+
 ## Tests
 
 - `backend/__tests__/unit/services/agentMentionService.askFallback.test.js`: part A at mention time.
 - The F390 block in `nativeRuntimeService.guardStop.test.js`: out of turns.
 - `agentMentionService.answersQuestion.test.js`: part B.
+- `agentMentionService.ownAgentFirst.test.js`: part C, who hears it first.
+- `messageClaimHandoffService.unnamed.test.js` and `nativeRuntimeService.unnamedHandoff.test.js`: part C, passing it on.
+- `backend/__tests__/service/unnamedMessageFallback.realPg.test.js`: part C from the message to the stored answer.

@@ -391,6 +391,8 @@ describe('an answer to a mention inside a thread lands in that thread (F245)', (
       ['a number that is not a plain id', { type: 'chat.mention', payload: { messageId: '1e3' } }, null],
       ['a mention that names no message', { type: 'chat.mention', payload: {} }, null],
       ['a heartbeat', { type: 'heartbeat', payload: { messageId: '49' } }, null],
+      ['an unnamed message a hosted agent heard first (F842)', { type: 'chat.mention', payload: { messageId: '50', unnamed: 'own' } }, null],
+      ['an unnamed message inside a thread: that thread', { type: 'chat.mention', payload: { messageId: '51', unnamed: 'talking-to', threadRootId: 7 } }, 7],
       ['nothing', null, null],
     ])('%s', (_label, event, expected) => {
       expect(answerRootOfWake(event)).toBe(expected);
