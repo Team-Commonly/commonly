@@ -550,6 +550,21 @@ describe('an agent a person runs has one owner', () => {
       });
 
       it.each([
+        ['is copied already', () => {}],
+        ['has nothing in it', () => AgentMemory.updateOne(notes, { $set: { content: '', 'sections.long_term.content': '' } })],
+      ])('answers its owner the same when the memory they ask for %s', async (_label, change) => {
+        await User.deleteOne({ _id: bot._id });
+        expect((await install(maya, mayaPod, withMemory)).status).toBe(200);
+        await change();
+        const other = await podOf(maya);
+        const setUp = jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser').mockRejectedValue(new Error('the database is away'));
+        expect((await install(maya, other, withMemory)).status).toBe(503);
+        expect(await AgentInstallation.countDocuments({ podId: other._id })).toBe(0);
+        setUp.mockRestore();
+        expect((await install(maya, other, withMemory)).status).toBe(200);
+      });
+
+      it.each([
         ['nothing', null], ['no name', {}], ['an agent that is not theirs', { agentName: 'nobodys', instanceId: 'default' }],
       ])('puts nobody on record when the memory is refused: %s', async (_label, memoryFrom) => {
         const res = await install(devon, await podOf(devon), { ...withMemory, memoryFrom });

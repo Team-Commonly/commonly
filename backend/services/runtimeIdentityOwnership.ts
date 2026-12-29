@@ -190,8 +190,11 @@ export const recordFailure = async (
   if (!isPersonRunBuiltIn(agentName)) return null;
   // Required here, since agentHolder reads this file.
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { hadAnotherPerson } = require('./agentHolder');
-  return await hadAnotherPerson(userId, agentName, instanceId) ? 'held_before' : null;
+  const { hadAnotherPerson, ownerOnAccount } = require('./agentHolder');
+  if (!await hadAnotherPerson(userId, agentName, instanceId)) return null;
+  // An account that was never marked as an agent's can name an owner too, and recordedOwner doesn't read it.
+  const unmarkedOwner = await ownerOnAccount(agentName, instanceId);
+  return unmarkedOwner && !(await goneInstallers([unmarkedOwner])).has(unmarkedOwner) ? 'another_installer' : 'held_before';
 };
 
 const pausedPodRowsOfOthers = async (

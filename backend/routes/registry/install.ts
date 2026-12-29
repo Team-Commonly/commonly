@@ -1135,7 +1135,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       }
       console.warn('Failed to provision agent user identity:', (identityError as Error).message);
       // Without its account the agent would be installed with nobody on record as its owner.
-      if (!agentUser && recordsOwner && !ownerOnRecord && !agent.ephemeral) {
+      // An install that asks for memory waits for the account even when there was none to copy.
+      if (!agentUser && recordsOwner && !agent.ephemeral && (!ownerOnRecord || req.body.memoryFrom !== undefined)) {
         return res.status(503).json(accountNotSetUp);
       }
     }

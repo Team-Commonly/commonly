@@ -99,21 +99,21 @@ const PLACED_WITHIN_MS = 10_000;
 /**
  * Whether the ledger has this person only because they opened a DM with the
  * agent or mentioned it. The install paths note the pod, then the person, then
- * write the row, so the first note of them follows the pod they came by. It has
- * to be a pod where they have a row that holds nothing. One that is gone can't
- * say, and then they count as having had it. Only their first note is read.
+ * write the row, so a pod they came by was noted just before them, and they have
+ * a row there that holds nothing. Other people's pods can be noted in between.
+ * The ledger keeps only a person's first note, and doesn't say who used a pod.
+ * So a pod noted since they came that has no row left (`hasRow`) may be one they
+ * installed it in, and then they count as having had it.
  */
 const onlyTalkedToIt = (
-  firstNoted: number, theirRows: Row[], pods: { podId: string; at: number }[],
+  firstNoted: number, theirRows: Row[], pods: { podId: string; at: number }[], hasRow: Set<string>,
 ): boolean => {
-  const near = pods.filter((pod) => pod.at <= firstNoted && firstNoted - pod.at <= PLACED_WITHIN_MS);
-  if (near.length) {
-    const latest = Math.max(...near.map((pod) => pod.at));
-    return near.filter((pod) => pod.at === latest)
-      .every((pod) => theirRows.some((row) => String(row.podId) === pod.podId));
-  }
+  const allSeenSince = (from: number) => pods.every((pod) => pod.at < from || hasRow.has(pod.podId));
+  const cameBy = pods.filter((pod) => pod.at <= firstNoted && firstNoted - pod.at <= PLACED_WITHIN_MS
+    && theirRows.some((row) => String(row.podId) === pod.podId));
+  if (cameBy.length) return allSeenSince(Math.min(...cameBy.map((pod) => pod.at)));
   // The pod was noted long before, or before pods were noted at all.
-  return theirRows.some((row) => {
+  return allSeenSince(firstNoted - PLACED_WITHIN_MS) && theirRows.some((row) => {
     const pod = pods.find((noted) => noted.podId === String(row.podId));
     const wrote = row.createdAt ? new Date(row.createdAt).getTime() : NaN;
     return !(pod && pod.at > firstNoted) && Math.abs(wrote - firstNoted) <= PLACED_WITHIN_MS;
@@ -133,8 +133,9 @@ const ledgerNamesAnother = async (
   }).select('_id').lean();
   const agents = new Set(bots.map((bot: { _id: unknown }) => String(bot._id)));
   const holdsNothing = all.filter((row) => !rows.includes(row));
+  const hasRow = new Set(all.map((row) => String(row.podId)));
   return others.some(({ userId: id, at }) => !agents.has(id)
-    && !onlyTalkedToIt(at, holdsNothing.filter((row) => String(row.installedBy) === id), pods));
+    && !onlyTalkedToIt(at, holdsNothing.filter((row) => String(row.installedBy) === id), pods, hasRow));
 };
 
 /**
@@ -150,6 +151,12 @@ export const hadAnotherPerson = async (userId: unknown, agentName: string, insta
   if (owner) return String(owner) !== String(userId);
   if (rows.some((row) => String(row.installedBy) !== String(userId))) return true;
   return Boolean(account) && ledgerNamesAnother(userId, agentName, instanceId, account as Account, all, rows);
+};
+
+/** The owner on its account, one from before agents were marked `isBot` included. */
+export const ownerOnAccount = async (agentName: string, instanceId: string): Promise<string | null> => {
+  const { account } = await readIdentity(agentName, instanceId);
+  return account?.botMetadata?.ownerUserId ? String(account.botMetadata.ownerUserId) : null;
 };
 
 /**

@@ -22,6 +22,7 @@ const AgentMemory = require('../../models/AgentMemory');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { recordInstaller } = require('../../repositories/agentInstallerRepository');
 const { hadAnotherPerson } = require('../../services/agentHolder');
+const { copyInstallHandoffMemory } = require('../../services/installHandoffMemory');
 const { isPersonRunBuiltIn, isPlatformAgent } = require('../../services/agentNames');
 const { transferOptions } = require('../../services/ownershipTransferService');
 
@@ -154,6 +155,66 @@ describe('an agent name a person runs', () => {
       expect(JSON.stringify(body)).not.toContain('maya');
     });
 
+    it('answers the same when they provision it or set its webhook, and changes nothing', async () => {
+      await olderInstall(devon, devonPod);
+      await uninstall(maya, mayaPod);
+      const settings = async () => (await AgentInstallation.findOne({ podId: devonPod._id }).lean()).config;
+      const before = await settings();
+      const path = `/api/registry/pods/${devonPod._id}/agents/${NAME}`;
+
+      const provision = await request(app).post(`${path}/provision`).set('Authorization', bearer(devon)).send({});
+      const webhook = await request(app).patch(path).set('Authorization', bearer(devon))
+        .send({ config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://agent.example.test/hook' } } });
+
+      for (const res of [provision, webhook]) {
+        expect(res.status).toBe(403);
+        expect(res.body).toMatchObject({ code: 'held_before', suggestedName: 'devon-claude-code' });
+      }
+      expect(await settings()).toEqual(before);
+    });
+
+    describe('when whoever is left asks for their own memory in it', () => {
+      const notes = { agentName: 'devon-notes', instanceId: 'default' };
+      const copy = () => copyInstallHandoffMemory({
+        source: notes, agentName: NAME, instanceId: 'default', userId: String(devon._id), registryOwner: null,
+        runtime: { host: 'byo', adapter: 'claude' },
+      });
+      beforeEach(async () => {
+        await AgentMemory.deleteMany({ agentName: NAME });
+        await AgentIdentityService.getOrCreateAgentUser(notes.agentName, { instanceId: 'default', ownerUserId: String(devon._id) });
+        await AgentInstallation.create({
+          ...notes, podId: devonPod._id, version: '1.0.0', status: 'active', installedBy: devon._id,
+        });
+        await AgentMemory.create({ ...notes, content: 'devon keeps this' });
+        await olderInstall(devon, devonPod);
+        await AgentInstallation.deleteMany({ installedBy: maya._id });
+      });
+      const memoryOfIt = () => AgentMemory.findOne({ agentName: NAME }).lean();
+
+      it('is refused, and nothing is written', async () => {
+        await expect(copy()).rejects.toMatchObject({ status: 403, code: 'memory_handoff_not_owner' });
+        expect(await memoryOfIt()).toBeNull();
+      });
+
+      it('goes through for its owner on record', async () => {
+        await User.updateOne({ username: NAME }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
+        expect(await copy()).toEqual({ copied: true });
+      });
+
+      it('goes through when nobody else ever had it', async () => {
+        await mockPg.query('DELETE FROM agent_installers WHERE user_id = $1', [String(maya._id)]);
+        expect(await copy()).toEqual({ copied: true });
+        expect((await memoryOfIt()).content).toBe('devon keeps this');
+      });
+    });
+
+    it('is told apart from one whose owner is on record, on an account never marked as an agent\'s', async () => {
+      await User.updateOne({ username: NAME }, { $set: { isBot: false, 'botMetadata.ownerUserId': String(devon._id) } });
+      expect((await mint(maya, mayaPod)).body.code).toBe('another_installer');
+      await User.deleteOne({ _id: devon._id });
+      expect((await mint(maya, mayaPod)).body.code).toBe('held_before');
+    });
+
     it('does not write whoever is left down as its owner when they add it to another pod', async () => {
       await User.updateOne({ _id: devon._id }, { $set: { role: 'admin' } });
       await olderInstall(devon, devonPod);
@@ -186,9 +247,9 @@ describe('an agent name a person runs', () => {
     });
 
     describe('and somebody who only talked to it', () => {
-      const talkedTo = async (user, type, config) => {
+      const talkedTo = async (user, type, config, note = recordInstaller) => {
         const pod = await Pod.create({ name: 'Talk', type, createdBy: user._id, members: [user._id] });
-        await recordInstaller(NAME, 'default', String(user._id), String(pod._id));
+        await note(NAME, 'default', String(user._id), String(pod._id));
         await AgentInstallation.create({
           agentName: NAME, podId: pod._id, instanceId: 'default', version: '1.0.0', status: 'active', installedBy: user._id, config,
         });
@@ -204,6 +265,35 @@ describe('an agent name a person runs', () => {
         await talkedTo(devon, type, config);
         await AgentInstallation.deleteMany({ podId: oldPod._id });
         expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(false);
+      });
+
+      it('stays with the person who has it when two DMs were noted at once', async () => {
+        const robin = await person('robin');
+        const pods = [];
+        for (const user of [devon, robin]) {
+          // eslint-disable-next-line no-await-in-loop
+          pods.push(await talkedTo(user, 'agent-room', {}, async () => {}));
+        }
+        // Both pods land before either person does.
+        const start = Date.now() + 1000;
+        const note = (table, column, id, at) => mockPg.query(
+          `INSERT INTO ${table} (agent_name, instance_id, ${column}, first_installed_at) VALUES ($1, 'default', $2, $3)`,
+          [NAME, String(id), new Date(at)],
+        );
+        await note('agent_install_pods', 'pod_id', pods[0]._id, start);
+        await note('agent_install_pods', 'pod_id', pods[1]._id, start + 10);
+        await note('agent_installers', 'user_id', devon._id, start + 20);
+        await note('agent_installers', 'user_id', robin._id, start + 30);
+        expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(false);
+      });
+
+      it('counts someone who installed it after their DM, once that pod is gone', async () => {
+        await talkedTo(devon, 'agent-room', {});
+        expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(false);
+        await olderInstall(devon, devonPod);
+        await AgentInstallation.deleteMany({ podId: devonPod._id });
+        expect(await hadAnotherPerson(maya._id, NAME, 'default')).toBe(true);
+        expect((await mint(maya, mayaPod)).body.code).toBe('held_before');
       });
 
       it('stays with the person who has it when another agent opened the DM', async () => {
