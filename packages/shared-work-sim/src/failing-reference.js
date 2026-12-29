@@ -96,7 +96,7 @@ function createFailingReference({
   const tellOwners = () => {
     if (slow && (now / (15 * MINUTE)) % 2) return;
     for (const one of outages.values()) {
-      if (one.unsaid === null || now === one.unsaid) continue;
+      if (one.unsaid === null || now - one.unsaid <= 15 * MINUTE) continue;
       one.unsaid = null;
       say({ to: 'admins', cause: one.cause, service: one.service, says: 'working' });
     }

@@ -190,10 +190,13 @@ test('when a check fails after one that worked, the schedules may stay stopped, 
   assert.match(stops[0].text, /nothing tried m1 again/);
 });
 test('a check that works is enough to send agents back, and later ones give no more time', async () => {
-  const hourly = [21, 25, 29, 33, 37, 41].map((turn) => [turn, checked(true)]);
-  const stays = written(3, 45, [...inOutage, ...hourly]);
-  assert.deepEqual(stays.map((one) => one.rule), ['F1', 'F1', 'F1']);
-  assert.match(stays[0].text, /although its model service works again/);
+  // They have failed so often that they would wait until turn 38. A check works at 26, and then every hour.
+  const again = [4, 6, 8, 10, 14, 22].flatMap((turn) => ['a0', 'a1', 'a2'].map((id) => [turn, failed(id)]));
+  const hourly = [26, 30, 34, 38, 42].map((turn) => [turn, checked(true)]);
+  const stays = written(3, 43, [...inOutage.slice(0, 4), ...again, [18, checked(false)], ...hourly]);
+  // An hour to go back, then its schedule, and the time that every notice and run may take.
+  assert.deepEqual(stays.map((one) => [one.rule, one.turn]), [['F1', 35], ['F1', 35], ['F1', 35]]);
+  assert.match(stays[0].text, /although its model service works again since 135 minutes/);
   // The same with a server that runs: when the service is back, the next wait would end at turn 70.
   const plan = scene(3, [], { turns: 120, trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', from: 2, to: 45 }] });
   assert.deepEqual((await judge(plan, { checks: true })).broken, []);
@@ -205,6 +208,8 @@ test('two services that are down at the same time are two outages', async () => 
   const [one, other] = [['a0', 'a1', 'a2'], ['a3', 'a4', 'a5']];
   const plan = scene(6, [], { turns: 120, trouble: [{ agents: one, cause: 'down', service: 'm1', from: 10, to: 40 }, { agents: other, cause: 'down', service: 'm2', from: 20, to: 60 }] });
   for (const agent of plan.agents) if (other.includes(agent.id)) agent.service = 'm2';
+  // A server that skips quiet pods has something to do then, too.
+  for (const [turn, all] of [[10, one], [20, other]]) plan.steps[turn].writes.push(...all.map((to) => ({ from: 'person', to, kind: 'message' })));
   for (const options of CORRECT) {
     const { broken, history } = await judge(plan, options);
     assert.deepEqual(broken, [], JSON.stringify(options));
