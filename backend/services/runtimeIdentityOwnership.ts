@@ -154,6 +154,22 @@ const pausedPodRowsOfOthers = async (
 };
 
 /**
+ * Whether someone other than `userId`, and not gone themselves, still has this
+ * identity placed (active or paused). A DM's row names whoever opened the DM,
+ * so it counts only when `userId` never had more than a DM either.
+ */
+export const othersStillHold = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+  const theirs = (row: RuntimeInstallation) => String(row.installedBy) === String(userId);
+  const kept = await identityRows(agentName, instanceId, KEPT_ROWS);
+  const onlyDms = !kept.installations.some((row) => theirs(row) && !kept.dmPodTypes.has(String(row.podId)));
+  const placed = await identityRows(agentName, instanceId, PLACED_ROWS);
+  const others = placed.installations.filter((row) => !theirs(row)
+    && (onlyDms || !placed.dmPodTypes.has(String(row.podId))));
+  const gone = await goneInstallers(others.map((row) => row.installedBy));
+  return others.some((row) => !gone.has(String(row.installedBy)));
+};
+
+/**
  * One runtime per agent identity: it runs in process or it holds a token. The
  * issuers (routes/registry/tokens.ts) refuse an identity with an in-process
  * installation. The routes that write an in-process installation ask this

@@ -40,7 +40,10 @@ export function recordListenerCheckIn(agentUserId: unknown, tokenHash: unknown):
         { _id: agentUserId, 'agentRuntimeTokens.tokenHash': tokenHash },
         // It connected, so why an earlier run stopped is done with (F840).
         { $set: { 'agentRuntimeTokens.$.lastListenedAt': at }, $unset: UNSET_STOP_REPORTS },
-      ).catch(retryNextPoll);
+      ).then((result) => (
+        // A legacy key is only on the installation, but its reports are here.
+        result?.matchedCount === 0 ? User.updateOne({ _id: agentUserId }, { $unset: UNSET_STOP_REPORTS }) : undefined
+      )).catch(retryNextPoll);
     }
     AgentInstallation.updateMany(
       { 'runtimeTokens.tokenHash': tokenHash },

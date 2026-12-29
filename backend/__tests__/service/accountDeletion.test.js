@@ -188,16 +188,22 @@ describe('Self-serve account deletion', () => {
     await installs('stop-installed', user._id);
     const handedOver = await agent('stop-handed', { 'botMetadata.ownerUserId': String(other._id) });
     await installs('stop-handed', user._id);
+    // Nobody is on record as its owner, and someone else still has it placed.
+    const shared = await agent('stop-shared', {});
+    await installs('stop-shared', user._id);
+    await installs('stop-shared', other._id);
 
     await deletion(app, issueSessionToken(user)).expect(204);
     expect(await reasons(owned)).toBe(0);
     expect(await reasons(installed)).toBe(0);
     expect(await reasons(handedOver)).toBe(3);
+    expect(await reasons(shared)).toBe(3);
 
     const admin = await makeUser({ role: 'admin' });
     await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
     await sweepAccountDeletions();
     expect(await reasons(handedOver)).toBe(0);
+    expect(await reasons(shared)).toBe(0);
   });
 
   it('deletes what the person\'s connect lines reported on both delete paths, and nobody else\'s (F840)', async () => {

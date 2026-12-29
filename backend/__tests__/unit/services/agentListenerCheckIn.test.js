@@ -52,6 +52,17 @@ describe('recordListenerCheckIn', () => {
     );
   });
 
+  it('clears the stop reasons of an agent whose key is only on the installation (F840)', async () => {
+    User.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
+    recordListenerCheckIn('agent-1', 'hash-1');
+    await Promise.resolve(); await Promise.resolve();
+
+    expect(User.updateOne).toHaveBeenLastCalledWith(
+      { _id: 'agent-1' },
+      { $unset: { 'botMetadata.listenBlocked': '', 'botMetadata.harnessMissing': '' } },
+    );
+  });
+
   it('stamps an installation-only token when there is no bot user row', () => {
     recordListenerCheckIn(undefined, 'hash-1');
 
