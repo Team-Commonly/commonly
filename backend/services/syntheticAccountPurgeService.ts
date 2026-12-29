@@ -268,9 +268,9 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('agentevents', AgentEvent, { podId });
       await remove('agentruns', AgentRun, { podId });
       await remove('approvalactions', ApprovalAction, { podId });
-      // Spend-cap rows follow the cascade's rule, so the two paths agree. One
+      // Spend-cap rows and notices about failing runs follow the cascade's rule, so the two paths agree. One
       // addressed to this account goes below, with the account's own rows.
-      await remove('attentionitems', AttentionItem, { podId, 'source.type': { $ne: 'spend_cap' } });
+      await remove('attentionitems', AttentionItem, { podId, 'source.type': { $nin: ['spend_cap', 'agent_failing', 'model_outage'] } });
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', silenceEpisodes, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);

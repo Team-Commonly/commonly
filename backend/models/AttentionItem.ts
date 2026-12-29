@@ -3,7 +3,7 @@ import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
-  | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
+  | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer' | 'agent_failing' | 'model_outage';
 
 interface IAttentionItem extends Document {
   recipientUserId: Types.ObjectId;
@@ -42,6 +42,15 @@ interface IAttentionItem extends Document {
   stalledConnectTokenIssuedAt?: Date;
   /** An agent-down row (F783): what stopped the agent, which decides what closes the row. */
   agentDownReason?: 'dark' | 'signed-out';
+  /**
+   * F853 (agentRunBackoffService): set while what this row says still holds, whether
+   * or not its reader has handled the row. It is how the pass knows it has told them.
+   */
+  stillFailing?: boolean;
+  /** An agent-failing row: the agents it names, each until it works again. */
+  failingAgents?: Array<{ agent: string; name: string; failedAt: Date; endedAt?: Date }>;
+  /** A model-outage row: what failed, and since when. */
+  sharedCause?: { cause: string; service: string; since: Date };
   status: 'open' | 'resolved';
   resolvedAt?: Date;
   // Mention rows may resolve when their recipient replies; mention and handoff
@@ -76,7 +85,7 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true },
   kind: { type: String, enum: ['mention', 'approval', 'decision', 'handoff', 'blocked'], required: true },
   source: {
-    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap', 'agent_down', 'ownership_transfer'], required: true },
+    type: { type: String, enum: ['message', 'approval', 'approval_action', 'decision_request', 'task', 'initiative', 'hosted_mcp', 'stalled_connect', 'hand_back', 'spend_cap', 'agent_down', 'ownership_transfer', 'agent_failing', 'model_outage'], required: true },
     id: { type: String, required: true },
   },
   title: { type: String, required: true },
@@ -96,6 +105,24 @@ const attentionItemSchema = new Schema<IAttentionItem>({
   stalledConnectEpisodeId: { type: String },
   stalledConnectTokenIssuedAt: { type: Date },
   agentDownReason: { type: String, enum: ['dark', 'signed-out'] },
+  stillFailing: { type: Boolean },
+  failingAgents: {
+    type: [new Schema({
+      agent: { type: String, required: true },
+      name: { type: String, required: true },
+      failedAt: { type: Date, required: true },
+      endedAt: { type: Date },
+    }, { _id: false })],
+    default: undefined,
+  },
+  sharedCause: {
+    type: new Schema({
+      cause: { type: String, required: true },
+      service: { type: String, default: '' },
+      since: { type: Date, required: true },
+    }, { _id: false }),
+    default: undefined,
+  },
   status: { type: String, enum: ['open', 'resolved'], default: 'open', required: true },
   resolvedAt: { type: Date },
   resolvedBy: { type: String, enum: ['replied', 'acknowledged', 'actioned', 'missed', 'membership'] },
@@ -114,6 +141,11 @@ attentionItemSchema.index({ recipientUserId: 1, 'source.type': 1, 'source.id': 1
 attentionItemSchema.index({ recipientUserId: 1, status: 1, createdAt: -1 });
 attentionItemSchema.index({ podId: 1, status: 1, createdAt: -1 });
 attentionItemSchema.index({ kind: 1, status: 1, createdAt: -1 });
+// Only the few rows about something that still fails (F853).
+attentionItemSchema.index(
+  { 'source.type': 1 },
+  { partialFilterExpression: { stillFailing: true }, name: 'still_failing' },
+);
 
 const AttentionItem: Model<IAttentionItem> = mongoose.models.AttentionItem
   || mongoose.model<IAttentionItem>('AttentionItem', attentionItemSchema);

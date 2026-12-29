@@ -92,6 +92,8 @@ test.each(['hosted', 'native'])('a %s 503 persists failure and posts the model w
   expect(saved.errorMessage).toContain(model);
   expect(saved.errorMessage).toContain('HTTP 503');
   expect(saved.errorCode).toBe('server_error');
+  // F853: runs through one model are told apart by it.
+  expect(saved.modelService).toBe(model);
   expect(saved.errorMessage).not.toContain(privateReason);
   expect(result.errorMessage).not.toContain(privateReason);
   expect(saved.turns).toHaveLength(0);
@@ -124,6 +126,20 @@ test('F853: a spent budget is saved as our limit, and the reply that said so is 
   const saved = await AgentRun.findById((await run()).runId).lean();
   expect(saved).toMatchObject({ status: 'failed', errorKind: 'llm_error', errorCode: 'our_limit' });
   expect(JSON.stringify(saved)).not.toMatch(/Budget|provider-secret/);
+});
+
+test('F853: when the last save fails, the plain update still keeps the kind and the code', async () => {
+  // Worked out from the reply's body, which is not kept: from the saved text alone it would be 'other'.
+  upstreamStatus = 400;
+  upstreamReason = `Budget has been exceeded! ${privateReason}`;
+  const realSave = AgentRun.prototype.save;
+  const failing = jest.spyOn(AgentRun.prototype, 'save').mockImplementation(function save(...args) {
+    return this.completedAt ? Promise.reject(new Error('validation failed')) : realSave.apply(this, args);
+  });
+  try {
+    const saved = await AgentRun.findById((await run()).runId).lean();
+    expect(saved).toMatchObject({ status: 'failed', errorKind: 'llm_error', errorCode: 'our_limit' });
+  } finally { failing.mockRestore(); }
 });
 
 test('a healthy default posts its answer and persists a successful turn', async () => {

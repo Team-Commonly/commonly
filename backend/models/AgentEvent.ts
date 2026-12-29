@@ -162,6 +162,9 @@ export interface IAgentEvent extends Document {
   // When this wake read its pod's unread digest. A consumed wake settles every
   // pending digest row created at or before it, not only the rows it quoted.
   digestSnapshotAt?: Date | null;
+  // F853: the agents whose message or task this failed run was for, each until
+  // it has been told (failedAskService). `toldIn` is the event that tells it.
+  failedFor?: Array<{ agentName: string; instanceId: string; open: boolean; toldIn?: string }>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -189,6 +192,15 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     digestRollupRevision: { type: Number, default: null },
     digestEventIds: [{ type: Schema.Types.ObjectId, ref: 'AgentEvent' }],
     digestSnapshotAt: { type: Date, default: null },
+    failedFor: {
+      type: [new Schema({
+        agentName: { type: String, required: true },
+        instanceId: { type: String, required: true },
+        open: { type: Boolean, required: true },
+        toldIn: { type: String },
+      }, { _id: false })],
+      default: undefined,
+    },
     delivery: {
       outcome: {
         type: String,
@@ -225,6 +237,12 @@ AgentEventSchema.index(
 AgentEventSchema.index(
   { unansweredLineFailedAt: 1 },
   { partialFilterExpression: { unansweredLineFailedAt: { $exists: true } }, name: 'unanswered_line_retry' },
+);
+
+// Read once for every page of events an agent takes; holds only failed asks.
+AgentEventSchema.index(
+  { 'failedFor.agentName': 1, 'failedFor.instanceId': 1, createdAt: 1 },
+  { partialFilterExpression: { 'failedFor.open': true }, name: 'failed_asks_to_tell' },
 );
 
 // The worker's queue read, twice a second. Partial on the handed turns still

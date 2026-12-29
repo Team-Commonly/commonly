@@ -3156,6 +3156,9 @@ export async function runAgent(
     console.warn('[native-runtime] pod memory unavailable; turn continues without it:', (err as Error).message);
   }
 
+  const modelFor = (connectorRun: boolean) => nativeModelFor({
+    configured: cfg.model, connectorRun, nativeModel: NATIVE_RUNTIME_MODEL, chatModel: DEFAULT_MODEL,
+  });
   // Create the run row up-front so even a crash leaves a trail.
   const AgentRun = require('../models/AgentRun');
   const triggerType = mapTriggerType(trigger.type);
@@ -3170,6 +3173,7 @@ export async function runAgent(
     status: 'queued',
     turns: [],
     totalTokens: 0,
+    modelService: modelFor(false),
     startedAt: new Date(),
   });
   const runId = String(run._id);
@@ -3298,9 +3302,6 @@ export async function runAgent(
   const readContextOffered = toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_read_context');
   let userMessage = nativeCueFromKernel(buildUserMessage(trigger, podName), String(podId), NATIVE_TOOL_NAMES, {
     readContextOffered,
-  });
-  const modelFor = (connectorRun: boolean) => nativeModelFor({
-    configured: cfg.model, connectorRun, nativeModel: NATIVE_RUNTIME_MODEL, chatModel: DEFAULT_MODEL,
   });
   let model = modelFor(false);
   logPinMapping(agentName, instanceId, cfg.model, model);
@@ -3797,7 +3798,10 @@ export async function runAgent(
       offeredBroker = broker;
       // A grant's tools go only to the native model, and once offered the turn
       // stays on it: later rounds carry what those tools returned.
-      if (offeredBroker.tools.length > 0) model = modelFor(true);
+      if (offeredBroker.tools.length > 0) {
+        model = modelFor(true);
+        run.modelService = model;
+      }
       limitedUseOffered = limitedUseOffered || hasLimitedUseTool(broker);
       runGuardrails = guardrailsForRun(NATIVE_RUNTIME_GUARDRAILS, limitedUseOffered);
       const offeredTools = [
@@ -4529,6 +4533,7 @@ export async function runAgent(
             errorCode: run.errorCode || runErrorCode(run.errorKind, run.errorMessage),
           } : {}),
           completedAt: run.completedAt,
+          modelService: run.modelService,
           totalTokens: run.totalTokens,
           // Set only after the loop, so no earlier save wrote them, and the
           // spend count prices both.

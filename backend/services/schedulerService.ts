@@ -25,6 +25,8 @@ const { isHostedInstallation, readRuntimeConfig } = require('./hostedRuntimeServ
   isHostedInstallation: (installation: unknown) => boolean;
   readRuntimeConfig: (installation: unknown) => Record<string, unknown>;
 };
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { heldAgents } = require('./agentRunBackoffService') as typeof import('./agentRunBackoffService');
 // eslint-disable-next-line global-require
 const SchedulerHeartbeatLease = require('../models/SchedulerHeartbeatLease');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -656,6 +658,16 @@ class SchedulerService {
           if (r.checked || r.aged) console.log(`[agent-down] pass checked=${r.checked} resolved=${r.resolved} aged=${r.aged}`);
         } catch (error) {
           logOutboundFailure('[agent-down] Unhandled error:', error);
+        }
+        // F853: tell owners and admins about hosted agents that keep failing.
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const r = await require('./agentRunBackoffService').tellFailingAgents();
+          if (r.failing || r.working || r.outages || r.over) {
+            console.log(`[agent-backoff] pass failing=${r.failing} working=${r.working} outages=${r.outages} over=${r.over}`);
+          }
+        } catch (error) {
+          logOutboundFailure('[agent-backoff] Unhandled error:', error);
         }
       },
       { scheduled: false, timezone: 'UTC' },
@@ -2023,6 +2035,12 @@ class SchedulerService {
       timings.unreadInstalls = elapsedMs(stepAt);
       timings.unreadAllowed = 0;
     }
+    // F853: the same wait as for its other scheduled runs. The digest keeps.
+    if (due.length) {
+      const isHeld = await heldAgents(due.map(({ scope }) => scope), now);
+      const ready = due.filter(({ scope }) => !isHeld(scope));
+      due.splice(0, due.length, ...ready);
+    }
     timings.due = due.length;
 
     // An existing wake will carry the digest. A recent completed wake says the
@@ -2239,6 +2257,15 @@ class SchedulerService {
         }
       }
       due.push({ installation, isGlobal });
+    }
+    // F853: a hosted agent that keeps failing waits longer between its
+    // scheduled runs. It stays due, so it runs in the minute its wait ends. An
+    // admin who starts heartbeats by hand starts them all.
+    if (respectIntervals && due.length) {
+      const isHeld = await heldAgents(due.map(({ installation }) => installation), now);
+      const ready = due.filter(({ installation }) => !isHeld(installation));
+      skippedByInterval += due.length - ready.length;
+      due.splice(0, due.length, ...ready);
     }
     const dueCheckMs = elapsedMs(stepAt);
 

@@ -12,6 +12,7 @@ import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
+import { noteFailedAsk, withFailedAsks } from './failedAskService';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -251,7 +252,7 @@ type DigestScope = { agentName: string; instanceId: string; podId: unknown };
  * Takes plain fields, never a Mongoose document, and returns a new payload
  * object only when it adds a frame.
  */
-const deliveredPayloads = async (
+const cuedPayloads = async (
   events: Array<Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
 ): Promise<Array<Record<string, unknown> | undefined>> => {
   if (!events.some((event) => event?.payload?.workCue)) return events.map((event) => event?.payload);
@@ -273,6 +274,11 @@ const deliveredPayloads = async (
     return events.map((event) => event?.payload);
   }
 };
+
+/** The peer-work frames, then the line about an ask of the agent's own that failed (F853). */
+const deliveredPayloads = async (
+  events: Array<Pick<EventDoc, '_id' | 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
+): Promise<Array<Record<string, unknown> | undefined>> => withFailedAsks(events, await cuedPayloads(events));
 
 /** Lean events with their delivery payloads (deliveredPayloads); unmarked ones are returned as they are. */
 const withWorkCues = async <E extends EventDoc>(events: E[]): Promise<E[]> => {
@@ -2652,6 +2658,7 @@ class AgentEventService {
         // The peer-work frame (ADR-038 §9), built now, after any lane wait,
         // for this turn only; the stored row keeps none.
         const [cuedPayload] = await deliveredPayloads([{
+          _id: event._id,
           podId: event.podId,
           agentName: event.agentName || agentName,
           instanceId: event.instanceId || instanceId,
@@ -2718,7 +2725,7 @@ class AgentEventService {
               instanceId,
               nativeFailureLine(runResult),
               nativeDeliveryId,
-            ).catch(() => undefined);
+            ).then(noteFailedAsk).catch(() => undefined);
           }
           return this.acknowledge(
             eventIdStr,
@@ -2743,7 +2750,7 @@ class AgentEventService {
             instanceId,
             `native runtime error: ${err?.message || String(err)}`,
             nativeDeliveryId,
-          ).catch(() => undefined);
+          ).then(noteFailedAsk).catch(() => undefined);
         },
       );
     } catch (dispatchErr) {

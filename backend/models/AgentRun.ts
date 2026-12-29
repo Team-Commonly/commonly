@@ -146,6 +146,8 @@ interface IAgentRun extends Document {
   /** F853: why it failed, in one short code that outlives errorMessage. Failed runs only. */
   errorCode?: RunErrorCode;
   errorMessage?: string;
+  /** F853: the model group the run called, so runs through one service can be told apart. Not `model`: Mongoose keeps that name. */
+  modelService?: string;
   contentRedactedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -226,6 +228,7 @@ const AgentRunSchema = new Schema<IAgentRun>(
     },
     errorCode: { type: String, enum: RUN_ERROR_CODES },
     errorMessage: { type: String },
+    modelService: { type: String },
     // Set when the content window unset this run's text and tool args/results
     // (services/agentRunContentWindow.ts).
     contentRedactedAt: { type: Date },
@@ -247,6 +250,13 @@ AgentRunSchema.index({ podId: 1, agentName: 1, instanceId: 1, startedAt: -1 });
 // The hosted plan line reads it too (nativeRuntimeService).
 AgentRunSchema.index({ userId: 1, startedAt: -1 }, { sparse: true });
 AgentRunSchema.index({ status: 1, startedAt: -1 });
+// F853 (agentRunBackoffService): an agent's last good run and the failed ones
+// since, across its pods; and the last run that worked through one service.
+AgentRunSchema.index({ agentName: 1, instanceId: 1, status: 1, completedAt: -1 });
+AgentRunSchema.index(
+  { modelService: 1, status: 1, completedAt: -1 },
+  { partialFilterExpression: { modelService: { $exists: true } } },
+);
 
 const AgentRun: Model<IAgentRun> =
   (mongoose.models.AgentRun as Model<IAgentRun>) ||

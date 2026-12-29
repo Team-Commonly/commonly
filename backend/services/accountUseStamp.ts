@@ -96,7 +96,7 @@ const botKey = (agentName: unknown, instanceId: unknown): string => (
 );
 
 // The asking agent of an agent.ask: it carries no userId (agentAskService).
-const askerOf = (event: ServedEvent): { agentName: string; instanceId: string } | null => {
+export const askerOf = (event: ServedEvent): { agentName: string; instanceId: string } | null => {
   const fromAgent = event.payload?.fromAgent;
   if (typeof fromAgent !== 'string' || !fromAgent) return null;
   const fromInstanceId = event.payload?.fromInstanceId;
@@ -126,7 +126,7 @@ const TRIGGER_FIELDS: Record<string, (payload: Row) => unknown[]> = {
 // message's author (mentionCoalesce.coalescedEntry), and a typed event's
 // trigger (TRIGGER_FIELDS). An id that isn't one counts as a sender that
 // can't be resolved.
-const senderIdsOf = (event: ServedEvent): Array<string | null> => {
+export const senderIdsOf = (event: ServedEvent): Array<string | null> => {
   const payload = event.payload || {};
   const ids: Array<string | null> = [];
   if (payload.userId !== undefined && payload.userId !== null) ids.push(asId(payload.userId));
