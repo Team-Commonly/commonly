@@ -413,6 +413,44 @@ describe('#1080 part 3 — provenance survives the clearing', () => {
     }
   });
 
+  it('keeps resolved claimant username when AgentInstallation lookup throws (#2083)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const t = lapsedTask({ claimedBy: HOLDER_ID, assignee: 'sprint-impl' });
+      Task.find.mockReturnValue({
+        select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([t]) }),
+      });
+      Task.findOneAndUpdate.mockResolvedValue({ ...t, status: 'pending' });
+      User.findById.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            username: 'sprint-review',
+            isBot: true,
+            botMetadata: { agentName: 'claude-code', instanceId: 'sprint-review' },
+            agentRuntimeTokens: [],
+          }),
+        }),
+      });
+      AgentInstallation.findOne.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockRejectedValue(new Error('db unavailable')),
+        }),
+      });
+
+      const { rescued, deferred } = await KernelWorkSweepService.rescueLapsed(NOW);
+
+      expect(deferred).toHaveLength(0);
+      expect(rescued).toHaveLength(1);
+      const [, update] = Task.findOneAndUpdate.mock.calls[0];
+      expect(update.$set.lapsedFrom).toBe('sprint-review');
+      expect(update.$push.updates.text).toContain('was: sprint-review');
+      expect(update.$push.updates.text).not.toContain('sprint-impl');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('the found-work wake carries lapsedFrom out of the aggregate', async () => {
     Task.aggregate.mockResolvedValue([
       {

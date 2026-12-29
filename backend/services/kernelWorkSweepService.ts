@@ -125,9 +125,11 @@ interface HolderIdentity {
  * fall through to their bot User's ObjectId. Both shapes are handled — the
  * id path first because it is the one live data actually uses.
  *
- * Returns null when the holder cannot be resolved to an install at all, which
- * the caller treats as "not provably live" and rescues as today. An
- * unresolvable holder is exactly the case the rescue exists for.
+ * Returns null when `claimedBy` is absent or the User lookup fails, and
+ * `{ ..., state: 'unknown' }` when no active install is found (or the install
+ * lookup fails after resolving the claimant). In both cases the caller treats
+ * the holder as "not provably live" and rescues as today, while preserving
+ * any resolved claimant label for `lapsedFrom`.
  */
 const resolveHolder = async (
   podId: unknown,
@@ -136,19 +138,32 @@ const resolveHolder = async (
   now: Date,
 ): Promise<HolderIdentity | null> => {
   if (!claimedBy) return null;
+  const isObjectId = /^[0-9a-f]{24}$/i.test(claimedBy);
+  let holder: {
+    username?: string;
+    isBot?: boolean;
+    botMetadata?: { agentName?: string; instanceId?: string };
+    agentRuntimeTokens?: unknown[];
+  } | null = null;
   try {
-    const isObjectId = /^[0-9a-f]{24}$/i.test(claimedBy);
-    const holder = isObjectId
+    holder = isObjectId
       ? await User.findById(claimedBy).select('username isBot botMetadata agentRuntimeTokens').lean()
       : null;
+  } catch (err) {
+    // Liveness is an optimization on top of the rescue, never a gate in front
+    // of it. If the lookup throws, the row rescues as it did before #1080.
+    console.warn('[kernel-sweep] holder lookup failed:', (err as Error).message);
+    return null;
+  }
 
-    const agentName = String(holder?.botMetadata?.agentName || '').toLowerCase();
-    const instanceId = String(holder?.botMetadata?.instanceId || (isObjectId ? 'default' : claimedBy));
-    // #2083: name the seat that actually held the lease, not the assignee.
-    // Only fall back to `assignee` when `claimedBy` is an ObjectId whose User
-    // row could not be resolved to a readable name.
-    const label = holder?.username || (!isObjectId ? claimedBy : null) || assignee || claimedBy;
+  const agentName = String(holder?.botMetadata?.agentName || '').toLowerCase();
+  const instanceId = String(holder?.botMetadata?.instanceId || (isObjectId ? 'default' : claimedBy));
+  // #2083: name the seat that actually held the lease, not the assignee.
+  // Only fall back to `assignee` when `claimedBy` is an ObjectId whose User
+  // row could not be resolved to a readable name.
+  const label = holder?.username || (!isObjectId ? claimedBy : null) || assignee || claimedBy;
 
+  try {
     const query: Record<string, unknown> = { podId: String(podId), status: 'active' };
     if (agentName) query.agentName = agentName;
     query.instanceId = instanceId;
@@ -166,9 +181,11 @@ const resolveHolder = async (
     };
   } catch (err) {
     // Liveness is an optimization on top of the rescue, never a gate in front
-    // of it. If the lookup throws, the row rescues as it did before #1080.
+    // of it. If the install lookup throws after resolving the claimant, keep
+    // the resolved label and rescue with state 'unknown' instead of falling
+    // back to the assignee.
     console.warn('[kernel-sweep] holder lookup failed:', (err as Error).message);
-    return null;
+    return { agentName, instanceId, label, state: 'unknown' };
   }
 };
 

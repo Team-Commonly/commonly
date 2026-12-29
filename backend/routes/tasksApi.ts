@@ -112,9 +112,10 @@ const notifyAgents = (req: any, podId: unknown, task: unknown, kind: string, pre
 
 interface AuthReq {
   userId?: string;
-  // `username` is here because the sweep can write it into `lapsedFrom`
-  // (provenance falls back through holder.label = assignee || username ||
-  // claimedBy), so the restore path must be able to match on it.
+  // `username` is here because the sweep writes it into `lapsedFrom` first
+  // (provenance resolves claimant-first: holder.label = username ||
+  // (!isObjectId ? claimedBy : null) || assignee || claimedBy), so the restore
+  // path must be able to match on it.
   user?: { id?: string; _id?: unknown; isBot?: boolean; username?: string; profilePicture?: string; botMetadata?: { displayName?: string; instanceId?: string; agentName?: string } };
   // Same reason as `user.username` above: `agentRuntimeAuth` puts the bot's
   // User row here, and its username is what the sweep writes into
@@ -1431,11 +1432,12 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // Same name-vs-id trap as `assignee` (a name) versus `claimedBy` (an id):
     // two string fields in one document whose value spaces never overlap.
     // THREE sources, matched to what can actually be written. `lapsedFrom`
-    // has exactly one value-writer — kernelWorkSweepService:279,
+    // has exactly one value-writer — kernelWorkSweepService.rescueLapsed,
     // `lapsedFrom: provenance`, where
-    //   provenance = holder?.label || t.assignee || t.claimedBy
-    //   label      = assignee || holder?.username || claimedBy
-    // so the reachable value space is {assignee, username, claimedBy}, and
+    //   label      = holder?.username || (!isObjectId ? claimedBy : null) || assignee || claimedBy
+    //   fallback   = (claimedBy && !isObjectId) ? claimedBy : (t.assignee || t.claimedBy)
+    //   provenance = holder?.label || fallback
+    // so the reachable value space is {username, claimedBy, assignee}, and
     // nothing else can ever land in the column.
     //
     // Two terms have been removed for being unreachable against that space.
@@ -1472,12 +1474,15 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     //
     // One exception, and it is the BOARD NAME, not either raw field (F45). The
     // board stores an agent assignee by its board name (the instanceId, or the
-    // agentName when the instance is "default"), and the sweep writes the
-    // assignee into lapsedFrom first. For openclaw/nova that is `nova`, which is
-    // neither its id nor its username, so its own lapsed rows never restored.
-    // The board name is what the assigned-task wake already matches, so this
-    // restores to the seat the board treats as assigned and no other. A shared
-    // agentName like 'openclaw' is still unmatchable for any non-default seat.
+    // agentName when the instance is "default"), and when an ObjectId claimant
+    // cannot be resolved to a User row, the sweep falls back to writing the
+    // assignee into lapsedFrom (legacy rows can also carry an assignee board
+    // name in lapsedFrom). For openclaw/nova that is `nova`, which is neither
+    // its id nor its username, so those lapsed rows would not restore without
+    // it. The board name is what the assigned-task wake already matches, so
+    // this restores to the seat the board treats as assigned and no other. A
+    // shared agentName like 'openclaw' is still unmatchable for any
+    // non-default seat.
     const identities = [
       claimKey,
       userId?.toString(),
