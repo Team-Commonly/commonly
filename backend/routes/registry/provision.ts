@@ -242,7 +242,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         installation,
       };
       const read = await readRuntimeTokens(owner);
-      if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+      if (!(await stillAuthorized())) throw new MintAuthorityLost();
       ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const runtimeIssued = await issueRuntimeTokenForAgent(

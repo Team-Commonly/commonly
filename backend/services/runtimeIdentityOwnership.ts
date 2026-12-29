@@ -893,8 +893,11 @@ export const adminKeyCheck = async (
     !(pod.members || []).some((member) => String(member) === String(adminId))
   ));
   if (without) return { allowed: false, failure: 'in_direct_chat' };
-  // An agent nobody has yet is about to be this admin's.
-  return { allowed: true, owner: !bot || inPods.some((row) => String(row.installedBy) === String(adminId)) };
+  // An agent nobody has yet is about to be this admin's. A row a mention wrote
+  // is nobody's claim to it.
+  const theirs = inPods.some((row) => String(row.installedBy) === String(adminId)
+    && row.config?.autoJoinSource !== 'mention-resolution');
+  return { allowed: true, owner: !bot || theirs };
 };
 
 /** User-facing refusal for an admin, for a key and for a webhook URL. */

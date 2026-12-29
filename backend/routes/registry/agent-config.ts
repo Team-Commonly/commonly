@@ -3,6 +3,7 @@
 const express = require('express');
 const { logAdminPodAccess, logAdminTokenIssue } = require('../../services/auditService');
 const { randomUUID } = require('crypto');
+const { isDeepStrictEqual } = require('util');
 const auth = require('../../middleware/auth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
@@ -61,6 +62,17 @@ const { runtimeControlRefusal } = require('../../services/runtimeControlValidati
 const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
+
+/**
+ * The Settings model editor sends only these safe fields, never the full
+ * ADR-008 declaration.
+ */
+const onlySafeControls = (environment: any): boolean => Boolean(environment && typeof environment === 'object'
+  && !Array.isArray(environment)
+  && Object.keys(environment).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
+  && (!environment.sandbox || (typeof environment.sandbox === 'object'
+    && !Array.isArray(environment.sandbox)
+    && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
 
 /** A profile this request was to write changed since it read it (writeProfiles). */
 class ProfileChanged extends Error {}
@@ -319,14 +331,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // somewhere new. The webhook's replies are posted as the agent identity, so
     // setting or changing `config.runtime.webhookUrl` takes the sole-installer
     // rule the runtime-token routes apply (services/runtimeIdentityOwnership),
-    // and an admin theirs. Clearing it, or resending the stored value, does not.
+    // and an admin theirs, asked below once the rows the write reaches are
+    // known. Clearing it, or resending the stored value to the same rows, does not.
     const requestedWebhookUrl = config?.runtime?.webhookUrl;
     const storedWebhookUrl = normalizeConfigMap(installation.config)?.runtime?.webhookUrl;
-    if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && isInstanceAdmin) {
-      const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
-      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
-      if (!check.owner) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
-    } else if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl) {
+    if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });
@@ -338,16 +347,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (config) {
         const existingConfig = normalizeConfigMap(targetInstallation.config) || {};
         const nextConfig = keepingJoinSource({ ...existingConfig, ...config }, existingConfig);
-        // The Settings model editor receives only these safe fields, never
-        // the full ADR-008 declaration. Preserve MCP, workspace and sandbox
-        // values when it changes a model/effort/adapter control.
+        // Preserve MCP, workspace and sandbox values when the Settings model
+        // editor changes a model/effort/adapter control.
         const environmentControls = config.environment;
-        if (environmentControls && typeof environmentControls === 'object'
-          && !Array.isArray(environmentControls)
-          && Object.keys(environmentControls).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
-          && (!environmentControls.sandbox || (typeof environmentControls.sandbox === 'object'
-            && !Array.isArray(environmentControls.sandbox)
-            && Object.keys(environmentControls.sandbox).every((key) => key === 'mode')))) {
+        if (onlySafeControls(environmentControls)) {
           nextConfig.environment = { ...(existingConfig.environment || {}), ...environmentControls,
             ...(environmentControls.sandbox ? { sandbox: {
               ...(existingConfig.environment?.sandbox || {}), ...environmentControls.sandbox,
@@ -466,10 +469,25 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const webhookUrlChangesARow = requestedWebhookUrl && installationsToUpdate.some(
       (entry: any) => normalizeConfigMap(entry.config)?.runtime?.webhookUrl !== requestedWebhookUrl,
     );
+    // What a declared environment runs on the owner's machine can read the
+    // agent's key there, so an admin needs the key rule to write one as well.
+    // Asked of every row the write reaches: this row's own value would
+    // otherwise be copied onto somebody else's row unasked.
+    const declaresEnvironment = config?.environment !== undefined && !onlySafeControls(config.environment);
+    const environmentChangesARow = declaresEnvironment && installationsToUpdate.some(
+      (entry: any) => !isDeepStrictEqual(normalizeConfigMap(entry.config)?.environment, config.environment),
+    );
+    let keyNotTheirs = false;
+    if (isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow)) {
+      const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      keyNotTheirs = !check.owner;
+    }
     if (webhookUrlChangesARow) {
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
+    if (keyNotTheirs) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
     // A rename changes the portable User label seen in every pod. Refuse it
     // unless the same request will update every non-uninstalled projection. A
     // DM's row is its opener's, so only its label moves, once this write goes

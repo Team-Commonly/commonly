@@ -131,6 +131,12 @@ describe('when an admin is given an agent\'s key', () => {
       expect(await check()).toEqual({ allowed: true, owner: true });
     });
 
+    it('doesn\'t take a mention for the admin\'s own installation', async () => {
+      await bot();
+      await row(await pod([admin]), admin, { config: { autoJoinSource: 'mention-resolution' } });
+      expect(await check()).toEqual({ allowed: true, owner: false });
+    });
+
     it('refuses by the row in a direct chat too, when the agent isn\'t in its member list', async () => {
       await bot();
       await row(await pod([admin]), admin);
@@ -140,22 +146,27 @@ describe('when an admin is given an agent\'s key', () => {
   });
 
   describe('the routes', () => {
-    const provision = (where) => send('post', `/pods/${where._id}/agents/${NAME}/provision`);
     const webhook = (where, url = HOOK) => send('patch', `/pods/${where._id}/agents/${NAME}`, {
       config: { runtime: { webhookUrl: url } },
     });
 
     it('refuse one for somebody else\'s agent, and make and log nothing', async () => {
       await bot(NAME, owner._id);
+      // The user-token and provision routes ask for a member first, admins too.
+      team = await pod([owner, admin]);
       await row(team, owner);
+      // Provision takes only the runtime types it knows.
+      await bot('claude-code', owner._id);
+      await row(team, owner, { agentName: 'claude-code' });
       const answers = [
         await mint(team),
         await send('post', `/pods/${team._id}/agents/${NAME}/user-token`, { scopes: [] }),
-        await provision(team),
+        await send('post', `/pods/${team._id}/agents/claude-code/provision`),
         await webhook(team),
       ];
       expect(answers.map((res) => [res.status, res.body.code])).toEqual(answers.map(() => [403, 'owned_by_another']));
       expect(await keys()).toBe(0);
+      expect(await keys('claude-code')).toBe(0);
       expect((await User.findOne({ username: NAME }).select('+apiTokenHash').lean()).apiTokenHash).toBeFalsy();
       expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.runtime.webhookUrl).toBeUndefined();
       expect(await logged()).toEqual([]);
@@ -191,6 +202,27 @@ describe('when an admin is given an agent\'s key', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ target: `${NAME}:default` });
       expect(String(rows[0].userId)).toBe(String(admin._id));
+    });
+
+    it('don\'t copy a webhook URL onto somebody else\'s installation', async () => {
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin, { config: { runtime: { runtimeType: 'webhook', webhookUrl: HOOK } } });
+      expect((await webhook(home)).status).toBe(200);
+      await row(team, owner);
+      const res = await webhook(home);
+      expect([res.status, res.body.code]).toEqual([403, 'another_installer']);
+      expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.runtime.webhookUrl).toBeUndefined();
+    });
+
+    it('ask the same of an environment, which runs where the key is, but not of its model', async () => {
+      await bot(NAME, owner._id);
+      await row(team, owner);
+      const set = (environment) => send('patch', `/pods/${team._id}/agents/${NAME}`, { config: { environment } });
+      const res = await set({ version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] });
+      expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
+      expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeUndefined();
+      expect((await set({ model: 'claude-haiku' })).status).toBe(200);
     });
 
     it('take back a key made while somebody else installed the agent', async () => {

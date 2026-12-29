@@ -518,7 +518,7 @@ describe('agent config PATCH — installer gate', () => {
       .patch('/api/registry/pods/6a00000000000000000000a1/agents/openclaw')
       .send({
         instanceId: 'curator',
-        config: { environment: { version: 1, sandbox: { mode: 'workspace' } } },
+        config: { environment: { model: 'new-model' } },
         displayName: 'Renamed',
       });
 
