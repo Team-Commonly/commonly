@@ -10,9 +10,12 @@
 export const RUN_ERROR_CODES = [
   // The model service, or the site's own settings: the site's admins can mend it.
   'our_key_refused', 'our_limit', 'server_error', 'timed_out', 'unreachable', 'site_settings',
-  // The agent's owner can mend it. Nothing writes owner_key_refused yet: every
-  // hosted run calls the model with the site's key (resolveLiteLLM). A run on
-  // its owner's own key must write it, never our_key_refused.
+  // The daily cap an admin set on this one agent (configWriteGuard keeps it to
+  // admins): a stop on purpose, not a fault, and nothing its owner can raise.
+  'agent_spend_cap',
+  // The agent's owner can mend it. Nothing writes these two yet: every hosted
+  // run calls the model with the site's key (resolveLiteLLM). A run on its
+  // owner's own key must write them, never our_key_refused or our_limit.
   'owner_key_refused', 'owner_limit',
   // This run alone: too many steps, too many tokens or too long, or a safety check.
   'run_too_long', 'guard_stopped',
@@ -26,25 +29,25 @@ const CODE_BY_KIND: Record<string, RunErrorCode> = {
   token_cap: 'run_too_long',
   // The whole run's clock, not a model call that didn't answer.
   timeout: 'run_too_long',
-  // The daily cap the owner set on this agent.
-  spend_cap: 'owner_limit',
+  spend_cap: 'agent_spend_cap',
   config: 'site_settings',
   guardrail_blocked: 'guard_stopped',
 };
 
 // A failed model call, first match wins. The text is ours up to the status
 // ("Model x: HTTP 503"; "LiteLLM HTTP 503: <body>" on runs before #2718), or the
-// HTTP client's own words. The status is read before the body, which may quote
-// anything.
+// HTTP client's own words. The status is read only where we put it, before the
+// body, which may quote anything.
+const STATUS = '^(LiteLLM |Model \\S+: )?HTTP ';
 const MODEL_CALL_RULES: Array<{ code: RunErrorCode; pattern: string }> = [
-  { code: 'our_key_refused', pattern: '^[^{]*HTTP 40[13]' },
-  { code: 'our_limit', pattern: '^[^{]*HTTP 4(02|29)' },
-  { code: 'timed_out', pattern: '^[^{]*HTTP (408|504)' },
-  { code: 'server_error', pattern: '^[^{]*HTTP 5' },
+  { code: 'our_key_refused', pattern: `${STATUS}40[13]` },
+  { code: 'our_limit', pattern: `${STATUS}4(02|29)` },
+  { code: 'timed_out', pattern: `${STATUS}(408|504)` },
+  { code: 'server_error', pattern: `${STATUS}5` },
   // LiteLLM answers 400 for a spent budget and for a stopped request.
-  { code: 'our_limit', pattern: '^[^{]*HTTP 4.*(budget has been exceeded|budget_exceeded|insufficient balance)' },
-  { code: 'guard_stopped', pattern: '^[^{]*HTTP 4.*(guardrail|moderation|prompt[-_ ]injection|content blocked)' },
-  { code: 'other', pattern: '^[^{]*HTTP ' },
+  { code: 'our_limit', pattern: `${STATUS}4.*(budget has been exceeded|budget_exceeded|ExceededBudget|insufficient balance|credit balance is too low)` },
+  { code: 'guard_stopped', pattern: `${STATUS}4.*(guardrail|moderation|prompt[-_ ]injection|content blocked)` },
+  { code: 'other', pattern: STATUS },
   { code: 'timed_out', pattern: 'timed out|timeout|ETIMEDOUT|ECONNABORTED' },
   { code: 'unreachable', pattern: 'connection failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|socket hang up' },
 ];
