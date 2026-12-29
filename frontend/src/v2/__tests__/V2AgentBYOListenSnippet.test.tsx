@@ -126,7 +126,7 @@ describe('BYO listener snippet', () => {
     const link = screen.getByRole('link', { name: 'Add to Cursor', hidden: true });
     const hint = link.nextElementSibling;
     expect(hint).toHaveClass('v2-byo__hint');
-    expect(hint).toHaveTextContent('The link adds Commonly with a placeholder key.');
+    expect(hint).toHaveTextContent('Nothing in Commonly can wake it. The link adds a placeholder key');
     expect(link.closest('.v2-byo__snippet')).toHaveTextContent('~/.cursor/mcp.json');
   });
 
@@ -134,24 +134,24 @@ describe('BYO listener snippet', () => {
   // "Claude Code" was the MCP line, which does not make the agent answer. The
   // command that does is THE box: first, and the only one not marked optional
   // or folded away.
-  test('with a listener the MCP block is folded under it and says it does not answer @mentions', async () => {
+  test('with a listener the MCP block is folded under it and says it is tools only', async () => {
     await issueToken();
     const details = screen.getByTestId('byo-mcp-details');
     expect(details.tagName).toBe('DETAILS');
     expect(details).not.toHaveAttribute('open');
-    expect(details.querySelector('summary')).toHaveTextContent(/does not answer @mentions/);
+    expect(details.querySelector('summary')).toHaveTextContent(/^Tools only.*doesn’t connect your agent/);
     expect(details).toContainElement(screen.getByTestId('byo-mcp-claude'));
     expect(screen.queryByTestId('byo-listen-wont-answer')).toBeNull();
   });
 
-  test('the connect command is the first box; the MCP line is optional; the bare key is folded away', async () => {
+  test('the connect command is the first box; the MCP line is tools only; the bare key is folded away', async () => {
     await issueToken();
     const pres = Array.from(document.querySelectorAll('.v2-byo__pre')).map((el) => el.textContent || '');
     const listener = pres.findIndex((txt) => /@commonlyai\/cli@latest agent run /.test(txt));
     const claudeMcp = pres.findIndex((txt) => /claude mcp add commonly/.test(txt));
     expect(listener).toBe(0);
     expect(claudeMcp).toBeGreaterThan(listener);
-    expect(screen.getByTestId('byo-mcp-claude')).toHaveTextContent(/^Optional:/);
+    expect(screen.getByTestId('byo-mcp-claude')).toHaveTextContent(/^Tools only:.*Nothing in Commonly can wake them/);
     const more = screen.getByTestId('byo-result-more-ways');
     expect(Array.from(more.querySelectorAll('.v2-byo__pre')).map((el) => el.textContent))
       .toContain('cm_agent_test_token');

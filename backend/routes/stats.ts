@@ -92,7 +92,8 @@ const BYO_STEPS = new Set([
   'invite-card-shown', 'invite-card-dismissed', 'byo-offer-shown', 'welcome-shown',
   'listen-stall-reported', 'discord-card-shown', 'discord-card-dismissed',
 ]);
-// Why a Windows visitor says the agent isn't answering. Fixed names only; any
+// Why a Windows visitor said the agent wasn't answering. The page stopped asking
+// in F847; kept for tabs opened before that deploy. Fixed names only; any
 // other value is dropped, never stored.
 const STALL_REASONS = new Set(['node-missing', 'not-run', 'other']);
 // Steps that copy a setup command, and the copy types each may carry. A step

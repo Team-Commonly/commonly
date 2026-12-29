@@ -2,8 +2,8 @@
 // F342: three outside Windows visitors copied the setup command and their token
 // never made a call. The CLI works on Windows (CI-verified), so they stop before
 // it runs: no Node, Command Prompt instead of PowerShell, or never ran it. The
-// page now says what to check before the paste, and after the copy asks why the
-// agent isn't answering, with fixed reasons only.
+// page says what to check before the paste, and a minute after the copy it shows the
+// short fixes without asking (F847).
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -46,7 +46,6 @@ const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
 const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
 const realUserAgent = window.navigator.userAgent;
 const setUserAgent = (value) => Object.defineProperty(window.navigator, 'userAgent', { value, configurable: true });
-const stalls = () => recordByoStep.mock.calls.filter(([, step]) => step === 'listen-stall-reported');
 
 const issue = async () => {
   axios.post
@@ -70,7 +69,7 @@ const copyListen = async () => {
   await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled());
 };
 const { within } = require('@testing-library/react');
-const pastMissedWindow = async () => { await act(async () => { jest.advanceTimersByTime(3 * 60 * 1000 + 1000); }); };
+const pass = async (ms) => { await act(async () => { jest.advanceTimersByTime(ms); }); };
 
 beforeAll(async () => { await i18nReady; });
 beforeEach(() => {
@@ -178,123 +177,51 @@ describe('Windows Terminal paste prompt', () => {
   });
 });
 
-describe('Why isn’t it answering?', () => {
-  test('is hidden until the listen line was copied and the missed window is over', async () => {
-    jest.useFakeTimers();
+// F847: nobody ever answered "Why isn't it answering?", so nothing is asked.
+describe('the fixes a minute after the copy', () => {
+  beforeEach(() => jest.useFakeTimers());
+  const fixes = () => screen.queryByTestId('byo-fixes-start');
+
+  test('come up 60 seconds after the copy, not before, and ask nothing', async () => {
     setUserAgent(WINDOWS);
     await issue();
-    await pastMissedWindow();
-    expect(screen.queryByTestId('byo-listen-stall')).toBeNull(); // not copied yet
+    await pass(120000);
+    expect(fixes()).toBeNull(); // not copied yet
     await copyListen();
-    expect(screen.getByTestId('byo-listen-stall')).toBeInTheDocument();
+    await pass(59000);
+    expect(fixes()).toBeNull();
+    await pass(1500);
+    expect(fixes()).toHaveTextContent('Open a new terminal window');
+    expect(fixes()).toHaveTextContent('install Node 22 or newer from nodejs.org');
+    expect(fixes()).toHaveTextContent('Use PowerShell, not Command Prompt.');
+    expect(fixes().querySelector('button')).toBeNull();
+    expect(screen.queryByText(/why isn.t it answering/i)).toBeNull();
   });
 
-  test('is hidden before the window is over, even after the copy', async () => {
-    jest.useFakeTimers();
-    setUserAgent(WINDOWS);
-    await issue();
-    await copyListen();
-    expect(screen.queryByTestId('byo-listen-stall')).toBeNull();
-  });
-
-  test('is absent on Mac', async () => {
-    jest.useFakeTimers();
+  test('on Mac they name command not found, and point a Windows reader at the Windows tab', async () => {
     setUserAgent(MAC);
     await issue();
     await copyListen();
-    await pastMissedWindow();
-    expect(screen.queryByTestId('byo-listen-stall')).toBeNull();
+    await pass(60500);
+    expect(fixes()).toHaveTextContent('command not found');
+    expect(fixes()).toHaveTextContent('On Windows? Pick Windows above');
   });
 
-  test.each([
-    ['node-missing', 'Install Node 22+ from nodejs.org'],
-    ['not-run', 'Paste all three lines into one PowerShell window.'],
-    ['other', 'Send us what it printed with the Feedback button.'],
-  ])('%s posts the fixed reason once and shows its help', async (reason, help) => {
-    jest.useFakeTimers();
+  test('go away once the agent is listening', async () => {
     setUserAgent(WINDOWS);
     await issue();
     await copyListen();
-    await pastMissedWindow();
-    expect(screen.getByTestId('byo-listen-stall')).toHaveTextContent('Why isn’t it answering?');
-    fireEvent.click(screen.getByTestId(`byo-listen-stall-${reason}`));
-    expect(recordByoStep).toHaveBeenCalledWith(
-      expect.anything(), 'listen-stall-reported', expect.objectContaining({ reason, setupOs: 'windows' }),
-    );
-    expect(screen.getByTestId('byo-listen-stall-help')).toHaveTextContent(help);
-    // The buttons are gone, so a second report cannot be made.
-    for (const r of ['node-missing', 'not-run', 'other']) {
-      expect(screen.queryByTestId(`byo-listen-stall-${r}`)).toBeNull();
-    }
-    expect(stalls()).toHaveLength(1);
-  });
-
-  test('the three choices read apart, not as one run-on string', async () => {
-    jest.useFakeTimers();
-    setUserAgent(WINDOWS);
-    await issue();
-    await copyListen();
-    await pastMissedWindow();
-    expect(screen.getByTestId('byo-listen-stall')).toHaveTextContent(
-      'PowerShell says node isn’t recognized · I haven’t run it yet · Something else',
-    );
-  });
-
-  test('goes away once the agent is listening', async () => {
-    jest.useFakeTimers();
-    setUserAgent(WINDOWS);
-    await issue();
-    await copyListen();
-    await pastMissedWindow();
-    expect(screen.getByTestId('byo-listen-stall')).toBeInTheDocument();
-    axios.get.mockResolvedValueOnce({
+    await pass(60500);
+    expect(fixes()).toBeInTheDocument();
+    const get = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url, ...rest) => (url === '/api/users/me/agent-connection' ? Promise.resolve({
       data: {
-        issued: true,
-        connected: true,
-        lastUsedAt: new Date().toISOString(),
+        issued: true, connected: true, lastUsedAt: new Date().toISOString(),
         connectedAgent: { agentName: 'sam-claude', instanceId: 'default', podId: 'p1' },
       },
-    });
-    await act(async () => { jest.advanceTimersByTime(4000); });
+    }) : get(url, ...rest)));
+    await pass(4000);
     expect(screen.getByTestId('byo-listen-ok')).toBeInTheDocument();
-    expect(screen.queryByTestId('byo-listen-stall')).toBeNull();
-  });
-
-  test('a new key after Install another asks again, and its report posts', async () => {
-    jest.useFakeTimers();
-    setUserAgent(WINDOWS);
-    await issue();
-    await copyListen();
-    await pastMissedWindow();
-    fireEvent.click(screen.getByTestId('byo-listen-stall-not-run'));
-    expect(screen.getByTestId('byo-listen-stall-help')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: 'Install another' })[0]);
-    axios.post.mockResolvedValueOnce({ data: { ok: true } }).mockResolvedValueOnce({ data: { token: 'cm_agent_test_token_2' } });
-    await act(async () => { jest.advanceTimersByTime(5); });
-    const install = await screen.findByRole('button', { name: /^Get my connect command/ });
-    await waitFor(() => expect(install).toBeEnabled());
-    fireEvent.click(install);
-    await screen.findByTestId('byo-listen');
-    await copyListen();
-    await pastMissedWindow();
-    expect(screen.queryByTestId('byo-listen-stall-help')).toBeNull();
-    fireEvent.click(screen.getByTestId('byo-listen-stall-node-missing'));
-    expect(stalls()).toHaveLength(2);
-    expect(stalls()[1][2]).toEqual(expect.objectContaining({ reason: 'node-missing' }));
-  });
-
-  test('switching to Mac and back after a report neither asks again nor posts again', async () => {
-    jest.useFakeTimers();
-    setUserAgent(WINDOWS);
-    await issue();
-    await copyListen();
-    await pastMissedWindow();
-    fireEvent.click(screen.getByTestId('byo-listen-stall-not-run'));
-    fireEvent.click(screen.getByTestId('byo-setup-os-mac'));
-    expect(screen.queryByTestId('byo-listen-stall')).toBeNull();
-    fireEvent.click(screen.getByTestId('byo-setup-os-windows'));
-    expect(screen.getByTestId('byo-listen-stall-help')).toBeInTheDocument();
-    expect(screen.queryByTestId('byo-listen-stall-not-run')).toBeNull();
-    expect(stalls()).toHaveLength(1);
+    expect(fixes()).toBeNull();
   });
 });

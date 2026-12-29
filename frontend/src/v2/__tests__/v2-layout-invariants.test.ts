@@ -518,6 +518,13 @@ describe('v2 layout invariants (CSS rule presence)', () => {
       .toContain('background: var(--v2-ink-hover)');
   });
 
+  test('the BYO phone notice stacks, and the new-line action keeps its own row and width', () => {
+    const notice = ruleBody(byoCss, '.v2-feature--byo .v2-byo__phone');
+    expect(notice).toContain('display: flex; flex-direction: column; align-items: flex-start;');
+    const newLine = ruleBody(byoCss, '.v2-feature--byo .v2-byo__stopped .v2-byo__line-new, .v2-feature--byo .v2-byo__listen-note .v2-byo__line-new');
+    expect(newLine).toContain('display: flex; width: fit-content;');
+  });
+
   test('BYO hints do not add paragraph margins to flex gaps', () => {
     expect(ruleBody(byoCss, '.v2-byo__hint')).toContain('margin: 0');
   });
