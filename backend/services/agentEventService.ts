@@ -8,7 +8,7 @@ import { hostedRunsNative, IN_PROCESS_RUNTIME_FILTER } from './hostedEngine';
 import {
   noteUnansweredMention, PERSON_WAITING_EVENT_TYPES, rowsPostedSince, UnansweredLineError,
 } from './unansweredMentionService';
-import { digestConversationFrame } from './digestFrame';
+import { digestConversationFrame, heldMentionsFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import {
@@ -71,6 +71,8 @@ const OBJECT_ID_HEX = /^[a-f\d]{24}$/i;
 
 // How many unread ambient rows a wake quotes; the rest are counted, not shown.
 const DIGEST_FRAME_ROWS = 8;
+// Held mentions read for one wake; the frame lists the newest of them.
+const HELD_MENTIONS_READ = 50;
 
 // Whether a wake's outcome means its seat read the digest it carried: a post,
 // an ack, a plain decline, or a reply the server reduced to silence.
@@ -345,6 +347,8 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
+  // The agent whose @mention this is (AgentEvent.mentionedBy); absent for a person's.
+  mentionedBy?: string | null;
 }
 
 interface ListOptions {
@@ -2402,6 +2406,29 @@ class AgentEventService {
     return { rows: newest.reverse(), olderCount: Math.max(0, total - newest.length), snapshotAt };
   }
 
+  /**
+   * F821: the agents' mentions a loop limit held for this seat, for the wake
+   * that carries its digest. They settle with that digest, so a consumed wake
+   * names each once and a failed one leaves it for the next. Null on a failed
+   * read: the digest still counts them, and the wake must go out.
+   */
+  static async heldMentionFrame(scope: DigestScope, snapshotAt: Date): Promise<string | null> {
+    try {
+      const held = await AgentEvent.find({
+        ...scope,
+        deliveryMode: 'digest',
+        mentionedBy: { $exists: true },
+        // `delivered` is a companion row claimed beside this wake.
+        status: { $in: ['pending', 'delivered'] },
+        createdAt: { $lte: snapshotAt },
+      }).sort({ createdAt: -1 }).limit(HELD_MENTIONS_READ).select('payload.messageId payload.threadRootId payload.username').lean() as EventDoc[];
+      return heldMentionsFrame(held.reverse());
+    } catch (err) {
+      console.warn('[agent-event] held-mention lookup failed:', (err as Error).message);
+      return null;
+    }
+  }
+
   // A digest row is ambient context, not a task. Once a wake that showed the
   // unread count is consumed, every row it covered is read, not only the page it
   // quoted; a row created after the snapshot stays pending for the next wake.
@@ -2453,9 +2480,11 @@ class AgentEventService {
     event.digestEventIds = ids;
     event.digestRollupRevision = rollup?.revision ?? null;
     event.digestSnapshotAt = snapshotAt;
-    const summary = digestConversationFrame(
+    const held = raw.length ? await this.heldMentionFrame(scope, page.snapshotAt) : null;
+    const counts = digestConversationFrame(
       raw, (rollup?.unreadCount || 0) + olderCount, rollup?.conversations,
     );
+    const summary = held ? `${held}\n\n${counts}` : counts;
     const baseContent = [event.payload?.content, event.payload?.prompt, event.payload?.text]
       .find((value): value is string => typeof value === 'string' && value.length > 0) || '';
     event.payload = {
@@ -2650,9 +2679,12 @@ class AgentEventService {
           payload: turnPayload,
         }]);
         const baseContent = String(cuedPayload?.content || cuedPayload?.prompt || cuedPayload?.text || '');
-        const summary = digest.length || folded?.unreadCount
+        const held = digest.length && digestSnapshotAt
+          ? await this.heldMentionFrame(digestScope, digestSnapshotAt) : null;
+        const counts = digest.length || folded?.unreadCount
           ? digestConversationFrame(digest, (folded?.unreadCount || 0) + olderDigest, folded?.conversations)
           : null;
+        const summary = held ? `${held}\n\n${counts}` : counts;
         const payload = summary ? {
           ...cuedPayload,
           content: `${baseContent}\n\n${summary}`,
@@ -2921,7 +2953,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake',
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', mentionedBy,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -2994,6 +3026,7 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
+      ...(mentionedBy ? { mentionedBy } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
@@ -3384,6 +3417,16 @@ class AgentEventService {
         return null;
       })
       : null;
+    // The inbox driver writes its own digest frame from the rows, so the held
+    // mentions go on a wake whose text it reads, whichever version it is.
+    const heldCarrier = onePod && claimed.some((event) => event.deliveryMode === 'digest')
+      ? claimed.find((event) => event.deliveryMode !== 'digest'
+        && typeof event.payload?.content === 'string' && event.payload.content.length > 0)
+      : undefined;
+    const held = heldCarrier ? await this.heldMentionFrame(
+      { agentName: safeAgentName, instanceId: safeInstanceId, podId: heldCarrier.podId },
+      firstWake?.digestSnapshotAt || digestSnapshotAt,
+    ) : null;
     const postedSince = await this.postedSinceMarks(claimed, safeAgentName, safeInstanceId);
     const events = claimed.map((event) => {
       const messageId = event?.payload?.messageId;
@@ -3397,6 +3440,7 @@ class AgentEventService {
       const enrichedPayload: Record<string, unknown> = {
         ...basePayload,
         ...digestBundle,
+        ...(held && event === heldCarrier ? { content: `${basePayload.content}\n\n${held}` } : {}),
         ...(foldedRollup && event._id === firstWake?._id ? { digestRollup: foldedRollup } : {}),
         // ADR-026 D6: the driver echoes this back on ack. Additive — a driver
         // that ignores it still acks successfully during the migration window

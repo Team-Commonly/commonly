@@ -37,7 +37,7 @@ const asText = (value: unknown): string => (typeof value === 'string' ? value : 
  * stranger's chosen text would otherwise sit inside a frame on someone else's
  * message. Same rule as refusedItemRef in cli/src/lib/content-refusal.js.
  */
-const asHandle = (value: unknown): string => (
+export const asHandle = (value: unknown): string => (
   asText(value).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || 'unknown'
 );
 

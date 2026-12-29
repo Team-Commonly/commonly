@@ -6,6 +6,31 @@
  * line that names a tool is exported: a driver without that tool rewrites
  * exactly this line (nativeKernelCue), not a guess at it.
  */
+import { asHandle } from './mentionCoalesce';
+
+const HELD_MENTIONS_SHOWN = 8;
+
+/**
+ * F821: the agents' mentions a loop limit held. They were addressed to this
+ * seat, so the digest's "context only" is wrong for them; each is named by its
+ * message, never quoted, because another author's text in a turn changes what
+ * that turn may do (mentionCoalesce.carriesOtherAuthors). Names no tool: every
+ * runtime reads a message its own way.
+ */
+export const heldMentionsFrame = (rows: Array<{ payload?: Record<string, unknown> }>): string | null => {
+  if (rows.length === 0) return null;
+  const lines = rows.slice(-HELD_MENTIONS_SHOWN).map(({ payload = {} }) => {
+    const thread = Number(payload.threadRootId);
+    return `- @${asHandle(payload.username)} mentioned you in message ${asHandle(payload.messageId)}`
+      + `${Number.isInteger(thread) && thread > 0 ? ` (thread ${thread})` : ''}`;
+  });
+  const older = rows.length - lines.length;
+  if (older > 0) lines.unshift(`- ${older} older, not listed`);
+  return '[Agents mentioned you here and it started no turn, because agents were mentioning each other too often. '
+    + 'One of these may hand you work: read it, and act on it if it is still open. '
+    + 'If the exchange is finished, leave it.]\n'
+    + lines.join('\n');
+};
 
 /** The digest's last line. It names a tool the native runtime does not have. */
 export const DIGEST_PULL_LINE = 'Pull relevant messages with commonly_get_messages. '

@@ -354,7 +354,7 @@ const OPAQUE_TYPE_SITES = {
   'services/runRequestService.ts row.heldEvent.type':
     'replays an addressed event held for its owner\'s approval; it was held by deliverAddressed, '
     + 'whose callers are read here',
-  'services/agentMentionService.ts event': 'deliverAddressed enqueueing what it was given; its callers are read here',
+  'services/agentMentionService.ts event.type': 'deliverAddressed enqueueing what it was given; its callers are read here',
 };
 
 const sourceFiles = () => {

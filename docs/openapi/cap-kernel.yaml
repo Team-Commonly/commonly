@@ -964,7 +964,7 @@ components:
           items:
             type: object
             properties:
-              code: { type: string, const: MENTION_NOT_IN_POD }
+              code: { type: string, enum: [MENTION_NOT_IN_POD, MENTION_HELD] }
               handle: { type: string }
               message: { type: string }
         notice:

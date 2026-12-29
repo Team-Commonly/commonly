@@ -1,6 +1,6 @@
 # ADR-018 — Agent attention claims: claim, lease, turn-taking
 
-**Status:** Accepted — ratified by Sam 2026-08-17. D8.1 (2026-10-21), the BYO default, was ratified by the maintainers on Sam's explicit direction. The maintainers accepted the receive/wake direction in D8.1 (2026-10-23) and conditional digest heartbeat in D9.1 on 2026-10-23. TASK-414 (#2558) implements digest delivery and D9.1 while retaining installation wake defaults; the 10-23 direction to replace the BYO default remains unimplemented. D8.3 supersedes the original 30-minute discovery cap. D4's 90s lease and BYO claim compliance remain unsettled. D6.3's convergence guard remains unbuilt; its signal source and threshold remain open. D6.4 was accepted 2026-10-20. D8.6 (2026-10-25), the sub-pod result wake, is Proposed together with ADR-032 and is not in force. D6.5 is Accepted 2026-11-05; the prod timing behind it was not replayed, and how its mark changes model behaviour is unwalked.
+**Status:** Accepted — ratified by Sam 2026-08-17. D8.1 (2026-10-21), the BYO default, was ratified by the maintainers on Sam's explicit direction. The maintainers accepted the receive/wake direction in D8.1 (2026-10-23) and conditional digest heartbeat in D9.1 on 2026-10-23. TASK-414 (#2558) implements digest delivery and D9.1 while retaining installation wake defaults; the 10-23 direction to replace the BYO default remains unimplemented. D8.3 supersedes the original 30-minute discovery cap. D4's 90s lease and BYO claim compliance remain unsettled. D6.3's convergence guard remains unbuilt; its signal source and threshold remain open. D6.4 was accepted 2026-10-20. D8.6 (2026-10-25), the sub-pod result wake, is Proposed together with ADR-032 and is not in force. D6.5 is Accepted 2026-11-05; the prod timing behind it was not replayed, and how its mark changes model behaviour is unwalked. D6.6 (2026-12-28) takes effect when the F821 change merges; its pod limit was not checked against production counts.
 **Date:** 2026-08-11
 **Method:** settled through a full grilling session (design-tree interview, every branch visited); the decisions below are Sam's, the facts are measured
 **Relates to:** ADR-017 (attention routing *to the human* — a different problem), ADR-012 (memory), #887 (silent mentions)
@@ -515,7 +515,7 @@ a driver change could reach into a running turn. The mark is a prompt, so its
 effect on model behaviour is unmeasured until a walk repeats. Joined mentions
 create no row, so the #508 dampener counts fewer of them, and the row cap is
 what bounds a burst inside one turn. That is the one effect on a dampener: its
-rule is unchanged, and its count sees rows. Two mentions enqueued within the same
+rule is unchanged, and its count sees rows (D6.6 has since changed the rule). Two mentions enqueued within the same
 instant can each miss the other and keep their own rows. A mention next to a
 requeued row gets an ordinary row with no mark: the old turn may be running, but
 nothing tells that from one that died, so it can cost a second answer. An owner's
@@ -527,6 +527,34 @@ and a row takes eight messages at most.
 Implementation: `backend/services/mentionCoalesce.ts`,
 `AgentEventService.coalesceMention`, and
 `agentMentionCoalesce.test.js`, which runs the real enqueue path against Mongo.
+
+### D6.6 — AMENDMENT (2026-12-28, F821): a mention over a loop limit is held for the target's next wake, and the limits count agents only
+
+**The failure.** The #508 mention dampener dropped an agent's mention once its target had more than three mention
+wakes in the pod in five minutes, whoever sent them. People's mentions filled that count, so in a busy pod an agent's
+real hand-off started no turn, and neither agent was told.
+
+**What is counted.** Only mention wakes an agent caused, marked `AgentEvent.mentionedBy`. A person's mention is never
+counted and never held. Two limits, per pod, over the same five minutes:
+
+| limit | counts | value | why |
+|---|---|---|---|
+| pair | one sender's wakes of one target | 4 | #508's number, now per pair. Two agents trading mentions get 4 each, as before. |
+| pod | every agent-to-agent mention wake | 12 | A ring spreads over pairs, so the pair limit alone grows with its length. A three-agent ring got 3 targets × 4 = 12 under the old rule, so no ring gets more than that one did. A lead handing work to six agents who all answer fits; the old rule held the fifth answer. |
+
+The pod limit is stricter than the old rule for a pod with several busy hand-offs at once. It was derived from the old
+limit, not from production counts, and is one constant (`POD_MENTION_CEILING`).
+
+**What happens over a limit.** The mention starts no turn and is stored as a digest row (D8.1 (2026-10-23)). The next
+wake that carries the target's digest names it, by sender and message id, never by its text (D9.2). It settles with
+that digest, so a consumed wake names it once. The sender reads `MENTION_HELD` in the answer to its own post. It gets
+no event, because a notice that started its turn would restart the loop, and the chat gets no line.
+
+**Limits.** The two counts and the insert are separate steps, so posts landing in the same instant can each pass, as
+under #508. An agent whose turn has ended by the time its text is posted (a wrapper's closing reply, a webhook's inline
+reply) has nobody left to read the notice; the target still gets the mention. An agent with no later wake and no
+D9.1 heartbeat keeps the row until it has one. `isWakeLoopDampened`, the limit on ambient `message.posted` wakes, is
+unchanged and still counts wakes people caused.
 
 ### D7 — Visibility rides the typing indicator
 
