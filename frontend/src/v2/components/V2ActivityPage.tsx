@@ -9,6 +9,7 @@ import V2Segmented from './V2Segmented';
 import { usePhone } from '../connectors/usePhone';
 import { compactAge, compactNow } from '../utils/compactTime';
 import { attentionRowText, type AttentionText } from '../utils/attentionText';
+import { answerText } from '../utils/deletedMessages';
 import { decisionClosedCopy, type V2DecisionClosedBy } from './V2DecisionCard';
 import V2LinkifiedText from './V2LinkifiedText';
 import './V2ActivityPage.css';
@@ -450,6 +451,11 @@ const V2ActivityPage: React.FC = () => {
   // ADR-037: the reason typed on a card that requires one, by item id.
   const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
   const [ruledDecisions, setRuledDecisions] = useState<Record<string, { value: string; by?: string; reason?: string }>>({});
+  const ruledLine = (ruled: { value: string; by?: string; reason?: string }): string => (
+    t(ruled.reason ? 'activity.decision.ruledWithReason' : 'activity.decision.ruled', {
+      ...ruled, value: answerText(ruled.value, t), reason: answerText(ruled.reason, t),
+    })
+  );
   const [settledQueueDecisions, setSettledQueueDecisions] = useState<Record<string, NeedsYouItem>>({});
   const [queue, setQueue] = useState<NeedsYouItem[]>([]);
   const queueRef = useRef<NeedsYouItem[]>([]);
@@ -1712,7 +1718,7 @@ const V2ActivityPage: React.FC = () => {
                             )}
                             {ruled && (
                               <span className="v2-activity__decision-ruled" role="status">
-                                {t(ruled.reason ? 'activity.decision.ruledWithReason' : 'activity.decision.ruled', ruled)}
+                                {ruledLine(ruled)}
                               </span>
                             )}
                             {choosing && (
@@ -1912,7 +1918,7 @@ const V2ActivityPage: React.FC = () => {
                           )}
                           {ruled && (
                             <span className="v2-activity__decision-ruled" role="status">
-                              {t(ruled.reason ? 'activity.decision.ruledWithReason' : 'activity.decision.ruled', ruled)}
+                              {ruledLine(ruled)}
                             </span>
                           )}
                           {actionErrorItemId === item.id && actionError && (

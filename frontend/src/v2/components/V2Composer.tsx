@@ -259,7 +259,7 @@ const V2Composer: React.FC<V2ComposerProps> = ({
         className="v2-composer__file"
         onChange={(event) => onAttach(event.target.files?.[0] || null)}
       />
-      {(composerError || sendError) && <p className="v2-composer__error">{composerError || sendError}</p>}
+      {(composerError || sendError) && <p className="v2-composer__error" role="alert">{composerError || sendError}</p>}
       {warnings.length > 0 && (
         <div className="v2-composer__warnings" data-testid="mention-state-warning">
           {warnings.map((warning) => (
