@@ -48,7 +48,7 @@ const { emitSystemActionLine } = require('../services/systemActionLineService');
 // eslint-disable-next-line global-require
 const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
 // eslint-disable-next-line global-require
-const { recordTaskAttention, resolveTaskAttention } = require('../services/attentionItemService');
+const { recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim } = require('../services/attentionItemService');
 // eslint-disable-next-line global-require
 const { parseAssignee, toSingleLineTitle } = require('../utils/taskFieldNormalization');
 // eslint-disable-next-line global-require
@@ -218,7 +218,8 @@ const updateTaskWithRevision = async (
 // (services/taskAuthorship.ts), read against the row as it is now. A write that
 // lands in between can't make the record name the wrong person: it then no longer
 // matches the stored text. `history` puts those words beside the update that
-// replaced them, under its id.
+// replaced them, under its id. The response and the task's card are built from a
+// copy of the row, so the id is set here or theirs wouldn't match the stored one.
 const recordAuthorship = async (
   req: AuthReq, podId: string, taskId: string, changes: Record<string, unknown>, seen?: SeenTask,
 ): Promise<{
@@ -1569,6 +1570,8 @@ const claimTaskAs = async (
       return cannotClaim(existing);
     }
     const { task, previous: preClaim } = result;
+    // Someone resumed the work, so nobody is needed to unblock it.
+    if (preClaim?.status === 'blocked') await resolveBlockedAttentionOnClaim(task);
     emitTaskUpdated(podId, task, 'updated');
     recordTaskTransition({
       podId,

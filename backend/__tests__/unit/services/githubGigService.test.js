@@ -2,11 +2,13 @@ const mockIntegrationFind = jest.fn();
 const mockTaskUpdate = jest.fn();
 const mockPost = jest.fn();
 const mockEmit = jest.fn();
+const mockResolveTaskAttention = jest.fn();
 jest.mock('../../../models/GithubGigBinding', () => ({ findOne: (...args) => mockIntegrationFind(...args) }));
 jest.mock('../../../models/Task', () => ({ findOneAndUpdate: (...args) => mockTaskUpdate(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({ getOrCreateAgentUser: jest.fn().mockResolvedValue({ _id: 'bot' }) }));
 jest.mock('../../../services/agentMessageService', () => ({ _postToTarget: (...args) => mockPost(...args) }));
 jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: (...args) => mockEmit(...args), wakeDependents: jest.fn() }));
+jest.mock('../../../services/attentionItemService', () => ({ resolveTaskAttention: (...args) => mockResolveTaskAttention(...args) }));
 
 const {
   githubLocation, boundPodForGithubEvent, buildGithubGigCard,
@@ -71,6 +73,7 @@ test('a merged PR gives every open task sharing its URL its own merge record', a
     expect(update.$push.updates.text).toBe('Completed automatically — linked pull request merged');
   });
   expect(mockEmit.mock.calls.map(([, t]) => t.taskId)).toEqual(['TASK-11', 'TASK-12']);
+  expect(mockResolveTaskAttention.mock.calls).toEqual([[first], [second]]);
 });
 
 test('posts a display card while agent-visible content stays fixed', async () => {
