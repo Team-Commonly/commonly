@@ -2246,6 +2246,7 @@
       "finished": "This task is finished. Reopen it to edit it.",
       "oldText": "Show old text",
       "changedSince": "This task changed since you opened it. Saving replaces the text below with yours.",
+      "changedSinceCheck": "This task changed since you opened it. Check it before you save.",
       "titleNow": "Title now",
       "notesNow": "Notes now",
       "removeOldText": "Remove old text",
