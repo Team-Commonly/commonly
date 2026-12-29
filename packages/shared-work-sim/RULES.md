@@ -52,6 +52,44 @@ clean.
 - **News may join an event** that was never handed out.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
+## Agents that keep failing (rule 23)
+
+This part has a small world of its own, in `src/failing.js`: agents with a schedule,
+runs that fail for a while, and people and other agents that write to them. It needs
+neither the board nor the inbox, so a service can be tested before the rest is there.
+`simulateFailing(makeFailingPlan({ seed }), createAdapter)` runs one plan. The comment
+at the top of the file says what an adapter has to offer.
+
+| Id | Promise |
+|---|---|
+| F1 | After a stated number of failures in a row the server waits longer before the next scheduled run, and it never stops trying. After an outage its agents go back to their usual schedule. |
+| F2 | The owner is told once that an agent keeps failing, and once that it works again. Any run that ends without an error counts as working. A skipped run counts as neither. |
+| F3 | An outage goes to the admins, once when it starts and once when it is over. The owners are told once, and only when it lasts. While it lasts the server tries the service again at the pace it states. |
+| F4 | A person's message is always tried, and the person gets one line if it fails. |
+| F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. |
+
+None of these is reported, and the reference server for this part can do each of them:
+
+- It tries a message once or several times before it says that it failed. A person may
+  be told after the first failure or after the last.
+- One notice names one agent, or all of an owner's agents that keep failing.
+- A wait counts from the last scheduled run or from the last failure.
+- In an outage one agent's scheduled run tries the service for all of them, or the
+  server tries it without an agent.
+- After an outage it waits for the next failure before it tells an owner about an agent
+  that had failed often enough before.
+- It skips a scheduled run when nothing has changed since the last run that worked.
+
+Judged only in part:
+
+- **Spread out after an outage:** the clock moves a quarter of an hour at a time, so only
+  the stated time for the last agent is judged, and not whether several start at once.
+- **One notice for each owner** is judged in an outage that lasts, for the agents that all
+  had failed too often before the notice.
+- **A program that doesn't report a failure** counts neither way, so what becomes of its
+  messages isn't judged.
+- That it works again, without an earlier notice that it kept failing, may be said.
+
 ## How we know that a promise is judged
 
 Bugs are planted in the server's code, one at a time, and the promise that each breaks
