@@ -9,10 +9,12 @@
  * reads, are settled when the event is served (accountUseStamp.ts), so an edit
  * made while it waited counts. The rule: docs/agents/byo-account-use.md.
  */
+import { randomUUID } from 'crypto';
 import AgentCredential from '../models/AgentCredential';
 import AgentEvent from '../models/AgentEvent';
 import { AgentInstallation } from '../models/AgentRegistry';
 import Pod from '../models/Pod';
+import SchedulerHeartbeatLease from '../models/SchedulerHeartbeatLease';
 import Task from '../models/Task';
 import User from '../models/User';
 import {
@@ -41,6 +43,14 @@ const NOTES_MAX = 4000;
 // can't start an owner's agent on a task more often than this. The reminder about
 // open work starts it later when it was held back here.
 const UNBLOCKED_INTERVAL_MS = 30 * 60 * 1000;
+// A wake nobody has read expires after a week, with every task that joined it. One
+// that has waited longer than this gets no more, so each task has days to be read.
+const JOINABLE_FOR_MS = 24 * 60 * 60 * 1000;
+// Queuing takes milliseconds. A server that stops while it queues one leaves its turn
+// behind, so a turn runs out, and others wait long enough to see that happen.
+const TURN_MS = 2000;
+const TURN_WAIT_MS = 3000;
+const TURN_POLL_MS = 25;
 
 /** What a wake says when no task in it is proven its owner's: nobody's words. */
 export const OWNER_TASK_WAKE_NOTE = [
@@ -110,10 +120,9 @@ export async function ownerTasksAmong(seat: OwnerSeat, taskIds: unknown[]): Prom
   return rows.filter((row) => ownerWroteTask(row, seat));
 }
 
-/** Queue the seat's own wake for these tasks, or add them to the one it hasn't read yet. */
-export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatRef, taskIds: unknown[]): Promise<Row> {
-  const tasks = taskIds.map(idOf);
-  const waiting = await AgentEvent.findOneAndUpdate(
+/** Add these tasks to the seat's own wake that it hasn't read yet, if there is one. */
+const joinWaitingWake = ({ agentName, instanceId, podId }: SeatRef, tasks: string[]): Promise<Row | null> => (
+  AgentEvent.findOneAndUpdate(
     {
       agentName,
       instanceId,
@@ -122,26 +131,79 @@ export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatR
       // Never handed out. A CLI that has already handled one, and gets it again
       // because its answer was lost, answers it without a run. These would go unread.
       attempts: 0,
+      createdAt: { $gte: new Date(Date.now() - JOINABLE_FOR_MS) },
       'payload.ownerTaskIds': { $exists: true },
     },
     { $addToSet: { 'payload.ownerTaskIds': { $each: tasks } } },
     { returnDocument: 'after' },
-  );
-  if (waiting) return waiting;
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const AgentEventService = require('./agentEventService');
-  return AgentEventService.enqueue({
-    agentName,
-    instanceId,
-    podId,
-    type: 'chat.mention',
-    payload: {
-      podId,
-      triggerAuthor: 'kernel',
-      assignedTaskWake: true,
-      ownerTaskIds: tasks,
-      content: OWNER_TASK_WAKE_NOTE,
-    },
+  )
+);
+
+/**
+ * Run this while no other server runs it for the same seat. A failed write or a
+ * turn that never comes doesn't stop it: a wake too many costs a run, and a wake
+ * that was never queued costs the task.
+ */
+async function inTurn({ agentName, instanceId, podId }: SeatRef, queue: () => Promise<Row>): Promise<Row> {
+  const _id = `owner-task-wake:${agentName}:${instanceId}:${podId}`;
+  const ownerId = randomUUID();
+  const waitUntil = Date.now() + TURN_WAIT_MS;
+  let taken = false;
+  while (!taken && Date.now() < waitUntil) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- bounded by TURN_WAIT_MS
+      await SchedulerHeartbeatLease.findOneAndUpdate(
+        { _id, expiresAt: { $lte: new Date() } },
+        { $set: { ownerId, expiresAt: new Date(Date.now() + TURN_MS) } },
+        { upsert: true },
+      );
+      taken = true;
+    } catch (error) {
+      // 11000: it's someone else's turn, and the upsert met their row.
+      if ((error as { code?: number }).code !== 11000) {
+        console.warn('[owner-task] queuing a wake without a turn:', (error as Error).message);
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, TURN_POLL_MS); });
+    }
+  }
+  try {
+    return await queue();
+  } finally {
+    if (taken) {
+      await SchedulerHeartbeatLease.deleteOne({ _id, ownerId })
+        .catch((error: Error) => console.warn('[owner-task] turn not given back, it runs out by itself:', error.message));
+    }
+  }
+}
+
+/**
+ * Queue the seat's own wake for these tasks, or add them to the one it hasn't read
+ * yet. Two changes saved at the same moment both find none, so the wake is made in
+ * turn, after a second look: whoever comes second joins the first one's, unless the
+ * agent has picked that one up by then.
+ */
+export async function queueOwnerTaskWake(seat: SeatRef, taskIds: unknown[]): Promise<Row> {
+  const tasks = taskIds.map(idOf);
+  return await joinWaitingWake(seat, tasks) ?? inTurn(seat, async () => {
+    const waiting = await joinWaitingWake(seat, tasks);
+    if (waiting) return waiting;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const AgentEventService = require('./agentEventService');
+    return AgentEventService.enqueue({
+      agentName: seat.agentName,
+      instanceId: seat.instanceId,
+      podId: seat.podId,
+      type: 'chat.mention',
+      payload: {
+        podId: seat.podId,
+        triggerAuthor: 'kernel',
+        assignedTaskWake: true,
+        ownerTaskIds: tasks,
+        content: OWNER_TASK_WAKE_NOTE,
+      },
+    });
   });
 }
 
