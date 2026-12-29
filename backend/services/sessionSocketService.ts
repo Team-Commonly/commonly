@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import type { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import { disconnectRoom, fetchRoomSockets, leaveRoom } from '../config/socketRooms';
 
@@ -69,6 +70,9 @@ export const leaveUnviewablePodRooms = async (userId: string): Promise<void> => 
 };
 
 const SESSION_ROOM_PREFIX = sessionSocketRoom('');
+// Each chat asks every backend process who is in its room, so they go a few at
+// a time.
+const CHATS_AT_ONCE = 10;
 
 // The same re-check from the agents' side. Who may read an agent-dm depends on
 // where its two agents are and who owns them, so when an agent leaves a pod or
@@ -83,9 +87,11 @@ export const recheckDirectChatViewers = async (
   try {
     const chats = await Pod.find({
       type: 'agent-dm',
-      $or: [{ _id: { $in: podIds } }, { members: { $in: agentIds } }],
+      $or: [
+        { _id: { $in: podIds as Types.ObjectId[] } }, { members: { $in: agentIds as Types.ObjectId[] } },
+      ],
     }).select('type members').lean() as Array<{ _id: unknown }>;
-    await Promise.all(chats.map(async (chat) => {
+    const recheck = async (chat: { _id: unknown }): Promise<void> => {
       const podId = String(chat._id);
       const sockets = await fetchRoomSockets(io, `${POD_ROOM_PREFIX}${podId}`);
       const viewers = new Set<string>();
@@ -93,7 +99,11 @@ export const recheckDirectChatViewers = async (
         if (room.startsWith(SESSION_ROOM_PREFIX)) viewers.add(room.slice(SESSION_ROOM_PREFIX.length));
       }));
       await Promise.all([...viewers].map((userId) => leaveUnlessViewable(io, userId, podId, chat)));
-    }));
+    };
+    for (let i = 0; i < chats.length; i += CHATS_AT_ONCE) {
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.all(chats.slice(i, i + CHATS_AT_ONCE).map(recheck));
+    }
   } catch (err) {
     console.warn('[session-socket] direct chat re-check failed:', (err as Error).message);
   }

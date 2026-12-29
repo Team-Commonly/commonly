@@ -270,7 +270,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   owned runtime installations are paused. This preserves conversation history,
   not an active human account. Pods have no separate archive lifecycle field.
   Pod reads and runtime context render a missing member as `Deleted user`;
-  membership and agent-DM observer fan-out still use the historical IDs.
+  membership still uses the historical IDs. A direct chat with a deleted account
+  in it is readable by its remaining member only.
   Pods they created retain only the opaque historical `createdBy` reference; no
   ownership transfer occurs. Other humans' and agents' memberships remain.
 - Shared messages and posts remain. PostgreSQL's author row becomes a `Deleted

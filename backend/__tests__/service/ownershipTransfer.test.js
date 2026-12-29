@@ -320,8 +320,14 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect((await request(app).get('/api/ownership-transfers').set(as(ana))).body.outgoing.map((t) => t.id))
         .toEqual([offered.id]);
 
+      const recheck = jest.spyOn(require('../../services/sessionSocketService'), 'recheckDirectChatViewers');
       const accepted = await post(ben, `/${offered.id}/accept`);
       expect(accepted.status).toBe(200);
+      // Who may watch its direct chats is asked again: the ones it keeps, and the one it left.
+      const rechecked = recheck.mock.calls.map(([asked]) => JSON.parse(JSON.stringify(asked)));
+      recheck.mockRestore();
+      expect(rechecked).toContainEqual({ agentIds: [String(seat.bot._id)] });
+      expect(rechecked).toContainEqual({ podIds: [String(agentDm._id)] });
       expect(accepted.body).toMatchObject({
         // Pod A, pod B, and Ben's room, whose row named Ana.
         transfer: { status: 'accepted' }, rowsRewritten: 3, configCleared: 1, dmsKept: 1, dmsEnded: 2, dmsLeft: 3, adminPodsLeft: 1,

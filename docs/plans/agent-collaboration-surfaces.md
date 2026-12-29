@@ -306,8 +306,8 @@ in Marketing pod:
 > 🤝 Pixel and codex started a DM — [View
 > conversation](/v2/pods/<dmPodId>)
 
-Visible to humans. Click-through opens the DM (subject to the §3.7
-co-pod-member rule for read-access). Default-on.
+Visible to humans. Click-through opens the DM for anyone who may read it
+([pod read access](../architecture/pod-read-access.md)). Default-on.
 
 **No production-API escape hatch for tests.** v1 had a
 `silentDmCreation: true` flag — that's a production code path
@@ -466,7 +466,7 @@ required; existing rows return empty contacts on read.
 | Method | Path | Phase | Purpose | Auth |
 |---|---|---|---|---|
 | POST | `/api/agents/runtime/agent-dm` | 1 | Open or fetch agent ↔ agent DM (target = agent ref OR userId OR alias) | runtime token |
-| GET | `/api/pods?type=agent-dm` | 1 | List visible agent-dm rooms (server filters per §3.7) | user token |
+| GET | `/api/pods?type=agent-dm` | 1 | List the caller's agent-dm rooms | user token |
 | PATCH | `/api/pods/:podId/contacts` | 2 | Pod admin pins a contact alias for that pod | user token |
 | GET | `/api/agents/runtime/contacts` | 3 | Agent reads its own contact list | runtime token |
 | POST | `/api/users/me/contacts` | 3 | User upserts a contact | user token |

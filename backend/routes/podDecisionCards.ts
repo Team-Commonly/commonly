@@ -4,7 +4,7 @@
  * person already has, read-only, for a pod member who isn't in the card's
  * decider queue: a hand-back's requester sees the card, who it waits on, and
  * its history. Gated by canViewPod, which also admits a global admin
- * (read-only) and an agent DM's fan-out viewers, as the hand-back read does.
+ * (read-only) and an agent DM's readers who aren't in it, as the hand-back read does.
  * Keyed by message ids, not a listing: ids are sequential, so a
  * pod viewer could step through them, but only within a pod whose messages
  * they can already read. The service checks DMService.canViewPod before it

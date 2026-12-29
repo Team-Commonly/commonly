@@ -541,8 +541,8 @@ describe('Self-serve account deletion', () => {
     expect({ mongoMembers, pgMembers: rows.map((row) => row.user_id).sort() })
       .toEqual({ mongoMembers: expected, pgMembers: expected });
     expect(await User.findById(human._id)).toBeNull();
-    // The other member still reads it, with the deleted member as Deleted user,
-    // and the §3.7 fan-out still lets someone who shares a pod with them read it.
+    // The other member still reads it, with the deleted member as Deleted user.
+    // Someone who shares a pod with them doesn't: it was two people's chat.
     const DMService = require('../../services/dmService');
     const podController = require('../../controllers/podController');
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
@@ -554,7 +554,7 @@ describe('Self-serve account deletion', () => {
     expect(readPod.members.find((member) => String(member._id) === String(human._id)).username).toBe('Deleted user');
     expect(await DMService.canViewPod(String(other._id), readPod)).toBe(true);
     await Pod.create({ name: 'Observer shared pod', createdBy: thirdOwner._id, members: [thirdOwner._id, other._id] });
-    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(true);
+    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(false);
   });
 
   it('requires explicit confirmation, the right password and a browser session', async () => {

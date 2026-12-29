@@ -188,17 +188,18 @@ router.patch('/:userId/role', adminWriteLimiter, auth, adminAuth, async (req: an
       }
       // A role decides whether this person's agents run (cloudRuntimeOwnership).
       clearCloudRuntimeCache();
-      // Someone who is no longer an admin stops watching pods they aren't in.
-      if (nextRole !== 'admin') {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-        await require('../../services/sessionSocketService').leaveUnviewablePodRooms(String(userId));
-      }
       return mutationResponse(200, {
         message: 'User role updated successfully',
         user: sanitizeUser(updated),
       });
 
     });
+    // Someone who is no longer an admin stops watching pods they aren't in.
+    // After the lock, so a slow check never holds up another admin's change.
+    if (result.status === 200 && String(req.body?.role || '').trim().toLowerCase() !== 'admin') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      await require('../../services/sessionSocketService').leaveUnviewablePodRooms(String(req.params.userId));
+    }
     return res.status(result.status).json(result.body);
   } catch (error) {
     if (error instanceof AdminUserMutationError) {

@@ -1,6 +1,7 @@
 import { escapeRegExp } from '../utils/escape';
 import { isValidObjectId } from 'mongoose';
 import type { Types } from 'mongoose';
+import type { PodType } from '../models/Pod';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import Pod from '../models/Pod';
 import User from '../models/User';
@@ -744,9 +745,10 @@ class DMService {
     const personal = isPersonalPodType(pod.type);
     if (personal && pod.type !== 'agent-dm') return false;
 
-    let viewer: { role?: string; isBot?: boolean } | null = null;
+    type Viewer = { role?: string; isBot?: boolean } | null;
+    let viewer: Viewer = null;
     try {
-      viewer = await User.findById(uid).select('role isBot').lean() as typeof viewer;
+      viewer = await User.findById(uid).select('role isBot').lean() as Viewer;
     } catch { /* an unreadable viewer is nobody */ }
     if (!viewer) return false;
     // Admins read, they don't join: write paths check membership themselves.
@@ -756,8 +758,9 @@ class DMService {
     const pair = await agentPairOf(memberIds);
     if (!pair) return false;
     if (pair.owners.includes(uid)) return true;
+    // null: a pod with no type on record isn't listed through either.
     return Boolean(await Pod.exists({
-      type: { $nin: [...PERSONAL_POD_TYPES] }, members: { $all: [uid, ...memberIds] },
+      type: { $nin: [...PERSONAL_POD_TYPES, null] as PodType[] }, members: { $all: [uid, ...memberIds] },
     }));
   }
 

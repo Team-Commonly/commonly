@@ -896,8 +896,8 @@ describe('podController', () => {
   // ── Gap 2 (PR #381): agent-dm §3.7 fan-out carve-out for direct ID lookup ─
   // PR #375 made getPodById 404 non-members of all personal pod types so
   // admins couldn't accidentally land in someone else's DM via the sidebar.
-  // But agent-dm specifically has §3.7 fan-out: humans who share a pod with
-  // either DM member can observe (canViewPod returns true). Without this
+  // But two agents' agent-dm can be read by people outside it: one agent's
+  // owner, or someone in a pod with both agents (canViewPod returns true). Without this
   // carve-out, V2's "Direct messages" list in the inspector navigates to
   // /v2/pods/<a2a-dm-id> and the layout 404s — user reports "clicking the
   // DM row doesn't open the pod." Carve-out is agent-dm only — agent-room
