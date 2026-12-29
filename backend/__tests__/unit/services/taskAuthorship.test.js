@@ -144,6 +144,18 @@ describe('a task that carries anyone else', () => {
     expect(proven({ ...created(), status: 'done' })).toBe(false);
   });
 
+  it("counts after the owner's own Start, and not after anyone else's", () => {
+    const startedBy = (by, fields) => ({
+      ...created(), status: 'claimed', claimedBy: null, lastHolderUserId: by, ...fields,
+    });
+    expect(proven(startedBy(OWNER))).toBe(true);
+    expect(proven(startedBy(PEER))).toBe(false);
+    // Started before the server kept who did it.
+    expect(proven(startedBy(null))).toBe(false);
+    // The agent can't claim it, because it's no longer assigned.
+    expect(proven(startedBy(OWNER, { assignee: null }))).toBe(false);
+  });
+
   it('is unproven for an agent the owner did not assign', () => {
     expect(ownerWroteTask(created(OWNER, { assignee: 'other' }), seat)).toBe(false);
   });

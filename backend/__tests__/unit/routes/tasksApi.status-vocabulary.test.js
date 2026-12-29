@@ -45,7 +45,9 @@ jest.mock('../../../models/Pod', () => ({
 }));
 
 const mockFindOneAndUpdate = jest.fn();
+const mockExists = jest.fn();
 jest.mock('../../../models/Task', () => ({
+  exists: (...args) => mockExists(...args),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   // The answer to a person's write reads the words an edit replaced.
@@ -233,6 +235,7 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
   test.each(['claimed', 'in_progress', 'In_Progress'])(
     "accepts status '%s' from a person, and writes no lease",
     async (status) => {
+      mockExists.mockResolvedValue({ _id: 'held' });
       const res = await request(app)
         .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
         .send({ status });
@@ -240,7 +243,8 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
       expect(res.status).toBe(200);
       const [, update] = mockFindOneAndUpdate.mock.calls[0];
       expect(update.$set).toMatchObject({ status: 'claimed' });
-      // A person's Start leaves whatever lease the row carries alone, as it does on main.
+      // A person's Start leaves the lease of an agent that holds the row alone. On any
+      // other row it takes the old holder off: __tests__/service/tasks.who-holds.test.js.
       expect(update.$set).not.toHaveProperty('claimedBy');
       expect(update.$set).not.toHaveProperty('claimedAt');
       expect(update.$set).not.toHaveProperty('claimExpiresAt');

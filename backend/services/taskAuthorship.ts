@@ -43,7 +43,7 @@ interface Writer { isPerson?: boolean; seen?: SeenTask }
 export interface OwnedSeat { ownerUserId: string; agentUserId: string; boardName: string }
 
 /** What `ownerWroteTask` reads, for a query. */
-export const AUTHORSHIP_FIELDS = '+authorship title notes assignee lapsedFrom dep depMockOk status claimedBy claimedByUserId grantEpoch';
+export const AUTHORSHIP_FIELDS = '+authorship title notes assignee lapsedFrom dep depMockOk status claimedBy claimedByUserId lastHolderUserId grantEpoch';
 
 // `dep` is what the task waits on, so letting it start on a stand-in is a change
 // to it. `blocked` is the other way to hold a task back.
@@ -214,8 +214,14 @@ const ownerAssigned = (task: Row, { ownerUserId, boardName }: OwnedSeat): boolea
     && authorOf(task, 'assignee', boardName) === ownerUserId;
 };
 
-const heldByAnother = (task: Row, { agentUserId, boardName }: OwnedSeat): boolean => task.status === 'claimed'
-  && ![agentUserId, boardName.toLowerCase()].includes(textOf(task.claimedBy).toLowerCase());
+// A person's Start names no holder and leaves the task to its assignee to claim
+// (F841). The owner's own Start asks this agent for it. Anyone else's makes it theirs.
+const heldByAnother = (task: Row, { ownerUserId, agentUserId, boardName }: OwnedSeat): boolean => {
+  if (task.status !== 'claimed') return false;
+  const holder = textOf(task.claimedBy).toLowerCase();
+  if (!holder) return !textOf(task.assignee) || textOf(task.lastHolderUserId) !== ownerUserId;
+  return ![agentUserId, boardName.toLowerCase()].includes(holder);
+};
 
 // A task that was finished starts again only when the owner or the agent itself
 // reopened it, or the owner has written on it since.

@@ -491,6 +491,10 @@ export async function notifyPodAgents(
       seatMatchesAssignee(actor, task.assignee) || seatHoldsClaim(actor, currentHolder)
     );
     const wakePreviousOwner = actor?.isAgent !== false && !actorOwnsRow;
+    // F841: a change that takes the claim off names no new holder. Whoever had it may
+    // still be working on it, so it is told even when a person did that.
+    const claimTakenOff = ['claimed', 'blocked'].includes(settledStatus) && !task.claimedBy
+      && ['pending', 'claimed'].includes(String(task.status));
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
       const installKey = `${String(install.agentName || '').toLowerCase()}::${String(install.instanceId || 'default')}`;
       if (actorKey && installKey === actorKey) return null;
@@ -502,7 +506,7 @@ export async function notifyPodAgents(
           (seatMatchesAssignee(install, task.assignee) && 'assignee')
           || (seatHoldsClaim(install, currentHolder) && 'claimant')
           || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
-          || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+          || ((wakePreviousOwner || claimTakenOff) && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
           // Whoever settled the row is told even when a person puts it back.
           || (reopened.length > 0 && 'prevClaimant')
         ))
