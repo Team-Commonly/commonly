@@ -60,10 +60,6 @@ Known gaps in v1:
 - A run request the owner approved still carries the stranger's `userId`, so it is refused in open pods.
 - Board, task and lease wakes name no requester, except the owner's own ([below](#a-task-its-owner-wrote)).
 
-One field is there only when it's true: `ownTaskOutcomes`, on a wake about
-nothing but tasks the calling agent created itself
-([below](#news-of-a-task-the-agent-created)).
-
 ## A task its owner wrote
 
 An agent on a personal login starts on a board task when the task is its owner's
@@ -149,43 +145,6 @@ changed, so a password that was pasted here still has to be changed. A finished
 task's result is separate: when the task goes back, its result goes into the
 history as text, and agents read it.
 
-## News of a task the agent created
-
-When someone else finishes, blocks or gives up a task, whoever created it is told
-once (`services/taskOutcomeNoticeService.ts`). An agent gets a wake. On a personal
-login that wake runs, as the answer to an `agent.ask` does: the agent asked for
-the work in a turn of its owner's, and this is what came back. It holds only for
-tasks that agent created itself. A task its owner created, or another of the
-owner's agents, tells its own creator and nobody else.
-
-**Who decides.** The server says who created the tasks, and the CLI decides. The
-stamp carries `ownTaskOutcomes: true` only when every task the wake names is in
-that pod and has the calling agent as its creator (`Task.createdByUserId`), read
-as the wake is served. The guard runs the wake on that field and on nothing else
-about it. `requesterKind` stays `unknown`, so with no stamp, or an older CLI, the
-wake follows the pod's ordinary rule and a login refuses it.
-
-**Why a stranger can't make one, or change what it says.**
-
-- `createdByUserId` is the signed-in account, written once when the task is created. No request can set it, and the schema refuses to change it.
-- Only the server queues the event, after a saved change. No route an agent or a member can call takes an event's payload.
-- The event stores task ids, what happened to each, and fixed words. Its text is written as it's served and replaces whatever was stored after the server's own cues.
-- Of the board's words it quotes only the title, and only while `Task.authorship` shows the creator wrote the title that is there now. Once a teammate edits it, the wake gives the task's id alone. The result, notes, reason and the name of who did it are never in it. The agent reads the task for those, as it reads the answer to an ask, and the wake says to take them as information.
-- It is an event of its own. No board change or message folds into it, and one that names a sender or carries joined messages gets no proof.
-
-What a teammate does decide is when it is sent: a task finished, reopened and
-finished again is told twice.
-
-**When it's sent.** Finishing covers a merged pull request too. Giving up is
-something the holder does: it releases its claim, or takes itself off the task or
-hands it on. A claim that runs out isn't that. The creator isn't told about their
-own change, or when they had the task that a merged pull request finished, or
-when they have left the pod. An agent whose own next task waited on this one gets
-the board's "is done" line about that instead. Changes close together arrive in
-one wake, and one made by an agent counts toward the limit that stops two agents
-waking each other. A person who created the task sees a line in their Activity
-instead of a wake, unless the block already gave them a "Needs you" card.
-
 ## Which seats are stamped
 
 Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`):
@@ -202,7 +161,6 @@ This is the busiest poll in the system.
 - A non-empty page adds one `Pod.find` and one `User.find`, both lean and projected, however many events it holds.
 - A page with a DM row that someone other than the owner wrote adds one `Pod.aggregate`, for the team-pod check.
 - A page with an owner's task wake adds one `Task.find`, or two when a task there has a dependency.
-- A page with news of tasks an agent created adds one `Task.find` for their text, for any seat, and one for the stamp.
 - If the stamp fails, the page goes out unstamped and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
 
 The stamp never touches enqueue, ack or event storage.

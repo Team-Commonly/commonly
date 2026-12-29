@@ -113,25 +113,6 @@ interface BoardItem {
   lastUpdate: { text: string; author: string; createdAt: string | null } | null;
 }
 
-/** What someone else did with a task this person created. */
-interface CreatedTaskItem {
-  id: string;
-  boardId: string;
-  title: string;
-  podId: string;
-  podName: string;
-  state: 'done' | 'blocked' | 'given_up';
-  at: string;
-}
-
-const CREATED_TASK_KEYS: Record<CreatedTaskItem['state'], string> = {
-  done: 'activity.movedForward.createdDone',
-  blocked: 'activity.movedForward.createdBlocked',
-  given_up: 'activity.movedForward.createdGivenUp',
-};
-// The board's own line for a change is written within the same request.
-const SAME_CHANGE_MS = 1000;
-
 interface ActivityRecap {
   pods: Array<{ id: string; name: string }>;
   // Account-level durable fact: once any attention item has existed, the
@@ -140,7 +121,6 @@ interface ActivityRecap {
   needsYou: NeedsYouItem[];
   agents: AgentRecap[];
   board: BoardItem[];
-  createdTasks?: CreatedTaskItem[];
 }
 
 interface QueueResponse {
@@ -1105,18 +1085,8 @@ const V2ActivityPage: React.FC = () => {
       text: plainLine(update.content),
       timestamp: update.timestamp,
     })));
-    const createdTasks = recap.createdTasks || [];
-    createdTasks.forEach((item) => add(item.podId, item.podName, {
-      id: `created:${item.id}`,
-      author: t('activity.movedForward.yourTask'),
-      text: `${item.title} — ${t(CREATED_TASK_KEYS[item.state])}`,
-      timestamp: item.at,
-    }));
     recap.board.forEach((item) => {
       if (!item.lastUpdate) return;
-      // The line above already says this, so the change isn't listed twice.
-      const saidAt = new Date(item.lastUpdate.createdAt || item.updatedAt || 0).getTime();
-      if (createdTasks.some((own) => own.boardId === item.id && saidAt <= new Date(own.at).getTime() + SAME_CHANGE_MS)) return;
       add(item.podId, item.podName, {
         id: `board:${item.id}`,
         author: item.lastUpdate.author,

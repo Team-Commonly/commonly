@@ -19,8 +19,6 @@
  *     requesterKind,               // 'human' | 'agent' | 'kernel' | 'unknown'
  *     pod,                         // { type, publicRead, communityListed, joinPolicy }, or null when the pod is gone
  *     requesterSharesTeamPod,      // DMs only: true | false | null (see below)
- *     ownTaskOutcomes,             // true, or left out: a wake about nothing but tasks the calling
- *                                  // agent created itself (taskOutcomeNoticeService)
  *   }
  *
  * An agent is never the owner, the owner's other agents included. `kernel` is
@@ -43,9 +41,8 @@
  * `User.find`, both lean and projected, whatever its length. A failure leaves
  * the whole page unstamped (older CLIs and the CLI fallback handle that) and
  * logs one line. A page holding such a DM row costs one `Pod.aggregate` more,
- * for the team-pod check, a page holding an owner's task wake costs one
- * `Task.find`, or two when a task there has a dependency, and a page holding a
- * wake about tasks the agent created costs one more. Nothing here touches
+ * for the team-pod check, and a page holding an owner's task wake costs one
+ * `Task.find`, or two when a task there has a dependency. Nothing here touches
  * enqueue, ack or storage.
  */
 import { Types } from 'mongoose';
@@ -54,7 +51,6 @@ import User from '../models/User';
 import { classifyRuntime } from './agentStateService';
 import { ownedSeatOf, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
 import { podVisibility, PodVisibility } from './podVisibility';
-import { ownOutcomeWakes } from './taskOutcomeNoticeService';
 import { describeError } from '../utils/safeErrorLog';
 
 export type RequesterKind = 'human' | 'agent' | 'kernel' | 'unknown';
@@ -67,7 +63,6 @@ export interface AccountUse {
   requesterKind: RequesterKind;
   pod: ({ type: string | null } & PodVisibility) | null;
   requesterSharesTeamPod: boolean | null;
-  ownTaskOutcomes?: true;
 }
 
 type Row = Record<string, any>;
@@ -204,7 +199,7 @@ const buildStamps = async (
   });
 
   const seat = ownerUserId ? ownedSeatOf(agentUser, ownerUserId) : null;
-  const [pods, users, ownerTasks, ownOutcomes] = await Promise.all([
+  const [pods, users, ownerTasks] = await Promise.all([
     podIds.size > 0
       ? Pod.find({ _id: { $in: [...podIds] } }).select('_id type publicRead communityListed joinPolicy').lean()
       : [],
@@ -214,8 +209,7 @@ const buildStamps = async (
         .lean()
       : [],
     seat ? readOwnerTasks(events) : [],
-    ownOutcomeWakes(events, asId(agentUser?._id)),
-  ]) as [Row[], Row[], Row[], Set<Row>];
+  ]) as [Row[], Row[], Row[]];
 
   const podById = new Map(pods.map((pod) => [String(pod._id), pod]));
   const userById = new Map(users.map((user) => [String(user._id), user]));
@@ -275,9 +269,7 @@ const buildStamps = async (
     const nonOwner = podFacts && DM_TYPES.has(String(podFacts.type))
       ? senders.filter((sender) => !ownerUserId || sender?.id !== ownerUserId)
       : noSenders;
-    // Nobody is named as asking for this wake: it answers the agent's own request.
-    const own = ownOutcomes.has(event) ? { ownTaskOutcomes: true as const } : {};
-    return { stamp: { ...base, requesterUserIds, requesterKind, ...own }, nonOwner };
+    return { stamp: { ...base, requesterUserIds, requesterKind }, nonOwner };
   });
 
   const checkIds = new Set<string>();
