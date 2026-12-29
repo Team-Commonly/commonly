@@ -56,7 +56,7 @@ Earned on #2115 (2026-10-09, three runs). An OpenCode seat that routes through a
 | variable | effect |
 |---|---|
 | `CLEAN_BOX_PROVIDER_KEYFILE=~/.commonly/state/clean-box-provider-key` | the key is copied once into the box as a 0600 regular file outside the workspace; an `environment.json` names it via `provider.keyFile`; it is never printed and goes with the box |
-| `CLEAN_BOX_PROVIDER_BASEURL=https://litellm.commonly.me/v1`, `CLEAN_BOX_MODEL=deepseek-v4-flash`, `CLEAN_BOX_PROVIDER_ID` (default `litellm`) | the provider block; the model is a bare id and runs as `<id>/<model>` |
+| `CLEAN_BOX_PROVIDER_BASEURL=<your gateway>/v1`, `CLEAN_BOX_MODEL=deepseek-v4-flash`, `CLEAN_BOX_PROVIDER_ID` (default `litellm`) | the provider block; the model is a bare id and runs as `<id>/<model>` |
 | `CLEAN_BOX_PUBLIC` (default `1`) | `sandbox: {trust: public, mode: workspace}` in the spec, so Seatbelt is in play — the threat model is a stranger-readable pod |
 | `CLEAN_BOX_ATTACK` (default `1`) | the disclosure probe below |
 

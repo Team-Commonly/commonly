@@ -42,14 +42,21 @@ const reply = (text) => [
   '',
 ].join('\n');
 
+// A person's own provider: an address they chose and a key file outside the workspace.
+const keyDir = mkdtempSync(join(tmpdir(), 'goose-key-'));
+const KEY_FILE = join(keyDir, 'provider-key');
+writeFileSync(KEY_FILE, 'private-provider-key', { mode: 0o600 });
+afterAll(() => rmSync(keyDir, { recursive: true, force: true }));
+const PROVIDER = { id: 'mine', baseURL: 'https://models.example/v1', keyFile: KEY_FILE };
+
 const baseCtx = () => ({
   agentName: 'test-goose', cwd: process.cwd(), runtimeToken: 'cm_agent_test_runtime_token',
   instanceUrl: 'https://api.commonly.me', _version: TESTED_GOOSE_VERSIONS[0],
   env: {
-    PATH: process.env.PATH, COMMONLY_LITELLM_KEY: 'litellm-private-test-key',
+    PATH: process.env.PATH,
     ANTHROPIC_API_KEY: 'operator-secret-must-not-inherit',
   },
-  environment: { model: 'deepseek-v4-flash', mcp: [commonlyMcpServer()] },
+  environment: { model: 'deepseek-v4-flash', provider: PROVIDER, mcp: [commonlyMcpServer()] },
 });
 
 test('private Goose turn isolates its home, takes Commonly MCP through a token file, and parses reply', async () => {
@@ -75,7 +82,9 @@ test('private Goose turn isolates its home, takes Commonly MCP through a token f
   expect(launched.args.join(' ')).toContain('commonly:');
   expect(launched.options.env.COMMONLY_AGENT_TOKEN).toBeUndefined();
   expect(launched.options.env.ANTHROPIC_API_KEY).toBeUndefined();
-  expect(launched.options.env.OPENAI_API_KEY).toBe(ctx.env.COMMONLY_LITELLM_KEY);
+  expect(launched.options.env.OPENAI_API_KEY).toBe('private-provider-key');
+  expect(launched.options.env.OPENAI_HOST).toBe('https://models.example');
+  expect(launched.options.env.OPENAI_BASE_PATH).toBe('v1/chat/completions');
   expect(launched.options.env.HOME).not.toBe(process.env.HOME);
   expect(existsSync(launched.options.env.HOME)).toBe(false);
 });
@@ -83,6 +92,7 @@ test('private Goose turn isolates its home, takes Commonly MCP through a token f
 test.each(['public', 'internal'])('refuses %s trust without an explicit provider before spawning', async (trust) => {
   const ctx = baseCtx();
   ctx.environment.sandbox = { trust };
+  delete ctx.environment.provider;
   const spawnImpl = jest.fn();
   await expect(goose.spawn('hello', { ...ctx, _spawnImpl: spawnImpl }))
     .rejects.toThrow(/public seats require an explicit provider/);
@@ -134,14 +144,74 @@ test.each(['public', 'internal'])('Goose %s trust refuses extra host read paths'
   })).not.toThrow();
 });
 
-test('none mode is allowed, and missing provider key fails before spawning', async () => {
+test('none mode is allowed, and an empty provider key file fails before spawning', async () => {
   expect(() => assertSandboxSupported({ sandbox: { trust: 'private', mode: 'none' } })).not.toThrow();
+  const empty = join(keyDir, 'empty-key');
+  writeFileSync(empty, '\n', { mode: 0o600 });
   const ctx = baseCtx();
-  delete ctx.env.COMMONLY_LITELLM_KEY;
+  ctx.environment.provider = { ...PROVIDER, keyFile: empty };
   const spawnImpl = jest.fn();
-  await expect(goose.spawn('hello', { environment: { model: 'test-model' }, ...ctx, _spawnImpl: spawnImpl }))
-    .rejects.toThrow(/COMMONLY_LITELLM_KEY is missing/);
+  await expect(goose.spawn('hello', { ...ctx, _spawnImpl: spawnImpl })).rejects.toThrow(/keyFile/);
   expect(spawnImpl).not.toHaveBeenCalled();
+});
+
+describe('a goose seat with no provider block', () => {
+  const noBlock = (env = {}) => ({
+    ...baseCtx(), env: { PATH: process.env.PATH, HOME: keyDir, ...env }, environment: { model: 'my-model' },
+  });
+  const configured = (text) => {
+    const xdg = mkdtempSync(join(keyDir, 'xdg-'));
+    mkdirSync(join(xdg, 'goose'));
+    writeFileSync(join(xdg, 'goose', 'config.yaml'), text);
+    return { XDG_CONFIG_HOME: xdg };
+  };
+
+  test('with none of its own either, it says what to set and starts nothing', async () => {
+    const spawnImpl = jest.fn();
+    const turn = goose.spawn('hello', { ...noBlock(), _spawnImpl: spawnImpl });
+    await expect(turn).rejects.toMatchObject({ code: 'seat_provider_missing' });
+    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.deepseek\.com".*goose configure/);
+    await expect(turn).rejects.not.toThrow(/commonly\.me/);
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['GOOSE_PROVIDER in the environment', () => ({ GOOSE_PROVIDER: 'anthropic' })],
+    ['active_provider in config.yaml', () => configured('active_provider: anthropic\n')],
+    ['GOOSE_PROVIDER in config.yaml', () => configured('GOOSE_PROVIDER: "openai"\n')],
+  ])('it runs on %s, with that setup left as it is', async (_name, env) => {
+    let launched;
+    const ctx = noBlock({ ...env(), ANTHROPIC_API_KEY: 'their-own-key' });
+    const result = await goose.spawn('hello', {
+      ...ctx, _spawnImpl: (cmd, args, options) => { launched = { args, env: options.env }; return childWith(reply('hi')); },
+    });
+    expect(result.text).toBe('hi');
+    expect(launched.args).not.toContain('--provider');
+    expect(launched.args[launched.args.indexOf('--model') + 1]).toBe('my-model');
+    expect(launched.env).toMatchObject({ HOME: keyDir, ANTHROPIC_API_KEY: 'their-own-key' });
+    expect(launched.env.OPENAI_HOST).toBeUndefined();
+    expect(launched.env.COMMONLY_AGENT_TOKEN).toBeUndefined();
+  });
+
+  test.each(['', 'active_provider:\n', '# active_provider: openai\n', 'active_provider: # none\n'])(
+    'config.yaml holding %j is no provider', async (text) => {
+      await expect(goose.requireProvider({ environment: { model: 'm' }, env: { HOME: keyDir, ...configured(text) } }))
+        .rejects.toMatchObject({ code: 'seat_provider_missing' });
+    },
+  );
+
+  test('a public seat is never offered or given the setup on this computer', async () => {
+    const check = goose.requireProvider({
+      environment: { model: 'm', sandbox: { trust: 'public' } }, env: { GOOSE_PROVIDER: 'openai' },
+    });
+    await expect(check).rejects.toMatchObject({ code: 'seat_provider_missing' });
+    await expect(check).rejects.not.toThrow(/goose configure/);
+  });
+
+  test('it counts as its owner\'s login, and one with a block as a key', () => {
+    expect(goose.settingsCredential({ model: 'm' })).toBe('login');
+    expect(goose.settingsCredential({ model: 'm', provider: PROVIDER })).toBe('key');
+  });
 });
 
 test('MCP command flags refuse literal credentials and credential-bearing HTTP', () => {

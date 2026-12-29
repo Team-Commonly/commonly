@@ -100,8 +100,10 @@ describe('the provider key one seat needs', () => {
     expect(seatProviderKeyEnv({})).toBeNull();
   });
 
-  test('pi needs its declared key, or the one its provider names, and none with a keyFile', () => {
-    expect(seatProviderKeyEnv({ adapter: 'pi' })).toBe('COMMONLY_LITELLM_KEY');
+  test('pi needs the key its provider names, and none with a keyFile or on its own setup', () => {
+    expect(seatProviderKeyEnv({ adapter: 'pi' })).toBeNull();
+    expect(seatProviderKeyEnv({ adapter: 'goose' })).toBeNull();
+    expect(seatProviderKeyEnv({ adapter: 'pi', environment: { provider: { baseUrl: 'https://models.example/v1' } } })).toBe('COMMONLY_LITELLM_KEY');
     expect(seatProviderKeyEnv({ adapter: 'pi', environment: { provider: { apiKeyEnv: 'MY_KEY' } } })).toBe('MY_KEY');
     expect(seatProviderKeyEnv({ adapter: 'pi', environment: { provider: { keyFile: '/k' } } })).toBeNull();
   });

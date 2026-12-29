@@ -126,6 +126,7 @@ jobs:
           COMMONLY_BYO_PROD_CLI: ${{ inputs.cli || 'published' }}
           COMMONLY_BYO_PROD_AGENT_TOKEN: ${{ inputs.target == 'prod' && secrets.BYO_WIN_PROD_AGENT_TOKEN || '' }}
           COMMONLY_BYO_PROD_LLM_KEY: ${{ inputs.target == 'prod' && secrets.BYO_WIN_PROD_LLM_KEY || '' }}
+          COMMONLY_BYO_PROD_LLM_URL: ${{ vars.BYO_PROD_LLM_URL }}
         run: |
           foreach ($name in 'COMMONLY_BYO_PROD_AGENT_TOKEN', 'COMMONLY_BYO_PROD_LLM_KEY') {
             $value = [Environment]::GetEnvironmentVariable($name)

@@ -116,7 +116,13 @@ export const prodInputs = (env = {}, { secrets = 'BYO_WIN_PROD' } = {}) => {
   if (!/^[a-f0-9]{24}$/.test(podId)) throw new Error('podId must be a 24-character pod id');
   if (!token) throw new Error(`secret ${secrets}_AGENT_TOKEN is empty`);
   if (!llmKey) throw new Error(`secret ${secrets}_LLM_KEY is empty`);
-  return { agentName, instanceId, podId, token, llmKey };
+  // The provider is a setting: nothing here falls back to an address of ours.
+  // It is written into a TOML string and an env value, so a bare origin only.
+  const llmUrl = String(env.COMMONLY_BYO_PROD_LLM_URL || '');
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(llmUrl)) {
+    throw new Error('variable BYO_PROD_LLM_URL must be the model gateway, as https://host with no path');
+  }
+  return { agentName, instanceId, podId, token, llmKey, llmUrl };
 };
 
 /** Every non-empty secret in `text`, replaced with ***. */

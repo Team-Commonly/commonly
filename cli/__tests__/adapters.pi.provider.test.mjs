@@ -20,9 +20,11 @@ import {
 import { Writable } from 'stream';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import pi, { TESTED_PI_VERSIONS, resolveProvider, seatHome } from '../src/lib/adapters/pi.js';
+import { jest } from '@jest/globals';
+import { PROVIDER_EXAMPLE } from '../src/lib/adapters/provider-setting.js';
+import pi, { TESTED_PI_VERSIONS, piHasOwnProvider, resolveProvider, seatHome } from '../src/lib/adapters/pi.js';
 import { getAdapter, providerKeyEnvNames } from '../src/lib/adapters/index.js';
-import { providerRefusal } from '../src/lib/environment.js';
+import { providerRefusal, validateEnvironmentSpec } from '../src/lib/environment.js';
 
 const event = (obj) => `${JSON.stringify(obj)}\n`;
 const assistant = (text) => event({
@@ -249,10 +251,107 @@ describe('a private turn with its own provider', () => {
     expect(calls).toHaveLength(0);
   });
 
-  test('a seat with no provider still refuses without the LiteLLM key', async () => {
+  test('a provider that names no key variable still refuses without its default one', async () => {
     const { impl } = makeSpawnImpl();
-    await expect(pi.spawn('hi', privateCtx({ _spawnImpl: impl, environment: { model: 'm' } })))
+    await expect(pi.spawn('hi', privateCtx({ _spawnImpl: impl, environment: { model: 'm', provider: { baseUrl: 'https://x.example/v1' } } })))
       .rejects.toThrow(/COMMONLY_LITELLM_KEY is not set/);
+  });
+});
+
+describe('a pi seat with no provider block', () => {
+  const bare = (over = {}) => privateCtx({ environment: { model: 'owner-model' }, ...over });
+  // What pi itself prints for --list-models, then its answer to the turn.
+  const piThatLists = (listing, code = 0) => {
+    const calls = [];
+    const answer = makeSpawnImpl();
+    const impl = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      if (!args.includes('--list-models')) return answer.impl(cmd, args, opts);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => { child.stdout.emit('data', Buffer.from(listing)); child.emit('close', code); });
+      return child;
+    };
+    return { impl, calls };
+  };
+
+  test('with none of its own either, it says what to set and starts nothing', async () => {
+    const { impl, calls } = makeSpawnImpl();
+    const turn = pi.spawn('hi', bare({ _spawnImpl: impl, _hasOwnProvider: async () => false }));
+    await expect(turn).rejects.toMatchObject({ code: 'seat_provider_missing' });
+    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.deepseek\.com".*\/login/);
+    await expect(turn).rejects.not.toThrow(/commonly\.me/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test.each(['pi', 'goose'])('the example in that message is one %s can run a turn on, private or public', (name) => {
+    expect(providerRefusal(PROVIDER_EXAMPLE, getAdapter(name))).toBeNull();
+    expect(validateEnvironmentSpec(PROVIDER_EXAMPLE)).toMatchObject({ ok: true });
+    expect(validateEnvironmentSpec({ ...PROVIDER_EXAMPLE, sandbox: { trust: 'public' } })).toMatchObject({ ok: true });
+    expect(resolveProvider(PROVIDER_EXAMPLE).baseUrl).toBe('https://api.deepseek.com');
+    // Goose sends these to /v1/responses, which a public seat's proxy refuses.
+    expect(PROVIDER_EXAMPLE.model).not.toMatch(/(^|[-/])(o\d|gpt-[56])/i);
+  });
+
+  test('a public seat\'s example keeps it confined, since saving it replaces the whole environment', async () => {
+    for (const trust of ['public', 'internal']) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(pi.requireProvider({ environment: { model: 'm', sandbox: { trust } }, env: {}, _hasOwnProvider: async () => true }))
+        .rejects.toThrow(/"sandbox":\{"trust":"public"\}\}\.$/);
+    }
+    await expect(pi.requireProvider({ environment: { model: 'm' }, env: {}, _hasOwnProvider: async () => false }))
+      .rejects.not.toThrow(/sandbox/);
+  });
+
+  test('it runs on pi\'s own provider, with that setup left as it is', async () => {
+    const { impl, calls } = makeSpawnImpl();
+    const env = { PATH: '/usr/bin', HOME: root, ANTHROPIC_API_KEY: 'their-own-key' };
+    await pi.spawn('hi', bare({ _spawnImpl: impl, env, _hasOwnProvider: async () => true }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).not.toContain('--provider');
+    expect(calls[0].args[calls[0].args.indexOf('--model') + 1]).toBe('owner-model');
+    expect(calls[0].opts.env).toMatchObject({ HOME: root, ANTHROPIC_API_KEY: 'their-own-key' });
+    expect(calls[0].opts.env.PI_CODING_AGENT_DIR).toBeUndefined();
+    await expect(modelsJson()).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('pi is asked offline, without the seat credential, and a yes is remembered', async () => {
+    const { impl, calls } = piThatLists('provider  model\nanthropic  claude\n');
+    const env = { HOME: join(root, 'yes'), COMMONLY_AGENT_TOKEN: 'cm_agent_secret' };
+    expect(await piHasOwnProvider(env, { spawnImpl: impl })).toBe(true);
+    expect(await piHasOwnProvider(env, { spawnImpl: impl })).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].opts.env.PI_OFFLINE).toBe('1');
+    expect(JSON.stringify(calls[0].opts.env)).not.toContain('cm_agent_secret');
+  });
+
+  test('pi saying it has none is asked again, so signing in later is noticed', async () => {
+    const env = { HOME: join(root, 'later') };
+    const none = piThatLists('No models available. Use /login to log into a provider.\n');
+    expect(await piHasOwnProvider(env, { spawnImpl: none.impl })).toBe(false);
+    expect(await piHasOwnProvider(env, { spawnImpl: piThatLists('anthropic  claude\n').impl })).toBe(true);
+  });
+
+  test('a probe that fails is not a no: pi reports its own error on the turn', async () => {
+    expect(await piHasOwnProvider({ HOME: join(root, 'broken') }, { spawnImpl: piThatLists('boom', 1).impl })).toBe(true);
+  });
+
+  test('a public seat, and a block that names no address, are never given the setup on this computer', async () => {
+    const own = jest.fn(async () => true);
+    for (const environment of [
+      { model: 'm', sandbox: { trust: 'public' } }, { model: 'm', provider: { name: 'x', apiKeyEnv: 'K' } },
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(pi.requireProvider({ environment, env: {}, _hasOwnProvider: own }))
+        .rejects.toMatchObject({ code: 'seat_provider_missing' });
+    }
+    expect(own).not.toHaveBeenCalled();
+  });
+
+  test('it counts as its owner\'s login', async () => {
+    expect(await pi.turnCredential({ environment: { model: 'm' }, agentName: 'kai', cwd: workspace, _piHome: home })).toBe('login');
   });
 });
 

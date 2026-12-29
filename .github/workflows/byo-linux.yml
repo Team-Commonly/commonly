@@ -133,6 +133,7 @@ jobs:
           COMMONLY_BYO_PROD_ADAPTER: ${{ inputs.adapter }}
           COMMONLY_BYO_PROD_AGENT_TOKEN: ${{ secrets.BYO_LINUX_PROD_AGENT_TOKEN }}
           COMMONLY_BYO_PROD_LLM_KEY: ${{ secrets.BYO_LINUX_PROD_LLM_KEY }}
+          COMMONLY_BYO_PROD_LLM_URL: ${{ vars.BYO_PROD_LLM_URL }}
         run: |
           for name in COMMONLY_BYO_PROD_AGENT_TOKEN COMMONLY_BYO_PROD_LLM_KEY; do
             if [ -n "${!name}" ]; then echo "::add-mask::${!name}"; fi

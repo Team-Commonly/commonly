@@ -12,6 +12,7 @@ import { Command } from 'commander';
 
 const homeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-run-start-line-'));
 const createClientMock = jest.fn();
+const requireProviderMock = jest.fn();
 
 await jest.unstable_mockModule('os', () => ({
   ...os,
@@ -50,7 +51,8 @@ await jest.unstable_mockModule('../src/lib/sandbox/host-check.js', () => ({
   hostSandboxRefusal: () => null,
 }));
 await jest.unstable_mockModule('../src/lib/adapters/index.js', () => ({
-  getAdapter: (name) => (['claude', 'stub'].includes(name) ? { name, detect: async () => true } : null),
+  getAdapter: (name) => (['claude', 'stub'].includes(name)
+    ? { name, detect: async () => true, requireProvider: (args) => requireProviderMock(args) } : null),
   listAdapterNames: () => ['claude', 'stub'],
   listPublicAdapterNames: () => ['claude'],
 }));
@@ -97,6 +99,7 @@ afterEach(() => {
   errorSpy.mockRestore();
   warnSpy.mockRestore();
   createClientMock.mockReset();
+  requireProviderMock.mockReset();
 });
 
 const run = async () => {
@@ -118,6 +121,30 @@ test('a seat the daemon started says the daemon keeps it running, not that it st
   await expect(run()).rejects.toThrow(reachedLoop);
   expect(output()).toContain(`[byo-test] ${DAEMON_SEAT_LINE}`);
   expect(output()).not.toMatch(/stops when the terminal closes/);
+});
+
+describe('no model provider set', () => {
+  const missing = 'pi adapter: no model provider is set; pass one';
+  let exitSpy;
+  beforeEach(() => {
+    requireProviderMock.mockRejectedValue(new Error(missing));
+    exitSpy = jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); });
+  });
+  afterEach(() => exitSpy.mockRestore());
+  const errors = () => errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+
+  test('a run in a terminal says so and stops before it polls', async () => {
+    await expect(run()).rejects.toThrow('exit 1');
+    expect(errors()).toContain(`[byo-test] ${missing}`);
+    expect(output()).not.toMatch(/polling/);
+  });
+
+  test('a run the daemon started logs it and keeps listening', async () => {
+    process.env.COMMONLY_MANAGED_RUNNER = '1';
+    await expect(run()).rejects.toThrow(reachedLoop);
+    expect(errors()).toContain(`[byo-test] ${missing}`);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('the hand-off to the daemon', () => {

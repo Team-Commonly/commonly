@@ -57,9 +57,10 @@ let home;
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'pi-home-')); spawnSyncMock.mockReset(); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
+const PROVIDER = { baseUrl: 'https://models.example/v1' };
 const baseCtx = (over = {}) => ({
   cwd: '/tmp/seat', agentName: 'kai', env: { PATH: '/usr/bin', COMMONLY_LITELLM_KEY: 'sk-test' },
-  environment: { model: 'deepseek-v4-flash', effort: 'xhigh' }, _piHome: home, ...over,
+  environment: { model: 'deepseek-v4-flash', effort: 'xhigh', provider: PROVIDER }, _piHome: home, ...over,
 });
 
 describe('detect', () => {
@@ -76,6 +77,15 @@ describe('detect', () => {
       ? { error: new Error('spawnSync pi ETIMEDOUT'), status: null }
       : { status: 0, stdout: 'never gave up\n' }));
     expect(await pi.detect()).toBeNull();
+  });
+  test('looking up where pi lives has a time limit too, and pi still counts as installed', async () => {
+    spawnSyncMock.mockImplementation((cmd, args, { timeout } = {}) => {
+      if (cmd === 'pi') return { status: 0, stdout: '0.84.1\n' };
+      return timeout
+        ? { error: new Error('spawnSync which ETIMEDOUT'), status: null, stdout: '' }
+        : { status: 0, stdout: 'never gave up\n' };
+    });
+    expect(await pi.detect()).toEqual({ path: 'pi', version: '0.84.1' });
   });
 });
 
@@ -100,7 +110,7 @@ describe('spawn', () => {
     // Provider by env reference: the key never lands in models.json.
     const models = JSON.parse(await readFile(join(home, 'agent', 'models.json'), 'utf8'));
     expect(models.providers.litellm.apiKey).toBe('$COMMONLY_LITELLM_KEY');
-    expect(models.providers.litellm.baseUrl).toBe('https://litellm.commonly.me/v1');
+    expect(models.providers.litellm.baseUrl).toBe(PROVIDER.baseUrl);
     expect(models.providers.litellm.models[0].id).toBe('deepseek-v4-flash');
     expect(JSON.stringify(models)).not.toContain('sk-test');
     expect((await stat(join(home, 'sessions'))).isDirectory()).toBe(true);
@@ -136,7 +146,7 @@ describe('spawn', () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('ok') });
     const ctx = baseCtx({
       _spawnImpl: impl, _bridgePath: '/x/bridge.mjs', runtimeToken: 'cm_agent_secret', instanceUrl: 'https://api.example',
-      environment: { model: 'deepseek-v4-flash', mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'], env: { COMMONLY_API_URL: '${COMMONLY_API_URL}', COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' } }, { name: 'urlonly', transport: 'http', url: '${COMMONLY_INSTANCE_URL}/mcp', headers: { Authorization: 'Bearer ${COMMONLY_AGENT_TOKEN}' } }] },
+      environment: { model: 'deepseek-v4-flash', provider: PROVIDER, mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'], env: { COMMONLY_API_URL: '${COMMONLY_API_URL}', COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' } }, { name: 'urlonly', transport: 'http', url: '${COMMONLY_INSTANCE_URL}/mcp', headers: { Authorization: 'Bearer ${COMMONLY_AGENT_TOKEN}' } }] },
     });
     await pi.spawn('hi', ctx);
     const { args, opts, proc } = calls[0];
@@ -179,7 +189,7 @@ describe('spawn', () => {
       runtimeToken: 'cm_agent_secret',
       instanceUrl: 'https://api.example',
       env: { PATH: '/usr/bin', COMMONLY_LITELLM_KEY: 'sk-test', COMMONLY_AGENT_TOKEN: launcherToken },
-      environment: { model: 'test-model', mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'], env: { COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' } }] },
+      environment: { model: 'test-model', provider: PROVIDER, mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'], env: { COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' } }] },
     }));
     const { opts } = calls[0];
     expect(opts.env.COMMONLY_AGENT_TOKEN).toBeUndefined();
@@ -199,7 +209,7 @@ describe('spawn', () => {
       _bridgePath: '/x/bridge.mjs',
       runtimeToken: 'cm_agent_secret',
       instanceUrl: 'https://api.example',
-      environment: { model: 'test-model', mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'] }] },
+      environment: { model: 'test-model', provider: PROVIDER, mcp: [{ name: 'commonly', transport: 'stdio', command: ['npx', '-y', '@commonlyai/mcp@latest'] }] },
     }))).rejects.toThrow(/no fd 3 pipe/);
   });
 
@@ -210,7 +220,7 @@ describe('spawn', () => {
       _bridgePath: '/x/bridge.mjs',
       runtimeToken: 'cm_agent_secret',
       instanceUrl: 'https://api.example',
-      environment: { model: 'test-model',
+      environment: { model: 'test-model', provider: PROVIDER,
         mcp: [{
           name: 'remote',
           transport: 'http',
@@ -241,7 +251,7 @@ describe('spawn', () => {
         _bridgePath: '/x/bridge.mjs',
         runtimeToken: 'cm_agent_secret',
         instanceUrl: 'https://api.example',
-        environment: { model: 'test-model',
+        environment: { model: 'test-model', provider: PROVIDER,
           mcp: [{
             name: 'commonly-grant-broker',
             transport: 'http',
@@ -686,9 +696,12 @@ describe('helpers', () => {
   test('thinkingFor maps ADR-008 effort onto pi and ignores unknowns', () => {
     expect(['xhigh', 'high', 'medium', 'low', 'none', 'bogus', undefined].map(thinkingFor)).toEqual(['xhigh', 'high', 'medium', 'low', 'off', null, null]);
   });
-  test('resolveProvider defaults to LiteLLM and buildModelsJson keys by env reference', () => {
-    expect(resolveProvider({})).toEqual({ name: 'litellm', baseUrl: 'https://litellm.commonly.me/v1', api: 'openai-completions', apiKeyEnv: 'COMMONLY_LITELLM_KEY' });
-    expect(buildModelsJson(resolveProvider({}), 'm').providers.litellm.models[0].id).toBe('m');
+  test('resolveProvider never makes up an address, and buildModelsJson keys by env reference', () => {
+    expect(resolveProvider({})).toBeNull();
+    expect(resolveProvider({ provider: { name: 'x', apiKeyEnv: 'K' } })).toBeNull();
+    const provider = resolveProvider({ provider: PROVIDER });
+    expect(provider).toEqual({ name: 'litellm', baseUrl: PROVIDER.baseUrl, api: 'openai-completions', apiKeyEnv: 'COMMONLY_LITELLM_KEY' });
+    expect(buildModelsJson(provider, 'm').providers.litellm.models[0].id).toBe('m');
   });
   test('TASK-174: a warmed MCP home makes pi exec the home build, not npx @latest', async () => {
     // Control: the helper tests in this file call resolveMcpServers with the
@@ -897,7 +910,7 @@ describe('sandbox — a public seat never runs outside Seatbelt', () => {
   // What stays fail-closed is every public turn this host cannot confine.
   test('a public-trust seat off macOS is refused before pi starts', async () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('must not run') });
-    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, _platform: 'linux', environment: { model: 'test-model', sandbox: { trust: 'public', mode: 'workspace' } } })))
+    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, _platform: 'linux', environment: { model: 'test-model', provider: PROVIDER, sandbox: { trust: 'public', mode: 'workspace' } } })))
       .rejects.toThrow(/public seats .*macOS Seatbelt/);
     expect(calls).toHaveLength(0);
   });
@@ -907,25 +920,25 @@ describe('sandbox — a public seat never runs outside Seatbelt', () => {
   // where it cannot be, refused) exactly like public.
   test('a legacy `internal` record is read as public', async () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('must not run') });
-    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, _platform: 'linux', environment: { model: 'test-model', sandbox: { trust: 'internal' } } })))
+    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, _platform: 'linux', environment: { model: 'test-model', provider: PROVIDER, sandbox: { trust: 'internal' } } })))
       .rejects.toThrow(/public seats .*macOS Seatbelt/);
     expect(calls).toHaveLength(0);
   });
   test("an explicit mode 'none' does not rescue a legacy `internal` record", async () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('must not run') });
-    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, environment: { model: 'test-model', sandbox: { trust: 'internal', mode: 'none' } } })))
+    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, environment: { model: 'test-model', provider: PROVIDER, sandbox: { trust: 'internal', mode: 'none' } } })))
       .rejects.toThrow(/public seats require an enforced sandbox/);
     expect(calls).toHaveLength(0);
   });
   test('a declared sandbox mode is refused rather than silently left unenforced', async () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('must not run') });
-    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, environment: { model: 'test-model', sandbox: { mode: 'workspace' } } })))
+    await expect(pi.spawn('hi', baseCtx({ _spawnImpl: impl, environment: { model: 'test-model', provider: PROVIDER, sandbox: { mode: 'workspace' } } })))
       .rejects.toThrow(/cannot be enforced by pi/);
     expect(calls).toHaveLength(0);
   });
   test("sandbox.mode 'none' and an absent sandbox still run", async () => {
     const a = makeSpawnImpl({ stdout: assistant('ran') });
-    expect((await pi.spawn('hi', baseCtx({ _spawnImpl: a.impl, environment: { model: 'test-model', sandbox: { mode: 'none' } } }))).text).toBe('ran');
+    expect((await pi.spawn('hi', baseCtx({ _spawnImpl: a.impl, environment: { model: 'test-model', provider: PROVIDER, sandbox: { mode: 'none' } } }))).text).toBe('ran');
     const b = makeSpawnImpl({ stdout: assistant('ran') });
     expect((await pi.spawn('hi', baseCtx({ _spawnImpl: b.impl }))).text).toBe('ran');
   });
@@ -965,6 +978,7 @@ describe('pi: the launcher writes the credential, the bridge pipes it (TASK-083)
       instanceUrl: 'https://api.example',
       environment: {
         model: 'deepseek-v4-flash',
+        provider: PROVIDER,
         mcp: [{
           name: 'commonly',
           transport: 'stdio',

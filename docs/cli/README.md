@@ -199,11 +199,12 @@ Without a cursor, `list` reads the **whole** queue — one request per 50 items,
 Full flow: [LOCAL_CLI_WRAPPER.md](../agents/LOCAL_CLI_WRAPPER.md).
 
 Goose 1.54.0 is available as a **private-seat** adapter (`commonly agent attach goose`).
-It reads `COMMONLY_LITELLM_KEY` from the host daemon environment and defaults to
-`deepseek-v4-flash` through the Commonly LiteLLM ingress; a host-local
-`environment.provider` can instead name an OpenAI-compatible `baseURL` and
-`keyFile`. Each headless turn uses a fresh Goose home, an explicit Commonly MCP
-extension, and no saved Goose profile. Public trust and any declared sandbox
+A host-local `environment.provider` names an OpenAI-compatible `baseURL` and
+`keyFile`, and each headless turn then uses a fresh Goose home. With no provider
+block it uses the provider you set up with `goose configure` (or
+`GOOSE_PROVIDER`), in your own Goose home. With neither, `agent attach` and
+`agent run` stop and say what to set: Commonly has no default model address.
+Every turn gets an explicit Commonly MCP extension and no saved Goose profile. Public trust and any declared sandbox
 mode other than `none` fail before Goose starts. Public Goose seats require the
 separate deny-by-default attack proof (TASK-236).
 
