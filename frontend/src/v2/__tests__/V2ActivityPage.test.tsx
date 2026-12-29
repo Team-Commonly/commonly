@@ -2403,25 +2403,29 @@ describe('V2ActivityPage', () => {
         // The board's own line for the same change, and one for a later change.
         { ...recap.board[0], title: 'Order the keys', lastUpdate: { author: 'nova', text: 'Completed by nova', createdAt: '2026-08-26T11:00:00.040Z' } },
         { ...recap.board[0], id: 'board-2', title: 'Fix the login', lastUpdate: { author: 'nova', text: 'Trying again', createdAt: '2026-08-26T11:30:00.000Z' } },
+        { ...recap.board[0], id: 'board-4', title: 'Fix the footer', lastUpdate: { author: 'system', text: 'Completed automatically', createdAt: '2026-08-26T11:00:00.000Z' } },
         // An earlier line, which this change didn't write.
         { ...recap.board[0], id: 'board-3', title: 'Call Ben', lastUpdate: { author: 'orion', text: 'Rang twice', createdAt: '2026-08-26T10:00:00.000Z' } },
       ],
       createdTasks: [
         own('w1', 'board-1', 'Order the keys', 'done'), own('w2', 'board-2', 'Fix the login', 'blocked'), own('w3', 'board-3', 'Call Ben', 'given_up'),
+        own('w4', 'board-4', 'Fix the footer', 'merged'),
       ],
     };
     mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue' ? decisionQueue : withCreated }));
     renderPage();
     expect(await screen.findByText('Order the keys — finished')).toBeInTheDocument();
     const lines = [...document.querySelectorAll('.v2-activity__moved-line')];
-    expect(document.querySelector('.v2-activity__moved-head')).toHaveTextContent('5');
+    expect(document.querySelector('.v2-activity__moved-head')).toHaveTextContent('6');
     expect(lines[0]).toHaveTextContent('Fix the login — Trying again');
-    fireEvent.click(screen.getByRole('button', { name: '2 more in launch pod' }));
+    fireEvent.click(screen.getByRole('button', { name: '3 more in launch pod' }));
     expect(screen.getByText('Fix the login — blocked')).toBeInTheDocument();
     expect(screen.getByText('Call Ben — given up by whoever had it')).toBeInTheDocument();
     // Who did it, when the board's line for the same change says.
     expect(screen.getByText('Order the keys — finished').closest('.v2-activity__moved-line')).toHaveTextContent('nova · a task you created');
-    expect(screen.getAllByText('A task you created')).toHaveLength(2);
+    // Nobody is named for a merge.
+    expect(screen.getByText('Fix the footer — closed by a merged pull request').closest('.v2-activity__moved-line')).toHaveTextContent('A task you created');
+    expect(screen.getAllByText('A task you created')).toHaveLength(3);
     expect(screen.getByText('Call Ben — Rang twice')).toBeInTheDocument();
     expect(screen.queryByText(/Completed by nova/)).toBeNull();
   });

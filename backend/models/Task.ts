@@ -59,8 +59,11 @@ export interface OwedWake {
   creatorTold?: boolean;
 }
 
-/** What someone else did with a task, for the person who created it (taskOutcomeNoticeService.ts). */
-export type TaskOutcomeState = 'done' | 'blocked' | 'given_up';
+/**
+ * What became of a task, for whoever created it (taskOutcomeNoticeService.ts).
+ * `merged` is finished by a merged pull request, so by nobody on the board.
+ */
+export type TaskOutcomeState = 'done' | 'merged' | 'blocked' | 'given_up';
 export interface CreatorOutcome { id: string; state: TaskOutcomeState; at: Date }
 
 export interface ITask extends Document {

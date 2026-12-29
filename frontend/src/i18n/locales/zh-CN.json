@@ -656,6 +656,7 @@
       "yourTask": "你创建的任务",
       "yourTaskBy": "{{name}} · 你创建的任务",
       "createdDone": "{{title}}：已完成",
+      "createdMerged": "{{title}}：PR 合并后已关闭",
       "createdBlocked": "{{title}}：受阻",
       "createdGivenUp": "{{title}}：接手的人放弃了",
       "showLess": "收起",

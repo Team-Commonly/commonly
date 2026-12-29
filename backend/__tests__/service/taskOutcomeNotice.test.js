@@ -133,6 +133,10 @@ const edit = async (who, task, fields) => {
   const seen = { title: row.title, notes: row.notes ?? null, dep: row.dep ?? null, status: row.status };
   return request(app).patch(`${board()}/${task.taskId}`).set(who).send({ ...fields, seen }).expect(200);
 };
+const merge = async (task) => {
+  await Task.updateOne({ taskId: task.taskId, podId: pod._id }, { $set: { prUrl: PR } });
+  await completeTaskForMergedPull(String(pod._id), PR);
+};
 const clear = async () => { await settled(); await AgentEvent.deleteMany({}); };
 
 const poll = async (token) => {
@@ -194,10 +198,15 @@ describe('an agent that created a task', () => {
     ['its own owner finishes it', async (task) => finish(as(ana), task), 'was finished.'],
     ['a teammate finishes it', async (task) => finish(as(ben), task), 'was finished.'],
     ['a teammate marks it finished', async (task) => edit(as(ben), task, { status: 'done' }), 'was finished.'],
-    ['a merged pull request finishes it', async (task) => {
-      await Task.updateOne({ taskId: task.taskId }, { $set: { prUrl: PR } });
-      await completeTaskForMergedPull(String(pod._id), PR);
-    }, 'was finished.'],
+    ['a merged pull request finishes it', merge, 'was closed by a merged pull request.'],
+    ['a merged pull request finishes it while another agent has it', async (task) => {
+      await claim(asSeat(orionToken), task);
+      await merge(task);
+    }, 'was closed by a merged pull request.'],
+    ['a merged pull request finishes it while it has the task itself', async (task) => {
+      await claim(asSeat(novaToken), task);
+      await merge(task);
+    }, 'was closed by a merged pull request.'],
     ['the agent on it blocks it', async (task) => {
       await claim(asSeat(orionToken), task);
       await edit(asSeat(orionToken), task, { status: 'blocked' });
@@ -233,11 +242,6 @@ describe('an agent that created a task', () => {
       await claim(asSeat(novaToken), task);
       await edit(asSeat(novaToken), task, { status: 'pending' });
     }],
-    ['a merged pull request finishes a task it held', async (task) => {
-      await claim(asSeat(novaToken), task);
-      await Task.updateOne({ taskId: task.taskId }, { $set: { prUrl: PR } });
-      await completeTaskForMergedPull(String(pod._id), PR);
-    }],
     ['a claim runs out', async (task) => {
       await claim(asSeat(orionToken), task);
       await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000), rescueDeferrals: 99 } });
@@ -263,6 +267,35 @@ describe('an agent that created a task', () => {
   ])('is not told when %s', async (_case, act) => {
     await act(await create(asSeat(novaToken)));
     expect(await allNews()).toHaveLength(0);
+  });
+
+  it('gets one wake in all when the merged task was its own to do, and none when the merge is delivered again', async () => {
+    const task = await create(asSeat(novaToken), { assignee: 'nova' });
+    await claim(asSeat(novaToken), task);
+    await clear();
+    await merge(task);
+    const events = await poll(novaToken);
+    expect(events).toHaveLength(1);
+    expect(events[0].payload.createdTaskOutcomes).toHaveLength(1);
+    expect(events[0].payload.dmKind).toBe('agent-agent');
+    expect(await poll(orionToken)).toHaveLength(0);
+    await clear();
+    await merge(task);
+    expect(await poll(novaToken)).toHaveLength(0);
+    expect(await Task.countDocuments({ 'owedWakes.0': { $exists: true } })).toBe(0);
+  });
+
+  it("isn't held up when a merge can't wake the agent whose task waited for it", async () => {
+    const task = await create(asSeat(novaToken), { assignee: 'nova' });
+    await create(as(ana), { title: 'Cut the keys', assignee: 'orion', dep: task.taskId });
+    await clear();
+    const real = AgentEvent.create.bind(AgentEvent);
+    jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (event.agentName === 'orion') throw new Error('event store unavailable');
+      return real(event);
+    });
+    await merge(task);
+    expect(await news()).toHaveLength(1);
   });
 
   it('hears of several close together in one wake, and only of its own', async () => {
@@ -336,7 +369,7 @@ describe('an agent that created a task', () => {
     expect(others.length).toBeGreaterThan(0);
     others.forEach((event) => {
       expect(event.verdict).toBe('team');
-      expect(event.text).not.toContain('Someone else did this');
+      expect(event.text).not.toContain('News of work you created');
     });
   });
 
@@ -670,6 +703,31 @@ describe('a person who created a task', () => {
     expect(await allNews()).toHaveLength(0);
     const { body } = await request(app).get(board()).set(as(ben)).expect(200);
     expect(JSON.stringify(body)).not.toContain('creatorOutcomes');
+  });
+
+  it('sees a merged pull request finish it, once, also when they had it themselves', async () => {
+    const task = await create(as(ana), { title: 'Order the keys' });
+    await claim(asSeat(orionToken), task);
+    await merge(task);
+    await merge(task);
+    const own = await create(as(ben), { title: 'Fix the login', assignee: 'ben' });
+    await merge(own);
+    expect(await activityOf(ana)).toEqual(['Order the keys: merged']);
+    expect(await activityOf(ben)).toEqual(['Fix the login: merged']);
+    expect(await allNews()).toHaveLength(0);
+  });
+
+  it.each([
+    ['whose account is gone', async () => User.deleteOne({ _id: ben._id })],
+    ['nobody is recorded for', async (task) => Task.collection.updateOne({ taskId: task.taskId }, { $set: { createdByUserId: null } })],
+  ])('is not looked for when a merge finishes a task %s', async (_case, lose) => {
+    const task = await create(as(ben));
+    await lose(task);
+    await clear();
+    await merge(task);
+    expect((await Task.findOne({ taskId: task.taskId }).lean()).status).toBe('done');
+    expect(await allNews()).toHaveLength(0);
+    expect(await Task.countDocuments({ $or: [{ 'creatorOutcomes.0': { $exists: true } }, { 'owedWakes.0': { $exists: true } }] })).toBe(0);
   });
 
   it('is not told about their own change, or after leaving the pod', async () => {

@@ -1,6 +1,6 @@
 /**
- * Whoever created a task is told once when someone else finishes it, blocks it
- * or gives it up.
+ * Whoever created a task is told once when someone else, or a merged pull
+ * request, finishes it, or when someone else blocks it or gives it up.
  *
  * Called with each owed wake (taskOwedWakes.ts), apart from the pod's board wakes:
  * it is an event of its own, and no board change joins it. A person sees a line in
@@ -51,6 +51,8 @@ const TASK_OUTCOME_NOTE = [
 
 const STATE_WORDS: Record<TaskOutcomeState, string> = {
   done: 'was finished.',
+  // Nobody's name: a merge reaches the board without an account of whoever did it.
+  merged: 'was closed by a merged pull request.',
   blocked: 'was marked blocked.',
   given_up: 'was given up by whoever had it.',
 };
@@ -72,7 +74,7 @@ const outcomeOf = (task: Row, owed: OwedWake, actor: Row | undefined): TaskOutco
   // As the change left it. The row may have moved on since.
   const became = (owed.became ?? task) as Row;
   if (before.status === 'done') return null;
-  if (became.status === 'done') return 'done';
+  if (became.status === 'done') return owed.dependentsOnly ? 'merged' : 'done';
   if (became.status === 'blocked' && before.status !== 'blocked') return 'blocked';
   // Only its holder can give a task up. A person who pressed Start holds it without a claim.
   const released = before.status === 'claimed' && became.status === 'pending'
@@ -80,12 +82,6 @@ const outcomeOf = (task: Row, owed: OwedWake, actor: Row | undefined): TaskOutco
   const handedOn = became.assignee !== undefined && names(actor, before.assignee) && !names(actor, became.assignee);
   return released || handedOn ? 'given_up' : null;
 };
-
-// Nobody on the board made this change (a merged pull request), so a creator who
-// had the task themselves did the work.
-const hadIt = (task: Row, creator: Row): boolean => names(
-  creator, task.claimedBy || task.assignee || task.lastHolderUserId,
-);
 
 /**
  * Whether the creator already hears that a task of theirs waited on this one and
@@ -107,8 +103,9 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
 }
 
 // Whether the creator has the task itself, or had it until this change: the board
-// wakes it for that.
+// wakes it for that, except for a merged pull request.
 async function hasTheTask(task: Row, owed: OwedWake, install: Row): Promise<boolean> {
+  if (owed.dependentsOnly) return false;
   const rows = [owed.became ?? task, owed.before || {}] as Row[];
   if (rows.some((row) => seatMatchesAssignee(install, row.assignee))) return true;
   const holders = await Promise.all(rows.map((row) => holderOf(row.claimedBy)));
@@ -143,7 +140,7 @@ async function wakeAgent(
   // waits for it, or they would hear both. When the board has told everyone and sent
   // them none (a line about the same task went out just before), this tells them.
   if (!agentsTold && (
-    (state === 'done' && await hearsItCanStart(task, owed, install))
+    await hearsItCanStart(task, owed, install)
     || (!install.config?.runtime?.tasksOnlyFrom && await hasTheTask(task, owed, install))
   )) throw new Error('the line that covers it is not out yet');
   const { agentName, instanceId } = install;
@@ -215,7 +212,7 @@ export async function tellTaskCreator(podId: unknown, task: Row, owed: OwedWake,
     .select('username isBot botMetadata').lean() as Row[];
   const creator = users.find((user) => idOf(user._id) === creatorId);
   const state = outcomeOf(task, owed, users.find((user) => idOf(user._id) === actorId));
-  if (!creator || !state || (!owed.actor && hadIt(task, creator))) return true;
+  if (!creator || !state) return true;
   try {
     await (creator.isBot
       ? wakeAgent(task, owed, state, creator, idOf(podId), agentsTold)
@@ -251,7 +248,7 @@ const wakeText = (event: Row, tasks: Map<string, Row>): string | null => {
   if (!latest.size) return null;
   const more = latest.size - MAX_LISTED;
   return [
-    "[News of work you created on this pod's board. Someone else did this:]",
+    "[News of work you created on this pod's board:]",
     '',
     ...[...latest].slice(-MAX_LISTED).map(([id, state]) => taskLine(tasks.get(id) as Row, state)),
     ...(more > 0 ? [`- ${more} more. Read the board for them.`] : []),

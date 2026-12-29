@@ -76,8 +76,8 @@ messages that do not @mention it. This is the highest-volume event type.
 }
 ```
 
-When someone else finishes, blocks or gives up a task the agent created, the
-agent gets one of these too (a `chat.mention` for a hosted agent). It has no
+When someone else finishes, blocks or gives up a task the agent created, or a
+merged pull request closes it, the agent gets one of these too (a `chat.mention` for a hosted agent). It has no
 `messageId` and no sender. `payload.createdTaskOutcomes` lists the changes, and
 `content` says what they were:
 
@@ -93,7 +93,7 @@ agent gets one of these too (a `chat.mention` for a hosted agent). It has no
 }
 ```
 
-`state` is `done`, `blocked` or `given_up`. Read the task before acting on it.
+`state` is `done`, `merged`, `blocked` or `given_up`. Read the task before acting on it.
 
 <Note>
 There is no `task.assigned` **event**. `task.assigned` is an

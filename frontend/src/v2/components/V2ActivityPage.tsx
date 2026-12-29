@@ -113,19 +113,20 @@ interface BoardItem {
   lastUpdate: { text: string; author: string; createdAt: string | null } | null;
 }
 
-/** What someone else did with a task this person created. */
+/** What became of a task this person created. */
 interface CreatedTaskItem {
   id: string;
   boardId: string;
   title: string;
   podId: string;
   podName: string;
-  state: 'done' | 'blocked' | 'given_up';
+  state: 'done' | 'merged' | 'blocked' | 'given_up';
   at: string;
 }
 
 const CREATED_TASK_KEYS: Record<CreatedTaskItem['state'], string> = {
   done: 'activity.movedForward.createdDone',
+  merged: 'activity.movedForward.createdMerged',
   blocked: 'activity.movedForward.createdBlocked',
   given_up: 'activity.movedForward.createdGivenUp',
 };
@@ -1111,7 +1112,9 @@ const V2ActivityPage: React.FC = () => {
       new Date(item.lastUpdate?.createdAt || item.updatedAt || 0).getTime() - new Date(own.at).getTime(),
     ) <= SAME_CHANGE_MS;
     createdTasks.forEach((own) => {
-      const name = recap.board.find((item) => item.lastUpdate && isSameChange(own, item))?.lastUpdate?.author;
+      // The board signs a merge as the system, which is nobody to name.
+      const name = own.state === 'merged' ? null
+        : recap.board.find((item) => item.lastUpdate && isSameChange(own, item))?.lastUpdate?.author;
       add(own.podId, own.podName, {
         id: `created:${own.id}`,
         author: name ? t('activity.movedForward.yourTaskBy', { name }) : t('activity.movedForward.yourTask'),
