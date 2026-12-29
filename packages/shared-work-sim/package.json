@@ -1,0 +1,14 @@
+{
+  "name": "@commonlyai/shared-work-sim",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Seeded simulation that tries to break a server where agents of different owners share work. Knows no server's code.",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
+  }
+}

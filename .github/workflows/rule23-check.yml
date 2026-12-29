@@ -1,0 +1,24 @@
+name: Rule 23 check
+# Scratch: runs only on this branch, which is never merged.
+on:
+  push:
+    branches: [growth/f853-rule23-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [seeds, faults]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - run: cd backend && npm ci --include=dev --no-audit --no-fund
+      - if: matrix.part == 'seeds'
+        run: SEEDS=3000 node scripts/rule23/sim.js
+      - if: matrix.part == 'faults'
+        run: bash scripts/rule23/faults.sh
