@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { call, pace } from '../lib/api.mjs';
 import { actions } from '../lib/actions.mjs';
-import { summarize } from '../lib/judge.mjs';
+import { killsOf, summarize } from '../lib/judge.mjs';
 import { HOURS } from '../lib/ageing.mjs';
 import { Runner } from '../lib/runner.mjs';
 import { standIn } from './stand-in.mjs';
@@ -230,8 +230,17 @@ test('a repair in the very millisecond of the kill is logged after it, also when
 test('what the 25 hours lose without a kill is not blamed on a kill', async () => {
   const cases = only('give a task').map((a) => ({ ...a, variants: undefined }));
   const wakes = (await outage(['ageing'], cases)).filter((r) => r.rule !== 'told once');
-  assert.deepEqual(wakes.map((r) => r.verdict).sort(), ['kept', 'not tested']);
-  assert.match(wakes.find((r) => r.verdict === 'not tested').missing, /^after 25 hours without a kill: the wake never came/);
+  assert.deepEqual(wakes.map((r) => r.verdict).sort(), ['broken (without a kill)', 'kept']);
+  assert.match(wakes.find((r) => r.verdict !== 'kept').missing, /^after 25 hours without a kill: the wake never came/);
+});
+
+test('a server that throws its wakes away after a day is broken without a kill', async () => {
+  const rows = await outage(['drops old wakes'], only('a person\'s message'));
+  const wakes = rows.filter((r) => r.rule !== 'told once');
+  assert.ok(wakes.length && wakes.every((r) => r.verdict === 'broken (without a kill)' && /^after 25 hours without a kill: the wake never came/.test(r.missing)), JSON.stringify(wakes));
+  // Nothing is blamed on a kill, and "once" wasn't seen.
+  assert.ok(Object.values(killsOf(rows.found)).every((one) => one.lost === 0));
+  assert.ok(rows.filter((r) => r.rule === 'told once').every((r) => r.verdict === 'not tested'));
 });
 
 test('the outage says which cases it kills nothing in, and why', async () => {

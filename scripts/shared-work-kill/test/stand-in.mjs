@@ -168,6 +168,8 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     owing.forEach((thing) => { thing.at -= hours * 3600_000; });
     // As if the ageing itself lost the last thing.
     if (broken.has('ageing')) { events.pop(); owing.pop(); }
+    // It throws away every wake that is a day old.
+    if (broken.has('drops old wakes')) events.splice(0);
   };
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);

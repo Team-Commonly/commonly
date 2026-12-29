@@ -118,11 +118,14 @@ test('a kill counts once however many rules it broke, not for what is always bro
     // Killed before anything was saved: nothing is owed, so it says nothing about losses.
     r(6, 'x', 'kept', { saved: false }), r(7, 'x', 'kept', { saved: false, action: 'c' }),
   ];
-  // Nor is what a run without a kill couldn't tell.
+  // Nor is what a run without a kill couldn't tell: no wake came there, and after the kill the same news came twice.
+  const once = { ...results[0], action: 'e', rule: 'told once' };
+  assert.equal(killsOf([{ ...once, gap: null, verdict: null }, { ...once, gap: 'x', landed: true, saved: true, verdict: 'broken' }]).e.lost, 0);
   assert.equal(killsOf([{ ...results[0], action: 'd', gap: null, verdict: null, doubt: true }, { ...results[0], action: 'd', gap: 'x', landed: true, saved: true, verdict: 'broken' }]).d.lost, 0);
   assert.deepEqual(killsOf(results), { a: { landed: 3, saved: 2, lost: 1 }, b: { landed: 1, saved: 1, lost: 1 }, c: { landed: 1, saved: 0, lost: 0 } });
   for (const part of [{ mode: 'random', random: { seed: 1, sent: 4 } }, { mode: 'gaps' }]) {
     const table = toMarkdown(merge([part, part].map((p) => ({ ...p, shard: '1/2', rows: [], results })), 2));
+    assert.match(table, /broken without a kill too, or that couldn't be told without one, are left out\./);
     assert.match(table, /\*\*10 kills landed\. 6 of them came after something was saved, and 4 \(67%\) of those lost something/);
     assert.match(table, /\| a \| 6 \| 4 \| 2 \(50%\) \|/);
     assert.match(table, /\| c \| 2 \| 0 \| 0 \|/);

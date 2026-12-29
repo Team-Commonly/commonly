@@ -273,10 +273,10 @@ export class Runner {
     const plain = () => casesOf(actions.filter((a) => !a.keepsEvents)).map((c) => ({ ...c, wakesOnly: true, server: web }));
     const controls = plain();
     const results = await this.batch(controls);
-    // The same 25 hours without a kill. What they lose by themselves can't be told, whatever a kill does.
+    // The same 25 hours without a kill. What they lose by themselves is broken without a kill.
     const aged = plain();
     results.push(...(await this.batch(aged, { off })).map((f) => (f.verdict === 'kept' ? f
-      : { ...f, verdict: null, doubt: true, missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
+      : { ...f, doubt: f.verdict !== 'broken', missing: `after ${HOURS} hours without a kill: ${f.missing}` })));
     for (const [i, { action, variant, writes, found }] of controls.entries()) {
       const own = writes.filter((l) => l.t === 'done' && l.ok)[ownWrite(writes, action.own) - 1];
       const noKill = (!found.length && 'it owes no agent a wake') || (!worthKilling(found) && 'nothing it owes came without a kill')

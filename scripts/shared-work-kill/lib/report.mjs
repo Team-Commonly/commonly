@@ -73,7 +73,7 @@ function killLines(kills) {
   const total = Object.values(addKills(actions.map(([, one]) => ({ all: one }))))[0];
   return [
     `**${total.landed} kills landed. ${total.saved} of them came after something was saved, and ${lostOf(total)} of those lost something.**`,
-    'A kill before the action\'s own change was saved has nothing to lose, so the rate leaves it out. Each kill counts once. Rules that are broken without a kill too are left out.', '',
+    'A kill before the action\'s own change was saved has nothing to lose, so the rate leaves it out. Each kill counts once. Rules that are broken without a kill too, or that couldn\'t be told without one, are left out.', '',
     '| action | kills landed | after something was saved | lost something |', '|---|---|---|---|',
     ...actions.map(([action, one]) => `| ${cell(action)} | ${one.landed} | ${one.saved} | ${lostOf(one)} |`), '',
   ];

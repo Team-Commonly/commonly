@@ -120,6 +120,12 @@ test('a landed kill without a verdict keeps a rule from being called kept, in ei
   // It doesn't hide what another kill broke.
   assert.equal(verdictOf([...results, kill('after:a', 'broken')]).verdict, 'broken');
 });
+test('a row that is decided by the run without a kill still counts its kills', () => {
+  for (const verdict of ['broken', null]) {
+    const row = verdictOf([{ ...control, verdict }, kill('before', 'kept'), { ...kill('after:a', 'kept'), atRisk: false }, kill('after:b', 'kept')]);
+    assert.deepEqual([row.killsLanded, row.killsSaved, row.killsAtRisk], [3, 2, 1]);
+  }
+});
 test('one run that can\'t be told keeps a rule from being called kept', () => {
   const row = verdictOf([control, kill('after:a', 'kept'), { ...kill('after:a', null), doubt: true, missing: 'why' }]);
   assert.deepEqual([row.verdict, row.missing, row.killsAtRisk], ['not tested', 'why', 1]);

@@ -111,9 +111,10 @@ the job fails. Not moved: dates kept as text or numbers, calendar days without a
 inside an id, and Redis, where today's server keeps only rate limits and its message bus.
 
 The other server is stopped before the action, so that nobody pays what is owed too early.
-Every case also runs once with the 25 hours and without a kill. What is lost there says nothing
-about the kill, so the outage doesn't call it broken: it says "not tested". A case in which
-nothing is killed is named above the table, with the reason.
+Every case also runs once with the 25 hours and without a kill. What is lost there isn't blamed
+on a kill: the row says "broken (without a kill)" and that it took the 25 hours. What can't be
+told there is "not tested". A case in which nothing is killed is named above the table, with
+the reason.
 
 This mode can't see a server that gives up by an age it keeps in one of the places that don't
 move, or that gives up only after more than 25 hours.

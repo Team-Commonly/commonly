@@ -155,7 +155,7 @@ export function cutAfterEventOf(lines, nameOf) {
  */
 export function killsOf(results) {
   const keyOf = (r) => [r.action, r.variant, r.rule, r.part].join('/');
-  const always = new Set(results.filter((r) => r.gap === null && (r.verdict === 'broken' || r.doubt)).map(keyOf));
+  const always = new Set(results.filter((r) => r.gap === null && r.verdict !== 'kept').map(keyOf));
   const kills = new Map();
   for (const r of results.filter((x) => x.gap !== null && x.landed)) {
     const kill = kills.get(r.run) || { action: r.action, saved: Boolean(r.saved), lost: false };
@@ -194,6 +194,9 @@ export function summarize(results, { repeats, random = false }) {
     const failed = controls.find((r) => r.verdict === 'broken');
     const unseen = controls.find((r) => r.verdict !== 'kept' && r.verdict !== 'broken');
     const counted = group.filter((r) => r.gap !== null && r.landed);
+    row.killsLanded = counted.length;
+    row.killsSaved = counted.filter((r) => r.saved).length;
+    row.killsAtRisk = counted.filter((r) => r.verdict === 'broken' || (r.verdict && r.atRisk)).length;
     // `doubt`: something was seen that may be wrong, and the test can't tell. A landed kill without a verdict is one too.
     const doubt = group.find((r) => r.doubt) || counted.find((r) => !r.verdict);
     if (failed) {
@@ -209,14 +212,10 @@ export function summarize(results, { repeats, random = false }) {
       gap.landed += 1;
       if (r.verdict === 'broken') gap.broken.push(r);
     }
-    const landed = [...gaps.values()].reduce((sum, gap) => sum + gap.landed, 0);
     const broken = [...gaps.entries()].filter(([, gap]) => gap.broken.length);
     const short = [...gaps.entries()].filter(([, gap]) => gap.required && gap.landed < repeats).map(([at]) => at);
     const optional = [...gaps.entries()].filter(([, gap]) => !gap.required && gap.landed < repeats).map(([at]) => at);
     row.gapsTried = gaps.size;
-    row.killsLanded = landed;
-    row.killsSaved = counted.filter((r) => r.saved).length;
-    row.killsAtRisk = counted.filter((r) => r.verdict === 'broken' || (r.verdict && r.atRisk)).length;
     if (optional.length) row.sometimesWritten = optional;
     if (short.length) row.notReached = short;
     if (broken.length) {
