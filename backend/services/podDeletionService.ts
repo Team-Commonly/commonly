@@ -24,6 +24,7 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
 const AttentionItem = require('../models/AttentionItem');
+const { announceAttentionChanged } = require('./sessionSocketService');
 const handBackRepository = require('../repositories/handBackRepository');
 const onboardingSilenceEpisodeRepository = require('../repositories/onboardingSilenceEpisodeRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
@@ -554,9 +555,20 @@ const CASCADE_PARTS: Part[] = [
   // A handover card is addressed to its recipient, not to the pod it was
   // shown in, and an agent's offer doesn't need that pod: it stays. The pod's
   // own offer ends below, with its card.
-  keyedToPod('AttentionItem', AttentionItem, (podId) => ({
-    podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
-  })),
+  {
+    part: 'AttentionItem',
+    run: async (podId, copy) => {
+      const filter = { podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] } };
+      // Read before the rows go: nothing is left afterwards to say whose they
+      // were. A failed read only costs those people the live event.
+      const waiting = await Promise.resolve()
+        .then(() => AttentionItem.distinct('recipientUserId', { ...filter, status: 'open' }))
+        .catch(() => []);
+      const removed = await removeRows('AttentionItem', AttentionItem, filter, copy);
+      announceAttentionChanged(waiting);
+      return removed;
+    },
+  },
   // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
   {
     part: 'hand_backs',

@@ -21,6 +21,49 @@ const getIOOrNull = () => {
   }
 };
 
+const ATTENTION_WINDOW_MS = 1000;
+const attentionChangedFor = new Set<string>();
+let attentionTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Tells each person's own open tabs that their "needs you" list changed, so
+ * they read it again. It carries nothing: the read is what decides what they
+ * may see. Changes within a second go out as one event per person, because
+ * several writers close rows one at a time in a loop.
+ *
+ * Takes a lookup as well as ids, for a writer that must ask the store whom it
+ * touched; it's skipped where nobody can be listening (a script, an HTTP test).
+ * Returns at once and never throws: the change has already been saved.
+ */
+export const announceAttentionChanged = (people: unknown[] | (() => Promise<unknown[]>)): void => {
+  const io = getIOOrNull();
+  if (!io) return;
+  const add = (userIds: unknown[]): void => {
+    userIds.forEach((userId) => attentionChangedFor.add(String(userId)));
+    if (attentionTimer || !attentionChangedFor.size) return;
+    attentionTimer = setTimeout(() => {
+      attentionTimer = undefined;
+      const rooms = [...attentionChangedFor].map(sessionSocketRoom);
+      attentionChangedFor.clear();
+      try {
+        io.to(rooms).emit('attentionChanged');
+      } catch (err) {
+        console.warn('[session-socket] attention event not sent:', (err as Error).message);
+      }
+    }, ATTENTION_WINDOW_MS);
+    // A pending event must not hold a stopping process open.
+    attentionTimer.unref();
+  };
+  if (Array.isArray(people)) {
+    add(people);
+    return;
+  }
+  // `then` first, so a lookup that throws before it returns is caught too.
+  void Promise.resolve().then(people).then(add).catch((err) => {
+    console.warn('[session-socket] attention event lookup failed:', (err as Error).message);
+  });
+};
+
 export const disconnectUserSessionSockets = (userId: string): void => {
   const io = getIOOrNull();
   if (!io) return;
