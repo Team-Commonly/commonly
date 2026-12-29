@@ -46,7 +46,9 @@ const nameOf = (user: Row | null | undefined): string => {
   const name = user.isBot
     ? AgentIdentityService.resolveAgentDisplayLabel(user, user.botMetadata?.agentName || user.username || 'Agent')
     : user.displayName || user.username;
-  return String(name || '').replace(/\s+/g, ' ').trim();
+  // It goes into lines and into the owner's own message, so it is one line of
+  // visible characters: nothing in it can break out of a quote or hide a handle.
+  return String(name || '').replace(/\p{Cc}/gu, ' ').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim();
 };
 const targetOf = (agent: Row): { agentName: string; instanceId: string } => ({
   agentName: String(agent.botMetadata?.agentName || agent.username || '').toLowerCase(),
@@ -227,32 +229,48 @@ const taskRequest = (task: Row): string => (
   [`${task.taskId}: ${task.title}`, String(task.notes || '').trim()].filter(Boolean).join('\n')
 );
 
-/** Tasks the agent just refused to start: one ask for each person or agent that wrote some of them. */
-export async function askOwnerAboutTasks({ podId, agent, ownerUserId, tasks }: {
-  podId: unknown; agent: Row; ownerUserId: string; tasks: Row[];
+/**
+ * Tasks the agent just refused to start: one ask for each person or agent that
+ * wrote some of them. `tasks` are newly refused. `again` were refused before and
+ * the wake refused at `wokenAt` named them: the owner may have asked for one
+ * before that wake, and the agent has refused it since. An ask the owner sent is
+ * then open again. They are told once an hour, whichever of these it is about.
+ */
+export async function askOwnerAboutTasks({ podId, agent, ownerUserId, tasks, again = [], wokenAt }: {
+  podId: unknown; agent: Row; ownerUserId: string; tasks: Row[]; again?: Row[]; wokenAt?: Date;
 }): Promise<void> {
   const pod = await readPod(podId);
   if (!pod || !mayAskIn(pod, ownerUserId)) return;
+  const which = { podId: String(pod._id), agentUserId: String(agent._id), ownerUserId };
+  const reopened = [
+    ...await ownerAsks.reopenTasks({ ...which, taskIds: tasks.map((task) => task.taskId) }),
+    ...wokenAt ? await ownerAsks.reopenTasks({ ...which, taskIds: again.map((task) => task.taskId), sentBefore: wokenAt }) : [],
+  ];
   const firstBy = new Map<string, Row>();
   tasks.forEach((task) => {
     const by = String(task.createdByUserId || '');
     // An agent that wrote a task for itself has asked nobody.
-    if (isId(by) && by !== ownerUserId && by !== String(agent._id) && !firstBy.has(by)) firstBy.set(by, task);
+    if (isId(by) && by !== ownerUserId && by !== String(agent._id) && !firstBy.has(by)
+      && !reopened.some((ask) => ask.source.id === task.taskId)) firstBy.set(by, task);
   });
-  if (!firstBy.size) return;
-  const people = await User.find({ _id: { $in: [ownerUserId, ...firstBy.keys()] } })
+  const askers = [...new Set([...firstBy.keys(), ...reopened.map((ask) => ask.askerUserId)])];
+  if (!askers.length) return;
+  const people = await User.find({ _id: { $in: [ownerUserId, ...askers] } })
     .select(PERSON_FIELDS).lean() as unknown as Row[];
   const owner = people.find((user) => String(user._id) === ownerUserId);
   if (!owner || owner.isBot) return;
   for (const asker of people.filter((user) => user !== owner)) {
-    const task = firstBy.get(String(asker._id)) as Row;
+    const task = firstBy.get(String(asker._id));
     // eslint-disable-next-line no-await-in-loop -- one per author of the tasks just refused
-    const ask = await createAsk({
+    let ask = task ? await createAsk({
       agent, ownerUserId, asker, podId: pod._id, source: { type: 'task', id: task.taskId },
-    }, { notice: true });
+    }, { notice: true }) : null;
+    const back = reopened.find((row) => row.askerUserId === String(asker._id));
+    // eslint-disable-next-line no-await-in-loop
+    if (!ask && back && await ownerAsks.claimNotice(back)) ask = back;
     if (ask) {
       // eslint-disable-next-line no-await-in-loop
-      await postLine({ ask, agent, asker, owner, task: task.taskId });
+      await postLine({ ask, agent, asker, owner, task: ask.source.id });
       // eslint-disable-next-line no-await-in-loop
       await notify(ask, { agent, asker, pod });
     }
@@ -297,11 +315,13 @@ export async function askForRunRequest({ approvalId, podId, agentName, instanceI
  * quoting it addresses nobody. The mention code matches a handle after any
  * character, so removing one `@` can complete another handle ("@or@nova"):
  * it goes round until nothing is left. An `@` that names nobody here stays.
+ * A match starts only where a run of `@` does: tried from each `@` of a long
+ * run in turn, it would hold up the server for minutes.
  */
 export function quietHandles(text: string, names: Iterable<string>): string {
   const wanted = [...names].filter(Boolean).map(escapeRegExp);
   if (!wanted.length) return text;
-  const handle = new RegExp(`@+(?=(?:${wanted.join('|')})(?![a-z0-9_-]))`, 'gi');
+  const handle = new RegExp(`(?<!@)@+(?=(?:${wanted.join('|')})(?![a-z0-9_-]))`, 'gi');
   let quiet = text;
   for (let before = ''; before !== quiet;) {
     before = quiet;
@@ -394,10 +414,12 @@ const draftBody = async (ask: Ask, pod: Row): Promise<Answer> => {
       // A reply to an agent's message wakes that agent, and the owner is asking only their own.
       replyToMessageId: ask.askerIsAgent ? null : request.messageId,
       agent: { handle: routedMentionHandle(map, targetOf(agent)) || agent.username, name: nameOf(agent) },
-      // The draft writes this name outside the quote, so a display name can't carry a handle either.
+      // The quote's first line names them, so a display name can't carry a handle either.
       asker: { name: quietHandles(nameOf(asker) || 'Someone', names), isAgent: ask.askerIsAgent },
       source: ask.source,
-      request: quietHandles(request.text.replace(/\r\n?/g, '\n'), names),
+      // Every line break a reader may know becomes the one the page quotes by, so
+      // no part of the request can show as a line outside the quote.
+      request: quietHandles(request.text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n'), names),
     },
   };
 };
@@ -468,20 +490,20 @@ const markLineSent = async (ask: Ask): Promise<void> => {
 /**
  * The owner's message was stored with this ask on it. The ask is sent only when
  * that message is really theirs, in the same pod, and mentions the agent in
- * their own words: a handle in the quoted lines is the asker's.
+ * `ownWords`, the message without its quote: a handle in there is the asker's.
  * Never throws. The message is stored by then, and its answer waits only a moment for this.
  */
-export async function noteAskSent({ askId, authorUserId, podId, message }: {
-  askId: unknown; authorUserId: unknown; podId: unknown; message: Row;
+export async function noteAskSent({ askId, authorUserId, podId, message, ownWords }: {
+  askId: unknown; authorUserId: unknown; podId: unknown; message: Row; ownWords: string;
 }): Promise<void> {
   if (!isId(askId)) return;
   try {
     const ask = await ownerAsks.findOwned(askId, String(authorUserId));
     if (ask?.podId !== String(podId) || ask.status !== 'open') return;
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { extractMentions, loadPodMentionMap, withoutQuotedLines } = require('./agentMentionService');
+    const { extractMentions, loadPodMentionMap } = require('./agentMentionService');
     const map = await loadPodMentionMap(ask.podId) as Map<string, { agentName: string; instanceId?: string }>;
-    const named = (extractMentions(withoutQuotedLines(String(message.content || ''))) as string[]).some((handle) => {
+    const named = (extractMentions(ownWords) as string[]).some((handle) => {
       const target = map.get(handle);
       return target && `${target.agentName}:${target.instanceId || 'default'}`.toLowerCase() === ask.agentKey.toLowerCase();
     });
@@ -500,5 +522,22 @@ export async function noteAskSent({ askId, authorUserId, podId, message }: {
     ]);
   } catch (error) {
     warn('not marked sent', error);
+  }
+}
+
+/**
+ * The agent is no longer in this pod, so nobody can ask it there: its asks go,
+ * and the owner's Activity rows for them close. Never throws: the agent is out
+ * whatever becomes of its asks, and a draft of one that stays wakes nobody.
+ */
+export async function endAsksOfAgent(agentUserId: string, podId: string): Promise<void> {
+  try {
+    const asks = await ownerAsks.listForAgentInPod(agentUserId, podId);
+    if (!asks.length) return;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('./attentionItemService').resolveMany('owner_ask', asks.map((ask) => ask.id));
+    await ownerAsks.deleteForAgentInPod(agentUserId, podId);
+  } catch (error) {
+    warn('asks of an agent that left are still here', error);
   }
 }

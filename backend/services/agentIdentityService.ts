@@ -1009,6 +1009,9 @@ class AgentIdentityService {
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       await require('./roomGrantService').endMemberPodGrants({ podId: String(pod._id), userId: agentId });
     }
+    // Requests waiting for its owner to ask it here go with it. Never throws.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+    await require('./ownerAskService').endAsksOfAgent(agentId, String(pod._id));
 
     if (process.env.PG_HOST && PGPod) {
       try {

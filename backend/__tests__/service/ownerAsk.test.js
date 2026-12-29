@@ -18,6 +18,8 @@ jest.mock('../../config/socket', () => ({
 }));
 const mockSendEmail = jest.fn().mockResolvedValue({});
 jest.mock('../../services/needsYouEmailService', () => ({ sendNeedsYouEmail: (...args) => mockSendEmail(...args) }));
+const mockMail = jest.fn().mockResolvedValue({ data: { data: { succeeded: 1, failed: 0, failures: [] } } });
+jest.mock('../../services/emailService', () => ({ sendEmail: (...args) => mockMail(...args) }));
 jest.mock('express-rate-limit', () => {
   const actual = jest.requireActual('express-rate-limit');
   const pass = () => (_req, _res, next) => next();
@@ -54,11 +56,13 @@ const AgentIdentityService = require('../../services/agentIdentityService');
 const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const { getOpenQueue } = require('../../services/attentionItemService');
 const { deletePodCascade } = require('../../services/podDeletionService');
+const { pruneStaleInstallations } = require('../../services/agentInstallationCleanupService');
+const { extractMentions, withoutQuotedLines } = require('../../services/agentMentionService');
 const { quietHandles } = require('../../services/ownerAskService');
 const Post = require('../../models/Post');
 const PGMessage = require('../../models/pg/Message');
 // The page's own draft builder and wording.
-const { askDraftText } = require('../../../frontend/src/v2/utils/ownerAskDraft');
+const { askDraftText, quoteOf } = require('../../../frontend/src/v2/utils/ownerAskDraft');
 const { podChat } = require('../../../frontend/src/i18n/locales/en.json');
 
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
@@ -157,7 +161,7 @@ const theAsk = async () => (await pool.query('SELECT * FROM owner_asks')).rows[0
 const ageAsks = (ms) => pool.query('UPDATE owner_asks SET created_at = $1', [new Date(Date.now() - ms)]);
 // The composer's text for a draft, with Ana's own line above the quote.
 const written = (draft, mine = 'Yes, please do this one.') => [
-  `@${draft.agent.handle} ${mine}`, '', `${draft.asker.name} asked:`, ...draft.request.split('\n').map((line) => `> ${line}`),
+  `@${draft.agent.handle} ${mine}`, '', `> ${draft.asker.name} asked:`, ...draft.request.split('\n').map((line) => `> ${line}`),
 ].join('\n');
 const inThread = (draft) => ({ threadRootId: draft.threadRootId, replyToMessageId: draft.replyToMessageId });
 const until = async (check) => {
@@ -180,6 +184,19 @@ const keptForAna = async () => JSON.stringify([
   await AttentionItem.find({}).lean(), (await pool.query('SELECT * FROM owner_asks')).rows, mockSendEmail.mock.calls,
 ]);
 const wakes = () => AgentEvent.find({ status: 'pending', type: { $ne: 'message.posted' } }).lean();
+// Everyone who gets a turn, whatever kind of event starts it.
+const turns = async () => (await AgentEvent.find({ deliveryMode: { $ne: 'digest' }, status: 'pending' }).lean())
+  .map((row) => `${row.agentName}:${row.instanceId}`).sort();
+// The longest time the process answered nobody else while `work` ran.
+const longestPause = async (work) => {
+  let last = performance.now();
+  let longest = 0;
+  const tick = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; };
+  const timer = setInterval(tick, 5);
+  try { await work(); } finally { tick(); clearInterval(timer); }
+  return longest;
+};
+const LONGEST = 95000; // The JSON body limit is 100 kB, and no other limit is on a message.
 const nothingToldAna = async () => {
   expect(await countAsks()).toBe(0);
   expect(await AttentionItem.countDocuments({ 'source.type': 'owner_ask' })).toBe(0);
@@ -211,6 +228,7 @@ beforeAll(async () => {
   app.use('/api/approvals', require('../../routes/approvals'));
   app.use('/api/v1/tasks', require('../../routes/tasksApi'));
   app.use('/api/posts', require('../../routes/posts'));
+  app.use('/api/registry', require('../../routes/registry'));
 });
 afterAll(closeMongoDb);
 
@@ -315,6 +333,30 @@ describe("a teammate's request, from the refusal to the owner's own message", ()
     });
   });
 
+  test.each([['has them on', undefined, 1], ['switched them off', false, 0]])(
+    'an owner who %s, with the real email service', async (_name, needsYou, emails) => {
+      const env = { SMTP2GO_API_KEY: 'test-key', SMTP2GO_FROM_EMAIL: 'team@commonly.me', FRONTEND_URL: 'https://commonly.me', BACKEND_URL: 'https://api.commonly.me' };
+      const before = Object.keys(env).map((key) => [key, process.env[key]]);
+      Object.assign(process.env, env);
+      mockMail.mockClear();
+      mockSendEmail.mockImplementation(jest.requireActual('../../services/needsYouEmailService').sendNeedsYouEmail);
+      try {
+        await User.updateOne({ _id: ana._id }, { $set: {
+          email: 'ana@mail.example.org', lastActive: new Date(Date.now() - 3600000),
+          ...(needsYou === undefined ? {} : { 'emailPreferences.needsYou': needsYou }),
+        } });
+        await benAsks();
+        expect(mockSendEmail).toHaveBeenCalledTimes(1);
+        expect(mockMail).toHaveBeenCalledTimes(emails);
+        expect(JSON.stringify(mockMail.mock.calls)).not.toMatch(/launch notes|Ben|Nova/);
+        expect(await itemsOf(ana)).toHaveLength(1);
+      } finally {
+        mockSendEmail.mockReset().mockResolvedValue({});
+        before.forEach(([key, value]) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+      }
+    },
+  );
+
   test('a request in a thread: the line and the draft stay in it, and a long one is quoted whole', async () => {
     const root = await say(ana, 'Launch prep');
     const long = `@nova ${'please read this part too. '.repeat(120)}the end`;
@@ -332,10 +374,12 @@ describe("a teammate's request, from the refusal to the owner's own message", ()
 describe("from Ben's requests to Nova's turn for Ana", () => {
   // What the page holds once Ana has written her line where the cursor starts.
   const typed = (draft, mine) => {
-    const heading = podChat.ownerAsk.heading.replace('{{asker}}', draft.asker.name);
-    const quote = draft.request.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n');
-    const text = askDraftText({ before: '', handle: draft.agent.handle, heading, quote });
-    const at = text.indexOf(`\n\n${heading}`);
+    const heading = draft.source.type === 'task'
+      ? podChat.ownerAsk.taskHeading.replace('{{task}}', draft.source.id)
+      : podChat.ownerAsk.heading.replace('{{asker}}', draft.asker.name);
+    const quote = quoteOf(heading, draft.request);
+    const text = askDraftText({ before: '', handle: draft.agent.handle, quote });
+    const at = text.indexOf(`\n\n${quote}`);
     return `${text.slice(0, at)}${mine}${text.slice(at)}`;
   };
 
@@ -533,9 +577,111 @@ describe('the quote wakes nobody', () => {
     expect(await AttentionItem.countDocuments({ kind: 'mention', recipientUserId: ben._id })).toBe(0);
   });
 
+  test('a handle that starts to exist after the draft opened wakes and notifies nobody', async () => {
+    await benAsks('@nova get @orion and @cy to help');
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    expect(draft.request).toBe('nova get @orion and @cy to help');
+    // Ana's own agent, so its owner check would let her message through.
+    await install(ana, 'orion', 'Orion');
+    const cy = await person('cy');
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: cy._id } });
+    await AgentEvent.deleteMany({});
+    const sent = await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect(await isSent()).toBe(true);
+    expect(await turns()).toEqual(['nova:default']);
+    expect(await AttentionItem.countDocuments({ kind: 'mention' })).toBe(0);
+    expect(sent.body.content).toContain('@orion');
+    // The same names outside the quote are hers.
+    await AgentEvent.deleteMany({});
+    await say(ana, `@nova with @orion and @cy\n\n> ${draft.request}`, { ownerAskId: draft.id }).expect(200);
+    expect(await turns()).toEqual(['nova:default', 'orion:default']);
+    expect(await AttentionItem.countDocuments({ kind: 'mention', recipientUserId: cy._id })).toBe(1);
+  });
+
+  test("a handle outside this pod in Ben's words gives Ana no notice about it", async () => {
+    await benAsks('@nova get @cy to help');
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    await person('cy');
+    const sent = await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect(sent.body.mentionNotices).toBeUndefined();
+  });
+
+  test("in a thread, Ana's other agents that wrote there get a digest, unless she names them", async () => {
+    const orion = await install(ana, 'orion', 'Orion');
+    await install(ana, 'vega', 'Vega', { config: { wakeOnMessage: { enabled: true } } });
+    const root = await say(ana, 'Launch prep');
+    await pool.query('INSERT INTO messages (pod_id, user_id, content, thread_root_id) VALUES ($1, $2, $3, $4)', [
+      String(pod._id), String(orion._id), 'On it', Number(root.body.id),
+    ]);
+    await benAsks(undefined, { threadRootId: root.body.id });
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    await AgentEvent.deleteMany({});
+    await say(ana, written(draft), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect(await turns()).toEqual(['nova:default']);
+    expect(await AgentEvent.countDocuments({ agentName: 'orion', deliveryMode: 'digest' })).toBe(1);
+    await AgentEvent.deleteMany({});
+    await say(ana, written(draft, 'and @orion, please do this one.'), { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    expect(await turns()).toEqual(['nova:default', 'orion:default']);
+  });
+
+  test('every kind of line break starts a new quoted line', async () => {
+    await benAsks('@nova one\u2028two\u2029three\u0085four\vfive\fsix\r\nseven\reight');
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    expect(draft.request).toBe('nova one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
+    expect(quoteOf('Ben asked:', draft.request).split('\n').every((line) => line.startsWith('> '))).toBe(true);
+  });
+
+  test("the asker's name loses control and format characters, and a handle they hid", async () => {
+    await User.updateOne({ _id: ben._id }, { $set: { displayName: 'Ben\u0085\u001b[1m \u202Eof\u200B @no\u200Bva\u2028team\u2066' } });
+    await benAsks();
+    const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+    expect(draft.asker.name).toBe('Ben [1m of nova team');
+    expect((await itemsOf(ana))[0].title).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
   test('taking one @ away never leaves another handle behind', () => {
     const names = new Set(['nova', 'ornova', 'jo.ann', 'k', '李雷']);
     expect(quietHandles('@@@nova @or@nova hi@jo.ann, @k! @李雷 a@k-9', names)).toBe('nova ornova hijo.ann, k! 李雷 a@k-9');
+  });
+});
+
+describe('the longest message the server takes, all @', () => {
+  const run = '@'.repeat(LONGEST);
+
+  test('the text itself, in one step', () => {
+    const names = new Set(['nova', 'scout', 'ben', 'ana', 'nova-default']);
+    const started = performance.now();
+    expect(quietHandles(run, names)).toBe(run);
+    expect(quietHandles(`${run}nova`, names)).toBe('nova');
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  test.each([
+    ['the request', () => {}, `@nova ${run}`],
+    ["the asker's name", () => User.collection.updateOne({ _id: ben._id }, { $set: { displayName: run } }), '@nova please'],
+  ])('%s: refusing, opening and sending never hold up the server', async (_name, prepare, content) => {
+    await benAsks(content);
+    await prepare();
+    const { id } = await theAsk();
+    let draft;
+    expect(await longestPause(async () => { draft = (await draftOf(ana, id).expect(200)).body; })).toBeLessThan(500);
+    const quote = quoteOf(`${draft.asker.name} asked:`, draft.request);
+    const text = askDraftText({ before: '', handle: draft.agent.handle, quote });
+    expect(await longestPause(async () => {
+      expect(extractMentions(withoutQuotedLines(text))).toEqual(['nova']);
+      await say(ana, text, { ...inThread(draft), ownerAskId: draft.id }).expect(200);
+    })).toBeLessThan(500);
+    expect(await isSent()).toBe(true);
+  });
+
+  test("a task's notes", async () => {
+    await Task.create({
+      podId: pod._id, taskId: 'TASK-012', taskNum: 12, title: 'Fix it', notes: run, assignee: 'nova', status: 'pending',
+      createdByUserId: String(ben._id),
+      ownerOnlyAgent: { agentUserId: String(nova._id), name: 'Nova', ownerUserId: String(ana._id), ownerName: 'Ana' },
+    });
+    expect(await longestPause(() => request(app).post('/api/owner-asks/task').set(as(ana))
+      .send({ podId: String(pod._id), taskId: 'TASK-012' }).expect(200))).toBeLessThan(500);
   });
 });
 
@@ -688,14 +834,13 @@ describe("another person's agent asking", () => {
 });
 
 describe('a task', () => {
-  const wakeRefused = async () => {
-    const event = await AgentEvent.create({
-      agentName: 'nova', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'delivered',
-      deliveredAt: new Date(), attempts: 1, deliveryNonce: 'n'.repeat(32),
-      payload: { triggerAuthor: 'kernel', assignedTaskWake: true, content: 'board' },
-    });
-    await refuse(nova, { _id: event._id, payload: { deliveryId: event.deliveryNonce } });
-  };
+  const wake = (payload = {}) => AgentEvent.create({
+    agentName: 'nova', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'delivered',
+    deliveredAt: new Date(), attempts: 1, deliveryNonce: String(new Types.ObjectId()),
+    payload: { triggerAuthor: 'kernel', assignedTaskWake: true, content: 'board', ...payload },
+  });
+  const refuseWake = (event) => refuse(nova, { _id: event._id, payload: { deliveryId: event.deliveryNonce } });
+  const wakeRefused = async (payload) => refuseWake(await wake(payload));
   const task = (fields = {}) => Task.create({
     podId: pod._id, taskId: 'TASK-012', taskNum: 12, title: 'Fix the login page', notes: 'Ask @scout about the form.\nKeep it short.',
     assignee: 'nova', status: 'pending', createdByUserId: String(ben._id), ...fields,
@@ -762,6 +907,70 @@ describe('a task', () => {
     await Task.updateOne({ taskId: 'TASK-012' }, { $set: { status: 'claimed' } });
     expect(await offered()).toEqual(none);
     expect(await countAsks()).toBe(1);
+  });
+
+  describe('refused again after Ana asked', () => {
+    // As the reminder about open work names a task.
+    const REMINDER = { content: '[Your assigned work is still open]\n\n- TASK-012: Fix the login page\n\nContinue.' };
+    const told = async () => ({
+      lines: (await lines()).filter((row) => row.payload.action === 'owner-asked').length, emails: mockSendEmail.mock.calls.length,
+    });
+    const sendIt = async () => {
+      const { body: draft } = await draftOf(ana, (await theAsk()).id).expect(200);
+      expect(draft.status).toBe('open');
+      await say(ana, written(draft), { ownerAskId: draft.id }).expect(200);
+      expect(await isSent()).toBe(true);
+    };
+    beforeEach(async () => {
+      await task();
+      await wakeRefused();
+      await sendIt();
+      expect(await told()).toEqual({ lines: 1, emails: 1 });
+    });
+
+    test('within the hour the ask is open again and nobody is told twice', async () => {
+      await wakeRefused(REMINDER);
+      expect(await theAsk()).toMatchObject({ status: 'open', sent_message_id: null, sent_at: null });
+      expect(await told()).toEqual({ lines: 1, emails: 1 });
+      expect((await fromBoard(ana).expect(200)).body.status).toBe('open');
+      expect((await asksOf(ana)).map((ask) => ask.status)).toEqual(['open']);
+      expect(await countAsks()).toBe(1);
+      await sendIt();
+    });
+
+    test('after the hour she is told again, on a line and an Activity row of their own', async () => {
+      await ageAsks(61 * 60 * 1000);
+      await wakeRefused(REMINDER);
+      expect(await told()).toEqual({ lines: 2, emails: 2 });
+      const [first, second] = await lines();
+      expect(first.payload.sent).toBe(true);
+      expect(second.payload.sent).toBeUndefined();
+      expect(await theAsk()).toMatchObject({ status: 'open', line_message_id: String(second.id) });
+      expect((await itemsOf(ana)).map((item) => item.title)).toEqual(['Ben asked Nova']);
+      // Once an hour still holds, for this task and for another of Ben's.
+      await sendIt();
+      await wakeRefused(REMINDER);
+      await task({ taskId: 'TASK-013', taskNum: 13 });
+      await wakeRefused();
+      expect(await told()).toEqual({ lines: 2, emails: 2 });
+      expect((await theAsk()).status).toBe('open');
+    });
+
+    test('a changed task refused again is open again', async () => {
+      const { title, notes } = await Task.findOne({ taskId: 'TASK-012' }).lean();
+      await request(app).patch(`/api/v1/tasks/${pod._id}/TASK-012`).set(as(ben))
+        .send({ title: 'Fix the signup page', seen: { title, notes, dep: null, status: 'pending' } }).expect(200);
+      await wakeRefused();
+      expect((await fromBoard(ana).expect(200)).body).toMatchObject({ status: 'open', request: expect.stringContaining('signup') });
+    });
+
+    test("a wake from before she asked, or about other work, isn't a new refusal of it", async () => {
+      const early = await wake(REMINDER);
+      await AgentEvent.collection.updateOne({ _id: early._id }, { $set: { createdAt: new Date(Date.now() - 60000) } });
+      await refuseWake(early);
+      await wakeRefused({ content: '- TASK-099: Something else, after TASK-012' });
+      expect((await theAsk()).status).toBe('sent');
+    });
   });
 
   test('from the board: a draft with no line and no notification, and the same one next time', async () => {
@@ -924,6 +1133,41 @@ describe('the card of an agent that asks first', () => {
     await say(ben, `@nova ${REQUEST}`).expect(200);
     expect((await card()).payload).not.toHaveProperty('ownerMustAsk');
     expect(await countAsks()).toBe(0);
+  });
+});
+
+describe('an agent that is gone from a pod', () => {
+  const uninstall = () => request(app).delete(`/api/registry/agents/nova/pods/${pod._id}`).set(as(ana)).expect(200);
+  const prune = async () => {
+    await AgentInstallation.updateOne({ agentName: 'nova', podId: pod._id }, {
+      $set: { status: 'stale', staleSince: new Date(Date.now() - 400 * 86400000) },
+    });
+    expect((await pruneStaleInstallations(1)).deleted).toBe(1);
+  };
+
+  test.each([['uninstalled', uninstall], ['cleaned up after going stale', prune]])(
+    '%s: its asks there go and their Activity rows close, and its other pods keep theirs', async (_name, remove) => {
+      const other = await makePod({ name: 'Other' });
+      await install(ana, 'nova', 'Nova', { into: other });
+      await benAsks();
+      await benAsks(undefined, {}, other);
+      expect(await itemsOf(ana)).toHaveLength(2);
+      await remove();
+      expect((await pool.query('SELECT pod_id FROM owner_asks')).rows).toEqual([{ pod_id: String(other._id) }]);
+      expect(await AttentionItem.countDocuments({ 'source.type': 'owner_ask', status: 'open', podId: pod._id })).toBe(0);
+      expect((await itemsOf(ana)).map((item) => item.podId)).toEqual([String(other._id)]);
+      expect(await asksOf(ana)).toEqual([]);
+    },
+  );
+
+  test('installed again, a new refusal makes a new ask', async () => {
+    await benAsks();
+    await uninstall();
+    delete tokens[String(nova._id)];
+    await AgentInstallation.deleteMany({ agentName: 'nova' });
+    nova = await install(ana, 'nova', 'Nova');
+    await benAsks('@nova one more time');
+    expect(await itemsOf(ana)).toHaveLength(1);
   });
 });
 
