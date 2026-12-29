@@ -24,7 +24,8 @@ const createPersonRecordTables = async (pool) => {
     CREATE TABLE IF NOT EXISTS thread_user_state (thread_root_id INTEGER, user_id VARCHAR(255), pod_id VARCHAR(255));
     CREATE TABLE IF NOT EXISTS tool_calls (
       call_id VARCHAR(255) PRIMARY KEY, credential_owner_id VARCHAR(255), on_behalf_of_user_id VARCHAR(255),
-      vendor_error VARCHAR(200), provider_repo TEXT, provider_ref TEXT
+      vendor_error VARCHAR(200), provider_repo TEXT, provider_ref TEXT,
+      grant_id TEXT, agent_user_id TEXT, tool TEXT, args_digest TEXT, outcome TEXT
     )
   `);
 };

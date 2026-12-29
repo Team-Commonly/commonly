@@ -89,27 +89,34 @@ const PERSON_ROWS = [
  * A deleted person's rows. A tool call stays, because it is also the record of
  * what an agent did, but nothing on it names them: both person ids go, and on
  * a call made with their connection so do the vendor's error text, the
- * repository (its owner may be their GitHub name) and the branch.
+ * repository (its owner may be their GitHub name) and the branch. Each table is
+ * its own attempt, so one that fails doesn't keep the others' rows; the first
+ * failure is then thrown, and the caller's receipt repeats the pass.
  */
 export const clearPersonRows = async (userId: string): Promise<Record<string, number>> => {
-  const done: Record<string, number> = {};
   const pool = loadPool();
-  if (!pool) return done;
-  for (const [name, table, column] of PERSON_ROWS) {
-    // eslint-disable-next-line no-await-in-loop
-    done[name] = (await pool.query(`DELETE FROM ${table} WHERE ${column} = $1`, [userId])).rowCount || 0;
-  }
-  done.toolCalls = (await pool.query(
-    `UPDATE tool_calls SET
-        credential_owner_id = NULLIF(credential_owner_id, $1),
-        on_behalf_of_user_id = NULLIF(on_behalf_of_user_id, $1),
-        vendor_error = CASE WHEN credential_owner_id = $1 THEN NULL ELSE vendor_error END,
-        provider_repo = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_repo END,
-        provider_ref = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_ref END
-      WHERE credential_owner_id = $1 OR on_behalf_of_user_id = $1`,
-    [userId],
-  )).rowCount || 0;
-  return done;
+  if (!pool) return {};
+  const steps: Array<[string, Promise<{ rowCount?: number | null }>]> = [
+    ...PERSON_ROWS.map(([name, table, column]): [string, Promise<{ rowCount?: number | null }>] => (
+      [name, pool.query(`DELETE FROM ${table} WHERE ${column} = $1`, [userId])]
+    )),
+    // The owner id last: pg-mem assigns in order, where Postgres reads the old row.
+    ['toolCalls', pool.query(
+      `UPDATE tool_calls SET
+          on_behalf_of_user_id = CASE WHEN on_behalf_of_user_id = $1 THEN NULL ELSE on_behalf_of_user_id END,
+          vendor_error = CASE WHEN credential_owner_id = $1 THEN NULL ELSE vendor_error END,
+          provider_repo = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_repo END,
+          provider_ref = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_ref END,
+          credential_owner_id = CASE WHEN credential_owner_id = $1 THEN NULL ELSE credential_owner_id END
+        WHERE credential_owner_id = $1 OR on_behalf_of_user_id = $1`,
+      [userId],
+    )],
+  ];
+  const results = await Promise.allSettled(steps.map(([, step]) => step));
+  return Object.fromEntries(results.map((result, i) => {
+    if (result.status === 'rejected') throw result.reason;
+    return [steps[i][0], result.value.rowCount || 0];
+  }));
 };
 
 /** How many rows clearPersonRows would delete, or for a tool call clear. */
