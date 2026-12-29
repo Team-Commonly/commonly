@@ -4,8 +4,7 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
-import { isAlreadyTold } from './owedWakeOnce';
-import { ownerKeyOf, wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
+import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
 import type { OwedWakeBecame, OwedWakeBefore } from '../models/Task';
 /**
@@ -57,7 +56,7 @@ const describeUnblocked = (row: UnblockedRow): string[] => [
   '',
 ];
 
-export function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
+function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
   if (!assignee) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
@@ -87,40 +86,26 @@ async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
  * The same for a wake: asked once more on a failure, and each on its own, because
  * one that can't be read must not cost the others their wake. That one is undefined.
  */
-export const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
+const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
   .catch(() => claimHolderKey(claimedBy))
   .catch((err: Error) => {
     console.warn('[task-event] holder lookup failed:', err.message);
     return undefined;
   });
 
-export function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
+// One event per agent for each owed wake (the `owed_wake_once` index).
+const isAlreadyTold = (err: unknown): boolean => {
+  const duplicate = err as { code?: number; message?: string };
+  return duplicate.code === 11000 && Boolean(duplicate.message?.includes('owed_wake_once'));
+};
+
+function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
   if (!holderKey) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
   return holderKey === `${name}::${instance}`
     || (instance !== 'default' && holderKey === `::${instance}`)
     || (instance === 'default' && holderKey === `::${name}`);
-}
-
-/** Whether the finish a wake is about still stands: the task hasn't been reopened, or finished again, since. */
-export const stillFinished = (task: Record<string, any>, became: OwedWakeBecame = {}): boolean => (
-  String(task.status) === 'done' && String(became.status ?? task.status) === 'done'
-  && !(Boolean(became.completedAt)
-    && Number(new Date(became.completedAt as Date)) !== Number(new Date(task.completedAt as Date)))
-);
-
-/** The open tasks that waited for this one, so its finish sets them free. */
-export async function tasksSetFreeBy(podId: string, taskId: string): Promise<BoardTask[]> {
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const Task = require('../models/Task');
-  const rows: BoardTask[] = await Task.find(
-    { podId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
-    { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
-  ).lean();
-  // F822: a row cleared to start against a stand-in, or already claimed
-  // over this dependency, stopped waiting for it. Its owner gets the digest.
-  return rows.filter((row) => row.depMockOk !== true && !(row.status === 'claimed' && row.claimedOverDep === taskId));
 }
 
 /** What a board wake opens with: news about this seat's own rows, which outlasts whatever joins the wake later. */
@@ -146,7 +131,7 @@ async function openingOfFolded(
   return openingLines(payload?.reopened || [], kept.filter((row) => stillMine.has(row.taskId)));
 }
 
-export async function usesHostedBoardWake(
+async function usesHostedBoardWake(
   install: Record<string, unknown>,
   AgentInstallation: any,
 ): Promise<boolean> {
@@ -407,6 +392,9 @@ export async function notifyPodAgents(
     const becameStatus = String(became.status ?? task.status);
     const assignee = became.assignee === undefined ? task.assignee : became.assignee;
     const claimedBy = became.claimedBy === undefined ? task.claimedBy : became.claimedBy;
+    // Finished again since: that finish owes its own wake.
+    const finishedSince = Boolean(became.completedAt)
+      && Number(new Date(became.completedAt as Date)) !== Number(new Date(task.completedAt as Date));
     const settledStatus = String(previousTask?.status);
     const settlerKey = previousTask?.settledByUserId || previousTask?.claimedBy;
     const reopenedRow = Boolean(settlerKey) && ['done', 'blocked'].includes(settledStatus)
@@ -486,9 +474,16 @@ export async function notifyPodAgents(
       [currentHolder, previousHolder, settler] = await Promise.all([
         holderOf(claimedBy), holderOf(previousTask?.claimedBy), reopenedRow ? holderOf(settlerKey) : null,
       ]);
-      // Finished again since: that finish owes its own wake.
-      if (stillFinished(task, became) && previousTask && settledStatus !== 'done') {
-        dependentRows = await tasksSetFreeBy(normalizedPodId, taskId);
+      if (String(task.status) === 'done' && becameStatus === 'done' && !finishedSince
+        && previousTask && settledStatus !== 'done') {
+        dependentRows = await Task.find(
+          { podId: normalizedPodId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
+          { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
+        ).lean();
+        // F822: a row cleared to start against a stand-in, or already claimed
+        // over this dependency, stopped waiting for it. Its owner gets the digest.
+        dependentRows = dependentRows.filter((row) => row.depMockOk !== true
+          && !(row.status === 'claimed' && row.claimedOverDep === taskId));
         dependentHolders = await Promise.all(dependentRows.map((row) => holderOf(row.claimedBy)));
         // One the sweep offered while its dependency couldn't finish is ready
         // now, and its own revision hasn't changed. Make it due again.
@@ -524,21 +519,13 @@ export async function notifyPodAgents(
     );
     // Asked before anything is built for an agent: building a hosted agent's event
     // uses up the note about access it lost, even when the event is refused after.
-    //
-    // A wake has two halves: the board's news, and the owner's own tasks in a wake
-    // apart (ownerTaskWakeService). An event holds the key of each half it settles,
-    // so a later try sends an agent only the half it's missing.
-    const bothHalves = owedKey ? [owedKey, ownerKeyOf(owedKey)] : [];
-    const earlier: Array<Record<string, any>> = owedKey ? await AgentEvent.find(
-      { owedKeys: { $type: 'string', $in: bothHalves }, podId: normalizedPodId },
-    ).select('agentName instanceId payload.ownerTaskIds +owedKeys').lean() : [];
+    const told = new Set(owedKey ? (await AgentEvent.find(
+      { owedKeys: { $type: 'string', $eq: owedKey }, podId: normalizedPodId },
+    ).select('agentName instanceId').lean()).map(seatKey) : []);
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
       const installKey = seatKey(install);
       if (actorKey && installKey === actorKey) return null;
-      const had = earlier.filter((event) => seatKey(event) === installKey);
-      const hadBoard = had.some((event) => event.owedKeys.includes(owedKey));
-      const hadOwners = had.find((event) => event.owedKeys.includes(bothHalves[1]));
-      if (hadBoard && hadOwners) return true;
+      if (told.has(installKey)) return true;
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
       const reopened = seatHoldsClaim(install, settler) ? [reopenedLine] : [];
@@ -557,32 +544,20 @@ export async function notifyPodAgents(
       if (dependentsOnly && !wakeReason) return null;
       let ready = dependentRows
         .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]));
-      let settles = bothHalves;
-      let done: true | undefined = true;
       if (wakeReason) {
         // An owner's own task goes to their agent in a wake of its own.
         const addressed = OWNED_ROW_WAKE_REASONS.has(wakeReason);
         try {
           const rest = await wakeForOwnerChange(
             { agentName: String(agentName), instanceId: String(instanceId), podId: normalizedPodId },
-            {
-              changed: addressed ? task : null,
-              actor,
-              unblocked: ready,
-              otherNews: !addressed && !wakeReason.startsWith('dependent'),
-              owedKey,
-              carried: hadOwners && (hadOwners.payload?.ownerTaskIds || []).map(String),
-            },
+            { changed: addressed ? task : null, actor, unblocked: ready },
           );
-          if (rest.failed) done = undefined;
-          if (rest.nothingElse || hadBoard) return done;
+          const nothingElse = !rest.unblocked.length && (addressed ? !rest.changed : wakeReason.startsWith('dependent'));
+          if (nothingElse) return true;
           ready = rest.unblocked;
-          if (rest.asked || rest.failed) settles = bothHalves.slice(0, 1);
         } catch (err) {
+          // The ordinary wake below still tells the seat.
           console.warn(`[task-event] owner's wake failed for ${agentName}:`, (err as Error).message);
-          // An owed wake is sent again. Sending all of it in the ordinary wake now
-          // would hide that, or tell the seat twice.
-          if (owedKey) return undefined;
         }
       }
       const unblocked: UnblockedRow[] = ready
@@ -603,7 +578,7 @@ export async function notifyPodAgents(
           if (ownersUnread && !install.digestOnlyWatcher) return undefined;
           await AgentEventService.enqueue({
             agentName, instanceId, podId: normalizedPodId, type: 'message.posted',
-            deliveryMode: 'digest', owedKeys: settles,
+            deliveryMode: 'digest', owedKey,
             payload: {
               podId: normalizedPodId, boardDigest: true, taskId, taskKind: kind,
               content: `${taskId} ${kind}: ${title}`,
@@ -672,7 +647,7 @@ export async function notifyPodAgents(
             agentName, instanceId, podId: normalizedPodId, status: 'pending', 'payload.boardWake': true,
           }).select('payload +owedKeys').lean();
           if (!waiting) break;
-          if (owedKey && waiting.owedKeys?.includes(owedKey)) return done;
+          if (owedKey && waiting.owedKeys?.includes(owedKey)) return true;
           const { payload = {} } = waiting;
           const news = {
             reopened: [...(payload.reopened || []), ...reopened].slice(-MAX_REOPENED_ROWS),
@@ -692,10 +667,10 @@ export async function notifyPodAgents(
                 ...(reopened.length ? { 'payload.reopened': news.reopened } : {}),
                 ...(unblocked.length ? { 'payload.unblocked': news.unblocked } : {}),
               },
-              ...(settles.length ? { $push: { owedKeys: { $each: settles } } } : {}),
+              ...(owedKey ? { $push: { owedKeys: owedKey } } : {}),
             },
           );
-          if (joined.matchedCount) return done;
+          if (joined.matchedCount) return true;
         }
 
         await AgentEventService.enqueue({
@@ -703,7 +678,7 @@ export async function notifyPodAgents(
           instanceId,
           podId: normalizedPodId,
           type: eventType,
-          owedKeys: settles,
+          owedKey,
           payload: {
             content: buildContent(0, assignedRows, openingLines(reopened, unblocked)),
             // No messageId; ownership itself is the address.
@@ -719,10 +694,10 @@ export async function notifyPodAgents(
             dmKind,
           },
         });
-        return done;
+        return true;
       } catch (err) {
         // Told already, by an earlier send of the same wake.
-        if (owedKey && isAlreadyTold(err)) return done;
+        if (owedKey && isAlreadyTold(err)) return true;
         console.warn(`[task-event] enqueue failed for ${agentName}:`, (err as Error).message);
         return undefined;
       }
