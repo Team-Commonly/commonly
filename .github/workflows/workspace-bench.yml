@@ -30,7 +30,7 @@ jobs:
     name: ${{ matrix.job.name }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04

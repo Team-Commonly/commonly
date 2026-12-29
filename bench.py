@@ -18,13 +18,16 @@ P = argparse.ArgumentParser()
 P.add_argument("mode", choices=["size", "integrity"])
 P.add_argument("--arms", default="worktree,clone,shared,layerfs,layerfs-api,overlayfs")
 P.add_argument("--n", type=int, default=1)
-P.add_argument("--repeats", default="1", help="comma-separated; each is one full interleaved round")
+P.add_argument("--repeats", default="", help="comma-separated; each is one full interleaved round. Empty: none")
 P.add_argument("--quick", type=int, default=5, help="extra create/remove rounds without an install")
 for a in ("--base", "--work", "--out", "--layerfs"):
     P.add_argument(a, required=True)
 A = P.parse_args()
-A.repeats = [int(r) for r in A.repeats.split(",")]
-A.repeat = A.repeats[0]
+A.repeats = [int(r) for r in A.repeats.split(",") if r]
+A.repeat = A.repeats[0] if A.repeats else 0
+# git may start clean-up in the background after a commit or fetch, which would run into the next step's timer.
+os.environ.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="gc.auto", GIT_CONFIG_VALUE_0="0",
+                  GIT_CONFIG_KEY_1="maintenance.auto", GIT_CONFIG_VALUE_1="false")
 RAW = open(os.path.join(A.out, "raw.jsonl"), "a")
 LOCK = threading.Lock()
 
@@ -86,6 +89,11 @@ def tree(path, only=None, skip=(".git",)):
                         h.update(b)
                 out[rel] = f"{bool(os.stat(p).st_mode & 0o100)} {h.hexdigest()}"
     return out
+
+
+def source_tree(path):
+    """Everything but installed packages and the folder the CLI tests generate, which git ignores and LayerFS keeps."""
+    return {k: v for k, v in tree(path, skip=(".git", "node_modules")).items() if not k.startswith("cli/assets/webhook-sdk/")}
 
 
 def compare(arm, what, got, want, **kw):
@@ -320,6 +328,11 @@ def apply_ops(path, ops):
             os.rename(p, os.path.join(path, arg))
 
 
+# Four suites at once, one worker each, on every arm: the runner has four CPUs, and eight suites
+# with their default workers stopped the first trial machine. One workspace keeps the default workers.
+SUITES = threading.Semaphore(4)
+
+
 def install_and_test(arm, ws, path):
     """npm ci for the CLI package, then its test suite, as this repository's CI does."""
     cli = os.path.join(path, "cli")
@@ -330,18 +343,22 @@ def install_and_test(arm, ws, path):
     run(["npm", "ci", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"], cwd=cli, env=env)
     t1 = time.perf_counter()
     report = os.path.join(home, "jest.json")
+    workers = [] if A.n == 1 else ["--maxWorkers=1"]
     # Two suites load backend TypeScript and need backend's dependencies too; they are left out on every arm.
-    p = run(["npm", "test", "--", "--json", "--outputFile=" + report, "--silent",
-             "--testPathIgnorePatterns", "/node_modules/", "mention-event-types.contract", "verify.test.mjs"], cwd=cli, env=env, ok=None)
-    t2 = time.perf_counter()
+    with SUITES:
+        started = time.perf_counter()
+        p = run(["npm", "test", "--", "--json", "--outputFile=" + report, "--silent", *workers,
+                 "--testPathIgnorePatterns", "/node_modules/", "mention-event-types.contract", "verify.test.mjs"], cwd=cli, env=env, ok=None)
+        t2 = time.perf_counter()
     try:
         with open(report) as h:
             j = json.load(h)
-        failed = sorted(os.path.basename(s["name"]) for s in j["testResults"] if s["status"] != "passed")
-        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - t1, total=t2 - t, exit=p.returncode, passed=j["numPassedTests"],
-            failed=j["numFailedTests"], failed_suites=failed)
+        failed = sorted(f'{os.path.basename(s["name"])}: {t["fullName"]}: {(t["failureMessages"] or [""])[0][:300]}'
+                        for s in j["testResults"] for t in s["assertionResults"] if t["status"] == "failed")
+        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - started, waited=started - t1, total=t2 - t, exit=p.returncode, passed=j["numPassedTests"],
+            failed=j["numFailedTests"], broken_suites=j["numRuntimeErrorTestSuites"], failures=failed)
     except (OSError, ValueError) as e:
-        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - t1, total=t2 - t, exit=p.returncode, passed=None, failed=None,
+        rec("tests", arm.name, ws=ws, install=t1 - t, tests=t2 - started, waited=started - t1, total=t2 - t, exit=p.returncode, passed=None, failed=None,
             error=(str(e) + p.stderr[-400:])[:600])
 
 
@@ -383,7 +400,7 @@ def full_round(arm, reference, expected, ops, npm):
         live = {}
         for w in names:
             if arm.mounted:
-                live[w] = tree(paths[w], skip=(".git", "node_modules"))
+                live[w] = source_tree(paths[w])
                 compare(arm.name, "live files after install, tests and edits", live[w], expected, ws=w)
                 got = tree(paths[w], only="cli/node_modules")
                 npm.setdefault("want", got)
@@ -394,7 +411,7 @@ def full_round(arm, reference, expected, ops, npm):
             for w in names:
                 dest = os.path.join(A.work, "export")
                 arm.export(w, paths[w], dest)
-                compare(arm.name, "committed files, exported again", tree(dest, skip=(".git", "node_modules")), expected, ws=w)
+                compare(arm.name, "committed files, exported again", source_tree(dest), expected, ws=w)
                 if arm.name == "layerfs":
                     compare(arm.name, "committed packages, exported again", tree(dest, only="cli/node_modules"), npm["want"], ws=w)
                 run(["rm", "-rf", dest])
@@ -457,8 +474,7 @@ def put(path, rel, text):
 
 def seed(arm, ws, files):
     p = arm.create(ws)
-    for rel, text in files.items():
-        put(p, rel, text)
+    arm.edit(ws, p, [("write", rel, text.encode() if isinstance(text, str) else text) for rel, text in files.items()])
     arm.commit(ws, p)
     ok, why = arm.publish(ws, p)
     arm.remove(ws, p)
@@ -479,8 +495,8 @@ def two_branches(arm, case, line_b):
     seed(arm, case + "-seed", {rel: "".join(LINES)})
     a, b = case + "-a", case + "-b"
     pa, pb = arm.create(a), arm.create(b)
-    put(pa, rel, lines(3, "a"))
-    put(pb, rel, lines(line_b, "b"))
+    arm.edit(a, pa, [("write", rel, lines(3, "a").encode())])
+    arm.edit(b, pb, [("write", rel, lines(line_b, "b").encode())])
     arm.commit(a, pa)
     arm.commit(b, pb)
     a_ok, _ = arm.publish(a, pa)
@@ -491,6 +507,30 @@ def two_branches(arm, case, line_b):
     b_kept = "changed by b" in (text if final else arm.show(b, rel))
     loss(arm, case, not (a_ok and "changed by a" in text and b_kept), f"second publish refused: {not direct}; merged: {merged}; {merge_why or why}",
          refused=not direct, merged=merged, both_on_main="changed by a" in text and "changed by b" in text)
+    arm.remove(a, pa)
+    arm.remove(b, pb)
+
+
+def two_branches_parent(arm):
+    """One workspace writes into a folder while the other replaces that folder with a file. Both then publish."""
+    case = "two-branches-parent-replaced"
+    seed(arm, case + "-seed", {"bench-area/dir/keep.txt": "keep\n"})
+    a, b = case + "-a", case + "-b"
+    pa, pb = arm.create(a), arm.create(b)
+    put(pa, "bench-area/dir/work.txt", "written by a\n")
+    replace_parent(pb)
+    arm.commit(a, pa)
+    arm.commit(b, pb)
+    b_ok, _ = arm.publish(b, pb)
+    direct, why = arm.publish(a, pa)
+    merged, merge_why = (True, "") if direct else arm.take_main(a, pa)
+    final = direct or (merged and arm.publish(a, pa)[0])
+    dest = os.path.join(A.work, "export-parent")
+    arm.export(a, pa, dest)  # a's own branch, after whatever the merge did to it
+    kept = os.path.isfile(os.path.join(dest, "bench-area/dir/work.txt"))
+    loss(arm, case, not (b_ok and kept), f"second publish refused: {not direct}; merge accepted: {merged}; a's file on its branch: {kept}; "
+         f"{merge_why or why}", refused=not direct, merged=merged, landed=final)
+    run(["rm", "-rf", dest])
     arm.remove(a, pa)
     arm.remove(b, pb)
 
@@ -687,8 +727,14 @@ def same_range(arm):
 
 def integrity_mode(arms):
     for arm in arms:
+        if not arm.commits:  # overlayfs has no history: only the delete, on the live files
+            guarded(arm, "big delete", lambda: big_delete(arm))
+            continue
         guarded(arm, "same file, different lines", lambda: two_branches(arm, "two-branches-different-lines", 33))
         guarded(arm, "same file, same line", lambda: two_branches(arm, "two-branches-same-line", 3))
+        if not arm.mounted:  # no open files to race on, and no node_modules to delete
+            continue
+        guarded(arm, "folder replaced", lambda: two_branches_parent(arm))
         guarded(arm, "parallel writes", lambda: parallel_writes(arm))
         guarded(arm, "same range", lambda: same_range(arm))
         if arm.name == "layerfs":
