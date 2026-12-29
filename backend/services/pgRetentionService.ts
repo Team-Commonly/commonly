@@ -148,11 +148,11 @@ function retentionTeamUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
  * anybody else's messages there go on the normal schedule.
  *
  * An agent's owners are read as agentOwnerService reads them: whoever installed
- * it and its `ownerUserId`, each only when it names a person, since an agent can
- * be its own installer (ADR-004 C1). It counts as a visitor's only when somebody
- * owns it and nobody on the team does. One with no owner on record is kept: a
- * wrong delete here can't be undone. An author with no account left is a person
- * who deleted it.
+ * it and its `ownerUserId`, leaving out agents, since one can be its own
+ * installer (ADR-004 C1). It counts as a visitor's only when somebody owns it and
+ * nobody on the team does. One with no owner on record is kept: a wrong delete
+ * here can't be undone. An author or owner with no account left is a person who
+ * deleted it.
  *
  * With no PG_RETENTION_TEAM_USER_IDS there is nobody to tell apart, so listed
  * pods keep everything.
@@ -186,9 +186,9 @@ export async function resolveExpiringAuthorIds(podIds: string[]): Promise<string
   const owners = new Map(agents.map((agent) => [String(agent._id), ownerIds(agent, installs)]));
   const ownerRows: AuthorRow[] = await User.find({ _id: { $in: [...new Set([...owners.values()].flat())] } })
     .select('_id isBot botType botMetadata').lean();
-  const people = new Set(ownerRows.filter((row) => !isAgentRow(row)).map((row) => String(row._id)));
+  const agentOwners = new Set(ownerRows.filter(isAgentRow).map((row) => String(row._id)));
 
-  const owned = (id: string) => owners.get(id)!.filter((owner) => people.has(owner));
+  const owned = (id: string) => owners.get(id)!.filter((owner) => !agentOwners.has(owner));
   const unowned = [...owners.keys()].filter((id) => owned(id).length === 0).length;
   if (unowned) console.log(`[pg-retention] kept ${unowned} agent author(s) with no owner on record in listed pods`);
 

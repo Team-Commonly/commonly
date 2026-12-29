@@ -311,6 +311,15 @@ describe('pgRetentionService.runMessageRetention', () => {
       expect(expiring()).toContain(VISITOR_AGENT);
     });
 
+    it('expires the agent of a visitor who deleted their account', async () => {
+      const left = { agentName: 'claude', instanceId: 'left' };
+      authors.push(OWNED);
+      mockUsers.value.push({ _id: OWNED, isBot: true, botMetadata: { ...left, ownerUserId: GONE } });
+      mockInstalls.value.push({ ...left, installedBy: GONE });
+      await runMessageRetention();
+      expect(expiring()).toContain(OWNED);
+    });
+
     it('reads a team id in either case', async () => {
       process.env.PG_RETENTION_TEAM_USER_IDS = TEAM.toUpperCase();
       await runMessageRetention();
