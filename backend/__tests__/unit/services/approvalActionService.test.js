@@ -172,7 +172,7 @@ describe('resolveApproval lifecycle', () => {
     mockApprovalFindById.mockResolvedValue(row);
     mockApprovalFindOneAndUpdate.mockResolvedValue({ ...row, status: 'declined' });
     await resolveApproval({ approvalId: 'appr-1', callerUserId: OWNER, decision: 'declined' });
-    expect(mockResolveAttention).toHaveBeenCalledWith('approval_action', 'appr-1');
+    expect(mockResolveAttention).toHaveBeenCalledWith('approval_action', 'appr-1', { dropText: false });
   });
 
   test('decline resolves without executing anything', async () => {

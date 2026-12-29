@@ -1344,7 +1344,7 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     if (row.actionType === 'run_request' && row.status === 'expired') {
       // eslint-disable-next-line global-require
       const { resolve: resolveAttention } = require('./attentionItemService');
-      await resolveAttention('approval_action', row._id);
+      await resolveAttention('approval_action', row._id, { dropText: true, aged: true });
     }
     return {
       status: 409,
@@ -1458,7 +1458,7 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
   // The ask is answered either way; the inbox row leaves with it.
   // eslint-disable-next-line global-require
   const { resolve: resolveAttention } = require('./attentionItemService');
-  await resolveAttention('approval_action', transitioned._id);
+  await resolveAttention('approval_action', transitioned._id, { dropText: runRequest });
 
   const approverName = caller.displayName?.trim() || caller.username?.trim();
   if (decision === 'approved') {
@@ -1628,7 +1628,7 @@ export const endRunRequestsWithCards = async (
         // eslint-disable-next-line no-await-in-loop
         || await ApprovalAction.exists({ ...own, actionType: 'run_request', status: 'expired' })) {
         // eslint-disable-next-line no-await-in-loop
-        await resolveAttention('approval_action', card.approval_id, { strict: true });
+        await resolveAttention('approval_action', card.approval_id, { strict: true, dropText: true, aged: true });
       }
     } catch (error) {
       console.warn(`[run-request] could not end approval=${card.approval_id}; its card stays:`,
@@ -1669,7 +1669,7 @@ export const endRunRequestsWithoutCards = async (cutoff: Date): Promise<void> =>
         // Inbox first: with no card to keep, only a row still `flagged` brings
         // the next run back to one that failed here.
         // eslint-disable-next-line no-await-in-loop
-        await resolveAttention('approval_action', id, { strict: true });
+        await resolveAttention('approval_action', id, { strict: true, dropText: true, aged: true });
         // eslint-disable-next-line no-await-in-loop
         await endRunRequest({ _id: id });
       } catch (error) {

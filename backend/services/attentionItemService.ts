@@ -51,6 +51,10 @@ type NeedsYouEmail = {
 
 const compact = (value: unknown, max = 220): string => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const sourceKey = (type: SourceType, id: unknown): string => String(id || '').trim();
+/** What an item says where it quoted a message that has been deleted. */
+export const DELETED_MESSAGE = {
+  detail: 'This message was deleted.', 'i18n.detail': textRef('messageDeleted'),
+} as const;
 // Membership is Pod.members and nothing else (isListedPodMember, TASK-161/170):
 // createdBy keeps a departed creator's id after leavePod, so counting it gave
 // that person "waiting on you" rows from a pod they can no longer open.
@@ -1441,12 +1445,41 @@ export const resolveActioned = async (
   }
 };
 
+/**
+ * A system_settings row with this key and { enabled: true } has the daily
+ * clean-up take the text off items made before it did that for any. No row
+ * means they keep it. It is read each time, so it needs no restart.
+ */
+export const CLEAR_OLDER_TEXT_KEY = 'inbox.clear-older-text';
+
+/** Which items lose their text because the message aged out, and nobody deleted it. */
+const textMayExpire = async (): Promise<Record<string, unknown>> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const SystemSetting = require('../models/SystemSetting');
+  const row: { value?: { enabled?: unknown } } | null = await SystemSetting.findOne({ key: CLEAR_OLDER_TEXT_KEY }).lean();
+  return row?.value?.enabled === true ? {} : { textExpires: true };
+};
+
+/**
+ * `dropText` also takes the item's text off, closed items included: a request
+ * held for its owner quotes the person who asked, and that copy goes with the
+ * request's own (runRequestService.withoutHeldWords). `aged` says the request
+ * ended because its card aged out.
+ */
 export const resolve = async (
-  sourceType: SourceType, sourceId: unknown, { strict = false }: { strict?: boolean } = {},
+  sourceType: SourceType, sourceId: unknown,
+  { strict = false, dropText = false, aged = false }: { strict?: boolean; dropText?: boolean; aged?: boolean } = {},
 ): Promise<void> => {
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
   try {
+    if (dropText) {
+      await AttentionItem.updateMany(
+        { 'source.type': sourceType, 'source.id': id, ...(aged ? await textMayExpire() : {}) },
+        { $unset: { detail: '' } },
+        { timestamps: false },
+      );
+    }
     await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': id, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
   } catch (error) {
     if (strict) throw error;
@@ -1463,6 +1496,56 @@ export const resolveMany = async (sourceType: SourceType, sourceIds: unknown[]):
     await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': { $in: ids }, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
   } catch (error) {
     console.warn('[attention] bulk resolution storage failed; leaving items visible:', (error as Error).message);
+  }
+};
+
+/** The items that quote these messages. A mention and a [BLOCKED] post both do. */
+const quoting = (messageIds: unknown[]): Record<string, unknown> | null => {
+  const ids = messageIds.map((id) => sourceKey('message', id)).filter(Boolean);
+  return ids.length ? { 'source.type': 'message', 'source.id': { $in: ids } } : null;
+};
+
+/**
+ * Messages were deleted, by a person or by the daily clean-up (`aged`): the
+ * words the inbox copied from them go too, from closed items as well, and open
+ * items close. The item stays, with who wrote, when, and its link. A message
+ * that moved here from Mongo is known by either id, so callers pass both.
+ *
+ * Never throws: the messages are already gone. What a failure leaves behind,
+ * scripts/inbox-deleted-messages counts and clears.
+ */
+export const dropMessageExcerpts = async (
+  messageIds: unknown[], { aged = false }: { aged?: boolean } = {},
+): Promise<void> => {
+  const items = quoting(messageIds);
+  if (!items) return;
+  try {
+    // Not something that happened to the item, so its times stay.
+    await AttentionItem.updateMany(
+      { ...items, ...(aged ? await textMayExpire() : {}) }, { $set: DELETED_MESSAGE }, { timestamps: false },
+    );
+  } catch (error) {
+    console.warn('[attention] a deleted message keeps its inbox text:', (error as Error).message);
+  }
+  await resolveMany('message', messageIds);
+};
+
+/**
+ * A message was edited: its inbox items show what it says now, closed items
+ * included, so words someone took out don't stay there. An edit that lands
+ * after the delete changes nothing. Never throws, as above.
+ */
+export const updateMessageExcerpts = async (messageIds: unknown[], content: unknown): Promise<void> => {
+  const items = quoting(messageIds);
+  if (!items) return;
+  try {
+    await AttentionItem.updateMany(
+      { ...items, 'i18n.detail.key': { $ne: DELETED_MESSAGE['i18n.detail'].key } },
+      { $set: { detail: compact(content) } },
+      { timestamps: false },
+    );
+  } catch (error) {
+    console.warn('[attention] an edited message keeps its old inbox text:', (error as Error).message);
   }
 };
 
@@ -1746,4 +1829,4 @@ export const acknowledgeMention = acknowledgeAttention;
 
 export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, DELETED_MESSAGE, CLEAR_OLDER_TEXT_KEY, dropMessageExcerpts, updateMessageExcerpts, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

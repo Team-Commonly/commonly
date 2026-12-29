@@ -126,8 +126,8 @@ MessageSchema.post('save', async (doc) => {
 MessageSchema.post('findOneAndDelete', async (doc) => {
   if (!doc) return;
   // eslint-disable-next-line global-require
-  const { resolve } = require('../services/attentionItemService');
-  await resolve('message', doc._id);
+  const { dropMessageExcerpts } = require('../services/attentionItemService');
+  await dropMessageExcerpts([doc._id]);
 });
 
 export const Message: Model<IMessage> = mongoose.model<IMessage>('Message', MessageSchema);

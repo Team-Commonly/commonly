@@ -471,7 +471,7 @@ const drainPostgres = async (
   if (!pool) return 0;
   const client = await pool.connect();
   let removed = 0;
-  let messageIds: number[] = [];
+  let messageIds: unknown[] = [];
   try {
     await client.query('BEGIN');
     if (withPodRow) {
@@ -510,7 +510,7 @@ const drainPostgres = async (
       if (rows.length) {
         // Taken before the copy, which may change the rows it's handed.
         removed += rows.length;
-        if (table === 'messages') messageIds = rows.map((row: { id: number }) => row.id);
+        if (table === 'messages') messageIds = rows.flatMap((row: { id: number; legacy_mongo_id?: string }) => [row.id, row.legacy_mongo_id]);
         // eslint-disable-next-line no-await-in-loop
         await copy(table, rows);
       }
@@ -523,10 +523,10 @@ const drainPostgres = async (
     client.release();
   }
   if (messageIds.length) {
-    // As PGMessage.deleteByPodId does: what a deleted message raised is resolved.
+    // As PGMessage.deleteByPodId does: what a deleted message raised closes, without its words.
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { resolveMany } = require('./attentionItemService');
-    await resolveMany('message', messageIds);
+    const { dropMessageExcerpts } = require('./attentionItemService');
+    await dropMessageExcerpts(messageIds);
   }
   return removed;
 };

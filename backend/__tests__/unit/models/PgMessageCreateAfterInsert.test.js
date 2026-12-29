@@ -13,8 +13,6 @@ const mockResolveMentionAttentionForReply = jest.fn();
 jest.mock('../../../services/attentionItemService', () => ({
   recordMentionedUsers: (...args) => mockRecordMentionedUsers(...args),
   resolveMentionAttentionForReply: (...args) => mockResolveMentionAttentionForReply(...args),
-  resolve: jest.fn(),
-  resolveMany: jest.fn(),
 }));
 
 const { pool } = require('../../../config/db-pg');
