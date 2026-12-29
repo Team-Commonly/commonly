@@ -457,6 +457,20 @@ describe('an agent on a computer that took the message and went quiet', () => {
     expect(asked()[0].payload).not.toHaveProperty('silenceChecked');
   });
 
+  test('Scout\'s own event could not be saved the first time: Scout is still asked the second time', async () => {
+    const quiet = acked({ outcome: 'acknowledged', reason: 'native-runtime-completed' });
+    const row = { ...quiet, type: 'chat.mention', payload: { ...quiet.payload, silenceChecked: false } };
+    mockEvent.findOne.mockReturnValue(lean(row));
+    enqueue.mockRejectedValue(new Error('db down'));
+    sweep([], [row]);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
+    enqueue.mockReset();
+    enqueue.mockResolvedValue({});
+    sweep([], [row]);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
   test('it answered after saying "received": nobody else is asked, and it isn\'t looked at again', async () => {
     mockEvent.findOne.mockReturnValue(lean(acked()));
     rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
