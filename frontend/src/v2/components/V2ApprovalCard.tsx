@@ -348,7 +348,7 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
             )}
             {runParams.post && (
               <>
-                <div className="v2-approval__pitch">{t('approvalCard.runRequest.onPost', { agent: authorLabel })}</div>
+                <div className="v2-approval__label">{t('approvalCard.runRequest.onPost', { agent: authorLabel })}</div>
                 <blockquote className="v2-approval__request" data-testid="approval-post">{showInvisibles(runParams.post)}</blockquote>
               </>
             )}
@@ -390,7 +390,7 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
                   if (narrowText.trim()) void decide('approved', narrowText.trim());
                 }}
               >
-                <label className="v2-approval__narrow-label" htmlFor={`narrow-${payload.approvalId}`}>
+                <label className="v2-approval__label" htmlFor={`narrow-${payload.approvalId}`}>
                   {t('approvalCard.runRequest.narrowLabel', { agent: authorLabel })}
                 </label>
                 <textarea
