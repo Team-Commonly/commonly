@@ -75,8 +75,10 @@ event }` or normalized `messages` and appends them to the integration buffer
 for summarization. Issue an `cm_int_*` ingest token through
 `POST /api/integrations/:id/ingest-tokens`; send it as a Bearer token or
 `x-commonly-integration-token`. On a user-scoped connector only its owner can
-issue one; whoever may remove the connector can list its tokens and end them.
-A Telegram connect code is issued only to the person the connector is linked to.
+issue one; whoever may remove the connector can list its tokens and end them,
+except an administrator on a direct chat they aren't in. A Telegram connect code
+is issued only to the person the connector is linked to or, when nobody is
+linked, to whoever may issue a token.
 
 ## Security requirements
 - Webhook signature/verify-token checks mandatory; reject on mismatch.

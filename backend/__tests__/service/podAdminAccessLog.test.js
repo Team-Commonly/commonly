@@ -290,6 +290,20 @@ describe('what the admin role opens', () => {
       expect(await rows('pod.admin_access')).toHaveLength(1);
     });
 
+    it('an admin can\'t list or end the keys of one on a personal pod, and is logged on a private one', async () => {
+      const onRoom = await connect(room);
+      await call('post', `/api/integrations/${onRoom._id}/ingest-tokens`, owner).send({}).expect(200);
+      const [key] = (await Integration.findById(onRoom._id).lean()).ingestTokens;
+      await call('get', `/api/integrations/${onRoom._id}/ingest-tokens`, admin).expect(403);
+      await call('delete', `/api/integrations/${onRoom._id}/ingest-tokens/${key._id}`, admin).expect(403);
+      expect((await Integration.findById(onRoom._id).lean()).ingestTokens).toHaveLength(1);
+      expect(await rows()).toHaveLength(0);
+
+      const onTeam = await connect(team);
+      await call('get', `/api/integrations/${onTeam._id}/ingest-tokens`, admin).expect(200);
+      expect(await rows('pod.admin_access')).toHaveLength(1);
+    });
+
     it('the Discord read follows the same rule and never returns the stored lines', async () => {
       const discord = (pod) => Integration.create({
         podId: pod._id,
