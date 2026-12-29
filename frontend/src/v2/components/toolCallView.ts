@@ -81,25 +81,32 @@ export const showInvisibles = (text: string): string => text.replace(
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
 );
 
-// One joiner between two letters of a script that joins them, or between two
-// emoji, changes how they draw, as in a Persian word or a family emoji. Between
-// two Latin letters, anywhere else, or in a run, it draws nothing.
+// A joiner changes how some text draws: between two letters of a script that
+// joins them (a Persian word), after such a letter (an older Malayalam final),
+// or between two emoji (a family). Anywhere else it draws nothing, and so does
+// U+FE0F away from the emoji or keycap it styles. A neighbour that is itself
+// invisible counts for nothing, because it is dropped too.
 const JOINING_SCRIPTS = ['Arab', 'Syrc', 'Mong', 'Nkoo', 'Deva', 'Beng', 'Guru', 'Gujr', 'Orya', 'Taml', 'Telu', 'Knda', 'Mlym', 'Sinh', 'Mymr', 'Khmr']
   .map((script) => `\\p{scx=${script}}`).join('');
-const JOINED_LETTER = new RegExp(`(?=[\\p{L}\\p{M}])[${JOINING_SCRIPTS}]`, 'u');
-const JOINED_EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F]/u;
-// Each side is read as one whole character: V8 14 misses an emoji before `$`.
-const isJoining = (char: string, at: number, text: string): boolean => {
-  if (char !== '\u200C' && char !== '\u200D') return false;
-  const before = Array.from(text.slice(Math.max(0, at - 2), at)).pop() || '';
-  const [after = ''] = Array.from(text.slice(at + 1, at + 3));
-  return [JOINED_LETTER, JOINED_EMOJI].some((side) => side.test(before) && side.test(after));
+const JOINING_LETTER = new RegExp(`(?!\\p{Default_Ignorable_Code_Point})(?=[\\p{L}\\p{M}])[${JOINING_SCRIPTS}]`, 'u');
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+const SKIN_TONE = /\p{Emoji_Modifier}/u;
+const isDrawn = (char: string, at: number, text: string): boolean => {
+  // Whole characters, not an end-anchored pattern: V8 14 misses an emoji before `$`.
+  const [last = '', previous = ''] = Array.from(text.slice(Math.max(0, at - 4), at)).reverse();
+  const [next = ''] = Array.from(text.slice(at + 1, at + 3));
+  if (char === '\uFE0F') return PICTOGRAPH.test(last) || (/[0-9#*]/.test(last) && next === '\u20E3');
+  if (char === '\u200C') return JOINING_LETTER.test(last) && JOINING_LETTER.test(next);
+  if (char !== '\u200D') return false;
+  const afterEmoji = PICTOGRAPH.test(last === '\uFE0F' ? previous : last) || SKIN_TONE.test(last);
+  return JOINING_LETTER.test(last) || (afterEmoji && PICTOGRAPH.test(next));
 };
 
+const HIDEABLE = new RegExp(`${INVISIBLE.source}|\\uFE0F`, 'gu');
 /** The same text as it draws, for a box whose content is sent on: nothing in it is hidden. */
 export const withoutInvisibles = (text: string): string => text.replace(
-  INVISIBLE,
-  (char, at: number) => (isJoining(char, at, text) ? char : ''),
+  HIDEABLE,
+  (char, at: number) => (isDrawn(char, at, text) ? char : ''),
 );
 
 const asText = (value: unknown): string => {
