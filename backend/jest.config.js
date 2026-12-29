@@ -32,6 +32,9 @@ module.exports = {
     '__tests__/setup.js',
     // Benchmarks run on their own.
     '__tests__/bench/',
+    // The shared-work simulation has its own settings and its own workflow.
+    '__tests__/planted/',
+    '__tests__/service/sharedWork.simulation.test.js',
   ],
   // Pre-download/cache the mongod binary ONCE before any worker starts so
   // parallel workers never race the download lock (the CI flake root cause).

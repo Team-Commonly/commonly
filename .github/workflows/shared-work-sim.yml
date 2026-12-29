@@ -1,0 +1,145 @@
+name: Shared work, simulated
+
+# Plays agents of different owners against the real task and inbox code, with a
+# network that fails. See packages/shared-work-sim/RULES.md.
+# A rule the server breaks is a result in the job summary, never a red job.
+# The job fails when a planted bug is missed or the test itself is at fault.
+#
+# A change to the code that the planted bugs edit gets only the quick check that
+# every edit still finds its text. The full run is for the simulator's own files.
+on:
+  pull_request:
+    paths:
+      - 'packages/shared-work-sim/**'
+      - 'backend/__tests__/utils/sharedWork*'
+      - 'backend/__tests__/planted/**'
+      - 'backend/__tests__/service/sharedWork.simulation.test.js'
+      - 'backend/jest.shared-work-*.config.js'
+      - '.github/workflows/shared-work-sim.yml'
+      # The files that backend/__tests__/utils/sharedWorkPlants.js edits.
+      - 'backend/routes/tasksApi.ts'
+      - 'backend/services/taskClaimRenewalService.ts'
+      - 'backend/services/agentEventService.ts'
+      - 'backend/services/taskEventService.ts'
+      - 'backend/services/agentMentionService.ts'
+      - 'backend/services/mentionDampingService.ts'
+      - 'backend/services/parkedMentionService.ts'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'How many seeds to run on the code as it is'
+        default: '20'
+      from:
+        description: 'The first seed'
+        default: '1'
+      steps:
+        description: 'Rounds per seed'
+        default: '200'
+      plants:
+        description: 'Only these planted bugs, with commas between them'
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-work-sim-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: rules against the reference server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      full: ${{ steps.changed.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request is checked out merged; the first parent is its base.
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Every planted bug still finds its text
+        run: node backend/__tests__/utils/sharedWorkPlants.js
+      - name: Did the simulator itself change?
+        id: changed
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+            packages/shared-work-sim 'backend/__tests__/utils/sharedWork*' backend/__tests__/planted \
+            backend/__tests__/service/sharedWork.simulation.test.js 'backend/jest.shared-work-*.config.js' \
+            .github/workflows/shared-work-sim.yml; then
+            echo full=false >> "$GITHUB_OUTPUT"
+          else
+            echo full=true >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.full == 'true'
+        run: cd packages/shared-work-sim && npm test
+
+  simulate:
+    name: ${{ matrix.part }}
+    needs: unit
+    if: needs.unit.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      # The runners are shared with everyone's pull requests.
+      max-parallel: 4
+      matrix:
+        part: [seeds, plants-1, plants-2, plants-3, plants-4]
+    env:
+      PART: ${{ matrix.part }}
+      SHARED_WORK_FROM: ${{ inputs.from || '1' }}
+      SHARED_WORK_STEPS: ${{ inputs.steps || '200' }}
+      SEEDS: ${{ inputs.seeds || '20' }}
+      PLANTS: ${{ inputs.plants || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: cd backend && npm ci --include=dev --no-audit --no-fund
+      - name: Run
+        working-directory: backend
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          export SHARED_WORK_RESULTS="$RUNNER_TEMP/results/$PART.ndjson"
+          if [ "$PART" = seeds ]; then
+            # Seeds 11 to 20 (31 to 40, ...) also have servers that restart.
+            SHARED_WORK_RESTARTS=half SHARED_WORK_SEEDS="$SEEDS" npx jest -c jest.shared-work-sim.config.js --forceExit
+          else
+            # Up to twenty seeds for each, until one shows the bug alone.
+            SHARED_WORK_FROM=1 SHARED_WORK_SEEDS=20 SHARED_WORK_STEPS=100 SHARED_WORK_PLANTS="$PLANTS" SHARED_WORK_SHARD="${PART#plants-}/4" \
+              npx jest -c jest.shared-work-plants.config.js --forceExit --passWithNoTests
+          fi
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-work-sim-${{ matrix.part }}
+          # The results. A local run with SHARED_WORK_OUT also keeps each full history.
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  report:
+    name: simulation, all results
+    needs: simulate
+    if: ${{ !cancelled() && needs.simulate.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        # With no artifact at all this fails; the page must still say so.
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/parts
+      - run: node packages/shared-work-sim/ci-report.js "$RUNNER_TEMP/parts"
