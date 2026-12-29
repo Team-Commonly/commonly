@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
+import { deleteMessageByHand, type DeletableMessage } from '../services/messageDeletionService';
 
 // eslint-disable-next-line global-require
 const PGPod = require('../models/pg/Pod');
@@ -247,7 +248,7 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
     }
 
     const message = await PGMessage.findById(id) as
-      { user_id?: string; pod_id?: string; message_type?: string; author_kind?: string | null; payload?: unknown } | null;
+      (DeletableMessage & { message_type?: string; author_kind?: string | null; payload?: unknown }) | null;
     if (!message) {
       res.status(404).json({ msg: 'Message not found' });
       return;
@@ -294,8 +295,12 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
       }
     }
 
-    await PGMessage.delete(id);
-    res.json({ msg: 'Message deleted' });
+    const deleted = await deleteMessageByHand(message, String(userId));
+    if (!deleted) {
+      res.status(404).json({ msg: 'Message not found' });
+      return;
+    }
+    res.json({ msg: 'Message deleted', ...deleted });
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in PG deleteMessage:', e.message);

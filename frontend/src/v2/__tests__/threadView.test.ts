@@ -337,3 +337,33 @@ describe('read point, unread count and the latest-reply preview', () => {
     expect(c.newestUnreadAgentAt).toBe(Date.parse(at(3)));
   });
 });
+
+describe('a deleted message in a thread', () => {
+  const gone = (id: number, opts: Partial<any> = {}) => ({
+    ...msg(id, opts), content: 'This message was deleted.', message_type: 'system', payload: { kind: 'system-action', action: 'message-deleted' },
+  });
+  const cardOf = (messages: any[], viewer = {}) => buildThreadView(messages, state([1]), new Set(), viewer)
+    .find((item) => item.kind === 'card') as any;
+
+  test('a deleted first message keeps its replies, and gives the card no face', () => {
+    const card = cardOf([gone(1, { user_id: 'ana' }), msg(2, { thread_root_id: 1, user_id: 'ben', user: { username: 'ben' } })]);
+    expect(card.replies.map((r: any) => r.id)).toEqual(['2']);
+    expect(card.participants.map((p: any) => p.userId)).toEqual(['ben']);
+  });
+
+  test('a deleted reply is never the preview, a face or unread', () => {
+    const card = cardOf([
+      msg(1, { user_id: 'ana' }),
+      msg(2, { thread_root_id: 1, user_id: 'ben', user: { username: 'ben' } }),
+      gone(3, { thread_root_id: 1, user_id: 'cy', user: { username: 'cy' } }),
+    ], { viewerId: 'ana', readPoints: new Map([['1', '2026-08-22T10:02:30Z']]) });
+    expect(card.replyCount).toBe(2);
+    expect(card.latestReply).toMatchObject({ name: 'ben', text: 'm2' });
+    expect(card.participants.map((p: any) => p.userId)).toEqual(['ana', 'ben']);
+    expect(card.unreadCount).toBe(0);
+  });
+
+  test('a thread left with only a deleted reply has no preview', () => {
+    expect(cardOf([msg(1), gone(2, { thread_root_id: 1 })]).latestReply).toBeNull();
+  });
+});

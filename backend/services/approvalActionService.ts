@@ -12,7 +12,7 @@
  * resolved row is the AuthorizedAction audit record.
  */
 import { createHash, randomUUID } from 'crypto';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import ApprovalAction, {
   IApprovalAction, ApprovalActionType, ApprovalStatus, ApprovalToolCall, ApprovalToolCallEnding,
 } from '../models/ApprovalAction';
@@ -103,6 +103,17 @@ const legacyToolCallOutcome = (row: IApprovalAction): Partial<CardPayload> => {
   return row.executionResult !== undefined ? { toolCallEnding: 'ran' } : {};
 };
 
+// Broker arguments are secret-bearing user input. They are rendered by an
+// owner-scoped read, never in the shared card payload. A run request whose
+// message was deleted shows who asked and that it was deleted, not the words.
+const cardParams = (row: IApprovalAction): Record<string, unknown> => {
+  if (row.actionType === 'tool_call') return {};
+  if (!row.askDeletedAt) return (row.params || {}) as Record<string, unknown>;
+  return {
+    ...withoutHeldWords(row).params, requestDeleted: true, requestDeletedByAsker: row.askDeletedByAsker === true,
+  };
+};
+
 export const buildCardPayload = (row: IApprovalAction): CardPayload => ({
   kind: CARD_KIND,
   ...(row.runId ? { runId: String(row.runId),
@@ -110,9 +121,7 @@ export const buildCardPayload = (row: IApprovalAction): CardPayload => ({
   approvalId: String(row._id),
   actionType: row.actionType,
   summary: row.summary,
-  // Broker arguments are secret-bearing user input. They are rendered by an
-  // owner-scoped read, never in the shared card payload.
-  params: row.actionType === 'tool_call' ? {} : (row.params || {}) as Record<string, unknown>,
+  params: cardParams(row),
   ...(row.actionType === 'tool_call' && row.toolCall?.tool
     ? { toolCall: { tool: row.toolCall.tool } }
     : {}),
@@ -1002,12 +1011,8 @@ interface ResolveResult {
   body: Record<string, unknown>;
 }
 
-/**
- * Re-render the card wherever it lives. Writing the same payload twice is
- * harmless. `strict` rethrows a failed payload write so the sweep's retry
- * (F202) can try again; the socket push stays best-effort either way.
- */
-const updateCardEverywhere = async (
+/** Writing the same payload twice is harmless; see updateCardEverywhere for `strict`. */
+const writeCard = async (
   row: IApprovalAction,
   { strict = false }: { strict?: boolean } = {},
 ): Promise<void> => {
@@ -1044,6 +1049,36 @@ const updateCardEverywhere = async (
   } catch (err) {
     console.warn('[approval] socket emit failed:', (err as Error).message);
   }
+};
+
+/**
+ * Re-render the card wherever it lives. `strict` rethrows a failed payload
+ * write so the sweep's retry (F202) can try again; the socket push stays
+ * best-effort either way.
+ *
+ * A run request's message can be deleted while its answer is being written, and
+ * this row was read before that. The delete marks the row and then writes the
+ * card, so reading the mark after our own write catches it in either order.
+ */
+const updateCardEverywhere = async (
+  row: IApprovalAction,
+  { strict = false }: { strict?: boolean } = {},
+): Promise<void> => {
+  await writeCard(row, { strict });
+  if (row.actionType !== 'run_request' || row.askDeletedAt) return;
+  try {
+    const now = await ApprovalAction.findById(row._id).select('askDeletedAt askDeletedByAsker').lean();
+    if (!now?.askDeletedAt) return;
+    row.askDeletedAt = now.askDeletedAt;
+    row.askDeletedByAsker = now.askDeletedByAsker;
+    // Answered by now, so an approval that couldn't be queued lets go of the words too.
+    await ApprovalAction.updateOne({ _id: row._id, status: { $ne: 'flagged' } }, { $set: withoutHeldWords(row) });
+  } catch (err) {
+    console.warn('[run-request] could not check whether the message was deleted:', (err as Error).message);
+    if (strict) throw err;
+    return;
+  }
+  await writeCard(row, { strict });
 };
 
 /**
@@ -1678,6 +1713,65 @@ export const endRunRequestsWithoutCards = async (cutoff: Date): Promise<void> =>
     }
   } catch (error) {
     console.warn('[run-request] could not look for requests with no card:', (error as Error).message);
+  }
+};
+
+/**
+ * Someone deleted these messages by hand (services/messageDeletionService), so a
+ * request one of them made can't be approved any more, and its words leave the row,
+ * the inbox and the card. A request already answered keeps its answer and its run.
+ * The clean-up of old messages never comes here: that ends a request with its card.
+ *
+ * Returns the requests this ended. The caller tells the pod about them once the
+ * message is gone, since a line beside a message counts as a reply to it. Throws if
+ * anything is left with the words, and running it again finishes the job.
+ */
+export const takeBackDeletedRequests = async (
+  { podId, messageIds, deletedBy }: { podId: unknown; messageIds: unknown[]; deletedBy: string | null },
+): Promise<IApprovalAction[]> => {
+  const ids = messageIds.filter(Boolean).map(String);
+  if (!ids.length || !Types.ObjectId.isValid(String(podId))) return [];
+  const rows = await ApprovalAction.find({
+    podId: String(podId), actionType: 'run_request', 'heldEvent.payload.messageId': { $in: ids },
+  }) as IApprovalAction[];
+  // eslint-disable-next-line global-require
+  const { resolve: resolveAttention } = require('./attentionItemService');
+  const ended: IApprovalAction[] = [];
+  for (const row of rows) {
+    const mark = row.askDeletedAt
+      ? { askDeletedAt: row.askDeletedAt, askDeletedByAsker: row.askDeletedByAsker }
+      : { askDeletedAt: new Date(), askDeletedByAsker: String(row.params?.requesterUserId) === deletedBy };
+    // The same filter an approval uses, so exactly one of the two wins.
+    // eslint-disable-next-line no-await-in-loop
+    let current = await ApprovalAction.findOneAndUpdate(
+      { _id: row._id, status: 'flagged' },
+      { $set: { ...withoutHeldWords(row), ...mark, status: 'expired', resolvedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    if (current) {
+      ended.push(current);
+    } else {
+      // eslint-disable-next-line no-await-in-loop
+      current = await ApprovalAction.findOneAndUpdate({ _id: row._id }, { $set: mark }, { returnDocument: 'after' });
+      if (!current) continue;
+      // An approval still being carried out needs the held event. It reads the mark when it's done.
+      const running = current.decision === 'approved' && !current.executedAt && !current.executionError;
+      // eslint-disable-next-line no-await-in-loop
+      if (!running) await ApprovalAction.updateOne({ _id: row._id }, { $set: withoutHeldWords(current) });
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await resolveAttention('approval_action', row._id, { strict: true, dropText: true });
+    // eslint-disable-next-line no-await-in-loop
+    await updateCardEverywhere(current, { strict: true });
+  }
+  return ended;
+};
+
+/** Tells the pod that these requests ended with their message, beside what is left of it. */
+export const noteDeletedRequests = async (ended: IApprovalAction[]): Promise<void> => {
+  for (const row of ended) {
+    // eslint-disable-next-line no-await-in-loop
+    await noteRunRequestEnded(row, await agentLabelFor(row));
   }
 };
 

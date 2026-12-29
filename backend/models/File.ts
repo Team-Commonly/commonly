@@ -20,6 +20,10 @@ interface IFile extends Document {
    * the pod inspector's Artifacts section without joining through messages.
    */
   podId?: Types.ObjectId | null;
+  /** Set when the message it came with is being deleted (services/messageFileService). */
+  leavingSince?: Date;
+  /** Set once it is deleted, before its stored bytes go. No ordinary read finds it from then on. */
+  removedAt?: Date;
   createdAt: Date;
 }
 
@@ -35,12 +39,21 @@ const fileSchema = new Schema<IFile>({
   data: { type: Buffer, required: false },
   uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: false, default: null },
+  leavingSince: { type: Date },
+  removedAt: { type: Date },
   createdAt: { type: Date, default: Date.now },
 });
 
 fileSchema.index({ fileName: 1 });
 fileSchema.index({ uploadedBy: 1 });
 fileSchema.index({ podId: 1, createdAt: -1 });
+fileSchema.index({ leavingSince: 1 }, { sparse: true });
+
+// A deleted file whose bytes couldn't be removed keeps its row for the retry, and
+// must not show up anywhere meanwhile. A query that names `removedAt` means it.
+fileSchema.pre(['find', 'findOne', 'countDocuments', 'distinct'], function hideRemoved() {
+  if (!('removedAt' in this.getFilter())) this.where({ removedAt: null });
+});
 
 fileSchema.statics.findByFileName = function (fileName: string) {
   return this.findOne({ fileName });
