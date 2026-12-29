@@ -67,6 +67,7 @@ const PodAsset = require('../models/PodAsset');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const { declaresSeat } = require('../services/seatEnvironmentProjection');
 const { recordReportedCli } = require('../services/reportedCli');
+const { recordReportedAccount } = require('../services/reportedAccount');
 const { recordListenerCheckIn } = require('../services/agentListenerCheckIn');
 const { settleIntroOnRequestCheckIn } = require('../services/installIntroOnListen');
 const {
@@ -1097,6 +1098,8 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
     if (req.query.reportedCli) {
       recordReportedCli((req.agentInstallations || []).map((item: any) => item?._id), req.query.reportedCli);
     }
+    // Display only too, and recorded for a poller that says nothing (services/reportedAccount.ts).
+    recordReportedAccount(req.agentInstallations, req.query);
     // Listener check-in: polling for events is what makes "mentions will wake
     // it" true, so it stamps `lastListenedAt` (any other authenticated call
     // does not). Best-effort and throttled; see agentListenerCheckIn.ts.

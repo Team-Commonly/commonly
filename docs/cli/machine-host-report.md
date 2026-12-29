@@ -17,6 +17,8 @@ Admins read the counts at `GET /api/admin/analytics/machines`, and in the "Daemo
 - machines by platform, with how many have answered (`firstAnswerAt` set). On the ack path a mention from another agent or a kernel wake doesn't count, even though an agent's DM arrives as `chat.mention`; any agent post does;
 - machines by CLI version.
 
+The endpoint also returns `agentsWithoutAccountGuard`, which counts agents, not machines, and includes foreground runs: see [What the CLI reports back](../agents/byo-account-use.md#what-the-cli-reports-back).
+
 ## What these counts can't see
 
 - **Whether a machine is online.** The total counts every registered machine, including stopped ones.

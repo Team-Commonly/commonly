@@ -129,10 +129,10 @@ const LEGACY_RUNTIME_RENAME: Record<string, string> = {
 // runtime metadata without receiving the webhook signing secret.
 const AGENT_RUNTIME_SECRET_CONFIG_KEYS = ['webhookSecret'];
 
-// The user id of the person whose tasks an own-machine agent takes
-// (services/ownerTaskWakeService.ts). Every member of the pod can read this
-// projection, and nobody gets an agent owner's id from it.
-const AGENT_RUNTIME_OWNER_KEYS = ['tasksOnlyFrom'];
+// Recorded about an own-machine agent for its owner's cards: what it runs on,
+// and the user id of the person whose tasks it takes. Every member of the pod
+// can read this projection, so neither goes in it.
+const AGENT_RUNTIME_OWNER_KEYS = ['reportedAccount', 'tasksOnlyFrom'];
 
 const normalizeRuntimeIdentity = (rest: any, agentName?: string) => {
   let runtimeType: string | undefined = rest.runtimeType ? String(rest.runtimeType) : undefined;
