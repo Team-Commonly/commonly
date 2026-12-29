@@ -26,12 +26,14 @@ jest.mock('express-rate-limit', () => {
 });
 
 const express = require('express');
+const { Types } = require('mongoose');
 const request = require('supertest');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Message = require('../../models/Message');
+const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
@@ -49,13 +51,14 @@ let scout; // Ana's agent
 let builder; // Bo's agent
 const tokens = {};
 
-// The agent, owned by `person`, in the pod and running on a key of its own.
+// The agent, owned by `person` and run on their own machine, in the pod with a token of its own.
+const BYO = { runtime: { runtimeType: 'webhook', host: 'byo' } };
 const install = async (person, agentName, into) => {
   const bot = await AgentIdentityService.getOrCreateAgentUser(agentName, { instanceId: 'default' });
   await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': person._id, 'botMetadata.displayName': agentName } });
   await Pod.updateOne({ _id: into._id }, { $addToSet: { members: bot._id } });
   const installation = await AgentInstallation.create({
-    agentName, instanceId: 'default', podId: into._id, installedBy: person._id, status: 'active', displayName: agentName, version: '1.0.0',
+    agentName, instanceId: 'default', podId: into._id, installedBy: person._id, status: 'active', displayName: agentName, version: '1.0.0', config: BYO,
   });
   const agent = await User.findById(bot._id);
   const issued = await issueRuntimeTokenForAgent(agent, 'test', installation, { ownerUserId: person._id });
@@ -187,13 +190,29 @@ test("each agent whose request was joined to the row is told of, and an ask coun
   expect((await lines()).map((row) => row.payload.askerKey)).toEqual(['scout:default']);
 });
 
-test('a public pod: the reason can be a key too, so the line names both and offers no key', async () => {
+// Read by people outside the pod, who aren't told whose agent it is (F402).
+const OPEN_LINE = "builder didn't take scout's request. It runs on its owner's own login or API key, so here it only "
+  + 'takes requests from its owner. To get this done, its owner can ask it directly.';
+
+test('a public pod: the reason can be a key too, so the line names both, offers no key and names no owner', async () => {
   await Pod.updateOne({ _id: pod._id }, { $set: { publicRead: true } });
   await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
   const [line] = await lines();
-  expect(line.content).toBe("builder didn't take scout's request. It runs on bo's own login or API key, so here it only "
-    + 'takes requests from bo. To get this done, bo can ask it directly.');
-  expect(line.payload.open).toBe(true);
+  expect(line.content).toBe(OPEN_LINE);
+  expect(line.payload).toMatchObject({ open: true, ownerName: null });
+});
+
+test('nothing when no owner is on record: that agent refuses everyone, its real owner included', async () => {
+  await User.updateOne({ _id: builder._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
+  await AgentCredential.updateMany({}, { $set: { ownerUserId: null } });
+  await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+  expect(await lines()).toHaveLength(0);
+});
+
+test("nothing when the agent isn't on its owner's own machine: it has no owner-only rule to follow", async () => {
+  await AgentInstallation.updateMany({ agentName: 'builder' }, { $set: { 'config.runtime': { runtimeType: 'codex', host: 'hosted' } } });
+  await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+  expect(await lines()).toHaveLength(0);
 });
 
 describe("in the two agents' own direct message, which has no people in it", () => {
@@ -215,17 +234,25 @@ describe("in the two agents' own direct message, which has no people in it", () 
     expect(posted[0].content).toContain('or move it to an API key');
   });
 
+  test("whose agent asked is read from its owner on record, not from who put it in the pod", async () => {
+    const dm = await directMessage([scout._id, builder._id]);
+    await AgentInstallation.updateOne({ agentName: 'scout', podId: pod._id }, { $set: { installedBy: new Types.ObjectId() } });
+    await refuse('builder', payload(), { podId: dm._id });
+    expect((await lines()).map((row) => row.pod_id)).toEqual([String(pod._id)]);
+  });
+
   test.each([
     ['no pod holds both people', () => ({ $pull: { members: ana._id } })],
     ['the only pod they share is public', () => ({ $set: { publicRead: true } })],
     ['the only pod they share is listed', () => ({ $set: { communityListed: true } })],
-  ])('it stays in the direct message when %s', async (_why, change) => {
+  ])('it stays in the direct message, and names no owner, when %s', async (_why, change) => {
     const dm = await directMessage([scout._id, builder._id]);
     await Pod.updateOne({ _id: pod._id }, change());
     await refuse('builder', payload(), { podId: dm._id });
     const posted = await lines();
     expect(posted.map((row) => row.pod_id)).toEqual([String(dm._id)]);
-    expect(posted[0].content).toContain("bo's own login or API key");
+    expect(posted[0].content).toBe(OPEN_LINE);
+    expect(posted[0].payload).toMatchObject({ open: true, ownerName: null });
   });
 });
 

@@ -2108,7 +2108,11 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // F837: it refused another agent because it works only for its owner, so
     // both people hear it once. Never fails the ack.
-    if (acked) await noteRequestNotTaken({ event: acked, credential: req.agentCredential });
+    if (acked) {
+      await noteRequestNotTaken({
+        event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
+      });
+    }
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,

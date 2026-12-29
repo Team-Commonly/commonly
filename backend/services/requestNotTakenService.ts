@@ -10,13 +10,17 @@
  * that ack the server posts one line under the refusing agent, naming whose
  * login it runs on and what its owner can do instead. A system line wakes no
  * agent. It posts once a UTC day for each asking and refusing agent in a pod.
+ * An agent with no owner on record refuses its real owner too, so nothing posts:
+ * the line would send them to it for nothing.
  *
  * Two agents' direct message has no people in it, so a request refused there is
  * told in the newest team pod that both agents and both owners are in, never one
  * open to strangers. With no such pod the line stays in the direct message,
- * which both people can open.
+ * which both people can open. So can anyone who shares a pod with either agent,
+ * so there, and in a pod open to strangers, the line names no owner.
  */
 import { asksThisAgent } from './mentionCoalesce';
+import { isByoSeat } from './accountUseStamp';
 import { resolveAgentOwners, displayOwnerId } from './agentOwnerService';
 import { emitRequestNotTakenLine, hasRequestNotTakenLineSince } from './systemActionLineService';
 import { describeError } from '../utils/safeErrorLog';
@@ -41,6 +45,7 @@ const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 type Row = Record<string, any>;
 type MessageId = string | number | null;
+type Owner = { _id: unknown; displayName?: string; username?: string };
 type AckedEvent = {
   type?: unknown; agentName?: string; instanceId?: string; podId?: unknown;
   payload?: Row | null; delivery?: { outcome?: string; reason?: string } | null;
@@ -97,7 +102,6 @@ const isOpen = (pod: Row): boolean => pod.publicRead === true || pod.communityLi
 
 /** The newest pod, closed to strangers, that the two agents and both their owners are in. */
 const podWithBothPeople = async (refusing: Bot, ownerId: unknown, asking: Bot): Promise<Row | null> => {
-  if (!ownerId) return null;
   const pods = await Pod.find({
     members: { $all: [refusing._id, asking._id, ownerId] },
     type: { $nin: DIRECT_POD_TYPES },
@@ -105,8 +109,9 @@ const podWithBothPeople = async (refusing: Bot, ownerId: unknown, asking: Bot): 
     communityListed: { $ne: true },
   }).sort({ updatedAt: -1 }).limit(SHARED_PODS_READ).select('_id members').lean() as Row[];
   for (const pod of pods) {
-    // eslint-disable-next-line no-await-in-loop -- bounded by SHARED_PODS_READ, first match wins
-    const askerOwner = displayOwnerId(await resolveAgentOwners({ podId: pod._id, agentUser: { ...asking, isBot: true } }));
+    const askerOwner = asking.botMetadata?.ownerUserId
+      // eslint-disable-next-line no-await-in-loop -- bounded by SHARED_PODS_READ, first match wins
+      || displayOwnerId(await resolveAgentOwners({ podId: pod._id, agentUser: { ...asking, isBot: true } }));
     if (askerOwner && isListedPodMember(pod, askerOwner)) return pod;
   }
   return null;
@@ -130,27 +135,29 @@ const startOfUtcDay = (now: Date): Date => (
 );
 
 /**
- * Called with the event an agent just acked and the credential it acked with.
+ * Called with the event an agent just acked, and what its token signed in as.
  * Returns how many lines posted. Never throws: the ack already stands.
  */
-export async function noteRequestNotTaken({ event, credential, now = new Date() }: {
-  event: AckedEvent; credential?: { ownerUserId?: unknown } | null; now?: Date;
+export async function noteRequestNotTaken({ event, agentUser, installations, credential, now = new Date() }: {
+  event: AckedEvent; agentUser?: Bot | null; installations?: Row[] | null;
+  credential?: { ownerUserId?: unknown } | null; now?: Date;
 }): Promise<number> {
   if (event?.delivery?.outcome !== 'no_action' || event.delivery.reason !== ACCOUNT_NOT_OWNER) return 0;
+  // Only an agent on its owner's own machine is ever told whose requests to take.
+  if (!agentUser || !isByoSeat(installations)) return 0;
+  const refusing = agentUser;
   let posted = 0;
   try {
     const asking = await askingAgents(event);
     if (asking.length === 0) return 0;
-    const refusing = await botNamed(event.agentName, event.instanceId);
-    if (!refusing) return 0;
 
-    // The owner the CLI was told (accountUseStamp), else the one the pod shows.
-    const ownerId = refusing.botMetadata?.ownerUserId || credential?.ownerUserId
-      || displayOwnerId(await resolveAgentOwners({ podId: event.podId, agentUser: { ...refusing, isBot: true } }));
+    // The owner the CLI was told (accountUseStamp), and no other: it takes
+    // requests from that person only.
+    const ownerId = refusing.botMetadata?.ownerUserId || credential?.ownerUserId;
     const owner = ownerId
-      ? await User.findOne({ _id: ownerId, isBot: { $ne: true } }).select('displayName username').lean() as
-        { _id: unknown; displayName?: string; username?: string } | null
+      ? await User.findOne({ _id: ownerId, isBot: { $ne: true } }).select('displayName username').lean() as Owner | null
       : null;
+    if (!owner) return 0;
 
     for (const { bot, messageId } of asking) {
       // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
@@ -163,10 +170,9 @@ export async function noteRequestNotTaken({ event, credential, now = new Date() 
 }
 
 async function tell({ event, refusing, owner, bot, messageId, now }: {
-  event: AckedEvent; refusing: Bot; owner: { _id: unknown; displayName?: string; username?: string } | null;
-  bot: Bot; messageId: MessageId; now: Date;
+  event: AckedEvent; refusing: Bot; owner: Owner; bot: Bot; messageId: MessageId; now: Date;
 }): Promise<boolean> {
-  const place = await placeFor(event.podId, refusing, owner?._id, bot);
+  const place = await placeFor(event.podId, refusing, owner._id, bot);
   if (!place) return false;
 
   const agentKey = keyOf(refusing);
@@ -188,7 +194,7 @@ async function tell({ event, refusing, owner, bot, messageId, now }: {
       agentKey,
       askerLabel: labelOf(bot),
       askerKey,
-      ownerName: String(owner?.displayName || owner?.username || '').trim() || null,
+      ownerName: String(owner.displayName || owner.username || '').trim() || null,
       open: place.open,
       messageId: place.moved ? null : messageId,
       threadRootId: place.moved ? null : (event.payload?.threadRootId as MessageId) ?? null,
