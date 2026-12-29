@@ -2,7 +2,7 @@
 // the owner's must read as unproven: a task that wrongly reads as the owner's
 // lets someone else's text spend the owner's personal login.
 const {
-  authorshipOnCreate, authorshipOnChange, blockLiftedByAnother, claimHolder, dependencySetBySeat, ownerNotes,
+  authorshipOnCreate, authorshipOnChange, claimHolder, dependencySetBySeat, holdLiftedByAnother, ownerNotes,
   ownerWroteTask, replacedWords, wordsRemoved,
 } = require('../../../services/taskAuthorship');
 
@@ -374,12 +374,17 @@ describe('whose claim ran out', () => {
   });
 });
 
-describe('who put back a task the agent blocked', () => {
-  const lifted = (by) => blockLiftedByAnother(change(change(created(), { status: 'blocked' }, AGENT), { status: 'pending' }, by), seat);
-
-  it('is another when it is neither the owner nor the agent', () => {
+describe('who lifted a block or a wait the agent set', () => {
+  it.each([
+    [{ status: 'blocked' }, { status: 'pending' }],
+    [{ dep: 'TASK-002' }, { dep: null }],
+    [{ dep: 'TASK-002' }, { depMockOk: true }],
+    [{ dep: 'TASK-002' }, { dep: 'TASK-003' }],
+  ])('is another when it is neither the owner nor the agent: %j, then %j', (hold, lift) => {
+    const held = change(created(), hold, AGENT);
+    const lifted = (by) => holdLiftedByAnother(change(held, lift, by), seat);
     expect([PEER, OTHER_AGENT, OWNER, AGENT].map(lifted)).toEqual([true, true, false, false]);
-    expect(blockLiftedByAnother(created(), seat)).toBe(false);
+    expect([created(), held].map((task) => holdLiftedByAnother(task, seat))).toEqual([false, false]);
   });
 });
 

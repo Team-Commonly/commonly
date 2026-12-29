@@ -155,7 +155,7 @@ export interface ITask extends Document {
   updatedAt: Date;
 }
 
-const OwedWakeSchema = new Schema<OwedWake>({
+const OwedWakeSchema = new Schema({
   id: { type: String, required: true },
   kind: { type: String, required: true },
   actor: { type: Schema.Types.Mixed, default: null },

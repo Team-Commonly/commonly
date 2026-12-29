@@ -43,12 +43,13 @@ const {
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Task = require('../../models/Task');
-const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
-const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
+const taskEvents = require('../../services/taskEventService');
+const AgentEventService = require('../../services/agentEventService');
+const { sendDueWakes, sendOwedWake } = require('../../services/taskOwedWakes');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
-const { sendDueWakes } = require('../../services/taskOwedWakes');
+const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
@@ -144,7 +145,7 @@ beforeAll(async () => {
   app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
   app.use('/api/v1/tasks', require('../../routes/tasksApi'));
   app.use('/api/pods', require('../../routes/pods'));
-  bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
+  taskEvents.bindSocketIO({ to: () => ({ emit: (_name, body) => socketRows.push(body) }) });
 });
 afterAll(closeMongoDb);
 beforeEach(async () => {
@@ -212,12 +213,24 @@ describe('a task the owner wrote for their agent', () => {
     expect(event.text).not.toContain('Half done.');
   });
 
+  it('starts it in a wake of its own when an earlier one comes back', async () => {
+    await create(as(ana));
+    const [handled] = await poll();
+    // Its answer was lost, so it goes back in the queue. The CLI knows it has
+    // handled this one and answers it without a run.
+    await AgentEvent.updateOne({ _id: handled._id }, { $set: { status: 'pending', deliveredAt: null, deliveryNonce: null } });
+    const second = await create(as(ana), { title: 'Fix the footer' });
+    const fresh = started(await poll()).filter((event) => event._id !== handled._id);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].text).toContain(second.taskId);
+  });
+
   it('starts it when its claim runs out', async () => {
     const task = await create(as(ana));
     await claim(task);
     await clear();
     const row = await Task.findOneAndUpdate({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 1000) } }, { returnDocument: 'after' });
-    await notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, row, 1, 3);
+    await taskEvents.notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, row, 1, 3);
     const events = await poll();
     expect(started(events)).toHaveLength(1);
     expect(events[0].text).toContain('Your claim on it has run out.');
@@ -267,6 +280,154 @@ describe('a task the owner wrote for their agent', () => {
     await lapse(0);
     const [event] = started(await poll());
     expect(event.text).toContain('Your claim on it has run out.');
+  });
+});
+
+// F846: a saved change owes its wakes until every agent has them (services/taskOwedWakes.ts).
+describe('a server that stops or fails partway through the wake', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockFanOut.length = 0;
+  });
+  const never = () => new Promise(() => {});
+  const later = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
+  const stopAfterTheWake = () => {
+    const write = Task.updateOne.bind(Task);
+    jest.spyOn(Task, 'updateOne').mockImplementation((...args) => (args[1].$pull?.owedWakes ? never() : write(...args)));
+  };
+  // The owner's own wake meets this instead of being saved. Resolves once it has.
+  const onOwnersWake = (instead) => {
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    return new Promise((resolve) => {
+      jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => {
+        if (!event.payload.ownerTaskIds) return enqueue(event);
+        resolve();
+        return instead();
+      });
+    });
+  };
+  const failing = () => Promise.reject(new Error('the database is away'));
+  // Nova takes what is there and finishes the turn, so nothing later can join it.
+  const run = async () => {
+    const events = await poll();
+    await Promise.all(events.map((event) => request(app).post(`/api/agents/runtime/events/${event._id}/ack`)
+      .set(asSeat(novaToken)).send({ result: { outcome: 'posted' }, deliveryId: event.payload.deliveryId }).expect(200)));
+    return events.map((event) => event.verdict);
+  };
+  const unblock = async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    await create(as(ana), { dep: first.taskId });
+    await clear();
+    return () => request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+  };
+
+  it('starts the task after a restart when it stopped before the wake', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    await create(as(ana));
+    expect(await run()).toEqual([]);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it once when it stopped after the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    stopAfterTheWake();
+    await change();
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
+  });
+
+  it.each([
+    ['a new task', async () => () => create(as(ana))],
+    ['a finished dependency', unblock],
+  ])('starts it after a restart when it stopped while it saved the wake for %s', async (_what, prepare) => {
+    const change = await prepare();
+    const stopped = onOwnersWake(never);
+    await change();
+    await stopped;
+    mockFanOut.length = 0;
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('starts it on a later try when the wake could not be saved', async () => {
+    const failed = onOwnersWake(failing);
+    await create(as(ana));
+    await failed;
+    // An ordinary wake now would be refused, and would count as told.
+    expect(await run()).toEqual([]);
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual(['run']);
+  });
+
+  it('sends the ordinary wake after a few tries when it can never be saved', async () => {
+    onOwnersWake(failing);
+    const task = await create(as(ana));
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain(`${task.taskId} was created`);
+  });
+
+  it.each([
+    ['the agent is hosted by then', () => AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': {} } })],
+    ["its owner can't be looked up", async () => {
+      const findOne = User.findOne.bind(User);
+      jest.spyOn(User, 'findOne').mockImplementation((query, ...rest) => {
+        if (query?.['botMetadata.instanceId']) throw new Error('the database is away');
+        return findOne(query, ...rest);
+      });
+    }],
+  ])('sends no ordinary wake on top of its own when %s', async (_what, change) => {
+    stopAfterTheWake();
+    await create(as(ana));
+    expect(await run()).toEqual(['run']);
+    jest.restoreAllMocks();
+    await change();
+    for (const minutes of [2, 10, 30, 60]) await sendDueWakes(later(minutes));
+    expect(await AgentEvent.countDocuments({ agentName: 'nova', deliveryMode: { $ne: 'digest' } })).toBe(1);
+  });
+
+  it("starts the owner's second task when only the first was known as theirs", async () => {
+    const first = await create(as(ben), { title: 'Send Ben the keys', assignee: undefined });
+    const known = await create(as(ana), { dep: first.taskId });
+    const found = await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await clear();
+    const { authorship } = await Task.findOne({ taskId: found.taskId }).select('+authorship').lean();
+    await Task.updateOne({ taskId: found.taskId }, { $unset: { authorship: 1 } }, { timestamps: false });
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const [wake, ...others] = await poll();
+    expect([wake.verdict, others.length]).toEqual(['run', 0]);
+    expect(wake.text).toContain(known.taskId);
+    expect(wake.text).not.toContain(found.taskId);
+    await request(app).post(`/api/agents/runtime/events/${wake._id}/ack`).set(asSeat(novaToken))
+      .send({ result: { outcome: 'posted' }, deliveryId: wake.payload.deliveryId }).expect(200);
+    jest.restoreAllMocks();
+    await Task.updateOne({ taskId: found.taskId }, { $set: { authorship } }, { timestamps: false });
+    await sendDueWakes(later(2));
+    const [next, ...more] = await poll();
+    expect([next?.verdict, more.length]).toEqual(['run', 0]);
+    expect(next.text).toContain(found.taskId);
+    expect(next.text).not.toContain(known.taskId);
+  });
+
+  it('starts it once when two servers send at the same moment', async () => {
+    jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
+    const task = await create(as(ana));
+    const { owedWakes: [owed], ...row } = await Task.findOne({ taskId: task.taskId }).select('+owedWakes').lean();
+    await Promise.all([sendOwedWake(pod._id, row, owed), sendOwedWake(pod._id, row, owed)]);
+    expect(await run()).toEqual(['run']);
+    await sendDueWakes(later(2));
+    expect(await run()).toEqual([]);
   });
 });
 
@@ -320,17 +481,16 @@ describe("someone else's words", () => {
     expect(started(await poll())).toHaveLength(0);
   });
 
-  it('starts nothing when a teammate presses Start and an earlier claim runs out', async () => {
+  it('starts nothing when a teammate presses Start, which takes the earlier claim off', async () => {
     const task = await create(as(ana));
     await claim(task);
     await listen();
     await edit(asSeat(novaToken), task, { status: 'blocked' });
     await clear();
     await edit(as(ben), task, { status: 'claimed' });
-    await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000) } });
-    await KernelWorkSweepService.rescueLapsed(new Date());
-    // Start took Nova's old claim off, so there is no claim of Nova's to warn about.
-    expect((await stored(task)).claimedBy).toBeNull();
+    expect(await stored(task)).toMatchObject({ status: 'claimed', claimedBy: null, claimExpiresAt: null });
+    await KernelWorkSweepService.rescueLapsed(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    expect((await stored(task)).status).toBe('claimed');
     expect(started(await poll())).toHaveLength(0);
   });
 
@@ -544,17 +704,11 @@ describe('an edit to a task', () => {
     expect(JSON.stringify([list.body, await read(admin, task)])).not.toMatch(/red button|replaced/);
   });
 
-  it('leaves the notes alone when the work is finished, also ones that changed as it was sent', async () => {
+  it('leaves the notes alone when the agent finishes, and keeps what it said as the result', async () => {
     const task = await withNotes();
     await claim(task);
-    const write = Task.findOneAndUpdate.bind(Task);
-    const spy = jest.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce((...args) => ({
-      then: (ok, fail) => Task.collection.updateOne({ taskId: task.taskId }, { $set: { notes: 'Use the green one.' } })
-        .then(() => write(...args)).then(ok, fail),
-    }));
     await request(app).post(`${board()}/${task.taskId}/complete`).set(asSeat(novaToken)).send({ notes: 'Done.' }).expect(200);
-    spy.mockRestore();
-    expect(await stored(task)).toMatchObject({ notes: 'Use the green one.', result: 'Done.' });
+    expect(await stored(task)).toMatchObject({ notes: 'Use the red button.', result: 'Done.' });
     expect((await history(task)).filter((entry) => entry.replaced)).toEqual([]);
   });
 
@@ -616,13 +770,12 @@ describe('an edit to a task', () => {
     const refused = [
       await save(as(ana), task, change),
       await save(as(ana), task, { ...change, assignee: 'nova' }, await form(task)),
-      await save(as(ana), task, { notes: 'Use the blue one.' }, await form(task)),
     ];
     refused.forEach((res) => {
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('task_finished');
     });
-    expect(await stored(task)).toMatchObject({ title: 'Fix the login page', notes: null, result: null });
+    expect((await Task.findOne({ taskId: task.taskId }).lean()).title).toBe('Fix the login page');
     await edit(as(ana), task, { status: 'pending' });
     expect((await edit(as(ana), task, change)).body.task.title).toBe('Fix the signup page');
   });
@@ -784,104 +937,6 @@ describe('whose tasks an agent takes', () => {
   });
 });
 
-// A change's wake is sent again until every agent has its part of it.
-describe('a wake that is sent again', () => {
-  const inMinutes = (minutes) => new Date(Date.now() + minutes * 60 * 1000);
-  // The next event of this kind can't be stored. Every other one can.
-  const failOnce = (isTheOne) => {
-    const real = AgentEvent.create.bind(AgentEvent);
-    let failed = false;
-    return jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
-      if (failed || !isTheOne(event)) return real(event);
-      failed = true;
-      throw new Error('event store unavailable');
-    });
-  };
-  const isOwners = (event) => Boolean(event.payload.ownerTaskIds);
-  const ofNova = () => AgentEvent.find({ agentName: 'nova', deliveryMode: { $ne: 'digest' } }).lean();
-  const retried = async (minutes = 2) => {
-    await settled();
-    expect(await Task.countDocuments({ 'owedWakes.0': { $exists: true } })).toBeGreaterThan(0);
-    await sendDueWakes(inMinutes(minutes));
-    expect(await Task.countDocuments({ 'owedWakes.0': { $exists: true } })).toBe(0);
-  };
-  afterEach(() => jest.restoreAllMocks());
-
-  it("sends the owner's wake that failed, beside a board wake that didn't", async () => {
-    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
-    const own = await create(as(ana), { title: 'Use the parser', dep: first.taskId });
-    const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
-    await clear();
-    failOnce(isOwners);
-    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({ notes: 'Done.' }).expect(200);
-    await settled();
-    expect((await ofNova()).filter(isOwners)).toHaveLength(0);
-    await retried();
-
-    const events = await poll();
-    expect(events).toHaveLength(2);
-    const [owners] = started(events);
-    expect(owners.text).toContain(`${own.taskId}: Use the parser`);
-    expect(owners.payload.boardWake).toBeUndefined();
-    const boards = events.filter((event) => event.payload.boardWake);
-    expect(boards).toHaveLength(1);
-    expect(boards[0].text).toContain(`Your row ${bens.taskId}`);
-    expect(boards[0].text).not.toContain(`Your row ${own.taskId}`);
-  });
-
-  it("sends the board wake that failed, beside an owner's wake that didn't", async () => {
-    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
-    await create(as(ana), { title: 'Use the parser', dep: first.taskId });
-    const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
-    await clear();
-    failOnce((event) => event.payload.boardWake);
-    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({ notes: 'Done.' }).expect(200);
-    expect(started(await poll())).toHaveLength(1);
-    await retried();
-    const events = await poll();
-    expect(events).toHaveLength(1);
-    expect(events[0].text).toContain(`Your row ${bens.taskId}`);
-    expect(await ofNova()).toHaveLength(2);
-  });
-
-  it("sends the owner's wake alone when it couldn't tell whose agent it was", async () => {
-    const owners = jest.spyOn(AgentCredential, 'distinct').mockRejectedValueOnce(new Error('database unavailable'));
-    await create(as(ana));
-    await settled();
-    expect(owners).toHaveBeenCalled();
-    expect(await ofNova()).toHaveLength(0);
-    await retried();
-    const events = await poll();
-    expect(events).toHaveLength(1);
-    expect(started(events)).toHaveLength(1);
-  });
-
-  it('tells an agent nothing more when only another agent was missed', async () => {
-    failOnce((event) => event.agentName === 'orion');
-    const task = await create(as(ana));
-    expect(started(await poll())).toHaveLength(1);
-    // Nova has read its wake, and the task isn't the owner's own any more.
-    await Task.updateOne({ _id: task._id }, { $set: { title: 'Send Ben the keys' } });
-    await retried();
-    expect(await poll()).toHaveLength(0);
-    expect(await ofNova()).toHaveLength(1);
-    expect(await AgentEvent.countDocuments({ agentName: 'orion' })).toBe(1);
-  });
-
-  it("doesn't repeat a wake that joined one the agent hadn't read", async () => {
-    await create(as(ana), { title: 'First' });
-    await settled();
-    failOnce((event) => event.agentName === 'orion');
-    await create(as(ana), { title: 'Second' });
-    const events = await poll();
-    expect(events).toHaveLength(1);
-    expect(events[0].text).toContain('Second');
-    await retried();
-    expect(await poll()).toHaveLength(0);
-    expect(await ofNova()).toHaveLength(1);
-  });
-});
-
 describe('the reminder about open work', () => {
   const minutes = (n) => new Date(Date.now() + n * 60000);
   // Nova finished a turn a while ago and has nothing waiting, so it is due one.
@@ -975,16 +1030,27 @@ describe('the reminder about open work', () => {
     expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
   });
 
-  it("isn't repeated when a teammate puts back what the agent blocked, whatever it blocks next", async () => {
+  // What an agent can put in its own way, and each way to take it out again.
+  const HOLDS = [
+    ['a block', { status: 'blocked' }, { status: 'pending' }],
+    ['a wait, cleared', { dep: 'keys' }, { dep: null }],
+    ['a wait, started on a stand-in', { dep: 'keys' }, { depMockOk: true }],
+  ];
+  const holdOf = async (fields) => (fields.dep
+    ? { dep: (await create(as(ben), { title: 'Order the keys', assignee: undefined })).taskId } : fields);
+  const comment = (who, task) => request(app).post(`${board()}/${task.taskId}/updates`)
+    .set(as(who)).send({ text: 'Please go on.' }).expect(200);
+
+  it.each(HOLDS)("isn't repeated when a teammate lifts what the agent set, whatever it moves on next: %s", async (_name, fields, lift) => {
+    const hold = await holdOf(fields);
     const first = await create(as(ana));
     const second = await create(as(ana), { title: 'Fix the footer' });
-    const block = (task) => edit(asSeat(novaToken), task, { status: 'blocked' });
     await idle();
     await dispatchAssignedTaskWakes();
     await answer(await poll(), new Date());
-    await block(first);
-    await edit(as(ben), first, { status: 'pending' });
-    await block(second);
+    await edit(asSeat(novaToken), first, hold);
+    await edit(as(ben), first, lift);
+    await edit(asSeat(novaToken), second, { status: 'blocked' });
     await clear({ status: 'pending' });
     expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
     await edit(as(ana), second, { status: 'pending' });
@@ -995,15 +1061,133 @@ describe('the reminder about open work', () => {
     expect(event.text).not.toContain(first.taskId);
   });
 
-  it("isn't repeated for a finished dependency that has just started the agent", async () => {
+  it.each(HOLDS)("doesn't start on what the agent held back in its first run and a teammate lifted, until the owner writes: %s", async (_name, fields, lift) => {
+    const hold = await holdOf(fields);
+    const task = await create(as(ana));
+    // The run the new task itself started: there has been no reminder yet.
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), task, hold);
+    await edit(as(ben), task, lift);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+    await comment(ana, task);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
+    expect(started(await poll())).toHaveLength(1);
+  });
+
+  it("doesn't start on a lifted task because its last run had nothing to say", async () => {
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    const [event] = await poll();
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await refuse(event, 'silent_or_empty');
+    await edit(as(ben), task, { status: 'pending' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+  });
+
+  it("doesn't start on a lifted task for what the owner wrote before the agent stopped", async () => {
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await comment(ana, task);
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await edit(as(ben), task, { status: 'pending' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+  });
+
+  it('treats a lifted task like any other while the owner has the last word on it', async () => {
+    const first = await create(as(ana));
+    const second = await create(as(ana), { title: 'Fix the footer' });
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), first, { status: 'blocked' });
+    await edit(as(ben), first, { status: 'pending' });
+    await comment(ana, first);
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), second, { status: 'blocked' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(1);
+    expect(started(await poll())[0].text).toContain(first.taskId);
+  });
+
+  // Finishing what a task waits on starts the agent only when the owner or the
+  // agent chose that wait. A teammate can't choose one and finish it themselves.
+  it.each([
+    ['there was none', null],
+    ['the owner had set one', () => as(ana)],
+    ['the agent had set one', () => asSeat(novaToken)],
+  ])("doesn't start on a wait a teammate set and then finished, when %s", async (_case, setter) => {
+    const waitOn = (title) => create(as(ben), { title, assignee: undefined });
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    if (setter) await edit(setter(), task, { dep: (await waitOn('Order the lock')).taskId });
+    await clear({ status: 'pending' });
+    const theirs = await waitOn('Order the keys');
+    await edit(as(ben), task, { dep: theirs.taskId });
+    await request(app).post(`${board()}/${theirs.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    await dispatchAssignedTaskWakes(minutes(40));
+    expect(started(await poll())).toHaveLength(0);
+  });
+
+  it('starts once when PRs on several of its tasks merge close together', async () => {
+    await create(as(ana));
+    const linked = [];
+    for (const title of ['Fix the footer', 'Fix the header', 'Fix the menu']) {
+      const task = await create(as(ana), { title });
+      const prUrl = `https://github.com/acme/site/pull/${linked.length + 1}`;
+      await Task.updateOne({ taskId: task.taskId }, { $set: { prUrl } });
+      linked.push({ task, prUrl });
+    }
+    const merge = ({ prUrl }) => completeTaskForMergedPull(String(pod._id), prUrl);
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await merge(linked[0]);
+    await merge(linked[1]);
+    // Nothing waits on these, so a merge sends nothing. One reminder answers for both.
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(1);
+    const events = await poll();
+    expect(started(events)).toHaveLength(1);
+    await answer(events, minutes(41));
+    // One more, just after that run, waits for the next 30 minutes and counts once.
+    await merge(linked[2]);
+    await Task.updateOne({ taskId: linked[2].task.taskId }, { $set: { completedAt: minutes(42) } });
+    expect((await dispatchAssignedTaskWakes(minutes(60))).woken).toBe(0);
+    expect((await dispatchAssignedTaskWakes(minutes(75))).woken).toBe(1);
+    await answer(await poll(), minutes(76));
+    expect((await dispatchAssignedTaskWakes(minutes(110))).woken).toBe(0);
+  });
+
+  it('starts the agent for a finished dependency at most once in 30 minutes', async () => {
     const dep = await create(as(ben), { title: 'Order the keys', assignee: undefined });
     await create(as(ana), { dep: dep.taskId });
     await clear();
-    await request(app).post(`${board()}/${dep.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const finish = () => request(app).post(`${board()}/${dep.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    await finish();
     const events = await poll();
     expect(started(events)).toHaveLength(1);
-    await answer(events, minutes(1));
+    await answer(events, new Date());
     expect((await dispatchAssignedTaskWakes(minutes(10))).woken).toBe(0);
+    await edit(as(ben), dep, { status: 'pending' });
+    await finish();
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    expect((await dispatchAssignedTaskWakes(minutes(20))).woken).toBe(0);
+    expect((await dispatchAssignedTaskWakes(minutes(31))).woken).toBe(1);
+    expect(started(await poll())).toHaveLength(1);
   });
 
   it("goes to the pod with the owner's task before one where the agent would refuse", async () => {

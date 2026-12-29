@@ -52,18 +52,66 @@ afterEach(async () => {
   await clearMongoDb();
 });
 
-test('a renewed delivery silent for 3 minutes is pending again, and its old nonce can no longer ack', async () => {
+test('a renewed delivery silent for 3 minutes is pending again, and the next one gets another nonce', async () => {
   const row = await renewedThenSilent(3.1);
   expect(await pass()).toBe(1);
-  expect(await saved(row)).toMatchObject({
-    status: 'pending', deliveryNonce: null, deliveredAt: null, attempts: 1,
-  });
-  expect(await AgentEventService.acknowledge(
-    String(row._id), 'wren', 'default', { outcome: 'posted' }, 'first-nonce', 'cli',
-  )).toBeNull();
+  expect(await saved(row)).toMatchObject({ status: 'pending', deliveredAt: null, attempts: 1 });
   const next = await claim();
   expect(String(next._id)).toBe(String(row._id));
   expect(next.payload.deliveryId).not.toBe('first-nonce');
+});
+
+// A laptop that slept or lost its network for a few minutes, mid-turn.
+describe.each([
+  ['3 silent minutes', 3.1, () => pass()],
+  ['the 10-minute requeue', 10.1, () => AgentEventService.garbageCollect()],
+])('a client back after %s', (_name, minutes, putBack) => {
+  const id = (row) => String(row._id);
+  const ack = (row, nonce) => (
+    AgentEventService.acknowledge(id(row), 'wren', 'default', { outcome: 'posted' }, nonce, 'cli'));
+  const superseded = (row, nonce) => AgentEventService.isSupersededDelivery(id(row), 'wren', 'default', nonce);
+  const backInTheQueue = async () => {
+    const row = await renewedThenSilent(minutes);
+    await putBack();
+    expect((await saved(row)).status).toBe('pending');
+    return row;
+  };
+
+  test('finishes, and its ack closes the event nobody else was handed', async () => {
+    const row = await backInTheQueue();
+    expect(await ack(row, 'first-nonce')).toBeTruthy();
+    expect(await saved(row)).toMatchObject({ status: 'acked', deliveryNonce: null, delivery: { outcome: 'posted' } });
+    expect(await superseded(row, 'first-nonce')).toBe(false);
+    expect(await claim()).toBeUndefined();
+  });
+
+  test('keeps the event when it renews before anyone else is handed it', async () => {
+    const row = await backInTheQueue();
+    expect(await renew(row, 'first-nonce')).toBe(true);
+    expect(await saved(row)).toMatchObject({ status: 'delivered', deliveryNonce: 'first-nonce', attempts: 1 });
+    expect(await claim()).toBeUndefined();
+    await age(row, 3.1);
+    expect(await pass()).toBe(1);
+  });
+
+  test('can neither close nor renew it once it was handed out again', async () => {
+    const row = await backInTheQueue();
+    const { deliveryId } = (await claim()).payload;
+    expect(await ack(row, 'first-nonce')).toBeNull();
+    expect(await superseded(row, 'first-nonce')).toBe(true);
+    expect(await renew(row, 'first-nonce')).toBe(false);
+    expect(await saved(row)).toMatchObject({ status: 'delivered', deliveryNonce: deliveryId });
+  });
+});
+
+test('a client that handed its event back can neither renew nor close it', async () => {
+  const row = await renewedThenSilent(0);
+  expect(await AgentEventService.releaseDelivery(String(row._id), 'wren', 'default', 'first-nonce')).toBe('released');
+  expect(await renew(row, 'first-nonce')).toBe(false);
+  expect(await AgentEventService.acknowledge(
+    String(row._id), 'wren', 'default', { outcome: 'posted' }, 'first-nonce', 'cli',
+  )).toBeNull();
+  expect((await saved(row)).status).toBe('pending');
 });
 
 test('one that is still being renewed stays', async () => {
@@ -125,7 +173,7 @@ test('one never renewed goes back at 10 minutes, by the requeue and not this pas
   const row = await delivery({ deliveredAt: ago(10.1) });
   expect(await pass()).toBe(0);
   await AgentEventService.garbageCollect();
-  expect(await saved(row)).toMatchObject({ status: 'pending', deliveryNonce: null });
+  expect((await saved(row)).status).toBe('pending');
 });
 
 describe('a renewal of an earlier delivery does not count for the next one', () => {

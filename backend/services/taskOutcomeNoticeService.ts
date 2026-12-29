@@ -23,11 +23,10 @@ import type { OwedWake, TaskOutcomeState } from '../models/Task';
 import User from '../models/User';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { formatBoardPodLine } from './boardPodCue';
-import { isAlreadyTold } from './owedWakeOnce';
-import { ownerKeyOf, ownerSeatFor, ownerTasksAmong } from './ownerTaskWakeService';
+import { ownerSeatFor, ownerTasksAmong } from './ownerTaskWakeService';
 import { dependencySetBySeat, titleAuthor } from './taskAuthorship';
 import {
-  holderOf, seatHoldsClaim, seatMatchesAssignee, stillFinished, tasksSetFreeBy, usesHostedBoardWake,
+  holderOf, isAlreadyTold, seatHoldsClaim, seatMatchesAssignee, stillFinished, tasksSetFreeBy, usesHostedBoardWake,
 } from './taskEventService';
 import { stampTask } from './taskWriteService';
 
@@ -104,13 +103,14 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
   return Boolean(seat) && (await ownerTasksAmong(seat!, theirs.map((row) => row._id))).some((row) => dependencySetBySeat(row, seat!));
 }
 
-/** Whether the pod's own news of this change has reached the agent, both its halves (notifyPodAgents). */
+/**
+ * Whether the pod's own news of this change has reached the agent: the board wake, or
+ * the wake with its owner's tasks (notifyPodAgents). Either says that the task is done.
+ */
 async function hasBoardNews(owed: OwedWake, { agentName, instanceId }: Row, podId: string): Promise<boolean> {
-  const halves = [owed.id, ownerKeyOf(owed.id)];
-  const events = await AgentEvent.find({
-    owedKeys: { $type: 'string', $in: halves }, agentName, instanceId, podId: podId as never,
-  }).select('+owedKeys').lean() as Row[];
-  return halves.every((key) => events.some((event) => event.owedKeys.includes(key)));
+  return Boolean(await AgentEvent.exists({
+    owedKeys: { $type: 'string', $in: [owed.id, new RegExp(`^${owed.id}:owner`)] }, agentName, instanceId, podId: podId as never,
+  } as never));
 }
 
 async function wakeAgent(
@@ -156,7 +156,7 @@ async function wakeAgent(
     agentName,
     instanceId,
     podId,
-    owedKeys: [key],
+    owedKey: key,
     type: await usesHostedBoardWake(install, AgentInstallation) ? 'chat.mention' : 'message.posted',
     payload: { podId, content: TASK_OUTCOME_NOTE, createdTaskOutcomes: [outcome], dmKind },
   });

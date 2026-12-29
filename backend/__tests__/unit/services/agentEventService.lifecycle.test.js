@@ -289,12 +289,8 @@ describe('garbageCollect: the requeue predicate and its cap', () => {
     expect(requeue.update.$set).toEqual({
       status: 'pending',
       deliveredAt: null,
-      // ADR-026 D6: the requeue clearing the nonce IS the invalidation — it is
-      // what stops the superseded child's late ack from terminating the
-      // replacement's delivery. Asserted here as well as in the D6 suite
-      // because this is the test that reads the whole $set exhaustively, so a
-      // future edit that drops the field fails here first.
-      deliveryNonce: null,
+      // ADR-026 D6: the nonce stays until the next claim mints another, so the
+      // last child handed the event can still close it (F846).
       // F452: a requeued row was not handed back by its runner, so it carries
       // no release stamp into the unclaimed-release passes.
       releasedAt: null,

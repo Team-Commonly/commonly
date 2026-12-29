@@ -88,8 +88,8 @@ export const saveTask = async (
   filter: Filter,
   update: Update,
   { owes, heldTo, ...options }: {
-    returnDocument?: 'before' | 'after'; timestamps?: boolean; lean?: boolean; owes?: OwedWake | null;
-    arrayFilters?: Row[];
+    returnDocument?: 'before' | 'after'; timestamps?: boolean; lean?: boolean; arrayFilters?: Filter[];
+    owes?: OwedWake | null;
     /** The row as read, when the filter lets the write land on nothing else. */
     heldTo?: OwedWakeBefore;
   } = { returnDocument: 'after' },

@@ -21,7 +21,7 @@ jest.mock('../../../services/agentEventService', () => ({
 jest.mock('../../../models/AgentEvent', () => ({
   // Who was told of an owed wake already: nobody.
   find: () => ({ select: () => ({ lean: async () => [] }) }),
-  findOne: jest.fn(),
+  findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
 }));
@@ -77,9 +77,7 @@ const task = (overrides = {}) => ({
 });
 
 const mockInstalls = (rows) => {
-  const lean = jest.fn().mockResolvedValue(rows);
-  // Read again, with a `select`, to see whose agent each one is.
-  AgentInstallation.find.mockReturnValue({ lean, select: () => ({ lean }) });
+  AgentInstallation.find.mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) });
 };
 
 // The agent's board wake that it hasn't collected yet.
@@ -149,7 +147,9 @@ describe('notifyPodAgents', () => {
 
     await expect(notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false })).resolves.toBe(true);
 
-    expect(AgentEvent.updateOne.mock.calls[0][0]).toEqual({ _id: 'event-1', status: 'pending', 'payload.boardChanges': 1 });
+    expect(AgentEvent.updateOne.mock.calls[0][0]).toEqual({
+      _id: 'event-1', status: 'pending', attempts: 0, 'payload.boardChanges': 1,
+    });
     expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
   });
 
@@ -157,7 +157,7 @@ describe('notifyPodAgents', () => {
     mockInstalls([install('scout', HUMAN_ID), install('sprint-impl', HUMAN_ID)]);
     const change = [POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false }, null, { owedKey: 'owed-1' }];
     await expect(notifyPodAgents(...change)).resolves.toBe(true);
-    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.owedKeys[0])).toEqual(['owed-1', 'owed-1']);
+    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.owedKey)).toEqual(['owed-1', 'owed-1']);
 
     AgentEventService.enqueue.mockRejectedValueOnce(new Error('event store unavailable'));
     await expect(notifyPodAgents(...change)).resolves.toBe(false);

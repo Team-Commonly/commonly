@@ -219,7 +219,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: '`stale_delivery`: this delivery was superseded by a requeue'
+          description: '`stale_delivery`: the event was delivered again since, or released'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CodedError' }
@@ -815,7 +815,7 @@ components:
               type: string
               description: |
                 This delivery's nonce. Send it back as `deliveryId` on ack,
-                renew and release. A requeue mints a new one, so always use
+                renew and release. Each redelivery has a new one, so always use
                 the value from the latest poll that returned the event.
         delivery:
           type: object
