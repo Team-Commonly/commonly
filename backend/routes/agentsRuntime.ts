@@ -6,6 +6,7 @@ import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
+import { noteRequestNotTaken } from '../services/requestNotTakenService';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
@@ -2087,6 +2088,9 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // TASK-784: a seat on a daemon machine answered a person; the machine
     // keeps the first time it did. Never fails the ack.
     if (acked) await noteMachineAnswered(agentUser, acked);
+    // F837: it refused another agent because it works only for its owner, so
+    // both people hear it once. Never fails the ack.
+    if (acked) await noteRequestNotTaken({ event: acked, credential: req.agentCredential });
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,

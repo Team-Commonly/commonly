@@ -305,6 +305,45 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
+/**
+ * F837. An agent that works only for its owner refused another agent's request
+ * (requestNotTakenService). It names whose login it runs on, so both owners can
+ * see why nothing happened and what to do. `open` is a pod open to strangers,
+ * or a direct message: there an agent on an API key refuses as well, so the
+ * line names both and doesn't offer the key as the way out.
+ * Callers dedupe with `hasRequestNotTakenLineSince`.
+ */
+interface RequestNotTakenLine extends SystemLineActor {
+  agentLabel: string;
+  agentKey: string;
+  askerLabel: string;
+  askerKey: string;
+  ownerName: string | null;
+  open: boolean;
+  messageId: string | number | null;
+  threadRootId?: string | number | null;
+}
+
+export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promise<void> {
+  const owner = line.ownerName || 'its owner';
+  const refused = `${line.agentLabel} didn't take ${line.askerLabel}'s request.`;
+  const content = line.open
+    ? `${refused} It runs on ${owner}'s own login or API key, so here it only takes requests from ${owner}. `
+      + `To get this done, ${owner} can ask it directly.`
+    : `${refused} It runs on ${owner}'s own login, so it only takes requests from ${owner}. `
+      + `To get this done, ${owner} can ask it directly, or move it to an API key so other agents can ask it too.`;
+  await insertSystemLine(line, content, {
+    kind: 'system-action',
+    action: 'request-not-taken',
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+    askerName: line.askerLabel,
+    askerKey: line.askerKey,
+    ownerName: line.ownerName,
+    ...(line.open ? { open: true } : {}),
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
 const hasAgentLineSince = async (action: string, podId: string, agentKey: string, since: Date): Promise<boolean> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg') as {
@@ -345,6 +384,26 @@ export const hasUnsandboxedLineSince = (podId: string, agentKey: string, since: 
 export const hasPausedLineSince = (podId: string, agentKey: string, since: Date): Promise<boolean> => (
   hasAgentLineSince('agent-paused', podId, agentKey, since)
 );
+
+/** Whether this agent's refusal of that one was told in the pod since `since`; no pool reads as yes. */
+export async function hasRequestNotTakenLineSince(
+  podId: string, agentKey: string, askerKey: string, since: Date,
+): Promise<boolean> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as {
+    pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } | null;
+  };
+  if (!pool) return true;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM messages
+     WHERE pod_id = $1 AND message_type = 'system' AND created_at >= $2
+       AND payload->>'action' = 'request-not-taken'
+       AND payload->>'agentKey' = $3 AND payload->>'askerKey' = $4
+     LIMIT 1`,
+    [podId, since, agentKey, askerKey],
+  );
+  return rows.length > 0;
+}
 
 /**
  * Whether a not-connected line for this agent already sits in the pod since
