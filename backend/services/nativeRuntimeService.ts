@@ -2837,12 +2837,29 @@ export async function runAgent(
     }
   }
   if (!isNativeRuntimeAvailable()) {
+    const missing = 'LiteLLM is not configured (LITELLM_BASE_URL + LITELLM_MASTER_KEY/LITELLM_API_KEY required)';
+    // A row like any failed run's: the back-off and the admins' notice (F853) read it.
+    try {
+      const at = new Date();
+      await require('../models/AgentRun').create({
+        podId: installation.podId,
+        agentName,
+        instanceId,
+        trigger: mapTriggerType(trigger.type),
+        triggerEventId: trigger.eventId || undefined,
+        status: 'failed',
+        errorKind: 'config',
+        errorMessage: missing,
+        modelService: '',
+        metered: false,
+        startedAt: at,
+        completedAt: at,
+      });
+    } catch (error) {
+      console.warn('[native-runtime] run without model settings not recorded:', (error as Error).message);
+    }
     await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
-    return failedResult(
-      '',
-      'config',
-      'LiteLLM is not configured (LITELLM_BASE_URL + LITELLM_MASTER_KEY/LITELLM_API_KEY required)',
-    );
+    return failedResult('', 'config', missing);
   }
   if (hostedNative && String(trigger?.type || '') === 'heartbeat') {
     const heldHeartbeat = await hostedHeartbeatHold(installation);

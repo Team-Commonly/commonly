@@ -747,6 +747,7 @@ export const stillFailingRows = async (sourceType: RunNotice['sourceType']): Pro
 /** "Works again" that nobody has handled for a week leaves the queue (F853). */
 export const ageOutGoodNews = async (now = new Date()): Promise<void> => {
   await AttentionItem.updateMany({
+    kind: 'blocked',
     'source.type': { $in: ['agent_failing', 'model_outage'] },
     status: 'open',
     stillFailing: { $ne: true },

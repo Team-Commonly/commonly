@@ -192,7 +192,8 @@ counter to keep: a streak is the failed runs since the last run that ended witho
 
 - **Its schedule.** After 5 failed runs in a row, scheduled runs wait 1 hour, then 2, 4, 8 and 16, then a day.
   Only failed scheduled runs lengthen the wait. A message or a task still starts a run at once, and the first run
-  that works puts the schedule back. A stop at the daily cap an admin set, and a run we interrupted, count as neither.
+  that works puts the schedule back. A daily run at a time its owner set keeps its time: once a day is the longest
+  wait anyway. A stop at the daily cap an admin set, and a run we interrupted, count as neither.
 - **Its owner** hears once per streak and once when it works again: the cause, and whether they can fix it.
   One notice names all of an owner's agents that are due for one. For an official agent the site's admins stand in
   as its owner, and hear nothing of it while they know of a shared cause for the same failure.
@@ -205,8 +206,10 @@ counter to keep: a streak is the failed runs since the last run that ended witho
   waiting on that service, nothing tries it until the next run that would have used it anyway.
 - **An agent whose message or task it was** reads one line at the top of its next turn (`failedAskService.ts`).
   The line is added at delivery and starts nobody. The task gets one line too.
+  If the failed agent owns the task, the assigned-task wake tries it again, so both wait until that gives up.
 
-A lookup that fails holds no agent back.
+Only runs that name their `modelService` count as failures, which every run since F853 does. Older failed runs got
+their `errorCode` afterwards, and neither slow an agent nor tell anyone. A lookup that fails holds no agent back.
 
 ## Honesty risks
 

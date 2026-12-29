@@ -1,8 +1,9 @@
 import { textRef, type AttentionTextKey, type AttentionTextLeaf, type AttentionTextRef } from './attentionText';
 import {
-  ADMINS, createRunBackoff, type BackoffPass, type FailingAgent, type FailedRun, type Notices, type RunHistory,
+  ADMINS, BACKOFF, createRunBackoff,
+  type BackoffPass, type FailingAgent, type FailedRun, type Notices, type Picks, type RunHistory,
 } from './agentRunBackoff';
-import { runErrorCodeExpression, type RunErrorCode } from './agentRunErrorCode';
+import { type RunErrorCode } from './agentRunErrorCode';
 import {
   recordRunNotice, stillFailingRows, endFailingAgents, endSharedCause, ageOutGoodNews,
 } from './attentionItemService';
@@ -29,7 +30,7 @@ const { AgentInstallation } = require('../models/AgentRegistry');
  * that never started has no row at all.
  */
 type RunRow = {
-  agentName: string; instanceId?: string; trigger?: string; startedAt: Date; completedAt?: Date;
+  _id?: unknown; agentName: string; instanceId?: string; trigger?: string; startedAt: Date; completedAt?: Date;
   errorCode?: RunErrorCode; modelService?: string;
 };
 
@@ -40,7 +41,6 @@ const ADMIN_CAUSES: RunErrorCode[] = [
 // With these no model can be called, so they are one cause for the whole site
 // and a run that works through any model ends them.
 const WHOLE_SITE: string[] = ['unreachable', 'site_settings'];
-const STREAK_ROWS = 100;
 const OUTAGE_ROWS = 5000;
 const HOUR = 60 * 60 * 1000;
 
@@ -54,12 +54,16 @@ const identityOf = (agent: string): { agentName: string; instanceId: string } =>
 const serviceOf = (cause: string, modelService?: string): string => (
   WHOLE_SITE.includes(cause) ? '' : modelService || '');
 const endOf = (run: RunRow): number => new Date(run.completedAt || run.startedAt).getTime();
-const FAILED = { status: 'failed', errorCode: { $ne: 'agent_spend_cap' }, errorKind: { $ne: 'spend_cap' } };
-// A run from before runs kept their code works it out from its own error text.
-const CAUSE = { $ifNull: ['$errorCode', runErrorCodeExpression()] };
+// Only runs since F853 name their model service ('' when no model could be
+// called). A failure from before it counts for nothing: nobody is told about old
+// trouble, and no agent slows down for it.
+const FAILED = {
+  status: 'failed', errorCode: { $ne: 'agent_spend_cap' }, errorKind: { $ne: 'spend_cap' }, modelService: { $exists: true },
+};
+const CAUSE = { $ifNull: ['$errorCode', 'other'] };
 
-// A try on its way: its run isn't in the database until the turn starts.
-const trying = new Map<string, number>();
+// In this process only: another one that takes over sends at most one try too many.
+const picks: Picks = { services: new Map(), agents: new Map() };
 
 const history: RunHistory = {
   failedSince: async (since, agents) => {
@@ -89,20 +93,29 @@ const history: RunHistory = {
     const match = {
       ...identityOf(agent), ...FAILED, ...(worked === null ? {} : { completedAt: { $gt: new Date(worked) } }),
     };
-    const [count, rows]: [number, Array<RunRow & { cause: string }>] = await Promise.all([
-      AgentRun.countDocuments(match),
+    const read = (order: 1 | -1, limit: number, only = {}): Promise<Array<RunRow & { cause: string }>> => (
       AgentRun.aggregate([
-        { $match: match },
-        { $sort: { completedAt: -1 } },
-        { $limit: STREAK_ROWS },
+        { $match: { ...match, ...only } },
+        { $sort: { completedAt: order, _id: order } },
+        { $limit: limit },
         {
           $project: {
             trigger: 1, startedAt: 1, completedAt: 1, modelService: 1, cause: CAUSE,
           },
         },
-      ]),
+      ]));
+    const [count, first, scheduled, last] = await Promise.all([
+      AgentRun.countDocuments(match) as Promise<number>,
+      read(1, BACKOFF.failures),
+      read(-1, BACKOFF.waitsMs.length, { trigger: 'heartbeat' }),
+      read(-1, 1),
     ]);
-    const runs: FailedRun[] = rows.reverse().map((run) => ({
+    // In the order they ended, each once: the first five, then what came after them.
+    const early = new Set(first.map((run) => String(run._id)));
+    const after = new Map([...scheduled, ...last].filter((run) => !early.has(String(run._id)))
+      .map((run) => [String(run._id), run]));
+    const rows = [...first, ...[...after.values()].sort((a, b) => endOf(a) - endOf(b))];
+    const runs: FailedRun[] = rows.map((run) => ({
       at: endOf(run),
       cause: run.cause,
       service: serviceOf(run.cause, run.modelService),
@@ -146,7 +159,7 @@ const history: RunHistory = {
           ...FAILED,
           completedAt: ended,
           ...(service ? { modelService: service } : { startedAt: { $gt: new Date(Math.max(0, after - HOUR)) } }),
-          ...(!service && !WHOLE_SITE.includes(cause) ? { modelService: { $in: [null, ''] } } : {}),
+          ...(!service && !WHOLE_SITE.includes(cause) ? { modelService: '' } : {}),
         },
       },
       { $match: { $expr: { $eq: [CAUSE, cause] } } },
@@ -162,10 +175,8 @@ const history: RunHistory = {
       .sort({ [field]: -1 }).select('startedAt').lean() as Promise<RunRow | null>;
     const ended = service ? 'completedAt' : 'startedAt';
     const runs = await Promise.all([newest('succeeded', ended), newest('failed', ended), newest('running', 'startedAt')]);
-    const at = [...runs.map((run) => (run ? new Date(run.startedAt).getTime() : 0)), trying.get(service) || 0];
-    return Math.max(...at) || null;
+    return Math.max(...runs.map((run) => (run ? new Date(run.startedAt).getTime() : 0))) || null;
   },
-  trying: (service, now) => { trying.set(service, now); },
 };
 
 /** The English every row and email holds; the shell renders the same keys in the reader's language. */
@@ -387,7 +398,7 @@ const noticesFor = (): Notices => {
 };
 
 const backoffFor = (notices: Notices) => createRunBackoff({
-  history, notices, sharedCause: (cause) => (ADMIN_CAUSES as string[]).includes(cause),
+  history, notices, picks, sharedCause: (cause) => (ADMIN_CAUSES as string[]).includes(cause),
 });
 
 /**

@@ -179,6 +179,8 @@ async function stopRow(row: Row, state: RowState, install: Installation, princip
     console.error('[assigned-task-wake] stop note not written:', state._id, (error as Error).message);
     return;
   }
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('./failedAskService').noteTaskGivenUp(install, row.taskId);
   state.stoppedAt = now;
 }
 
@@ -319,6 +321,50 @@ async function actionableRows(rows: Row[]): Promise<Row[]> {
       ? { ...row, depDoneAt: doneAt.get(`${row.podId}:${row.dep}`) } : row));
 }
 
+// A turn this seat finished. The wake continues work, so a seat that never
+// finished one is not woken.
+// Historical webhook rows lost their reasons. Silent completions require
+// durable writer provenance, independent of mutable runtime configuration.
+// Skips are not turns and must not hide an earlier completed turn.
+const completedTurnOf = (seat: { agentName: string; instanceId: string }): QueryFilter<IAgentEvent> => ({
+  agentName: seat.agentName, instanceId: seat.instanceId,
+  deliveryMode: { $ne: 'digest' }, status: 'acked',
+  'delivery.updatedAt': { $type: 'date' },
+  $or: [
+    { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } },
+    {
+      'delivery.outcome': 'no_action',
+      'delivery.reason': { $in: [null, ''] },
+      'delivery.reasonRecorded': true,
+    },
+  ],
+});
+
+/** Whether this wake will try the task again after a failed run (F853): the seat owns it, and we haven't given up. */
+export async function retriesTask(
+  seat: { agentName: string; instanceId?: string; podId: unknown }, taskId: string,
+): Promise<boolean> {
+  const instanceId = seat.instanceId || 'default';
+  const install = await AgentInstallation.findOne({
+    agentName: seat.agentName, instanceId, podId: seat.podId as Types.ObjectId, status: 'active',
+  }).select('agentName instanceId podId').lean() as Installation | null;
+  if (!install) return false;
+  const user = await User.findOne({
+    isBot: true,
+    'botMetadata.agentName': exactIgnoringCase(seat.agentName),
+    'botMetadata.instanceId': instanceId === 'default' ? { $in: ['default', null] } : exactIgnoringCase(instanceId),
+  }).select('_id').lean();
+  if (!user) return false;
+  const principalId = String(user._id);
+  const task = await Task.findOne({ podId: seat.podId as Types.ObjectId, taskId, status: { $in: ['pending', 'claimed'] } })
+    .lean() as Row | null;
+  if (!task || !owns(task, install, principalId) || selfCreated(task, install, principalId)) return false;
+  if (!(await actionableRows([task])).length) return false;
+  const [state] = await findRowWakeStates([rowKey(seatKey(install.agentName, instanceId), task)]) as RowState[];
+  if (state?.stoppedAt) return false;
+  return Boolean(await AgentEvent.exists(completedTurnOf({ agentName: install.agentName, instanceId })));
+}
+
 export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eligible: number; woken: number }> {
   const open = await Task.find({
     status: { $in: ['pending', 'claimed'] },
@@ -361,23 +407,8 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     // eslint-disable-next-line no-await-in-loop
     const owned = await wakeableRows(assigned, install, principalId, key, now);
     if (!owned.length) continue;
-    // Historical webhook rows lost their reasons. Silent completions require
-    // durable writer provenance, independent of mutable runtime configuration.
-    // Skips are not turns and must not hide an earlier completed turn. Use
-    // exactly this predicate again after reserving the wake slot.
-    const completionFilter: QueryFilter<IAgentEvent> = {
-      agentName: install.agentName, instanceId: install.instanceId,
-      deliveryMode: { $ne: 'digest' }, status: 'acked',
-      'delivery.updatedAt': { $type: 'date' },
-      $or: [
-        { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } },
-        {
-          'delivery.outcome': 'no_action',
-          'delivery.reason': { $in: [null, ''] },
-          'delivery.reasonRecorded': true,
-        },
-      ],
-    };
+    // Used again, exactly this, after reserving the wake slot.
+    const completionFilter = completedTurnOf(install);
     // eslint-disable-next-line no-await-in-loop
     const last = await AgentEvent.findOne(completionFilter).sort({ 'delivery.updatedAt': -1 }).lean();
     if (!last?.delivery?.updatedAt) {

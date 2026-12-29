@@ -28,7 +28,7 @@ const AgentEventService = require('../../services/agentEventService');
 const SchedulerService = require('../../services/schedulerService').constructor;
 const { heldAgents, tellFailingAgents } = require('../../services/agentRunBackoffService');
 const nativeRuntime = require('../../services/nativeRuntimeService');
-const { noteFailedAsk } = require('../../services/failedAskService');
+const { noteFailedAsk, noteTaskGivenUp, openAsksOf } = require('../../services/failedAskService');
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -113,6 +113,14 @@ describe('its schedule', () => {
     await ran('scout', ago(MINUTE), { instanceId: 'other' });
     await ran('scout', ago(MINUTE), { status: 'interrupted' });
     expect(await isHeld('scout')).toBe(false);
+  });
+
+  test('messages that failed neither lengthen the wait nor hide it, however many', async () => {
+    await failFive('scout', 3 * HOUR);
+    for (let i = 0; i < 120; i += 1) await ran('scout', ago(2 * HOUR - i * 1000), { trigger: 'mention' });
+    await ran('scout', ago(90 * MINUTE));
+    expect(await isHeld('scout')).toBe(true);
+    expect(await isHeld('scout', later(31 * MINUTE))).toBe(false);
   });
 
   test('the heartbeat dispatch leaves it out, and a dispatch by hand starts it', async () => {
@@ -322,12 +330,25 @@ describe('a cause only the admins can mend', () => {
     expect((await rows('model_outage')).map((row) => row.status)).toEqual(['resolved', 'open']);
   });
 
-  test('runs from before the code was kept are read from their own error', async () => {
+  test('failures from before F853, with a code or not, slow nobody down and tell nobody', async () => {
+    // As the old runs are stored: a code was filled in later, and no model service.
     for (const name of ['scout', 'piper', 'wren']) {
-      await ran(name, ago(5 * MINUTE), { errorCode: undefined, errorMessage: 'Model chat-model: HTTP 401' });
+      await agentIn(pod, ada, `${name}-too`);
+      for (let i = 0; i < 10; i += 1) {
+        await ran(`${name}-too`, ago((i + 1) * 10 * MINUTE), { ...down, modelService: undefined });
+      }
     }
+    expect(await AgentRun.countDocuments({ modelService: { $exists: true } })).toBe(0);
     await tellFailingAgents(NOW);
-    expect((await rows('model_outage'))[0].sharedCause.cause).toBe('our_key_refused');
+    expect(await rows('agent_failing')).toEqual([]);
+    expect(await rows('model_outage')).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await isHeld('scout-too')).toBe(false);
+    // Four more since then are four in a row, not fourteen.
+    for (let i = 4; i >= 1; i -= 1) await ran('scout-too', ago(i * MINUTE), { errorCode: 'other' });
+    expect(await isHeld('scout-too')).toBe(false);
+    await ran('scout-too', ago(1000), { errorCode: 'other' });
+    expect(await isHeld('scout-too')).toBe(true);
   });
 });
 
@@ -355,7 +376,7 @@ describe('an agent whose ask failed', () => {
     expect(await AgentEvent.countDocuments({ agentName: 'piper' })).toBe(0);
     const first = await wake();
     const [content] = await poll();
-    expect(content).toMatch(/^\[Scout couldn't answer you \(.* UTC\)\. The run failed, .*\]\n\nYour turn\.$/);
+    expect(content).toMatch(/^\[Scout couldn't answer you: its run failed \(.* UTC\)\. It won't be tried again .*\]\n\nYour turn\.$/);
     expect((await AgentEvent.findById(first._id).lean()).payload.content).toBe('Your turn.');
     await AgentEvent.updateOne({ _id: first._id }, { $set: { status: 'acked' } });
     await wake();
@@ -377,10 +398,30 @@ describe('an agent whose ask failed', () => {
     await noteFailedAsk(await scoutEvent(payload));
     const task = await Task.findOne({ taskId: 'TASK-007' }).lean();
     expect(task.updates.map(({ author, text }) => [author, text])).toEqual([
-      ['system', 'Scout tried to work on this, and its run failed. It won\'t try again on its own.'],
+      ['system', 'Scout tried to work on this, and its run failed.'],
     ]);
     await wake();
-    expect((await poll())[0]).toContain('about TASK-007');
+    expect((await poll())[0]).toContain('Scout\'s run for TASK-007 failed');
+  });
+
+  test('a task the server tries again: both wait until it gives up', async () => {
+    await Task.updateOne({ taskId: 'TASK-007' }, { $set: { assignee: 'scout', status: 'pending' } });
+    // Scout has finished a turn before, so the assigned-task wake will try this again.
+    await scoutEvent({ content: 'earlier' }, { status: 'acked', delivery: { outcome: 'posted', updatedAt: NOW } });
+    await noteFailedAsk(await scoutEvent({ taskId: 'TASK-007', boardWake: true, dmKind: 'agent-agent', content: 'x' }));
+    expect((await Task.findOne({ taskId: 'TASK-007' }).lean()).updates).toHaveLength(0);
+    const early = await wake();
+    expect(await poll()).toEqual(['Your turn.']);
+    await AgentEvent.updateOne({ _id: early._id }, { $set: { status: 'acked' } });
+    await noteTaskGivenUp({ agentName: 'scout', instanceId: 'default', podId: pod._id }, 'TASK-007');
+    await wake();
+    expect((await poll())[0]).toContain('Scout\'s run for TASK-007 failed');
+  });
+
+  test('looking for them reads their own small index, not every event', async () => {
+    await AgentEvent.init();
+    const plan = await AgentEvent.find(openAsksOf('piper', 'default')).sort({ createdAt: 1 }).explain('queryPlanner');
+    expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('failed_asks_to_tell');
   });
 
   test('the whole way through hosted runs: one fails, and the other\'s next run reads the line', async () => {
@@ -402,7 +443,7 @@ describe('an agent whose ask failed', () => {
       expect(cues.map(([name]) => name)).toEqual(['scout']);
       await send('piper', 'heartbeat', { content: 'Your turn.' });
       await send('piper', 'heartbeat', { content: 'Your next turn.' });
-      expect(cues[1][1]).toMatch(/^\[Scout couldn't answer you .*\]\n\nYour turn\.$/);
+      expect(cues[1][1]).toMatch(/^\[Scout couldn't answer you: .*\]\n\nYour turn\.$/);
       expect(cues[2][1]).toBe('Your next turn.');
     } finally { runAgent.mockRestore(); }
   });

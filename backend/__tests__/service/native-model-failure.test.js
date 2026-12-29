@@ -177,6 +177,14 @@ describe('F234: a person a stopped turn owes a word, through the real message pi
     expect(requests).toHaveLength(0);
   });
 
+  test('without model settings the run is still on record, so the admins can be told (F853)', async () => {
+    delete process.env.LITELLM_BASE_URL;
+    await runAgent(nativeInstall(), { type: 'heartbeat', payload: {} });
+    expect(await AgentRun.find().lean()).toEqual([
+      expect.objectContaining({ status: 'failed', errorCode: 'site_settings', trigger: 'heartbeat', metered: false, modelService: '' }),
+    ]);
+  });
+
   test('a person whose row has no isBot field is told', async () => {
     await User.collection.updateOne({ _id: owner._id }, { $unset: { isBot: '' } });
     await pastRoomCap();

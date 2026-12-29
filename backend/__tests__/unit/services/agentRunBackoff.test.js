@@ -68,6 +68,12 @@ describe('an agent that keeps failing on its own', () => {
     expect(await mem.waiting(['a'])).toEqual(new Set(['a']));
     mem.advance(fifth + BACKOFF.waitsMs[0] - mem.now());
     expect(await mem.waiting(['a'])).toEqual(new Set());
+    // Its next scheduled run fails too: the second wait, however many messages failed before it.
+    mem.ran({ agent: 'a', ok: false, cause: 'other' });
+    mem.advance(BACKOFF.waitsMs[1] - MINUTE);
+    expect(await mem.waiting(['a'])).toEqual(new Set(['a']));
+    mem.advance(MINUTE);
+    expect(await mem.waiting(['a'])).toEqual(new Set());
   });
 
   test('one that fails and works in turn is never held and nobody is told', async () => {
@@ -140,6 +146,22 @@ describe('a cause only the admins can mend', () => {
     expect(new Set(firsts).size).toBe(agents.length);
     expect(says(mem, 'admins')).toEqual(['failing', 'working']);
     expect(says(mem, 'owner')).toEqual([...Array(4).fill('failing'), ...Array(4).fill('working')]);
+  });
+
+  test('an agent that is sent to try and never runs does not stop the others from trying', async () => {
+    const { mem, live } = setUp();
+    await live(agents, 5 * HOUR, { cause: 'down' });
+    // `a` is due but stopped on the way each time, by a limit of its own.
+    const tries = [];
+    for (let past = 0; past < 8 * HOUR; past += 5 * MINUTE) {
+      mem.advance(5 * MINUTE);
+      const held = await mem.waiting(agents);
+      agents.filter((agent) => agent !== 'a' && !held.has(agent)).forEach((agent) => {
+        tries.push(mem.now());
+        mem.ran({ agent, ok: false, cause: 'down' });
+      });
+    }
+    expect(Math.max(...tries.slice(1).map((at, i) => at - tries[i]))).toBeLessThanOrEqual(HOUR);
   });
 
   test('an agent comes back at a place of its own, inside the hour', () => {

@@ -32,8 +32,6 @@ const createMemoryBackoff = ({ sharedCause, ownerOf }) => {
     failures: async (cause, service, after, before) => runs
       .filter((one) => !one.ok && one.cause === cause && one.service === service && one.at > after && one.at < before),
     lastTry: async (service) => runs.filter((one) => one.service === service).pop()?.at ?? null,
-    // Its run starts at once here, so there is nothing to remember.
-    trying: () => undefined,
   };
   const notices = {
     toldAgents: async () => [...toldAgents.values()],

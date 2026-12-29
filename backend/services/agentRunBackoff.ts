@@ -30,11 +30,18 @@ export const BACKOFF = {
 // Inside the hour we promise, whatever minute the schedule is looked at.
 const PROBE_AFTER_MS = 50 * MINUTE;
 const SPREAD_MS = 45 * MINUTE;
+// An agent sent to try may be stopped on the way (its own daily limit, a wake
+// it just had). With no run by then, another agent goes.
+const TRY_STARTS_MS = 10 * MINUTE;
 /** How far back an agent's last failure may lie for it to be looked at at all. */
 export const LOOK_BACK_MS = 8 * 24 * HOUR;
 
 export interface FailedRun { at: number; cause: string; service: string; scheduled: boolean }
-/** The failed runs since the agent's last good one, oldest first; `count` may exceed the list when old ones are left out. */
+/**
+ * The failed runs since the agent's last good one, oldest first, and how many
+ * there are. A long list may leave runs out, but never one of the first five,
+ * one of the last six scheduled ones or the newest.
+ */
 export interface Streak { count: number; runs: FailedRun[] }
 export interface Outage { cause: string; service: string; since: number; over: number | null }
 export interface FailingAgent { agent: string; cause: string; at: number }
@@ -52,9 +59,10 @@ export interface RunHistory {
   failures(cause: string, service: string, after: number, before: number): Promise<Array<{ agent: string; at: number }>>;
   /** When a run last went through the service, whatever came of it. */
   lastTry(service: string): Promise<number | null>;
-  /** One is on its way: the next look, before its run has started, must not send another. */
-  trying(service: string, now: number): void;
 }
+
+/** When a try was last sent, for each service and each agent: its run isn't in the history until it starts. */
+export interface Picks { services: Map<string, number>; agents: Map<string, number> }
 
 /** The owner of an agent nobody owns: the site's admins stand in for one. */
 export const ADMINS = 'the site\'s admins';
@@ -92,18 +100,11 @@ export const spreadOf = (agent: string): number => {
 /** When the agent's schedule may start it again; 0 while it hasn't failed often enough to wait. */
 export const waitsUntil = (agent: string, streak: Streak, outage: Outage | null): number => {
   if (streak.count < BACKOFF.failures) return 0;
-  const before = streak.count - streak.runs.length;
   // The wait grows with scheduled runs only. A person who keeps writing to an
   // agent that can't answer doesn't push its next scheduled run further away.
-  let row = BACKOFF.failures;
-  let at = 0;
-  streak.runs.forEach((run, i) => {
-    const place = before + i + 1;
-    if (place < BACKOFF.failures || (place > BACKOFF.failures && !run.scheduled)) return;
-    row = place;
-    at = run.at;
-  });
-  const until = at + BACKOFF.waitsMs[Math.min(row - BACKOFF.failures, BACKOFF.waitsMs.length - 1)];
+  const scheduled = streak.runs.slice(BACKOFF.failures).filter((run) => run.scheduled);
+  const from = scheduled[scheduled.length - 1] || streak.runs[BACKOFF.failures - 1];
+  const until = from.at + BACKOFF.waitsMs[Math.min(scheduled.length, BACKOFF.waitsMs.length - 1)];
   // What it waited for is over: back to its schedule, a little apart from the others.
   return outage?.over ? Math.min(until, outage.over + spreadOf(agent)) : until;
 };
@@ -111,12 +112,14 @@ export const waitsUntil = (agent: string, streak: Streak, outage: Outage | null)
 const newest = (streak: Streak): FailedRun | null => streak.runs[streak.runs.length - 1] || null;
 
 export const createRunBackoff = ({
-  history, notices, sharedCause,
+  history, notices, sharedCause, picks = { services: new Map(), agents: new Map() },
 }: {
   history: RunHistory;
   notices: Notices;
   /** Whether the site's admins can mend this cause. Any other cause is never an outage. */
   sharedCause: (cause: string) => boolean;
+  /** Pass the same one each time, so a look remembers what the last one sent. */
+  picks?: Picks;
 }) => {
   /** The outage this moment of this cause belongs to, if three agents made it one. */
   const outageAt = async (cause: string, service: string, at: number): Promise<Outage | null> => {
@@ -151,13 +154,14 @@ export const createRunBackoff = ({
    * otherwise nothing would notice that it's over. A real run and not a check
    * of our own, since a service can answer a check and still refuse every run.
    * The one that hasn't tried for longest goes, so that an agent with trouble
-   * of its own can't be the only one that ever tries.
+   * of its own can't be the only one that ever tries. One that was sent and
+   * didn't run goes after all the others.
    */
   const waiting = async (due: string[], now: number): Promise<Set<string>> => {
     const held = new Set<string>();
     if (!due.length) return held;
     const failed = new Set((await history.failedSince(now - LOOK_BACK_MS, due)).map(({ agent }) => agent));
-    const probes = new Map<string, { agent: string; at: number }>();
+    const probes = new Map<string, { agent: string; at: number; idle: boolean }>();
     for (const agent of due.filter((one) => failed.has(one))) {
       const streak = await history.streak(agent);
       if (streak.count < BACKOFF.failures) continue;
@@ -165,15 +169,21 @@ export const createRunBackoff = ({
       if (now >= waitsUntil(agent, streak, outage)) continue;
       held.add(agent);
       if (!outage || outage.over !== null) continue;
-      const at = newest(streak)?.at ?? 0;
-      const other = probes.get(outage.service);
-      if (other ? at < other.at : now - ((await history.lastTry(outage.service)) ?? 0) >= PROBE_AFTER_MS) {
-        probes.set(outage.service, { agent, at });
-      }
+      const { service } = outage;
+      const failedAt = newest(streak)?.at ?? 0;
+      const sentAt = picks.agents.get(agent) ?? 0;
+      const one = { agent, at: Math.max(failedAt, sentAt), idle: sentAt > failedAt };
+      const other = probes.get(service);
+      const goes = other
+        ? (one.idle === other.idle ? one.at < other.at : other.idle)
+        : now - (picks.services.get(service) ?? 0) >= TRY_STARTS_MS
+          && now - ((await history.lastTry(service)) ?? 0) >= PROBE_AFTER_MS;
+      if (goes) probes.set(service, one);
     }
     probes.forEach(({ agent }, service) => {
       held.delete(agent);
-      history.trying(service, now);
+      picks.agents.set(agent, now);
+      picks.services.set(service, now);
     });
     return held;
   };
