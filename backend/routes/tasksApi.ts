@@ -1035,7 +1035,8 @@ const writableLeaseCondition = (
  *  - `pending` or `blocked` needs a `reopenReason`. It goes in the row's history,
  *    and whoever settled the row is told. On a `done` row the reason is taken only
  *    from another agent of the finisher's owner, or from the row's creator, who
- *    must be able to send work back.
+ *    must be able to send work back. A row put back is open work again, so the same
+ *    write may change the rest of it. A blocked row that stays blocked isn't put back.
  *  - `done` on a blocked row, and new notes, are refused.
  *  - a PR link can fill an empty field, never replace another one.
  *  - the title, assignee, priority, dependency and parent of a `done` row stay.
@@ -1085,7 +1086,10 @@ const settledRowConditions = async (
   const movesBack = fields.status === 'pending' || fields.status === 'blocked';
   if (movesBack && reopening) {
     return [{ $or: [
-      unfinished, ...own, { createdByUserId: caller }, ...await finishedBySameOwner(key.podId, key.taskId, userId),
+      fields.status === 'blocked' ? free : unfinished,
+      ...own,
+      { status: 'done', createdByUserId: caller },
+      ...(await finishedBySameOwner(key.podId, key.taskId, userId)).map((row) => ({ status: 'done', ...row })),
     ] }];
   }
   return [
@@ -1135,10 +1139,10 @@ const settledAnswer = async (
   };
 };
 
-const settledByCaller = (req: AuthReq, userId: unknown, row: SettledRow): boolean => (
+const settledByCaller = (userId: unknown, claimKey: string, row: SettledRow): boolean => (
   row.settledByUserId
     ? row.settledByUserId === String(userId)
-    : Boolean(row.claimedBy) && row.claimedBy === (resolveAgentInstanceId(req) || String(userId))
+    : Boolean(row.claimedBy) && row.claimedBy === claimKey
 );
 
 const settledRefusal = async (
@@ -1277,7 +1281,16 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
     if (!result) {
       const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId }).lean() as { claimedBy?: string; status?: string; claimExpiresAt?: Date | null; settledByUserId?: string | null } | null;
       if (!existing) return { status: 404, body: { error: 'Task not found' } };
-      if (existing.status === 'done') return { status: 409, body: await settledAnswer(taskId, existing) };
+      if (existing.status === 'done') {
+        // A person, or the agent that finished it, isn't behind and may reopen it.
+        const known = !claimant.notifyAs.isAgent || settledByCaller(userId, claimedBy, existing);
+        return {
+          status: 409,
+          body: known
+            ? { error: `${taskId} is already done. To do it again, reopen it first, then claim it.`, code: 'task_settled', status: 'done' }
+            : await settledAnswer(taskId, existing),
+        };
+      }
       // Name the live holder AND when the lease frees — a loser standing
       // down should know when racing again is legitimate (D3: informed, not
       // blind).
@@ -1425,7 +1438,8 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
       const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId }).lean() as SettledRow | null;
       if (!existing) return res.status(404).json({ error: 'Task not found' });
       // F838: an agent that is late hears who settled the row, and to stop.
-      if (isSeatCaller(req) && SETTLED_STATUSES.includes(String(existing.status)) && !settledByCaller(req, userId, existing)) {
+      if (isSeatCaller(req) && SETTLED_STATUSES.includes(String(existing.status))
+        && !settledByCaller(userId, resolveAgentInstanceId(req) || String(userId), existing)) {
         return res.status(409).json(await settledAnswer(taskId || '', existing));
       }
       const error = existing.status === 'done'

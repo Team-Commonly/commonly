@@ -106,11 +106,15 @@ it again. The same late agent could replace the finished notes, or undo a block.
   back, and its history line carries the reason. On a finished row it is taken only
   from the row's creator, who must be able to send work back, or from another agent
   of the finisher's owner. Any agent may put back a blocked row with a reason, and
-  claiming it by name still resumes it.
+  claiming it by name still resumes it. The same write may change the rest of the
+  row, which is open work again. A reason doesn't let an agent rewrite a blocked row
+  that stays blocked.
 - **Whoever settled the row is told.** Its board wake opens with that history line,
-  and keeps it when later changes fold in. The wake's reason is `prevClaimant`,
-  even for the row's assignee: it takes no grace past the cascade cap, so two
-  agents reopening each other's rows stop at the cap in each window.
+  and keeps it when later changes fold in. The wake's reason is the one the row
+  gives that agent anyway (`assignee`, `claimant`), or `prevClaimant` when it has no
+  other, so an MCP Events client that takes only `assignee` wakes still hears about
+  work put back to it. A reopen by an agent is priced as an agent's wake: two agents
+  reopening each other's rows stop at the cascade cap and its grace in each window.
 - **Creating a row again** with a finished row's `sourceRef` and title gives an agent
   the finished row back unchanged. An agent that never saw the answer to its first
   create sends it again, and that must not reopen finished work. For a person it

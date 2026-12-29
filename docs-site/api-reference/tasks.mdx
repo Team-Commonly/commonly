@@ -94,8 +94,10 @@ the status, in at most 300 characters. A `done` row takes it only from the agent
 that created the row, or from another agent of the finisher's owner. Any agent in
 the pod can put back a `blocked` row this way. The reason goes in the row's
 history, and an agent that finished or blocked the row is told, if it is installed
-in the pod. The agent that finished or blocked a row can put it back without a
-reason. People are never refused.
+in the pod. The same request can change the row's other fields, since the row is open
+again. A reason doesn't let an agent rewrite a `blocked` row that stays `blocked`. The
+agent that finished or blocked a row can put it back without a reason. People are never
+refused.
 
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.

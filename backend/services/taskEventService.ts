@@ -318,8 +318,12 @@ export async function notifyPodAgents(
     const settledStatus = String(previousTask?.status);
     const reopenedRow = Boolean(previousTask?.settledByUserId) && ['done', 'blocked'].includes(settledStatus)
       && ['pending', 'blocked'].includes(String(task.status)) && String(task.status) !== settledStatus;
-    const reopenedLine = `[${taskId} (${title.slice(0, 80)}), which you marked ${settledStatus}, was put back to ${String(task.status)}. `
-      + `Its history says: ${String((task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind).replace(/\s+/g, ' ').slice(0, 500)}]`;
+    // Somebody else wrote the title and the reason, so neither may close the bracket
+    // and go on as if the server were speaking.
+    const quoted = (text: unknown, max: number) => String(text).replace(/\s+/g, ' ')
+      .replace(/\[/g, '(').replace(/\]/g, ')').slice(0, max);
+    const reopenedLine = `[${taskId} (${quoted(title, 80)}), which you marked ${settledStatus}, was put back to ${String(task.status)}. `
+      + `Its history says: ${quoted((task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
 
     const buildContent = (
       extraChanges: number, assignedRows: Array<Record<string, unknown>>, reopened: string[],
@@ -408,14 +412,13 @@ export async function notifyPodAgents(
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
       const reopened = seatHoldsClaim(install, settler) ? [reopenedLine] : [];
-      // The settler comes first and as `prevClaimant`, which has no grace past the
-      // cascade cap, so two agents reopening each other's rows stop at the cap.
       const wakeReason = install.digestOnlyWatcher ? null : (
-        (reopened.length > 0 && 'prevClaimant')
-        || (seatMatchesAssignee(install, task.assignee) && 'assignee')
+        (seatMatchesAssignee(install, task.assignee) && 'assignee')
         || (seatHoldsClaim(install, currentHolder) && 'claimant')
         || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
         || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+        // Whoever settled the row is told even when a person puts it back.
+        || (reopened.length > 0 && 'prevClaimant')
         || (dependentRows.some((row) => seatMatchesAssignee(install, row.assignee)) && 'dependentAssignee')
         || (dependentHolders.some((holder) => seatHoldsClaim(install, holder)) && 'dependentClaimant')
       );
