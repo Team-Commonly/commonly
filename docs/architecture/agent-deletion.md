@@ -131,8 +131,8 @@ again finishes the rest.
   installs on record and none standing (`AgentInstallation.endedEverywhere`).
   Deleting a pod deletes its install rows, so an agent whose only rows went with
   their pods has nothing on record, and a mention can still add it.
-- A DM with another agent that ends later doesn't start its memory again
-  (`systemExchangeTriggers`).
+- A DM with another agent that ends later, or a task on a DM's board that is
+  finished later, doesn't start its memory again (`systemExchangeTriggers`).
 - A hosted turn that was already running can't write its memory again once the
   agent is installed nowhere: the memory tool refuses. A write it was allowed
   just before the last install ended can still be on its way. Clearing looks

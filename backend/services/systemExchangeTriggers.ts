@@ -376,7 +376,7 @@ export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promis
     // which tells apart agents sharing an agentName such as 'openclaw'. A name
     // two agents share picks neither.
     const agent = await resolveAssigneeAgent(String(podId), assignee);
-    if (!agent) return;
+    if (!agent || await isGone(agent)) return;
     const { podType, podName } = await resolveAgentMembers(String(podId));
     const assigneeLower = agent.agentName.toLowerCase();
     const { instanceId } = agent;

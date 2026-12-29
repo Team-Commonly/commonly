@@ -47,7 +47,9 @@ const AgentEventService = require('../../services/agentEventService');
 const { appendLongTermMemory } = require('../../services/agentMemoryService');
 const { autoJoinAgentToPod } = require('../../services/agentMentionService');
 const roomGrantService = require('../../services/roomGrantService');
-const { recordAgentDmConclusion, recordAgentDmLoopTrip } = require('../../services/systemExchangeTriggers');
+const {
+  recordAgentDmConclusion, recordAgentDmLoopTrip, recordTaskCompleted,
+} = require('../../services/systemExchangeTriggers');
 const tokens = require('../../routes/registry/tokens');
 const { hash } = require('../../utils/secret');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
@@ -1088,6 +1090,22 @@ describe('an owner deletes their agent (F818)', () => {
     await install(pixel, between, ana, { config: { autoJoinSource: 'agent-dm-create' } });
     expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
     await happens(String(between._id));
+    expect(await memoryOf(seat)).toBeNull();
+    expect((await memoryOf(pixel)).sections.system_exchanges.entries).toHaveLength(1);
+  });
+
+  test('a task on a DM\'s board that is finished later writes it no new memory', async () => {
+    const { ana, seat } = await scene();
+    const pixel = await agent(ana, { name: 'pixel' });
+    const between = await dmPod(pixel.bot, seat.bot, 'agent-dm');
+    await install(seat, between, ana, { config: { autoJoinSource: 'agent-dm-create' } });
+    await install(pixel, between, ana, { config: { autoJoinSource: 'agent-dm-create' } });
+    expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
+    const finish = (assignee) => recordTaskCompleted({
+      podId: String(between._id), assignee, taskTitle: 'Ship it', prUrlOrStatus: 'done',
+    });
+    await finish('scout');
+    await finish('pixel');
     expect(await memoryOf(seat)).toBeNull();
     expect((await memoryOf(pixel)).sections.system_exchanges.entries).toHaveLength(1);
   });
