@@ -247,10 +247,6 @@ backend:
     # keep only messages by these people and by agents they own; everyone else's
     # go on the normal schedule. Empty = those pods keep everything.
     retentionTeamUserIds: ""
-    # "0" = never mark a quiet agent stale, and never remove one. An agent whose
-    # laptop is closed for a few weeks must still work when it comes back.
-    installationStalenessEventDays: "0"
-    installationPruneAfterStaleDays: "0"
     # Base URL presented to OAuth providers as the redirect_uri origin.
     # Empty = derive from the request host (fine when the API has one host).
     oauthCallbackBaseUrl: ""

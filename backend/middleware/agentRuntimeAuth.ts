@@ -19,6 +19,7 @@ import {
 import { podsWithOutsiderWritableGrants } from '../services/nativeOutsiderGrantPolicy';
 import { podWriteSurvivesNarrowing } from '../services/outsiderGrantNarrowingRule';
 import { installationIdentityFilter } from '../services/agentInstallationIdentity';
+import { reviveInstallations } from '../services/quietInstallationService';
 import { cloudRuntimeMayRun, CLOUD_RUN_REFUSED_REASON } from '../services/cloudRuntimeOwnership';
 import { classifyRuntimeOutsiderGrantRoute } from '../services/runtimeOutsiderGrantRoutes';
 
@@ -162,14 +163,20 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
       }
     }
 
-    const markCredentialUsed = async () => {
-      if (!credential) return;
+    // False when the key ended while this call was checked: the pods read since
+    // may be ones it never reached (a quiet agent's, woken by its owner's key).
+    const markCredentialUsed = async (): Promise<boolean> => {
+      if (!credential) return true;
       try {
         // Rejected narrowed calls are not successful token use. Settings reads
         // this ledger row after an allowed call, including its first use.
-        await AgentCredential.updateOne({ _id: credential._id }, { $set: { lastUsedAt: new Date() } });
+        const marked = await AgentCredential.updateOne(
+          { _id: credential._id, status: 'active' }, { $set: { lastUsedAt: new Date() } },
+        );
+        return marked?.matchedCount !== 0;
       } catch (err) {
         console.warn('Failed to update credential usage:', (err as Error).message);
+        return true;
       }
     };
 
@@ -201,10 +208,18 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
 
       const { agentName, instanceId } = resolveTokenAgentIdentity(agentUser);
 
-      const installations = await AgentInstallation.find({
+      const findInstallations = () => AgentInstallation.find({
         ...installationIdentityFilter(agentName, instanceId),
-        status: 'active',
+        status: { $in: ['active', 'stale'] },
       }).lean();
+      let found = await findInstallations();
+      // Rows an older server marked stale for being quiet wake with the key.
+      // Read again whatever this call woke: another call may have woken them first.
+      if (found.some((row) => row.status === 'stale')) {
+        await reviveInstallations(agentName, instanceId, credential?.ownerUserId);
+        found = await findInstallations();
+      }
+      const installations = found.filter((row) => row.status !== 'stale');
       // Old uninstall paths left User-row tokens behind. Even before a data
       // cleanup, a token with no active installation must not authenticate.
       if (installations.length === 0) {
@@ -231,8 +246,8 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
         return res.status(403).json({ code: CLOUD_RUN_REFUSED_REASON, message: 'This agent is not running.' });
       }
 
+      if (!await markCredentialUsed()) return refuse(req, res, 'token_revoked', 'Token revoked', tokenHash);
       touchLastActive(String(agentUser._id));
-      await markCredentialUsed();
 
       try {
         await User.updateOne(
@@ -256,10 +271,16 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
       return next();
     }
 
-    const installation = await AgentInstallation.findOne({
+    let installation = await AgentInstallation.findOne({
       'runtimeTokens.tokenHash': tokenHash,
-      status: 'active',
+      status: { $in: ['active', 'stale'] },
     });
+    if (installation?.status === 'stale') {
+      await reviveInstallations(
+        installation.agentName, installation.instanceId || 'default', credential?.ownerUserId,
+      );
+      installation = await AgentInstallation.findOne({ 'runtimeTokens.tokenHash': tokenHash, status: 'active' });
+    }
 
     if (!installation) {
       return refuse(req, res, 'invalid_token', 'Invalid agent token', tokenHash);
@@ -347,8 +368,8 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
       return res.status(403).json({ code: CLOUD_RUN_REFUSED_REASON, message: 'This agent is not running.' });
     }
 
+    if (!await markCredentialUsed()) return refuse(req, res, 'token_revoked', 'Token revoked', tokenHash);
     if (legacyBotUser) touchLastActive(String(legacyBotUser._id));
-    await markCredentialUsed();
 
     try {
       await AgentInstallation.updateOne(

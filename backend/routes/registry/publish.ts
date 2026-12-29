@@ -10,6 +10,7 @@ const { cloudflareIpRateLimitKeyGenerator } = require('../../middleware/ipRateLi
 const { AgentRegistry } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { mirrorRegistryRow, refreshBridgeRow } = require('../../services/installable/registryReconciler');
+const { agentHeldRefusal, agentNameHeldByAnother, agentNameOwnedByAnother } = require('../../services/agentHolder');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { getUserId, isGlobalAdminUser, resolveUsername } = require('./helpers');
 const { logOutboundFailure } = require('../../utils/safeErrorLog');
@@ -77,6 +78,11 @@ publishRouter.post('/publish', auth, async (req: any, res: any) => {
         return res.status(403).json({ error: 'Not authorized to update this agent' });
       }
       if (refused) return res.status(409).json(refused);
+      // A self-serve entry is one person's agent. Once it was handed over, its
+      // name is no longer the first person's to publish.
+      if (agent.ephemeral && await agentNameOwnedByAnother(manifest.name, userId) && !(await isGlobalAdminUser(userId))) {
+        return res.status(409).json(await agentHeldRefusal(manifest.name.toLowerCase(), resolveUsername(req)));
+      }
 
       agent.versions = Array.isArray(agent.versions)
         ? [
@@ -94,6 +100,11 @@ publishRouter.post('/publish', auth, async (req: any, res: any) => {
       await agent.save();
     } else {
       if (refused) return res.status(409).json(refused);
+      // A publisher is on record as the agent's owner, so the name of an agent
+      // somebody else already runs isn't theirs to publish.
+      if (await agentNameHeldByAnother(manifest.name, userId) && !(await isGlobalAdminUser(userId))) {
+        return res.status(409).json(await agentHeldRefusal(manifest.name.toLowerCase(), resolveUsername(req)));
+      }
       agent = await AgentRegistry.create({
         agentName: manifest.name.toLowerCase(),
         displayName,

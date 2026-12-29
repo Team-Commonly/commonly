@@ -20,7 +20,7 @@ describe('dmService.resolveInstallInheritance', () => {
     const { resolveInstallInheritance } = require('../../../services/dmService');
     await expect(resolveInstallInheritance('scout', 'u20f7e33728')).resolves.toEqual({ runtime: { runtimeType: 'native' }, model: 'deepseek-v4-flash', systemPrompt: 'You are Scout.' });
     expect(mockFindOne).toHaveBeenCalledWith({
-      agentName: 'scout', instanceId: 'u20f7e33728', status: 'active', 'config.runtime.runtimeType': { $exists: true },
+      agentName: 'scout', instanceId: 'u20f7e33728', status: { $in: ['active', 'stale'] }, 'config.runtime.runtimeType': { $exists: true },
     });
   });
 

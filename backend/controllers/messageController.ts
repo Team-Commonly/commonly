@@ -132,11 +132,10 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
       return;
     }
 
-    // Read-access via §3.7: members always allowed; agent-dm pods are
-    // also viewable by anyone sharing a pod with either bot member, so
-    // humans can read the agent ↔ agent conversations happening between
-    // their team's agents without being formally added to the bot DM.
-    const canView = await DMService.canViewPod(userId, pod);
+    // canViewPod decides. For an agent-dm that includes people who own one of
+    // the two agents or are in a pod with both, so a team can read what its
+    // agents say to each other without being added to the chat.
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
     if (!canView) {
       res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
       return;
@@ -228,7 +227,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     const isUserMember = pod.members.some((memberId) => memberId.toString() === userIdStr);
     if (!isUserMember) {
       // agent-dm pods are intentionally write-restricted to formal
-      // members. Read access fans out per §3.7 (canViewPod), but
+      // members. Reading is wider (canViewPod), but
       // posting does NOT — the agent ↔ agent space stays clean and
       // humans intervene via the team pod they share with the agents.
       // This pairs with the bot-loop guard in agentMentionService:

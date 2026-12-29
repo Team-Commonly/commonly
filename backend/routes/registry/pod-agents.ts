@@ -130,8 +130,9 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         if (uninstalledRow) {
           const installedName = await installedHere();
           if (installedName) return installedUnderOtherName(installedName);
-          await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
-          if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
+          const stays = Boolean(uninstalledRow.retiredWithAgentAt);
+          await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: stays ? undefined : podId });
+          if (!stays) await takeAgentOutOfPod(name, instanceId, podId);
           return res.json({ success: true, alreadyUninstalled: true });
         }
         return res.status(404).json({ error: 'Agent not installed in this pod' });
@@ -178,7 +179,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         { $unset: { retiredWithAgentAt: 1 } }).collation(IDENTITY_COLLATION);
       if (agentUser) {
         // Older uninstall paths could leave a bearer on an orphaned User row.
-        await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+        await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: podId });
         try {
           await AgentIdentityService.removeAgentFromPod(username, podId);
         } catch (identityError: unknown) {
@@ -198,7 +199,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     await AgentInstallation.uninstall(name, podId, instanceId);
     await retireHostedRoomRows(name, instanceId, installation.installedBy);
     await retireDmRowsWithAgent(name, instanceId, podId);
-    await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+    await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: podId });
     // The profile and membership, fenced so a reinstall that lands meanwhile
     // keeps both (F725).
     await takeAgentOutOfPod(name, instanceId, podId);
@@ -238,11 +239,10 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
     }
 
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    // §3.7 read-access: members + creator allowed; for agent-dm, anyone
-    // sharing a pod with either bot member is also allowed.
+    // Whoever canViewPod admits, and the pod's creator.
     // eslint-disable-next-line global-require
     const DMService = require('../../services/dmService');
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
 
     if (!canView && !isCreator) {
       return res.status(403).json({ error: 'Access denied' });
@@ -629,12 +629,10 @@ podAgentsRouter.get('/pods/:podId/agents/:name', auth, async (req: any, res: any
       return res.status(404).json({ error: 'Pod not found' });
     }
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    const membership = pod.members?.find((m: any) => {
-      if (!m) return false;
-      const memberId = m.userId?.toString?.() || m.toString?.();
-      return memberId && memberId === userId.toString();
-    });
-    if (!membership && !isCreator && !(await adminMayActOnPod(pod, userId))) {
+    // The same rule as the list above.
+    // eslint-disable-next-line global-require
+    const DMService = require('../../services/dmService');
+    if (!isCreator && !(await DMService.canViewPod(userId, pod, { opening: true }))) {
       return res.status(403).json({ error: 'Access denied' });
     }
     if (!installation || installation.status === 'uninstalled') {

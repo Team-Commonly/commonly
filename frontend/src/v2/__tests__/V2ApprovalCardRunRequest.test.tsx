@@ -168,8 +168,12 @@ describe('a held run request', () => {
 
   const ENDED = 'This request has ended without an answer. Ben can ask again.';
   const ENDED_ZH = '此请求没有得到答复，现已结束。Ben 可以重新提出。';
+  // The server's copy of the request went when it ended, so the answer has no `request`.
   const lateAnswer = {
-    response: { status: 409, data: { error: 'Already expired', approval: { ...base, status: 'expired' } } },
+    response: {
+      status: 409,
+      data: { error: 'Already expired', approval: { ...base, status: 'expired', params: { ...base.params, request: undefined } } },
+    },
   };
 
   test('a request that ended with its card says so, in both languages, and never as a decline', async () => {
@@ -197,6 +201,7 @@ describe('a held run request', () => {
     renderCard(base);
     answer();
     expect(await screen.findByText(ENDED)).toBeInTheDocument();
+    expect(screen.getByTestId('approval-request')).toHaveTextContent(REQUEST);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByText(en.approvalCard.errors.failed)).not.toBeInTheDocument();

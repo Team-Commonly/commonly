@@ -32,8 +32,14 @@ export const ownKeyCapability = (runtime: any, environment: any) => {
 };
 const metadata = (row: any) => ({ set: Boolean(row?.secretRef), setAt: row?.setAt || null,
   setBy: row?.setBy ? String(row.setBy) : null, lastUsedAt: row?.lastUsedAt || null });
-const context = async (ownerUserId: string, agentName: string, instanceId: string) => {
-  if (!(await ownsRuntimeIdentity(ownerUserId, agentName, instanceId)).owned) return null;
+/**
+ * `running`: asked by the machine that already runs the agent. It may have had
+ * another person before (`held_before`), which gives nobody a new key and stops
+ * no turn of the one person who has it now. What it gets back is their own.
+ */
+const context = async (ownerUserId: string, agentName: string, instanceId: string, running = false) => {
+  const ownership = await ownsRuntimeIdentity(ownerUserId, agentName, instanceId);
+  if (ownership.owned === false && !(running && ownership.failure === 'held_before')) return null;
   const bot = await User.findOne({ isBot: true, 'botMetadata.agentName': agentName,
     'botMetadata.instanceId': instanceId }).select('botMetadata.machineId').lean();
   if (!bot?.botMetadata?.machineId
@@ -88,7 +94,7 @@ export const machineRunnerContext = async (req: Request) => {
   const agentName = req.body?.agentName;
   const instanceId = req.body?.instanceId || 'default';
   if (!machine || typeof agentName !== 'string' || typeof instanceId !== 'string') return null;
-  const target = await context(machine.ownerUserId, agentName, instanceId);
+  const target = await context(machine.ownerUserId, agentName, instanceId, true);
   return target?.bot.botMetadata?.machineId === machine.machineId ? target : null;
 };
 

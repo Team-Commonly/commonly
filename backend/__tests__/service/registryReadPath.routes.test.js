@@ -265,7 +265,9 @@ describe('agent-catalog routes under INSTALLABLE_READ_PATH', () => {
       setMode('on');
       await User.create({
         username: 'codex-aria', email: 'codex-aria@bot.local', password: 'bot-no-login', isBot: true,
-        botMetadata: { agentName: 'codex', instanceId: 'aria', displayName: 'Aria' },
+        botMetadata: {
+          agentName: 'codex', instanceId: 'aria', displayName: 'Aria', ownerUserId: String(user._id),
+        },
       });
       const res = await install({ instanceId: 'aria' });
       expect(res.status).toBe(200);

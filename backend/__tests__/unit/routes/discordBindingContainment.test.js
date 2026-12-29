@@ -180,6 +180,16 @@ describe('Discord binding containment (TASK-123 a)', () => {
     axios.post.mockResolvedValue({ data: { id: 'wh-1', token: 'wh-token', name: 'Guild' } });
   });
 
+  it('mounts the read limiter before auth on the binding route', () => {
+    const route = discordRoutes.stack.find((layer) => layer.route
+      && layer.route.path === '/binding/:podId'
+      && layer.route.methods.get);
+    const handles = route.route.stack.map((layer) => layer.handle);
+
+    expect(handles[0]).toBe(integrationRateLimit.listIntegrationsRateLimit);
+    expect(handles[1]).toBe(authMiddleware);
+  });
+
   describe('GET /api/discord/channels/:guildId', () => {
     it('mounts the channel-list limiter before auth', () => {
       // The handler does two database reads before it can answer. Mounted
@@ -322,6 +332,40 @@ describe('Discord binding containment (TASK-123 a)', () => {
       const proof = mintDiscordInstallProof({ podId: '6a00000000000000000000a1', guildId: GUILD, userId: MEMBER });
       expect(require('jsonwebtoken').decode(proof)).not.toHaveProperty('id');
       expect(require('jsonwebtoken').decode(proof)).not.toHaveProperty('user');
+    });
+  });
+
+  describe('POST /api/discord/register-commands/:integrationId as an administrator', () => {
+    const DiscordService = require('../../../services/discordService');
+    const auditService = require('../../../services/auditService');
+    const register = async (pod) => {
+      Integration.findById.mockResolvedValue(discordRow({ createdBy: { toString: () => OUTSIDER } }));
+      User.findById.mockResolvedValue({ _id: MEMBER, role: 'admin' });
+      Pod.findById.mockResolvedValue({ _id: '6a00000000000000000000a1', createdBy: OUTSIDER, ...pod });
+      return request(app)
+        .post('/api/discord/register-commands/6a8f6de1a1dccf2e02f31459')
+        .set('Authorization', 'Bearer user-token');
+    };
+    let logged;
+    beforeEach(() => { logged = jest.spyOn(auditService, 'logAdminPodAccess').mockResolvedValue(undefined); });
+    afterEach(() => logged.mockRestore());
+
+    it('is refused on a personal pod they are not in, before Discord is asked', async () => {
+      expect((await register({ type: 'agent-room', members: [OUTSIDER] })).status).toBe(403);
+      expect(DiscordService).not.toHaveBeenCalled();
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    it('works on a personal pod they are in, with nothing to log', async () => {
+      expect((await register({ type: 'agent-room', members: [OUTSIDER, MEMBER] })).status).toBe(200);
+      expect(DiscordService).toHaveBeenCalledTimes(1);
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    it('works on a private team pod they are not in, and is logged', async () => {
+      expect((await register({ type: 'team', members: [OUTSIDER] })).status).toBe(200);
+      expect(DiscordService).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledWith(MEMBER, expect.objectContaining({ type: 'team' }));
     });
   });
 

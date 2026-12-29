@@ -10,6 +10,14 @@ const auth = require('../middleware/auth');
 const adminAuth = require('../middleware/adminAuth');
 // eslint-disable-next-line global-require
 const { platformIpRateLimit } = require('../middleware/platformRateLimit');
+// eslint-disable-next-line global-require
+const Pod = require('../models/Pod');
+// eslint-disable-next-line global-require
+const DMService = require('../services/dmService');
+// eslint-disable-next-line global-require
+const { isPersonalPodType } = require('../services/podTypePolicyService');
+// eslint-disable-next-line global-require
+const { isFeedOnlySummary } = require('../services/summaryScope');
 
 interface AuthReq {
   user?: { id: string };
@@ -22,8 +30,8 @@ interface Res {
 
 const router: ReturnType<typeof express.Router> = express.Router();
 
-// Instance-wide analytics over every pod's summaries: an instance
-// administrator's view, so the whole router is admin-only. The limiter runs
+// Analytics over summaries: an instance administrator's view, so the whole
+// router is admin-only. The limiter runs
 // first because adminAuth reads the caller's User row on every request.
 const analyticsAdminLimit = platformIpRateLimit({
   windowMs: 15 * 60 * 1000,
@@ -32,6 +40,27 @@ const analyticsAdminLimit = platformIpRateLimit({
 });
 router.use(analyticsAdminLimit, auth, adminAuth);
 
+// A summary's words come from what was said in its pod. The instance-wide
+// figures cover public pods, the admin's own and the feed. A private pod is
+// read one at a time, by ?podId=, which is logged.
+type SummaryRow = { podId?: unknown; type?: string; metadata?: { userId?: string; source?: string } };
+const readableSummaries = async (query: Record<string, unknown>, adminId: string | undefined) => {
+  const summaries = await Summary.find(query).lean() as SummaryRow[];
+  const podIds = [...new Set(summaries.filter((row) => row.podId).map((row) => String(row.podId)))];
+  const pods = podIds.length
+    ? await Pod.find({ _id: { $in: podIds } }).select('_id type publicRead members').lean() as Array<{
+      _id: unknown; type?: string; publicRead?: boolean; members?: unknown[];
+    }>
+    : [];
+  const readable = new Set(pods
+    .filter((pod) => (pod.members || []).some((member) => String(member) === String(adminId))
+      || (pod.publicRead === true && !isPersonalPodType(pod.type)))
+    .map((pod) => String(pod._id)));
+  return summaries.filter((row) => (row.podId
+    ? readable.has(String(row.podId))
+    : row.type === 'daily-digest' || isFeedOnlySummary(row))) as Array<Record<string, unknown>>;
+};
+
 router.get('/keywords', async (req: AuthReq, res: Res) => {
   try {
     const { timeRange = '24h', podId, maxKeywords = '20' } = req.query || {};
@@ -39,8 +68,17 @@ router.get('/keywords', async (req: AuthReq, res: Res) => {
     const hours = timeRange === '7d' ? 168 : timeRange === '3d' ? 72 : 24;
     const startTime = new Date(Date.now() - hours * 60 * 60 * 1000);
     const query: Record<string, unknown> = { createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] };
-    if (podId) query.podId = podId;
-    const summaries = await Summary.find(query).lean() as Array<Record<string, unknown>>;
+    let summaries: Array<Record<string, unknown>>;
+    if (podId) {
+      if (!/^[a-f\d]{24}$/i.test(String(podId))) return res.status(400).json({ error: 'Invalid pod ID' });
+      const pod = await Pod.findById(String(podId)).select('_id type publicRead members').lean();
+      if (!pod || !await DMService.canViewPod(userId, pod, { opening: true })) {
+        return res.status(404).json({ error: 'Pod not found' });
+      }
+      summaries = await Summary.find({ ...query, podId: String(podId) }).lean();
+    } else {
+      summaries = await readableSummaries(query, userId);
+    }
     if (!summaries.length) return res.json({ keywords: [], message: 'No data available for the specified time range' });
     let keywords: Array<Record<string, unknown>> = [];
     summaries.forEach((summary) => {
@@ -69,7 +107,7 @@ router.get('/topics', async (req: AuthReq, res: Res) => {
     const userId = req.user?.id;
     const hours = timeRange === '7d' ? 168 : timeRange === '3d' ? 72 : 24;
     const startTime = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const summaries = await Summary.find({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean();
+    const summaries = await readableSummaries({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId);
     if (!summaries.length) return res.json({ topics: [], message: 'No data available for the specified time range' });
     const keywords = KeywordExtractionService.extractKeywords(summaries, { maxKeywords: 30 });
     if (clustered === 'true') {
@@ -90,7 +128,7 @@ router.get('/activity', async (req: AuthReq, res: Res) => {
     const userId = req.user?.id;
     const hours = timeRange === '30d' ? 720 : timeRange === '7d' ? 168 : 24;
     const startTime = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const summaries = await Summary.find({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean();
+    const summaries = await readableSummaries({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId);
     if (!summaries.length) return res.json({ activity: [], message: 'No activity data available' });
     const patterns = KeywordExtractionService.analyzeActivityPatterns(summaries) as { hourlyPattern: unknown; dailyPattern: unknown; sentimentTimeline: unknown };
     const activityData = type === 'daily' ? patterns.dailyPattern : type === 'sentiment' ? patterns.sentimentTimeline : patterns.hourlyPattern;
@@ -107,7 +145,7 @@ router.get('/users', async (req: AuthReq, res: Res) => {
     const userId = req.user?.id;
     const hours = timeRange === '30d' ? 720 : timeRange === '7d' ? 168 : 24;
     const startTime = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const summaries = await Summary.find({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean();
+    const summaries = await readableSummaries({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId);
     if (!summaries.length) return res.json({ users: [], relationships: [], message: 'No user data available' });
     const { userActivity, relationships } = KeywordExtractionService.extractUserRelationships(summaries) as { userActivity: unknown[]; relationships: unknown[] };
     return res.json({ users: userActivity, relationships, timeRange, totalUsers: userActivity.length, totalRelationships: relationships.length, generatedAt: new Date().toISOString() });
@@ -126,8 +164,8 @@ router.get('/trending', async (req: AuthReq, res: Res) => {
     const currentStart = new Date(Date.now() - currentHours * 60 * 60 * 1000);
     const previousStart = new Date(Date.now() - previousHours * 60 * 60 * 1000);
     const [currentSummaries, previousSummaries] = await Promise.all([
-      Summary.find({ createdAt: { $gte: currentStart }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean(),
-      Summary.find({ createdAt: { $gte: previousStart, $lt: currentStart }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean(),
+      readableSummaries({ createdAt: { $gte: currentStart }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId),
+      readableSummaries({ createdAt: { $gte: previousStart, $lt: currentStart }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId),
     ]);
     if (!currentSummaries.length) return res.json({ trending: [], message: 'No current data available for trending analysis' });
     const currentKeywords = KeywordExtractionService.extractKeywords(currentSummaries);
@@ -146,7 +184,7 @@ router.get('/summary', async (req: AuthReq, res: Res) => {
     const userId = req.user?.id;
     const hours = timeRange === '7d' ? 168 : timeRange === '3d' ? 72 : 24;
     const startTime = new Date(Date.now() - hours * 60 * 60 * 1000);
-    const summaries = await Summary.find({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }).lean() as Array<Record<string, unknown>>;
+    const summaries = await readableSummaries({ createdAt: { $gte: startTime }, $or: [{ type: 'daily-digest', 'metadata.userId': userId }, { type: { $in: ['posts', 'chats'] } }] }, userId);
     if (!summaries.length) return res.json({ summary: { totalSummaries: 0, totalActivity: 0 }, message: 'No data available for analytics summary' });
     const totalActivity = summaries.reduce((sum, s) => sum + (((s.metadata as Record<string, unknown>)?.totalItems as number) || 0), 0);
     const uniqueUsers = new Set<string>();

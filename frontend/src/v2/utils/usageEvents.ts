@@ -1,5 +1,6 @@
 import { matchPath } from 'react-router-dom';
 import getApiBaseUrl from '../../utils/apiBaseUrl';
+import { inEurope } from './inEurope';
 
 // First-party usage events. Fixed names, route templates and enum
 // props only: never typed text, a message, a token, or a path with an id in
@@ -43,7 +44,8 @@ export const screenPodId = (pathname: string): string | undefined => {
   return podId && /^[a-f0-9]{24}$/i.test(podId) ? podId : undefined;
 };
 
-const browserSignal = (): boolean => {
+// signup-source.js repeats this check; change both together.
+export const browserSignal = (): boolean => {
   if (typeof navigator === 'undefined') return true;
   const nav = navigator as Navigator & { globalPrivacyControl?: boolean };
   return nav.doNotTrack === '1' || Boolean(nav.globalPrivacyControl)
@@ -133,12 +135,12 @@ export const trackUsageOnce = (key: string, name: UsageEventName, options?: Para
 // Logged-out counts on app pages (/register, /login, /invite/:token). The
 // prerendered pages send their own (scripts/generate-seo-pages.mjs). No
 // cookie, no stored key, no identifier; only a page template and a campaign
-// code the server maps to its own list.
+// code the server maps to its own list. In Europe the count carries no code.
 export const trackPublic = (name: PublicEventName, value?: string): void => {
   if (typeof fetch !== 'function' || browserSignal() || readToken() || typeof window === 'undefined') return;
   const page = screenTemplate(window.location.pathname);
   let ref = '';
-  try { ref = new URLSearchParams(window.location.search).get('ref') || ''; } catch { ref = ''; }
+  try { ref = inEurope() ? '' : new URLSearchParams(window.location.search).get('ref') || ''; } catch { ref = ''; }
   void fetch(`${getApiBaseUrl()}/api/stats/public-hit`, {
     method: 'POST',
     keepalive: true,

@@ -28,6 +28,7 @@ type InstallRow = {
   agentName?: unknown; instanceId?: unknown; displayName?: unknown;
   installedBy?: unknown; config?: unknown; scopes?: unknown; githubIssueWrite?: unknown;
 };
+type HeldCopy = { type: string; payload: Record<string, unknown> };
 type SenderRow = { isBot?: boolean; botMetadata?: unknown } | null;
 type HeldEvent = {
   agentName: string; instanceId: string; podId: string; type: string; payload: Record<string, unknown>;
@@ -124,6 +125,28 @@ const postOf = (payload: Record<string, unknown>): string => (
   String((payload.thread as { postContent?: unknown } | null | undefined)?.postContent || '')
 );
 
+const KEPT_PARAMS = ['requesterUserId', 'requesterName', 'podName', 'reach'];
+
+/**
+ * What a held request's row keeps once it is over: who asked, where, and which
+ * message or comment it was. The words themselves (the request, the held event, the owner's
+ * narrower version) go. Named by what stays, so a new field holding someone's
+ * words goes too unless it is added here.
+ */
+export const withoutHeldWords = (
+  row: { params?: Record<string, unknown>; heldEvent?: HeldCopy },
+): { params: Record<string, unknown>; heldEvent?: HeldCopy } => {
+  const params = Object.fromEntries(Object.entries(row.params || {}).filter(([key]) => KEPT_PARAMS.includes(key)));
+  const { messageId = null, threadRootId = null, thread } = row.heldEvent?.payload || {};
+  // A request made in a comment has no message id: its post and comment say which it was.
+  const { postId, commentId } = (thread || {}) as { postId?: unknown; commentId?: unknown };
+  const payload = { messageId, threadRootId, ...(postId ? { thread: { postId, commentId } } : {}) };
+  return {
+    params,
+    ...(row.heldEvent ? { heldEvent: { type: row.heldEvent.type, payload } } : {}),
+  };
+};
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -149,7 +172,7 @@ export const holdRunRequest = async ({
   const pod = await Pod.findById(event.podId).select('name type members').lean() as
     { name?: string; type?: string; members?: unknown[] } | null;
   // An owner who can't read this pod would never see the card, so the request
-  // would wait on nobody. Global admins can read any pod (DMService.canViewPod).
+  // would wait on nobody. That holds for an admin owner of someone else's chat too.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
   if (!(await DMService.canViewPod(ownerUserId, pod))) return false;
@@ -198,7 +221,8 @@ export const holdRunRequest = async ({
     console.warn('[run-request] card post failed:', (error as Error).message);
   }
   if (!posted?.success || !posted?.message) {
-    row.status = 'moot';
+    // Nobody can answer it and it won't run, so its copy goes in the same write.
+    Object.assign(row, withoutHeldWords(row), { status: 'moot' });
     await row.save();
     return false;
   }
@@ -243,7 +267,12 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
   }
 };
 
-/** The approve executor: deliver the held wake, with the owner's rewrite in place of the asker's words when narrowed. */
+/**
+ * The approve executor: deliver the held wake, with the owner's rewrite in place
+ * of the asker's words when narrowed. Once this returns, the words to act on are in
+ * the event queue, on their own event or on the waiting one they joined, and every
+ * retry reads them from there, so the row's copy isn't needed again.
+ */
 export const releaseRunRequest = async (
   row: {
     _id: unknown; agentName: string; instanceId?: string; podId: unknown;
@@ -352,7 +381,7 @@ export const noteRunRequestEnded = async (
 
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused,
+  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

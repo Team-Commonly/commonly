@@ -240,6 +240,15 @@ describe('CAP spec conformance (docs/openapi/cap-kernel.yaml)', () => {
     expect(spec.info.description).toMatch(/stable within v1/i);
   });
 
+  it('documents the skillMode a context read uses when it names none', () => {
+    // eslint-disable-next-line global-require
+    const { DEFAULT_SKILL_MODE, SKILL_MODES } = require('../../../services/podContextService');
+    const param = spec.paths[`${MOUNT}/pods/{podId}/context`].get.parameters.find((p) => p.name === 'skillMode');
+    expect(param.schema.default).toBe(DEFAULT_SKILL_MODE);
+    expect(param.schema.enum).toEqual(SKILL_MODES);
+    expect(DEFAULT_SKILL_MODE).toBe('none');
+  });
+
   it('describes the token as an opaque cm_agent_ token, not a JWT', () => {
     const scheme = spec.components.securitySchemes.agentRuntimeToken;
     expect(scheme).toMatchObject({ type: 'http', scheme: 'bearer' });

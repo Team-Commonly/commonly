@@ -2,6 +2,7 @@
 const User = require('../models/User');
 const AgentIdentityService = require('./agentIdentityService');
 const AgentMemory = require('../models/AgentMemory');
+const { hadAnotherPerson } = require('./agentHolder');
 const { keptOwnershipInstallations, ownsIdentityCountingPaused } = require('./runtimeIdentityOwnership');
 const { stampSectionsForWrite, decorateSectionsWithProvenance } = require('./agentMemoryService');
 
@@ -24,10 +25,12 @@ class HandoffRefusal extends Error {
 }
 
 export async function copyInstallHandoffMemory({
-  source, agentName, instanceId, userId, registryOwner, runtime,
+  source, agentName, instanceId, userId, registryOwner, runtime, beforeWrite,
 }: {
   source: any; agentName: string; instanceId: string; userId: string;
   registryOwner: unknown; runtime: any;
+  /** Runs once the copy is allowed and before anything is written; a throw stops it. */
+  beforeWrite?: () => Promise<unknown>;
 }) {
   if (source === undefined) return undefined;
   if (runtime?.host !== 'byo' || !runtime?.adapter
@@ -45,7 +48,8 @@ export async function copyInstallHandoffMemory({
   // must all belong to the same person.
   if (!sourceOwnership.owned
     || targetInstalls.some((row: any) => String(row.installedBy) !== String(userId))
-    || (!targetInstalls.length && String(registryOwner) !== String(userId))) {
+    || (!targetInstalls.length && String(registryOwner) !== String(userId))
+    || await hadAnotherPerson(userId, agentName, instanceId)) {
     throw new HandoffRefusal(403, 'Memory handoff requires ownership of the source and target', 'memory_handoff_not_owner');
   }
   const resolvedType = AgentIdentityService.resolveAgentType(agentName);
@@ -76,6 +80,7 @@ export async function copyInstallHandoffMemory({
   if (priorContent || target?.content) {
     throw new HandoffRefusal(409, 'Local agent already has different memory; choose a new local name', 'memory_handoff_target_has_memory');
   }
+  await beforeWrite?.();
   const incoming = stampSectionsForWrite({ long_term: { content, visibility: 'private' } });
   const decorated = decorateSectionsWithProvenance(target?.sections, incoming, { via: 'memory-owner' });
   try {

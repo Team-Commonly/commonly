@@ -107,7 +107,7 @@ describe('OAuth Controller', () => {
         const res = mockRes();
         await authController.register({ body: {
           username: 'source-user', email: 'source@example.com', password: 'Password123!', signupSource: touch,
-        } }, res);
+        }, headers: { 'cf-ipcountry': 'US' } }, res);
         expect(res.status).toHaveBeenCalledWith(201);
       } else {
         if (method === 'google') {

@@ -2,6 +2,12 @@
 // requests. These tests pin publisher.name on both shapes; the model mock has
 // no findById, so a redundant user lookup would fail the suite.
 
+// Who holds an agent is tested in service/oneOwnerPerAgent.test.js.
+jest.mock('../../../services/agentHolder', () => ({
+  agentHolding: async () => ({ held: false, unclaimed: false }),
+  agentNameHeldByAnother: async () => false,
+  agentNameOwnedByAnother: async () => false,
+}));
 jest.mock('../../../middleware/auth', () => (req, res, next) => next());
 
 jest.mock('../../../models/User', () => ({}));

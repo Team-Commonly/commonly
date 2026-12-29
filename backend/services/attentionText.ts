@@ -40,6 +40,7 @@ export type AttentionTextKey =
   | 'ownershipOfferPod'
   | 'ownershipOfferPodOrphaned'
   // Row details
+  | 'messageDeleted'
   | 'handBackOverdueReviewerPlan'
   | 'handBackOverdueReviewerResult'
   | 'handBackOverdueRequesterPlan'

@@ -1117,9 +1117,10 @@ describe('deliverChatReply', () => {
 // send-time freshness guard answers every post with 409 `unseen_messages`.
 // Before the fix the thread headline, the attach card and the split fallback
 // each hit that same hold in turn and the reply was
-// lost. These pin the rule: on the first hold of a delivery, re-read the
-// pod tail ONCE, then post with continueAnyway — and every word still lands
-// exactly once.
+// lost. These pin the rule: on the first hold of a delivery, post with
+// continueAnyway, and every word still lands exactly once. F839: the pod is
+// never read here, because that read would mark messages the agent hasn't seen
+// as read. The run loop has already asked the agent about them.
 describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535)', () => {
   const messagesPath = '/api/agents/runtime/pods/pod-1/messages';
   // The shape api.js throws for a non-2xx response: status + parsed body.
@@ -1129,7 +1130,6 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
   );
   const prose = Array.from({ length: 8 }, (_, i) => `Point ${i}: ${'x'.repeat(300)}`).join('\n\n');
   const fence = `\`\`\`js\n${'const x = 1;\n'.repeat(72)}\`\`\``; // one indivisible oversize unit
-  const rereads = (get) => get.mock.calls.filter(([p]) => p === messagesPath);
   // A call that threw delivered nothing, so "posted" is every call whose
   // promise resolved. Calls are settled in order, so pairing each call with
   // whether it rejected is exact.
@@ -1140,7 +1140,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
       .map(([, body]) => body);
   };
 
-  test('thread rung: a held headline re-reads once, then the whole thread posts once with continueAnyway', async () => {
+  test('thread rung: after a held headline the whole thread posts once with continueAnyway, and the pod is not read', async () => {
     const post = jest.fn()
       .mockRejectedValueOnce(unseenHold())
       .mockResolvedValue({ message: { id: 'root-1' } });
@@ -1153,10 +1153,9 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     const chunks = splitForChat(prose);
     expect(res).toMatchObject({ mode: 'thread', messages: chunks.length, threadRootId: 'root-1' });
     expect(upload).not.toHaveBeenCalled();
-    // The held attempt carried no override; the re-read is the tail read that
-    // records a seen cursor (no before / threadRootId), at the route's cap.
+    // The held attempt carried no override.
     expect(post.mock.calls[0][1]).toEqual({ content: chunks[0] });
-    expect(rereads(get)).toEqual([[messagesPath, { limit: 50 }]]);
+    expect(get).not.toHaveBeenCalled();
     // Exactly once: each chunk delivered one time, all under the override.
     const delivered = await deliveredBodies(post);
     expect(delivered.map((b) => b.content)).toEqual(chunks);
@@ -1165,7 +1164,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     expect(log).toHaveBeenCalledWith(expect.stringContaining('12 unseen message(s) in pod pod-1'));
   });
 
-  test('attach rung: a held file card re-reads once and posts once — the upload is not repeated', async () => {
+  test('attach rung: a held file card posts once — the upload is not repeated', async () => {
     const post = jest.fn()
       .mockRejectedValueOnce(unseenHold())
       .mockResolvedValue({});
@@ -1178,7 +1177,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
 
     expect(res).toEqual({ mode: 'attach', messages: 1 });
     expect(upload).toHaveBeenCalledTimes(1);
-    expect(rereads(get)).toHaveLength(1);
+    expect(get).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[0][1].continueAnyway).toBeUndefined();
     const delivered = await deliveredBodies(post);
@@ -1187,7 +1186,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     expect(delivered[0].content).toContain('[[upload:srv.md');
   });
 
-  test('split rung: a held first chunk re-reads once, then every chunk posts once with continueAnyway', async () => {
+  test('split rung: after a held first chunk every chunk posts once with continueAnyway', async () => {
     const post = jest.fn()
       .mockRejectedValueOnce(unseenHold())
       .mockResolvedValue({});
@@ -1199,16 +1198,16 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
 
     const chunks = splitForChat(text);
     expect(res).toEqual({ mode: 'split-fallback', messages: chunks.length });
-    expect(rereads(get)).toHaveLength(1);
+    expect(get).not.toHaveBeenCalled();
     const delivered = await deliveredBodies(post);
     expect(delivered.map((b) => b.content)).toEqual(chunks);
     expect(delivered.every((b) => b.continueAnyway === true)).toBe(true);
   });
 
-  test('the override is per DELIVERY: a later rung carries it without a second re-read', async () => {
+  test('the override is per DELIVERY: a later rung carries it without a hold of its own', async () => {
     // The same shape with the fix in place, made harder: the override retry
     // on the thread headline dies for an unrelated reason, so the ladder
-    // falls through to attach. That rung must not re-read or wait for its own
+    // falls through to attach. That rung must not wait for its own
     // hold — it posts with the override straight away.
     const post = jest.fn()
       .mockRejectedValueOnce(unseenHold())
@@ -1220,13 +1219,13 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     const res = await deliverChatReply({ client: { post, get, upload }, podId: 'pod-1', text: prose });
 
     expect(res).toEqual({ mode: 'attach', messages: 1 });
-    expect(rereads(get)).toHaveLength(1);
+    expect(get).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(3);
     expect(post.mock.calls[2][1]).toMatchObject({ continueAnyway: true });
     expect(await deliveredBodies(post)).toHaveLength(1);
   });
 
-  test('a hold on a thread continuation also re-reads once, and no chunk posts twice', async () => {
+  test('a hold on a thread continuation is overridden too, and no chunk posts twice', async () => {
     let n = 0;
     const post = jest.fn().mockImplementation(async () => {
       n += 1;
@@ -1239,7 +1238,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
 
     const chunks = splitForChat(prose);
     expect(res.mode).toBe('thread');
-    expect(rereads(get)).toHaveLength(1);
+    expect(get).not.toHaveBeenCalled();
     const delivered = await deliveredBodies(post);
     expect(delivered.map((b) => b.content)).toEqual(chunks);
     expect(delivered.slice(1).every((b) => b.threadRootId === 'root-1')).toBe(true);
@@ -1260,21 +1259,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     ]);
   });
 
-  test('a failed re-read does not block the override post', async () => {
-    const post = jest.fn()
-      .mockRejectedValueOnce(unseenHold())
-      .mockResolvedValue({});
-    const get = jest.fn().mockRejectedValue(new Error('read timeout'));
-    const log = jest.fn();
-
-    const res = await deliverChatReply({ client: { post, get }, podId: 'pod-1', text: 'short answer', log });
-
-    expect(res).toEqual({ mode: 'single', messages: 1 });
-    expect(post.mock.calls[1][1]).toEqual({ content: 'short answer', continueAnyway: true });
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('read timeout'));
-  });
-
-  test('when every rung still fails it throws after ONE re-read — never a loop', async () => {
+  test('when every rung still fails it throws — never a loop', async () => {
     const post = jest.fn().mockRejectedValue(unseenHold());
     const get = jest.fn().mockResolvedValue({ messages: [] });
     const upload = jest.fn().mockResolvedValue({ fileName: 'srv.md', originalName: 'reply.md' });
@@ -1282,7 +1267,7 @@ describe('deliverChatReply — the unseen-messages hold at end of turn (TASK-535
     await expect(deliverChatReply({ client: { post, get, upload }, podId: 'pod-1', text: prose }))
       .rejects.toThrow(/unseen messages/);
 
-    expect(rereads(get)).toHaveLength(1);
+    expect(get).not.toHaveBeenCalled();
     // headline + its one override retry, the attach card, the first split
     // chunk. Each later rung tries once, with the override, and stops.
     expect(post).toHaveBeenCalledTimes(4);

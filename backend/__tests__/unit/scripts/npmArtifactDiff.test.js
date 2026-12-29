@@ -243,11 +243,11 @@ describe('a package missing from npm, run for real', () => {
   // A `${{ }}` value, evaluated for one matrix row on a push (no dispatch
   // inputs). GitHub's && and || short-circuit to a value as JavaScript's do,
   // and its == on strings is ===. Anything else is a literal.
-  const evaluate = (value, matrix) => {
+  const evaluate = (value, matrix, inputs = {}) => {
     if (!/^\$\{\{.*\}\}$/s.test(String(value))) return String(value);
     const body = value.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/==/g, '===');
     // eslint-disable-next-line no-new-func
-    const result = new Function('matrix', 'github', `return (${body});`)(matrix, { event: { inputs: {} } });
+    const result = new Function('matrix', 'github', `return (${body});`)(matrix, { event: { inputs } });
     // A missing key is null in GitHub's expressions, and an env value of null is ''.
     return result === undefined || result === null ? '' : String(result);
   };
@@ -255,8 +255,8 @@ describe('a package missing from npm, run for real', () => {
   // A step's environment as the runner builds it from the workflow: the job's
   // env, then the step's, each bound for the row. A binding removed from the
   // YAML is unset here too, and the scripts' `set -u` stops on it.
-  const envFor = (job, step, matrix) => Object.fromEntries(Object.entries({ ...job.env, ...step.env })
-    .map(([key, value]) => [key, evaluate(value, matrix)]));
+  const envFor = (job, step, matrix, inputs) => Object.fromEntries(Object.entries({ ...job.env, ...step.env })
+    .map(([key, value]) => [key, evaluate(value, matrix, inputs)]));
 
   const viewStub = [
     '#!/usr/bin/env bash',
@@ -267,8 +267,18 @@ describe('a package missing from npm, run for real', () => {
     '  *) echo "$STUB_VIEW";;',
     'esac',
   ].join('\n');
+  // Only the tag lookup and the clean-up after the compare: anything else is a surprise.
+  const gitStub = [
+    '#!/usr/bin/env bash',
+    'case "$1" in',
+    '  ls-remote) exit "${STUB_TAG:-2}";;',
+    '  checkout|clean) exit 0;;',
+    '  *) echo "stub: unexpected git $*" >&2; exit 97;;',
+    'esac',
+  ].join('\n');
 
   // Runs a step's script in a fresh directory holding <pkgDir>/package.json.
+  // STUB_DIFF is what the compare with npm's files answers (1: they differ).
   const runStep = (script, {
     pkgDir, name, workingDirectory, env,
   }) => {
@@ -276,32 +286,48 @@ describe('a package missing from npm, run for real', () => {
     try {
       fs.mkdirSync(path.join(root, 'bin'));
       fs.writeFileSync(path.join(root, 'bin', 'npm'), viewStub, { mode: 0o755 });
+      fs.writeFileSync(path.join(root, 'bin', 'git'), gitStub, { mode: 0o755 });
+      fs.mkdirSync(path.join(root, 'scripts'));
+      fs.writeFileSync(path.join(root, 'scripts', 'npm-artifact-diff.sh'), 'exit "${STUB_DIFF:-1}"\n');
       fs.mkdirSync(path.join(root, pkgDir), { recursive: true });
       fs.writeFileSync(path.join(root, pkgDir, 'package.json'), JSON.stringify({ name, version: '0.1.0' }));
       const output = path.join(root, 'github-output');
+      const summary = path.join(root, 'github-summary');
       fs.writeFileSync(output, '');
+      fs.writeFileSync(summary, '');
       const r = spawnSync('bash', ['-c', script], {
         cwd: path.join(root, workingDirectory),
         encoding: 'utf8',
         env: {
-          PATH: `${path.join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, GITHUB_OUTPUT: output, ...env,
+          PATH: `${path.join(root, 'bin')}:${process.env.PATH}`,
+          HOME: process.env.HOME,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summary,
+          GITHUB_WORKSPACE: root,
+          ...env,
         },
       });
       return {
-        status: r.status, stdout: r.stdout, stderr: r.stderr, output: fs.readFileSync(output, 'utf8'),
+        status: r.status,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        output: fs.readFileSync(output, 'utf8'),
+        summary: fs.readFileSync(summary, 'utf8'),
       };
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   };
 
-  const decideFor = (pkg, name, view) => {
+  const decideFor = (pkg, name, view, { inputs, ...stubs } = {}) => {
     const matrix = { pkg };
     return runStep(decide.run, {
       pkgDir: pkg,
       name,
       workingDirectory: evaluate(publishJob.defaults.run['working-directory'], matrix),
-      env: { ...envFor(publishJob, decide, matrix), GITHUB_REF: 'refs/heads/main', STUB_VIEW: view },
+      env: {
+        ...envFor(publishJob, decide, matrix, inputs), GITHUB_REF: 'refs/heads/main', STUB_VIEW: view, ...stubs,
+      },
     });
   };
   const guardFor = (pkg, name, view) => {
@@ -344,6 +370,57 @@ describe('a package missing from npm, run for real', () => {
     expect(absent.status).toBe(1);
     expect(absent.stdout).not.toContain('::notice::');
     expect(guardFor(pkg, name, 'e500').status).toBe(1);
+  });
+
+  // npm refuses this workflow for a package until its trusted publisher is set
+  // up. Such a package is listed in AWAITING_TRUSTED_PUBLISHER, and a push that
+  // changes it passes with a note instead of ending red.
+  describe('a package waiting for its npm setup', () => {
+    const [pkg, name] = PACKAGES.find(([dir]) => dir === 'packages/cap-spec');
+
+    test('only cap-spec is listed', () => {
+      expect(publishJob.env.AWAITING_TRUSTED_PUBLISHER.split(' ')).toEqual([pkg]);
+    });
+
+    test('a push says it was not published and sets no version', () => {
+      const r = decideFor(pkg, name, '0.1.0');
+      expect(r.status).toBe(0);
+      expect(r.output).toBe(`name=${name}\naction=skip\n`);
+      expect(r.stdout).toContain(`::warning title=Not published::${name}@0.1.1 is ready but was not published`);
+      expect(r.summary).toContain(`${name}@0.1.1 is ready but was not published`);
+    });
+
+    test('a run by hand that picks it goes on to publish', () => {
+      const r = decideFor(pkg, name, '0.1.0', { inputs: { package: pkg } });
+      expect(r.status).toBe(0);
+      expect(r.output).toBe(`name=${name}\nnext=0.1.1\nversion=0.1.1\naction=publish\n`);
+      expect(r.summary).toBe('');
+    });
+
+    test('a run by hand for every package still skips it', () => {
+      expect(decideFor(pkg, name, '0.1.0', { inputs: { package: 'all' } }).output).toContain('action=skip');
+    });
+
+    test('a package that is not listed publishes on a push', () => {
+      const r = decideFor('commonly-mcp', '@commonlyai/mcp', '0.1.0');
+      expect(r.status).toBe(0);
+      expect(r.output).toContain('version=0.1.1\naction=publish\n');
+      expect(r.stdout).not.toContain('::warning');
+    });
+
+    test('files npm already serves are not reported as waiting', () => {
+      const r = decideFor(pkg, name, '0.1.0', { STUB_DIFF: '0', STUB_TAG: '0' });
+      expect(r.status).toBe(0);
+      expect(r.output).toBe(`name=${name}\nversion=0.1.0\naction=skip\n`);
+      expect(r.stdout).not.toContain('::warning');
+    });
+
+    test('a tag that is already there for the next version still stops the run', () => {
+      const r = decideFor(pkg, name, '0.1.0', { STUB_TAG: '0' });
+      expect(r.status).not.toBe(0);
+      expect(r.stdout).toContain('already exists but npm serves 0.1.0');
+      expect(r.output).not.toMatch(/action=/);
+    });
   });
 
   // A run that stops before the decision has set no action, and every later

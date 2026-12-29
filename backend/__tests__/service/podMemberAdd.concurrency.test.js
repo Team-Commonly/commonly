@@ -256,8 +256,20 @@ describe('POST /api/registry/admin/agents/claude-code/session-token attach (F619
     expect(mirroredFor(sessionBot._id)).toHaveLength(0);
   });
 
-  it('agent-admin stays attachable: the site keeps its own DM rule', async () => {
-    const pod = await Pod.create({ name: 'f619-attach-admin', type: 'agent-admin', createdBy: owner._id, members: [owner._id] });
+  it('refuses an admin on an agent-admin pod they are not in, and adds nobody', async () => {
+    const pod = await Pod.create({ name: 'f619-attach-others', type: 'agent-admin', createdBy: owner._id, members: [owner._id] });
+
+    const res = await attach(pod._id);
+
+    expect(res.status).toBe(403);
+    expect(res.body.token).toBeUndefined();
+    expect(await membersOf(pod._id)).toEqual([String(owner._id)]);
+  });
+
+  it('agent-admin stays attachable for an admin in it: the site keeps its own DM rule', async () => {
+    const pod = await Pod.create({
+      name: 'f619-attach-admin', type: 'agent-admin', createdBy: owner._id, members: [owner._id, admin._id],
+    });
 
     const res = await attach(pod._id);
 

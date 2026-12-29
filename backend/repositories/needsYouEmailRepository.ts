@@ -43,7 +43,9 @@ export function needsYouEmailStore(): DualStore {
       columns: ['attention_item_id', 'recipient_user_id', 'click_token', 'status', 'sent_at', 'clicked_at',
         'included_in_digest_at', 'created_at', 'updated_at'],
       presenceColumns: ['clicked_at', 'included_in_digest_at'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     filterColumns: {
       _id: 'id',
       attentionItemId: 'attention_item_id',
@@ -151,12 +153,15 @@ export async function setNeedsYouEmailStatus(id: unknown, fields: NeedsYouStatus
  * delayed line in a digest, so the lookup does not read a copy that can lag.
  * In pg it reads Postgres, which is then the only store.
  */
-export async function findNeedsYouClick(token: string): Promise<{ _id: unknown; attentionItemId: unknown } | null> {
+export async function findNeedsYouClick(
+  token: string,
+): Promise<{ _id: unknown; attentionItemId: unknown; recipientUserId: unknown } | null> {
   const row = storeMode(NAME) !== 'pg'
-    ? await NeedsYouEmail.findOne({ clickToken: token }).select('+clickToken attentionItemId')
-    : await needsYouEmailStore().findOneWhere({ clickToken: token }, { fields: ['attentionItemId'] });
+    ? await NeedsYouEmail.findOne({ clickToken: token }).select('+clickToken attentionItemId recipientUserId')
+    : await needsYouEmailStore().findOneWhere({ clickToken: token }, { fields: ['attentionItemId', 'recipientUserId'] });
   if (!row) return null;
-  return { _id: row._id, attentionItemId: (row as { attentionItemId?: unknown }).attentionItemId };
+  const { attentionItemId, recipientUserId } = row as { attentionItemId?: unknown; recipientUserId?: unknown };
+  return { _id: row._id, attentionItemId, recipientUserId };
 }
 
 /**
@@ -227,4 +232,29 @@ export async function markIncludedInDigest(ids: unknown[], at: Date): Promise<nu
     return result.modifiedCount;
   }
   return needsYouEmailStore().updateManyWhere(filter, [{ $set: { includedInDigestAt: { $literal: at } } }]);
+}
+
+/** One person's records, or named records. */
+export type NeedsYouExpiry = { recipientUserId: string } | { _id: { $in: unknown[] } };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireNeedsYouEmails(filter: NeedsYouExpiry, apply: boolean): Promise<number> {
+  return apply ? needsYouEmailStore().removeManyWhere(filter) : needsYouEmailStore().countMongo(filter);
+}
+
+/** Records made when `createdAt` says, a page in `_id` order after `after`: id and attention item only. */
+export async function listNeedsYouEmailsMade(
+  createdAt: { $lt: Date; $gte?: Date }, after: unknown, limit: number,
+): Promise<Array<{ _id: unknown; attentionItemId: unknown }>> {
+  const old = { createdAt };
+  const rows = await needsYouEmailStore().findPageMongo(
+    after == null ? old : { $and: [old, { _id: { $gt: after } }] },
+    { sort: { _id: 1 }, limit, fields: ['attentionItemId'] },
+  );
+  return rows as Array<{ _id: unknown; attentionItemId: unknown }>;
 }

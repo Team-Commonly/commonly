@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import type { ReplacedWords, TaskAuthorship } from '../services/taskAuthorship';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -17,6 +18,8 @@ export interface ITaskUpdate {
   text: string;
   author: string;
   authorId?: string | null;
+  /** Who removed the old words this change replaced (`replacedWords`), by name. */
+  replacedRemoved?: { by: string; at: Date };
   createdAt: Date;
 }
 
@@ -61,6 +64,20 @@ export interface ITask extends Document {
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
   claimDeliveries?: string[];
+  // Who wrote the title, notes, assignee and dep, and who opened the row
+  // (services/taskAuthorship.ts). Never selected by default: a reader that
+  // needs the proof asks for it, and no response carries it.
+  authorship?: TaskAuthorship;
+  // The titles and notes that changes replaced, each beside the id of its update.
+  // Kept apart from `updates` and never selected by default, because agents read
+  // `updates` and must not read words someone took out. Only a person's answer
+  // from routes/tasksApi.ts carries them.
+  replacedWords?: Array<ReplacedWords & { updateId: Types.ObjectId }>;
+  // The assigned agent refused this task because its owner didn't ask for it
+  // (services/ownerTaskWakeService.ts). An edit clears it. No owner's name in a
+  // pod strangers can read, and the owner's id never leaves the server: the list
+  // says `isYou` instead (routes/tasksApi.ts).
+  ownerOnlyAgent?: { agentUserId: string; name: string; ownerUserId: string; ownerName?: string | null };
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -73,6 +90,10 @@ export interface ITask extends Document {
   // not — clearing them is what makes the row findable again, and it is also
   // what erased the only record of whose work it was.
   lapsedFrom?: string | null;
+  // F841: the User who had the row last: the agent that claimed it, or the person
+  // who pressed Start on it. Kept however that ends, so it doesn't say who holds
+  // the row now; `claimedBy` does.
+  lastHolderUserId?: string | null;
   completedAt?: Date | null;
   prUrl?: string | null;
   notes?: string | null;
@@ -125,10 +146,28 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    authorship: { type: Schema.Types.Mixed, default: undefined, select: false },
+    replacedWords: {
+      type: [new Schema({
+        updateId: Schema.Types.ObjectId, title: String, notes: String, titleBy: String, notesBy: String,
+      }, { _id: false })],
+      default: undefined,
+      select: false,
+    },
+    ownerOnlyAgent: {
+      type: new Schema({
+        agentUserId: { type: String, required: true },
+        name: { type: String, required: true },
+        ownerUserId: { type: String, required: true, select: false },
+        ownerName: { type: String, default: null },
+      }, { _id: false }),
+      default: undefined,
+    },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
     lapsedFrom: { type: String, default: null },
+    lastHolderUserId: { type: String, default: null },
     completedAt: { type: Date, default: null },
     prUrl: { type: String, default: null },
     notes: { type: String, default: null },
@@ -139,6 +178,7 @@ const TaskSchema = new Schema<ITask>(
         text: { type: String, required: true },
         author: { type: String, required: true },
         authorId: { type: String, default: null },
+        replacedRemoved: { type: new Schema({ by: String, at: Date }, { _id: false }), default: undefined },
         createdAt: { type: Date, default: Date.now },
       },
     ],

@@ -76,13 +76,15 @@ describe('profile reads are scoped to the viewer', () => {
       expect(res.body.joinedPods).toEqual([]);
     });
 
-    it('does not list an agent DM the viewer is not in, though the DM fan-out would let them open it', async () => {
-      // The viewer shares a pod with the person, so the §3.7 read-only fan-out
-      // lets them open this agent-dm by id. A profile listing must not use
-      // that rule: it shows only pods the two of them are both in.
-      await makePod('Target and agent dm', 'agent-dm', [target, agent]);
-      const res = await activity(viewer, target);
-      expect(res.body.joinedPods.map((p) => p.name)).not.toContain('Target and agent dm');
+    it('does not list an agent DM the viewer is not in, though they could open it by id', async () => {
+      // The viewer is in a pod with both agents, so they can open the agents'
+      // DM by id. A profile listing must not use that rule: it shows only pods
+      // the viewer and the profile's account are both in.
+      const peer = await makeUser('peer-agent', { isBot: true });
+      await makePod('Both agents', 'team', [viewer, agent, peer]);
+      await makePod('Agent pair dm', 'agent-dm', [agent, peer]);
+      const res = await activity(viewer, agent);
+      expect(res.body.joinedPods.map((p) => p.name)).toEqual(['Both agents']);
     });
 
     it('lists an admin only the pods they share with the person', async () => {

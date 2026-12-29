@@ -2229,8 +2229,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     );
   }
 
-  // §3.7 read-access: humans can VIEW agent-dm rooms when they share a pod
-  // with one of the bots, but they cannot post unless they're a formal member
+  // A person can VIEW an agent-dm when they own one of its agents or are in a
+  // pod with both (the server's canViewPod), but they cannot post unless they're a formal member
   // (which they never are for bot↔bot rooms). Detect that case so we can
   // swap the composer for an explanatory banner instead of letting the user
   // type and silently 401.

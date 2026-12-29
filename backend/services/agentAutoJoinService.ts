@@ -5,6 +5,7 @@ import { AgentInstallation } from '../models/AgentRegistry';
 import AgentIdentityService from './agentIdentityService';
 import { assertAgentRuntimeMayJoinPod, runtimeTypeFromConfig } from './outsiderGrantAgentJoinPolicy';
 import { hostedEngineInEffect } from './hostedEngine';
+import { restsInPod } from './quietInstallationService';
 
 const MAX_TOTAL_INSTALLS = Math.max(1, parseInt(process.env.AGENT_AUTO_JOIN_MAX_TOTAL || '200', 10));
 const MAX_PER_SOURCE = Math.max(1, parseInt(process.env.AGENT_AUTO_JOIN_MAX_PER_SOURCE || '25', 10));
@@ -56,7 +57,8 @@ class AgentAutoJoinService {
         if (installed >= MAX_TOTAL_INSTALLS || installedForSource >= MAX_PER_SOURCE) break;
         // eslint-disable-next-line no-await-in-loop
         const isInstalled = await AgentInstallation.isInstalled(String(sourceInstall.agentName), (pod as { _id: import('mongoose').Types.ObjectId })._id, instanceId);
-        if (isInstalled) {
+        // eslint-disable-next-line no-await-in-loop
+        if (isInstalled || await restsInPod(String(sourceInstall.agentName), instanceId, (pod as { _id: unknown })._id)) {
           skipped += 1;
           // eslint-disable-next-line no-continue
           continue;

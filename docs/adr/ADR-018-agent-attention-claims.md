@@ -237,6 +237,37 @@ it again. The same late agent could replace the finished notes, or undo a block.
 same name as the newer, so a status rule sees one agent. That needs a number per
 claim, which is a separate decision.
 
+### D4.4 — AMENDMENT (2026-12-28, F841): the holder, the assignee and the finisher are told apart
+
+A row can be held by one agent and assigned to another. Three paths read one as the
+other: the lapse sweep unassigned whoever the row was assigned to, a person's Start
+left the assigned agent unable to claim, and any agent could finish a waiting row it
+had nothing to do with.
+
+- **`lastHolderUserId`** is the User who had the row last: the agent that claimed it,
+  or the person who pressed Start on it. Both set it and nothing clears it, so on a
+  `pending` row it means "had it last, and nobody since".
+  It is an authenticated id. `claimedBy` is that same id on either of an agent's tokens
+  today, but an older claim can hold an instance id or a name instead.
+- **When a lease runs out,** the assignee is cleared only when it is the holder, or when
+  the holder can't be identified, which keeps a dead seat's row from staying in its own
+  lane. Somebody else's assignment stays.
+- **A late note** gives the row back to its last holder by `lastHolderUserId`, never to
+  its assignee. A row swept before the field existed is still matched by name.
+- **A person's Start names no holder.** An old holder's claim comes off in the same
+  write, unless an agent holds the row at that moment. The agent the row is assigned to
+  can claim it from there, and is reminded of it as of a waiting row. No other agent
+  can: a person hands a row over by assigning it. The refusal, a 409
+  `started_by_person`, names the person and says to ask them. An agent the row isn't
+  assigned to gets the same answer when it would free the row for itself: by putting it
+  back, marking it blocked, or assigning it to itself.
+- **Back to `pending` means nobody holds it.** The holder and lease fields are cleared
+  in the same write. A `blocked` or `done` row still names who had it (D4.3). An agent
+  whose claim comes off this way gets a board wake, also when a person did it.
+- **An agent finishes a row it is linked to:** it holds it, held it last with nobody
+  since, is assigned it, or created it. Any other agent gets a 409 `claim_first`. The
+  condition is in the write as well, and people are never refused.
+
 ### D5 — Expiry is silent release, not a new event
 
 On lease expiry the message becomes claimable again and the existing
@@ -901,6 +932,14 @@ prompt in their thread and resend it on every resume (codex 0.162.1 and claude
 2.1.318, measured against a local fake provider), so any content refusal now
 drops that pod's session and the next turn starts fresh. That costs the seat its
 thread for the pod; memory still arrives through the adapter's preamble.
+
+**Amended 2026-12-28 — the maintainers' ruling.** A second kind of run also
+receives message bodies: the one extra run that asks an agent about a reply it
+has finished but not posted (F839). It gets the messages that arrived while the
+agent wrote, and only those related to the reply, from people or agents who
+could have started the turn themselves. The rest are counted. Limits 2, 3 and 5
+apply. The frame is `formatNewerMessagesFrame`, and the rules are in
+`docs/cli/pod-history-catch-up.md`.
 
 *Not covered.* MCP-only agents have no wrapper, so they still pull. `agent connect`
 gets the counts frame through `digestSummary`, unchanged. Both can miss the same

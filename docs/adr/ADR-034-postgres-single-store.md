@@ -175,8 +175,10 @@ in Mongo mid-copy; a self-host upgrade can take that window.
 The backfill skips two kinds of row and says how many of each: rows whose pod is gone
 (`orphanedPending`), and rows older than the message retention window in a pod that
 `PG_RETENTION_EXEMPT_POD_IDS` does not list (`expiredPending`), which the nightly retention run would
-delete on arrival. Both stay in Mongo. The backfill applies the retention delete's own rule, read from
-the same settings and measured by the Postgres clock. **The step is done on an instance when a report-only run, without `--since`, shows
+delete on arrival. Both stay in Mongo. The window and the pod list are the retention delete's own, read
+from the same settings and measured by the Postgres clock. The rule about authors isn't applied here: with
+`PG_RETENTION_TEAM_USER_IDS` set, a visitor's old message in a listed pod is copied, and the next
+retention run deletes it, so run `--verify` before that. **The step is done on an instance when a report-only run, without `--since`, shows
 `toCopy: 0`.** Measured on production 2026-11-02: 10,441 Mongo messages, none ever copied: 10,427 from before
 August 2026, past retention unless their pod is protected, and 14 since. **Each instance runs it in
 this order, staging first:** a report-only run; `--apply`; then `--verify`, which compares the copied

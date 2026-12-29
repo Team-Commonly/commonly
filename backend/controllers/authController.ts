@@ -15,6 +15,8 @@ const { ensureUserInCommunityPod } = require('../services/communityPodService');
 const { normalizeAvatarUrl } = require('../services/avatarService');
 const { referencesOthersPodUpload } = require('../services/attachmentAccess');
 const { signupSourceFields } = require('../utils/signupSource');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { usageAllowed } = require('../services/usageEvents');
 const { loginEmailOf } = require('../utils/loginEmail');
 const { logOutboundFailure, smtp2goReason } = require('../utils/safeErrorLog');
 const { deriveUsernameFromEmail, isValidUsername, ACCOUNT_LABEL_COLLATION } = require('../services/derivedUsername');
@@ -135,8 +137,9 @@ const consumeDbInvitationCode = async (code: any) => {
 // Length cap first: the pattern backtracks polynomially on adversarial
 // long inputs (CodeQL js/polynomial-redos), and RFC 5321 caps addresses at
 // 254 chars anyway — nothing longer is a deliverable email.
+const MAX_EMAIL_LENGTH = 254;
 const isValidEmail = (email: any) => typeof email === 'string'
-  && email.length <= 254
+  && email.length <= MAX_EMAIL_LENGTH
   && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 const hasEmailDeliveryConfig = () => Boolean(process.env.SMTP2GO_API_KEY)
@@ -494,6 +497,9 @@ exports.register = async (req: any, res: any) => {
     if (!normalizedEmail || !rawPassword) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
+    if (normalizedEmail.length > MAX_EMAIL_LENGTH) {
+      return res.status(400).json({ error: 'A valid email is required.' });
+    }
     if (!isInstanceEmailAllowed(normalizedEmail)) {
       return res.status(403).json({ error: INSTANCE_ACCESS_ERROR, code: 'INSTANCE_ACCESS_RESTRICTED' });
     }
@@ -627,6 +633,9 @@ exports.register = async (req: any, res: any) => {
 
     // Create new user instance. A redeemed invitation grants hosted-agent
     // access from day one; everyone else starts BYO-only.
+    // How they found us follows the usage setting. A new person has made no
+    // choice yet, so the browser's signal and their region decide.
+    const keepSource = usageAllowed(req, undefined);
     const user = new User({
       username: normalizedUsername,
       email: normalizedEmail,
@@ -634,7 +643,7 @@ exports.register = async (req: any, res: any) => {
       verified: shouldAutoVerify,
       entitlements: { cloudAgents: invitationRedeemed },
       ...(carriedPodInvite ? { pendingPodInvite: carriedPodInvite } : {}),
-      ...signupSourceFields(signupSource, 'password', signupRef),
+      ...signupSourceFields(keepSource ? signupSource : undefined, 'password', keepSource ? signupRef : undefined),
     });
 
     // Save user to database

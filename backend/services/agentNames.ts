@@ -11,6 +11,12 @@ const LEGACY_AGENT_MAP: Record<string, string> = {
 /** Agents Commonly itself runs as: installing one never makes its installer the owner. */
 const PLATFORM_AGENTS = new Set(['commonly-bot']);
 
+/**
+ * Built-in names for an agent somebody runs. Unlike the platform's own, each
+ * copy has one owner, the same as a published agent (services/agentHolder).
+ */
+const PERSON_RUN_BUILT_INS = new Set(['claude-code', 'codex', 'openclaw', 'newshound', 'socialpulse']);
+
 /** The current name for this one, lower-cased. */
 export const resolveAgentType = (name: string): string => {
   const normalized = name?.toLowerCase();
@@ -29,6 +35,9 @@ export const isOlderName = (name: string): boolean => resolveAgentType(name) !==
 
 /** Whether this name, or the agent an older name stands for, is the platform's own. */
 export const isPlatformAgent = (name: string): boolean => PLATFORM_AGENTS.has(resolveAgentType(name));
+
+/** Whether this is a built-in name for an agent a person runs. */
+export const isPersonRunBuiltIn = (name: string): boolean => PERSON_RUN_BUILT_INS.has(resolveAgentType(name));
 
 /** The platform's own agents by their current names, for a query that has only their accounts to go on. */
 export const platformAgentNames = (): string[] => [...PLATFORM_AGENTS];

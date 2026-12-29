@@ -302,12 +302,12 @@ describe('POST /api/v1/tasks/:podId sourceRef idempotency', () => {
     const response = await postTask({
       title: 'Colliding task number',
       sourceRef: 'external:ticket:697',
-    }).expect(500);
+    }).expect(201);
 
+    // It takes the next number (F845), and never answers with the row that has this one.
     expect(response.body.alreadyExists).toBeUndefined();
-    expect(response.body.error).toBe('Failed to create task');
+    expect(response.body.task).toMatchObject({ taskId: 'TASK-002', sourceRef: 'external:ticket:697' });
     expect(await Task.countDocuments({ podId: pod._id, taskId: 'TASK-001' })).toBe(1);
-    expect(await Task.countDocuments({ podId: pod._id, sourceRef: 'external:ticket:697' })).toBe(0);
   });
 
   it('rejects an operator-shaped sourceRef before it reaches Mongo', async () => {

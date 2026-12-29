@@ -1,4 +1,6 @@
+import { logAdminPodAccess } from '../services/auditService';
 import { podMemberPopulate } from '../services/podMemberPopulate';
+import { isPersonalPodType } from '../services/podTypePolicyService';
 import { attachWorkRecords } from '../services/agentWorkState';
 import { closeAgentRoom, reopenAgentRoom } from '../services/agentRoomCloseService';
 import { addPodMemberByUsername } from '../services/podMemberAddService';
@@ -28,7 +30,7 @@ const User = require('../models/User');
 // eslint-disable-next-line global-require
 const { recordAudit } = require('../repositories/auditLogRepository');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { NON_LISTABLE_POD_TYPES } = require('../services/podListing') as { NON_LISTABLE_POD_TYPES: readonly string[] };
+const { NON_LISTABLE_POD_TYPES, withoutWorkingState } = require('../services/podListing') as typeof import('../services/podListing');
 // eslint-disable-next-line global-require
 const DMService = require('../services/dmService');
 // eslint-disable-next-line global-require
@@ -314,7 +316,7 @@ const detectLinkType = (rawUrl: string): string => {
 const deriveLinkName = (rawUrl: string): string => {
   try {
     const u = new URL(rawUrl);
-    const tail = u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).pop();
+    const tail = u.pathname.split('/').filter(Boolean).pop();
     return tail ? `${u.hostname}${u.pathname.length > 1 ? ` · ${decodeURIComponent(tail).slice(0, 60)}` : ''}` : u.hostname;
   } catch {
     return rawUrl.slice(0, 80);
@@ -499,7 +501,7 @@ router.get('/:id/context', auth, async (req: AuthReq, res: Res) => {
   const userId = req.user?.id || req.userId;
   const podId = req.params?.id;
   try {
-    const context = await PodContextService.getPodContext({ podId, userId, task: req.query?.task || '', summaryLimit: parseLimit(req.query?.summaryLimit, 6, 20), assetLimit: parseLimit(req.query?.assetLimit, 12, 40), tagLimit: parseLimit(req.query?.tagLimit, 16, 40), skillLimit: parseLimit(req.query?.skillLimit, 6, 12), skillMode: typeof req.query?.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm', skillRefreshHours: parseLimit(req.query?.skillRefreshHours, 6, 72) });
+    const context = await PodContextService.getPodContext({ podId, userId, task: req.query?.task || '', summaryLimit: parseLimit(req.query?.summaryLimit, 6, 20), assetLimit: parseLimit(req.query?.assetLimit, 12, 40), tagLimit: parseLimit(req.query?.tagLimit, 16, 40), skillLimit: parseLimit(req.query?.skillLimit, 6, 12), skillMode: typeof req.query?.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined, skillRefreshHours: parseLimit(req.query?.skillRefreshHours, 6, 72) });
     return res.status(200).json(context);
   } catch (error) {
     const e = error as { status?: number; message?: string; code?: string };
@@ -596,7 +598,7 @@ router.get('/:id/conventions', podFocusReadRateLimit, auth, requireObjectIdParam
     // see answers 404, as its type rules say, so the 403 doesn't confirm it.
     const pod = await Pod.findById(podId).select('_id type members publicRead').lean() as { type?: string } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found', code: 'POD_NOT_FOUND' });
-    if (!await DMService.canViewPod(userId, pod)) {
+    if (!await DMService.canViewPod(userId, pod, { opening: true })) {
       return ['agent-room', 'agent-admin'].includes(String(pod.type))
         ? res.status(404).json({ message: 'Pod not found', code: 'POD_NOT_FOUND' })
         : res.status(403).json({ message: 'Not authorized for this pod', code: 'NOT_A_MEMBER' });
@@ -750,6 +752,9 @@ router.patch('/:id/contacts', podAdminRateLimit, auth, async (req: AuthReq, res:
     const userId = req.user?.id;
     if (!podId) return res.status(400).json({ message: 'pod id is required' });
     const pod = await Pod.findById(podId) as {
+      _id?: unknown;
+      type?: string;
+      publicRead?: boolean;
       members?: Array<{ toString: () => string }>;
       contacts?: Map<string, unknown>;
       createdBy?: { toString: () => string };
@@ -760,7 +765,10 @@ router.patch('/:id/contacts', podAdminRateLimit, auth, async (req: AuthReq, res:
     let isGlobalAdmin = false;
     if (!isCreator && userId) {
       const userRow = await User.findById(userId).select('role').lean() as { role?: string } | null;
-      isGlobalAdmin = userRow?.role === 'admin';
+      const isMember = (pod.members || []).some((member) => String(member) === String(userId));
+      // The admin role doesn't open a personal pod (DMService.canViewPod).
+      isGlobalAdmin = userRow?.role === 'admin' && (isMember || !isPersonalPodType(pod.type));
+      if (isGlobalAdmin && !isMember) await logAdminPodAccess(userId, pod);
     }
     if (!isCreator && !isGlobalAdmin) {
       return res.status(403).json({
@@ -820,7 +828,7 @@ router.get('/:podId/agent-states', agentStatesRateLimit, auth, async (req: AuthR
     const { podId } = req.params || {};
     const pod = await Pod.findById(podId) as { _id?: unknown; type?: string; publicRead?: boolean; members?: unknown[] } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
-    const canView = await DMService.canViewPod(req.user?.id, pod);
+    const canView = await DMService.canViewPod(req.user?.id, pod, { opening: true });
     if (!canView) return res.status(403).json({ message: 'Not authorized to view pod agent states' });
 
     // eslint-disable-next-line global-require
@@ -945,7 +953,7 @@ router.get('/:podId/announcements', auth, async (req: AuthReq, res: Res) => {
     const { podId } = req.params || {};
     const pod = await Pod.findById(podId) as { type?: string; members?: Array<{ toString: () => string }> } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
-    const canView = await DMService.canViewPod(req.user?.id, pod);
+    const canView = await DMService.canViewPod(req.user?.id, pod, { opening: true });
     if (!canView) return res.status(403).json({ message: 'Not authorized to view pod announcements' });
     const announcements = await Announcement.find({ podId }).sort({ createdAt: -1 }).populate('createdBy', 'username profilePicture');
     return res.status(200).json(announcements);
@@ -960,7 +968,7 @@ router.get('/:podId/files', auth, async (req: AuthReq, res: Res) => {
     const { podId } = req.params || {};
     const pod = await Pod.findById(podId) as { type?: string; members?: Array<{ toString: () => string }> } | null;
     if (!pod) return res.status(404).json({ message: 'Pod not found' });
-    const canView = await DMService.canViewPod(req.user?.id, pod);
+    const canView = await DMService.canViewPod(req.user?.id, pod, { opening: true });
     if (!canView) return res.status(403).json({ message: 'Not authorized to view pod files' });
     // Most recent 100 — file lists in the inspector are bounded by what the
     // user can scan visually; pagination can come later if pods get heavy.
@@ -984,7 +992,7 @@ router.get('/:podId/external-links', auth, async (req: AuthReq, res: Res) => {
     // Parity with /announcements and /files above — external-links are
     // pod-scoped artifacts and must respect the same visibility rule, not
     // be openly readable by any authenticated user.
-    const canView = await DMService.canViewPod(req.user?.id, pod);
+    const canView = await DMService.canViewPod(req.user?.id, pod, { opening: true });
     if (!canView) return res.status(403).json({ message: 'Not authorized to view pod external links' });
     const externalLinks = await ExternalLink.find({ podId }).sort({ createdAt: -1 }).populate('createdBy', 'username');
     return res.status(200).json(externalLinks);
@@ -1005,7 +1013,7 @@ router.get('/:id/children', auth, async (req: AuthReq, res: Res) => {
     // queries either).
     const parent = await Pod.findById(parentId).select('_id members type').lean();
     if (!parent) return res.status(404).json({ msg: 'Pod not found' });
-    const canViewParent = await DMService.canViewPod(req.user?.id, parent);
+    const canViewParent = await DMService.canViewPod(req.user?.id, parent, { opening: true });
     if (!canViewParent) return res.status(403).json({ msg: 'Not authorized to view child pods' });
     const children = await Pod.find({ parentPod: parentId })
       .populate('createdBy', 'username profilePicture')
@@ -1014,7 +1022,9 @@ router.get('/:id/children', auth, async (req: AuthReq, res: Res) => {
     const visibleChildren = [];
     for (const child of children) {
       // eslint-disable-next-line no-await-in-loop
-      if (await DMService.canViewPod(req.user?.id, child)) visibleChildren.push(child);
+      if (await DMService.canViewPod(req.user?.id, child)) {
+        visibleChildren.push(withoutWorkingState(child, req.user?.id));
+      }
     }
     return res.json(visibleChildren);
   } catch (err) {

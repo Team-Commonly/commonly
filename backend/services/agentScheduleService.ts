@@ -150,10 +150,10 @@ export const dispatchSchedules = async (now: Date = new Date()): Promise<number>
   let enqueued = 0;
   for (const row of rows) {
     const schedule = row.config?.schedule as AgentSchedule | undefined;
-    if (!schedule || !takesSchedule(row) || row.config?.autonomy?.enabled === false) continue;
+    if (!schedule || row.config?.autonomy?.enabled === false) continue;
     let day: string | null = null;
     try {
-      day = dueDay(schedule, now);
+      if (takesSchedule(row)) day = dueDay(schedule, now);
     } catch (error) {
       console.warn(`[agent-schedule] ${row.agentName}: ${(error as Error).message}`);
     }

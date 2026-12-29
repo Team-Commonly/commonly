@@ -24,6 +24,7 @@ const jwt = require('jsonwebtoken');
 const { pool } = require('../../config/db-pg');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
+const AuditLog = require('../../models/AuditLog');
 const RoomGrant = require('../../models/RoomGrant');
 const ApprovalAction = require('../../models/ApprovalAction');
 const DecisionRequest = require('../../models/DecisionRequest');
@@ -250,6 +251,7 @@ describe('agent card (F788)', () => {
     expect(all.body.hiddenPods).toBe(0);
     const line = all.body.approvals.find((a) => a.podId === String(podB._id));
     expect(line.decidedBy).toBeNull();
+    expect((await AuditLog.find({ action: 'pod.admin_access' }).lean()).map((row) => row.target)).toEqual([String(podB._id)]);
     expect(all.body.workSharing).not.toBeNull();
     // scope=all is the admin's alone.
     const member = await read(bob, '?scope=all');

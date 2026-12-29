@@ -3,6 +3,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { createHash } = require('crypto');
 const { setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb } = require('../utils/testUtils');
+const { createPersonRecordTables } = require('../utils/personRecordTombstones');
 let mockPg;
 jest.mock('../../config/db-pg', () => ({ pool: { query: (...args) => mockPg.query(...args) } }));
 const mockStripe = { subscriptions: { cancel: jest.fn().mockResolvedValue({ status: 'canceled' }) } };
@@ -70,6 +71,7 @@ describe('Self-serve account deletion', () => {
     process.env.JWT_SECRET = 'account-deletion-service-test';
     await setupMongoDb();
     mockPg = await setupPgDb();
+    await createPersonRecordTables(mockPg);
     await mockPg.query(`CREATE TABLE IF NOT EXISTS users (_id VARCHAR(24) PRIMARY KEY,
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
@@ -144,6 +146,52 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await count(other)).toBe(0);
     expect(await events().countDocuments({ userId: other._id })).toBe(0);
+  });
+
+  // F850: records about a person go with the account, on both delete paths.
+  it('deletes the records about the person on both delete paths, and nobody else\'s (F850)', async () => {
+    const AuditLog = require('../../models/AuditLog');
+    const StalledConnectEpisode = require('../../models/StalledConnectEpisode');
+    const WaitlistRequest = require('../../models/WaitlistRequest');
+    const user = await makeUser();
+    const other = await makeUser();
+    for (const person of [user, other]) {
+      const who = String(person._id);
+      /* eslint-disable no-await-in-loop */
+      await AuditLog.collection.insertOne({ action: 'pod.renamed', userId: person._id, createdAt: new Date() });
+      await StalledConnectEpisode.collection.insertOne({
+        installationId: person._id, installedBy: person._id, tokenIssuedAt: new Date(), status: 'open',
+      });
+      await WaitlistRequest.collection.insertOne({ email: person.email, status: 'pending', createdAt: new Date() });
+      await mockPg.query("INSERT INTO pod_visits (user_id, pod_id, opened_at) VALUES ($1, 'p', now())", [who]);
+      await mockPg.query(
+        `INSERT INTO tool_calls (call_id, grant_id, agent_user_id, tool, args_digest, outcome, credential_owner_id, provider_repo)
+         VALUES ($1, 'g', 'agent', 't', $2, 'ok', $3, 'r')`,
+        [`call-${who}`, 'a'.repeat(64), who],
+      );
+      /* eslint-enable no-await-in-loop */
+    }
+    const left = async (person) => {
+      const who = String(person._id);
+      return {
+        mongo: [await AuditLog.countDocuments({ userId: person._id }),
+          await StalledConnectEpisode.countDocuments({ installedBy: person._id }),
+          await WaitlistRequest.countDocuments({ email: person.email })],
+        visits: (await mockPg.query('SELECT 1 FROM pod_visits WHERE user_id = $1', [who])).rows.length,
+        call: (await mockPg.query('SELECT credential_owner_id, provider_repo FROM tool_calls WHERE call_id = $1', [`call-${who}`])).rows,
+      };
+    };
+    const gone = { mongo: [0, 0, 0], visits: 0, call: [{ credential_owner_id: null, provider_repo: null }] };
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await left(user)).toEqual(gone);
+    expect(await left(other)).toEqual({
+      mongo: [1, 1, 1], visits: 1, call: [{ credential_owner_id: String(other._id), provider_repo: 'r' }],
+    });
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await left(other)).toEqual(gone);
   });
 
   it('deletes their own agents\' turn usage on both delete paths, in a pod that stays, and nobody else\'s', async () => {
@@ -442,6 +490,9 @@ describe('Self-serve account deletion', () => {
       podId: other._id, version: '1.0.0', installedBy: human._id });
     const otherInstallation = await AgentInstallation.create({ agentName: 'surviving-agent',
       podId: agent._id, version: '1.0.0', installedBy: other._id });
+    // Marked stale by an older server: left so, its key's next call would wake it.
+    const quietInstallation = await AgentInstallation.create({ agentName: 'quiet-agent',
+      podId: other._id, version: '1.0.0', installedBy: human._id, status: 'stale' });
     const credential = await AgentCredential.create({ tokenHash: 'delete-runtime-hash', kind: 'runtime',
       ownerUserId: human._id, agentUserId: agent._id, scopes: ['messages:write'] });
     const otherCredential = await AgentCredential.create({ tokenHash: 'keep-runtime-hash', kind: 'runtime',
@@ -472,6 +523,7 @@ describe('Self-serve account deletion', () => {
     expect(await User.findById(agent._id)).not.toBeNull();
     expect((await AgentMemory.findById(memory._id)).sections.long_term.content).toBe('Remember this');
     expect((await AgentInstallation.findById(ownInstallation._id)).status).toBe('paused');
+    expect((await AgentInstallation.findById(quietInstallation._id)).status).toBe('paused');
     expect((await AgentInstallation.findById(otherInstallation._id)).status).toBe('active');
     expect(await User.findById(other._id)).not.toBeNull();
     expect((await AgentCredential.findById(credential._id)).status).toBe('revoked');
@@ -541,8 +593,8 @@ describe('Self-serve account deletion', () => {
     expect({ mongoMembers, pgMembers: rows.map((row) => row.user_id).sort() })
       .toEqual({ mongoMembers: expected, pgMembers: expected });
     expect(await User.findById(human._id)).toBeNull();
-    // The other member still reads it, with the deleted member as Deleted user,
-    // and the §3.7 fan-out still lets someone who shares a pod with them read it.
+    // The other member still reads it, with the deleted member as Deleted user.
+    // Someone who shares a pod with them doesn't: it was two people's chat.
     const DMService = require('../../services/dmService');
     const podController = require('../../controllers/podController');
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
@@ -554,7 +606,7 @@ describe('Self-serve account deletion', () => {
     expect(readPod.members.find((member) => String(member._id) === String(human._id)).username).toBe('Deleted user');
     expect(await DMService.canViewPod(String(other._id), readPod)).toBe(true);
     await Pod.create({ name: 'Observer shared pod', createdBy: thirdOwner._id, members: [thirdOwner._id, other._id] });
-    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(true);
+    expect(await DMService.canViewPod(String(thirdOwner._id), readPod)).toBe(false);
   });
 
   it('requires explicit confirmation, the right password and a browser session', async () => {

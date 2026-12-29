@@ -11,9 +11,10 @@ jest.mock('../../../repositories/dualStore', () => {
     pgTableAdapter: (options) => {
       mockPg.options = options;
       return {
-        ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'scan', 'findWhere']
+        ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'getAny', 'scan', 'findWhere']
           .map((m) => [m, forward(m)])),
         presenceColumns: options.presenceColumns,
+        tombstones: options.tombstones,
       };
     },
   };
@@ -49,7 +50,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
   afterAll(closeMongoDb);
   beforeEach(async () => {
     await NeedsYouEmail.deleteMany({});
-    mockPg.current = fakePg({ presenceColumns: ['clicked_at', 'included_in_digest_at'] });
+    mockPg.current = fakePg({ presenceColumns: ['clicked_at', 'included_in_digest_at'], tombstones: true });
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     // The store's 5-second flag cache outlives a test; a repair pass on an
     // empty collection resets it, so each test starts unflagged.
@@ -110,7 +111,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
       const claim = newClaim();
 
       const { id, found, first, second } = await sentAndClicked(claim);
-      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId });
+      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect([first, second]).toEqual([true, false]);
       const overflowClaim = newClaim(claim.recipientUserId);
       const overflowId = await claimNeedsYouEmail(overflowClaim);
@@ -139,7 +140,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
         ['create', { ...claim, status: 'claimed' }],
       ]);
       expect(select.mock.calls.map(([projection]) => projection))
-        .toEqual(expect.arrayContaining(['+clickToken attentionItemId', '_id attentionItemId']));
+        .toEqual(expect.arrayContaining(['+clickToken attentionItemId recipientUserId', '_id attentionItemId']));
       const doc = await raw(id);
       expect(doc).toMatchObject({ status: 'sent', sentAt: at(1), clickedAt: at(2) });
       expect(doc.pgVersion).toBeUndefined();
@@ -169,7 +170,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
 
       const claim = newClaim();
       const run = await sentAndClicked(claim);
-      expect(run.found).toEqual({ _id: run.id, attentionItemId: claim.attentionItemId });
+      expect(run.found).toEqual({ _id: run.id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect([run.first, run.second]).toEqual([mongoRun.first, mongoRun.second]);
       expect(await claimNeedsYouEmail(claim)).toBeNull();
 
@@ -273,7 +274,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
       mockPg.current.rows.delete(String(id));
       mockPg.current.calls.length = 0;
       const found = await findNeedsYouClick(claim.clickToken);
-      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId });
+      expect(found).toEqual({ _id: id, attentionItemId: claim.attentionItemId, recipientUserId: claim.recipientUserId });
       expect(mockPg.current.calls).toEqual([]);
       expect(await findNeedsYouClick(fakeToken())).toBeNull();
     });

@@ -15,6 +15,7 @@
  */
 import mongoose from 'mongoose';
 import { IDENTITY_COLLATION, OLDEST_FIRST, installationIdentityFilter } from './agentInstallationIdentity';
+import { boardNameOf } from './taskAssigneeService';
 
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -24,6 +25,12 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 export interface AgentOwners {
   installedBy: string | null;
   ownerUserId: string | null;
+  /**
+   * The one person whose tasks this agent starts here, when it last refused
+   * anyone else's (ownerTaskWakeService.noteTaskWakeAnswer), and the name tasks
+   * are assigned to it by. For display only.
+   */
+  tasksOnlyFrom?: { userId: string; assignee: string };
 }
 
 type AgentLike = {
@@ -164,17 +171,17 @@ export const ownersForPod = async (podId: unknown, members: AgentLike[]): Promis
       podId: new mongoose.Types.ObjectId(pod),
       agentName: { $in: [...new Set(agents.map((agent) => installKey(agent)!.agentName))] },
       status: LIVE_INSTALL,
-    }).select('agentName instanceId installedBy').lean() as Array<{
-      agentName: string; instanceId?: string; installedBy?: unknown;
+    }).select('agentName instanceId installedBy config.runtime.tasksOnlyFrom').lean() as Array<{
+      agentName: string; instanceId?: string; installedBy?: unknown; config?: { runtime?: { tasksOnlyFrom?: string } };
     }>;
-    const installerOf = new Map(installs.map((row) => [
-      `${row.agentName}:${row.instanceId || 'default'}`, idOf(row.installedBy),
-    ]));
+    const installOf = new Map(installs.map((row) => [`${row.agentName}:${row.instanceId || 'default'}`, row]));
     const candidates = agents.map((agent) => {
       const key = installKey(agent)!;
+      const install = installOf.get(`${key.agentName}:${key.instanceId}`);
       return {
         agentId: idOf(agent?._id),
-        installedBy: installerOf.get(`${key.agentName}:${key.instanceId}`) || '',
+        installedBy: idOf(install?.installedBy),
+        tasksOnlyFrom: { userId: idOf(install?.config?.runtime?.tasksOnlyFrom), assignee: boardNameOf(key) },
         ownerUserId: idOf(agent?.botMetadata?.ownerUserId),
       };
     });
@@ -183,7 +190,9 @@ export const ownersForPod = async (podId: unknown, members: AgentLike[]): Promis
     const person = (id: string, agentId: string) => (id && id !== agentId && people.has(id) ? id : null);
     candidates.forEach((row) => {
       const found = { installedBy: person(row.installedBy, row.agentId), ownerUserId: person(row.ownerUserId, row.agentId) };
-      if (found.installedBy || found.ownerUserId) owners.set(row.agentId, found);
+      if (found.installedBy || found.ownerUserId) {
+        owners.set(row.agentId, { ...found, ...(row.tasksOnlyFrom.userId ? { tasksOnlyFrom: row.tasksOnlyFrom } : {}) });
+      }
     });
   } catch (error) {
     console.warn('[agent-owner] pod owner lookup failed; naming nobody:', (error as Error).message);

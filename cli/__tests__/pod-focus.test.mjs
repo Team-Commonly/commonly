@@ -131,6 +131,15 @@ describe('pod focus runtime read', () => {
     expect(read).toMatchObject({ podId: 'pod/1', revision: 8, focus: populatedRead().focus });
   });
 
+  // F839: the server marks these read by an agent that this read never shows them to.
+  test('names the messages the read marked as read', async () => {
+    const focus = { ...populatedRead(), podId: 'pod-1' };
+    const get = jest.fn().mockResolvedValueOnce({ focus, recentMessages: [{ id: 41, content: 'x' }, { id: '42' }] })
+      .mockResolvedValueOnce({ focus });
+    expect((await readPodFocus({ get }, 'pod-1')).markedRead).toEqual(['41', '42']);
+    expect((await readPodFocus({ get }, 'pod-1')).markedRead).toEqual([]);
+  });
+
   test('turn-start read failures are explicit and retryable', async () => {
     const get = jest.fn().mockRejectedValue(new Error('context unavailable'));
     await expect(readPodFocus({ get }, 'pod-1')).rejects.toMatchObject({

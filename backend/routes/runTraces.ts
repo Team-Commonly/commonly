@@ -27,7 +27,7 @@ router.get('/:podId/runs/:runId', traceReadLimit, auth, async (req, res) => {
     const userId = (req as express.Request & { user?: { id: string }; userId?: string }).user?.id
       || (req as express.Request & { userId?: string }).userId;
     const pod = await Pod.findById(podId).select('members type joinPolicy publicRead communityListed createdBy').lean();
-    if (!await DMService.canViewPod(userId, pod)) {
+    if (!await DMService.canViewPod(userId, pod, { opening: true })) {
       return res.status(404).json({ error: 'trace_not_found' });
     }
     // Pod-read bypasses admit admins and agent-DM observers, but authorization

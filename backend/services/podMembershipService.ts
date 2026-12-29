@@ -12,15 +12,14 @@ export async function requirePodMember(podId: string, userId: unknown, { write =
     const id = m.userId ? m.userId.toString() : m.toString();
     return id === (userId as { toString: () => string }).toString();
   });
-  // Read access on agent-dm pods follows §3.7 (shared-pod readers
-  // allowed). Write access stays member-only — non-members can observe
+  // Reading goes through canViewPod. Write access stays member-only — non-members can observe
   // but not post tasks into someone else's bot-bot DM. The viewer-role
   // gate below applies to writes regardless.
   if (!membership) {
     if (write || memberOnly) return { error: 'Write access denied', status: 403 };
     // eslint-disable-next-line global-require
     const DMService = require('./dmService');
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
     if (!canView) return { error: 'Access denied', status: 403 };
     return { pod, canWrite: false };
   }

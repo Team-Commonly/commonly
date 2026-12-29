@@ -4,8 +4,8 @@
 //   - a SHARED surface (a Slack channel, a Discord guild channel, a Telegram
 //     group, supergroup or channel, a GroupMe group) is read by people outside the pod, so
 //     binding one takes authority over the POD: its creator (still a listed
-//     member) or an instance admin (`User.role === 'admin'`). Plain membership
-//     is not enough;
+//     member) or an instance admin (`User.role === 'admin'`), who has no say
+//     over a personal pod they aren't in. Plain membership is not enough;
 //   - a PRIVATE 1:1 chat with the bot is read only by the person who bound it,
 //     so it stays member-level. Membership itself is the caller's own check
 //     (`isConnectorTargetPod`); this rule only adds the shared-surface clause.
@@ -21,6 +21,8 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
 const { isListedPodMember } = require('../../utils/isPodMember');
+// eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+const { isPersonalPodType } = require('../podTypePolicyService');
 
 type SurfaceAudience = 'private-1to1' | 'shared-surface';
 
@@ -120,14 +122,18 @@ const idOf = (value: unknown): string => {
   return String(nested ?? value);
 };
 
-/** The pod's creator, still a listed member (TASK-168), or an instance admin. */
+/**
+ * The pod's creator, still a listed member (TASK-168), or an instance admin.
+ * The admin role doesn't open a personal pod (dmService.canViewPod), so it
+ * can't point one at an outside chat either.
+ */
 const hasPodAuthority = (
   user: { _id?: unknown; id?: unknown; role?: string } | null | undefined,
-  pod: { createdBy?: unknown; members?: unknown[] } | null | undefined,
+  pod: { type?: unknown; createdBy?: unknown; members?: unknown[] } | null | undefined,
 ): boolean => {
   if (!user || !pod) return false;
-  if (user.role === 'admin') return true;
   const userId = idOf(user._id ?? user.id);
+  if (user.role === 'admin' && (!isPersonalPodType(pod.type) || isListedPodMember(pod, userId))) return true;
   return !!userId && idOf(pod.createdBy) === userId && isListedPodMember(pod, userId);
 };
 
@@ -136,7 +142,7 @@ export const canBindSurface = ({
   user, pod, type, config,
 }: {
   user: { _id?: unknown; id?: unknown; role?: string } | null | undefined;
-  pod: { createdBy?: unknown; members?: unknown[] } | null | undefined;
+  pod: { type?: unknown; createdBy?: unknown; members?: unknown[] } | null | undefined;
   type: unknown;
   config: SurfaceConfig | null | undefined;
 }): boolean => {
@@ -156,7 +162,7 @@ export const assertCanBindSurface = async ({
   userId, pod, type, config,
 }: {
   userId: unknown;
-  pod: { createdBy?: unknown; members?: unknown[] } | null | undefined;
+  pod: { type?: unknown; createdBy?: unknown; members?: unknown[] } | null | undefined;
   type: unknown;
   config: SurfaceConfig | null | undefined;
 }): Promise<void> => {

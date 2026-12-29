@@ -54,11 +54,6 @@ jest.mock('../../services/pgRetentionService', () => {
   const initPgRetention = mockInitPgRetention;
   return { initPgRetention };
 });
-let mockInitInstallationCleanup = jest.fn();
-jest.mock('../../services/agentInstallationCleanupService', () => {
-  const initInstallationCleanup = mockInitInstallationCleanup;
-  return { initInstallationCleanup };
-});
 jest.mock('../../services/schedulerService', () => ({ start: jest.fn() }));
 jest.mock('../../services/discordGatewayService', () => ({ start: jest.fn() }));
 
@@ -103,7 +98,6 @@ describe('server pg boot routes', () => {
     mockConnectPG = jest.fn().mockResolvedValue(null);
     mockInitPGDB = jest.fn();
     mockInitPgRetention = jest.fn();
-    mockInitInstallationCleanup = jest.fn();
   });
 
   afterEach(() => {
@@ -196,7 +190,6 @@ describe('server pg boot routes', () => {
       await new Promise((resolve) => { setTimeout(resolve, 30); });
       await request(app).get('/api/pg/messages').expect(200);
       expect(mockInitPgRetention).toHaveBeenCalledTimes(shouldStart ? 1 : 0);
-      expect(mockInitInstallationCleanup).toHaveBeenCalledTimes(shouldStart ? 1 : 0);
     } finally {
       if (priorNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = priorNodeEnv;

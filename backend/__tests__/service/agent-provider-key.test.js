@@ -63,6 +63,29 @@ it.each(['child', 'owner', 'machine', 'identity'])('%s cannot resolve another se
   expect(res.statusCode).toBe(403);
   expect(JSON.stringify(res.body)).not.toContain(material);
 });
+it('keeps launching an agent somebody else once messaged, and takes no new key for it', async () => {
+  await manage('PUT', { key: material });
+  jest.spyOn(require('../../repositories/agentInstallerRepository'), 'installersOf').mockResolvedValue(null);
+  const Pod = require('../../models/Pod');
+  await User.updateOne({ _id: bot._id }, { $set: { username: 'claude-code', 'botMetadata.agentName': 'claude-code' } });
+  await Installation.updateOne({ _id: installation._id }, { $set: { agentName: 'claude-code' } });
+  const talk = await Pod.create({ name: 'Talk', type: 'agent-room', createdBy: other, members: [other] });
+  await Installation.create({ agentName: 'claude-code', instanceId: 'default', podId: talk._id, version: '1', installedBy: other, status: 'active' });
+  const { ownsRuntimeIdentity } = require('../../services/runtimeIdentityOwnership');
+  expect(await ownsRuntimeIdentity(String(owner), 'claude-code', 'default')).toEqual({ owned: false, failure: 'held_before' });
+
+  const asRunner = async (machine) => {
+    const req = launch(); req.body.agentName = 'claude-code'; Object.assign(req.machine, machine);
+    const res = response(); await launchProviderKey(req, res); return res;
+  };
+  expect((await asRunner({})).body).toEqual({ set: true, key: material });
+  expect((await asRunner({ machineId: 'other' })).statusCode).toBe(403);
+  expect((await asRunner({ ownerUserId: String(other) })).statusCode).toBe(403);
+  const put = response();
+  await manageProviderKey({ method: 'PUT', body: { key: 'sk-new' }, params: { name: 'claude-code' }, query: {}, user: { id: owner } }, put);
+  expect(put.statusCode).toBe(403);
+  jest.restoreAllMocks();
+});
 it('refuses unconfined, unmapped and hosted setters', async () => {
   for (const runtime of [{ runtimeType: 'wrapper', adapter: 'claude' }, { runtimeType: 'wrapper', adapter: 'codex' }, { runtimeType: 'hosted', adapter: 'hermes' }]) {
     await Installation.updateOne({ _id: installation._id }, { $set: { 'config.runtime': runtime } });

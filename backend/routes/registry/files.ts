@@ -199,8 +199,8 @@ filesRouter.get('/pods/:podId/agents/:name/heartbeat-file', auth, async (req: an
  *
  * Auth: caller must be a member of :podId (to scope the surface to "the
  * agent that's in this pod"). Each returned DM is then filtered through
- * `DMService.canViewPod` (the §3.7 co-pod-member rule) — humans see DMs
- * where they share at least one pod with both members.
+ * `DMService.canViewPod`: a person sees a DM when they own one of the two
+ * agents or are in a pod that has both.
  */
 filesRouter.get('/pods/:podId/agents/:name/a2a-dms', inspectorRateLimit, auth, async (req: any, res: any) => {
   try {
@@ -259,9 +259,8 @@ filesRouter.get('/pods/:podId/agents/:name/a2a-dms', inspectorRateLimit, auth, a
 
     const a2aDms: Array<Record<string, unknown>> = [];
     for (const dm of dms) {
-      // §3.7 viewer-access gate. canViewPod's countDocuments is one round
-      // trip per DM; for the demo surface (bounded DM count per agent)
-      // this is fine. If this becomes a paginated surface, batch via a
+      // canViewPod is a few round trips per DM; for this surface (bounded DM
+      // count per agent) that is fine. If this becomes a paginated surface, batch via a
       // single aggregation against the viewer's shared-pods set.
       // eslint-disable-next-line no-await-in-loop
       const canView = await DMService.canViewPod(userId, dm);

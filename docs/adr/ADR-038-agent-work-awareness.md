@@ -303,8 +303,8 @@ computes overlap from it. The read takes the consent again after it reads the re
 record only while the grant it was written under is still the one standing then, so a change that
 lands between the two reads, before its cleanup has run, still hides the record.
 
-`DMService.canViewPod` is not the test, because it also admits instance admins and the ADR-001 §3.7
-agent-dm fan-out. Neither of those gets `work`. The read has no admin bypass.
+`DMService.canViewPod` is not the test, because it also admits instance admins, and people
+who aren't in an agent-dm but may read it. Neither of those gets `work`. The read has no admin bypass.
 
 **Public seats never report.** The wrapper skips the read (§2) and the server refuses public pods
 anyway.

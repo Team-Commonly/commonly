@@ -15,14 +15,15 @@ jest.mock('../../config/db-pg', () => ({
 }));
 
 const { createRealPgSchema } = require('../utils/realPgSchema');
+const { tombstoneSqlFor } = require('../utils/personRecordTombstones');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const Episode = require('../../models/StalledConnectEpisode');
 const repo = require('../../repositories/stalledConnectEpisodeRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
-const MIGRATION = fs.readFileSync(
-  path.join(__dirname, '../../config/migrations/0034_stalled_connect_episodes.sql'), 'utf8',
-);
+// With 0051's part for this table (F850): its stores delete through tombstones.
+const MIGRATION = `${fs.readFileSync(path.join(__dirname, '../../config/migrations/0034_stalled_connect_episodes.sql'), 'utf8')}
+${tombstoneSqlFor('stalled_connect_episodes')}`;
 const ENV = 'STORE_MODE_STALLED_CONNECT_EPISODE';
 const NOW = new Date('2026-11-20T12:00:00.000Z');
 
@@ -54,7 +55,7 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
         AND tablename = 'stalled_connect_episodes' ORDER BY indexname`,
     );
     expect(rows.map((r) => r.indexname)).toEqual([
-      'stalled_connect_episodes_installation_token', 'stalled_connect_episodes_installed_by_status',
+      'stalled_connect_episodes_deleted', 'stalled_connect_episodes_installation_token', 'stalled_connect_episodes_installed_by_status',
       'stalled_connect_episodes_pkey', 'stalled_connect_episodes_status_nudged_at',
     ]);
     const insert = (id, installation, at) => database.pool.query(
@@ -64,7 +65,7 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
     await insert('a', 'inst', NOW);
     await expect(insert('b', 'inst', NOW)).rejects.toMatchObject({ code: '23505' });
     await insert('c', 'inst', new Date(NOW.getTime() + 1));
-    await expect(insert('d', null, NOW)).rejects.toMatchObject({ code: '23502' });
+    await expect(insert('d', null, NOW)).rejects.toMatchObject({ code: '23514' });
   });
 
   it('dual: racing claims take one episode; notice, mark and close copy; verify agrees', async () => {
@@ -108,6 +109,8 @@ real('StalledConnectEpisode on real PostgreSQL (ADR-034 step 2)', () => {
       created_at: doc.createdAt,
       updated_at: doc.updatedAt,
       pg_version: 4,
+      pg_deleted: false,
+      deleted_at: null,
     }]);
     const verified = await repo.stalledConnectEpisodeStore().verify();
     expect(verified).toMatchObject({

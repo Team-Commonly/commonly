@@ -44,7 +44,6 @@
   "routes/contextApi.ts POST /pods/:podId/index/rebuild [unlimited]",
   "routes/dev.ts GET /llm/status [unlimited]",
   "routes/dev.ts POST /agents/events [unlimited]",
-  "routes/discord.ts GET /binding/:podId [unlimited]",
   "routes/discord.ts GET /health [unlimited]",
   "routes/discord.ts POST /interactions [unlimited]",
   "routes/discord.ts POST /register-all [unlimited]",

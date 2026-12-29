@@ -1,6 +1,7 @@
 // Agent configuration update route — extracted from registry.js (GH#112)
 // Handles: PATCH /pods/:podId/agents/:name
 const express = require('express');
+const { logAdminPodAccess } = require('../../services/auditService');
 const { randomUUID } = require('crypto');
 const auth = require('../../middleware/auth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
@@ -35,8 +36,9 @@ const {
   takeBackInstallation,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
-const { configWriteRefusal, runtimeKeepingType } = require('../../services/configWriteGuard');
+const { configWriteRefusal, keepingJoinSource, runtimeKeepingType } = require('../../services/configWriteGuard');
 
 // F355: a request's `config.runtime` names the fields it changes, not the whole
 // block. Rebuilding runtime from the request alone let Settings' harness switch
@@ -58,6 +60,7 @@ const { runtimeControlRefusal } = require('../../services/runtimeControlValidati
 const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
+const { endKeysOthersMade, podsAgentIsIn } = require('../../services/quietInstallationService');
 
 /** A profile this request was to write changed since it read it (writeProfiles). */
 class ProfileChanged extends Error {}
@@ -126,12 +129,13 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       return memberId && memberId === userId.toString();
     });
 
-    // On an agent-room or agent-admin pod the role counts only for a member.
+    // On a personal pod the role counts only for a member.
     const isInstanceAdmin = (req.user?.role === 'admin' || await isGlobalAdminUser(userId))
       && adminRoleReachesPod(pod, userId);
     if (!membership && !isCreator && !isInstanceAdmin) {
       return res.status(403).json({ error: 'Access denied' });
     }
+    if (!membership && !isCreator) await logAdminPodAccess(userId, pod);
 
     // F659: a profile whose install couldn't take the agent's handover marks
     // stays locked (install.ts, podController, podCurationService). It takes
@@ -321,7 +325,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, webhookUrlRefusal, name, userId));
       }
     }
 
@@ -329,7 +333,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (!targetInstallation) return;
       if (config) {
         const existingConfig = normalizeConfigMap(targetInstallation.config) || {};
-        const nextConfig = { ...existingConfig, ...config };
+        const nextConfig = keepingJoinSource({ ...existingConfig, ...config }, existingConfig);
         // The Settings model editor receives only these safe fields, never
         // the full ADR-008 declaration. Preserve MCP, workspace and sandbox
         // values when it changes a model/effort/adapter control.
@@ -416,15 +420,17 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
 
     let accessiblePodIds = [podId.toString()];
     const dmPeerPodIds = new Set<string>();
+    let podsByRole: any[] = [];
     if (peerByPod.size > 1) {
       const peerPodIds = Array.from(peerByPod.keys()).filter(Boolean);
       const peerPods = await Pod.find({ _id: { $in: peerPodIds } })
-        .select('_id members createdBy type')
+        .select('_id members createdBy type publicRead')
         .lean();
       peerPods.filter((entry: any) => AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(entry.type)))
         .forEach((entry: any) => dmPeerPodIds.add(entry._id.toString()));
+      podsByRole = isInstanceAdmin ? peerPods.filter((entry: any) => !userHasPodAccess(entry, userId)) : [];
       accessiblePodIds = peerPods
-        // The fan-out reaches an agent-room or agent-admin peer only for a member.
+        // The fan-out reaches a personal pod only for a member.
         .filter((entry: any) => (isInstanceAdmin && adminRoleReachesPod(entry, userId))
           || userHasPodAccess(entry, userId))
         .map((entry: any) => entry._id.toString());
@@ -525,6 +531,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         });
       }
     }
+    // The other private pods this change reaches by the admin role alone.
+    const reached = new Set(installationsToUpdate.map((entry: any) => String(entry.podId)));
+    await Promise.all(podsByRole.filter((entry: any) => reached.has(String(entry._id)))
+      .map((entry: any) => logAdminPodAccess(userId, entry)));
     // Decide for every fan-out target before saving any row. A runtime object
     // without runtimeType also removes an existing native declaration here.
     if (config?.runtime !== undefined || status === 'active') {
@@ -635,8 +645,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (goneBefore.some(({ previous }: any) => String(previous.podId) === String(podId))) {
       return res.status(409).json(installerGone);
     }
-    const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
-    const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
+    // A quiet row in another pod keeps its status too once a person has taken
+    // the agent out of that pod: resuming the agent here must not put it back.
+    const quietElsewhere = !status ? [] : installationsToUpdate.filter((entry: any) => (
+      entry.status === 'stale' && String(entry.podId) !== String(podId)));
+    const stillIn = quietElsewhere.length
+      ? await podsAgentIsIn(name.toLowerCase(), normalizedInstanceId, quietElsewhere.map((entry: any) => entry.podId))
+      : new Set<string>();
+    const rowsKept = [
+      ...goneBefore.map(({ previous }: any) => previous),
+      ...quietElsewhere.filter((entry: any) => !stillIn.has(String(entry.podId))),
+    ];
+    const keptPaused = new Set(rowsKept.map((row: any) => String(row._id)));
+    const keptPausedPodIds = new Set(rowsKept.map((row: any) => String(row.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
     const resumingIds = new Set<string>(rowsResuming.map(({ previous }: any) => String(previous._id)));
     // The hosted cap counts only the rows that will resume: a row kept paused
@@ -723,6 +744,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       return res.status(404).json({ error: 'Agent identity not found' });
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
+    // Before the rows are active, so no call reaches them with a key that ends here.
+    // Pausing a quiet row counts too: a resume or an install later finds it paused
+    // and can't tell that it was quiet.
+    const quietInstallers = new Set<string>(!['active', 'paused'].includes(status) ? [] : installationsToUpdate
+      .filter((entry: any) => entry.status === 'stale' && !keptPaused.has(String(entry._id)))
+      .map((entry: any) => String(entry.installedBy)));
+    for (const installer of quietInstallers) {
+      // eslint-disable-next-line no-await-in-loop
+      await endKeysOthersMade(name.toLowerCase(), normalizedInstanceId, installer);
+    }
     try {
       // A save that fails partway puts back every row this request resumed
       // before the error goes on: those rows skipped the late installer check
@@ -876,7 +907,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // and no others (someone who put the platform's own agent in their pod
         // included), or a paused owner keeps paying and a resumed room
         // never wakes.
-        const coOwner = ['another_installer', 'platform_agent'].includes(ownership.failure as string)
+        const coOwner = ['another_installer', 'held_before', 'platform_agent'].includes(ownership.failure as string)
           && installationsToUpdate.length > 0;
         let dmPodIds: unknown[] = [];
         if (ownership.owned) {

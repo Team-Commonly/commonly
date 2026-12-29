@@ -891,6 +891,8 @@ components:
       in: query
       schema:
         type: string
+        enum: [llm, heuristic, none]
+        default: none
     SkillRefreshHours:
       name: skillRefreshHours
       in: query

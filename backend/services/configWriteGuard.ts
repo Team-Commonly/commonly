@@ -24,7 +24,12 @@
  *   hand-written engine or provision stamp is a record that no longer
  *   describes what happened. `schedule` is refused the same way: its one
  *   writer is the schedule route, which validates it and checks ownership.
+ *   `autoJoinSource` (also under `autonomy`) says a row came from a mention, a
+ *   DM or the agent itself, so it can't be changed either; sending back the
+ *   stored value is fine, and leaving it out keeps it (keepingJoinSource).
  */
+
+import { invalidMinutes } from './configMinutes';
 
 export const KERNEL_RUN_RUNTIME_TYPES: ReadonlySet<string> = new Set(['native', 'hosted']);
 
@@ -75,6 +80,21 @@ const storedAdapter = (config: unknown): string => {
   return normalizeRuntimeType(runtime?.adapter);
 };
 
+/** How a row came to be, as the config stores it. Unset and null are the same. */
+const joinSources = (config: unknown): Record<string, unknown> => {
+  const stored = asObject(config);
+  return {
+    'config.autoJoinSource': stored?.autoJoinSource ?? null,
+    'config.autonomy.autoJoinSource': asObject(stored?.autonomy)?.autoJoinSource ?? null,
+  };
+};
+
+/** The merged config with the stored join source back in an `autonomy` block that replaced the one holding it. */
+export const keepingJoinSource = (next: Record<string, any>, existingConfig: unknown): Record<string, any> => {
+  const source = joinSources(existingConfig)['config.autonomy.autoJoinSource'];
+  return source === null ? next : { ...next, autonomy: { ...asObject(next.autonomy), autoJoinSource: source } };
+};
+
 /**
  * Why this write is refused, or null when it may proceed. `targets` are the
  * stored configs of every installation the write would reach.
@@ -113,13 +133,21 @@ export const configWriteRefusal = ({
     };
   }
 
-  const owned = KERNEL_OWNED_CONFIG_KEYS.filter((key) => key in body);
+  const badMinutes = invalidMinutes(body);
+  if (badMinutes) return { code: 'invalid_config', status: 400, ...badMinutes };
+
+  const sentAutonomy = asObject(body.autonomy);
+  const sentSources = [
+    ...('autoJoinSource' in body ? ['config.autoJoinSource'] : []),
+    ...(sentAutonomy && 'autoJoinSource' in sentAutonomy ? ['config.autonomy.autoJoinSource'] : []),
+  ].filter((field) => targets.some((target) => joinSources(target)[field] !== joinSources(body)[field]));
+  const owned = [...KERNEL_OWNED_CONFIG_KEYS.filter((key) => key in body).map((key) => `config.${key}`), ...sentSources];
   if (owned.length) {
     return {
       code: 'kernel_owned_field',
       status: 403,
       error: 'Commonly writes this part of an agent\'s configuration itself; it cannot be set by a request.',
-      fields: owned.map((key) => `config.${key}`),
+      fields: owned,
     };
   }
   if (isInstanceAdmin) return null;

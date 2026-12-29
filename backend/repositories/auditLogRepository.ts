@@ -32,8 +32,9 @@ let store: DualStore | undefined;
  * config/migrations/0040_audit_logs.sql. Built on first use outside mongo, so
  * mongo mode loads nothing new.
  *
- * The model is insert-only and nothing in the backend reads it, so the store
- * declares no filterColumns. `toRow` only reads fields and maps a missing one
+ * Nothing in the backend reads the log, so the store declares no
+ * filterColumns. It is a tombstone store (0051): personRecordRetention deletes
+ * old entries, and a person's own when their account goes. `toRow` only reads fields and maps a missing one
  * to null; a throw (a stored date that is not a date) is a failed copy for
  * repair, never a failed insert, because the helper maps inside the copy's try.
  */
@@ -46,7 +47,9 @@ export function auditLogStore(): DualStore {
       table: 'audit_logs',
       idColumn: 'id',
       columns: ['action', 'file_name', 'target', 'detail', 'user_id', 'ip', 'user_agent', 'created_at'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     toRow: (doc) => ({
       id: String(doc._id),
       action: text(doc.action),
@@ -77,6 +80,8 @@ export function auditLogStore(): DualStore {
 }
 
 export interface AuditFields {
+  /** Set only to make a repeat of the same event the same row; a repeat rejects with 11000. */
+  _id?: Types.ObjectId;
   action: string;
   fileName?: string | null;
   target?: string | null;
@@ -111,4 +116,17 @@ export async function recordAudit(fields: AuditFields): Promise<void> {
     return;
   }
   await auditLogStore().create(fields as unknown as Record<string, unknown>);
+}
+
+/** One person's entries, or every entry older than a date. */
+export type AuditLogExpiry = { userId: string } | { createdAt: { $lt: Date; $gte?: Date } };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireAuditLogs(filter: AuditLogExpiry, apply: boolean): Promise<number> {
+  return apply ? auditLogStore().removeManyWhere(filter) : auditLogStore().countMongo(filter);
 }
