@@ -47,8 +47,10 @@ const Task = require('../../models/Task');
 const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
+const SchedulerHeartbeatLease = require('../../models/SchedulerHeartbeatLease');
 const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
+const { queueOwnerTaskWake } = require('../../services/ownerTaskWakeService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
@@ -280,6 +282,111 @@ describe('a task the owner wrote for their agent', () => {
     await lapse(0);
     const [event] = started(await poll());
     expect(event.text).toContain('Your claim on it has run out.');
+  });
+});
+
+describe('changes saved before the agent picks up the last one', () => {
+  const seat = () => ({ agentName: 'nova', instanceId: 'default', podId: String(pod._id) });
+  const lease = () => `owner-task-wake:nova:default:${pod._id}`;
+  const queued = () => AgentEvent.find({ 'payload.ownerTaskIds': { $exists: true } }).lean();
+  const ids = (events) => events.flatMap((event) => event.payload.ownerTaskIds).sort();
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('start it once for one task, with what the last one says', async () => {
+    const task = await create(as(ana));
+    await clear();
+    const seen = await form(task);
+    // Only the form with the notes says what it showed: the other would be refused if
+    // it came second.
+    await Promise.all([
+      save(as(ana), task, { notes: 'Use the new form.' }, seen).expect(200),
+      save(as(ana), task, { priority: 'P0' }).expect(200),
+    ]);
+    const events = await poll();
+    expect(started(events)).toHaveLength(1);
+    expect(events[0].text).toContain("ana's notes:\nUse the new form.");
+  });
+
+  it('start it once for several tasks, and name each of them', async () => {
+    const titles = ['Fix the footer', 'Fix the header', 'Fix the menu'];
+    const tasks = await Promise.all(titles.map((title) => create(as(ana), { title })));
+    const events = await poll();
+    expect(started(events)).toHaveLength(1);
+    tasks.forEach((task) => expect(events[0].text).toContain(`${task.taskId}: ${task.title}`));
+  });
+
+  it('make one wake however many are queued at the same moment', async () => {
+    const tasks = Array.from({ length: 12 }, () => new mongoose.Types.ObjectId());
+    const wakes = await Promise.all(tasks.map((task) => queueOwnerTaskWake(seat(), [task])));
+    const events = await queued();
+    expect(events).toHaveLength(1);
+    expect(ids(events)).toEqual(tasks.map(String).sort());
+    // Each caller has the wake its task is in: the reminder about open work looks it up.
+    expect(new Set(wakes.map((wake) => String(wake._id)))).toEqual(new Set([String(events[0]._id)]));
+    expect(await SchedulerHeartbeatLease.exists({ _id: lease() })).toBeNull();
+  });
+
+  it('start it again for one saved after it picked up the wake before', async () => {
+    const task = await create(as(ana));
+    expect(started(await poll())).toHaveLength(1);
+    await edit(as(ana), task, { notes: 'Use the new form.' });
+    const events = started(await poll());
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toContain('Use the new form.');
+  });
+
+  it('do not join a wake that has waited for days, which can expire before it is read', async () => {
+    const [first, second] = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+    const old = await queueOwnerTaskWake(seat(), [first]);
+    await AgentEvent.collection.updateOne({ _id: old._id }, { $set: { createdAt: new Date(Date.now() - 25 * 3600000) } });
+    const fresh = await queueOwnerTaskWake(seat(), [second]);
+    expect(String(fresh._id)).not.toBe(String(old._id));
+    expect(ids(await queued())).toEqual([String(first), String(second)].sort());
+  });
+
+  it('are queued after a server stopped while it was queuing one', async () => {
+    // As long as a turn lasts: whoever waits for it must outlast it.
+    await SchedulerHeartbeatLease.create({ _id: lease(), ownerId: 'stopped', expiresAt: new Date(Date.now() + 2000) });
+    const tasks = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+    await Promise.all(tasks.map((task) => queueOwnerTaskWake(seat(), [task])));
+    const events = await queued();
+    expect(events).toHaveLength(1);
+    expect(ids(events)).toEqual(tasks.map(String).sort());
+  });
+
+  it('are queued when another server never gets done with it', async () => {
+    await SchedulerHeartbeatLease.create({ _id: lease(), ownerId: 'other', expiresAt: new Date(Date.now() + 3600000) });
+    const task = new mongoose.Types.ObjectId();
+    await queueOwnerTaskWake(seat(), [task]);
+    expect(ids(await queued())).toEqual([String(task)]);
+    // It isn't ours to end.
+    expect((await SchedulerHeartbeatLease.findById(lease()).lean()).ownerId).toBe('other');
+  });
+
+  it('are not queued twice when saving the wake fails, and the next one is not held up', async () => {
+    const enqueue = jest.spyOn(require('../../services/agentEventService'), 'enqueue')
+      .mockRejectedValueOnce(new Error('not saved'));
+    const task = new mongoose.Types.ObjectId();
+    await expect(queueOwnerTaskWake(seat(), [task])).rejects.toThrow('not saved');
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(await SchedulerHeartbeatLease.exists({ _id: lease() })).toBeNull();
+    await queueOwnerTaskWake(seat(), [task]);
+    expect(ids(await queued())).toEqual([String(task)]);
+  });
+
+  it('are queued when the turn cannot be taken or given back', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(SchedulerHeartbeatLease, 'findOneAndUpdate').mockRejectedValueOnce(new Error('not primary'));
+    const first = new mongoose.Types.ObjectId();
+    await queueOwnerTaskWake(seat(), [first]);
+    expect(ids(await queued())).toEqual([String(first)]);
+    await AgentEvent.deleteMany({});
+    jest.spyOn(SchedulerHeartbeatLease, 'deleteOne').mockRejectedValueOnce(new Error('not primary'));
+    const second = new mongoose.Types.ObjectId();
+    await queueOwnerTaskWake(seat(), [second]);
+    expect(ids(await queued())).toEqual([String(second)]);
+    expect(warn.mock.calls.filter(([line]) => String(line).startsWith('[owner-task]'))).toHaveLength(2);
   });
 });
 
