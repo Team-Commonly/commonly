@@ -405,7 +405,7 @@ const userSchema = new Schema<IUser>({
     subscriptionStatus: { type: String },
     currentPeriodEnd: { type: Date },
     cancelAtPeriodEnd: { type: Boolean, default: false },
-    proEndedAt: { type: Date, index: true, sparse: true },
+    proEndedAt: { type: Date },
   },
   // All credential material is hidden from incidental profile reads. apiToken
   // is the retired plaintext form (TASK-558) and never authenticates. It stays

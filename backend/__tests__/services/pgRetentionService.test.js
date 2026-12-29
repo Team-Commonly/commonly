@@ -21,12 +21,17 @@ jest.mock('../../models/User', () => ({
     : Promise.resolve(mockUsers.value.filter((u) => q._id.$in.includes(u._id))))),
 }));
 jest.mock('../../models/AgentRegistry', () => ({
-  AgentInstallation: { find: jest.fn(() => mockChain(Promise.resolve(mockInstalls.value))) },
+  AgentInstallation: {
+    find: jest.fn(() => mockChain(mockInstalls.value instanceof Error
+      ? Promise.reject(mockInstalls.value)
+      : Promise.resolve(mockInstalls.value))),
+  },
 }));
 
 const { pool } = require('../../config/db-pg');
 const Message = require('../../models/pg/Message');
 const PgRetentionRun = require('../../models/pg/PgRetentionRun');
+const { AgentInstallation } = require('../../models/AgentRegistry');
 const cron = require('node-cron');
 const { runMessageRetention, initPgRetention, retentionWindowDays } = require('../../services/pgRetentionService');
 
@@ -270,6 +275,55 @@ describe('pgRetentionService.runMessageRetention', () => {
       expect([...expiring()].sort()).toEqual([VISITOR, GONE, VISITOR_AGENT].sort());
     });
 
+    // Each of these agents belongs to the team by the rule agentOwnerService
+    // uses, though its install row alone reads as somebody else's.
+    const OWNED = id(8);
+    const row = (installedBy, extra = {}) => ({
+      agentName: 'claude', instanceId: 'owned', installedBy, ...extra,
+    });
+    it.each([
+      ['it installed itself', agent(OWNED, 'owned'), [row(OWNED)]],
+      ['another agent installed it', agent(OWNED, 'owned'), [row(TEAM_AGENT)]],
+      ['a visitor pulled in an agent the team owns', {
+        _id: OWNED, isBot: true, botMetadata: { agentName: 'claude', instanceId: 'owned', ownerUserId: TEAM },
+      }, [row(VISITOR)]],
+      ['its install is stored in another case', agent(OWNED, 'Owned'), [
+        row(VISITOR), row(TEAM, { agentName: 'Claude', instanceId: 'OWNED' }),
+      ]],
+      ['its install is under the older name', {
+        _id: OWNED, isBot: true, botMetadata: { agentName: 'commonly-bot', instanceId: 'default' },
+      }, [row(TEAM, { agentName: 'commonly-summarizer', instanceId: undefined })]],
+      ['its row predates isBot', {
+        _id: OWNED, botType: 'agent', botMetadata: { agentName: 'claude', instanceId: 'owned' },
+      }, [row(TEAM)]],
+    ])('keeps an agent when %s', async (_name, user, installs) => {
+      authors.push(OWNED);
+      mockUsers.value.push(user);
+      mockInstalls.value.push(...installs);
+      await runMessageRetention();
+      expect(expiring()).not.toContain(OWNED);
+      expect(expiring()).toContain(VISITOR_AGENT);
+    });
+
+    it("expires a visitor's agent that also installed itself", async () => {
+      mockInstalls.value.push({ agentName: 'claude', instanceId: 'theirs', installedBy: VISITOR_AGENT });
+      await runMessageRetention();
+      expect(expiring()).toContain(VISITOR_AGENT);
+    });
+
+    it('reads a team id in either case', async () => {
+      process.env.PG_RETENTION_TEAM_USER_IDS = TEAM.toUpperCase();
+      await runMessageRetention();
+      expect(expiring()).not.toContain(TEAM);
+      expect(expiring()).not.toContain(TEAM_AGENT);
+    });
+
+    it('reads installs in the listed pods, removed ones included', async () => {
+      AgentInstallation.find.mockClear();
+      await runMessageRetention();
+      expect(AgentInstallation.find.mock.calls).toEqual([[{ podId: { $in: [POD] } }]]);
+    });
+
     it('asks only about authors in the listed pods', async () => {
       await runMessageRetention();
       const call = pool.query.mock.calls.find(([sql]) => /DISTINCT user_id/.test(sql));
@@ -309,7 +363,13 @@ describe('pgRetentionService.runMessageRetention', () => {
     it.each([
       ['a team id has no account', () => { process.env.PG_RETENTION_TEAM_USER_IDS = `${TEAM},${id(9)}`; }, 'names 2 accounts, found 1'],
       ['a team id is malformed', () => { process.env.PG_RETENTION_TEAM_USER_IDS = 'sam'; }, 'not an id: sam'],
-      ['the lookup fails', () => { mockUsers.value = new Error('mongo unreachable'); }, 'mongo unreachable'],
+      ['the account lookup fails', () => { mockUsers.value = new Error('mongo unreachable'); }, 'mongo unreachable'],
+      ['the install lookup fails', () => { mockInstalls.value = new Error('installs unreachable'); }, 'installs unreachable'],
+      ['the author lookup fails', () => {
+        pool.query.mockImplementation((sql) => (/DISTINCT user_id/.test(sql)
+          ? Promise.reject(new Error('pg unreachable'))
+          : Promise.resolve({ rows: [{ size: String(GIB) }] })));
+      }, 'pg unreachable'],
     ])('ABORTS the whole run when %s, deleting nothing', async (_name, arrange, reason) => {
       arrange();
       await runMessageRetention();

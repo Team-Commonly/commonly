@@ -274,6 +274,10 @@ spec:
         - name: PG_RETENTION_EXEMPT_POD_IDS
           value: {{ .Values.backend.env.retentionExemptPodIds | quote }}
         {{- end }}
+        {{- if .Values.backend.env.retentionTeamUserIds }}
+        - name: PG_RETENTION_TEAM_USER_IDS
+          value: {{ .Values.backend.env.retentionTeamUserIds | quote }}
+        {{- end }}
 
         # Email Configuration (SMTP2GO)
         {{- if .Values.email.sink.enabled }}

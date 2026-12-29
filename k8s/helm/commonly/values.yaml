@@ -243,6 +243,10 @@ backend:
     # Comma-separated pod ids the PG message-retention cron skips (publicly
     # linked rooms whose history is a product surface). Empty = no exemptions.
     retentionExemptPodIds: ""
+    # Comma-separated account ids of the instance's own team. When set, those pods
+    # keep only messages by these people and by agents they own; everyone else's
+    # go on the normal schedule. Empty = those pods keep everything.
+    retentionTeamUserIds: ""
     # Base URL presented to OAuth providers as the redirect_uri origin.
     # Empty = derive from the request host (fine when the API has one host).
     oauthCallbackBaseUrl: ""

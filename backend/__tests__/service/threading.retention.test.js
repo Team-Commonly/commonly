@@ -114,6 +114,34 @@ d('deleting a thread root, against a real database', () => {
     expect(await rootOf(G)).toBe(C);
   });
 
+  test('a listed pod keeps the team and loses everyone it is told to expire', async () => {
+    // The three-parameter delete on the real column types: which rows survive.
+    const VISITOR = 'cccccccccccccccccccccc43';
+    const OTHER_POD = 'dddddddddddddddddddddd43';
+    await pool.query(
+      "INSERT INTO pods (id, name, type, created_by) VALUES ($1,'elsewhere','chat',$2) ON CONFLICT (id) DO NOTHING",
+      [OTHER_POD, USER],
+    );
+    const team = await PGMessage.create(POD, USER, 'team', 'text', null);
+    const visitor = await PGMessage.create(POD, VISITOR, 'visitor', 'text', null);
+    const recent = await PGMessage.create(POD, VISITOR, 'recent', 'text', null);
+    const elsewhere = await PGMessage.create(OTHER_POD, USER, 'elsewhere', 'text', null);
+    const ids = [team, visitor, recent, elsewhere].map((m) => Number(m.id));
+    await pool.query("UPDATE messages SET created_at = NOW() - INTERVAL '400 days' WHERE id = ANY($1) AND id <> $2", [ids, recent.id]);
+
+    const before = process.env.PG_RETENTION_EXEMPT_POD_IDS;
+    process.env.PG_RETENTION_EXEMPT_POD_IDS = POD.toUpperCase();
+    try {
+      await PGMessage.deleteOlderThan(30, [VISITOR]);
+      const { rows } = await pool.query('SELECT id FROM messages WHERE id = ANY($1) ORDER BY id', [ids]);
+      expect(rows.map((r) => Number(r.id))).toEqual([Number(team.id), Number(recent.id)]);
+    } finally {
+      if (before === undefined) delete process.env.PG_RETENTION_EXEMPT_POD_IDS;
+      else process.env.PG_RETENTION_EXEMPT_POD_IDS = before;
+      await pool.query('DELETE FROM messages WHERE pod_id = $1', [OTHER_POD]);
+    }
+  });
+
   test('CONTROL: an intact thread survives a delete that removes nothing', async () => {
     // Without this, a repair that rewrote healthy rows would pass the rest.
     const { R, C, G } = await chain();

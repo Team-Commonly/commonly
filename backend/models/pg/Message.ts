@@ -715,7 +715,7 @@ class Message {
   static retentionExemptPodIds(env: NodeJS.ProcessEnv = process.env): string[] {
     return String(env.PG_RETENTION_EXEMPT_POD_IDS || '')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
   }
 

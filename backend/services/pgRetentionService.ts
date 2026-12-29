@@ -27,6 +27,11 @@ const User = require('../models/User');
 // eslint-disable-next-line global-require
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
+const { default: AgentIdentityService, carriesAgentMarkers } = require('./agentIdentityService') as {
+  default: { identityNames: (name: string) => string[] };
+  carriesAgentMarkers: (row: unknown) => boolean;
+};
+// eslint-disable-next-line global-require
 const PgRetentionRun = require('../models/pg/PgRetentionRun') as {
   start: (input: { configuredRetentionDays: number | null; targetBytes: number | null }) => Promise<number>;
   finish: (runId: number, outcome: {
@@ -55,7 +60,8 @@ const OBJECT_ID = /^[0-9a-f]{24}$/i;
 interface AuthorRow {
   _id: unknown;
   isBot?: boolean;
-  botMetadata?: { agentName?: string; instanceId?: string };
+  botType?: string;
+  botMetadata?: { agentName?: string; instanceId?: string; ownerUserId?: unknown };
 }
 
 interface InstallRow { agentName: string; instanceId?: string; installedBy: unknown }
@@ -129,7 +135,7 @@ async function vacuumMessages(): Promise<void> {
 function retentionTeamUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
   return [...new Set(String(env.PG_RETENTION_TEAM_USER_IDS || '')
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().toLowerCase())
     .filter(Boolean))];
 }
 
@@ -139,8 +145,14 @@ function retentionTeamUserIds(env: NodeJS.ProcessEnv = process.env): string[] {
  * The privacy page promises everyone the same window on every plan. An operator
  * may keep its own rooms for longer, but that is its choice to make about its own
  * messages, not a visitor's. So a listed pod keeps what the team wrote, and
- * anybody else's messages there go on the normal schedule. An agent counts as
- * the visitor's when nobody on the team installed it in any listed pod.
+ * anybody else's messages there go on the normal schedule.
+ *
+ * An agent's owners are read as agentOwnerService reads them: whoever installed
+ * it and its `ownerUserId`, each only when it names a person, since an agent can
+ * be its own installer (ADR-004 C1). It counts as a visitor's only when somebody
+ * owns it and nobody on the team does. One with no owner on record is kept: a
+ * wrong delete here can't be undone. An author with no account left is a person
+ * who deleted it.
  *
  * With no PG_RETENTION_TEAM_USER_IDS there is nobody to tell apart, so listed
  * pods keep everything.
@@ -164,25 +176,42 @@ export async function resolveExpiringAuthorIds(podIds: string[]): Promise<string
   const others = rows.map((r) => String(r.user_id)).filter((id) => OBJECT_ID.test(id) && !team.includes(id));
   if (others.length === 0) return [];
 
-  const users: AuthorRow[] = await User.find({ _id: { $in: others } }).select('_id isBot botMetadata').lean();
-  const agents = new Map(users.filter((u) => u.isBot).map((u) => [String(u._id), u]));
-  const installs: InstallRow[] = agents.size
+  const authors: AuthorRow[] = await User.find({ _id: { $in: others } })
+    .select('_id isBot botType botMetadata').lean();
+  const agents = authors.filter(isAgentRow);
+  // Removed installs count too: an agent's history outlives its seat in the pod.
+  const installs: InstallRow[] = agents.length
     ? await AgentInstallation.find({ podId: { $in: podIds } }).select('agentName instanceId installedBy').lean()
     : [];
-  const key = (name: unknown, instance: unknown) => `${name}:${instance || 'default'}`;
-  const installers = new Map<string, string[]>();
-  installs.forEach((i) => {
-    const k = key(i.agentName, i.instanceId);
-    installers.set(k, [...(installers.get(k) || []), String(i.installedBy)]);
-  });
+  const owners = new Map(agents.map((agent) => [String(agent._id), ownerIds(agent, installs)]));
+  const ownerRows: AuthorRow[] = await User.find({ _id: { $in: [...new Set([...owners.values()].flat())] } })
+    .select('_id isBot botType botMetadata').lean();
+  const people = new Set(ownerRows.filter((row) => !isAgentRow(row)).map((row) => String(row._id)));
+
+  const owned = (id: string) => owners.get(id)!.filter((owner) => people.has(owner));
+  const unowned = [...owners.keys()].filter((id) => owned(id).length === 0).length;
+  if (unowned) console.log(`[pg-retention] kept ${unowned} agent author(s) with no owner on record in listed pods`);
 
   return others.filter((id) => {
-    const agent = agents.get(id);
-    if (!agent) return true;
-    const by = installers.get(key(agent.botMetadata?.agentName, agent.botMetadata?.instanceId)) || [];
-    // No install on record says nothing about whose it is, so it is kept.
-    return by.length > 0 && !by.some((userId) => team.includes(userId));
+    if (!owners.has(id)) return true;
+    const named = owned(id);
+    return named.length > 0 && !named.some((owner) => team.includes(owner));
   });
+}
+
+const isAgentRow = (row: AuthorRow): boolean => row.isBot === true || carriesAgentMarkers(row);
+
+/** Every id on record as the agent's installer in these rows, or as its owner. */
+function ownerIds(agent: AuthorRow, installs: InstallRow[]): string[] {
+  const { agentName, instanceId, ownerUserId } = agent.botMetadata || {};
+  const names = agentName ? AgentIdentityService.identityNames(agentName) : [];
+  const instance = (value?: string) => (value || 'default').toLowerCase();
+  return [
+    ownerUserId,
+    ...installs
+      .filter((row) => names.includes(row.agentName.toLowerCase()) && instance(row.instanceId) === instance(instanceId))
+      .map((row) => row.installedBy),
+  ].map((id) => String(id || '')).filter((id) => OBJECT_ID.test(id));
 }
 
 function formatBytes(bytes: number): string {
