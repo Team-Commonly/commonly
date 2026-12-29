@@ -736,10 +736,12 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     // no way to, and new people left on it.
     const ownerConnectLink = noticeKey === 'agentNotConnected' && typeof message.payload?.agentKey === 'string'
       ? ownerConnectLinks?.get(normalizeAgentKey(message.payload.agentKey)) : undefined;
-    let textKey = noticeKey;
-    if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'agentMcpOnly';
+    let textKey = `podChat.systemActions.${noticeKey}`;
+    if (noticeKey === 'agentNotConnected' && message.payload?.mcpOnly) textKey = 'podChat.systemActions.agentMcpOnly';
+    // F844: a computer starts a placed agent by itself, so nobody is told to connect it.
+    if (noticeKey === 'agentNotConnected' && message.payload?.placed) textKey = 'podChat.podAgentLiveness.notConnected';
     // F837: in an open pod an agent on an API key refuses too, so that line names both.
-    if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'requestNotTakenOpen';
+    if (noticeKey === 'requestNotTaken' && message.payload?.open) textKey = 'podChat.systemActions.requestNotTakenOpen';
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar
@@ -758,8 +760,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
               {' '}
               <Link className="v2-system-action-line__link" to={ownerConnectLink}>{t('agentConnection.connect')}</Link>
             </>
-          ) : t(`podChat.systemActions.${textKey}`, {
+          ) : t(textKey, {
             name: actorLabel,
+            agentName: actorLabel,
             // F449: the decline line names who asked and the agent too.
             requester: message.payload?.requesterName || '',
             agent: message.payload?.agentLabel || '',

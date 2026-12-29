@@ -157,6 +157,23 @@ describe('V2Composer mention-state honesty (#891 surface 1)', () => {
     expect(warning.textContent).not.toContain('commonly agent run');
   });
 
+  // F844: an agent placed on a computer has no command and no Connect link.
+  test('the owner of an agent with nothing to connect is not told that its owner can connect it', async () => {
+    mockStates([{
+      agentName: 'sam-agent', instanceId: 'default', state: 'never-connected', isOwner: true,
+    }]);
+    renderChat(makeDetail());
+    await waitFor(() => expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/agent-states'), expect.anything()));
+
+    fireEvent.change(screen.getByPlaceholderText(/message my workspace/i), {
+      target: { value: '@sam-agent ping' },
+    });
+
+    const warning = await screen.findByTestId('mention-state-warning');
+    expect(warning).toHaveTextContent("@sam-agent isn't connected — it won't see this.");
+    expect(warning).not.toHaveTextContent('owner');
+  });
+
   test('gone-dark copy is hedged, never flat', async () => {
     mockStates([{
       agentName: 'sam-agent', instanceId: 'default', state: 'gone-dark', isOwner: false,

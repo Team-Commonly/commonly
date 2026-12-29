@@ -723,6 +723,8 @@
     "agentLoginFailed": "{{name}} 的密钥或登录无效",
     "agentDarkDetail": "{{who}} 在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
     "agentDarkDetailUnnamed": "有人在 {{pod}} 里等 {{name}} 回复，但它已经离线了。在运行它的电脑上重新启动它：打开 Pod 并点击这个智能体，它的面板里有启动命令。",
+    "agentDarkPlacedDetail": "{{who}} 在 {{pod}} 里等 {{name}} 回复，但它已经离线了。检查一下运行它的电脑有没有开机、联网。",
+    "agentDarkPlacedDetailUnnamed": "有人在 {{pod}} 里等 {{name}} 回复，但它已经离线了。检查一下运行它的电脑有没有开机、联网。",
     "agentSignedOutDetail": "{{name}} 没能回复，因为运行它的电脑上没有登录 Claude Code。在那台电脑上打开 Claude Code 并登录（/login）。",
     "agentLoginFailedDetail": "{{name}} 没能回复：运行它的那台电脑上，密钥或登录无效。在那台电脑上修好后，重新启动 {{name}}。",
     "aHandBack": "一项交回的工作",
