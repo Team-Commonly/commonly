@@ -190,6 +190,8 @@ describe('an agent Commonly runs', () => {
       expect(await Pod.exists({ _id: home._id })).toBeNull();
     }],
   ])('keeps the chats people open with its owner\'s own agent after %s', async (_what, change) => {
+    // A guest's room copies the hosted settings (dmService), and a rename writes its ended row.
+    await AgentInstallation.updateOne({ podId: theirs._id }, { $set: { config: { ...HOSTED, autoJoinSource: 'agent-room-create' } } });
     await endHosting();
     const own = await pod([owner]);
     expect((await install(own, OWN)).status).toBe(200);
