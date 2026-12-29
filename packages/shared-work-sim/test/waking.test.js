@@ -10,8 +10,8 @@ const play = (name, options, seed) => playScene(name, () => createReference({ wa
 // Each of these keeps rule 13, and none may be blamed.
 const STRICT = { burst: { pair: 3, all: 8, ms: 5 * MINUTE }, slow: { pair: 9, all: 30 }, waitsMs: [6, 40, 70].map((one) => one * MINUTE) };
 const CORRECT = [
-  {}, { stays: true }, { both: true }, { lateMs: MINUTE }, { rides: true }, { numbers: STRICT },
-  { stays: true, both: true, rides: true, lateMs: MINUTE }, { stays: true, both: true, rides: true, numbers: STRICT },
+  {}, { both: true }, { lateMs: MINUTE }, { fromRecords: true }, { rides: true }, { numbers: STRICT },
+  { both: true, rides: true, lateMs: MINUTE }, { both: true, rides: true, fromRecords: true, numbers: STRICT },
 ];
 const nameOf = (options) => Object.keys(options).join(', ') || 'plain';
 for (const waits of CORRECT) {
@@ -52,8 +52,12 @@ const BROKEN = {
   jobTwice: ['W2', 'two servers both send what is held'],
   overtakes: ['W2', 'something newer goes out while a wait is on'],
   roomOnly: ['W2', 'what is held goes out as soon as there is room, before its wait is over'],
+  staysHeld: ['W2', 'when a wait is over it still holds what is over the slow limit'],
+  dropsSettled: ['W2', 'news that a task is finished is dropped, because nobody has to do it any more'],
   podHoldsOne: ['W2', "the pod's limit holds only the pair that reached it"],
   sameWait: ['W3', 'every wait is as long as the first'],
+  rowsApart: ['W3', 'each of its two limits begins with the first wait'],
+  oneRow: ['W3', "one pair's waits make another pair's longer"],
   neverStops: ['W3', 'after the last wait there is another'],
   noLine: ['W3', "the pod isn't told that wakes stay held"],
   lineEachWait: ['W3', 'the pod is told of every wait'],
@@ -63,9 +67,13 @@ const BROKEN = {
   clearsTarget: ['W5', 'a person clears only what is held for the agent they write to'],
   clearsNothing: ['W5', 'a person clears nothing'],
   keepsWaits: ['W5', 'the next wait is long, although a person has acted'],
+  clearsLater: ['W5', 'the server stops after a person has acted, and what was held stays held'],
+  taskUnsaid: ['W5', "a person's new task wakes nobody, and the answer doesn't say so"],
+  assignUnsaid: ['W5', "a task that a person gives to an agent wakes nobody, and the answer doesn't say so"],
   privateOnlyThere: ['W5', 'a private chat of two agents starts over only when somebody writes in it'],
   ownIsSlow: ['W6', "wakes for a person's tasks count since a person last acted"],
   ownWaits: ['W6', "the first wake for a person's task waits like any other"],
+  ownSitsOut: ['W6', "the first wake for a person's task sits out a wait that is on"],
   timerIsPerson: ['W7', 'a scheduled run clears the counts'],
   reminderWakes: ['W7', 'a reminder brings back a wake that is held'],
   sendsFinished: ['W8', 'a wake for a finished task still goes out'],
@@ -101,6 +109,22 @@ test("what a server doesn't offer is not tested, and not passed", async () => {
     assert.equal(state, 'not tested', name);
     assert.match(text, why);
   }
+});
+
+test("an agent that can't be woken for a person's task is no fault, if the answer says so", async () => {
+  // As if every agent ran on its owner's own login.
+  const adapter = () => {
+    const server = createReference({ waits: {} });
+    const call = async (at, op, who, args) => {
+      if (op !== 'createTask' || who !== 'person' || !args.to) return server.call(at, op, who, args);
+      return { ...await server.call(at, op, who, { ...args, to: null }), refused: [args.to] };
+    };
+    return { ...server, call };
+  };
+  assert.equal((await playScene('a person makes a task for an agent', adapter)).state, 'kept');
+  const { state, text } = await playScene('a person makes thirty tasks at once', adapter);
+  assert.equal(state, 'not tested');
+  assert.match(text, /doesn't wake its agent, also when nothing is held/);
 });
 
 test('a server that only keeps what is over its limit for the next turn is told so', async () => {

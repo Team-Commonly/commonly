@@ -6,23 +6,25 @@
  * There are two counts, each for every pair and for the pod: in a short window
  * (`burst`), and since a person last acted (`slow`). What is over one of them is held.
  * A pair's count holds that pair, the pod's holds the pod. Each wait is longer than
- * the one before, and after the last one only a person ends it. What is held for one
- * agent goes out as one wake.
+ * the one before, and after the last one only a person ends it. Both counts lengthen the
+ * same row of waits, one row for a pair and one for the pod. When a wait is over, what it
+ * held goes out, also if the slow count is still full. What is held for one agent goes out
+ * as one wake.
  *
- * `own` marks the first wake for a task that a person made. It isn't in the slow count,
- * and when the short one holds it, it goes as soon as there is room.
+ * `own` marks the first wake for a task that a person made. It isn't in the slow count and
+ * sits out no wait. When the short count holds it, it goes as soon as there is room.
  *
  * These are correct too:
- *   stays    once a wait is over it looks at the slow count again, which only a person
- *            can clear. So what it holds waits on, through all the waits and then for a person
- *   both     what is over a pair's limit and the pod's starts a wait for each
- *   lateMs   what it holds goes out that much after the wait is over
+ *   both         what is over a pair's limit and the pod's starts a wait for each
+ *   lateMs       what it holds goes out that much after the wait is over
+ *   fromRecords  it looks up what a person has done when it next has to decide about a wake,
+ *                and in its periodic work. So what it holds goes out a little later then
  */
 const POD = 'pod';
 const LISTS = ['handoffs', 'finished', 'settled', 'tasks', 'newTasks'];
 
 function createWakeLimit({
-  limits, clock, send, gap, finished, broken = null, stays = false, both = false, lateMs = 0,
+  limits, clock, send, gap, finished, broken = null, both = false, lateMs = 0, fromRecords = false,
 }) {
   const { burst, slow, waitsMs } = limits;
   let woke = []; // { pairs, to, kind, at, own }: the wakes since a person last acted
@@ -32,6 +34,7 @@ function createWakeLimit({
   const used = new Map(); // the same -> how many waits it has had
   let lines = 0;
   let lineSaid = false;
+  let acted = false; // a person did something, and it hasn't looked yet
 
   /** A careless server counts what reaches an agent, whoever sent it, a person too. */
   const pairOf = ({ from, to }) => (broken === 'personHeld' ? to : `${from} ${to}`);
@@ -44,9 +47,11 @@ function createWakeLimit({
   const slowFull = (key, item) => broken !== (key === POD ? 'noSlowPod' : 'noSlowPair')
     && counted(key, item).filter((one) => !one.own).length >= (key === POD ? slow.all : slow.pair);
 
-  const startWait = (key) => {
-    const n = used.get(key) || 0;
-    used.set(key, n + 1);
+  const startWait = (key, item) => {
+    const limit = shortFull(key, item) ? 'short' : 'slow';
+    const row = { rowsApart: `${key} ${limit}`, oneRow: 'all' }[broken] || key;
+    const n = used.get(row) || 0;
+    used.set(row, n + 1);
     const last = broken !== 'neverStops' && n >= waitsMs.length;
     const wait = waitsMs[broken === 'sameWait' ? 0 : Math.min(n, waitsMs.length - 1)];
     waits.set(key, last ? Infinity : clock() + wait + lateMs);
@@ -65,6 +70,8 @@ function createWakeLimit({
       tasks: news.tasks?.filter(open),
       newTasks: news.newTasks?.filter(open),
       finished: news.finished?.filter((one) => open(one.task)),
+      // That a task is finished is news, and asks for no work.
+      ...(broken === 'dropsSettled' ? { settled: news.settled?.filter((one) => open(one.task)) } : {}),
     };
   };
   const sendOn = (items) => {
@@ -87,27 +94,44 @@ function createWakeLimit({
     }
   };
 
+  const sitsOut = (item) => broken === 'ownSitsOut' && keysOf(item).some((key) => waits.has(key));
+
   /** Whether nothing holds it any more. If something else does by now, it waits for that. */
   const isReady = (item) => {
-    const full = keysOf(item).filter((key) => shortFull(key, item) || (stays && !item.own && slowFull(key, item)));
-    if (item.own || broken === 'roomOnly') return !full.length;
+    const full = keysOf(item).filter((key) => shortFull(key, item) || (broken === 'staysHeld' && !item.own && slowFull(key, item)));
+    if (item.own) return !full.length && !sitsOut(item);
+    if (broken === 'roomOnly') return !full.length;
     if (item.by.some((key) => waits.has(key))) return false;
     const by = keysOf(item).filter((key) => waits.has(key));
-    if (!by.length) full.forEach(startWait);
+    if (!by.length) full.forEach((key) => startWait(key, item));
     item.by = by.length ? by : full;
     return !item.by.length;
+  };
+
+  const clear = (target) => {
+    const cleared = (to) => broken !== 'clearsTarget' || to === target;
+    woke = woke.filter((one) => !cleared(one.to));
+    for (const key of [...waits.keys()]) if (key === POD || cleared(key.split(' ').at(-1))) waits.delete(key);
+    if (broken !== 'keepsWaits') used.clear();
+    lineSaid = false;
+    forEachAgent((one) => cleared(one.to), sendHeld);
+  };
+  const lookUp = () => {
+    if (acted) clear();
+    acted = false;
   };
 
   return {
     /** One agent's news for another. True if it woke it now, false if it is held. */
     ask: (from, to, news, { own: isOwn = false } = {}) => {
+      lookUp();
       const own = isOwn && broken !== 'ownIsSlow';
       const item = {
         from, to, news, own: own && broken !== 'ownWaits', by: [],
       };
       const keys = keysOf(item);
       if (item.own) {
-        if (keys.some((key) => shortFull(key, item))) {
+        if (sitsOut(item) || keys.some((key) => shortFull(key, item))) {
           held.push(item);
           return false;
         }
@@ -117,7 +141,7 @@ function createWakeLimit({
         if (!item.by.length) {
           item.by = keys.filter((key) => shortFull(key, item) || (!own && slowFull(key, item))).slice(0, both ? 2 : 1);
           if (broken === 'podHoldsOne') item.by = item.by.map(() => keys[0]);
-          item.by.filter((key) => !waits.has(key)).forEach(startWait);
+          item.by.filter((key) => !waits.has(key)).forEach((key) => startWait(key, item));
         }
         if (item.by.length) {
           held.push(item);
@@ -129,6 +153,7 @@ function createWakeLimit({
     },
     /** The server's periodic work: what has waited long enough goes out. */
     due: async () => {
+      lookUp();
       for (const [key, until] of [...waits]) if (until <= clock()) waits.delete(key);
       if (broken === 'neverSent') return;
       if (broken !== 'jobTwice') {
@@ -143,12 +168,8 @@ function createWakeLimit({
     /** Every count and every wait in the pod starts over, and what was held goes out. */
     personActs: (target) => {
       if (broken === 'clearsNothing') return;
-      const cleared = (to) => broken !== 'clearsTarget' || to === target;
-      woke = woke.filter((one) => !cleared(one.to));
-      for (const key of [...waits.keys()]) if (key === POD || cleared(key.split(' ').at(-1))) waits.delete(key);
-      if (broken !== 'keepsWaits') used.clear();
-      lineSaid = false;
-      forEachAgent((one) => cleared(one.to), sendHeld);
+      if (fromRecords) acted = true;
+      else clear(target);
     },
     /** All that is held for an agent, which reads it in a turn that something else started. */
     take: (to) => {
@@ -156,7 +177,7 @@ function createWakeLimit({
       held = held.filter((one) => one.to !== to);
       return items.map((one) => stillTrue(one.news));
     },
-    holdsTask: (id) => held.some((one) => one.news.tasks?.includes(id)),
+    holdsTask: (id) => held.some(({ news }) => news.tasks?.includes(id) || news.finished?.some((one) => one.task === id)),
     lines: () => lines,
     count: () => [...woke],
     use: (list) => { seen = list; },

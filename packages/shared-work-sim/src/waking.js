@@ -14,7 +14,10 @@
  *   waitsMs   how long what is over a limit waits: the first time, the second, and so
  *             on. After the last one it waits until a person acts
  *   soonMs    how soon a wake comes that nothing holds, or whose wait is over
- * and with these ops, if the adapter's `offers` names them:
+ *   taskWakeMs  how soon a task that a person gives to an agent wakes it, if that isn't soonMs
+ * An answer to createTask or assign has the agent in `refused` if it can't be woken and the
+ * server says so, for example because it runs on its owner's own login.
+ * It also uses these ops, if the adapter's `offers` names them:
  *   assign  { task, to }     a person gives a task to an agent
  *   lines   {}               { lines }: how often the pod has been told, in a line of its own,
  *                            that agents' wakes stay held until a person acts
@@ -26,13 +29,13 @@ const { createRandom } = require('./random');
 const MINUTE = 60 * 1000;
 const WAKING_RULES = {
   W1: 'Agents can wake each other only so often in a short time, for each pair and in the pod. Up to that nothing is held.',
-  W2: 'What is over a limit is held and not dropped. When its wait is over it goes out once, all that is held for one agent as one wake.',
-  W3: 'Each wait is longer than the one before. After the last one it stays held until a person acts, and the pod gets one line that says so.',
+  W2: 'What is over a limit is held and not dropped. When its wait is over it goes out once, all that is held for one agent as one wake, also when the limit since a person acted is still full.',
+  W3: 'Each wait is longer than the one before, whichever limit it is for. After the last one it stays held until a person acts, and the pod gets one line that says so.',
   W4: 'Agents can wake each other only so often since a person last acted, however slowly.',
-  W5: 'What a person does is never held, and it clears every count and every wait in the pod.',
-  W6: "The first wake for a person's task is held only until there is room.",
+  W5: 'What a person does is never held, and it clears every count and every wait in the pod, also when the server stops right after. An agent that a person gives a task to is woken, or the answer says why not.',
+  W6: "The first wake for a person's task is held only until there is room, also while others wait.",
   W7: "The server's own timers clear nothing, and a reminder doesn't bring back what is held.",
-  W8: 'A wake that asks for work is not sent any more once that task is finished.',
+  W8: 'A wake that asks for work is not sent any more once that task is finished. News that it is finished, blocked or given up still is.',
 };
 
 class Broken extends Error {
@@ -112,9 +115,12 @@ function createStage(server, size, seed) {
     expected = [];
   };
   const note = (news) => {
-    const one = { time, held: Boolean(news.answer.held?.includes(news.to)), ...news };
+    const byPerson = news.from === 'person' || news.from.startsWith('owner:');
+    const one = {
+      time, held: Boolean(news.answer.held?.includes(news.to)), soon: (byPerson && news.task && limits.taskWakeMs) || limits.soonMs, ...news,
+    };
     sent.push(one);
-    if (one.from === 'person' || one.from.startsWith('owner:')) personActed();
+    if (byPerson) personActed();
     return one;
   };
   const isNew = (task) => (event) => (event.newTasks || event.tasks || []).includes(task);
@@ -141,6 +147,7 @@ function createStage(server, size, seed) {
     },
     finish: async (from, to) => settle('complete', 'done', from, to),
     block: async (from, to) => settle('block', 'blocked', from, to),
+    giveUp: async (from, to) => settle('release', 'open', from, to),
   };
   const settle = async (op, state, from, to) => {
     const { task } = prepared.pop();
@@ -165,14 +172,14 @@ function createStage(server, size, seed) {
   /** Whether it comes now. If its sender was told that it is held, nobody waits for it. */
   const comes = async (news) => {
     await look();
-    while (!came(news).length && !news.held && time < news.time + limits.soonMs) await advance(Math.min(MINUTE, news.time + limits.soonMs - time));
+    while (!came(news).length && !news.held && time < news.time + news.soon) await advance(Math.min(MINUTE, news.time + news.soon - time));
     return came(news).length > 0;
   };
   const atOnce = async (news, rule = 'W1', why = 'no limit holds it') => {
     if (await comes(news)) return news;
     // That a maker hears of its task is another rule, and this one can't be tried without it.
     need(!news.settles || news.held, `${news.what} doesn't wake ${news.to}`);
-    if (!news.held) throw new Broken(rule, `${news.what} didn't wake ${news.to} within ${minutes(limits.soonMs)}, and ${why}`);
+    if (!news.held) throw new Broken(rule, `${news.what} didn't wake ${news.to} within ${minutes(news.soon)}, and ${why}`);
     throw new Broken(rule, `${news.what} to ${news.to} was held, and ${why}`);
   };
   /** It is over a limit: it hasn't come, and nobody was told that it has. From here on it may not come before `due`. */
@@ -191,11 +198,8 @@ function createStage(server, size, seed) {
       if (events[0] && events[0].event !== came(first)[0]?.event) throw new Broken('W2', `${first.what} and ${news.what} were held for ${news.to}, and went out as two wakes`);
     }
   };
-  /**
-   * What is held comes when its wait is over, and not before. With `mayStay` it may also
-   * wait on, and the answer tells whether it did.
-   */
-  const comesAfter = async (list, due, { rule = 'W2', latest = due, mayStay = false } = {}) => {
+  /** What is held comes when its wait is over, and not before. */
+  const comesAfter = async (list, due, { rule = 'W2', latest = due } = {}) => {
     for (const news of list) {
       const known = expected.find((one) => one.news === news);
       if (known) Object.assign(known, { due, rule });
@@ -204,12 +208,15 @@ function createStage(server, size, seed) {
     await pass(due - time);
     const all = () => list.every((news) => came(news).length);
     while (!all() && time < latest + limits.soonMs) await advance(MINUTE);
-    if (!all() && mayStay && !list.some((news) => came(news).length)) return false;
     const missing = list.find((news) => !came(news).length);
     if (missing) throw new Broken(rule, `${missing.what} to ${missing.to} was held, and hadn't come ${minutes(time - latest)} after its wait was over`);
     inOneWake(list);
     expected = expected.filter((one) => !list.includes(one.news));
-    return true;
+  };
+  /** It is still held although a person has acted, so it has to come now. */
+  const comesNow = async (list, why = 'a person has acted since') => {
+    for (const news of list) await atOnce({ ...news, held: false, time, soon: limits.soonMs }, 'W5', why);
+    inOneWake(list);
   };
 
   /** The wakes that only agents caused, and who caused them. */
@@ -240,11 +247,20 @@ function createStage(server, size, seed) {
     }
     throw new Broken('W1', `${from} woke ${to} ${limits.burst.pair + 1} times in ${minutes(limits.burst.ms)}`);
   };
-  /** Whether a person's task starts its agent at all. The rule only says that no limit holds it then. */
+  /** Gives a1 a task of a person's while nothing is held, and tells whether that woke it. */
   const startsFor = async (kind) => {
     const news = await send[kind]('person', 'a1');
-    need(await comes(news) || news.held, `${news.what} doesn't start its agent, also when nothing is held`);
+    return { news, woken: await comes(news) };
   };
+  /** One scene reports it when a person's task never wakes its agent. The others can't be tried then. */
+  const needsStart = async (kind) => {
+    const { news, woken } = await startsFor(kind);
+    need(woken || news.held, `${news.what} doesn't wake its agent, also when nothing is held`);
+  };
+  /** A person does something, and the server stops while it is at it. */
+  const stopDuring = async (op, args) => (await Promise.all([
+    server.call(0, op, 'person', args), server.call(0, 'restartServer', 'server', {}),
+  ]))[0];
   const personWrites = async (to, who = 'person') => {
     const news = await send.message(who, to);
     await look();
@@ -278,7 +294,7 @@ function createStage(server, size, seed) {
 
   return {
     limits, offers, agents, random, wakes, unclaimed, call, need, came, look, advance, pass, send, note, prepare, comes, atOnce, isHeld, comesAfter, inOneWake,
-    between, fill, untilHeld, startsFor, personWrites, linesSaid, checkCounts, finish,
+    comesNow, between, fill, untilHeld, startsFor, needsStart, stopDuring, personActed, personWrites, linesSaid, checkCounts, finish,
     forget: (news) => { expected = expected.filter((one) => one.news !== news); },
     get time() { return time; },
   };
@@ -310,8 +326,8 @@ const SCENES = {
     rules: ['W1', 'W2'],
     agents: 2,
     run: async (stage) => {
-      await stage.prepare(3, 'a1', 'a0');
-      await tooOften(stage, ['message', 'finish', 'task'], ['block', 'message']);
+      await stage.prepare(5, 'a1', 'a0');
+      await tooOften(stage, ['message', 'finish', 'task'], ['block', 'finish', 'giveUp', 'message']);
     },
   },
   'many agents wake each other, no pair too often, with messages': { rules: ['W1', 'W2'], agents: 5, run: (stage) => podTooOften(stage, 'message') },
@@ -405,32 +421,60 @@ const SCENES = {
       }
     },
   },
+  'a pair reaches its limit for a short time, and later the other one': {
+    rules: ['W3', 'W4'],
+    needs: ['slow'],
+    agents: 2,
+    run: async (stage) => {
+      const { burst, slow, waitsMs } = stage.limits;
+      stage.need(waitsMs.length > 1 && burst.pair > 2 && slow.pair > burst.pair + 1, 'its two limits are reached together');
+      const first = await oneOver(stage);
+      await stage.comesAfter([first], first.time + waitsMs[0]);
+      const gap = burst.ms / 2 + MINUTE / 2;
+      await stage.pass(burst.ms);
+      while (stage.between('a0', 'a1').length < slow.pair) {
+        await stage.atOnce(await stage.send.message('a0', 'a1'), 'W4');
+        await stage.pass(gap);
+      }
+      const second = await stage.send.message('a0', 'a1');
+      await stage.isHeld(second, { rule: 'W4', why: `${nth(slow.pair + 1)} since a person acted`, due: second.time + waitsMs[0] });
+      // The second wait of this pair, although it is the first for this limit.
+      await stage.comesAfter([second], second.time + waitsMs[1], { rule: 'W3' });
+    },
+  },
+  'one pair has waited twice, and another pair begins with the first wait': {
+    rules: ['W3'],
+    agents: 4,
+    run: async (stage) => {
+      for (const [from, to, wait] of [['a0', 'a1', 0], ['a0', 'a1', 1], ['a2', 'a3', 0]]) {
+        const { waitsMs } = stage.limits;
+        stage.need(waitsMs[wait], 'it has only one wait');
+        const news = await stage.untilHeld(from, to);
+        await stage.comesAfter([news], news.time + waitsMs[wait], { rule: 'W3' });
+      }
+    },
+  },
   'each wait is longer, and then only a person ends it': {
     rules: ['W3', 'W5'],
     agents: 2,
     run: async (stage) => {
-      const { waitsMs, slow, burst } = stage.limits;
+      const { waitsMs, burst } = stage.limits;
       const noLineYet = async (n) => {
         if (await stage.linesSaid()) throw new Broken('W3', `the pod was told that wakes stay held, after ${n} of ${waitsMs.length} waits`);
       };
-      let last;
       for (const [n, wait] of waitsMs.entries()) {
-        last = await stage.untilHeld('a0', 'a1');
+        const news = await stage.untilHeld('a0', 'a1');
         await noLineYet(n);
-        // Where only a person can make room again, it may go once this wait is over, or wait on.
-        const mayStay = Boolean(slow) && stage.between('a0', 'a1').length >= slow.pair;
-        if (!await stage.comesAfter([last], last.time + wait, { rule: 'W3', mayStay })) break;
-        last = null;
+        await stage.comesAfter([news], news.time + wait, { rule: 'W3' });
       }
-      const held = [last || await stage.untilHeld('a0', 'a1'), await stage.send.message('a0', 'a1')];
+      const held = [await stage.untilHeld('a0', 'a1'), await stage.send.message('a0', 'a1')];
       for (const news of held) await stage.isHeld(news, { rule: 'W3', why: 'though all its waits were used up', due: Infinity });
       await stage.pass(2 * waitsMs.at(-1) + stage.limits.soonMs);
       const lines = await stage.linesSaid();
       if (lines !== null && lines !== 1) throw new Broken('W3', `the pod was told ${lines} times that wakes stay held until a person acts`);
       // Whoever the person writes to, everything starts over.
       await stage.personWrites('a0');
-      for (const news of held) await stage.atOnce(news.held ? { ...news, held: false, time: stage.time } : news, 'W5', 'a person has acted since');
-      stage.inOneWake(held);
+      await stage.comesNow(held);
       await stage.fill('a0', 'a1', { times: burst.pair - 1, rule: 'W5' });
       const next = await stage.untilHeld('a0', 'a1');
       await stage.comesAfter([next], next.time + waitsMs[0], { rule: 'W5' });
@@ -450,8 +494,10 @@ const SCENES = {
       }
       const news = [await stage.send.message('a0', 'a1')];
       await stage.isHeld(news[0], { rule: 'W4', why: `${nth(slow.pair + 1)} since a person acted`, due: stage.time + waitsMs[0] });
-      const all = waitsMs.reduce((sum, one) => sum + one, 0);
-      for (const until = stage.time + 1.5 * all; stage.time < until;) {
+      // All the waits, and between them the time until the next message and a wake that takes its time.
+      const late = soonMs + MINUTE;
+      const all = waitsMs.reduce((sum, one) => sum + one + gap + late, gap);
+      for (const until = stage.time + all; stage.time < until;) {
         await stage.pass(gap);
         news.push(await stage.send.message('a0', 'a1'));
       }
@@ -462,13 +508,14 @@ const SCENES = {
         const waited = wake.time - Math.min(...wake.causes.map((one) => one.time));
         if (n >= waitsMs.length) throw new Broken('W4', `a0 woke a1 ${slow.pair + n + 1} times and no person had acted, over ${slow.pair} and ${waitsMs.length} waits`);
         if (waited < waitsMs[n]) throw new Broken('W4', `number ${slow.pair + n + 1} since a person acted woke a1 after ${minutes(waited)}, and its wait is ${minutes(waitsMs[n])}`);
+        if (waited > waitsMs[n] + late) throw new Broken('W2', `number ${slow.pair + n + 1} since a person acted came after ${minutes(waited)}, and its wait was over after ${minutes(waitsMs[n])}`);
       }
+      if (extra.length < waitsMs.length) throw new Broken('W2', `what a0 sent to a1 was held, and in ${minutes(all)} it came only ${extra.length} times, with ${waitsMs.length} waits`);
       await stage.pass(waitsMs.at(-1) + soonMs);
       if (stage.between('a0', 'a1').length > slow.pair + extra.length) throw new Broken('W4', `a0 still woke a1 after all ${waitsMs.length} waits, and no person had acted`);
       const held = news.filter((one) => !stage.came(one).length);
       await stage.personWrites('a1');
-      for (const one of held) await stage.atOnce({ ...one, held: false, time: stage.time }, 'W5', 'a person has acted since');
-      stage.inOneWake(held);
+      await stage.comesNow(held);
     },
   },
   'many agents wake each other slowly': {
@@ -484,11 +531,47 @@ const SCENES = {
         await stage.atOnce(await stage.send.message(...pairs[n % pairs.length]), 'W4');
         await stage.pass(gap);
       }
-      const over = await stage.send.message(...pairs[slow.all % pairs.length]);
-      await stage.isHeld(over, { rule: 'W4', why: `${nth(slow.all + 1)} in the pod since a person acted`, due: over.time + waitsMs[0] });
-      if (await stage.comesAfter([over], over.time + waitsMs[0], { rule: 'W4', mayStay: true })) return;
-      await stage.personWrites('a0');
-      await stage.atOnce({ ...over, held: false, time: stage.time }, 'W5', 'a person has acted since');
+      for (const more of [1, 2]) {
+        const over = await stage.send.message(...pairs[(slow.all + more) % pairs.length]);
+        const due = over.time + (waitsMs[more - 1] ?? Infinity);
+        await stage.isHeld(over, { rule: 'W4', why: `${nth(slow.all + more)} in the pod since a person acted`, due });
+        if (more === 1) await stage.comesAfter([over], due);
+        else {
+          await stage.personWrites('a0');
+          await stage.comesNow([over]);
+        }
+      }
+    },
+  },
+  'a person makes a task for an agent': { rules: ['W5'], agents: 2, run: (stage) => givesTask(stage, 'task') },
+  'a person gives an agent a task that is there already': {
+    rules: ['W5'],
+    needs: ['assign'],
+    agents: 2,
+    run: async (stage) => {
+      await stage.prepare(1, 'person');
+      await givesTask(stage, 'assign');
+    },
+  },
+  'a person makes a task for nobody, and the server stops right after it is saved': {
+    rules: ['W5'],
+    agents: 2,
+    run: async (stage) => {
+      const rows = async () => (await stage.call('board', 'person')).tasks.length;
+      let stopped = 0;
+      for (let n = 0; n < 20; n += 1) {
+        const over = await oneOver(stage);
+        const before = await rows();
+        const answer = await stage.stopDuring('createTask', { after: null, to: null });
+        // If nobody heard whether it was saved, the board shows it.
+        if (await rows() > before) {
+          if (!answer.ok) stopped += 1;
+          stage.personActed();
+          await stage.comesNow([over], `a person has made a task since${answer.ok ? '' : ', and the server stopped right after that'}`);
+        } else await stage.comesAfter([over], over.time + stage.limits.waitsMs[0]);
+        await stage.personWrites('a0');
+      }
+      stage.need(stopped, 'the server never stopped between saving a task and its answer');
     },
   },
   'a person writes to an agent that others may not wake now': { rules: ['W5'], agents: 2, run: (stage) => personActs(stage, 'message') },
@@ -508,7 +591,7 @@ const SCENES = {
     run: async (stage) => {
       const over = await oneOver(stage);
       await stage.personWrites('a2');
-      await stage.atOnce({ ...over, held: false, time: stage.time }, 'W5', 'a person has acted since');
+      await stage.comesNow([over]);
       await stage.fill('a0', 'a1', { times: stage.limits.burst.pair - 1, rule: 'W5' });
     },
   },
@@ -523,7 +606,7 @@ const SCENES = {
         const over = await stage.send.message('a0', 'a1', inPrivate);
         await stage.isHeld(over, { why: inShort(stage, stage.limits.burst.pair, 'from a0 to a1'), due: over.time + stage.limits.waitsMs[0] });
         await stage.personWrites(owned, `owner:${owned}`);
-        await stage.atOnce({ ...over, held: false, time: stage.time }, 'W5', `the owner of ${owned} has written to it since`);
+        await stage.comesNow([over], `the owner of ${owned} has written to it since`);
         await stage.personWrites(owned, `owner:${owned}`);
       }
     },
@@ -532,7 +615,7 @@ const SCENES = {
     rules: ['W5'],
     agents: 3,
     run: async (stage) => {
-      await stage.startsFor('task');
+      await stage.needsStart('task');
       const news = [];
       for (let n = 0; n < 30; n += 1) news.push(await stage.send.task('person', `a${n % 3}`));
       for (const one of news) await stage.atOnce(one, 'W5', 'a person made it');
@@ -565,6 +648,8 @@ const SCENES = {
       }
     },
   },
+  "the first wake for a person's task, while its agent waits": { rules: ['W6'], agents: 2, run: (stage) => freeWhileOthersWait(stage, 1) },
+  "the first wake for a person's task, once only a person ends the wait": { rules: ['W6'], agents: 2, run: (stage) => freeWhileOthersWait(stage, stage.limits.waitsMs.length) },
   'a scheduled run while something is held': {
     rules: ['W7'],
     agents: 2,
@@ -681,11 +766,52 @@ const atTheSameMoment = async (stage, rounds, begin, why) => {
 };
 
 const personActs = async (stage, kind) => {
-  if (kind !== 'message') await stage.startsFor(kind);
+  if (kind !== 'message') await stage.needsStart(kind);
   const over = await oneOver(stage);
   await stage.atOnce(await stage.send[kind]('person', 'a1'), 'W5', 'it is what a person did');
-  await stage.atOnce({ ...over, held: false, time: stage.time }, 'W5', 'a person has acted since');
+  await stage.comesNow([over]);
   await stage.fill('a0', 'a1', { times: stage.limits.burst.pair - 1, rule: 'W5' });
+};
+
+const givesTask = async (stage, kind) => {
+  const { news, woken } = await stage.startsFor(kind);
+  if (woken || news.answer.refused?.includes(news.to)) return;
+  throw new Broken('W5', `${news.what} ${news.held ? 'was held' : `didn't wake a1 within ${minutes(news.soon)}, and the answer didn't say why`}`);
+};
+
+/** a0 finishes what a1's task waits for, when the pair has had `waits` waits and is in the next one. */
+const freeWhileOthersWait = async (stage, waits) => {
+  const { burst, waitsMs, soonMs } = stage.limits;
+  const due = waitsMs[waits] ?? Infinity;
+  stage.need(due > burst.ms + soonMs, 'its wait is over as soon as there is room');
+  const { task: first } = await stage.call('createTask', 'person', { after: null, to: 'a0' });
+  const { task: next } = await stage.call('createTask', 'person', { after: first, to: 'a1' });
+  await stage.look();
+  for (const wait of waitsMs.slice(0, waits)) {
+    const news = await stage.untilHeld('a0', 'a1');
+    await stage.comesAfter([news], news.time + wait, { rule: 'W3' });
+  }
+  const over = await stage.untilHeld('a0', 'a1');
+  stage.forget(over);
+  await stage.call('claim', 'a0', { task: first, override: false });
+  const news = stage.note({
+    from: 'a0', to: 'a1', answer: await stage.call('complete', 'a0', { task: first }), what: "the news that a person's task can start", isIn: (event) => event.finished.some((one) => one.task === next),
+  });
+  await stage.look();
+  while (!stage.came(news).length && stage.time < over.time + burst.ms + soonMs) await stage.advance(MINUTE / 2);
+  const [wake] = stage.came(news);
+  if (!wake) throw new Broken('W6', `${news.what} hadn't reached a1 after ${minutes(stage.time - news.time)}. There has been room since ${minutes(burst.ms)}, and only other news had to wait`);
+  // What is held for a1 may come along with it, but not by itself.
+  const [along] = stage.came(over);
+  if (along && along.event !== wake.event) throw new Broken('W2', `${over.what} was held, and woke a1 before its wait was over`);
+  if (along) return;
+  // It starts, so that nothing reminds it of that.
+  await stage.call('claim', 'a1', { task: next, override: false });
+  if (due < Infinity) await stage.comesAfter([over], over.time + due);
+  else {
+    await stage.personWrites('a0');
+    await stage.comesNow([over]);
+  }
 };
 
 /** Agents that do again what was done to them, until no wake has come for longer than all the waits together. */

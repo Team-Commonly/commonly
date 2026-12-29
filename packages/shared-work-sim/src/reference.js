@@ -25,7 +25,7 @@
  *   waits         it does all that rule 13 asks (wake-limit.js): what is over a limit waits,
  *                 longer each time, and then goes out. A person's task wakes its agent, and
  *                 one that is still open after half an hour gets one reminder. An object with
- *                 stays, both and lateMs as in wake-limit.js; `rides`: what is held for an
+ *                 both, lateMs and fromRecords as in wake-limit.js; `rides`: what is held for an
  *                 agent goes along with whatever wakes it next; `numbers`: other limits
  *
  * A call takes a moment to arrive and to be answered. A restart cuts off the open
@@ -129,13 +129,18 @@ function createReference({
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
+  const later = []; // what a careless server only does once the act itself is saved
   const personWrites = (who, to) => {
     if (!isPerson(who)) return;
     if (personClears) woke.length = 0;
     if (!limiters || broken === 'personHeld') return;
-    limiters.pod.personActs(to);
-    // In a private chat of two agents it is an owner who writes to their own, anywhere.
-    if (who === `owner:${to}` && broken !== 'privateOnlyThere') limiters.private.personActs();
+    const clear = () => {
+      limiters.pod.personActs(to);
+      // In a private chat of two agents it is an owner who writes to their own, anywhere.
+      if (who === `owner:${to}` && broken !== 'privateOnlyThere') limiters.private.personActs();
+    };
+    if (broken === 'clearsLater') later.push(clear);
+    else clear();
   };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
@@ -164,7 +169,7 @@ function createReference({
       const id = newId('t');
       if (same) created.set(same, id);
       tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null, at: now });
-      const quiet = who === 'person' && !(limiters && finishedTask(after));
+      const quiet = who === 'person' && !(limiters && finishedTask(after) && broken !== 'taskUnsaid');
       const woken = quiet || !to || to === who || wakeWithin(who, to, { tasks: [id], newTasks: [id] });
       if (broken === 'taskTwice' && to) wake(to, { tasks: [id] });
       return { ok: true, task: id, held: woken ? [] : [to] };
@@ -173,6 +178,7 @@ function createReference({
     assign: (who, { task: id, to }) => {
       personWrites(who, to);
       Object.assign(tasks.get(id), { to, at: now });
+      if (broken === 'assignUnsaid') return { ok: true, held: [] };
       return { ok: true, held: wakeWithin(who, to, { tasks: [id], newTasks: [id] }) ? [] : [to] };
     },
     claim: async (who, { task: id, override }) => {
@@ -381,8 +387,10 @@ function createReference({
         }
         const answering = ops[op](who, args);
         limiters?.pod.use(null);
+        const rest = later.splice(0);
         const answer = await answering;
         await moment(6);
+        if (!call.dead) rest.forEach((one) => one());
         return heldUnsaid && ['createTask', 'complete', 'release', 'block'].includes(op) ? { ...answer, held: undefined } : answer;
       };
       open.add(call);
