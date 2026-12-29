@@ -29,6 +29,27 @@ describe('isReservedEmailDomain', () => {
     expect(isReservedEmailDomain(email)).toBe(false);
   });
 
+  test.each([
+    ['a@', false],
+    ['a@.', false],
+    ['a@...', false],
+    ['a@x..invalid', true],
+    ['a@invalid. .', false],
+    ['a@.invalid.co', false],
+    ['a.b@c@x.test...', true],
+    ['a@example. ', true],
+  ])('%s: %s', (email, reserved) => {
+    expect(isReservedEmailDomain(email)).toBe(reserved);
+  });
+
+  test('reads any address a row can hold', () => {
+    const dots = '.'.repeat(95000);
+    const start = performance.now();
+    expect(isReservedEmailDomain(`a@invalid${dots}`)).toBe(true);
+    expect(isReservedEmailDomain(`a@${dots}com`)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   test('anything that is not an address is not reserved', () => {
     expect(isReservedEmailDomain(undefined)).toBe(false);
     expect(isReservedEmailDomain('')).toBe(false);

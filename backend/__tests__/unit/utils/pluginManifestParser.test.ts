@@ -7,6 +7,7 @@ import path from 'path';
 import {
   parsePluginManifest,
   PluginManifestValidationError,
+  validateMcpComponent,
 } from '../../../utils/pluginManifestParser';
 
 const sha = '0123456789abcdef0123456789abcdef01234567';
@@ -285,6 +286,7 @@ describe('plugin manifest parser', () => {
     'https://[::ffff:a9fe:a9fe]/latest/meta-data',
     'https://user:secret@mcp.example.com/mcp',
     'https://localhost./mcp',
+    'https://localhost../mcp',
     'https://dev.localhost/mcp',
     'https://metadata.google.internal./mcp',
     '${COMMONLY_API_URL}@evil.com/mcp',
@@ -295,6 +297,20 @@ describe('plugin manifest parser', () => {
       },
     }));
     expect(() => parsePluginManifest(root)).toThrow(PluginManifestValidationError);
+  });
+
+  it.each([
+    'https://mcp.example.com/mcp',
+    'https://mcp.example.com./mcp',
+    `https://a${'.'.repeat(95000)}b/mcp`,
+  ])('reads the host of an MCP HTTP URL (%#)', (url) => {
+    const start = performance.now();
+    const { component, errors } = validateMcpComponent({
+      name: 'remote', type: 'mcp-server', transport: 'http', url, source: { spec: 'acme/remote' },
+    });
+    expect(errors).toEqual([]);
+    expect(component.url).toBe(url);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('accepts a complete Commonly API origin placeholder for an MCP HTTP URL', () => {
