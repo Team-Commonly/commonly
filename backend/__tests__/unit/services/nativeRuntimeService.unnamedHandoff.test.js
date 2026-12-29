@@ -277,6 +277,16 @@ describe('the agent that heard it first', () => {
 describe('the guide, the only one that heard the message', () => {
   const turn = (extra) => runAgent(scout, ambient({ unnamed: 'talking-to', ...extra }));
 
+  // The person asked twice, so the same answer twice is no repeat.
+  test.each([
+    ['its answer is posted as one to a waiting person', { unnamed: 'talking-to' }, true],
+    ['every listener woke on it: a repeat is still a repeat', {}, false],
+  ])('%s', async (_what, extra, personWaiting) => {
+    says('Friday.');
+    await runAgent(scout, ambient(extra));
+    expect(posted()).toEqual([expect.objectContaining({ content: 'Friday.', personWaiting })]);
+  });
+
   test('stays silent: its claim says it chose to, and nobody else is asked', async () => {
     says('NO_REPLY');
     expect(await turn()).toMatchObject({ status: 'succeeded', ended: 'silent' });

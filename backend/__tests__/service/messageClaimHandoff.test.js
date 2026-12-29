@@ -213,6 +213,20 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
       expect(await handedOn()).toEqual(['seat-b']);
     });
 
+    // "@rex can you look at TASK-12?", where ana owns the task: her claim says only
+    // that she let go, and her event that she chose to.
+    test.each([
+      ['no reason', { outcome: 'no_action' }],
+      ['a bare NO_REPLY', { outcome: 'no_action', reason: 'silent_or_empty' }],
+    ])('one chose to say nothing (%s): that ends it, also when the other then fails', async (_how, silence) => {
+      await MessageClaimService.claim(as('ana'));
+      await MessageClaimHandoffService.release({ messageId, agentName: 'ana', outcome: 'declined' });
+      expect(await MessageClaimService.letGoBy(messageId)).toEqual(['ana:default']);
+      await AgentEvent.updateOne({ _id: ana._id }, { $set: { status: 'acked', delivery: silence } });
+      expect(await settle(rex, { outcome: 'no_action', reason: 'upstream-refused-429' })).toBe(false);
+      expect(await handedOn()).toEqual([]);
+    });
+
     test('one answered: the other\'s empty turn asks nobody, and takes nothing back', async () => {
       await MessageClaimService.recordPassedOn(as('seat-c'));
       await MessageClaimService.claim(as('ana'));

@@ -2,6 +2,7 @@ import type { ByoReceipt } from './byoReceipt';
 import type { DecisionRelayCard } from './decisionCardRelay';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './mentionCoalesce';
+import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
 import { JUST_ACKED_MS } from './agentAnswerService';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
@@ -81,10 +82,15 @@ const askRowHeldNow = (row: AskRow): boolean => {
  * carrying on under the agent's post with no @ (adjacency) counts only while
  * the posting turn holds the row: then this post is answering that person,
  * which is what a native turn's personWaiting says. Any other turn repeating
- * itself after a "thanks" is the crowding the guard is for (F284).
+ * itself after a "thanks" is the crowding the guard is for (F284). A message that
+ * named nobody and that this agent was picked for counts the same way, whatever
+ * the row's type (F842), and only another such message can join its row.
  */
 const asksOnRow = (row: AskRow): string[] => {
   const held = askRowHeldNow(row);
+  if (heardItFirst(row.payload)) {
+    return held ? [row.payload, ...(row.payload?.coalesced || [])].map((entry) => String(entry?.messageId)) : [];
+  }
   const lead = asksThisAgent(row.payload) || (row.payload?.adjacentReply === true && held);
   // A joined adjacent reply counts the same way: the turn holding the row holds it.
   const joinedAsks = (row.payload?.coalesced || []).filter((entry) => !entry.notAnAsk
@@ -1187,7 +1193,8 @@ class AgentMessageService {
       agentName: { $eq: String(agentName).toLowerCase() },
       instanceId: { $eq: String(instanceId || 'default') },
       podId: { $eq: String(podId) },
-      type: { $in: ADDRESSING_MENTION_TYPES },
+      type: { $in: [...ADDRESSING_MENTION_TYPES, 'message.posted'] },
+      $nor: [{ type: 'message.posted', 'payload.unnamed': { $nin: HEARD_FIRST } }],
       // A joined message is newer than its row, by at most this much.
       createdAt: { $gte: new Date(oldestAskAt - JOINABLE_ROW_AGE_MS) },
       $or: [{ 'payload.messageId': { $in: ids } }, { 'payload.coalesced.messageId': { $in: ids } }],
@@ -1213,15 +1220,16 @@ class AgentMessageService {
    *
    * Asked: the agent's own event rows say so, not the text. Mentions are resolved
    * at send through aliases, display slugs and reply edges and stored nowhere
-   * else, so a second parser here would drift from routing. Only a chat or
-   * thread mention row counts, by the rule the wrapper's "a person addressed
-   * this to you" line uses (answersAPerson, cli/src/commands/agent.js), with
-   * one addition: an adjacent reply (a person carrying on under the agent's
-   * post with no @) counts while the posting turn holds its row (asksOnRow,
-   * F284). That line keeps NO_REPLY open for adjacency, since a "thanks" needs
-   * no answer, but an answer the seat does give must not be skipped. A native
-   * turn already lets it through (personWaiting).
-   * `message.posted` never does, not even stamped `addressed`: that stamp means
+   * else, so a second parser here would drift from routing. A chat or thread
+   * mention row counts, by the rule the wrapper's "a person addressed this to
+   * you" line uses (answersAPerson, cli/src/commands/agent.js), with two
+   * additions, both only while the posting turn holds the row (asksOnRow): an
+   * adjacent reply (a person carrying on under the agent's post with no @, F284),
+   * and a message that named nobody and that this agent was picked for (F842).
+   * That line keeps NO_REPLY open for both, since a "thanks" needs no answer, but
+   * an answer the seat does give must not be skipped. A native turn already lets
+   * them through (personWaiting).
+   * No other `message.posted` does, not even stamped `addressed`: that stamp means
    * "you wrote in this thread or this names your task", which a person's @ to
    * someone else also earns. A reply under the agent's message counts unless it
    * @'d someone, and so does a person's message joined to a row that wouldn't.

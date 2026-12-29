@@ -3307,7 +3307,9 @@ export async function runAgent(
   // F56: read once. Neither the reply nor the failed-turn line is an answer to an
   // agent, a sweep or a wake that only quotes a person.
   const personAsked = await personAddressedThisTurn(trigger);
-  dispatchCtx.personWaiting = personAsked;
+  // F842: a message this agent was picked for named nobody, but it is a person's,
+  // so an answer in the same words as an earlier one isn't dropped as a repeat.
+  dispatchCtx.personWaiting = personAsked || heardItFirst(trigger.payload);
   // Who wrote what matters only to commonly_fetch_url, so a turn that cannot
   // fetch makes neither lookup (its own user, the trigger's sender).
   const mayFetch = toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_fetch_url');

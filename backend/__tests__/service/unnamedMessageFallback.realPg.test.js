@@ -171,7 +171,9 @@ real('a message that names nobody (F842)', () => {
       expect(answers[0]).toMatchObject({ content: 'We ship on Friday.', thread_root_id: null });
       expect(asked).toEqual(['Maya']);
       expect((await wakesFor(message)).map((event) => event.agentName)).toEqual(['maya-agent']);
-      const digests = await models.AgentEvent.find({ podId: pod._id, deliveryMode: 'digest' }).lean();
+      const digests = await models.AgentEvent.find({
+        podId: pod._id, 'payload.messageId': String(message.id), deliveryMode: 'digest',
+      }).lean();
       expect(digests.map((event) => event.agentName)).toEqual(['scout']);
     });
 
@@ -202,6 +204,7 @@ real('a message that names nobody (F842)', () => {
       expect(wakes[1].payload.content).toContain('And who writes the note?');
     });
 
+    // Its second answer has the words of its first, and is no repeat: they asked twice.
     it('a follow-up to Scout stays with Scout', async () => {
       replies.Maya = null;
       await say(maya, 'When do we ship?');
@@ -215,7 +218,7 @@ real('a message that names nobody (F842)', () => {
 
       expect(asked).toEqual(['Scout']);
       expect((await wakesFor(followUp)).map((event) => event.agentName)).toEqual(['scout']);
-      expect(await spoken()).toHaveLength(2);
+      expect((await spoken()).map((row) => row.content)).toEqual([replies.Scout, replies.Scout]);
     });
   });
 
