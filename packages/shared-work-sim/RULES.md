@@ -34,7 +34,8 @@ clean.
 
 - **After an event went back,** the old delivery may still close it, renew it or return
   it, until the event is handed out again. If a renewal is accepted, the event stays with
-  that turn.
+  that turn. The turn that gets the event next is another one: renewing the event then may
+  keep a claim that was made before, or not.
 - **A yes to what is already so:** finishing a task again, by its finisher or its maker,
   releasing one that is free, or blocking one that is blocked. Another agent that hears
   "fine" for finishing a finished task is reported (C4).

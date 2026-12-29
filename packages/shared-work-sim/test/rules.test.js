@@ -414,6 +414,28 @@ test('S1: a yes to something that was not carried out is reported', () => {
   assert.deepEqual(lateFine('release', renewed, row('open')), ['C3', 'C2']);
 });
 
+test('C2: renewing keeps a claim for the turn that made it, and maybe not for the next turn of that event', () => {
+  const keeps = (back) => rules(write((w) => {
+    const poll = (at, delivery) => w.add(at, 'poll', 'a0', {}, { ok: true, events: [event('e1', delivery)] });
+    poll([0, 0], 'd1');
+    claimed(w);
+    if (back) {
+      w.add([2, 1], 'handBack', 'a0', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+      poll([3, 2], 'd2');
+    }
+    const delivery = back ? 'd2' : 'd1';
+    w.add([4, 3], 'renew', 'a0', { deliveries: [{ event: 'e1', delivery }] }, { ok: true, renewed: ['e1'] });
+    // The claim still ends when it was going to.
+    w.board([4, 3], [row('claimed', 'a0', 30)]);
+    w.add([5, 4], 'complete', 'a0', { task: 't1' }, OK);
+    w.add([5, 4], 'ack', 'a0', { event: 'e1', delivery }, OK);
+    w.board([5, 4], [row('done', null, 0, 'a0')]);
+    w.end([6, 5]);
+  }));
+  assert.deepEqual(keeps(true), []);
+  assert.deepEqual(keeps(false), ['C2']);
+});
+
 test('H4: an old delivery may close its event until the event is handed out again', () => {
   const late = (op, args, answer, again) => rules(write((w) => {
     const poll = (at, delivery) => w.add(at, 'poll', 'a0', {}, { ok: true, events: [event('e1', delivery)] });

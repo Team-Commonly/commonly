@@ -14,9 +14,9 @@ const planFor = (seed) => makePlan({
 const CORRECT = [
   {}, { reminds: true }, { reminds: 3 }, { finishAgain: true }, { heldUnsaid: true }, { personClears: true },
   { folds: true }, { folds: 'newest' }, { folds: true, reminds: 3 },
-  { closesLate: true }, { already: true }, { claimOnce: true }, { sameCreate: true },
+  { closesLate: true }, { already: true }, { claimOnce: true }, { sameCreate: true }, { byDelivery: true },
   {
-    reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest', closesLate: true, already: true, claimOnce: true, sameCreate: true,
+    reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest', closesLate: true, already: true, claimOnce: true, sameCreate: true, byDelivery: true,
   },
 ];
 const LOOPS = [[2, { taskLoop: 'back' }], [4, { taskLoop: 'on' }], [5, { taskLoop: 'on' }],

@@ -323,12 +323,15 @@ function check(history, limits) {
     return next?.answer.tasks.find((one) => one.task === task.id)?.holder !== claim.who
       && !(done?.who === claim.who && done.end > claim.start && done.start < next?.start && !putBack(task, done, next));
   };
+  // The deliveries that an agent has in hand as it claims. Once an event went back, the turn
+  // that gets it next is another one, and needn't keep the claim. An event that was
+  // checkpointed is named by itself.
   const inHand = (agent, claim) => new Set([...events.values()].flatMap((event) => {
     const latest = event.deliveries.filter((one) => one.call.end < claim.start).at(-1);
     if (!latest || event.to !== agent || handedBack(event.id, latest.id, claim)) return [];
     const ack = (acks.get(event.id) || []).find((call) => call.start < claim.end);
     if (ack) return !maybe(ack) && ack.args.checkpoint && ack.end < claim.start && !givenUp(event.id, ack) ? [event.id] : [];
-    return claim.time - lastSign(latest, claim) < limits.redeliverMs ? [event.id] : [];
+    return claim.time - lastSign(latest, claim) < limits.redeliverMs ? [latest.id] : [];
   }));
   /**
    * Whether the board has shown a task open between two calls. Then a claim that was
@@ -504,7 +507,7 @@ function check(history, limits) {
           // Renewals count from this claim, or still from the one before.
           held.mayCountFrom = call.time;
           const now = inHand(call.who, call);
-          held.from = new Set([...held.from].filter((event) => now.has(event)));
+          held.from = new Set([...held.from].filter((one) => now.has(one)));
         }
       }
       // What the task's maker has to hear about. A second copy changes nothing.
@@ -550,14 +553,15 @@ function check(history, limits) {
         fail('C4', call, `${task.id} was finished twice, first at step ${done.step}`);
       }
       if (call.op === 'renew' && (call.answer.ok || call.answer.unknown)) {
-        const kept = new Set(call.args.deliveries.map((one) => one.event).filter((event) => call.answer.renewed?.includes(event)
-          || (acks.get(event) || []).some((ack) => ack.args.checkpoint && ack.answer.ok && ack.end < call.start)));
+        const kept = new Set(call.args.deliveries.filter(({ event }) => call.answer.renewed?.includes(event)
+          || (acks.get(event) || []).some((ack) => ack.args.checkpoint && ack.answer.ok && ack.end < call.start))
+          .flatMap((one) => [one.event, one.delivery]));
         for (const one of holds.values()) {
           if (one.agent !== call.who) continue;
           const until = Math.min(call.time + limits.leaseMs, one.claimedAt + limits.claimCapMs);
           const longest = Math.min(call.time + limits.leaseMs, (one.mayCountFrom || one.claimedAt) + limits.claimCapMs);
           if (one.atMost >= call.time) one.atMost = Math.max(one.atMost, longest);
-          if (call.answer.ok && one.until > call.time && one.call.end < call.start && [...one.from].some((event) => kept.has(event))) {
+          if (call.answer.ok && one.until > call.time && one.call.end < call.start && [...one.from].some((from) => kept.has(from))) {
             one.until = Math.max(one.until, until);
           }
         }

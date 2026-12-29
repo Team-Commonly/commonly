@@ -18,6 +18,8 @@
  *   sameCreate    a create with the source and title of an earlier one gets that task
  *   heldUnsaid    it doesn't say that it kept a wake back
  *   personClears  a person who writes clears the count of the agents' wakes
+ *   byDelivery    a claim is kept by renewing the very delivery it was made under, and not
+ *                 by the turn that gets the same event after it went back
  *
  * A call takes a moment to arrive and to be answered. A restart cuts off the open
  * calls of its server, each before it took effect or after.
@@ -32,7 +34,7 @@ const LIMITS = {
 
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
-  closesLate = false, already = false, claimOnce = false, sameCreate = false,
+  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false,
 } = {}) {
   let now = 0;
   let random;
@@ -132,7 +134,8 @@ function createReference({
       if (!finishedTask(task.after) && !override && !again && broken !== 'dependency') return no('waiting', { after: task.after });
       if (broken === 'claimRace') await gap();
       // A turn is every event the agent has in hand, and those it has checkpointed.
-      const turn = events.filter((event) => event.to === who && (event.state === 'delivered' || event.checkpoint)).map((event) => event.id);
+      const turn = events.filter((event) => event.to === who && (event.state === 'delivered' || event.checkpoint))
+        .map((event) => (byDelivery && !event.checkpoint ? event.delivery : event.id));
       Object.assign(task, {
         state: 'claimed', holder: who, last: who, past: [...(task.past || []), who], claimedAt: now, until: now + LIMITS.leaseMs, turn, override: override || (again && task.override),
       });
@@ -215,8 +218,8 @@ function createReference({
       const renewed = deliveries.filter((one) => mine(who, one)).map((one) => one.event);
       // One that had gone back is in this turn's hands again.
       for (const event of events) if (renewed.includes(event.id)) Object.assign(event, { at: now, state: 'delivered' });
-      const running = new Set([...renewed, ...deliveries.map((one) => one.event)
-        .filter((id) => events.some((event) => event.id === id && event.to === who && event.checkpoint))]);
+      const running = new Set(deliveries.filter(({ event: id }) => renewed.includes(id)
+        || events.some((event) => event.id === id && event.to === who && event.checkpoint)).flatMap((one) => [one.event, one.delivery]));
       for (const task of tasks.values()) {
         if ((!live(task) && !(broken === 'revives' && task.state === 'claimed')) || task.holder !== who || !task.turn.some((id) => running.has(id)) || broken === 'renewal') continue;
         task.until = Math.max(task.until, Math.min(now + LIMITS.leaseMs, task.claimedAt + LIMITS.claimCapMs));
