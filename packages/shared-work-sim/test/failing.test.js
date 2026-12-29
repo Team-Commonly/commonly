@@ -20,11 +20,11 @@ test('a plan writes only to its own agents, also when none of them uses the serv
 
 // Each of these is correct, and none may be blamed.
 const CORRECT = [
-  {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { checks: 'often' }, { together: true }, { onlyIts: true }, { waitsForNext: true },
+  {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { checks: 'often' }, { together: true }, { onlyIts: true }, { waitsForNext: true }, { aDay: true },
   { slow: true }, { patient: true }, { tellsPersonEarly: true }, { pauses: true }, { late: true }, { slow: true, namesAll: true, patient: true },
   { afterwards: 'none' }, { afterwards: 'before' }, { afterwards: 'waits' }, { afterwards: 'none', checks: true, late: true }, { afterwards: 'before', pauses: true, slow: true }, { afterwards: 'waits', checks: 'often', patient: true },
   { strictly: true }, { idle: true }, { calm: true }, { namesAll: 'again' }, { idle: true, onlyIts: true, pauses: true }, { calm: true, checks: true, strictly: true }, { namesAll: 'again', late: true, onlyIts: true },
-  { checksPass: true, checks: 'often' }, { afterwards: 'none', afterCheck: true, checks: true }, { afterwards: 'before', afterCheck: true, pauses: true, patient: true }, { afterwards: 'waits', afterCheck: true, checks: 'often', late: true },
+  { checksPass: true, checks: 'often' }, { afterwards: 'none', afterCheck: true, checks: true }, { afterwards: 'before', afterCheck: true, pauses: true, patient: true }, { afterwards: 'waits', afterCheck: true, checks: 'often', late: true }, { aDay: true, afterwards: 'none', late: true }, { aDay: true, onlyIts: true, slow: true, calm: true },
   {
     skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, onlyIts: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
   },
@@ -76,6 +76,9 @@ const BROKEN = {
   healthPage: ['F3', 'a page that always says "fine" ends an outage, while every run fails'],
   trustsCheck: ['F3', 'a check that worked ends an outage for the admins, before any run has', { checks: true }],
   outageToOwners: ['F3', 'owners are told of an outage at once'],
+  ownerInPause: ['F3', 'owners hear that their agents keep failing just when an outage is over'],
+  ownerAfterPause: ['F3', 'the first agents that fail after a pause in an outage are taken for trouble of their own'],
+  dayStartsOver: ['F3', 'a pause in an outage starts the day over for every owner'],
   neverAfterADay: ['F3', 'owners are never told of an outage that lasts'],
   noticePerAgent: ['F3', 'an owner gets one notice for each agent in an outage that lasts'],
   noticesApart: ['F3', 'an owner gets those notices one after the other'],
@@ -191,17 +194,17 @@ test('a schedule that the server has stopped waits for the service, also if its 
 });
 
 test('an outage that is over for a moment may last from its first start or from its second', async () => {
-  // It works once, at turn 60, and a quarter of an hour later everybody fails again.
+  // It works once, at turn 60, for a0, and a quarter of an hour later everybody fails again.
   const all = ['a0', 'a1', 'a2'];
   const plan = scene(3, [], { turns: 200, trouble: [{ agents: all, cause: 'down', service: 'm1', from: 2, to: 60 }, { agents: all, cause: 'down', service: 'm1', from: 61, to: 170 }] });
   for (const [turn, to] of [[60, 'a0'], [61, 'a0'], [61, 'a1'], [61, 'a2']]) plan.steps[turn].writes.push({ from: 'person', to, kind: 'message' });
   // A day is 96 turns.
-  for (const [options, from, to] of [[{ calm: true }, 98, 102], [{}, 157, 161]]) {
+  for (const [options, second] of [[{ calm: true }, 98], [{}, 157]]) {
     const { broken, history } = await judge(plan, { noRetry: true, ...options });
     assert.deepEqual(broken, [], JSON.stringify(options));
-    const told = history.filter((one) => one.op === 'told' && one.to === 'owner' && one.says === 'failing').map((one) => one.turn);
-    assert.equal(told.length, 3);
-    assert.ok(told.every((turn) => turn >= from && turn <= to), `${JSON.stringify(options)}: ${told}`);
+    const told = Object.fromEntries(history.filter((one) => one.op === 'told' && one.to === 'owner' && one.says === 'failing').map((one) => [one.agents[0], one.turn]));
+    // The other two never worked in between.
+    for (const [id, from] of [['a0', second], ['a1', 98], ['a2', 98]]) assert.ok(told[id] >= from && told[id] <= from + 4, `${JSON.stringify(options)}: ${JSON.stringify(told)}`);
   }
 });
 
@@ -245,6 +248,48 @@ test('a check that works between three failures clears those before it, or it do
   const untold = written(3, 9, [...three(checked(false)), ...[6, 7, 8].map((turn, n) => [turn, { ...failed(`a${n}`, `own-${n}`) }])]);
   assert.match(untold[0]?.text || '', /there was an outage \(down\), and the admins were never told/);
 });
+test('when agents fail again one by one after a pause in an outage, no owner hears of it', async () => {
+  // a3 works at turn 30, and the others fail again at 32, 33 and 34.
+  const three = ['a0', 'a1', 'a2'];
+  const down = (agents, from, to) => ({ agents, cause: 'down', service: 'm1', from, to });
+  const plan = scene(4, [], { turns: 60, trouble: [down(three, 2, 50)] });
+  for (const one of plan.agents) one.everyMs = 0;
+  const write = (turn, to) => plan.steps[turn].writes.push({ from: 'person', to, kind: 'message' });
+  for (const turn of [2, 4, 6, 8, 10, 12]) for (const to of three) write(turn, to);
+  write(30, 'a3');
+  for (const [n, to] of three.entries()) write(32 + n, to);
+  for (const to of three) write(52, to);
+  const ofOwners = ({ history }) => history.filter((one) => one.op === 'told' && one.to === 'owner').map((one) => [one.turn, one.agents[0]]);
+  for (const options of CORRECT) {
+    const seen = await judge(plan, { ...options, noRetry: true });
+    assert.deepEqual(seen.broken, [], JSON.stringify(options));
+    assert.deepEqual(ofOwners(seen), [], JSON.stringify(options));
+  }
+  const atOnce = await judge(plan, { noRetry: true, broken: 'ownerAfterPause' });
+  assert.deepEqual(ofOwners(atOnce).slice(0, 2), [[32, 'a0'], [33, 'a1']]);
+  assert.deepEqual(atOnce.broken.map((one) => [one.rule, one.turn]), [['F3', 32], ['F3', 33]]);
+  assert.match(atOnce.broken[0].text, /^o0 was told that a0 keeps failing, and it was the outage, which came back$/);
+  const inPause = await judge(plan, { noRetry: true, broken: 'ownerInPause' });
+  assert.deepEqual(inPause.broken.map((one) => [one.rule, one.turn]), three.map(() => ['F3', 30]));
+  assert.match(inPause.broken[0].text, /although the outage is over and it has not failed since$/);
+});
+
+test('an agent that goes on failing after an outage, when no other does, is told of an hour later or a day after the start', async () => {
+  const all = ['a0', 'a1', 'a2'];
+  const trouble = (cause) => [{ agents: all, cause: 'down', service: 'm1', from: 2, to: 20 }, { agents: ['a0'], cause, from: 20, to: 130 }];
+  const toldOf = async (cause, options) => {
+    const { broken, history } = await judge(scene(3, [], { turns: 150, trouble: trouble(cause) }), options);
+    assert.deepEqual(broken, [], JSON.stringify([cause, options]));
+    return history.filter((one) => one.op === 'told' && one.to === 'owner' && one.says === 'failing').map((one) => one.turn);
+  };
+  // It fails again at turn 20 or a little later.
+  const [[anHour], [aDay], [atOnce]] = [await toldOf('down', {}), await toldOf('down', { aDay: true }), await toldOf('own-key', { aDay: true })];
+  assert.ok(anHour >= 24 && anHour <= 34, `an hour later: ${anHour}`);
+  assert.ok(aDay >= 98 && aDay <= 110, `a day after the start: ${aDay}`);
+  // The owner can mend that one.
+  assert.ok(atOnce >= 20 && atOnce <= 26, `a cause that the owner can mend: ${atOnce}`);
+});
+
 test('the owner hears of such an agent at its first failed run after a day, and not before it failed five times', () => {
   // The outage is over at turn 8, and a day since its start has passed at turn 98.
   const plan = scene(4, []);

@@ -74,6 +74,13 @@ function makeFailingPlan({ seed, hours = 96 }) {
   trouble.unshift({ agents: hit, cause: down ? 'down' : 'own-key', ...(down ? { service: 'm1' } : {}), from, to: from + (random.chance(0.5) ? 4 + random.int(60) : 110 + random.int(60)) });
   // A check may get a good answer while every run still fails.
   if (down && createRandom(seed + 7919).chance(0.4)) trouble[0].checksWork = true;
+  // And the service may work for a moment in between, so that the outage is over and comes back.
+  const flicker = createRandom(seed + 32452843);
+  const long = trouble[0].to - from;
+  if (down && long > 12 && flicker.chance(0.5)) {
+    const at = from + 6 + flicker.int(long - 10);
+    trouble[0].pause = { from: at, to: at + 1 + flicker.int(4) };
+  }
   const steps = Array.from({ length: turns }, () => ({
     writes: Array.from({ length: random.chance(0.12) ? 1 + random.int(2) : 0 }, () => {
       const to = random.int(size);
@@ -99,14 +106,15 @@ async function runFailingPlan(plan, server) {
   let heard = 0;
   const note = (entry) => { history.push(Object.assign(entry, { turn, time: turn * TURN })); return entry; };
   const quiet = () => turn >= plan.steps.length;
+  const lasts = ({ from, to, pause }) => !quiet() && from <= turn && turn < to && !(pause && pause.from <= turn && turn < pause.to);
   const resultOf = (id) => {
-    const why = plan.trouble.find((one) => !quiet() && one.agents.includes(id) && one.from <= turn && turn < one.to);
+    const why = plan.trouble.find((one) => one.agents.includes(id) && lasts(one));
     const remote = plan.agents.find((one) => one.id === id).remote;
     if (why) return remote && why.from % 2 ? { silent: true } : { ok: false, cause: why.cause };
     return !quiet() && plan.steps[turn].slips.includes(id) ? { ok: false, cause: 'timeout' } : { ok: true };
   };
   const check = async (service) => {
-    const why = plan.trouble.find((one) => !quiet() && one.service === service && !one.checksWork && one.from <= turn && turn < one.to);
+    const why = plan.trouble.find((one) => one.service === service && !one.checksWork && lasts(one));
     const result = why ? { ok: false, cause: why.cause } : { ok: true };
     note({ op: 'check', service, result });
     return result;
