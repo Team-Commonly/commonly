@@ -653,10 +653,6 @@
       "emptyWeek": "Nothing moved in the last 7 days.",
       "more": "{{count}} more in {{pod}}",
       "omitted": "{{count}} more updates in {{pod}} not shown",
-      "yourTask": "A task you created",
-      "createdDone": "finished",
-      "createdBlocked": "blocked",
-      "createdGivenUp": "given up by whoever had it",
       "showLess": "Show less",
       "unknownPod": "Unknown pod"
     },
