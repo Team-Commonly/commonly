@@ -206,3 +206,53 @@ test('nginx keeps an idle connection open longer than the tunnel’s 90 s', asyn
   assert.ok(match, 'nginx.conf sets keepalive_timeout in seconds');
   assert.ok(Number(match[1]) > 90, `keepalive_timeout ${match[1]}s must exceed 90s`);
 });
+
+// Emailed and sign-in links carry their code after the "?", and an invite link
+// carries it in the path. The page log can be copied off the server and kept.
+test('the page log keeps no code from a link', async () => {
+  const config = await readFile(resolve(frontendDir, 'nginx.conf'), 'utf8');
+  // The patterns of one map, in order. The first that matches wins, as in NGINX.
+  const patterns = (variable) => {
+    const lines = config.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('map ') && line.includes(` $${variable} {`));
+    assert.notEqual(start, -1, `no map for $${variable}`);
+    return lines.slice(start + 1, lines.indexOf('}', start))
+      .map((line) => line.trim().match(/^~(\S+) (\S+);$/))
+      .filter(Boolean);
+  };
+  const logged = (variable, value) => {
+    for (const [, pattern, result] of patterns(variable)) {
+      const hit = value.match(new RegExp(pattern));
+      if (hit) return result.replace(/\$(\w+)/g, (_, name) => hit[name] ?? hit.groups[name]);
+    }
+    return undefined;
+  };
+
+  for (const [address, kept] of [
+    ['/v2/reset-password?token=SECRET', '/v2/reset-password'],
+    ['/verify-email?token=SECRET&x=1', '/verify-email'],
+    ['/v2/oauth/complete?code=SECRET&next=/v2?a=b', '/v2/oauth/complete'],
+    ['/v2/invite/SECRET', '/v2/invite/-'],
+    ['/v2/invite/SECRET/?ref=x', '/v2/invite/-'],
+    ['/guides/run-claude-code-and-codex-together/', '/guides/run-claude-code-and-codex-together/'],
+    ['/', '/'],
+  ]) {
+    assert.equal(logged('logged_path', address), kept);
+    assert.equal(logged('logged_referer', `https://commonly.me${address}`), `https://commonly.me${kept}`);
+  }
+
+  const start = config.indexOf('log_format page ');
+  assert.notEqual(start, -1, 'nginx.conf names its own log format');
+  const format = config.slice(start, config.indexOf(';', start));
+  assert.ok(format.includes('"$request_method $logged_path $server_protocol"'));
+  assert.ok(format.includes('"$logged_referer"'));
+  const used = [...format.matchAll(/\$(\w+)/g)].map(([, name]) => name);
+  for (const whole of ['request', 'request_uri', 'uri', 'args', 'query_string', 'http_referer']) {
+    assert.ok(!used.includes(whole), `the page log must not hold $${whole}`);
+  }
+  // Every log this server writes is that one. A missing file would otherwise go
+  // to the error log with its whole address and referrer.
+  const logs = [...config.matchAll(/^\s*access_log\s+(.+);/gm)].map(([, value]) => value);
+  assert.deepEqual([...new Set(logs)].sort(), ['/var/log/nginx/access.log page', 'off']);
+  assert.match(config, /^ {4}log_not_found off;/m);
+});
