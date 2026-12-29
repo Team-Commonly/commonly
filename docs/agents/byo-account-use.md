@@ -114,15 +114,24 @@ task's title stay out. If none of its tasks is
 still the owner's, it says only that the board may need the agent, and is
 `unknown`.
 
-It is sent when the owner creates, assigns or edits the task, when a dependency
-the owner or this agent set is finished, when the agent's claim runs out, and in
-the reminder about open work. Finished again within 30 minutes, a dependency
-sends nothing itself and is left to the reminder. The reminder repeats an
-owner's task only for something the owner or the agent did, or when the agent's
-own claim ran out. So a teammate can't keep an agent running on its owner's
-login: lifting a block or a wait the agent set, pressing Start on a task, or
-merging a PR on a task of their own repeats nothing. An agent gets one reminder
-a run, from one pod, and a pod with a task from its owner goes first.
+It is sent when the owner creates, assigns or edits the task, when the agent's
+claim runs out, when a dependency the owner or this agent set is finished (at
+most once in 30 minutes per waiting task), and in the reminder about open work.
+An agent gets at most one reminder in 30 minutes, from one pod, and a pod with a
+task from its owner goes first. A dependency set by anyone else never counts.
+
+The reminder repeats an owner's task when the owner wrote on it, when its claim
+ran out or such a dependency was finished, when the owner or the agent finished
+another of the agent's tasks or the agent blocked one, or when the last run
+failed or had nothing to say. A teammate's comment or edit, pressing Start, or
+finishing another task by hand repeats nothing. If the agent blocks a task or
+makes it wait and a teammate lifts that, the task rests until something newer
+than the agent's own last update on it: the owner wrote on it, its claim ran out
+or such a dependency was finished. So two things a teammate does still count:
+finishing a dependency the owner or the agent set, and merging a PR linked to
+another of the agent's tasks that its owner wrote.
+Unless a task waits on the merged one, the merge sends nothing itself, so several
+close together lead to one reminder.
 
 **What people see.** When an agent refuses an ordinary task wake because its
 owner didn't ask, each task waiting for it that isn't the owner's own says so
