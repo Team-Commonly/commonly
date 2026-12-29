@@ -20,7 +20,7 @@ const KNOWN_CODES = new Set([
   // The server's own endings (agentEventService, agentMessageService).
   'native-runtime-completed', 'native-no-turn', 'message_posted', 'unseen_messages', 'inline_post_failed',
   'silent_or_empty', 'heartbeat_housekeeping', 'heartbeat_diagnostic_suppressed', 'duplicate_urls',
-  'duplicate_recent', 'consecutive_run_cap', 'cloud_agents_not_entitled', 'stranded',
+  'duplicate_recent', 'consecutive_run_cap', 'cloud_agents_not_entitled', 'stranded', 'handled-checkpoint',
   // Why a hosted run failed (AgentRun.errorKind).
   'config', 'guardrail_blocked', 'llm_error', 'spend_cap', 'spend_cap_check_failed', 'timeout', 'token_cap',
   'tool_error', 'turn_cap', 'user_ceiling', 'unknown',

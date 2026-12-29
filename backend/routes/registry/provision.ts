@@ -40,6 +40,7 @@ const { UNKNOWN_TOKEN_SCOPES, tokenScopesFor } = require('../../services/agentTo
 const { hash: hashToken } = require('../../utils/secret');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
+const { logAdminTokenIssue } = require('../../services/auditService');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
 const { isPlatformAgent } = require('../../services/agentNames');
 const { ownsRuntimeIdentity, runtimeCredentialRefusal } = require('../../services/runtimeIdentityOwnership');
@@ -203,6 +204,11 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         return res.status(403).json({ code: ownership.failure, error: runtimeCredentialRefusal[ownership.failure] });
       }
     }
+    // A key an admin makes for an agent they don't own is logged once there is
+    // one. Whose it is gets read here, before anything is made.
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = callerIsAdmin && await ownsRuntimeIdentity(userId, keyName, normalizedInstanceId)
+      .then((check: { owned?: boolean }) => check?.owned !== true, () => true);
 
     // Refused before any token is minted or rotated. Nothing runs a moltbot any
     // more, so a provision would record an agent as provisioned that never starts.
@@ -264,6 +270,9 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         if (runtimeIssued.token) await revokeRuntimeTokenEverywhere(hashToken(runtimeIssued.token));
         throw userTokenError;
       }
+    }
+    if (adminOnly && (runtimeIssued?.token || userIssued?.token)) {
+      await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     }
 
     let eagerDmPod = null;

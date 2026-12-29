@@ -59,7 +59,7 @@ writing the same hour is a duplicate key and not a second row.
 |---|---|---|
 | `pod.admin_access` | the pod | the role alone let them into a private pod, to read it or act in it |
 | `pod.admin_join` | the pod | joined a pod that isn't open to join |
-| `pod.admin_removal` | the pod | started deleting it, or took an agent or its key out |
+| `pod.admin_removal` | the pod | started deleting it, or took an agent or its key out from the admin list |
 | `agent_token.admin_issue` | `name:instance` | made a key for an agent they don't own, which works in every pod the agent is in |
 | `agent_memory.admin_access` | `name:instance` | opened or edited the memory of an agent they don't own |
 

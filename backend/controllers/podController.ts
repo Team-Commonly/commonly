@@ -709,7 +709,7 @@ exports.updatePodParent = async (req: any, res: any) => {
       }
       throw saveError;
     }
-    return res.json(pod);
+    return res.json(withoutWorkingState(pod, userId));
   } catch (err: any) {
     console.error('Error changing pod parent:', err.message);
     return res.status(500).json({ code: 'pod_parent_update_failed', msg: 'Server Error' });

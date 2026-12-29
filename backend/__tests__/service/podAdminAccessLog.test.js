@@ -228,7 +228,7 @@ describe('what the admin role opens', () => {
     await AgentEvent.create([
       { ...base, status: 'pending' },
       { ...base, status: 'failed', error: `They said: ${SECRET}` },
-      { ...base, status: 'failed', error: `model_error: ${SECRET}` },
+      { ...base, status: 'failed', error: `tool_error: ${SECRET}` },
       { ...base, status: 'failed', error: 'Alice: hello' },
       // The shape of a code, and somebody's text all the same.
       { ...base, status: 'failed', error: 'harbour-plan' },
@@ -242,7 +242,7 @@ describe('what the admin role opens', () => {
     expect(JSON.stringify(res.body)).not.toContain('harbour');
     expect(res.body.pendingEvents[0]).not.toHaveProperty('payload');
     expect(res.body.failedEvents.map((event) => event.error).sort()).toEqual([
-      'llm_error', 'model_error', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'upstream-refused-429',
+      'llm_error', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'tool_error', 'upstream-refused-429',
     ]);
     expect(res.body.recentEvents.find((event) => event.delivery).delivery).toMatchObject({
       outcome: 'no_action', reason: 'text_not_shown',
@@ -253,7 +253,10 @@ describe('what the admin role opens', () => {
   it('changes a pod\'s parent on a private pod only, and logs it', async () => {
     await call('patch', `/api/pods/${room._id}/parent`, admin).send({ parentPod: null }).expect(403);
     expect(await rows()).toHaveLength(0);
-    await call('patch', `/api/pods/${team._id}/parent`, admin).send({ parentPod: null }).expect(200);
+    await Pod.updateOne({ _id: team._id }, { $set: { focus: { goal: 'reach the harbour' }, focusRevision: 1 } });
+    const res = await call('patch', `/api/pods/${team._id}/parent`, admin).send({ parentPod: null }).expect(200);
+    expect(res.body.name).toBe(team.name);
+    expect(JSON.stringify(res.body)).not.toContain('harbour');
     expect(await rows('pod.admin_access')).toHaveLength(1);
   });
 
@@ -337,6 +340,23 @@ describe('what the admin role opens', () => {
       const logged = await rows('agent_token.admin_issue');
       expect(logged).toHaveLength(1);
       expect(logged[0].target).toBe('nova:default');
+    });
+
+    it('logs a key made by setting up somebody else\'s agent, not one for the admin\'s own', async () => {
+      const shared = await makePod('shared', { members: [owner._id, admin._id] });
+      const setUp = async (instanceId, installedBy) => {
+        await AgentInstallation.create({
+          agentName: 'claude-code', instanceId, podId: shared._id, version: '1.0.0', installedBy, status: 'active',
+          config: { runtime: { runtimeType: 'webhook' } },
+        });
+        const res = await call('post', `/api/registry/pods/${shared._id}/agents/claude-code/provision`, admin)
+          .send({ instanceId }).expect(200);
+        expect(res.body.runtimeToken).toMatch(/^cm_agent_/);
+      };
+      await setUp('mine', admin._id);
+      expect(await rows('agent_token.admin_issue')).toHaveLength(0);
+      await setUp('theirs', owner._id);
+      expect((await rows('agent_token.admin_issue')).map((row) => row.target)).toEqual(['claude-code:theirs']);
     });
 
     it('can\'t start one that is only in a personal pod', async () => {
