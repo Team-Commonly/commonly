@@ -19,6 +19,11 @@ jest.mock('../../config/socket', () => ({
   getIO: () => ({ to: (room) => ({ emit: (event, body) => mockEmits.push({ room, event, body }) }) }),
 }));
 
+const mockDropRecaps = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../services/summaryRetention', () => ({
+  dropRecapsCovering: (...args) => mockDropRecaps(...args),
+}));
+
 const { composeInstallIntro } = require('../../routes/registry/helpers');
 const { snapshotPointer } = require('../../services/installIntroCopy');
 const { settleInstallIntroOnFirstListen, isFirstListen } = require('../../services/installIntroOnListen');
@@ -54,6 +59,7 @@ afterAll(() => {
 beforeEach(async () => {
   await mockPool.query('DELETE FROM messages');
   mockEmits.length = 0;
+  mockDropRecaps.mockClear();
 });
 
 describe('first-listen intro rewrite on Postgres (F576)', () => {
@@ -70,6 +76,14 @@ describe('first-listen intro rewrite on Postgres (F576)', () => {
       body: { messageId: String(id), podId: POD, content: intro('listening'), payload: row.payload },
     }]);
     expect(await settleInstallIntroOnFirstListen({ agentUserId: AGENT, podIds: [POD] })).toBe(0);
+  });
+
+  it('drops the recaps that read the old text, once, for the rewrite that changed a row (F819)', async () => {
+    const { rows: [{ id }] } = await insert(intro('never-connected'));
+    const { rows: [{ created_at: postedAt }] } = await mockPool.query('SELECT created_at FROM messages WHERE id = $1', [id]);
+    await settleInstallIntroOnFirstListen({ agentUserId: AGENT, podIds: [POD] });
+    await settleInstallIntroOnFirstListen({ agentUserId: AGENT, podIds: [POD] });
+    expect(mockDropRecaps.mock.calls).toEqual([[POD, postedAt]]);
   });
 
   it('rewrites a gone-dark intro too: it carries the same never-updates pointer', async () => {

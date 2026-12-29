@@ -30,6 +30,10 @@ const { pool } = require('../config/db-pg');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Integration = require('../models/Integration');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const Message = require('../models/Message');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const Summary = require('../models/Summary');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { HOSTED_MCP_TYPE, removeConnection, removeGithubAppRepositoryConnection } = require('./connectionRemovalService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endOwnerGrants, revokeConnectionGrants, SYSTEM_REVOKER } = require('./roomGrantService');
@@ -339,6 +343,35 @@ const anonymizeChatAuthor = async (userId: string): Promise<void> => {
   }
 };
 
+// F819: the clean-ups keep each pod's last chat recap, so one naming this
+// person would no longer age out. The recaps of the pods they wrote in go; the
+// next hourly summary reads their messages under the anonymous author.
+// A summary run that read the old name can still save after that, so a later
+// sweep takes, once, what was saved within RECAP_LATE_RUN_MS of the first pass:
+// far longer than the model calls a run makes.
+const RECAP_LATE_RUN_MS = 60 * 60 * 1000;
+const deleteRecapsOfTheirPods = async (userId: string, nameGone: boolean): Promise<void> => {
+  const receipt = await AccountDeletion.findById(userId).select('recapsDeletedAt recapsSweptAt').lean();
+  if (receipt?.recapsSweptAt) return;
+  const lateUntil = receipt?.recapsDeletedAt
+    ? new Date(receipt.recapsDeletedAt.getTime() + RECAP_LATE_RUN_MS) : null;
+  if (lateUntil && lateUntil.getTime() > Date.now()) return;
+  const wrote: unknown[] = pool
+    ? (await pool.query('SELECT DISTINCT pod_id FROM messages WHERE user_id = $1', [userId]))
+      .rows.map((row: { pod_id: string }) => row.pod_id)
+    : await Message.distinct('podId', { userId });
+  const podIds = wrote.map(String).filter((id) => Types.ObjectId.isValid(id));
+  if (podIds.length) {
+    await Summary.deleteMany({
+      type: 'chats', podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}),
+    });
+  }
+  // A pass counts only once the name is gone: until then a run can still read it.
+  if (!nameGone) return;
+  await AccountDeletion.updateOne({ _id: userId },
+    { $set: lateUntil ? { recapsSweptAt: new Date() } : { recapsDeletedAt: new Date() } });
+};
+
 const deleteOwnedUploads = async (userId: string): Promise<void> => {
   // New keys carry an ownership namespace. This also finds bytes whose File
   // save failed after put, or whose metadata was removed during a late put.
@@ -471,6 +504,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
       // must not hold back the rest, two of which remove credentials. Any
       // failure marks the receipt failed, and every later round retries it.
       const soloPodsStep = () => deleteSoloPods(userId);
+      let nameGone = false;
       const steps: Array<() => Promise<unknown>> = [
         // Before revokeOwnedAccess removes their memberships (deleteSoloPods).
         soloPodsStep,
@@ -479,7 +513,9 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // runtime of theirs is still active, so a round where the step above
         // failed before its pause leaves it for a later round.
         () => deleteMemoryOnlyTheyUsed(userId),
-        () => anonymizeChatAuthor(userId),
+        () => anonymizeChatAuthor(userId).then(() => { nameGone = true; }),
+        // After the anonymising, so a recap written next names no one.
+        () => deleteRecapsOfTheirPods(userId, nameGone),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
         // because without it the next caller is stamped as the agent's owner.
@@ -648,6 +684,12 @@ export const deleteOwnAccount = async (
   await deleteOwnedUploads(userId);
 
   await anonymizeChatAuthor(userId);
+  // A failure here leaves the recaps to the sweep.
+  try {
+    await deleteRecapsOfTheirPods(userId, true);
+  } catch (error) {
+    console.warn('[account-deletion] pod recaps not deleted yet:', (error as Error)?.name || 'Error');
+  }
   // Their ids on record lines go; the lines stay, so every chain still verifies.
   await deleteOpeningsFor(userId);
   // The privacy policy says deleting the account deletes these.
