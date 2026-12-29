@@ -3285,7 +3285,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const { select } = query;
         query.select = (fields, ...rest) => {
           const selected = select.call(query, fields, ...rest);
-          if (fields !== 'installedBy podId' || !snapshotRead || fired) return selected;
+          if (!String(fields).startsWith('installedBy podId') || !snapshotRead || fired) return selected;
           fired = true;
           const { lean } = selected;
           selected.lean = async (...a) => {
