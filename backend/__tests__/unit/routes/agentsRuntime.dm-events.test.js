@@ -223,6 +223,23 @@ describe('inbox delivery renewal route', () => {
     expect(res.json).toHaveBeenCalledWith({ renewed: [] });
     expect(recordListenerCheckIn).toHaveBeenCalledWith('bot-user-1', 'hashed-token');
   });
+  test('a checkpoint lookup that fails costs neither the renewed deliveries nor the check-in', async () => {
+    const checkpointedId = '0123456789abcdef01234569';
+    AgentEventService.renewDelivery.mockImplementation(async (id) => id === eventId);
+    AgentEventService.holdsEvent.mockResolvedValue(true);
+    AgentEventService.isCheckpointed.mockRejectedValueOnce(new Error('mongo is away'));
+    recordListenerCheckIn.mockClear();
+    const res = response();
+    await getRouteHandler('/events/renew', 'post')({
+      agentInstallation: { agentName: 'wren', instanceId: 'writer-instance' },
+      agentUser: { _id: 'bot-user-1' },
+      agentTokenHash: 'hashed-token',
+      body: { events: [{ eventId, deliveryId: 'nonce' }, { eventId: checkpointedId, deliveryId: 'nonce-2' }] },
+    }, res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ renewed: [eventId] });
+    expect(recordListenerCheckIn).toHaveBeenCalledWith('bot-user-1', 'hashed-token');
+  });
   test('a malformed renew is not a check-in', async () => {
     recordListenerCheckIn.mockClear();
     await getRouteHandler('/events/renew', 'post')({

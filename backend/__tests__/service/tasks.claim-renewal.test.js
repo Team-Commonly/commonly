@@ -34,6 +34,8 @@ const Task = require('../../models/Task');
 const User = require('../../models/User');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentEventService = require('../../services/agentEventService');
+const podMembership = require('../../services/podMembershipService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
 const { hash } = require('../../utils/secret');
 const {
@@ -307,12 +309,53 @@ describe('a live turn renews the task claims made in it (F820)', () => {
       expect(await row()).toEqual(taken);
     });
 
-    test('a peer racing the renewal over a lapsed row always wins', async () => {
+    test('a renewal that read the claim before a peer took it changes nothing', async () => {
       const turn = await claimInTurn();
-      await age(31 * MINUTE);
-      const [taken] = await Promise.all([claim('peer'), ...Array.from({ length: 5 }, () => renew(turn))]);
-      expect(taken.status).toBe(200);
-      expect((await row()).claimedBy).toBe(String(agents.peer._id));
+      // Hold the renewal at its write, after it has read a live claim.
+      const { updateOne } = Task;
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      let reached;
+      const atWrite = new Promise((resolve) => { reached = resolve; });
+      const spy = jest.spyOn(Task, 'updateOne').mockImplementationOnce(async (...args) => {
+        reached();
+        await gate;
+        return updateOne.apply(Task, args);
+      });
+      try {
+        const renewal = renew(turn);
+        await atWrite;
+        const { claimDeliveries } = await Task.findOne({ taskId: 'TASK-001' }).select('+claimDeliveries').lean();
+        await age(31 * MINUTE);
+        expect((await claim('peer')).status).toBe(200);
+        // Old enough for a renewal to show. The first claim's deliveries are put
+        // back so that only the holder and the claim time can refuse this one.
+        await age(10 * MINUTE);
+        await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { claimDeliveries } });
+        const taken = await row();
+        release();
+        await renewal;
+        expect(await row()).toEqual(taken);
+        expect(taken.claimedBy).toBe(String(agents.peer._id));
+      } finally { release(); spy.mockRestore(); }
+    });
+
+    test('a lease that runs out while membership is checked is not extended', async () => {
+      const turn = await claimInTurn();
+      const { requirePodMember } = podMembership;
+      let runsOut;
+      const spy = jest.spyOn(podMembership, 'requirePodMember').mockImplementationOnce(async (...args) => {
+        // Live when the renewal read it, and out by the time it writes.
+        runsOut = new Date();
+        await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { claimExpiresAt: runsOut } });
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        return requirePodMember(...args);
+      });
+      try {
+        await renew(turn);
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally { spy.mockRestore(); }
+      expect((await row()).claimExpiresAt).toEqual(runsOut);
     });
 
     test('a row released, restarted by a person or finished is untouched', async () => {
@@ -457,5 +500,99 @@ describe('a live turn renews the task claims made in it (F820)', () => {
     try {
       expect((await renew(turn)).renewed).toEqual([turn[0].eventId]);
     } finally { broken.mockRestore(); }
+  });
+
+  test('a checkpoint that cannot be read costs neither the other deliveries nor their tasks', async () => {
+    await wake();
+    await wake();
+    const turn = await startTurn();
+    expect(turn).toHaveLength(2);
+    expect((await claim('holder')).status).toBe(200);
+    await as('holder', 'post', `/api/agents/runtime/events/${turn[0].eventId}/ack`, {
+      deliveryId: turn[0].deliveryId, result: { outcome: 'acknowledged', reason: 'handled-checkpoint' },
+    });
+    await age(20 * MINUTE);
+    const broken = jest.spyOn(AgentEventService, 'isCheckpointed').mockRejectedValue(new Error('mongo is away'));
+    try {
+      expect((await renew(turn)).renewed).toEqual([turn[1].eventId]);
+      expect(broken).toHaveBeenCalledTimes(1);
+    } finally { broken.mockRestore(); }
+    expect((await row()).claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * MINUTE);
+  });
+
+  test('a claim made while its event is being checkpointed is still renewed', async () => {
+    await wake();
+    const turn = await startTurn();
+    const checkpoint = () => as('holder', 'post', `/api/agents/runtime/events/${turn[0].eventId}/ack`, {
+      deliveryId: turn[0].deliveryId, result: { outcome: 'acknowledged', reason: 'handled-checkpoint' },
+    });
+    // The checkpoint lands between the claim's two reads of the agent's events.
+    // Reads started together run in the order that would lose the event.
+    const { find } = AgentEvent;
+    let checkpointedRead = null;
+    const spy = jest.spyOn(AgentEvent, 'find').mockImplementation((filter) => {
+      const query = find.call(AgentEvent, filter);
+      const exec = query.exec.bind(query);
+      if (filter.status === 'acked') {
+        query.exec = () => { checkpointedRead = exec(); return checkpointedRead; };
+      } else if (filter.status === 'delivered') {
+        query.exec = async () => {
+          await new Promise((resolve) => { setImmediate(resolve); });
+          if (checkpointedRead) {
+            await checkpointedRead;
+            await checkpoint();
+            return exec();
+          }
+          const events = await exec();
+          await checkpoint();
+          return events;
+        };
+      }
+      return query;
+    });
+    try {
+      expect((await claim('holder')).status).toBe(200);
+    } finally { spy.mockRestore(); }
+    expect((await AgentEvent.findById(turn[0].eventId).lean()).status).toBe('acked');
+    await age(20 * MINUTE);
+    await renew(turn);
+    expect((await row()).claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * MINUTE);
+  });
+
+  describe("when a claim cannot read the agent's deliveries", () => {
+    const claimBlind = async (who) => {
+      const broken = jest.spyOn(AgentEvent, 'find').mockImplementation(() => { throw new Error('mongo is away'); });
+      try {
+        expect((await claim(who)).status).toBe(200);
+        expect(broken).toHaveBeenCalled();
+      } finally { broken.mockRestore(); }
+    };
+
+    test('a holder claiming again on a live lease keeps renewing', async () => {
+      const turn = await claimInTurn();
+      await age(10 * MINUTE);
+      const { claimedAt } = await row();
+      await claimBlind('holder');
+      expect((await row()).claimedAt.getTime()).toBeGreaterThan(claimedAt.getTime());
+      await age(20 * MINUTE);
+      await renew(turn);
+      expect((await row()).claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * MINUTE);
+    });
+
+    test.each([
+      ['a peer taking over a lapsed claim', 'peer'],
+      ['the same agent, after its lease ran out', 'holder'],
+    ])('%s is not bound to the old deliveries', async (_name, who) => {
+      const turn = await claimInTurn();
+      await age(31 * MINUTE);
+      await claimBlind(who);
+      const stored = await Task.findOne({ taskId: 'TASK-001' }).select('+claimDeliveries').lean();
+      expect(stored.claimedBy).toBe(String(agents[who]._id));
+      expect(stored.claimDeliveries || []).toEqual([]);
+      await age(10 * MINUTE);
+      const before = await row();
+      await renew(turn);
+      expect(await row()).toEqual(before);
+    });
   });
 });

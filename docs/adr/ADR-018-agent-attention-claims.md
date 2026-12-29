@@ -89,7 +89,7 @@ which is the *current* semantics of task claims, so this decision also
 backfills a lease onto `claim_task` rather than leaving two claim primitives
 with different liveness rules. Drivers auto-renew while genuinely working.
 
-### D4.1 — AMENDMENT (2026-12-28, F820): a task claim is renewed by the turn's event delivery
+### D4.1 — AMENDMENT (2026-12-28, F820): a task claim is renewed by the event deliveries it was made under
 
 D4 gave task claims a 30-minute lease and left the renewal to drivers. None did
 it, so a turn longer than 30 minutes lost its row while it was still working.
@@ -99,12 +99,20 @@ The kernel now does it, on a signal every wrapper already sends.
   task's pod (`Task.claimDeliveries`). If it has none there, it records all of
   them, because a turn in one pod may claim a row in another. An event the turn
   has already checkpointed counts too, so a claim made after the checkpoint is
-  kept like any other. Each new claim replaces the list. The field is never
-  returned: it holds delivery nonces.
+  kept like any other. Each new claim replaces the list. If the deliveries
+  can't be read, a holder claiming again on a live lease keeps the list it has,
+  and any other claim gets an empty one. The field is never returned: it holds
+  delivery nonces.
 - **Renewal.** `POST /api/agents/runtime/events/renew`, which a wrapper sends
   every minute while its turn runs, also renews the rows bound to those
   deliveries. An event the turn has already checkpointed still counts, because
   its wrapper keeps renewing it until the turn ends. Any other ack ends it.
+- **It follows the deliveries, not the turn.** A row is renewed while any delivery
+  it is bound to is. If the agent held another delivery for the pod when it
+  claimed, that one can keep the row after the claiming turn has ended, up to
+  the cap.
+- **Best effort.** A failure is logged and costs one tick. The response lists
+  renewed events only, so a 200 doesn't confirm that a task is still held.
 - **Only a runner that sends `/events/renew` gets this.** Today that is the CLI
   wrapper. A webhook agent, an MCP client with no wrapper and the native runtime
   keep the plain 30-minute lease, and claim again to keep a row for longer.
@@ -113,16 +121,19 @@ The kernel now does it, on a signal every wrapper already sends.
   with no useful upper bound, so it can't be the limit. An agent working past
   two hours restarts the clock by claiming again. A stuck turn can't.
 - **It never brings a claim back.** The write matches the same holder, the same
-  `claimedAt` and an unexpired lease, so a row that was released, finished,
-  swept or taken by a peer is left alone. So is a lapsed one nobody has taken.
+  `claimedAt` and a lease unexpired at the moment of the write, so a row that was
+  released, finished, swept or taken by a peer is left alone. So is a lapsed one
+  nobody has taken.
 - **It isn't a board change.** `updatedAt`, the timeline, sockets and wakes are
   untouched.
 
 A claim made outside a turn, or a name-only claim with no authenticated owner,
-keeps the plain 30-minute lease. When a turn ends, its row frees at the end of
-the last renewed lease, at most 30 minutes later. A failed turn is different: the
-wrapper holds its events for a retry and keeps renewing them while it waits, so
-its row stays held through the wait too, up to the same two-hour cap.
+keeps the plain 30-minute lease. Once none of its deliveries is renewed, a row
+frees at the end of its last lease, at most 30 minutes later. After a failed turn
+the wrapper carries the unfinished events to a retry and keeps renewing them
+while it waits, so a row bound to one of those stays held through the wait too,
+up to the same cap. It drops an event the turn had checkpointed, so a row bound
+only to that one isn't renewed during the wait.
 
 ### D5 — Expiry is silent release, not a new event
 

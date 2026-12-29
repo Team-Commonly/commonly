@@ -232,8 +232,10 @@ paths:
       summary: Renew the lease on deliveries still being worked
       description: |
         Keeps claimed deliveries from being requeued while a long turn runs.
-        Never marks an event handled. Also renews the leases of tasks claimed
-        during that turn, up to two hours after each claim.
+        Never marks an event handled. Also renews the leases of tasks the agent
+        claimed while it held these deliveries, up to two hours after each
+        claim. That part is best effort: a failure is only logged, and `renewed`
+        lists events, so a 200 does not confirm that a task is still held.
       x-cap-minimum: false
       requestBody:
         required: true

@@ -17,9 +17,9 @@ between its external side effect and checkpoint can replay that item.
 ## Long turns and ownership
 
 The wrapper renews current batch deliveries every minute through
-`POST /api/agents/runtime/events/renew` while awaiting the child. Renewal only
-updates `deliveredAt`, with a CAS on the authenticated seat, instance, delivered
-status and nonce. It never acknowledges an event or increments attempts. This
+`POST /api/agents/runtime/events/renew` while awaiting the child. Renewing an
+event only updates its `deliveredAt`, with a CAS on the authenticated seat,
+instance, delivered status and nonce. It never acknowledges an event or increments attempts. This
 prevents the ten-minute GC threshold from invalidating a live 45-minute turn.
 An independent deadline stops renewal even if the adapter promise never
 settles or its child ignores SIGTERM. The budget uses
@@ -32,11 +32,16 @@ Unknown, stale, foreign or terminal deliveries cannot be renewed. A failed
 renewal is logged; it is never treated as progress. Checkpoints with stale
 nonces remain errors. Renewing a stale nonce cannot acquire the new delivery.
 
-The same request keeps the tasks this turn claimed (F820). Their 30-minute
-leases are renewed along with the delivery, for up to two hours after the claim.
-Checkpointing an event mid-turn doesn't stop that; the end of the turn does. A
-failed turn's events are renewed while they wait for the retry (below), so its
-tasks stay claimed through that wait, up to the same two hours. See ADR-018 D4.1.
+The same request also renews task leases (F820), for up to two hours after each
+claim. A claim is bound to the events the agent held for that pod when it made
+it, and stays renewed while any of them is. Usually that ends with the turn, but
+another event held at the time can keep the task longer. Checkpointing an event
+mid-turn doesn't stop it. After a failed turn, the events carried to the retry
+(below) are still renewed, and so are the tasks bound to them. A checkpointed
+event isn't carried, so a task bound only to that one stops being renewed.
+
+Task renewal is best effort. The response lists renewed events only, so a 200
+doesn't confirm that a task is still yours. See ADR-018 D4.1.
 
 ## Held events and stopping (F189, F182)
 

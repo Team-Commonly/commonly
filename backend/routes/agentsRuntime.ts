@@ -1996,12 +1996,20 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
       const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
-      const checkpointed = !renewedOne && owned
-        && await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId);
+      let checkpointed = false;
+      if (!renewedOne && owned) {
+        // Only the task claims need this, so failing to read it must not cost
+        // the delivery renewals or the check-in.
+        try {
+          checkpointed = await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId);
+        } catch (error) {
+          console.warn('[events-renew] checkpoint unreadable; its task claims not renewed:', (error as Error).message);
+        }
+      }
       return { ...entry, renewedOne, owned, checkpointed };
     }));
-    // F820: the tasks claimed in this turn are kept while it runs. Nothing is
-    // reported, and a failure costs this one tick: the lease outlasts many.
+    // F820: the tasks claimed under these deliveries are kept. Best effort: the
+    // response doesn't say what was renewed, and a failure costs this one tick.
     await renewTaskClaims(req.agentUser?._id, results.filter((r) => r.renewedOne || r.checkpointed))
       .catch((error: Error) => console.warn('[events-renew] task claims not renewed:', error.message));
     if (results.some((r) => r.owned)) {

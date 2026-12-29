@@ -8,8 +8,12 @@
  * outstanding deliveries it was made under, and the request that renews one of
  * those deliveries (POST /api/agents/runtime/events/renew, sent by every
  * wrapper once a minute while its turn runs) renews the row too. No client
- * changes, and a turn that ends, dies or is replaced stops renewing by itself.
- * A runner that never sends that request keeps the plain 30 minutes.
+ * changes. A runner that never sends that request keeps the plain 30 minutes.
+ *
+ * Renewal follows the deliveries, not the turn that claimed. It stops when none
+ * of them is being renewed any more: usually when that turn ends, but another
+ * delivery the agent held for the pod at the time can keep the row until the
+ * cap. It is best effort, and no answer to a client confirms it.
  */
 import { requirePodMember } from './podMembershipService';
 import AgentEvent from '../models/AgentEvent';
@@ -55,11 +59,11 @@ const checkpointKey = (eventId: string): string => `${eventId}:checkpointed`;
  * a turn that is still running renews its events.
  *
  * Empty for a person, and for an agent acting outside any turn: that claim
- * lapses after one lease, as it always has.
+ * lapses after one lease, as it always has. Null when it can't be read.
  */
 export async function deliveriesHeldForClaim(
   agent: { agentName?: string; instanceId?: string }, podId: string,
-): Promise<string[]> {
+): Promise<string[] | null> {
   if (!agent.agentName) return [];
   try {
     const mine = {
@@ -67,18 +71,20 @@ export async function deliveriesHeldForClaim(
       instanceId: String(agent.instanceId || 'default'),
       deliveryMode: { $ne: 'digest' as const },
     };
-    const [held, checkpointed] = await Promise.all([
-      AgentEvent.find({ ...mine, status: 'delivered', deliveryNonce: { $type: 'string' } })
-        .select('podId deliveryNonce').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
-      // A turn can outlast the cap and claim again, so when it checkpointed
-      // doesn't matter. createdAt bounds what the index has to scan.
-      AgentEvent.find({
-        ...mine,
-        status: 'acked',
-        'delivery.reason': CHECKPOINT_REASON,
-        createdAt: { $gt: new Date(Date.now() - CHECKPOINT_LOOKBACK_MS) },
-      }).select('podId').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
-    ]);
+    // One after the other, in this order. An event goes from delivered to
+    // checkpointed and never back, so one that moves between the reads was seen
+    // by the first, and its nonce still names it. Read together, both could miss
+    // it. Two reads, so that checkpointed events can't use up the held ones' limit.
+    const held = await AgentEvent.find({ ...mine, status: 'delivered', deliveryNonce: { $type: 'string' } })
+      .select('podId deliveryNonce').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean();
+    // A turn can outlast the cap and claim again, so when it checkpointed
+    // doesn't matter. createdAt bounds what the index has to scan.
+    const checkpointed = await AgentEvent.find({
+      ...mine,
+      status: 'acked',
+      'delivery.reason': CHECKPOINT_REASON,
+      createdAt: { $gt: new Date(Date.now() - CHECKPOINT_LOOKBACK_MS) },
+    }).select('podId').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean();
     const inPod = (event: { podId?: unknown }): boolean => String(event.podId) === podId;
     const only = held.some(inPod) ? inPod : () => true;
     return [
@@ -87,9 +93,9 @@ export async function deliveriesHeldForClaim(
       ...checkpointed.filter(only).map((event) => checkpointKey(String(event._id))),
     ];
   } catch (error) {
-    // Unbound, the claim is a plain 30-minute lease. Never a reason to refuse it.
-    console.warn('[task-claim] deliveries unreadable; claim will not renew:', (error as Error).message);
-    return [];
+    // Never a reason to refuse the claim. A new one is a plain 30-minute lease.
+    console.warn('[task-claim] deliveries unreadable; a new claim will not renew:', (error as Error).message);
+    return null;
   }
 }
 
@@ -103,7 +109,7 @@ async function mayHold(
 
 /**
  * Extend the rows claimed under these deliveries. The caller has checked that
- * each one belongs to a turn that is still running.
+ * this agent still holds each one, or checkpointed it itself.
  *
  * Every condition that makes the claim live travels in the write's own filter,
  * so a peer's claim, a release, a completion or the kernel sweep landing first
@@ -136,8 +142,9 @@ export async function renewTaskClaims(
       now.getTime() + TASK_CLAIM_LEASE_MS, row.claimedAt.getTime() + TASK_CLAIM_RENEWAL_CAP_MS,
     ));
     const result = await Task.updateOne(
-      // claimedAt names the exact claim the cap was computed from.
-      { _id: row._id, ...live, claimedAt: row.claimedAt },
+      // claimedAt names the exact claim the cap was computed from. $$NOW is the
+      // database's time at this write: the lease may have run out since `now`.
+      { _id: row._id, ...live, claimedAt: row.claimedAt, $expr: { $gte: ['$claimExpiresAt', '$$NOW'] } },
       { $max: { claimExpiresAt } },
       { timestamps: false },
     );
