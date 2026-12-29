@@ -295,6 +295,16 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(ruleBody(surface, '.v2-agent-settings-page .sel.v2-agent-wake-pods__interval svg.i')).toContain('pointer-events: none');
   });
 
+  // Without these the long hint squeezes the checkbox, or drops below it.
+  test('Agent settings: the clear-memory box keeps its size beside its text', () => {
+    const surface = read('../agents/v2-agent-settings-surface.css');
+    expect(ruleBody(surface, '.v2-agent-settings-page .v2-agent-delete__memory')).toContain('display: flex');
+    const box = ruleBody(surface, '.v2-agent-settings-page .v2-agent-delete__memory input');
+    expect(box).toContain('flex: none');
+    expect(box).toContain('width: 16px');
+    expect(box).toContain('height: 16px');
+  });
+
   // The count of other people's direct rooms is one text cell that is both the
   // first and last cell of its row. Without this rule it took the last
   // column's 44px right-aligned width, and at 390 it collapsed to 21px tall.

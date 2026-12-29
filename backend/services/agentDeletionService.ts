@@ -205,26 +205,39 @@ const leavePods = async (agent: Agent, ended: Row[]): Promise<void> => {
   }
 };
 
-/** Ends what still waits for it anywhere, its DMs included, unless it is installed there again. */
+/**
+ * Ends what still waits for it anywhere, its DMs included, unless it is
+ * installed there again. An event a poll claims between the read and the write
+ * is left as it is, so it looks again until nothing was left.
+ */
 const endWaitingEvents = async (agent: Agent): Promise<void> => {
   const spellings = [...new Set([
     agent.instance, ...(await keptRows(agent)).map((row) => row.instanceId || 'default'),
   ])];
-  const waiting = await AgentEvent.find({
-    agentName: { $in: AgentIdentityService.identityNames(agent.name) },
-    instanceId: { $in: spellings },
-    status: { $in: ['pending', 'delivered'] },
-  }).select('agentName instanceId podId').lean() as Array<Identity & { podId: unknown }>;
-  const places = new Map(waiting.map((event) => [
-    `${event.agentName}\n${event.instanceId}\n${String(event.podId)}`, event,
-  ] as const));
-  for (const { agentName, instanceId, podId } of places.values()) {
-    // Read before the install is, so nothing a reinstall brings is ended.
+  for (let pass = 1; pass <= PASSES; pass += 1) {
     // eslint-disable-next-line no-await-in-loop
-    const only = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
-    // eslint-disable-next-line no-await-in-loop
-    if (!(await installedIn(agent, podId))) await AgentEventService.expireWaitingInPod(podId, { only });
+    const waiting = await AgentEvent.find({
+      agentName: { $in: AgentIdentityService.identityNames(agent.name) },
+      instanceId: { $in: spellings },
+      status: { $in: ['pending', 'delivered'] },
+    }).select('agentName instanceId podId').lean() as Array<Identity & { podId: unknown }>;
+    const places = new Map(waiting.map((event) => [
+      `${event.agentName}\n${event.instanceId}\n${String(event.podId)}`, event,
+    ] as const));
+    let missed = 0;
+    for (const { agentName, instanceId, podId } of places.values()) {
+      // Read before the install is, so nothing a reinstall brings is ended.
+      // eslint-disable-next-line no-await-in-loop
+      const only = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
+      // eslint-disable-next-line no-await-in-loop
+      if (!(await installedIn(agent, podId))) {
+        // eslint-disable-next-line no-await-in-loop
+        missed += only.length - await AgentEventService.expireWaitingInPod(podId, { only });
+      }
+    }
+    if (!missed) return;
   }
+  fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.');
 };
 
 /**

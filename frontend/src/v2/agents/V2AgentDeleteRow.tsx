@@ -7,7 +7,7 @@ import V2AgentSettingsIcon from './V2AgentSettingsIcon';
 // F818: the owner deletes the agent in one action. It leaves its pods, its DMs
 // end and its keys stop working; what it posted stays, and so does its memory
 // unless the owner ticks the box. The server answers this read for the owner
-// only, so anyone else sees no row.
+// only, so anyone else sees no row. A read that failed says so instead.
 
 interface Preview { key: string; pods: number; dms: number; blocked?: string }
 interface Props {
@@ -30,10 +30,13 @@ const V2AgentDeleteRow: React.FC<Props> = ({
   const { t } = useTranslation();
   const key = `${agentName}:${instanceId}`;
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [unreadKey, setUnreadKey] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [clearMemory, setClearMemory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
   const { confirm, dialog } = useV2Confirm(key);
   const keyRef = useRef(key);
   keyRef.current = key;
@@ -44,13 +47,19 @@ const V2AgentDeleteRow: React.FC<Props> = ({
     axios.get<Partial<Preview>>(`${path}/deletion`, { params: { instanceId } })
       .then(({ data }) => {
         if (!live || typeof data?.pods !== 'number' || typeof data.dms !== 'number') return;
+        setUnreadKey(null);
         setPreview({
           key, pods: data.pods, dms: data.dms, ...(typeof data.blocked === 'string' ? { blocked: data.blocked } : {}),
         });
       })
       .catch((error) => {
-        // Not the owner, or no longer. Any other failure keeps what was read before.
-        if (live && [403, 404].includes(refusalOf(error).status ?? 0)) setPreview(null);
+        if (!live) return;
+        // Any other failure keeps what was read before.
+        if (![403, 404].includes(refusalOf(error).status ?? 0)) { setUnreadKey(key); return; }
+        setUnreadKey(null);
+        // Not the owner, or no longer. A delete that stopped partway stays on
+        // the page: hiding the row would hide that too.
+        if (!failedRef.current) setPreview(null);
       });
     return () => { live = false; };
   }, [key, path, instanceId, reload, refreshKey]);
@@ -63,6 +72,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
       confirmLabel: t('deleteAgent.title'),
     });
     if (!ok || keyRef.current !== asked) return;
+    const stoppedBefore = failedRef.current;
     setBusy(true);
     setFailed(false);
     try {
@@ -71,9 +81,13 @@ const V2AgentDeleteRow: React.FC<Props> = ({
       if (keyRef.current === asked) onDeleted(data.memoryCleared === true);
     } catch (error) {
       if (keyRef.current !== asked) return;
-      // The server refuses with these two before it changes anything, and the
-      // reread says which it was. Any other failure can come partway.
-      setFailed(!['another_installer', 'accept_in_progress'].includes(refusalOf(error).code || ''));
+      const { status, code } = refusalOf(error);
+      const blocked = code === 'another_installer' || code === 'accept_in_progress' ? code : undefined;
+      // The server refuses with these before it changes anything, as it does
+      // somebody who isn't the owner. Any other failure can come partway.
+      if (blocked) setPreview((read) => read && { ...read, blocked });
+      const refused = Boolean(blocked) || status === 403 || status === 404;
+      setFailed(refused ? stoppedBefore && !blocked : true);
       setReload((n) => n + 1);
     } finally {
       if (keyRef.current === asked) setBusy(false);
@@ -81,7 +95,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
   }, [busy, key, confirm, t, clearMemory, label, path, instanceId, onDeleted]);
 
   const shown = preview?.key === key ? preview : null;
-  if (!shown) return null;
+  if (!shown && unreadKey !== key) return null;
 
   return (
     <details className="disc" data-testid="agent-delete">
@@ -91,7 +105,12 @@ const V2AgentDeleteRow: React.FC<Props> = ({
         <V2AgentSettingsIcon name="chev" className="chev" />
       </summary>
       <div className="dbody v2-agent-delete">
-        {shown.blocked && !failed ? (
+        {!shown ? (
+          <>
+            <p role="alert" className="v2-agent-settings__error">{t('handOver.loadFailed')}</p>
+            <button type="button" className="b b-s b-sm" onClick={() => setReload((n) => n + 1)}>{t('handOver.retry')}</button>
+          </>
+        ) : shown.blocked && !failed ? (
           <p data-testid="agent-delete-blocked">
             {t(shown.blocked === 'accept_in_progress' ? 'deleteAgent.acceptInProgress' : 'deleteAgent.anotherInstaller')}
           </p>

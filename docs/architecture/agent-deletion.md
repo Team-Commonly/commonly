@@ -36,13 +36,15 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
   pod isn't an installer. Anybody can install a listed agent, and deleting a pod
   deletes the installs in it, so for a listed one the installer ledger is read
   too. It keeps every installer since it began, and can refuse an agent only one
-  person installed (see [Limits](#limits)).
+  person installed (see [Limits](#limits)). So can an install that was taken out
+  of a pod and came back: putting it back can write over who installed it there
+  first, so if the ledger names anybody else, the answer is no.
 - Otherwise an agent with nobody on record is refused: a built-in one, somebody
   else's listing, one whose listing was deleted, and one a second person has
-  ever installed. Those people share its identity and its memory, so removing it
-  from your pods is yours to do and ending it for everyone isn't. A person's own
-  signup guide or hired persona isn't shared, but its record names no owner yet,
-  so it is refused too.
+  installed, as far as the records show. Those people share its identity and its
+  memory, so removing it from your pods is yours to do and ending it for
+  everyone isn't. A person's own signup guide or hired persona isn't shared, but
+  its record names no owner yet, so it is refused too.
 - Not an instance admin who doesn't own it, and not an agent's own token.
 - If somebody else also installed it in a pod, the delete is refused
   (`another_installer`) until they remove it.
@@ -73,8 +75,10 @@ Only `clearMemory: true` clears the memory.
    in between, that agent keeps its key and the owner gets a 409
    (`agent_changed`, since some of it has already ended by then).
 4. Then the rest: the saved model key, the grants, pod membership and profile,
-   waiting events, and the memory if that was asked for. The memory goes only
-   while no install stands, too.
+   waiting events, and the memory if that was asked for. A waiting event a poll
+   claims at that moment is read again and ended too. In a pod where somebody has
+   installed the agent again, the events stay. The memory goes only while no
+   install stands, too.
 
 None of this is atomic across collections. A step that fails answers an error,
 never `deleted: true`, and every step reads what is there now, so deleting
@@ -100,8 +104,10 @@ again finishes the rest.
   agent, and doesn't say which. For a listed agent with nobody on record, once
   an install of it is gone from the database (its pod was deleted, or the
   nightly cleanup removed it), any such person makes the answer 403 and the row
-  doesn't show. They can still remove it from pods they created or installed it
-  in.
+  doesn't show. The same goes once an install of it was taken out of a pod and
+  came back. They can still remove it from pods they created or installed it in.
+- An install from before the installer ledger began (2026-12-08) isn't in it. If
+  that install is gone too, nothing says somebody else had the agent.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.

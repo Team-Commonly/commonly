@@ -269,6 +269,62 @@ describe('an owner deletes their agent (F818)', () => {
       expect((await look(ana, seat)).status).toBe(403);
     });
 
+    describe('a listed agent whose row in a pod came back from uninstalled', () => {
+      // Cal puts Ana's agent in a pod and takes it out again; Cal's DM with it stays.
+      const calsWasHere = async () => {
+        const made = await scene({ recorded: false });
+        await register(made.ana, { registry: 'commonly-community', ephemeral: false });
+        const cal = await person('cal');
+        const pod = await teamPod(cal, [cal, made.ana, made.seat.bot]);
+        const put = (someone, extra = {}) => ({
+          version: '1.0.0', config: {}, scopes: [], installedBy: someone._id, instanceId: made.seat.instanceId, ...extra,
+        });
+        const calsDm = await dmPod(cal, made.seat.bot);
+        await install(made.seat, calsDm, cal, { config: { autoJoinSource: 'agent-room-create' } });
+        await recordInstaller(made.seat.name, made.seat.instanceId, cal._id, calsDm._id);
+        return {
+          ...made, cal, pod, put,
+        };
+      };
+
+      test('may have been somebody else\'s, so it is not one person\'s', async () => {
+        const {
+          ana, cal, seat, pod, put,
+        } = await calsWasHere();
+        await AgentInstallation.install(seat.name, pod._id, put(cal));
+        await AgentInstallation.uninstall(seat.name, pod._id, seat.instanceId);
+        await AgentInstallation.install(seat.name, pod._id, put(ana, { stampInstaller: true }));
+        expect((await rowsOf(seat)).filter((row) => String(row.installedBy) === String(cal._id))).toHaveLength(1);
+        expect((await look(ana, seat)).status).toBe(403);
+        expect((await remove(ana, seat, { clearMemory: true })).status).toBe(403);
+        expect(await memoryOf(seat)).toBeTruthy();
+        expect(await liveKeys(seat)).toBe(1);
+      });
+
+      test('nor when a mention brought it back over theirs', async () => {
+        const {
+          ana, cal, seat, pod, put,
+        } = await calsWasHere();
+        await AgentInstallation.install(seat.name, pod._id, put(cal));
+        await AgentInstallation.uninstall(seat.name, pod._id, seat.instanceId);
+        await AgentInstallation.upsert(seat.name, pod._id, put(ana, { config: { autoJoinSource: 'mention-resolution' } }));
+        expect((await look(ana, seat)).status).toBe(403);
+        // Taken out once more, the row still says it came back.
+        await AgentInstallation.uninstall(seat.name, pod._id, seat.instanceId);
+        expect((await look(ana, seat)).status).toBe(403);
+      });
+
+      test('but one only taken out never came back, so its owner can delete it, and again', async () => {
+        const {
+          ana, seat, pod, put,
+        } = await calsWasHere();
+        await AgentInstallation.install(seat.name, pod._id, put(ana));
+        await AgentInstallation.uninstall(seat.name, pod._id, seat.instanceId);
+        expect((await remove(ana, seat)).status).toBe(200);
+        expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
+      });
+    });
+
     test('somebody the ledger names who only mentioned a listed agent doesn\'t count', async () => {
       const { ana, ben, seat } = await scene({ recorded: false });
       await register(ana, { registry: 'commonly-community', ephemeral: false });
@@ -548,6 +604,35 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await isMember(podA, seat)).toBe(false);
       expect(await isMember(podB, seat)).toBe(false);
       expect(await liveKeys(seat)).toBe(0);
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('an event a poll claims at that moment is ended too', async () => {
+      const { ana, seat, benDm } = await scene();
+      const read = AgentEventService.waitingInPod.bind(AgentEventService);
+      let claimed = 0;
+      jest.spyOn(AgentEventService, 'waitingInPod').mockImplementation(async (podId, who) => {
+        const rows = await read(podId, who);
+        // A DM's events are read only here, after every pod's own cleanup.
+        if (!claimed && String(podId) === String(benDm._id)) {
+          claimed += (await AgentEvent.updateOne(
+            { _id: rows[0]._id }, { $set: { status: 'delivered', deliveryNonce: 'claimed-just-now' } },
+          )).modifiedCount;
+        }
+        return rows;
+      });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(claimed).toBe(1);
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('an event that keeps being claimed is an error, not a success', async () => {
+      const { ana, seat } = await scene();
+      const expire = jest.spyOn(AgentEventService, 'expireWaitingInPod').mockResolvedValue(0);
+      const res = await remove(ana, seat);
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expire.mockRestore();
+      expect((await remove(ana, seat)).status).toBe(200);
       expect(await waitingFor(seat)).toBe(0);
     });
 

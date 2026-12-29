@@ -171,15 +171,25 @@ export const keptInstalls = async (name: string, instance: string): Promise<Kept
   return rows.map((row) => ({ ...row, podType: typeOf.get(String(row.podId)) || '' }));
 };
 
-/** The people who put it in a pod themselves: not by a DM with it, nor by a mention that pulled it in. */
-export const installersAmong = (botId: unknown, rows: KeptInstall[]): string[] => {
+const isDmRow = (row: KeptInstall): boolean => (
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const dmTypes: Set<string> = require('./agentIdentityService').DM_POD_TYPES_GUARD;
-  return [...new Set(rows
-    .filter((row) => !dmTypes.has(row.podType) && row.config?.autoJoinSource !== 'mention-resolution')
+  (require('./agentIdentityService').DM_POD_TYPES_GUARD as Set<string>).has(row.podType)
+);
+
+/**
+ * True when the row was uninstalled once and installed again. Both move its
+ * generation (AgentRegistry), so it is 1 on a row that was only taken out.
+ * Coming back can replace who installed it, or mark it as a mention's.
+ */
+const cameBack = (row: KeptInstall): boolean => (row.installGeneration || 0) > (row.status === 'uninstalled' ? 1 : 0);
+
+/** The people who put it in a pod themselves: not by a DM with it, nor by a mention that pulled it in. */
+export const installersAmong = (botId: unknown, rows: KeptInstall[]): string[] => (
+  [...new Set(rows
+    .filter((row) => !isDmRow(row) && row.config?.autoJoinSource !== 'mention-resolution')
     .map((row) => idOf(row.installedBy))
-    .filter((id) => id && id !== idOf(botId)))];
-};
+    .filter((id) => id && id !== idOf(botId)))]
+);
 
 /**
  * `from`: where the answer came from. 'unlisted' and 'listed' mean nobody is
@@ -202,11 +212,10 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * one also asks the installer ledger, which outlives them. The ledger names
  * people who only messaged or mentioned it too, and doesn't say who installed
  * it where. So somebody else it names is passed over only when they still have
- * a row (a DM or a mention, or they'd be counted above) and every pod the
- * ledger lists has one. That refuses some agents only one person installed.
- * It can miss somebody whose own install row was overwritten since: the owner
- * put the agent back over it and they also have a DM or mention row, or a
- * mention brought it back. Nor can it see installs from before the ledger.
+ * a row (a DM or a mention, or they'd be counted above), every pod the ledger
+ * lists has one, and no pod's row ever came back from uninstalled, since that
+ * can have written over who put it there first. That refuses some agents only
+ * one person installed. It can't see installs from before the ledger.
  *
  * A failed read throws, so an error is never taken for "nobody".
  */
@@ -238,7 +247,8 @@ export const soleOwnerOrThrow = async (
   if (others.length) {
     const people = new Set(rows.map((row) => idOf(row.installedBy)));
     const pods = new Set(rows.map((row) => String(row.podId)));
-    if (others.some((id) => !people.has(id)) || ledger!.pods.some((id) => !pods.has(id))) return null;
+    if (others.some((id) => !people.has(id)) || ledger!.pods.some((id) => !pods.has(id))
+      || rows.some((row) => !isDmRow(row) && cameBack(row))) return null;
   }
   return { ownerId, from: 'listed' };
 };

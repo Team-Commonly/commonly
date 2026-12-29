@@ -137,6 +137,61 @@ describe('an owner deletes their agent from its settings (F818)', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  test.each([
+    ['another_installer', 'Someone else added it to a pod too'],
+    ['accept_in_progress', 'Someone is accepting it from you right now'],
+  ])('a refused delete keeps its reason (%s) when the read after it fails', async (code, text) => {
+    client.get.mockResolvedValueOnce(answer()).mockRejectedValue(new Error('offline'));
+    client.post.mockRejectedValue(refusal(409, code));
+    render(row());
+    await screen.findByTestId('agent-delete');
+    press();
+    await accept();
+    expect(await screen.findByTestId('agent-delete-blocked')).toHaveTextContent(text);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('agent-delete-blocked')).toHaveTextContent(text);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a delete that stopped partway still says so once the agent is not theirs to read', async () => {
+    client.get.mockResolvedValueOnce(answer()).mockRejectedValue(refusal(403, 'not_owner'));
+    client.post.mockRejectedValueOnce(refusal(500, 'server_error')).mockRejectedValue(refusal(403, 'not_owner'));
+    render(row());
+    await screen.findByTestId('agent-delete');
+    press();
+    await accept();
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('alert')).toHaveTextContent('part of it may already be done');
+    // Trying again is refused, which undoes nothing of what the first try did.
+    press();
+    await accept();
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(3));
+    expect(await screen.findByRole('alert')).toHaveTextContent('part of it may already be done');
+  });
+
+  test('a delete refused because it is not theirs any more takes the row away, and claims no partial delete', async () => {
+    client.get.mockResolvedValueOnce(answer()).mockRejectedValue(refusal(403, 'not_owner'));
+    client.post.mockRejectedValue(refusal(403, 'not_owner'));
+    render(row());
+    await screen.findByTestId('agent-delete');
+    press();
+    await accept();
+    await waitFor(() => expect(screen.queryByTestId('agent-delete')).toBeNull());
+  });
+
+  test.each([
+    ['a network error', () => new Error('offline')],
+    ['a server error', () => refusal(500, 'server_error')],
+  ])('%s on the first read is said, and can be tried again', async (_, failure) => {
+    client.get.mockRejectedValueOnce(failure()).mockResolvedValue(answer());
+    render(row());
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this.");
+    expect(screen.queryByRole('button', { name: 'Delete agent' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByTestId('agent-delete')).toHaveTextContent("It's in 3 pods and 1 DM."));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   test('counts again when the page says its pods changed', async () => {
     client.get.mockResolvedValueOnce(answer({ pods: 1 })).mockResolvedValue(answer({ pods: 2 }));
     const { rerender } = render(row({ refreshKey: 0 }));
