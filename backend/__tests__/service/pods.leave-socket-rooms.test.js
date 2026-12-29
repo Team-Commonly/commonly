@@ -274,6 +274,18 @@ describe('pod socket rooms after a membership change', () => {
     expect(await usersIn(agentDm)).toEqual([]);
   });
 
+  it('ends a direct chat\'s viewers when an agent leaves the chat itself', async () => {
+    await connect(member);
+    await joinRooms(member, agentDm);
+
+    // An agent account signs in with its own API token, never a session.
+    const token = agentB.generateApiToken();
+    await agentB.save();
+    await request(app).post(`/api/pods/${agentDm._id}/leave`).set('Authorization', `Bearer ${token}`).expect(200);
+
+    expect(await usersIn(agentDm)).toEqual([]);
+  });
+
   it('ends a direct chat\'s viewers once the pod they shared is deleted, but not its owner\'s', async () => {
     await User.updateOne({ _id: agentB._id }, { 'botMetadata.ownerUserId': owner._id });
     await Promise.all([connect(owner), connect(member)]);

@@ -238,7 +238,10 @@ describe('podController', () => {
   });
 
   it('deletePod allows global admin to delete pod they did not create', async () => {
-    Pod.findById.mockResolvedValue({ createdBy: 'creator' });
+    Pod.findById
+      .mockResolvedValueOnce({ createdBy: 'creator' })
+      // The cascade's read of who was in the pod.
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ members: [] }) }) });
     // The claim, as the pod was before it (no other delete's stamp).
     Pod.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: 'p1' }) });
     Pod.updateOne.mockResolvedValue({ matchedCount: 1 });
@@ -292,7 +295,9 @@ describe('podController', () => {
     Pod.findById
       .mockResolvedValueOnce(pod)
       // The read after the miss: no claim on it now, and the same creator.
-      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID }) }) });
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ _id: DEL_POD_ID, createdBy: DEL_CREATOR_ID }) }) })
+      // The cascade's read of who was in the pod.
+      .mockReturnValueOnce({ select: () => ({ lean: async () => ({ members: [] }) }) });
     // The first claim misses (another delete held it); the second lands.
     Pod.findOneAndUpdate
       .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(null) })
