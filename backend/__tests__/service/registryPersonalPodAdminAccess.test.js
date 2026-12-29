@@ -133,11 +133,6 @@ describe('an admin acts on an agent in a personal pod only as a member of it', (
       expect(effects()).toBe(reachedEffects);
     });
   });
-});
-
-beforeEach(() => {
-  // eslint-disable-next-line global-require
-  require('../../services/cloudRuntimeOwnership').clearCloudRuntimeCache();
 
   // A log can hold what the agent was sent in any of its pods, so the admin
   // role opens it only where it would give the agent's key (adminKeyCheck).
@@ -150,4 +145,9 @@ beforeEach(() => {
     expect((await call('get', 'runtime-logs', installer, pods.team._id)).status).toBe(200);
     expect(effects()).toBe(1);
   });
+});
+
+beforeEach(() => {
+  // eslint-disable-next-line global-require
+  require('../../services/cloudRuntimeOwnership').clearCloudRuntimeCache();
 });

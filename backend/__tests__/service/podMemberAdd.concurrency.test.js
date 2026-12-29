@@ -297,7 +297,7 @@ describe('POST /api/registry/admin/agents/claude-code/session-token attach (F619
     const pod = await Pod.create({ name: 'f659-attach-stamp', type: 'chat', createdBy: owner._id, members: [owner._id] });
     await AgentInstallation.collection.insertOne({
       agentName: 'claude-code', podId: pod._id, instanceId, status: 'paused', resumeOp: 'failed-resume',
-      version: '1.0.0', installedBy: owner._id, config: { runtime: { runtimeType: 'claude-code' } },
+      version: '1.0.0', installedBy: admin._id, config: { runtime: { runtimeType: 'claude-code' } },
     });
 
     const res = await attach(pod._id);
