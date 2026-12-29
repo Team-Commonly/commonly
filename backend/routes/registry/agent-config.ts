@@ -19,6 +19,7 @@ const {
   normalizeSkillEnvEntries,
   userHasPodAccess,
   buildAgentProfileId,
+  onlySafeControls,
 } = require('./helpers');
 const {
   normalizeToolPolicy,
@@ -62,17 +63,6 @@ const { runtimeControlRefusal } = require('../../services/runtimeControlValidati
 const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
-
-/**
- * The Settings model editor sends only these safe fields, never the full
- * ADR-008 declaration.
- */
-const onlySafeControls = (environment: any): boolean => Boolean(environment && typeof environment === 'object'
-  && !Array.isArray(environment)
-  && Object.keys(environment).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
-  && (!environment.sandbox || (typeof environment.sandbox === 'object'
-    && !Array.isArray(environment.sandbox)
-    && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
 
 /** A profile this request was to write changed since it read it (writeProfiles). */
 class ProfileChanged extends Error {}

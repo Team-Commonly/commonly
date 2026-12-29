@@ -8,7 +8,7 @@ const AgentCredential = require('../../models/AgentCredential').default || requi
 const AuditLog = require('../../models/AuditLog');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
-const { AgentInstallation } = require('../../models/AgentRegistry');
+const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { adminKeyCheck } = require('../../services/runtimeIdentityOwnership');
 
@@ -223,6 +223,29 @@ describe('when an admin is given an agent\'s key', () => {
       expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
       expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeUndefined();
       expect((await set({ model: 'claude-haiku' })).status).toBe(200);
+    });
+
+    it('ask it of an environment an install puts on somebody else\'s paused agent', async () => {
+      await AgentRegistry.create({
+        agentName: NAME, displayName: 'Relay', description: 'd', registry: 'commonly-official', latestVersion: '1.0.0',
+        manifest: { name: NAME, version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+        versions: [{ version: '1.0.0', publishedAt: new Date() }],
+      });
+      await bot(NAME, owner._id);
+      team = await pod([owner, admin]);
+      await row(team, owner, { status: 'paused' });
+      const res = await send('post', '/install', {
+        agentName: NAME,
+        podId: String(team._id),
+        scopes: [],
+        config: {
+          runtime: { runtimeType: 'webhook' },
+          environment: { version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] },
+        },
+      });
+      expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
+      const kept = await AgentInstallation.findOne({ podId: team._id }).lean();
+      expect([kept.status, kept.config.environment]).toEqual(['paused', undefined]);
     });
 
     it('take back a key made while somebody else installed the agent', async () => {

@@ -48,6 +48,14 @@ const queryResult = (value) => {
   };
   return chain;
 };
+// The admin's rule counts paused rows too, so it filters like the settings
+// route's own read of the rows it writes. Only the rule's has a collation.
+const mockFindResult = (filter) => {
+  if (filter.status === 'active') return queryResult(mockInstalls);
+  const chain = queryResult([mockPrimary]);
+  if (filter.status?.$ne) chain.collation = () => queryResult(mockInstalls);
+  return chain;
+};
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentRegistry: { getByName: jest.fn(), incrementInstalls: jest.fn() },
   AgentInstallation: {
@@ -56,10 +64,7 @@ jest.mock('../../../models/AgentRegistry', () => ({
     findOne: jest.fn((filter) => queryResult(
       'installedBy' in filter ? (mockInstalls.find((doc) => matches(doc, filter)) || null) : mockPrimary,
     )),
-    // The admin's rule counts paused rows too, so its read isn't `active`.
-    find: jest.fn((filter) => (
-      filter.status === 'active' || filter.status?.$ne ? queryResult(mockInstalls) : queryResult([mockPrimary])
-    )),
+    find: jest.fn((filter) => mockFindResult(filter)),
     install: jest.fn(),
   },
 }));
@@ -342,9 +347,7 @@ describe('an http webhook URL at registration', () => {
     // The POST /install block above replaces `find`, and clearAllMocks keeps a
     // replaced implementation, so put back the one the module mock declares.
     beforeEach(() => {
-      AgentInstallation.find.mockImplementation((filter) => (
-        filter.status === 'active' || filter.status?.$ne ? queryResult(mockInstalls) : queryResult([mockPrimary])
-      ));
+      AgentInstallation.find.mockImplementation(mockFindResult);
     });
     const row = (storedUrl) => ({
       agentName: 'relay',

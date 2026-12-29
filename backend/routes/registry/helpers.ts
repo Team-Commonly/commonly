@@ -682,7 +682,19 @@ const resolveInstallation = async ({ agentName, podId, instanceId }: { agentName
   return { installation: null, instanceId: normalizedInstanceId };
 };
 
+/**
+ * The Settings model editor sends only these safe fields, never the full
+ * ADR-008 declaration.
+ */
+const onlySafeControls = (environment: any): boolean => Boolean(environment && typeof environment === 'object'
+  && !Array.isArray(environment)
+  && Object.keys(environment).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
+  && (!environment.sandbox || (typeof environment.sandbox === 'object'
+    && !Array.isArray(environment.sandbox)
+    && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
+
 module.exports = {
+  onlySafeControls,
   parseVerifiedFilter,
   escapeRegExp,
   getUserId,

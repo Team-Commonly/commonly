@@ -900,14 +900,14 @@ export const adminKeyCheck = async (
   return { allowed: true, owner: !bot || theirs };
 };
 
-/** User-facing refusal for an admin, for a key and for a webhook URL. */
+/** User-facing refusal for an admin, for a key, a webhook URL and an environment. */
 export const adminKeyRefusal: Record<AdminKeyRefusal, string> = {
-  owned_by_another: 'This agent belongs to someone else, so only they can get its key or set its webhook URL.',
-  another_installer: 'Someone else has this agent installed, so an administrator can\'t get its key or set its webhook URL.',
+  owned_by_another: 'This agent belongs to someone else, so only they can get its key, or set its webhook URL or environment.',
+  another_installer: 'Someone else has this agent installed, so an administrator can\'t get its key, or set its webhook URL or environment.',
   unknown_installer:
-    'An installation of this agent has no recorded installer, so an administrator can\'t get its key or set its webhook URL.',
+    'An installation of this agent has no recorded installer, so an administrator can\'t get its key, or set its webhook URL or environment.',
   in_direct_chat:
-    'This agent is in a direct chat you are not in, so an administrator can\'t get its key or set its webhook URL.',
+    'This agent is in a direct chat you are not in, so an administrator can\'t get its key, or set its webhook URL or environment.',
 };
 
 /** User-facing refusal for the token routes. */
