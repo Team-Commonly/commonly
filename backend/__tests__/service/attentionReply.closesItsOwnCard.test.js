@@ -66,6 +66,15 @@ describe('two agents blocked in one thread', () => {
     expect(await stillOpen()).toEqual(['912']);
   });
 
+  it.each([
+    ['replying to', { replyToMessageId: '911', content: 'Use the staging key' }],
+    ['mentioning', { content: '@hopper use the staging key' }],
+  ])('%s the same agent twice leaves the other agent\'s card open', async (_label, extra) => {
+    await reply(extra);
+    await reply(extra);
+    expect(await stillOpen()).toEqual(['912']);
+  });
+
   it('mentioning one agent in the thread closes that agent\'s card only', async () => {
     await reply({ content: '@turing go ahead' });
     expect(await stillOpen()).toEqual(['911']);
@@ -84,11 +93,11 @@ describe('two agents blocked in one thread', () => {
     },
   );
 
-  // None of these names anyone with a card open here, so each answers the thread.
+  // None of these names anyone who had a card here, so each answers the thread.
   it.each([
     ['a reply to your own first message', { replyToMessageId: '910', content: 'Both of you can go ahead' }],
     ['a reply to a teammate\'s message', { replyToMessageId: '914', content: 'Agreed, go ahead' }],
-    ['a mention of an agent with no card', { content: 'Use the staging key, ask @nova if it fails' }],
+    ['a mention of an agent that never had a card', { content: 'Use the staging key, ask @nova if it fails' }],
   ])('%s closes both', async (_label, extra) => {
     await reply(extra);
     expect(await stillOpen()).toEqual([]);

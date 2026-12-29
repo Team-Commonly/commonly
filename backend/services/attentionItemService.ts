@@ -324,9 +324,11 @@ const agentsNamedIn = async (content: string, podId: unknown): Promise<string[]>
  * A reply that names who it answers, by replying to a message or @mentioning
  * agents, closes only that message's card and those authors' cards: telling one
  * agent to go ahead says nothing to another one blocked in the same thread.
- * That holds only when someone it names has a card open here. "Both go ahead"
- * sent as a reply to the thread's first message, or "ask @nova if it fails",
- * names nobody who is waiting, so like a plain thread post it answers them all.
+ * That holds when someone it names has, or had, a card for this person here, so
+ * a second reply to the same agent still leaves the other one's card open.
+ * "Both go ahead" sent as a reply to the thread's first message, or "ask @nova
+ * if it fails", names nobody who asked, so like a plain thread post it answers
+ * them all.
  */
 export const resolveMentionAttentionForReply = async ({
   recipientUserId,
@@ -351,7 +353,7 @@ export const resolveMentionAttentionForReply = async ({
   // Also avoids a Mongo round-trip on ordinary, unthreaded chat writes.
   if (!targets.length) return 0;
   try {
-    const waiting: Record<string, unknown> = {
+    const inThread = {
       recipientUserId,
       podId,
       // F648: an agent's [BLOCKED] post is answered the way a mention is, so
@@ -361,7 +363,6 @@ export const resolveMentionAttentionForReply = async ({
       // card: only a ruling or a withdraw closes it (ADR-037 §3).
       kind: { $in: ['mention', 'blocked'] },
       'source.type': { $ne: 'hand_back' },
-      status: 'open',
       $and: [{ $or: targets }],
       // sourceCreatedAt is written on all new rows. The createdAt fallback
       // gives the one-shot sweep's legacy population an honest temporary
@@ -371,12 +372,13 @@ export const resolveMentionAttentionForReply = async ({
         { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
       ],
     };
+    const waiting: Record<string, unknown> = { ...inThread, status: 'open' };
     const text = String(content || '');
     if (replyToMessageId || text.includes('@')) {
-      const cards = await AttentionItem.find(waiting).select('messageId actorUserId').lean();
       // Most threaded posts have no card waiting on them, agents' above all.
       // Stop before the reads that work out who the reply names.
-      if (!cards.length) return 0;
+      if (!await AttentionItem.exists(waiting)) return 0;
+      const cards = await AttentionItem.find(inThread).select('messageId actorUserId').lean();
       const named = new Set(await agentsNamedIn(text, podId));
       if (replyToMessageId) {
         const author = await PGMessage.findAuthor(String(replyToMessageId));

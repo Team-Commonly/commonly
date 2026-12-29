@@ -555,6 +555,7 @@ describe('attentionItemService', () => {
   });
 
   it('resolves only this recipient\'s older mentions in this pod when they post a reply', async () => {
+    mockExists.mockResolvedValueOnce({ _id: 'card-1' });
     mockFind.mockReturnValueOnce(chain([
       { _id: 'card-1', messageId: '42', actorUserId: 'hopper' },
       { _id: 'card-2', messageId: '43', actorUserId: 'turing' },
