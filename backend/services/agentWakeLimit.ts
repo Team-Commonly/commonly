@@ -290,6 +290,34 @@ export const decideRelease = (state: PodWakes, {
   };
 };
 
+/** Whose held wakes for one agent may go out now, so the rows that can't aren't read. */
+export interface OpenSenders {
+  /** The whole pod is waiting: only the first wake for a person's task may go. */
+  onlyFree: boolean;
+  /** Agents whose pair with the target is waiting. The same exception holds. */
+  waiting: string[];
+  /** Agents whose pair with the target has no room. */
+  full: string[];
+}
+
+/** Null when nothing may go out for this agent now. decideRelease still decides what goes. */
+export const openSenders = (state: PodWakes, {
+  target, now, limits, privateChat = false,
+}: {
+  target: string; now: Date; limits: WakeLimits; privateChat?: boolean;
+}): OpenSenders | null => {
+  if (state.releases.some((release) => release.target === target)) return null;
+  const pod = podScope(state, now, limits, privateChat);
+  if (within(pod, now, limits.windowSeconds).recent.length >= limits.perPod) return null;
+  const pairs = state.pairs.filter(({ key }) => key.endsWith(`>${target}`)).map((pair) => within(pair, now, limits.windowSeconds));
+  const senders = (some: typeof pairs): string[] => some.map(({ key }) => key.slice(0, -target.length - 1));
+  return {
+    onlyFree: waiting(pod, now),
+    waiting: senders(pairs.filter((pair) => waiting(pair, now))),
+    full: senders(pairs.filter((pair) => pair.recent.length >= limits.perPair)),
+  };
+};
+
 export const finishRelease = (state: PodWakes, lead: string): PodWakes => ({
   ...state, releases: state.releases.filter((release) => release.lead !== lead),
 });

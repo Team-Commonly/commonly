@@ -43,6 +43,7 @@ jest.mock('../../config/db-pg', () => ({ pool: { query: jest.fn().mockResolvedVa
 jest.mock('../../services/systemActionLineService', () => ({
   ...jest.requireActual('../../services/systemActionLineService'),
   emitAgentsWaitingLine: jest.fn(),
+  emitRunRequestRefusedLine: jest.fn(),
 }));
 jest.mock('../../services/welcomeWakeService', () => ({
   maybeFireWelcomeWake: jest.fn().mockResolvedValue({ woke: [] }),
@@ -66,7 +67,8 @@ const { notifyFoundWork, notifyLeaseWarning, notifyPodAgents } = require('../../
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
 const HeldWakes = require('../../services/heldWakeService');
 const { runHeldWakePass } = require('../../services/heldWakePassService');
-const { emitAgentsWaitingLine } = require('../../services/systemActionLineService');
+const { emitAgentsWaitingLine, emitRunRequestRefusedLine } = require('../../services/systemActionLineService');
+const { pool } = require('../../config/db-pg');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { resolveApproval } = require('../../services/approvalActionService');
 const podController = require('../../controllers/podController');
@@ -89,13 +91,13 @@ const heldFor = (agent) => rowsFor(agent, { status: 'held' });
 
 let nextMessageId = 900;
 const texts = new Map();
-const post = async (from, content, { podId = POD, ...message } = {}) => {
+const post = async (from, content, { podId = POD, userId = ids[from], ...message } = {}) => {
   nextMessageId += 1;
   const id = String(nextMessageId);
   texts.set(id, content);
   const result = await AgentMentionService.enqueueAgentPost({
     podId: String(podId),
-    userId: String(ids[from]),
+    userId: String(userId),
     username: from,
     message: {
       id, content, createdAt: new Date().toISOString(), ...message,
@@ -200,6 +202,8 @@ afterAll(async () => { await closeMongoDb(); });
 
 beforeEach(async () => {
   emitAgentsWaitingLine.mockReset().mockResolvedValue(undefined);
+  emitRunRequestRefusedLine.mockReset().mockResolvedValue(undefined);
+  pool.query.mockReset().mockResolvedValue({ rows: [] });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
   PGMessage.findById.mockReset().mockImplementation(async (id) => ({ id, content: texts.get(String(id)) || 'text' }));
@@ -826,17 +830,225 @@ describe('someone who has left', () => {
     expect(await heldFor('cody')).toHaveLength(0);
   });
 
-  test('an owner who has since asked to approve gets a card, one per message', async () => {
-    await ApprovalAction.deleteMany({});
-    await overLimit();
-    await AgentInstallation.collection.updateOne({ agentName: 'aria' }, { $set: { installedBy: ids.bob } });
-    await setCody({ 'config.askBeforeOthers.enabled': true });
-    const card = jest.spyOn(AgentMessageService, 'postMessage').mockResolvedValue({ success: true, message: { id: '77' } });
+  test('a paused agent has not left: it gets the message once it runs again', async () => {
+    const { id } = await overLimit();
+    await setCody({ status: 'paused' });
     await after(6 * MINUTE);
+    expect(await heldFor('cody')).toHaveLength(1);
+    await setCody({ status: 'active' });
+    await after(MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+});
+
+// Whoever sent it was told that it is saved. So the owner gets it, or the
+// sender reads that it won't run, wherever a server stops on the way.
+describe('a held request to an agent that has since been set to ask its owner first', () => {
+  let card;
+  beforeEach(() => {
+    card = jest.spyOn(AgentMessageService, 'postMessage').mockResolvedValue({ success: true, message: { id: '77' } });
+  });
+  const asksFirst = () => setCody({ 'config.askBeforeOthers.enabled': true });
+  const requests = (status) => ApprovalAction.find({ actionType: 'run_request', status }).sort({ createdAt: 1 }).lean();
+  const messagesOf = (rows) => rows.map(({ heldEvent }) => heldEvent.payload.messageId);
+  const neverEnds = () => new Promise(() => {});
+
+  test('its owner gets a card with the whole request, and the agent isn\'t woken', async () => {
+    const { id } = await overLimit();
+    await asksFirst();
+    await after(6 * MINUTE);
+    await after(MINUTE);
     expect(card).toHaveBeenCalledTimes(1);
     expect(await turns('cody')).toHaveLength(0);
-    const [request] = await ApprovalAction.find({ actionType: 'run_request' }).lean();
-    expect(request.params.request).toContain('the release is yours');
+    expect(await heldFor('cody')).toHaveLength(0);
+    const waiting = await requests('flagged');
+    expect(messagesOf(waiting)).toEqual([id]);
+    expect(waiting[0].params.request).toContain('the release is yours');
+    expect(emitRunRequestRefusedLine).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['the agent has no owner', () => setCody({ installedBy: ids.cody })],
+    ['its owner can\'t see the pod', () => Pod.collection.updateOne({ _id: POD }, { $pull: { members: ids.alice } })],
+    ['the card can\'t be posted', () => card.mockResolvedValue({ success: false })],
+  ])('its sender is told, once, that it won\'t run when %s', async (_name, change) => {
+    const { id } = await overLimit();
+    await asksFirst();
+    await change();
+    await after(6 * MINUTE);
+    await after(MINUTE);
+    expect(emitRunRequestRefusedLine.mock.calls).toEqual([[
+      expect.objectContaining({ podId: String(POD), agentLabel: 'cody', messageId: id }),
+    ]]);
+    expect(await heldFor('cody')).toHaveLength(0);
+    expect(await turns('cody')).toHaveLength(0);
+  });
+
+  test('it stays held while its sender can\'t be told', async () => {
+    await overLimit();
+    await asksFirst();
+    await setCody({ installedBy: ids.cody });
+    emitRunRequestRefusedLine.mockRejectedValueOnce(new Error('down'));
+    await after(6 * MINUTE);
+    expect(await heldFor('cody')).toHaveLength(1);
+    await after(MINUTE);
+    expect(emitRunRequestRefusedLine).toHaveBeenCalledTimes(2);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('a second one from the same sender stays held until the owner has answered the first, then gets its own card', async () => {
+    const { id } = await overLimit();
+    const { id: second } = await post('aria', '@cody and the notes');
+    await asksFirst();
+    await after(6 * MINUTE);
+    await after(MINUTE);
+    expect(card).toHaveBeenCalledTimes(1);
+    expect(messagesOf(await requests('flagged'))).toEqual([id]);
+    expect((await heldFor('cody')).map(({ payload }) => payload.messageId)).toEqual([second]);
+
+    await ApprovalAction.updateOne({ status: 'flagged' }, { $set: { status: 'resolved', decision: 'declined' } });
+    await after(MINUTE);
+    expect(card).toHaveBeenCalledTimes(2);
+    expect(messagesOf(await requests('flagged'))).toEqual([second]);
+    expect(await heldFor('cody')).toHaveLength(0);
+    expect(emitRunRequestRefusedLine).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['before it wrote the request', () => jest.spyOn(ApprovalAction, 'create').mockImplementationOnce(neverEnds)],
+    ['before it posted the card', () => card.mockImplementationOnce(neverEnds)],
+  ])('after a server that stopped %s, another one gives it to the owner', async (_name, stop) => {
+    const { id } = await overLimit();
+    await asksFirst();
+    const stopped = stop();
+    pass(6 * MINUTE);
+    runHeldWakePass(); // Never comes back.
+    await until(() => stopped.mock.calls.length === 1);
+    card.mockClear();
+    await after(2 * MINUTE);
+    await after(MINUTE);
+    expect(card).toHaveBeenCalledTimes(1);
+    expect(messagesOf(await requests('flagged'))).toEqual([id]);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('after a server that stopped before it saved that the card is there, no second card is posted', async () => {
+    const { id } = await overLimit();
+    await asksFirst();
+    card.mockImplementationOnce(neverEnds);
+    pass(6 * MINUTE);
+    runHeldWakePass(); // Never comes back.
+    await until(() => card.mock.calls.length === 1);
+    pool.query.mockImplementation(async (sql) => ({ rows: sql.includes('approvalId') ? [{}] : [] }));
+    await after(2 * MINUTE);
+    expect(card).toHaveBeenCalledTimes(1);
+    expect(messagesOf(await requests('flagged'))).toEqual([id]);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('after a server that stopped once the owner had it, no second card is posted', async () => {
+    await overLimit();
+    await asksFirst();
+    const update = AgentEvent.updateOne.bind(AgentEvent);
+    const stopped = jest.spyOn(AgentEvent, 'updateOne').mockImplementation((filter, change, ...rest) => (
+      change.$set?.status === 'expired' ? Promise.reject(new Error('died')) : update(filter, change, ...rest)));
+    await after(6 * MINUTE);
+    stopped.mockRestore();
+    expect(card).toHaveBeenCalledTimes(1);
+    await after(2 * MINUTE);
+    expect(card).toHaveBeenCalledTimes(1);
+    expect(await requests('flagged')).toHaveLength(1);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('a private question isn\'t asked, as it wouldn\'t be now: its sender is told, and the question ends', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    const { requestId, held } = await ask('aria', 'cody');
+    expect(held).toBeDefined();
+    await asksFirst();
+    await after(6 * MINUTE);
+    expect(await turns('cody')).toHaveLength(0);
+    expect(emitRunRequestRefusedLine).toHaveBeenCalledTimes(1);
+    expect(await AgentAsk.findOne({ requestId }).lean()).toMatchObject({ status: 'expired', expiresAt: expect.any(Date) });
+  });
+});
+
+describe('what may go is found among what may not', () => {
+  // More than one read of held rows, all older than anything else here.
+  const older = (from, payload = {}) => AgentEvent.insertMany(Array.from({ length: 200 }, (_, i) => ({
+    ...scopeOf('cody'),
+    type: 'chat.mention',
+    status: 'held',
+    wokenBy: `${from}:default`,
+    held: { limit: 'pair', until: null, stopped: true },
+    payload: { messageId: `old-${i}`, content: 'old', username: from, ...payload },
+    createdAt: new Date(Date.now() - 60 * MINUTE + i),
+  })));
+
+  test('behind two hundred from an agent whose wakes wait for a person', async () => {
+    await older('aria');
+    await mentionTimes('bolt', 'cody', 4);
+    await AgentWakeLimit.updateOne({ _id: POD }, {
+      $push: { pairs: { key: 'aria:default>cody:default', recent: [], total: 20, waits: 5, until: null, stopped: true } },
+    });
+    const { id } = await post('bolt', '@cody the release is yours');
+    await after(6 * MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+    expect(await heldFor('cody')).toHaveLength(200);
+  });
+
+  test('behind two hundred that can\'t be read', async () => {
+    await older('bolt');
+    PGMessage.findById.mockImplementation(async (id) => {
+      if (String(id).startsWith('old-')) throw new Error('down');
+      return { id, content: texts.get(String(id)) };
+    });
+    await mentionTimes('bolt', 'cody', 4);
+    const { id } = await post('bolt', '@cody the release is yours');
+    await after(6 * MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+    expect(await heldFor('cody')).toHaveLength(200);
+  });
+});
+
+describe('a sender whose account doesn\'t spell its name as its token does', () => {
+  const notes = new mongoose.Types.ObjectId();
+  const dm = new mongoose.Types.ObjectId();
+  const spelled = (botMetadata) => User.collection.updateOne({ _id: notes }, { $set: { botMetadata } });
+  beforeEach(async () => {
+    // Its token, its install and its wakes go by the name in its username.
+    await User.collection.insertOne({
+      _id: notes, username: 'aria-notes', email: 'aria-notes@example.test', password: 'x', isBot: true,
+      botMetadata: { agentName: 'aria', instanceId: 'default' },
+    });
+    await AgentInstallation.collection.insertMany([POD, dm].map((podId) => ({
+      agentName: 'aria', instanceId: 'notes', podId, status: 'active', installedBy: ids.alice, version: '1.0.0', config: {},
+    })));
+    await Pod.collection.updateOne({ _id: POD }, { $push: { members: notes } });
+  });
+
+  test.each([
+    ['without its instance', { agentName: 'aria', instanceId: 'default' }],
+    ['in capitals', { agentName: 'ARIA', instanceId: 'Notes' }],
+  ])('is found when the wait is over, so what it sent goes out: %s', async (_name, botMetadata) => {
+    await spelled(botMetadata);
+    for (let i = 0; i < 4; i += 1) {
+      await post('aria-notes', '@cody over to you', { userId: notes });
+      await turns('cody');
+    }
+    const { id } = await post('aria-notes', '@cody the release is yours', { userId: notes });
+    expect((await heldFor('cody')).map(({ wokenBy }) => wokenBy)).toEqual(['aria:notes']);
+    await after(6 * MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+
+  test('has the same name on its private chat', async () => {
+    await Pod.collection.insertOne({
+      _id: dm, name: 'dm', type: 'agent-dm', createdBy: notes, members: [notes, ids.bolt],
+    });
+    await install('bolt', dm);
+    await post('aria-notes', 'message 1', { podId: dm, userId: notes });
+    expect((await AgentWakeLimit.findById(dm).lean()).privateAgents.sort()).toEqual(['aria:notes', 'bolt:default']);
   });
 });
 
@@ -904,6 +1116,21 @@ describe('a server that stops halfway', () => {
     const sent = postToPublicAddress.mock.calls.map(([, { body }]) => body).find((body) => body.includes('release is yours'));
     expect(JSON.parse(sent).payload.content).toContain('and the notes');
   });
+
+  test('a webhook gets it however many wakes wait for agents that are offline', async () => {
+    const { id } = await overLimit();
+    await setCody({ 'config.runtime': { runtimeType: 'webhook', webhookUrl: 'https://hook.example.test' } });
+    const offline = await AgentEvent.insertMany(Array.from({ length: 25 }, () => ({
+      ...scopeOf('dune'), type: 'chat.mention', payload: {}, sentOnAt: new Date(),
+    })));
+    for (const event of offline) await AgentEventService.startSentOn(event);
+    crashBeforeStart();
+    await after(6 * MINUTE);
+    pass(2 * MINUTE);
+    await runHeldWakePass();
+    await until(() => postedFor(id) === 1);
+    expect(await rowsFor('dune', { status: 'pending' })).toHaveLength(25);
+  });
 });
 
 describe('a private chat between two agents', () => {
@@ -962,6 +1189,13 @@ describe('a private chat between two agents', () => {
     expect(carried(await turns('aria', dm))).toEqual([id]);
   });
 
+  test('it still reaches an agent whose owner approves requests elsewhere, as it would now', async () => {
+    const { id } = await eight();
+    await AgentInstallation.collection.updateOne({ agentName: 'aria', podId: dm }, { $set: { 'config.askBeforeOthers.enabled': true } });
+    await post('alice', '@bolt how is it going?');
+    expect(carried(await turns('aria', dm))).toEqual([id]);
+  });
+
   test('nobody else does', async () => {
     await eight();
     await post('carol', '@bolt how is it going?');
@@ -977,13 +1211,18 @@ describe('the reads this makes', () => {
       ...scopeOf('cody'), type: 'message.posted', deliveryMode: 'digest', payload: {},
     })));
     for (const query of [
-      AgentEvent.collection.find({ podId: POD, agentName: 'cody', status: 'held' }).sort({ createdAt: 1 }),
+      AgentEvent.collection.find({
+        podId: POD, agentName: 'cody', status: 'held', instanceId: { $in: ['default'] }, _id: { $nin: [] }, wokenBy: { $nin: [] },
+      }).sort({ createdAt: 1 }),
+      AgentEvent.collection.find({
+        status: 'pending', deliveryMode: 'wake', attempts: 0, sentOnAt: { $lt: new Date() }, startedAt: null,
+      }).sort({ sentOnAt: 1 }),
       AgentEvent.collection.find({ status: 'held' }).sort({
         podId: 1, agentName: 1, instanceId: 1, createdAt: 1,
       }),
     ]) {
       const { executionStats } = await query.explain('executionStats');
-      expect(executionStats.totalDocsExamined).toBe(1);
+      expect(executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
     }
   });
 });

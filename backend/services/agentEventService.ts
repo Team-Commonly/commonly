@@ -3223,14 +3223,18 @@ class AgentEventService {
    * Starts the turn of a held wake that heldWakeService just made pending.
    * Each driver takes the row in one conditional update, so a second start does
    * nothing. If this never runs, a poll or the stranded sweep finds the row, and
-   * for a webhook, which nothing else resends, garbageCollect calls this again.
+   * for a webhook, which nothing else resends, runHeldWakePass calls this again.
    */
   static async startSentOn(event: EventDoc): Promise<void> {
     const agentName = String(event.agentName || '');
     const instanceId = String(event.instanceId || 'default');
+    // From here a poll or the stranded sweep finds it, so the pass leaves it alone.
+    const started = () => AgentEvent.updateOne({ _id: event._id, status: 'pending' }, { $set: { startedAt: new Date() } });
     const native = await this.resolveInProcessInstallation(agentName, instanceId, event.podId);
     if (native) {
-      if (!this.inProcessDraining) await this.takePendingInProcess(event, native);
+      if (this.inProcessDraining) return;
+      await started();
+      await this.takePendingInProcess(event, native);
       return;
     }
     const installs = await AgentInstallation.find({
@@ -3244,6 +3248,7 @@ class AgentEventService {
       if (taken.modifiedCount) webhooks.forEach((inst) => { void deliverEventViaWebhook(inst, event); });
       return;
     }
+    await started();
     notifyAgentEventWaiters(event.agentName, event.instanceId);
     getWebSocketService()?.pushEvent({
       _id: event._id,

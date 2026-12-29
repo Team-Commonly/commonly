@@ -4,7 +4,7 @@
  * milliseconds; agentWakeLimit.realMongo.test.js holds two servers to it.
  */
 import {
-  clearForPerson, decideRelease, decideWake, emptyPodWakes, finishRelease, wakeLimits,
+  clearForPerson, decideRelease, decideWake, emptyPodWakes, finishRelease, openSenders, wakeLimits,
 } from '../../../services/agentWakeLimit';
 import type { HeldRow, PodWakes, WakeKind } from '../../../services/agentWakeLimit';
 
@@ -271,6 +271,41 @@ describe('sending what was held', () => {
       target: 'b', rows: [row('one')], now: at(4), limits,
     });
     expect(state).toBe(full);
+  });
+});
+
+describe('whose held wakes are worth reading', () => {
+  // Every row the limit would let out is read, and no row it wouldn't.
+  const open = (state: PodWakes, minutes: number) => openSenders(state, { target: 'b', now: at(minutes), limits });
+  const mayGo = (state: PodWakes, minutes: number, from: string, free = false) => decideRelease(state, {
+    target: 'b', rows: [{ id: 'one', pair: pairOf(from, 'b'), free }], now: at(minutes), limits,
+  }).go !== null;
+  const full = wakes(emptyPodWakes(), [['a', 'b', 0], ['a', 'b', 0], ['a', 'b', 0], ['a', 'b', 0]]).state;
+  const waits = wakes(full, [['a', 'b', 0]]).state;
+  const podWaits = wakes(emptyPodWakes(), Array.from({ length: 13 }, (_, i) => [`s${i % 6}`, `t${i % 6}`, 0] as [string, string, number])).state;
+
+  it('is nobody\'s while the pod has no room, or while one is on its way', () => {
+    expect(open(podWaits, 1)).toBeNull();
+    const { state } = decideRelease(waits, {
+      target: 'b', rows: [{ id: 'one', pair: pairOf('c', 'b'), free: false }], now: at(1), limits,
+    });
+    expect(open(state, 1)).toBeNull();
+  });
+
+  it.each([
+    ['a pair with no room', full, 1, { onlyFree: false, waiting: [], full: ['a'] }],
+    ['a pair that waits', waits, 1, { onlyFree: false, waiting: ['a'], full: ['a'] }],
+    ['a pair that has waited', waits, 5, { onlyFree: false, waiting: [], full: [] }],
+    ['a pod that waits and has room again', { ...podWaits, pod: { ...podWaits.pod, recent: [] } }, 1, { onlyFree: true, waiting: [], full: [] }],
+    ['nothing', emptyPodWakes(), 0, { onlyFree: false, waiting: [], full: [] }],
+  ])('leaves out %s, as the release would', (_name, state, minutes, expected) => {
+    expect(open(state, minutes)).toEqual(expected);
+    for (const from of ['a', 'c']) {
+      for (const free of [false, true]) {
+        const read = !expected.full.includes(from) && (free || (!expected.onlyFree && !expected.waiting.includes(from)));
+        expect([from, free, mayGo(state, minutes, from, free)]).toEqual([from, free, read]);
+      }
+    }
   });
 });
 

@@ -145,6 +145,13 @@ export interface IAgentEvent extends Document {
   held?: IHeldWake;
   // When a held wake was sent on; createdAt moves to the same moment.
   sentOnAt?: Date;
+  // When that wake was handed to a driver that finds it again by itself. A row
+  // without it is one a stopped server left (heldWakeService.unsentWakes).
+  startedAt?: Date;
+  // When a server took this held request to put it to the agent's owner. The
+  // row stays held until the owner has it or its sender is told, and another
+  // server may take it over after a minute.
+  askingOwnerAt?: Date;
   attempts: number;
   deliveredAt?: Date;
   expiredAt?: Date;
@@ -219,6 +226,8 @@ const AgentEventSchema = new Schema<IAgentEvent>(
       default: undefined,
     },
     sentOnAt: Date,
+    startedAt: Date,
+    askingOwnerAt: Date,
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
     error: String,
@@ -278,6 +287,12 @@ AgentEventSchema.index(
 AgentEventSchema.index(
   { podId: 1, agentName: 1, instanceId: 1, createdAt: 1 },
   { partialFilterExpression: { status: 'held' }, name: 'held_wakes' },
+);
+
+// Held wakes sent on and not yet claimed, oldest first.
+AgentEventSchema.index(
+  { sentOnAt: 1 },
+  { partialFilterExpression: { status: 'pending', sentOnAt: { $exists: true } }, name: 'sent_on_wakes' },
 );
 
 export const AgentEvent: Model<IAgentEvent> = mongoose.model<IAgentEvent>(

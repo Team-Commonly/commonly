@@ -3,9 +3,8 @@
  * (ADR-018 D6.6). agentWakeLimit decides; this file moves the rows.
  *
  * A held wake is the event that would have been queued, stored with status
- * 'held', which no driver claims, and it is never changed while it waits. When
- * the wait is over, or a person acts in the pod, everything held for one agent
- * goes out as one event: one row takes the others in and turns 'pending', and
+ * 'held', which no driver claims. When the wait is over, or a person acts in
+ * the pod, everything held for one agent goes out as one event: one row takes the others in and turns 'pending', and
  * its driver starts from it. Which rows go is saved with the limit's count
  * first, so a server that stops halfway leaves something another can finish,
  * and two servers never send the same wake twice.
@@ -17,15 +16,18 @@ import type { IAgentEvent, IHeldWake } from '../models/AgentEvent';
 import Pod from '../models/Pod';
 import Task from '../models/Task';
 import User from '../models/User';
+import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { wakeLimits } from './agentWakeLimit';
 import type { HeldRow, WakeKind } from './agentWakeLimit';
 import {
-  admitWake, clearWakeLimit, endRelease, nextRelease, privateChatsOf, seatKey, seatOfKey, startRelease, unfinishedReleases,
+  admitWake, agentSeat, clearWakeLimit, endRelease, nextRelease, privateChatsOf, seatKey, seatOfKey, sendersOpenNow,
+  startRelease, unfinishedReleases,
 } from './agentWakeLimitStore';
 import type { Seat } from './agentWakeLimitStore';
 import { asHandle, coalescedEntry, heldEntry } from './mentionCoalesce';
 import { boardNameOf } from './taskAssigneeService';
-import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
+
+export { agentSeat };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AgentInstallation } = require('../models/AgentRegistry');
@@ -38,22 +40,18 @@ type Sender = {
   botMetadata?: { agentName?: string; instanceId?: string };
 };
 
-/** Held rows read for one agent at a time; the rest go with the next round. */
+/** Held rows read for one agent at a time; the rest are read in the next round. */
 const ROWS_READ = 200;
-/** Wakes one agent may get from one call. The short limit ends it sooner. */
+/** Rounds for one agent in one call. Each sends one wake, or sets aside the rows it read. The short limit ends it sooner. */
 const MAX_ROUNDS = 20;
 /** Text one wake may carry, so a long wait doesn't end in a prompt no agent can read. */
 const MAX_JOINED_CHARS = 40_000;
 /** How long a sent-on webhook row may sit unsent before the sweep sends it. */
 const UNSENT_AFTER_MS = 60_000;
-
-/** The agent behind this account. Null for a person's. */
-export const agentSeat = (account: {
-  isBot?: boolean; username?: string; botMetadata?: { agentName?: string; instanceId?: string };
-} | null | undefined): Seat | null => {
-  const seat = account?.isBot ? resolveTokenAgentIdentity(account) : null;
-  return seat?.agentName ? seat : null;
-};
+/** How long one server has to put a held request to its owner before another takes it over. */
+const ASK_OWNER_LEASE_MS = 60_000;
+/** How long a private question that was never delivered stays on record. */
+const DROPPED_ASK_KEPT_MS = 24 * 60 * 60 * 1000;
 
 /** One agent a post, task or question did not wake, for the answer to whoever caused it. */
 export interface HeldFor {
@@ -176,22 +174,37 @@ const withText = async (payload: Payload): Promise<Payload> => {
   return { ...payload, rawContent, content: `[From @${asHandle(payload.username)}, message ${asHandle(String(payload.messageId))}]\n${rawContent}` };
 };
 
-/** The account behind `name:instance`. An instance id is matched without case. */
+/**
+ * The account behind `name:instance`. The key was made from the agent's token
+ * (agentSeat), which also reads the username when the account's own fields
+ * leave the name or the instance out, so the account is found the same way.
+ * Case is ignored, because the key has none.
+ */
 export const accountOf = async (key: string): Promise<Sender | null> => {
-  const accounts = await User.find({ isBot: true, 'botMetadata.agentName': key.slice(0, key.indexOf(':')) })
-    .select('isBot username displayName profilePicture botMetadata').lean() as unknown as Sender[];
-  return accounts.find(({ botMetadata }) => (
-    seatKey({ agentName: String(botMetadata?.agentName), instanceId: botMetadata?.instanceId }) === key)) || null;
+  const { agentName } = seatOfKey(key);
+  const missing = { $in: [null, ''] };
+  const accounts = await User.find({
+    isBot: true,
+    $or: [
+      { 'botMetadata.agentName': agentName },
+      { 'botMetadata.agentName': missing, 'botMetadata.instanceId': agentName },
+      { 'botMetadata.agentName': missing, 'botMetadata.instanceId': missing, username: agentName },
+    ],
+  }).collation(IDENTITY_COLLATION).select('isBot username displayName profilePicture botMetadata').lean() as unknown as Sender[];
+  const named = (account: Sender): string => seatKey(agentSeat(account) || { agentName: '' });
+  const stored = ({ botMetadata }: Sender): string => (
+    seatKey({ agentName: String(botMetadata?.agentName || ''), instanceId: botMetadata?.instanceId }));
+  return accounts.find((account) => named(account) === key) || accounts.find((account) => stored(account) === key) || null;
 };
 
 const targetOf = (row: Row): string => seatKey({ agentName: row.agentName, instanceId: row.instanceId });
 
-/** This agent's row in the pod, when it is installed there and a member. */
+/** This agent's row in the pod, when it is installed there, running or paused, and a member. */
 const installHere = async (account: Sender | null, key: string, podId: unknown, members: Set<string>) => {
   if (!account || !members.has(String(account._id))) return null;
   const { agentName, instanceId } = seatOfKey(key);
   const install = await AgentInstallation.rowInPod(agentName, podId, String(instanceId));
-  return install?.status === 'active' ? install : null;
+  return install && install.status !== 'uninstalled' ? install : null;
 };
 
 /** The unfinished tasks among these, and whether this agent has one of them. */
@@ -208,14 +221,16 @@ const openTasks = async (row: Row): Promise<{ open: number; targetHasOne: boolea
   return { open: tasks.length, targetHasOne: has.some(Boolean) };
 };
 
-type Verdict = 'send' | 'drop' | { approver: string; install: Payload; sender: Sender };
+/** The owner must approve it first. Null when it can't be put to an owner. */
+type ForOwner = { ownerUserId: string | null; install: Payload; sender: Sender };
+type Verdict = 'send' | 'drop' | 'wait' | ForOwner;
 
 /**
  * What to do with a held row now, read again from scratch. It isn't sent when
  * its target has left the pod, when the task or message it is about is
  * finished or gone, or when its sender has left, unless it is about an open
- * task its target still has. Throws when something can't be read; the row then
- * stays held.
+ * task its target still has. A paused agent hasn't left, so it waits. Throws
+ * when something can't be read; the row then stays held.
  */
 const verdictOn = async (row: Row): Promise<Verdict> => {
   const [sender, target, pod] = await Promise.all([
@@ -226,6 +241,7 @@ const verdictOn = async (row: Row): Promise<Verdict> => {
   const members = new Set((pod?.members || []).map(String));
   const install = await installHere(target, targetOf(row), row.podId, members);
   if (!install) return 'drop';
+  if (install.status !== 'active') return 'wait';
   const senderHere = await installHere(sender, String(row.wokenBy), row.podId, members);
   if (row.held?.taskIds?.length) {
     const { open, targetHasOne } = await openTasks(row);
@@ -234,59 +250,103 @@ const verdictOn = async (row: Row): Promise<Verdict> => {
     return 'send';
   }
   if (!senderHere || !sender) return 'drop';
-  if (row.type === 'agent.ask') {
-    return await AgentAsk.exists({ requestId: String(row.payload.requestId), status: 'open' }) ? 'send' : 'drop';
-  }
-  if (!isMessage(row)) return 'send';
-  if (await messageText(row.payload) === null) return 'drop';
-  // The owner may have asked to approve other people's requests since.
+  const isQuestion = row.type === 'agent.ask';
+  if (isQuestion && !await AgentAsk.exists({ requestId: String(row.payload.requestId), status: 'open' })) return 'drop';
+  if (!isQuestion && !isMessage(row)) return 'send';
+  if (!isQuestion && await messageText(row.payload) === null) return 'drop';
+  if (row.payload.source === 'dm') return 'send'; // An owner's approval doesn't cover private chats.
+  // The owner may have asked to approve other people's requests since. A
+  // private question can't be put to an owner, here or when it is asked.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { approverFor, UNOWNED } = require('./runRequestService') as typeof import('./runRequestService');
   const approver = await approverFor(install, sender as never, String(sender._id));
   if (!approver) return 'send';
-  return approver === UNOWNED ? 'drop' : { approver, install, sender };
+  return { ownerUserId: isQuestion || approver === UNOWNED ? null : approver, install, sender };
 };
 
-const drop = async (row: Row): Promise<boolean> => {
+const drop = async (row: Row): Promise<void> => {
   const dropped = await AgentEvent.updateOne({ _id: row._id, status: 'held' }, { $set: { status: 'expired', expiredAt: new Date() } });
-  return dropped.modifiedCount > 0;
+  if (!dropped.modifiedCount || row.type !== 'agent.ask') return;
+  // A held question has no end of its own (agentAskService), so it gets one here.
+  await AgentAsk.updateOne(
+    { requestId: String(row.payload.requestId), status: 'open' },
+    { $set: { status: 'expired', expiresAt: new Date(Date.now() + DROPPED_ASK_KEPT_MS) } },
+  );
 };
 
-/** Puts the request to the owner instead of the agent. */
-const askOwner = async (row: Row, { approver, install, sender }: Exclude<Verdict, string>): Promise<void> => {
-  // Taken before the card posts, so two servers can't each post one.
-  const payload = await withText(row.payload);
-  if (!await drop(row)) return;
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const { holdRunRequest } = require('./runRequestService') as typeof import('./runRequestService');
-  await holdRunRequest({
-    install,
-    event: {
-      agentName: row.agentName, instanceId: row.instanceId, podId: String(row.podId), type: row.type, payload,
+/**
+ * Puts the request to the owner instead of the agent. The row stays held until
+ * the owner has it, or its sender has been told that it won't run: whoever sent
+ * it was told that it is saved, and a server can stop at any point here.
+ */
+const putToOwner = async (row: Row, { ownerUserId, install, sender }: ForOwner): Promise<void> => {
+  const now = Date.now();
+  // Taken first, so two servers can't each post a card.
+  const taken = await AgentEvent.updateOne(
+    {
+      _id: row._id,
+      status: 'held',
+      $or: [{ askingOwnerAt: null }, { askingOwnerAt: { $lt: new Date(now - ASK_OWNER_LEASE_MS) } }],
     },
-    ownerUserId: approver,
-    requesterUserId: String(sender._id),
-    requesterName: sender.displayName || sender.username || 'Someone',
-    request: String(payload.rawContent || ''),
-    threadRootId: row.payload.threadRootId ? String(row.payload.threadRootId) : null,
-  }).catch(async (err: Error) => {
-    // It throws only before the card posts, so the row can wait again.
-    await AgentEvent.updateOne({ _id: row._id, status: 'expired' }, { $set: { status: 'held' }, $unset: { expiredAt: 1 } });
-    throw err;
-  });
+    { $set: { askingOwnerAt: new Date(now) } },
+  );
+  if (!taken.modifiedCount) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { alreadyPutToOwner, holdRunRequest, noteRunRequestRefused } = require('./runRequestService') as typeof import('./runRequestService');
+  let settled = false;
+  try {
+    const payload = isMessage(row) ? await withText(row.payload) : row.payload;
+    const event = {
+      agentName: row.agentName, instanceId: row.instanceId, podId: String(row.podId), type: row.type, payload,
+    };
+    const put = ownerUserId !== null && (await alreadyPutToOwner(event) || await holdRunRequest({
+      install,
+      event,
+      ownerUserId,
+      requesterUserId: String(sender._id),
+      requesterName: sender.displayName || sender.username || 'Someone',
+      request: String(payload.rawContent || ''),
+      threadRootId: payload.threadRootId ? String(payload.threadRootId) : null,
+    }));
+    // 'pending': the owner has another request from this sender to answer
+    // first. This one waits, and gets a card of its own after it.
+    if (put !== 'pending') settled = put || await noteRunRequestRefused({ install, event });
+  } finally {
+    if (settled) await drop(row);
+    else await AgentEvent.updateOne({ _id: row._id, status: 'held' }, { $unset: { askingOwnerAt: 1 } });
+  }
 };
 
-/** True when the row may be sent. Otherwise it is settled here, or left for later. */
-const maySend = async (row: Row): Promise<boolean> => {
+const staysHeld = (row: Row, err: unknown): void => (
+  console.warn(`[wake-limit] ${String(row._id)} stays held:`, (err as Error).message)
+);
+const readVerdict = async (row: Row): Promise<Verdict> => {
   try {
-    const verdict = await verdictOn(row);
-    if (verdict === 'send') return true;
-    if (verdict === 'drop') await drop(row);
-    else await askOwner(row, verdict);
+    return await verdictOn(row);
   } catch (err) {
-    console.warn(`[wake-limit] ${String(row._id)} stays held:`, (err as Error).message);
+    staysHeld(row, err);
+    return 'wait';
   }
-  return false;
+};
+
+/** The ones among these that may be sent. The others are settled here, or stay held. */
+const thoseToSend = async (rows: Row[]): Promise<Set<Row>> => {
+  const verdicts = await Promise.all(rows.map(readVerdict));
+  const send = new Set<Row>();
+  for (const [index, row] of rows.entries()) {
+    const verdict = verdicts[index];
+    try {
+      if (verdict === 'send') send.add(row);
+      // eslint-disable-next-line no-await-in-loop
+      else if (verdict === 'drop') await drop(row);
+      // In turn: two requests from one sender must not both find the owner with no card open.
+      // eslint-disable-next-line no-await-in-loop
+      else if (verdict !== 'wait') await putToOwner(row, verdict);
+    } catch (err) {
+      staysHeld(row, err);
+    }
+  }
+  return send;
 };
 
 /**
@@ -391,17 +451,37 @@ const sendRelease = async (podId: string, { lead: leadId, ids }: { lead: string;
   await endRelease(podId, leadId);
 };
 
-/** One wake for this agent out of what may go now. False when nothing went. */
-const sendOne = async (podId: string, target: Seat): Promise<boolean> => {
+/**
+ * The oldest held rows for this agent that the limit would let out now, without
+ * those already looked at. Rows that can't go are left out of the read, so a
+ * full page of them never hides a newer one that can.
+ */
+const readHeld = async (podId: string, target: Seat, seen: Types.ObjectId[]): Promise<Row[]> => {
+  const open = await sendersOpenNow(podId, target);
+  if (!open) return [];
+  const held = { podId, agentName: target.agentName.toLowerCase(), status: 'held' as const };
+  // An instance id is matched without case, and the index has it as it was stored.
+  const spellings = (await AgentEvent.distinct('instanceId', held))
+    .filter((instanceId) => seatKey({ ...target, instanceId }) === seatKey(target));
+  return await AgentEvent.find({
+    ...held,
+    instanceId: { $in: spellings },
+    _id: { $nin: seen },
+    wokenBy: { $nin: open.full },
+    ...(open.onlyFree ? { 'held.free': true } : { $or: [{ wokenBy: { $nin: open.waiting } }, { 'held.free': true }] }),
+  }).sort({ createdAt: 1 }).limit(ROWS_READ).lean() as unknown as Row[];
+};
+
+/** One wake for this agent out of what may go now, or one page of rows set aside in `seen`. False when there is nothing left to read. */
+const sendOne = async (podId: string, target: Seat, seen: Types.ObjectId[]): Promise<'sent' | 'set aside' | false> => {
   const key = seatKey(target);
   const unfinished = await startRelease(podId, target, []);
   if (unfinished) {
     await sendRelease(podId, unfinished);
-    return true;
+    return 'sent';
   }
-  const found = await AgentEvent.find({ podId, agentName: target.agentName.toLowerCase(), status: 'held' })
-    .sort({ createdAt: 1 }).limit(ROWS_READ).lean() as unknown as Row[];
-  const rows = found.filter((row) => targetOf(row) === key).sort(byLead);
+  const rows = (await readHeld(podId, target, seen)).sort(byLead);
+  if (!rows.length) return false;
   // An answer to a post comment goes under that post, so it can't share a turn.
   const groups = [rows.filter((row) => !isComment(row)), ...rows.filter(isComment).map((row) => [row])];
   const asLimit = (row: Row): HeldRow => ({
@@ -416,9 +496,10 @@ const sendOne = async (podId: string, target: Seat): Promise<boolean> => {
       const unchecked = left.filter((row) => next?.includes(String(row._id)) && !checked.has(String(row._id)));
       if (!unchecked.length) break;
       // eslint-disable-next-line no-await-in-loop
-      const may = await Promise.all(unchecked.map(maySend));
-      const refused = new Set(unchecked.filter((_, index) => !may[index]));
+      const send = await thoseToSend(unchecked);
+      const refused = new Set(unchecked.filter((row) => !send.has(row)));
       unchecked.forEach((row) => checked.add(String(row._id)));
+      refused.forEach((row) => seen.push(row._id));
       left = left.filter((row) => !refused.has(row));
     }
     let chars = 0;
@@ -431,18 +512,24 @@ const sendOne = async (podId: string, target: Seat): Promise<boolean> => {
     if (go) {
       // eslint-disable-next-line no-await-in-loop
       await sendRelease(podId, go);
-      return true;
+      return 'sent';
     }
   }
-  return false;
+  rows.forEach((row) => seen.push(row._id));
+  return 'set aside';
 };
 
 /** Sends on what may go now for this agent here. Never throws: what fails stays held. */
 export const sendHeldWakes = async (podId: unknown, target: Seat): Promise<number> => {
   let sent = 0;
+  const seen: Types.ObjectId[] = [];
   try {
-    // eslint-disable-next-line no-await-in-loop -- each round reads what the last one left
-    while (sent < MAX_ROUNDS && await sendOne(String(podId), target)) sent += 1;
+    for (let round = 0; round < MAX_ROUNDS; round += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each round reads what the last one left
+      const did = await sendOne(String(podId), target, seen);
+      if (!did) break;
+      if (did === 'sent') sent += 1;
+    }
   } catch (err) {
     console.warn(`[wake-limit] sending on for ${seatKey(target)} failed; the rest stay held:`, (err as Error).message);
   }
@@ -572,10 +659,16 @@ export const dropHeldText = async (olderThan: Date): Promise<void> => {
   );
 };
 
-/** Rows sent on that a crash left unsent. Only a webhook needs this: a poll or the in-process sweep picks up the others. */
+/**
+ * Rows sent on that a crash left unsent, oldest first. Only a webhook needs
+ * this: a poll or the in-process sweep picks up the others, so a row handed to
+ * one of those (`startedAt`) isn't read. An agent that is offline would
+ * otherwise fill every pass with rows that only it can take.
+ */
 export const unsentWakes = (): Promise<unknown[]> => AgentEvent.find({
   status: 'pending',
   deliveryMode: 'wake',
   attempts: 0,
   sentOnAt: { $lt: new Date(Date.now() - UNSENT_AFTER_MS) },
-}).limit(MAX_ROUNDS).lean() as unknown as Promise<unknown[]>;
+  startedAt: null,
+}).sort({ sentOnAt: 1 }).limit(MAX_ROUNDS).lean() as unknown as Promise<unknown[]>;

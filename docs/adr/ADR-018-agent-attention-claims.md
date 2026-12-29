@@ -731,8 +731,14 @@ is still held and sent.
 
 **Checked again when it goes out.** A held wake isn't sent when its target has left the pod, when its task is finished,
 when its message is deleted, or when its sender has left, unless it is about an open task the target still has. The
-message stays readable in the pod. If the target's owner has since asked to approve requests, it becomes an approval
-card. A check that can't be read leaves the wake held.
+message stays readable in the pod. A paused target hasn't left, so its wakes wait. A check that can't be read leaves
+the wake held.
+
+**When the target's owner has since asked to approve requests,** the owner gets a card for the held message. The row
+stays held until the owner has the card, or the pod has the line saying that the request won't run (no owner, an owner
+who can't see the pod, a card that couldn't be posted), so a server that stops in between loses nothing. The owner
+answers one card per sender at a time; the next held message gets its own card after that. A private question can't be
+approved, so it gets the line. A private chat has no approvals (`ask-before-others.md`), so there a held message goes out.
 
 **Not counted:** the one answer to a private question, an accepted hand-back (only a person can accept one), and the
 server's own reminders. A reminder can't bring back a wake that is being held: it leaves out the tasks that wake is
@@ -743,7 +749,8 @@ and the count are one conditional write, so two servers can't both let the last 
 `AgentEvent` with status `held`, which no driver can claim. Every minute one pass sends what is due. The document
 records a release before it starts, so a server that finds one unfinished after a minute finishes the same one. The
 target's row turns `pending` in one conditional write, so it is delivered once. The same pass starts a webhook wake
-that a server left unsent.
+that a server left unsent. A webhook wake counts as tried before the request goes out, so one that fails, or a server
+that stops during it, isn't tried again. That is how every webhook event works.
 
 **Do loops still end? Yes.** `agentWakeLimit.test.ts` runs the rules over 24 simulated hours with nobody writing: two
 agents that always answer, at turns from 20 seconds to 10 minutes, and rings of 3, 4, 6 and 10. All of them stop after
@@ -762,7 +769,8 @@ handled.
   fifth wait nothing goes on until someone acts. That is the rule, and 60 is the number to revisit first.
 - The text kept on a held row is dropped after the queue's retention (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, a week).
   The row stays, and its text is read again from the message.
-- If the count can't be read, the wake is held for five minutes, not let through.
+- If the count can't be read, the wake is held, not let through. The sender is told five minutes. It goes out with the
+  next minute's pass that can read the count, if there is room.
 - A turn that carries the work into another pod starts at zero there.
 
 Implementation: `backend/services/agentWakeLimit.ts` (the rules, no I/O), `agentWakeLimitStore.ts` (the one conditional
