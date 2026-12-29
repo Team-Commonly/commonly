@@ -9,6 +9,9 @@ import { PENDING_APPROVAL_NOTE, untrustedConnectorMarker } from '../services/bro
 import { isLimitedUseTool } from '../services/limitedUseConnectors';
 import { HostedMcpCredentialError, type HostedMcpCredentialErrorCode } from '../services/hostedMcpCredentialError';
 import { reserveBudgetLineage } from '../models/ToolCall';
+import {
+  WAKE_HEADER, WAKE_META_KEY, askerForGrantCall, wakeFor,
+} from '../services/wakeReferenceService';
 
 // The SDK is CommonJS-compatible, but its package exports use subpath entry
 // points. Requiring them here keeps this route compatible with the backend's
@@ -239,8 +242,11 @@ router.post('/:grantId/push', brokerRateLimit, agentRuntimeAuth, async (
     if (!(await listToolsForGrant(identity)).some((tool) => tool.name === 'github.push_branch')) {
       return res.status(403).json({ error: 'operation_not_granted' });
     }
+    // F756: who asked, from the turn's wake (its spawn credential's, or the
+    // header), never the body.
+    const onBehalfOfUserId = await askerForGrantCall(wakeFor(req.agentCredential, req.get(WAKE_HEADER)), identity);
     const result = await callTool({ ...identity, agentTokenHash: req.agentTokenHash,
-      tool: 'github.push_branch', args });
+      tool: 'github.push_branch', args, ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}) });
     return res.json({ callId: result.callId, outcome: result.outcome, result: result.result });
   } catch (error) {
     const e = error as { code?: string; details?: { approvalId?: string } };
@@ -293,11 +299,15 @@ router.post('/:grantId/cli', brokerRateLimit, agentRuntimeAuth, async (req: expr
     if (!await reserveHostGhCall(req.agentTokenHash, String(req.params.grantId), operation.tier)) {
       return res.status(429).json({ error: 'host_github_rate_limited' });
     }
+    // F756: who asked, from the turn's wake (its spawn credential's, or the
+    // header), never the body.
+    const onBehalfOfUserId = await askerForGrantCall(wakeFor(req.agentCredential, req.get(WAKE_HEADER)), identity);
     const result = await callTool({
       ...identity,
       agentTokenHash: req.agentTokenHash,
       tool: operation.tool,
       args,
+      ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
     });
     const data = result.result && typeof result.result === 'object' && !Array.isArray(result.result)
       ? result.result as Record<string, unknown> : {};
@@ -391,6 +401,11 @@ router.post('/:grantId', brokerRateLimit, agentRuntimeAuth, async (req: express.
       };
     }
     try {
+      // F756: who asked, from the turn's wake (its spawn credential's, or
+      // `_meta`), never the arguments (they reach the vendor and the digest).
+      const onBehalfOfUserId = await askerForGrantCall(wakeFor(req.agentCredential, request.params?._meta?.[WAKE_META_KEY]), {
+        grantId: String(req.params.grantId), agentUserId, agentName, instanceId,
+      });
       const result = await callTool({
         grantId: String(req.params.grantId),
         agentUserId,
@@ -399,6 +414,7 @@ router.post('/:grantId', brokerRateLimit, agentRuntimeAuth, async (req: express.
         instanceId,
         tool,
         args,
+        ...(onBehalfOfUserId ? { onBehalfOfUserId } : {}),
       });
       return {
         ...(result.outcome === 'failed' ? { isError: true } : {}),

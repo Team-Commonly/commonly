@@ -14,8 +14,11 @@
  * person started (a heartbeat, a schedule, another agent) records no one, and
  * the owner is never filled in as that person: the owner can be the person
  * who asked, and then both name them. An external runtime (CAP, MCP, webhook,
- * BYO) carries no server-known trigger on its post, so it records the owner
- * only; deriving its asker from the event that woke it is a later step.
+ * BYO) names the event that woke its turn with a wake reference
+ * (wakeReferenceService, F756); the route verifies it against the delivery
+ * still outstanding and hands over that event's message as `wakeMessageId`,
+ * which this rule reads like a native run's. A post without one, or with one
+ * that doesn't verify, records the owner only.
  *
  * A kernel line speaks for Commonly, so it records nothing. The two lookups
  * fail independently and never throw: a failure records nothing for that
@@ -27,6 +30,8 @@ import { resolveAgentOwners, displayOwnerId } from './agentOwnerService';
 const User = require('../models/User');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const PGMessage = require('../models/pg/Message');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const Pod = require('../models/Pod');
 
 export interface ResolvedMessageActor {
   ownerUserId?: string;
@@ -53,8 +58,9 @@ const ownerOf = async (input: {
 
 /**
  * The person who wrote the message this run claimed, when a person did, in this
- * pod. A bot author, a message in another pod, the agent's own message, or a
- * failed lookup is no one. The native runtime reads the same rule, in a read
+ * pod, and still is a member of it. A bot author, a message in another pod, the
+ * agent's own message, someone who has left the pod, or a failed lookup is no
+ * one. The native runtime reads the same rule, in a read
  * of its own, for the person its broker calls act for (F658). So a post and a
  * tool call made in one run name the same person unless one of the two reads
  * fails, which records no one on that side.
@@ -68,7 +74,10 @@ export const personWhoAsked = async (podId: string, agentId: string, messageId: 
     const source = await PGMessage.findAuthor(pgId) as { userId: string; podId: string } | null;
     if (!source || source.podId !== podId || source.userId === agentId) return null;
     const author = await User.findById(source.userId).select('_id isBot').lean() as { isBot?: boolean } | null;
-    return author && !author.isBot ? source.userId : null;
+    if (!author || author.isBot) return null;
+    // F756: an external runtime's wake can be read well after the message was
+    // written, so the person is named only while they're still in the pod.
+    return await Pod.exists({ _id: podId, members: source.userId }) ? source.userId : null;
   } catch (error) {
     console.warn('[message-actor] asker lookup failed; recording none:', (error as Error).message);
     return null;
@@ -83,6 +92,13 @@ export const resolveMessageActor = async (input: {
   instanceId?: string;
   /** The message a native run claimed and is answering. Server-set only. */
   answeringMessageId?: unknown;
+  /**
+   * F756: the message that woke an external runtime's turn, from a wake
+   * reference the route verified (wakeReferenceService.wakeMessageId).
+   * Server-set only. It names the person and nothing else: unlike
+   * `answeringMessageId`, it doesn't feed the answer rule.
+   */
+  wakeMessageId?: unknown;
   /** Accepted and ignored: a reply edge never names the person acted for. */
   replyToMessageId?: unknown;
   authorKind?: 'kernel' | null;
@@ -92,7 +108,7 @@ export const resolveMessageActor = async (input: {
   const agentId = String(input.agentUser?._id || '');
   const [owner, asker] = await Promise.all([
     ownerOf({ podId, agentUser: input.agentUser, agentName: input.agentName, instanceId: input.instanceId }),
-    personWhoAsked(podId, agentId, input.answeringMessageId),
+    personWhoAsked(podId, agentId, input.answeringMessageId || input.wakeMessageId),
   ]);
   const actor: ResolvedMessageActor = {
     ...(owner ? { ownerUserId: owner } : {}),

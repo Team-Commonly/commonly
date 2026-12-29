@@ -119,6 +119,21 @@ describe('revoking a runtime token kills it in every store', () => {
     expect(spawnOnly.body).toEqual([]);
   });
 
+  test('the owner\'s full list shows a spawn child without its turn binding', async () => {
+    const agentUser = await AgentIdentityService.getOrCreateAgentUser(AGENT, { instanceId: 'default' });
+    await AgentCredential.create({
+      tokenHash: 'spawn-bound-key', kind: 'runtime', ownerUserId: mockOwner.id, agentUserId: agentUser._id,
+      label: 'spawn:turn-1', scopes: ['spawn'], expiresAt: new Date(Date.now() + 60_000),
+      turnWake: '507f1f77bcf86cd799439033:delivery-nonce', turnEventIds: ['507f1f77bcf86cd799439033'],
+    });
+    const response = await request(app).get('/api/credentials');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual([expect.objectContaining({ label: 'spawn:turn-1' })]);
+    expect(response.body[0]).not.toHaveProperty('turnWake');
+    expect(response.body[0]).not.toHaveProperty('turnEventIds');
+    expect(response.body[0]).not.toHaveProperty('tokenHash');
+  });
+
   test('reaper removes old spawn children only, including revoked children', async () => {
     const now = new Date('2026-10-24T08:00:00Z');
     const cutoff = new Date(now.getTime() - SPAWN_CREDENTIAL_RETENTION_MS);

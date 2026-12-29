@@ -5,6 +5,7 @@ import { PodClosedError, refuseIfPodClosed } from '../services/podWriteFence';
 import { validateAgentCardPayload } from '../services/uiCardValidation';
 import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
+import { WAKE_HEADER, wakeFor, wakeMessageId } from '../services/wakeReferenceService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { noteRequestNotTaken } from '../services/requestNotTakenService';
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
@@ -3203,12 +3204,20 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
     } = req.body || {};
     const messageType = hostFallback ? 'text' : req.body?.messageType;
     const payload = hostFallback ? undefined : cardPayload;
+    // F756: the event that woke this turn, if the runtime names it (or its
+    // spawn credential holds it). Verified against its outstanding delivery
+    // here; it only names the person the post acts for, and a reference that
+    // doesn't verify still posts (owner only).
+    const wokenBy = await wakeMessageId(wakeFor(req.agentCredential, req.get(WAKE_HEADER)), {
+      agentName: installation.agentName, instanceId: installation.instanceId || 'default', podId,
+    });
     const result = await AgentMessageService.postMessage({
       agentName: installation.agentName,
       instanceId: installation.instanceId || 'default',
       displayName: installation.displayName,
       podId,
       content,
+      ...(wokenBy ? { wakeMessageId: wokenBy } : {}),
       metadata,
       messageType,
       // Optional and warn-only. Problems come back as `warnings` on the

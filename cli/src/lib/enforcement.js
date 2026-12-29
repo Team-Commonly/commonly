@@ -774,8 +774,13 @@ export const deliverChatReply = async ({
   // overflow rungs below start their own thread, so a caller with a long reply
   // doesn't set this.
   threadRootId = null,
+  // `<eventId>:<deliveryId>` of the event this reply answers (wakeOf). Every
+  // message of the reply sends it, so the server can name the person whose
+  // message woke the turn while that delivery is still unacked.
+  wake = null,
 }) => {
   const messagesPath = `/api/agents/runtime/pods/${podId}/messages`;
+  const wakeOptions = wake ? [{ headers: { 'X-Commonly-Wake': wake } }] : [];
   const chunks = splitForChat(text, { limit });
   // The runtime route uses HTTP 200 for a policy refusal: it is a completed
   // request, but no message was created. Keep that distinction at the client
@@ -811,9 +816,9 @@ export const deliverChatReply = async ({
     return response;
   };
   const postGuarded = async (body) => {
-    if (freshnessOverride) return client.post(messagesPath, { ...body, continueAnyway: true });
+    if (freshnessOverride) return client.post(messagesPath, { ...body, continueAnyway: true }, ...wakeOptions);
     try {
-      return await client.post(messagesPath, body);
+      return await client.post(messagesPath, body, ...wakeOptions);
     } catch (error) {
       if (!isUnseenMessagesHold(error)) throw error;
       freshnessOverride = true;
@@ -828,7 +833,7 @@ export const deliverChatReply = async ({
         // The re-read is bookkeeping, not permission: the override delivers.
         log(`pod re-read before the continueAnyway post failed (${readError.message}) — posting anyway`);
       }
-      return client.post(messagesPath, { ...body, continueAnyway: true });
+      return client.post(messagesPath, { ...body, continueAnyway: true }, ...wakeOptions);
     }
   };
   const refused = (response, messages, attemptedMessages) => ({

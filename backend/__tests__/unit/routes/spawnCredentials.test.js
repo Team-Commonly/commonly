@@ -98,6 +98,18 @@ describe('POST /api/agents/runtime/spawn-credentials', () => {
     expect(JSON.stringify(row)).not.toContain(res.body.token);
   });
 
+  // The turn's wake reaches the child through this route, so the turn's own
+  // calls name who woke it with no header. Without the route passing `wake`
+  // on, the child has none.
+  test('the turn\'s wake is kept on the child, exactly as sent', async () => {
+    const wake = '507f1f77bcf86cd799439033:delivery-nonce';
+    const res = await request(app).post('/api/agents/runtime/spawn-credentials').send({ spawnId: 'spawn-w', wake });
+    expect(res.status).toBe(201);
+    expect(AgentCredential.create.mock.calls[0][0].turnWake).toBe(wake);
+    // The wake goes no further than the row: the answer doesn't echo it.
+    expect(JSON.stringify(res.body)).not.toContain('delivery-nonce');
+  });
+
   test('a request above the published cap gets the cap instead of what it asked for', async () => {
     // TASK-102 (Vera 71068): the cap used to be discoverable only by reading the
     // source, so a caller asking for 3600 built a renewal cadence on a value the

@@ -148,12 +148,17 @@ export interface BrokerCallInput {
   runId?: string;
   runPodId?: string;
   /**
-   * F658: the person the agent is acting for. Set only by the native runtime's
-   * in-process dispatch, from the author of the message its run claimed
-   * (`messageActorService.personWhoAsked`); never a request-body field, and no
-   * route passes one. It decides nothing here: the grant and the connection
-   * owner still decide the call. It is recorded on the trail row, on the
-   * parked envelope and on the record's agent actor (`actor.onBehalfOf`).
+   * F658: the person the agent is acting for, by the rule a post uses
+   * (`messageActorService.personWhoAsked`). Set by the native runtime's
+   * in-process dispatch, from the message its run claimed; and by the seat
+   * broker routes (`/:grantId`, `/push`, `/cli`) only from a wake reference
+   * (the turn's spawn credential's, else one presented in a header or
+   * `_meta`) they verified against the caller's outstanding delivery, in the
+   * grant's pod (`wakeReferenceService.askerForGrantCall`, F756). Never a body or
+   * argument field. It decides nothing here: the grant and the connection
+   * owner still decide the call, and a seat's route never swaps its grant for
+   * the asker's. It is recorded on the trail row, on the parked envelope and
+   * on the record's agent actor (`actor.onBehalfOf`).
    */
   onBehalfOfUserId?: string;
 }
