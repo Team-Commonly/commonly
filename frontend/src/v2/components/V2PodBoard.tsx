@@ -478,6 +478,16 @@ const V2PodBoard: React.FC = () => {
     if (!only) return null;
     return only.isYou ? t('board.agent.editOrAsk', { agent: only.agent }) : ownerOnlyLine(only);
   };
+  // Opens the task in the pod as the owner's own request to their agent.
+  const askForTask = async (task: BoardTask) => {
+    setDetailError(null);
+    try {
+      const ask = await api.post<{ id: string }>('/api/owner-asks/task', { podId, taskId: task.taskId });
+      navigate(`/v2/pods/${podId}?ask=${encodeURIComponent(ask.id)}`);
+    } catch {
+      setDetailError(t('podChat.ownerAsk.failed'));
+    }
+  };
   // What a change to this task's words means, said before it is saved.
   const editNotices = (task: BoardTask): string[] => {
     const lease = leaseFor(task);
@@ -1491,6 +1501,11 @@ const V2PodBoard: React.FC = () => {
               </dl>
               {detailError && !editing && <p className="v2-modal__error" role="alert">{detailError}</p>}
               {!editing && refusedLine(drawerTask) && <p className="v2-board__agent-line">{refusedLine(drawerTask)}</p>}
+              {!editing && refusedLine(drawerTask) && ownerOnlyFor(drawerTask)?.isYou && (
+                <button type="button" className="v2-board__key v2-board__key--soft v2-board__key--sm v2-board__ask" onClick={() => { void askForTask(drawerTask); }}>
+                  {t('podChat.ownerAsk.button')}
+                </button>
+              )}
               {drawerTask.notes && !editing && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
               {drawerUpdateTotal > 0 && (
                 <>

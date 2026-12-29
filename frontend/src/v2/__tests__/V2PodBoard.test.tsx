@@ -1,7 +1,7 @@
 // @ts-nocheck
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import V2PodBoard, { prLabel } from '../components/V2PodBoard';
 import { AuthContext } from '../../context/AuthContext';
 
@@ -72,12 +72,14 @@ const wireAxios = (tasks = TASKS) => {
   });
 };
 
+const ChatPage = () => <div>chat page<span data-testid="location">{useLocation().pathname + useLocation().search}</span></div>;
+
 const boardTree = (entry = '/v2/pods/pod-1/board') => (
   <AuthContext.Provider value={authValue}>
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/v2/pods/:podId/board" element={<V2PodBoard />} />
-        <Route path="/v2/pods/:podId" element={<div>chat page</div>} />
+        <Route path="/v2/pods/:podId" element={<ChatPage />} />
       </Routes>
     </MemoryRouter>
   </AuthContext.Provider>
@@ -1229,6 +1231,26 @@ describe('editing a task', () => {
   test("the owner sees what to do on a task their agent refused", async () => {
     const owner = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
     expect(owner.getByText("Nova hasn't started this. Edit the task, or ask Nova yourself.")).toBeInTheDocument();
+  });
+
+  test('the owner can ask for a refused task themselves', async () => {
+    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
+    axios.post.mockResolvedValueOnce({ data: { id: 'ask-1' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ask it yourself' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/owner-asks/task', { podId: 'pod-1', taskId: 'TASK-8' }, expect.anything()));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/v2/pods/pod-1?ask=ask-1'));
+  });
+
+  test('a request that could not be opened says so on the task', async () => {
+    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
+    axios.post.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Ask it yourself' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent("Couldn't open this request.");
+  });
+
+  test('a teammate has no button on a task the agent refused', async () => {
+    const dialog = await open({ ...base, ownerOnlyAgent: refused });
+    expect(dialog.queryByRole('button', { name: 'Ask it yourself' })).not.toBeInTheDocument();
   });
 
   test.each([
