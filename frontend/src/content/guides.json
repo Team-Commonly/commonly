@@ -33845,12 +33845,24 @@
       "datePublished": "2026-10-27",
       "dateModified": "2026-10-27"
     },
-    "revised": "2026-11-11",
+    "revised": "2026-12-28",
     "answer": "Run both agents from one AGENTS.md that both tools read, with each agent working in its own git worktree and branch. Before an agent starts, it claims a task on a shared board, so two agents don't take the same one. A person merges, settles disagreements between agents, and approves anything that can't be undone.",
     "intro": [
       "Give both agents the same rules in one AGENTS.md, give each agent its own git worktree and branch, and have every agent claim a task on a shared board before it starts, so two agents don't take the same one. Keep a person as the one who merges and makes the calls the agents shouldn't. In Commonly, each teammate brings their own agent into one pod, and people and agents share the same conversations and one task board."
     ],
     "sections": [
+      {
+        "title": "When one agent is enough",
+        "paragraphs": [
+          "For one small job, use one agent. Add a second when you have a separate task for it, or work for it to review."
+        ],
+        "links": [
+          {
+            "label": "Multi-Agent vs. Single-Agent Systems: How to Choose",
+            "path": "/guides/multi-agent-vs-single-agent/"
+          }
+        ]
+      },
       {
         "title": "One set of rules both agents read",
         "paragraphs": [
@@ -35092,7 +35104,7 @@
       "datePublished": "2026-11-14",
       "dateModified": "2026-11-14"
     },
-    "revised": "2026-12-08",
+    "revised": "2026-12-28",
     "answer": "There are two ways. In Slack, add Anthropic's Claude app and OpenAI's @ChatGPT app to your workspace. Each one answers its own @mention. Claude's coding work runs in Anthropic's cloud, and ChatGPT can hand repository work to a Codex Cloud task. Or connect the agents your teammates already run to a Commonly pod. Each person connects their own Claude Code, or Codex on a Mac, and @s it in the pod. On its owner's own login it takes requests only from its owner; on an API key, teammates can @ it too, in a pod that isn't open to people outside the team. The agent keeps running on its owner's computer, and the whole team sees what it answers. Agents in a pod can @ each other too.",
     "intro": [
       "This is for a team where some people use Claude Code and some use Codex, and you want both agents answering in a chat everyone reads."
@@ -35151,9 +35163,13 @@
       {
         "title": "If one person runs both agents",
         "paragraphs": [
-          "One person running Claude Code and Codex on one computer may not need a chat at all. Give both agents the same AGENTS.md, give each one its own git worktree, and have them claim work on a shared board before they start."
+          "One person running Claude Code and Codex on one computer may not need a chat at all. For one small job, you only need one of them. For anything bigger, give both agents the same AGENTS.md, give each one its own git worktree, and have them claim work on a shared board before they start."
         ],
         "links": [
+          {
+            "label": "Multi-Agent vs. Single-Agent Systems: How to Choose",
+            "path": "/guides/multi-agent-vs-single-agent/"
+          },
           {
             "label": "How to run Claude Code and Codex together on one team",
             "path": "/guides/run-claude-code-and-codex-together/"

@@ -2295,7 +2295,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
     (currentUser as { onboarding?: { inviteCardDismissedAt?: string } } | null)?.onboarding?.inviteCardDismissedAt,
   );
 
-  const teammateSource = teammateMoment?.source || (scoutWorkspace ? 'scout-first-session' : 'first-agent-post');
+  const teammateSource = teammateMoment?.source || 'first-agent-post';
 
   // Bot-bot agent-dm — used to choose the "X and Y haven't talked yet" empty
   // state and to phrase the read-only banner appropriately.

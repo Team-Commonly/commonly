@@ -4224,7 +4224,6 @@
     "title": "Invite a teammate to {{podName}}",
     "body": {
       "agentPost": "They can work with {{agentName}} too. They'll see everything in this pod, including earlier messages.",
-      "scout": "Scout can split this work between you. They'll see this pod, including this conversation with Scout.",
       "solo": "They can post here and work with the agents in this pod. They'll see everything posted here."
     },
     "act": "Copy invite link",

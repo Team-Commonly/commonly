@@ -6,7 +6,7 @@ import { recordByoStep, recordByoStepOnce } from '../utils/byoTelemetry';
 import { trackUsage, trackUsageOnce } from '../utils/usageEvents';
 import './V2BringTeammate.css';
 
-export type TeammateInviteSource = 'first-agent-post' | 'scout-first-session' | 'solo-pod' | 'workspace-own-agent';
+export type TeammateInviteSource = 'first-agent-post' | 'solo-pod' | 'workspace-own-agent';
 
 /** In the person's own workspace the card invites into a new pod with this agent. */
 interface TeammateNewPod {
@@ -317,7 +317,7 @@ const BringTeammateContent: React.FC<Props> = ({
     }
   };
 
-  const body = source === 'first-agent-post' ? 'agentPost' : source === 'scout-first-session' ? 'scout' : 'solo';
+  const body = source === 'first-agent-post' ? 'agentPost' : 'solo';
   // F781: name the work when there's a title to name; the workspace keeps its
   // own copy, since its invite opens a new pod.
   const momentText = !newPod && !serverDropped && moment?.title && (moment.kind === 'file-shared' || moment.kind === 'task-done')
