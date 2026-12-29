@@ -37,8 +37,9 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
   deletes the installs in it, so for a listed one the installer ledger is read
   too. It keeps every installer since it began, and can refuse an agent only one
   person installed (see [Limits](#limits)). So can an install that was taken out
-  of a pod and came back: putting it back can write over who installed it there
-  first, so if the ledger names anybody else, the answer is no.
+  of a pod and came back, or that was made again after the first one there was
+  deleted: both can lose who installed it there first, so if the ledger names
+  anybody else, the answer is no.
 - Otherwise an agent with nobody on record is refused: a built-in one, somebody
   else's listing, one whose listing was deleted, and one a second person has
   installed, as far as the records show. Those people share its identity and its
@@ -106,13 +107,9 @@ again finishes the rest.
   an install of it is gone from the database (its pod was deleted, or the
   nightly cleanup removed it), any such person makes the answer 403 and the row
   doesn't show. The same goes once an install of it was taken out of a pod and
-  came back, so deleting it, adding it to the same pod and deleting it again can
-  be refused. They can still remove it from pods they created or installed it in.
-- One case still passes for a listed agent with nobody on record. Somebody else
-  installs it, the nightly cleanup deletes that row, and its publisher then
-  installs it in the same pod. While the other person still has a DM with it,
-  nothing shows that they had installed it. The publisher can then delete the
-  agent and clear memory the other person's install once used.
+  came back, or was made again in a pod whose first install is gone. So deleting
+  it, adding it to the same pod and deleting it again can be refused. They can
+  still remove it from pods they created or installed it in.
 - An install from before the installer ledger began (2026-12-08) isn't in it. If
   that install is gone too, nothing says somebody else had the agent.
 - Settings opens only for an agent that is in a pod. If a delete stops partway

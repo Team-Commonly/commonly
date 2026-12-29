@@ -183,6 +183,20 @@ const isDmRow = (row: KeptInstall): boolean => (
  */
 const cameBack = (row: KeptInstall): boolean => (row.installGeneration || 0) > (row.status === 'uninstalled' ? 1 : 0);
 
+/**
+ * True when the row was made well after the ledger first saw the agent
+ * installed in that pod: an earlier row there is gone, and so is who installed
+ * it. The ledger is written just before the row, so an hour covers a slow or
+ * retried install, and the cleanup deletes a row only after days.
+ */
+const REMADE_AFTER_MS = 60 * 60 * 1000;
+const remade = (row: KeptInstall, firstInstalledAt: Map<string, Date>): boolean => {
+  const first = firstInstalledAt.get(String(row.podId));
+  // The id carries when the row was inserted, on every write path.
+  return Boolean(first)
+    && new mongoose.Types.ObjectId(String(row._id)).getTimestamp().getTime() - first!.getTime() > REMADE_AFTER_MS;
+};
+
 /** The people who put it in a pod themselves: not by a DM with it, nor by a mention that pulled it in. */
 export const installersAmong = (botId: unknown, rows: KeptInstall[]): string[] => (
   [...new Set(rows
@@ -213,11 +227,10 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * people who only messaged or mentioned it too, and doesn't say who installed
  * it where. So somebody else it names is passed over only when they still have
  * a row (a DM or a mention, or they'd be counted above), every pod the ledger
- * lists has one, and no pod's row ever came back from uninstalled, since that
- * can have written over who put it there first. That refuses some agents only
- * one person installed. It can't see installs from before the ledger, nor one
- * whose row was deleted and whose pod the owner then installed it in, while the
- * person who had it there keeps a DM with it.
+ * lists has one, and no pod's row came back from uninstalled or was made again
+ * after an earlier one was deleted, since both can lose who put it there first.
+ * That refuses some agents only one person installed. It can't see installs
+ * from before the ledger.
  *
  * A failed read throws, so an error is never taken for "nobody".
  */
@@ -244,13 +257,15 @@ export const soleOwnerOrThrow = async (
   if (entries.every((entry) => entry.ephemeral === true)) return { ownerId, from: 'unlisted' };
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { installersOf } = require('../repositories/agentInstallerRepository');
-  const ledger = await installersOf(names, instance) as { installers: string[]; pods: string[] } | null;
+  const ledger = await installersOf(names, instance) as {
+    installers: string[]; pods: string[]; firstInstalledAt: Map<string, Date>;
+  } | null;
   const others = (ledger?.installers || []).filter((id) => id !== ownerId && id !== idOf(bot._id));
   if (others.length) {
     const people = new Set(rows.map((row) => idOf(row.installedBy)));
     const pods = new Set(rows.map((row) => String(row.podId)));
     if (others.some((id) => !people.has(id)) || ledger!.pods.some((id) => !pods.has(id))
-      || rows.some((row) => !isDmRow(row) && cameBack(row))) return null;
+      || rows.some((row) => !isDmRow(row) && (cameBack(row) || remade(row, ledger!.firstInstalledAt)))) return null;
   }
   return { ownerId, from: 'listed' };
 };

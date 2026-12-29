@@ -508,8 +508,9 @@ AgentInstallationSchema.statics.installedInPod = async function (
 /**
  * F818: the agent has been installed before and stands nowhere now, running or
  * paused, under any of `agentNames` (identityNames): its owner deleted it, or
- * its last pod removed it or was deleted. All of them mean the same here: only
- * an install brings it back. False for one that was never installed.
+ * its last pod removed it. Both mean the same here: only an install brings it
+ * back. False for one that was never installed, and for one whose rows all went
+ * with their pods, since deleting a pod deletes its install rows.
  */
 AgentInstallationSchema.statics.endedEverywhere = async function (agentNames: string[], instanceId = 'default') {
   const kept = await this.find(

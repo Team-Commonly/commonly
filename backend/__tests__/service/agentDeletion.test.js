@@ -314,6 +314,40 @@ describe('an owner deletes their agent (F818)', () => {
         expect((await look(ana, seat)).status).toBe(403);
       });
 
+      // The nightly cleanup deletes a row that went stale, and the ledger still
+      // says when the agent was first installed in that pod.
+      const installedThere = (seat, pod, daysAgo) => mockDbPg.pool.query(
+        'UPDATE agent_install_pods SET first_installed_at = $1 WHERE agent_name = $2 AND pod_id = $3',
+        [new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000), seat.name, String(pod._id)],
+      );
+
+      test.each([
+        ['an install', { stampInstaller: true }],
+        ['a mention', { config: { autoJoinSource: 'mention-resolution' } }],
+      ])('nor when the first row there was deleted and %s made another', async (_how, extra) => {
+        const {
+          ana, cal, seat, pod, put,
+        } = await calsWasHere();
+        await AgentInstallation.install(seat.name, pod._id, put(cal));
+        await installedThere(seat, pod, 40);
+        await AgentInstallation.deleteOne({ agentName: seat.name, podId: pod._id });
+        await AgentInstallation.upsert(seat.name, pod._id, put(ana, extra));
+        expect((await rowsOf(seat)).filter((row) => String(row.installedBy) === String(cal._id))).toHaveLength(1);
+        expect((await look(ana, seat)).status).toBe(403);
+        expect((await remove(ana, seat, { clearMemory: true })).status).toBe(403);
+        expect(await memoryOf(seat)).toBeTruthy();
+        expect(await liveKeys(seat)).toBe(1);
+      });
+
+      test('but the same row since the first install there is still its owner\'s', async () => {
+        const {
+          ana, seat, pod, put,
+        } = await calsWasHere();
+        await AgentInstallation.install(seat.name, pod._id, put(ana));
+        await installedThere(seat, pod, 0);
+        expect((await look(ana, seat)).status).toBe(200);
+      });
+
       test('but one only taken out never came back, so its owner can delete it, and again', async () => {
         const {
           ana, seat, pod, put,
