@@ -3904,6 +3904,7 @@
       "blockedBy": "This agent is also installed in {{blockers}}. Ask that installer to remove their installation before moving it.",
       "blockedGeneric": "This agent is also installed in another pod. Its installer must remove that installation before it can move.",
       "placementOwnerMissing": "You need to add this agent to a pod you own before moving it.",
+      "placementHeldBefore": "More than one person has used this agent, so nobody owns it. To run your own, add one under a different name.",
       "placementUnknownInstaller": "An older installation has no recorded installer, so this agent cannot be moved yet.",
       "hostedCannotMove": "A hosted agent cannot run on a computer.",
       "targetUnavailable": "That computer is no longer available. Choose another computer.",

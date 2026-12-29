@@ -72,7 +72,7 @@ const buildAgentUsername = (agentType: string, instanceId: string): string => {
  */
 export const AGENT_ADDRESS_DOMAIN = 'agents.commonly.local';
 
-const buildAgentEmail = (agentType: string, instanceId: string): string => {
+export const buildAgentEmail = (agentType: string, instanceId: string): string => {
   const username = buildAgentUsername(agentType, instanceId);
   return `${username || 'agent'}@${AGENT_ADDRESS_DOMAIN}`;
 };
@@ -699,7 +699,6 @@ class AgentIdentityService {
     // the first is written. This is the only write of the owner here on a row
     // that is already there: the metadata saves below never include it, so one that read
     // the row before a handover can't put the last owner back.
-    let ownerJustNamed = false;
     if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
       if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
         throw new AgentUsernameConflictError(username, String(agentUser._id));
@@ -713,7 +712,6 @@ class AgentIdentityService {
       if (String(agentUser?.botMetadata?.ownerUserId) !== String(options.ownerUserId)) {
         throw new AgentIdentityConflictError(username);
       }
-      ownerJustNamed = true;
     }
 
     // Determine if this is an official (default instance) agent
@@ -818,8 +816,10 @@ class AgentIdentityService {
         && existingMeta.displayName.trim().length > 0;
       const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
         ? existingMeta.capabilities : null;
-      // The call that names the owner may also bring what the row lacks.
-      const ownerFillsAGap = ownerJustNamed && Boolean(
+      // The owner's call may also bring what the row lacks, also when an earlier
+      // one named them and then failed.
+      const callerOwnsIt = Boolean(options.ownerUserId) && String(existingMeta.ownerUserId) === String(options.ownerUserId);
+      const ownerFillsAGap = callerOwnsIt && Boolean(
         (!existingMeta.description && options.description) || (!storedCapabilities && options.capabilities?.length),
       );
       // `displayName` is supplied by an AgentInstallation on normal CAP

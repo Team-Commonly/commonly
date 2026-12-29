@@ -2,6 +2,7 @@
 const User = require('../models/User');
 const AgentIdentityService = require('./agentIdentityService');
 const AgentMemory = require('../models/AgentMemory');
+const { hadAnotherPerson } = require('./agentHolder');
 const { keptOwnershipInstallations, ownsIdentityCountingPaused } = require('./runtimeIdentityOwnership');
 const { stampSectionsForWrite, decorateSectionsWithProvenance } = require('./agentMemoryService');
 
@@ -47,7 +48,8 @@ export async function copyInstallHandoffMemory({
   // must all belong to the same person.
   if (!sourceOwnership.owned
     || targetInstalls.some((row: any) => String(row.installedBy) !== String(userId))
-    || (!targetInstalls.length && String(registryOwner) !== String(userId))) {
+    || (!targetInstalls.length && String(registryOwner) !== String(userId))
+    || await hadAnotherPerson(userId, agentName, instanceId)) {
     throw new HandoffRefusal(403, 'Memory handoff requires ownership of the source and target', 'memory_handoff_not_owner');
   }
   const resolvedType = AgentIdentityService.resolveAgentType(agentName);

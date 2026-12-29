@@ -2,7 +2,7 @@
  * Self-serve seats must not bind a built-in agent's identity.
  *
  * Earned 2026-10-14: a connect card named a seat "claude-code", and approving it
- * bound the official Claude Code identity, which every installer shares.
+ * bound the built-in Claude Code identity instead of one of its own.
  */
 const mockGetByName = jest.fn();
 jest.mock('../../../models/AgentRegistry', () => ({
