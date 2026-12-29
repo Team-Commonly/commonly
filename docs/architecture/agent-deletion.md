@@ -30,9 +30,12 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 
 - The person on its record (`botMetadata.ownerUserId`).
 - With nobody on record, the one person who ever installed it in a pod, if they
-  also published its registry entry. That covers an agent attached with the CLI,
-  which publishes the entry and records no owner. Someone who only mentioned it
-  into a pod isn't an installer.
+  also published its registry entry (`soleOwnerOrThrow` in
+  `agentOwnerService.ts`). That covers an agent attached with the CLI, which
+  publishes the entry and records no owner. Someone who only mentioned it into a
+  pod isn't an installer. Anybody can install a listed agent, and deleting a pod
+  deletes the installs in it, so for a listed one the installer ledger is read
+  too. It keeps every installer since it began.
 - Otherwise an agent with nobody on record is refused: a built-in one, somebody
   else's listing, one whose listing was deleted, and one a second person has
   ever installed. Those people share its identity and its memory, so removing it
@@ -59,9 +62,12 @@ Only `clearMemory: true` clears the memory.
 
 1. The agent is held against a handover (`withAgentHeld`, shared with
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
-2. With nobody on record, the person deleting it is recorded as its owner, so
-   trying again finds them. Then its installs end. Each is written only as it was read, so one that somebody
-   installs again meanwhile is read again and not overwritten.
+2. If the agent is unlisted and has nobody on record, the person deleting it is
+   recorded as its owner, so trying again finds them. A listed one stays without
+   an owner: somebody else can attach that name later, and their copy would take
+   the recorded person as its owner. Then its installs end. Each is written only
+   as it was read, so one that somebody installs again meanwhile is read again
+   and not overwritten.
 3. Its keys end, only while no install of it stands. If somebody installed it
    in between, that agent keeps its key and the owner gets a 409
    (`agent_changed`, since some of it has already ended by then).
@@ -85,6 +91,10 @@ again finishes the rest.
 
 ## Limits
 
+- An agent attached with the CLI stays listed after a delete, so somebody else
+  can still install its name, and then gets any memory it kept. Clear the memory
+  to prevent that. If they install it while a delete is running, the delete
+  stops, and trying again answers 403: it is no longer one person's.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.

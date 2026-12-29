@@ -12,12 +12,8 @@
  * they stay readable, and installing it again under the same name brings back
  * the same agent, those DMs, and its memory unless that was cleared.
  *
- * Only its owner can: the person on its record, or with none on record the one
- * person who installed it in a pod (the rule a handover uses). A pod someone
- * pulled it into by mentioning it doesn't make them an installer. An agent
- * somebody else did install in a pod is refused, because it is theirs too. So
- * is one with no owner on record that is built in or somebody else's listing:
- * everyone who installs it shares its identity and memory.
+ * Only its owner can (soleOwnerOrThrow). An agent somebody else installed in a
+ * pod is refused, because it is theirs too.
  *
  * The order, and why. The agent is held against a handover first
  * (withAgentHeld), so an Accept can't land halfway. Its installs end before
@@ -29,6 +25,9 @@
  * what is there now, so deleting again finishes the rest.
  */
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
+import {
+  type KeptInstall, installersAmong, keptInstalls, soleOwnerOrThrow,
+} from './agentOwnerService';
 import { isHostedInstallation } from './hostedRuntimeService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -46,7 +45,7 @@ const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentMemory = require('../models/AgentMemory');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { AgentInstallation, AgentRegistry } = require('../models/AgentRegistry');
+const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -62,17 +61,7 @@ const fail = (status: number, code: string, message: string): never => {
 };
 const ANOTHER_INSTALLER = 'Someone else added this agent to a pod too, so it can\'t be deleted until they remove it.';
 
-type Row = {
-  _id: unknown;
-  agentName: string;
-  instanceId?: string | null;
-  podId: unknown;
-  installedBy?: unknown;
-  status: string;
-  installGeneration?: number;
-  config?: { autoJoinSource?: string; runtime?: unknown };
-  podType: string;
-};
+type Row = KeptInstall;
 type Bot = { _id: unknown; botMetadata?: { ownerUserId?: unknown } };
 type Agent = { name: string; instance: string; bot: Bot };
 
@@ -81,68 +70,23 @@ const unique = (values: unknown[]): string[] => [...new Set(values.map(String))]
 const isDmRow = (row: Row): boolean => DM_TYPES.has(row.podType);
 /** What a person sees as a DM with it: its 1:1 DMs, and its admin channel. */
 const readsAsDm = (row: Row): boolean => isDmRow(row) || row.podType === 'agent-admin';
-/** Its installer only mentioned it, which doesn't make the agent theirs. */
-const joinedByMention = (row: Row): boolean => row.config?.autoJoinSource === 'mention-resolution';
-
-/** Every install the identity has kept, under each of its names, uninstalled ones included. */
-const keptRows = async ({ name, instance }: Agent): Promise<Row[]> => {
-  const rows = await AgentInstallation.find(
-    installationIdentityFilterForNames(AgentIdentityService.identityNames(name), instance),
-  ).collation(IDENTITY_COLLATION)
-    .select('_id agentName instanceId podId installedBy status installGeneration config.autoJoinSource config.runtime')
-    .lean() as Row[];
-  const pods = await Pod.find({ _id: { $in: rows.map((row) => row.podId) } }).select('_id type').lean();
-  const typeOf = new Map<string, string>(
-    pods.map((pod: { _id: unknown; type?: string }) => [String(pod._id), String(pod.type || '')]),
-  );
-  return rows.map((row) => ({ ...row, podType: typeOf.get(String(row.podId)) || '' }));
-};
+/** Every install the identity has kept, uninstalled ones included. */
+const keptRows = ({ name, instance }: Agent): Promise<Row[]> => keptInstalls(name, instance);
 const standing = (rows: Row[]): Row[] => rows.filter((row) => row.status !== 'uninstalled');
 
-/** The people who put it in a pod themselves. */
-const installersIn = (bot: Bot, rows: Row[]): string[] => unique(
-  rows.filter((row) => !isDmRow(row) && !joinedByMention(row) && row.installedBy && !sameId(row.installedBy, bot._id))
-    .map((row) => row.installedBy),
-);
-
-/**
- * The owner on its record, else the one person who ever installed it, if its
- * registry entry is theirs too. Connecting an agent makes that entry in the
- * person's name, on the web and with `commonly agent attach`, which lists it
- * and records no owner. Anything else is shared under one identity: a built-in
- * agent, somebody else's listing, or one with no entry left, since a publisher
- * can delete a listing. The installs it kept count, uninstalled ones included:
- * somebody who took it out again used the same memory.
- */
-const ownerOf = async ({ name, instance, bot }: Agent, rows: Row[]): Promise<string | null> => {
-  if (bot.botMetadata?.ownerUserId) return String(bot.botMetadata.ownerUserId);
-  const installers = installersIn(bot, rows);
-  if (installers.length !== 1) return null;
-  const entries = await AgentRegistry.find({ agentName: { $in: AgentIdentityService.identityNames(name) } })
-    .select('registry publisher.userId').lean() as Array<{ registry?: string; publisher?: { userId?: unknown } }>;
-  const theirs = entries.filter((entry) => (
-    entry.registry !== 'commonly-official' && sameId(entry.publisher?.userId, installers[0])
-  ));
-  if (!entries.length || theirs.length !== entries.length) return null;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { reservedAgentNameRefusal } = require('./agentNameReservation');
-  if (instance === 'default' && await reservedAgentNameRefusal(name)) return null;
-  return installers[0];
-};
-
 const installedByAnother = (bot: Bot, rows: Row[], ownerId: string): boolean => (
-  installersIn(bot, standing(rows)).some((id) => id !== ownerId)
+  installersAmong(bot._id, standing(rows)).some((id) => id !== ownerId)
 );
 
 const load = async (actorId: string, agentName: string, instanceId?: string) => {
   const { name, instance, bot } = await ownership.agentContext(agentName, instanceId || 'default') as Agent;
   const agent: Agent = { name, instance, bot };
   const rows = await keptRows(agent);
-  const ownerId = await ownerOf(agent, rows);
-  if (!ownerId || !sameId(ownerId, actorId)) {
+  const owner = await soleOwnerOrThrow(agent, rows);
+  if (!owner || !sameId(owner.ownerId, actorId)) {
     return fail(403, 'not_owner', 'Only the agent\'s owner can delete it');
   }
-  return { agent, rows, ownerId };
+  return { agent, rows, ...owner };
 };
 
 const openOffer = async ({ name, instance }: Agent) => (
@@ -305,15 +249,18 @@ const clearMemory = async (agent: Agent): Promise<void> => {
 export const deleteAgent = async (input: {
   actorId: string; agentName: string; instanceId?: string; clearMemory?: boolean;
 }) => {
-  const { agent, rows, ownerId } = await load(input.actorId, input.agentName, input.instanceId);
+  const {
+    agent, rows, ownerId, from,
+  } = await load(input.actorId, input.agentName, input.instanceId);
   if (installedByAnother(agent.bot, rows, ownerId)) fail(409, 'another_installer', ANOTHER_INSTALLER);
   await endOffer(agent, input.actorId);
 
   const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: { ours: unknown }) => {
-    // With no owner on record, this puts the person it belongs to there first:
-    // a retry finds them, whoever else has installed it by then, and nobody
-    // else can take the name and what it keeps.
-    if (!agent.bot.botMetadata?.ownerUserId) {
+    // An unlisted agent with no owner on record gets the person it belongs to
+    // there first: a retry finds them, and nobody else can take the name and
+    // what it keeps. Never a listed one: somebody else can still attach that
+    // name, and their copy would take the recorded person as its owner.
+    if (from === 'unlisted') {
       await User.updateOne(hold.ours, { $set: { 'botMetadata.ownerUserId': ownerId } });
     }
     const installs = await endInstalls(agent, ownerId);
