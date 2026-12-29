@@ -393,10 +393,7 @@ describe('V2MessageRow', () => {
     ['names whose login it is and both ways forward', { ownerName: 'Bo' },
       "Forge didn't take Scout's request. It runs on Bo's own login, so it only takes requests from Bo. "
       + "To get this done, Bo can ask it directly, or move it to an API key so other agents can ask it too."],
-    ['names a login or a key in an open pod', { ownerName: 'Bo', open: true },
-      "Forge didn't take Scout's request. It runs on Bo's own login or API key, so here it only takes requests from Bo. "
-      + 'To get this done, Bo can ask it directly.'],
-    ['says "its owner" when the owner has no name on file', { ownerName: null, open: true },
+    ['names a login or a key in an open pod, and no owner', { ownerName: null, open: true },
       "Forge didn't take Scout's request. It runs on its owner's own login or API key, so here it only takes requests "
       + 'from its owner. To get this done, its owner can ask it directly.'],
   ])('a request-not-taken line %s', (_what, payload, text) => {

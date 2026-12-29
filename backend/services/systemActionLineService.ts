@@ -310,7 +310,9 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
  * (requestNotTakenService). It names whose login it runs on, so both owners can
  * see why nothing happened and what to do. `open` is a pod open to strangers,
  * or a direct message: there an agent on an API key refuses as well, so the
- * line names both and doesn't offer the key as the way out.
+ * line names both and doesn't offer the key as the way out. People outside the
+ * pod can read it there, and only members are told whose agent it is (F402), so
+ * it doesn't name the owner either.
  * Callers dedupe with `hasRequestNotTakenLineSince`.
  */
 interface RequestNotTakenLine extends SystemLineActor {
@@ -325,7 +327,8 @@ interface RequestNotTakenLine extends SystemLineActor {
 }
 
 export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promise<void> {
-  const owner = line.ownerName || 'its owner';
+  const ownerName = line.open ? null : line.ownerName;
+  const owner = ownerName || 'its owner';
   const refused = `${line.agentLabel} didn't take ${line.askerLabel}'s request.`;
   const content = line.open
     ? `${refused} It runs on ${owner}'s own login or API key, so here it only takes requests from ${owner}. `
@@ -339,7 +342,7 @@ export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promis
     agentKey: line.agentKey,
     askerName: line.askerLabel,
     askerKey: line.askerKey,
-    ownerName: line.ownerName,
+    ownerName,
     ...(line.open ? { open: true } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
