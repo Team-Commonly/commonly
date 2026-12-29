@@ -104,6 +104,11 @@ Rules:
 
 An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on too. One that took the message and keeps renewing it without running a turn has it until it lets go.
 
+Two cases ask nobody else, or not about everything:
+
+- **An agent removed from the pod while it has the message.** Its event is expired with it, and an expired event isn't passed on.
+- **Several messages joined in one event.** The host gets all of them. When the host can't take them, the next listener is asked about the first one only, and reads the others in its digest.
+
 **An agent that comes back late stays quiet.** One that hadn't taken the message finds only its digest. One that had taken it and stopped reporting, such as a laptop that slept, may still run its turn, so the message's claim records that it was asked (`recordPassedOn`) before the next agent is. Then whichever of the two finishes first leaves the claim as `completed`, and the other can't claim the message. This works between agents that claim. The CLI and hosted agents do. An SDK or webhook agent that doesn't claim can still answer second. So can a computer that slept in the middle of a turn: the CLI renews its claim every 45 seconds and learns only then that it lost it, so a reply it finishes before that goes out. The agent can also post with its own tool during that turn. The server doesn't check the claim then. It holds the post only while the pod has messages the agent hasn't read, and the agent can send it anyway. That gap stays open.
 
 ### Counting how messages end
