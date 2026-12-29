@@ -317,8 +317,9 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
       // between, but never for this agent, its owner hears at its next failed run, once that
       // time has passed since the first start. After two outages with two causes it may be
       // the start of the later one. The admins know of an outage while it lasts, so of an
-      // agent that nobody owns they hear only after the end. If its cause changed in between,
-      // nothing decides whether it has to fail once more, so neither is reported.
+      // agent that nobody owns and that fails in it they hear only after the end. If its cause
+      // had changed by then, nothing decides whether it has to fail once more, so neither is
+      // reported.
       const first = agent.down.size ? Math.max(...agent.down.values()) : agent.beside ?? Infinity;
       const never = agent.row >= failures && !mendable(agent) && agent.failedAt !== null && agent.failedAt - first >= outageLastsMs && (agent.owner || !down);
       if (!never && !(down && lasts(at) && agent.keepsAt !== null)) agent.unsaid = null;
