@@ -17,6 +17,10 @@
  *   pauses            in an outage it starts no scheduled run through that service, and checks it
  *   late              what it says goes out half an hour later
  *   tellsPersonEarly  the person hears of the first failure, and it still tries again
+ *   afterwards        what becomes of its agents' failures in a row once an outage is over:
+ *                     with 'none' they are counted from none, with 'before' only those from
+ *                     before the outage are left, and with 'waits' they stay as they are and
+ *                     the waits start over
  */
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -25,7 +29,7 @@ const LIMITS = {
 };
 
 function createFailingReference({
-  broken = null, skips = false, noRetry = false, namesAll = false, fromSchedule = false, checks = false, together = false, onlyIts = false, waitsForNext = false, slow = false, patient = false, tellsPersonEarly = false, pauses = false, late = false,
+  broken = null, skips = false, noRetry = false, namesAll = false, fromSchedule = false, checks = false, together = false, onlyIts = false, waitsForNext = false, slow = false, patient = false, tellsPersonEarly = false, pauses = false, late = false, afterwards = null,
 } = {}) {
   let now = 0;
   let run;
@@ -49,6 +53,7 @@ function createFailingReference({
     const near = [...one.recent.values()].filter((at) => now - at <= LIMITS.outage.ms || broken === 'oldTimeouts').length;
     const theirs = cause.startsWith('own') && broken !== 'mendableToAdmins';
     if (!theirs && broken !== 'neverOutage' && near >= (broken === 'outageOfTwo' ? 2 : LIMITS.outage.agents)) one.since ??= now;
+    if (one.since !== null) agent.within += 1;
     one.paused = pauses && one.since !== null;
     if (one.since === null || broken === 'adminsNever' || (one.told && broken !== 'adminsEachTime')) return;
     one.told = true;
@@ -69,6 +74,11 @@ function createFailingReference({
       for (const each of agents.values()) if (one.since === null && each.cause === one.cause && each.service === service) each.earlier = true;
       // The runs may still fail. Then it is the same outage.
       if (byCheck && one.since !== null) continue;
+      for (const each of one.since === null || !afterwards ? [] : [...one.recent.keys()].map((id) => agents.get(id))) {
+        const row = { none: 0, before: Math.max(each.row - each.within, 0), waits: each.row }[afterwards];
+        Object.assign(each, { row, further: afterwards === 'waits' ? -1 : 0, ...(row < LIMITS.failures ? { until: 0 } : {}) });
+      }
+      for (const each of one.since === null ? [] : agents.values()) each.within = 0;
       if (broken !== 'timeoutsAddUp' || one.since !== null) one.recent.clear();
       Object.assign(one, { since: null, told: false });
     }
@@ -120,7 +130,7 @@ function createFailingReference({
     if (result.ok) {
       itWorks(agent.service);
       if (broken !== 'onlyScheduleMends' || scheduled) {
-        Object.assign(agent, { row: 0, further: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
+        Object.assign(agent, { row: 0, further: 0, within: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
       }
       agent.news = false;
       wrote.forEach(drop);
@@ -131,7 +141,7 @@ function createFailingReference({
       if (broken === 'skipsAfterFailure') agent.news = false;
       if (agent.row >= LIMITS.failures && broken !== 'noWait') {
         if (agent.row > LIMITS.failures && (scheduled || broken === 'personLengthens')) agent.further += 1;
-        const wait = broken === 'givesUp' ? Infinity : LIMITS.waitsMs[Math.min(agent.further, LIMITS.waitsMs.length - 1)];
+        const wait = broken === 'givesUp' ? Infinity : LIMITS.waitsMs[Math.min(Math.max(agent.further, 0), LIMITS.waitsMs.length - 1)];
         agent.until = (fromSchedule ? agent.lastScheduled ?? now : now) + wait;
       }
       for (const one of wrote) {
@@ -176,7 +186,7 @@ function createFailingReference({
       ({ run, check } = setup);
       for (const one of setup.agents) {
         agents.set(one.id, {
-          ...one, row: 0, further: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
+          ...one, row: 0, further: 0, within: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
         });
       }
     },

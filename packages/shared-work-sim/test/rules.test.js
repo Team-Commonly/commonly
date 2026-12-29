@@ -940,6 +940,46 @@ test('H2: held news that a turn had read comes again only if that turn failed', 
   assert.deepEqual(readAndFailed({ soon: true }), []);
 });
 
+/**
+ * A scheduled turn reads held news. While it runs, `acts` happens, and the news comes in a
+ * second event. That one ends well, and then the first turn fails.
+ */
+const sentAtOnce = (news, acts, first = () => {}) => rules(write((w) => {
+  first(w);
+  w.add([3, 3], 'schedule', 'server', { to: 'a1' }, OK);
+  w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', news)] });
+  acts?.(w);
+  w.add([4, 4], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd2', news)] });
+  w.add([5, 5], 'ack', 'a1', { event: 'e2', delivery: 'd2' }, OK);
+  w.add([5, 5], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+  w.add([6, 6], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd3', news.newTasks && { newTasks: [] })] });
+  w.add([6, 6], 'ack', 'a1', { event: 'e1', delivery: 'd3' }, OK);
+  w.end([7, 7]);
+}));
+test('H2, D3: held news may go out at once when a person writes to anyone or makes a task', () => {
+  const writes = (w) => {
+    w.add([4, 4], 'post', 'person', { to: 'a0', replyTo: null }, { ok: true, message: 'm2', reached: ['a0'], held: [], refused: [] });
+    w.add([4, 4], 'poll', 'a0', {}, { ok: true, events: [event('e9', 'd9', { handoffs: [{ message: 'm2', from: 'person' }] })] });
+    w.add([4, 4], 'ack', 'a0', { event: 'e9', delivery: 'd9' }, OK);
+  };
+  const makes = (w) => w.add([4, 4], 'createTask', 'person', { after: null, to: null }, { ok: true, task: 't9', held: [] });
+  const message = [{ handoffs: [{ message: 'm1', from: 'a0' }] }, (w) => {
+    w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
+  }];
+  const task = [{ tasks: ['t1'], newTasks: ['t1'] }, (w) => {
+    w.add([0, 0], 'createTask', 'a0', { after: null, to: 'a1' }, { ok: true, task: 't1', held: ['a1'] });
+  }];
+  const done = [{ settled: [{ task: 't1', state: 'done' }] }, (w) => {
+    claimed(w, 'a1');
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, { ok: true, held: ['a1'] });
+    w.board([2, 1], [row('done', null, 0, 'a0')]);
+  }];
+  for (const [rule, [news, first]] of [['H2', message], ['H2', task], ['D3', done]]) {
+    for (const acts of [writes, makes]) assert.equal(sentAtOnce(news, acts, first).includes(rule), false, `${rule} ${acts.name}`);
+    assert.ok(sentAtOnce(news, null, first).includes(rule), `${rule}, and nobody acted`);
+  }
+});
+
 test('D3: news of a task that a failed turn had read still arrives', () => {
   const settled = [{ task: 't1', state: 'done' }];
   const told = (same, later) => rules(write((w) => {

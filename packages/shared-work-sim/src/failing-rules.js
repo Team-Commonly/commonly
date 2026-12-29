@@ -11,28 +11,31 @@ const FAILING_RULES = {
 const minutes = (ms) => `${ms / 60000} minutes`;
 
 /**
- * Where the contract can be read in two ways, a server may follow either, but the same
- * one all the time. `exact`: failures exactly as far apart as the limit are one outage.
- * `afresh`: once an outage is over, its agents' failures are counted from none.
+ * Failures exactly as far apart as the limit are one outage or not. A server may do
+ * either, but the same all the time.
  */
-const READINGS = [true, false].flatMap((exact) => [false, true].map((afresh) => ({ exact, afresh })));
-
 function checkFailing(history, plan, limits) {
-  let least = null;
-  for (const reading of READINGS) {
-    const broken = checkAs(reading, history, plan, limits);
-    if (!least || broken.length < least.length) least = broken;
-    if (!least.length) break;
-  }
-  return least;
+  const one = checkAs(true, history, plan, limits);
+  const other = one.length ? checkAs(false, history, plan, limits) : one;
+  return other.length < one.length ? other : one;
 }
 
-function checkAs({ exact, afresh }, history, { agents }, limits) {
+/**
+ * An agent's failures in a row are counted in several ways. `row` holds all of them. A
+ * server may count fewer: those in an outage needn't count, and after an outage, or once
+ * a check has worked, it may start over. `sure` holds those since then, for the waits;
+ * `plain` the same without those in an outage, for what the owner has to hear; and
+ * `steady` those since an outage was last over, whatever a check said. What a server may
+ * do is judged by `row`, and what it must do by the others.
+ */
+const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 0 };
+
+function checkAs(exact, history, { agents }, limits) {
   const { failures, waitsMs, outage, outageLastsMs, retryMs, backMs, soonMs, skipsQuiet, giveUpMs = soonMs } = limits;
   const broken = [];
   const fail = (rule, at, text) => broken.push({ rule, turn: at.turn, time: at.time, text });
   const state = new Map(agents.map((one) => [one.id, {
-    ...one, row: 0, scheduledRow: 0, further: 0, cause: null, told: false, owedSince: null, lastTry: 0, scheduled: null, newsAt: 0, back: null, keepsAt: null, mended: null, mayGoBack: false, earlier: false, paused: 0,
+    ...one, ...NONE, cause: null, told: false, owedSince: null, unsaid: null, lastTry: 0, scheduled: null, newsAt: 0, back: null, keepsAt: null, mended: null, earlier: false, paused: 0,
   }]));
   // Several at one cause and one service: recent failures, and since when it's an outage.
   const outages = new Map();
@@ -83,13 +86,13 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
         if (one.service !== service) continue;
         if (one.since !== null) {
           for (const other of state.values()) {
-            if (outageAt(other) !== one) continue;
-            // One that failed before the service last worked wasn't in it. It may go back too.
-            if (other.earlier) other.mayGoBack = true;
-            else other.mended = now.time;
+            const its = outageAt(other) === one;
+            // One that failed for that cause only before the service last worked wasn't in
+            // it, and one that was in it may have failed for another reason since. Both may
+            // go back too, or wait on.
+            if (its && !other.earlier) other.mended = now.time;
+            if (its || one.members.has(other.id)) Object.assign(other, { sure: 0, plain: 0, sureScheduled: 0, ...(byCheck ? {} : { steady: 0, owedSince: null, unsaid: null, keepsAt: null }) });
           }
-          // One that was in it and failed for another reason since may go back too, or wait on.
-          for (const id of one.members) Object.assign(state.get(id), { mayGoBack: true, ...(afresh ? { row: 0, scheduledRow: 0, further: 0, owedSince: null, keepsAt: null, paused: now.time } : {}) });
           if (byCheck) { one.eased = true; continue; }
           works('over', one);
           if (one.told) one.over = now.time;
@@ -100,7 +103,7 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
     };
     look();
     // One notice can name them all only if they all kept failing before it was written.
-    const together = new Set([...state.values()].filter((one) => one.row >= failures && one.owner && lasts(outageAt(one))
+    const together = new Set([...state.values()].filter((one) => one.steady >= failures && one.owner && lasts(outageAt(one))
       && one.keepsAt !== null && now.time - one.keepsAt > soonMs).map((one) => one.id));
     for (const event of events) {
       if (event.op === 'write') state.get(event.to).newsAt ??= now.time;
@@ -117,7 +120,7 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
         // The weakest way to read the wait: from the scheduled run before it.
         // Only failed scheduled runs lengthen it.
         const wait = waitsMs[Math.min(Math.max((before?.row || 0) - failures, 0), waitsMs.length - 1)];
-        if (agent.row >= failures && before && agent.mended === null && !agent.mayGoBack && now.time - before.time < wait) {
+        if (agent.sure >= failures && before && now.time - before.time < wait) {
           // In an outage one agent at a time tries the service for all of them, whatever its
           // own trouble was. If its run failed for another reason, it told nothing, and the
           // next one may try.
@@ -141,23 +144,30 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
       if (result.ok) {
         if (agent.told) agent.back = now.time;
         if (agent.failed) works('working', agent.id);
-        Object.assign(agent, { row: 0, cause: null, told: false, owedSince: null, newsAt: null, mended: null, mayGoBack: false, keepsAt: null, failed: false, scheduledRow: 0, further: 0 });
+        Object.assign(agent, { ...NONE, cause: null, told: false, owedSince: null, unsaid: null, newsAt: null, mended: null, keepsAt: null, failed: false });
+        // Its last scheduled run may have been long before: a new trouble has new waits.
+        if (agent.scheduled) agent.scheduled.row = 0;
         itWorks(agent.service, false);
       } else {
-        Object.assign(agent, { row: agent.row + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null, mayGoBack: false, earlier: false, failed: true });
-        if (scheduled) agent.scheduledRow += 1;
+        Object.assign(agent, { row: agent.row + 1, sure: agent.sure + 1, steady: agent.steady + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null, earlier: false, failed: true });
+        if (scheduled) agent.sureScheduled += 1;
         // The failed scheduled runs after the wait had begun.
         if (scheduled && agent.row > failures) agent.further += 1;
         const one = outageOf(result.cause, agent.service);
         one.recent = [...one.recent.filter((other) => other.id !== agent.id && (exact ? now.time - other.time <= outage.ms : now.time - other.time < outage.ms)), { id: agent.id, time: now.time }];
-        if (!result.cause.startsWith('own') && one.recent.length >= outage.agents) one.since ??= now.time;
-        for (const other of one.since === null ? [] : one.recent) one.members.add(other.id);
+        // All that failed for this cause since the service last worked are in the outage.
+        one.members.add(agent.id);
+        if (one.since === null) agent.plain += 1;
+        if (one.since === null && !result.cause.startsWith('own') && one.recent.length >= outage.agents) {
+          one.since = now.time;
+          for (const id of one.members) state.get(id).plain = 0;
+        }
         if (one.eased) Object.assign(one, { eased: false, again: now.time });
-        if (agent.row >= failures) agent.keepsAt ??= now.time;
+        if (agent.steady >= failures) agent.keepsAt ??= now.time;
         // A run that failed outside an outage is what the owner has to hear of.
-        if (agent.row >= failures && !agent.told && one.since === null) agent.owedSince ??= now.time;
+        if (agent.plain >= failures && !agent.told && one.since === null) agent.owedSince ??= now.time;
       }
-      if (scheduled) agent.scheduled = { time: now.time, row: agent.scheduledRow };
+      if (scheduled) agent.scheduled = { time: now.time, row: agent.sureScheduled };
       look();
     }
 
@@ -191,7 +201,7 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
             agent.back ??= now.time;
             may.working.set(id, [now.time]);
           }
-          agent.owedSince = null;
+          Object.assign(agent, { owedSince: null, unsaid: null });
         }
         owners.push(...told);
       } else if (event.agents) {
@@ -214,8 +224,8 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
           }
         } else {
           if (!saysWorks('over', one)) fail('F3', event, `the admins were told that the outage (${one.cause}) is over, and ${one.since === null ? 'they knew, or there was none' : 'no run has worked'}`);
-          // It may have begun again by now, and then they can be told of that too.
-          else if (one.over !== null) one.told = false;
+          // It may have begun again by now, and then they are to be told of that too.
+          else one.told = false;
           one.over = null;
         }
       } else {
@@ -230,9 +240,13 @@ function checkAs({ exact, afresh }, history, { agents }, limits) {
       const down = at && at.since !== null;
       // An outage began before the owner was told: now it's for the admins.
       if (down) agent.owedSince = null;
-      if (late(agent.owedSince) || (down && agent.owner && !at.eased && !agent.told && agent.row >= failures && late(Math.max(at.since + outageLastsMs, agent.keepsAt, at.again)))) {
+      // Its owner hears once the outage lasts, also when a check works now and then. For as
+      // long as the last check worked, the time doesn't run.
+      if (!down) agent.unsaid = null;
+      else if (lasts(at) && agent.owner && !at.eased && !agent.told && agent.keepsAt !== null) agent.unsaid = (agent.unsaid ?? -TURN) + TURN;
+      if (late(agent.owedSince) || agent.unsaid > soonMs) {
         fail(agent.owedSince !== null ? 'F2' : 'F3', now, `${agent.id} failed ${agent.row} times in a row, and ${whoHears(agent)} ${were(agent)} never told`);
-        Object.assign(agent, { told: true, owedSince: null });
+        Object.assign(agent, { told: true, owedSince: null, unsaid: null });
       }
       if (late(agent.back)) {
         fail('F2', now, `${agent.id} works again, and ${whoHears(agent)} ${were(agent)} never told`);

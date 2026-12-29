@@ -11,6 +11,7 @@ const judge = (plan, options) => simulateFailing(plan, () => createFailingRefere
 const CORRECT = [
   {}, { skips: true }, { noRetry: true }, { namesAll: true }, { fromSchedule: true }, { checks: true }, { checks: 'often' }, { together: true }, { onlyIts: true }, { waitsForNext: true },
   { slow: true }, { patient: true }, { tellsPersonEarly: true }, { pauses: true }, { late: true }, { slow: true, namesAll: true, patient: true },
+  { afterwards: 'none' }, { afterwards: 'before' }, { afterwards: 'waits' }, { afterwards: 'none', checks: true, late: true }, { afterwards: 'before', pauses: true, slow: true }, { afterwards: 'waits', checks: 'often', patient: true },
   {
     skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, onlyIts: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
   },
@@ -173,4 +174,36 @@ test('an outage in which checks work and runs fail is told once, and is over whe
   const wrong = await judge(outage, { checks: true, broken: 'trustsCheck' });
   assert.ok(toAdmins(wrong.history).length > 4);
   assert.match(wrong.broken[0].text, /is over, and no run has worked/);
+});
+
+test('a new trouble has new waits, also when the last scheduled run was in an old one', async () => {
+  // a0 is on a schedule of an hour, keeps failing, and works again when somebody writes. Then
+  // the pod is quiet, so no scheduled run comes before the next trouble.
+  const plan = scene(1, [], { turns: 200, trouble: [{ agents: ['a0'], cause: 'odd', from: 2, to: 61 }, { agents: ['a0'], cause: 'odd', from: 64, to: 150 }] });
+  plan.agents[0].everyMs = 4 * TURN;
+  for (const turn of [61, 64, 64, 65, 66]) plan.steps[turn].writes.push({ from: 'person', to: 'a0', kind: 'message' });
+  for (const options of [{ skips: true }, { skips: true, fromSchedule: true }]) {
+    assert.deepEqual((await judge(plan, options)).broken, [], JSON.stringify(options));
+  }
+});
+
+test('two outages close together are told one after the other, however late', async () => {
+  const slips = ['a0', 'a1', 'a2'].map((agent) => [4, agent]);
+  const plan = scene(4, slips, { trouble: [{ agents: ['a0', 'a1', 'a2', 'a3'], cause: 'timeout', service: 'm1', from: 6, to: 20 }] });
+  plan.agents.forEach((one, n) => { one.everyMs = n < 3 ? TURN : 0; });
+  for (const options of [{}, { late: true }]) {
+    const { broken, history } = await judge(plan, options);
+    assert.deepEqual(broken, [], JSON.stringify(options));
+    assert.deepEqual(history.filter((one) => one.op === 'told' && one.to === 'admins').map((one) => one.says), ['failing', 'working', 'failing', 'working']);
+  }
+});
+
+test('the owners hear of an outage that lasts, also when a check works every hour', async () => {
+  const outage = scene(3, [], { turns: 260, trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', checksWork: true, from: 2, to: 240 }] });
+  for (const options of [{ checks: true }, { checks: 'often' }, { checks: true, patient: true, late: true }]) {
+    assert.deepEqual((await judge(outage, options)).broken, [], JSON.stringify(options));
+    const { broken } = await judge(outage, { ...options, broken: 'neverAfterADay' });
+    assert.match(broken[0]?.text || '', /and o\d was never told/, JSON.stringify(options));
+    assert.equal(broken[0].rule, 'F3');
+  }
 });

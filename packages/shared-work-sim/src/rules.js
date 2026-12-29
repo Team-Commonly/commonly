@@ -265,16 +265,17 @@ function check(history, limits) {
   /**
    * Whether two events never said it at the same time: whenever it went from one of
    * them to the other, the turn that had it had failed. News that was held back may
-   * also go out while a scheduled turn that read it still runs, once a person writes.
+   * also go out while a scheduled turn that read it still runs, once a person writes to
+   * any agent or makes a task.
    */
+  const byPerson = calls.filter((call) => call.who === 'person' && ['post', 'createTask'].includes(call.op));
   const takeTurns = (one, other, has, wasHeld) => {
     const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
     return all.every((next, n) => {
       const last = all[n - 1];
       if (!last || last.event === next.event) return true;
       const worked = (acks.get(last.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
-      if (wasHeld && of('post').some((call) => call.who === 'person' && call.args.to === one.to && call.end > last.call.start
-        && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
+      if (wasHeld && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
       return last.call.end < next.call.start && failedBefore(last, next.call) && !worked.length;
     });
   };
@@ -302,7 +303,8 @@ function check(history, limits) {
   for (const id of tasks.keys()) {
     const isNew = (item) => item.newTasks?.includes(id);
     const agentsTold = new Set([...events.values()].filter((event) => event.made?.includes(id)).map((event) => event.to));
-    const telling = [...agentsTold].flatMap((to) => saying(to, isNew));
+    // Whether news of a task was held back, a server needn't say.
+    const telling = [...agentsTold].flatMap((to) => saying(to, isNew, true));
     const again = telling.find((event, n) => telling.slice(0, n).some((one) => one.to === event.to));
     if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${telling.filter((one) => one.to === again.to).length} events`);
   }
@@ -369,12 +371,12 @@ function check(history, limits) {
   };
   // The deliveries that an agent has in hand as it claims. Once an event went back, the turn
   // that gets it next is another one, and needn't keep the claim. An event that was
-  // checkpointed is named by itself.
+  // checkpointed is also named by itself.
   const inHand = (agent, claim) => new Set([...events.values()].flatMap((event) => {
     const latest = event.deliveries.filter((one) => one.call.end < claim.start).at(-1);
     if (!latest || event.to !== agent || handedBack(event.id, latest.id, claim)) return [];
     const ack = (acks.get(event.id) || []).find((call) => call.start < claim.end);
-    if (ack) return !maybe(ack) && ack.args.checkpoint && ack.end < claim.start && !givenUp(event.id, ack) ? [event.id] : [];
+    if (ack) return !maybe(ack) && ack.args.checkpoint && ack.end < claim.start && !givenUp(event.id, ack) ? [event.id, ack.args.delivery] : [];
     return claim.time - lastSign(latest, claim) < limits.redeliverMs ? [latest.id] : [];
   }));
   /**
@@ -658,7 +660,7 @@ function check(history, limits) {
       // News of a claim that ran out isn't owed, and isn't wrong either.
       const ranOut = (one) => (state === 'open' ? task.holders.filter((held) => held.until <= one.call.time) : []);
       const early = news.find((one) => !ranOut(one).length && !made.some((call) => call.start < one.call.end));
-      const times = saying(task.maker, says(task.id, state)).length;
+      const times = saying(task.maker, says(task.id, state), true).length;
       if (early || (times && times > made.length + ranOut(news.at(-1)).length)) {
         fail('D3', (early || news.at(-1)).call, early ? `${task.maker} was told that its task ${task.id} is ${state} before it was`
           : `${task.maker} was told ${times} times that its task ${task.id} is ${state}`);
@@ -740,7 +742,6 @@ function check(history, limits) {
     // Only a post's answer tells that at once. For the rest it lies between the agent's
     // last look at an empty inbox and the one that found the event, and never before
     // what caused it.
-    const byPerson = calls.filter((call) => call.who === 'person' && ['post', 'createTask'].includes(call.op));
     const looks = of('poll').filter((call) => call.answer.unknown || (call.answer.ok && !call.answer.events.length));
     /** The last look that surely found nothing. One that was cut off may have taken an event with it. */
     const mostRecent = (since) => {
