@@ -1,5 +1,6 @@
 /**
- * Lets packages/shared-work-sim drive Commonly: the only file that knows both.
+ * Lets packages/shared-work-sim drive Commonly. Only this file and sharedWorkWords.js,
+ * which turns the server's words into the rules' words, know both.
  * It calls the real route handlers and services on a real Mongo. The handlers
  * run without their auth and rate-limit middleware, which other tests cover.
  *
@@ -19,6 +20,9 @@ const mongoose = require('mongoose');
 const { Server } = require('mongodb/lib/sdam/server');
 const { createRandom } = require('../../../packages/shared-work-sim/src/random');
 const { getRouteHandler, makeRes } = require('./routeHandler');
+const {
+  boardNewsIn, boardRow, finishedIn, newTasksIn, refusal, settledIn, tasksIn,
+} = require('./sharedWorkWords');
 
 const MINUTE = 60 * 1000;
 const realImmediate = setImmediate;
@@ -69,23 +73,6 @@ const OPEN_SHAPES = [
 ];
 const shown = ({ rule, kind, text }) => (!process.env.CI || OPEN_RULES.includes(rule) || kind in COUNTED_APART
   || OPEN_SHAPES.some((shape) => shape.test(text)) ? text : 'short on purpose; replay the seed for the full history');
-
-/**
- * The tasks that a text says are new. A change to the board says what it was about.
- * The rows listed under it, the timer's reminder and a task that was only claimed or
- * changed are not new. Several changes in one text name just the last, so nothing is
- * said here. Other lines may stand above the reminder: once the agent has finished a
- * task, one about its memory does.
- */
-const newTasksIn = (content) => {
-  const text = String(content || '');
-  if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/m.test(text)) return [];
-  const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
-  return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
-};
-
-/** The line that says what moved on the board. It changes when another change joins the event. */
-const boardNewsIn = (content) => String(content || '').match(/^\[The board moved in this pod — .*\]$/m) || [];
 
 /** The wakes that a report counted, one on each line. */
 const counted = ({ wakes = [] }) => [...new Set(wakes)].map((one) => {
@@ -284,34 +271,7 @@ async function createCommonly() {
     const onInbox = (path, who, deliveries) => handle(agentsRuntime, 'post', path, who, {}, {
       events: deliveries.map((one) => ({ eventId: one.event, deliveryId: one.delivery })),
     });
-    const refused = ({ status, body = {} }) => {
-      if (body.status === 'done') return { ok: false, reason: 'done' };
-      if (body.code === 'dependency_unfinished') return { ok: false, reason: 'waiting' };
-      if (body.status === 'blocked') return { ok: false, reason: 'blocked' };
-      if (body.claimedBy) return { ok: false, reason: 'held', heldBy: worldName(body.claimedBy) };
-      if (/changed concurrently/.test(body.error)) return { ok: false, reason: 'busy' };
-      return { ok: false, reason: `${status} ${body.code || body.error || 'refused'}` };
-    };
-    // The agent acts on the text, so this reads the text and not the payload's own list.
-    const finishedIn = (content) => [...String(content || '')
-      .matchAll(/\[(TASK-\d+) is done: .*? Your row (TASK-\d+) /g)].map(([, after, task]) => ({ task, after }));
-
-    // "The task you made is now done": one line with the task's id, title and new
-    // state. The list of an agent's own rows ("- TASK-1 ...") and the line that
-    // frees a waiting row say something else.
-    const STATES = {
-      done: /\b(done|finished|completed)\b/i,
-      blocked: /\bblocked\b/i,
-      open: /\b(pending|given up|gave up|released|open again)\b/i,
-    };
-    // What a row was before somebody put it back is no news of its state now.
-    const settledIn = (content) => String(content || '').replace(/, which you (marked|held last and was) \w+,/g, '').split('\n')
-      .filter((line) => !line.startsWith('- ') && !line.includes(' Your row '))
-      .flatMap((line) => [...line.matchAll(/TASK-\d+/g)].flatMap(([task]) => (
-        titles.has(task) && line.includes(titles.get(task))
-          ? Object.keys(STATES).filter((state) => STATES[state].test(line)).map((state) => ({ task, state })) : [])));
-    const tasksIn = (content) => [...new Set(String(content || '').match(/TASK-\d+/g) || [])];
-
+    const refused = (out) => refusal(out, worldName);
     const ops = {
       createTask: async (who, { after, to }) => {
         const title = `errand ${titles.size + 1} of ${who}`;
@@ -354,13 +314,7 @@ async function createCommonly() {
         if (out.status >= 400) return refused(out);
         return {
           ok: true,
-          tasks: out.body.tasks.map((row) => ({
-            task: row.taskId,
-            state: row.status,
-            holder: worldName(row.claimedBy),
-            until: clock(row.claimExpiresAt),
-            notesBy: row.notes ? row.notes.slice(3) : null,
-          })),
+          tasks: out.body.tasks.map((row) => boardRow(row, { nameOf: worldName, clock })),
         };
       },
       poll: async (who) => {
@@ -378,7 +332,7 @@ async function createCommonly() {
               .filter((one) => stored.has(String(one.messageId)) && String(payload.content).includes(stored.get(String(one.messageId)).content))
               .map((one) => ({ message: String(one.messageId), from: worldName(one.userId) || 'person' })),
             finished: finishedIn(payload.content),
-            settled: settledIn(payload.content),
+            settled: settledIn(payload.content, titles),
             tasks: tasksIn(payload.content),
             newTasks: newTasksIn(payload.content),
             news: boardNewsIn(payload.content),

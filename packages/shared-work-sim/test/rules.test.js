@@ -494,14 +494,34 @@ test('C2: a claim that was cut off may have given a task back to the agent that 
   }));
   assert.deepEqual(again(2), []);
   assert.deepEqual(again(0), ['C2']);
+  // The board has shown since that nobody has the task: that claim gives it to no one now.
+  const later = (first) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'release', 'a0', { task: 't1' }, OK);
+    w.board([2, 1], [row('open')]);
+    w.add([3, 10], 'claim', 'a0', { task: 't1' }, CUT);
+    if (first) w.add([3, 10], 'release', 'a0', { task: 't1' }, CUT);
+    w.board([3, 10], [first || row('open')]);
+    w.board([4, 11], [row('claimed', 'a0', 40)]);
+    w.add([5, 12], 'claim', 'a0', { task: 't1' }, { ok: true, until: 42 * M, claimedAt: 12 * M });
+    w.add([5, 12], 'complete', 'a0', { task: 't1' }, OK);
+    w.board([5, 12], [row('done', null, 0, 'a0')]);
+    w.end([6, 13]);
+  }));
+  assert.deepEqual(later(row('open')), ['C2']);
+  assert.deepEqual(later(row('claimed', 'a0', 40)), []);
 });
 test('D1: a claim that was cut off may have said that it means to go ahead', () => {
-  const after = (override, op, answer) => rules(write((w) => {
+  const after = (override, op, answer, between = null) => rules(write((w) => {
     w.add([0, 0], 'createTask', 'person', { after: null, to: null }, { ok: true, task: 't0', held: [] });
     w.add([0, 0], 'createTask', 'person', { after: 't0', to: null }, { ok: true, task: 't1', held: [] });
     w.board([0, 0], [row('open'), row('open', null, 0, null, 't0')]);
     for (let n = 0; n < 2; n += 1) w.add([1, 1], 'claim', 'a0', { task: 't1', override }, CUT, { start: 6.1 + n / 10, end: 6.5 + n / 10 });
     w.board([1, 1], [row('claimed', 'a0', 31), row('open', null, 0, null, 't0')]);
+    if (between) {
+      w.add([1, 1], 'release', 'a0', { task: 't1' }, CUT);
+      w.board([1, 1], [between, row('open', null, 0, null, 't0')]);
+    }
     w.add([2, 2], op, 'a0', { task: 't1' }, answer);
     w.board([2, 2], [row('claimed', 'a0', 32), row('open', null, 0, null, 't0')]);
     for (const task of ['t0', 't1']) {
@@ -516,6 +536,57 @@ test('D1: a claim that was cut off may have said that it means to go ahead', () 
   assert.deepEqual(after(true, 'claim', claim), []);
   assert.deepEqual(after(false, 'note', { ok: true, held: true }), ['D1']);
   assert.deepEqual(after(false, 'claim', claim), ['D1']);
+  // Once the board has shown the task open, that word counts no more.
+  assert.deepEqual(after(true, 'claim', claim, row('open')), ['D1']);
+  assert.deepEqual(after(true, 'claim', claim, row('claimed', 'a0', 31)), []);
+});
+
+test('C1: the claim that was answered last may have come first', () => {
+  // a0 holds t1. It claims it again and lets it go, while a1 claims it.
+  const both = ({ op = 'block', start = 8.3, end = 8.6, holder = 'a1' } = {}) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'claim', 'a0', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.1, end: 8.8 });
+    if (op) w.add([2, 1], op, 'a0', { task: 't1' }, OK, { start, end });
+    w.add([2, 1], 'claim', 'a1', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.2, end: 8.7 });
+    w.board([2, 1], [row('claimed', holder, 31)]);
+    w.add([3, 2], 'complete', holder, { task: 't1' }, OK);
+    w.board([3, 2], [row('done', null, 0, holder)]);
+    w.end([4, 3]);
+  }));
+  assert.deepEqual(both(), []);
+  assert.deepEqual(both({ op: 'release' }), []);
+  // Nothing let the task go between the two claims.
+  assert.ok(both({ op: null }).includes('C1'));
+  assert.ok(both({ op: 'setNotes' }).includes('C1'));
+  // a0 let it go before it claimed it again, and a1 has not let it go since.
+  assert.ok(both({ start: 7.5, end: 8.05, holder: 'a0' }).includes('C1'));
+  // The task is a1's, and the board says otherwise.
+  assert.ok(both({ holder: 'a0' }).includes('C2'));
+});
+
+test('C4, D2: a finish that got no answer is the finish, once the board has shown it', () => {
+  // Two copies of one request were cut off, so neither is known to have landed.
+  const cutOff = (shown, { again = 'a0', notesBy = 'a0' } = {}) => rules(write((w) => {
+    claimed(w, 'a1');
+    for (let n = 0; n < 2; n += 1) w.add([2, 1], 'complete', 'a0', { task: 't1' }, CUT, { start: 8.1 + n / 10, end: 8.5 + n / 10, request: 50 });
+    w.board([2, 1], [shown]);
+    w.add([3, 2], 'createTask', 'person', { after: 't1', to: 'a2' }, { ok: true, task: 't2', held: [] });
+    w.board([3, 2], [shown, row('open', null, 0, null, 't2')]);
+    // The agent that made the task hears "fine", and then its finisher does.
+    w.add([4, 3], 'complete', 'a1', { task: 't1' }, OK, { request: 60 });
+    w.add([5, 4], 'complete', again, { task: 't1' }, OK, { request: 50 });
+    w.board([5, 4], [row('done', null, 0, notesBy), row('open', null, 0, null, 't2')]);
+    w.add([6, 5], 'poll', 'a2', {}, { ok: true, events: [] });
+    w.add([6, 5], 'claim', 'a2', { task: 't2' }, { ok: true, until: 35 * M, claimedAt: 5 * M });
+    w.add([6, 5], 'complete', 'a2', { task: 't2' }, OK);
+    w.board([6, 5], [row('done', null, 0, notesBy), row('done', null, 0, 'a2', 't2')]);
+    w.end([7, 6]);
+  }));
+  const done = row('done', null, 0, 'a0');
+  assert.deepEqual(cutOff(done), []);
+  // Neither had landed: a1's was the finish, t2 was waiting for it, and a0's was a second one.
+  assert.deepEqual(cutOff(row('claimed', 'a0', 30), { notesBy: 'a1' }), ['D2', 'C4']);
+  assert.ok(cutOff(done, { again: 'a3', notesBy: 'a3' }).includes('C4'));
 });
 
 test('C4: of two finishes at the same moment, the notes tell which came first', () => {

@@ -37,6 +37,8 @@
 /** Every promise a run judges; RULES.md says each in words. */
 const RULES = ['C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'E1', 'E2', 'E3', 'S1'];
 
+/** The states a task can have on the board. An adapter has to translate its server's own words. */
+const STATES = ['open', 'claimed', 'blocked', 'done'];
 const STATE_AFTER = { complete: 'done', block: 'blocked', release: 'open' };
 const overlapping = (a, b) => a.start < b.end && b.start < a.end;
 
@@ -123,6 +125,11 @@ function check(history, limits) {
   });
   const calls = [...history].sort((a, b) => a.end - b.end);
   const of = (op) => calls.filter((call) => call.op === op);
+  // A word that no rule knows would be judged as a state that nobody asked for.
+  for (const { answer } of of('board')) {
+    const row = answer.ok && answer.tasks.find((one) => !STATES.includes(one.state));
+    if (row) throw new Error(`the board says ${row.task} is "${row.state}", which is none of ${STATES.join(', ')}: the adapter has to translate it`);
+  }
   // What the board shows once a step is over. An agent may look in the middle of one.
   const boards = of('board').filter((call) => call.who === 'person' && call.answer.ok);
   const outcome = new Map(calls.map((call) => [call, outcomeOf(call, boards, calls)]));
@@ -161,6 +168,16 @@ function check(history, limits) {
   // landed. The notes on the next board are those of the one that did.
   for (const task of tasks.values()) {
     const [first, ...more] = task.ends.filter((call) => call.op === 'complete');
+    // The board may have shown the task done before that. Then one that got no answer
+    // had landed, and this one finished nothing.
+    const shown = first && boards.find((board) => board.end < first.start
+      && board.answer.tasks.some((one) => one.task === task.id && one.state === 'done'));
+    const by = shown?.answer.tasks.find((one) => one.task === task.id).notesBy;
+    const earlier = shown && task.mayEnd.find((call) => call.op === 'complete' && call.end < shown.start && call.who === by);
+    if (earlier) {
+      task.finish = earlier;
+      continue;
+    }
     const together = more.filter((call) => overlapping(call, first));
     if (!together.length) {
       task.finish = first;
@@ -288,6 +305,12 @@ function check(history, limits) {
   };
   const endedBetween = (task, held, claim) => task.mayEnd.some((call) => call.end > held.call.start && call.start < claim.end
     && (call.who === held.agent || call.who === task.maker));
+  /**
+   * Whether the hold that `held` gave can have come after this claim, though the claim
+   * was answered last: the two were under way together, and its agent let go in between.
+   */
+  const cameFirst = (task, claim, held) => overlapping(claim, held.call) && task.mayEnd.some((call) => call.who === claim.who
+    && call.end > claim.start && call.start < held.call.end);
   const inHand = (agent, claim) => new Set([...events.values()].flatMap((event) => {
     const latest = event.deliveries.filter((one) => one.call.end < claim.start).at(-1);
     if (!latest || event.to !== agent || handedBack(event.id, latest.id, claim)) return [];
@@ -295,6 +318,12 @@ function check(history, limits) {
     if (ack) return !maybe(ack) && ack.args.checkpoint && ack.end < claim.start && !givenUp(event.id, ack) ? [event.id] : [];
     return claim.time - lastSign(latest, claim) < limits.redeliverMs ? [event.id] : [];
   }));
+  /**
+   * Whether the board has shown a task open between two calls. Then a claim that was
+   * cut off before that didn't land, or it has ended: it can't explain anything later.
+   */
+  const openSince = (id, claim, call) => boards.some((board) => board.start > claim.end && board.end < call.start
+    && board.answer.tasks.some((row) => row.task === id && row.state === 'open'));
   const steps = new Map();
   for (const call of calls) steps.set(call.step, [...(steps.get(call.step) || []), call]);
 
@@ -364,7 +393,7 @@ function check(history, limits) {
     const gone = held && task.ends.find((one) => one.who === held.agent && one.start > held.call.end && one.end < call.start);
     // It may have been given the task by a claim that got no answer, also after it let go.
     if ((held?.agent !== row.holder || gone) && task.claims.some((one) => maybe(one) && one.who === row.holder && one.start < call.end
-      && (!held || one.end > (gone || held.call).start))) return;
+      && (!held || one.end > (gone || held.call).start) && !openSince(row.task, one, call))) return;
     if (!held || held.agent !== row.holder) {
       fail('C2', call, `the board says ${row.holder} holds ${row.task}, but the last to be given it was ${held?.agent || 'nobody'}`);
     } else if (gone) {
@@ -390,7 +419,7 @@ function check(history, limits) {
         // Another claim of its own may have said that it means to go ahead: one at the
         // same moment, or one that got no answer.
         const override = said || task.claims.some((one) => one.who === call.who && one.args.override && one !== call
-          && (overlapping(one, call) || (maybe(one) && one.start < call.end)));
+          && (overlapping(one, call) || (maybe(one) && one.start < call.end && !openSince(task.id, one, call))));
         const before = task.after && mayFinish(tasks.get(task.after));
         const waiting = Boolean(task.after) && !(before && before.start < call.end);
         if (waiting && !override) {
@@ -398,7 +427,12 @@ function check(history, limits) {
         }
         return waiting;
       };
-      if (call.op === 'claim' && ok) {
+      if (call.op === 'claim' && ok && live && !mine && !(done && done.end < call.start) && cameFirst(task, call, held)) {
+        // The other agent holds it now, and this claim is judged by the wait alone.
+        const override = call.args.override || task.holders.findLast((one) => one.agent === call.who)?.override;
+        task.holders.splice(-1, 0, { agent: call.who, call, until: call.answer.until, override });
+        mayStart(override);
+      } else if (call.op === 'claim' && ok) {
         if (live && !mine) fail('C1', call, `${call.who} claimed ${task.id} while ${held.agent} held it from step ${held.call.step}`);
         // A finish that lands during another agent's claim came after it: a finished task isn't claimed.
         if (done && done.end < call.end && overlapping(done, call) && ![call.who, task.maker].includes(done.who) && !(live && !mine)) {
@@ -705,4 +739,4 @@ function check(history, limits) {
   return broken.sort((a, b) => a.step - b.step);
 }
 
-module.exports = { check, RULES };
+module.exports = { check, RULES, STATES };

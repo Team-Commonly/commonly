@@ -1,5 +1,5 @@
 const { makePlan, runPlan } = require('./world');
-const { check, RULES } = require('./rules');
+const { check, RULES, STATES } = require('./rules');
 const { shrink } = require('./shrink');
 const { createReference } = require('./reference');
 
@@ -11,5 +11,5 @@ async function simulate(plan, createAdapter) {
 }
 
 module.exports = {
-  makePlan, runPlan, check, RULES, shrink, simulate, createReference,
+  makePlan, runPlan, check, RULES, STATES, shrink, simulate, createReference,
 };

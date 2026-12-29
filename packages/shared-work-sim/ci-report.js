@@ -44,10 +44,12 @@ function report(results) {
   for (const { name, until } of arrived) {
     problems.push(`${name} is not planted, yet ${until[0]} no longer reports what is there without its code: the code has probably come under another name, so say which in its \`needs\``);
   }
-  // The rarest of these shows in about one run of eight, so fewer runs could miss it by chance.
-  for (const kind of runs.length >= 40 ? expected?.apart || [] : []) {
-    if (!runs.some((run) => run.broken.some((one) => one.apart && one.kind === kind))) {
-      problems.push(`${kind} is counted apart, yet none of ${runs.length} runs shows it: what rules it out has probably come, so take it off the list`);
+  // Only the random runs do enough to show one of these, and the rarest shows in few of
+  // them, so fewer runs could miss it by chance.
+  const random = runs.filter((one) => !one.loop);
+  for (const kind of random.length >= 150 ? expected?.apart || [] : []) {
+    if (!random.some((run) => run.broken.some((one) => one.apart && one.kind === kind))) {
+      problems.push(`${kind} is counted apart, yet none of ${random.length} runs shows it: what rules it out has probably come, so take it off the list`);
     }
   }
   page.push(problems.length ? `**The test itself is at fault:** ${problems.join('; ')}.` : 'Every bug that was planted was noticed.', '');

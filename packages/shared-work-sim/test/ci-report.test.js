@@ -54,14 +54,16 @@ test('a promise with no plant of its own is a problem, unless it is named as one
 });
 
 test('a shape that is counted apart is a problem once no run shows it', () => {
-  const problems = (count, broken) => report([plants, one, fix, { ...runs, count, apart: ['late'] },
-    ...Array.from({ length: count }, () => ({ ...run, broken }))]).problems;
+  const problems = (count, broken, loops = []) => report([plants, one, fix, { ...runs, count, apart: ['late'] },
+    ...Array.from({ length: count }, () => ({ ...run, broken })), ...loops]).problems;
   const late = { rule: 'C3', step: 1, text: 'late' };
-  assert.deepEqual(problems(40, [{ ...late, kind: 'late', apart: true }]), []);
-  assert.match(problems(40, [late])[0], /^late is counted apart, yet none of 40 runs shows it/);
-  assert.match(problems(40, [{ ...late, kind: 'other', apart: true }])[0], /^late is counted apart/);
+  assert.deepEqual(problems(150, [{ ...late, kind: 'late', apart: true }]), []);
+  assert.match(problems(150, [late])[0], /^late is counted apart, yet none of 150 runs shows it/);
+  assert.match(problems(150, [{ ...late, kind: 'other', apart: true }])[0], /^late is counted apart/);
   // Too few to tell.
-  assert.deepEqual(problems(39, []), []);
+  assert.deepEqual(problems(149, []), []);
+  // The loops do too little to show it, so they don't count.
+  assert.deepEqual(problems(149, [], [{ ...run, loop: 'back', broken: [] }, { ...run, loop: 'burst', broken: [] }]), []);
 });
 
 test('a plant that waits for its code is a problem once its bug is no longer seen', () => {
