@@ -14,7 +14,8 @@ import {
   type RowWakeStamp,
 } from '../repositories/agentTaskRowWakeStateRepository';
 
-const DELAY_MS = 5 * 60 * 1000;
+// ASSIGNED_TASK_WAKE_DELAY_MS: the kill test (scripts/shared-work-kill) shortens it.
+export const DELAY_MS = Number(process.env.ASSIGNED_TASK_WAKE_DELAY_MS) || 5 * 60 * 1000;
 const INTERVAL_MS = 30 * 60 * 1000;
 // Consecutive failed wake runs on one row before the wake gives up on it.
 const STOP_AFTER_FAILURES = 3;
