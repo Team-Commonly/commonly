@@ -412,8 +412,14 @@ describe('TASK-213 runtime token narrowing', () => {
     await agentRuntimeAuth(req, res, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(credentialUpdate).toHaveBeenCalledWith(
-      { _id: 'credential-a' }, { $set: { lastUsedAt: expect.any(Date) } },
+      { _id: 'credential-a', status: 'active' }, { $set: { lastUsedAt: expect.any(Date) } },
     );
+    // The key ended after it was read: nothing active is left to mark, so the call is refused.
+    credentialUpdate.mockResolvedValueOnce({ matchedCount: 0 });
+    const late = buildRes();
+    await agentRuntimeAuth(req, late, next);
+    expect(late.status).toHaveBeenCalledWith(401);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   test('spawn maintenance and event acknowledgement remain available across two grant pods', async () => {
@@ -588,7 +594,9 @@ describe('agentRuntimeAuth path 1 (User-row token) — first-use starter hook (#
     const next = jest.fn();
     await agentRuntimeAuth(buildReq('cm_agent_test'), buildRes(), next);
     expect(mockInstallationFind).toHaveBeenCalledWith({
-      agentName: 'my-byo-agent', $or: [{ instanceId: 'default' }, { instanceId: null }], status: 'active',
+      agentName: 'my-byo-agent',
+      $or: [{ instanceId: 'default' }, { instanceId: null }],
+      status: { $in: ['active', 'stale'] },
     });
     expect(mockNarrowedPods).toHaveBeenCalledWith(['pod-a', 'pod-b']);
     expect(next).toHaveBeenCalled();

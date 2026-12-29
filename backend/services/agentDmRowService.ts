@@ -32,24 +32,41 @@ export const retireDmRowsWithAgent = async (
     const rows: any[] = await AgentInstallation.find({
       ...installationIdentityFilter(lower, String(instanceId || 'default').toLowerCase()),
       agentName: { $in: [...new Set([lower, type])] },
-      status: { $in: ['active', 'paused'] },
-    }).collation(IDENTITY_COLLATION).select('podId config.runtime').lean();
+      // A `stale` row can still wake (quietInstallationService), so it ends too, or
+      // keeps the DMs going, unless a person has taken the agent out of that pod.
+      // A paused one is the same: deleting an account pauses its quiet rows as well.
+      status: { $in: ['active', 'paused', 'stale'] },
+    }).collation(IDENTITY_COLLATION).select('podId status config.runtime').lean();
     if (!rows.length || rows.some((row) => isHostedInstallation(row))) return 0;
 
     const pods: any[] = await Pod.find({ _id: { $in: [removedPodId, ...rows.map((row) => row.podId)] } })
       .select('type members').lean();
     const isDm = (pod: any) => DM_POD_TYPES_GUARD.has(pod.type);
-    const holdsOwner = (pod: any) => (pod.members || []).some((m: any) => String(m?.userId || m) === ownerId);
+    const holds = (pod: any, userId: string) => (pod.members || []).some((m: any) => String(m?.userId || m) === userId);
+    const holdsOwner = (pod: any) => holds(pod, ownerId);
+    const placed = new Set(rows.filter((row) => row.status === 'active').map((row) => String(row.podId)));
     const removed = pods.find((pod) => String(pod._id) === String(removedPodId));
     if (removed && isDm(removed) && !holdsOwner(removed)) return 0;
-    const standing = pods.filter((pod) => pod !== removed);
+    const standing = pods.filter((pod) => pod !== removed
+      && (placed.has(String(pod._id)) || holds(pod, String(agent._id))));
     if (standing.some((pod) => !isDm(pod) || holdsOwner(pod))) return 0;
 
+    // Not a quiet or paused row in a pod or DM it was taken out of: installing the agent
+    // again brings back every row marked here, and that one must stay out.
+    const leftPods = new Set(pods.filter((pod) => pod !== removed && !placed.has(String(pod._id))
+      && !holds(pod, String(agent._id))).map((pod) => String(pod._id)));
+    // Nor an older row in the pod it is being removed from: that one just ends.
+    const inRemoved = (row: any) => String(row.podId) === String(removedPodId);
+    const ending = rows.filter((row) => !leftPods.has(String(row.podId)));
     await AgentInstallation.updateMany(
-      { _id: { $in: rows.map((row) => row._id) } },
+      { _id: { $in: ending.filter(inRemoved).map((row) => row._id) } },
+      { $set: { status: 'uninstalled' } },
+    );
+    await AgentInstallation.updateMany(
+      { _id: { $in: ending.filter((row) => !inRemoved(row)).map((row) => row._id) } },
       { $set: { status: 'uninstalled', retiredWithAgentAt: new Date() } },
     );
-    return rows.length;
+    return ending.length;
   } catch (error) {
     console.warn('[agent-dm] ending the DM rows of a removed agent failed:', (error as Error).message);
     return 0;

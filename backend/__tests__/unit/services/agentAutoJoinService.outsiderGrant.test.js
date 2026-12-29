@@ -1,7 +1,7 @@
 jest.mock('../../../models/Pod', () => ({ find: jest.fn() }));
 jest.mock('../../../models/Activity', () => ({ create: jest.fn().mockResolvedValue({}) }));
 jest.mock('../../../models/AgentRegistry', () => ({ AgentInstallation: {
-  find: jest.fn(), isInstalled: jest.fn(), install: jest.fn(),
+  find: jest.fn(), isInstalled: jest.fn(), install: jest.fn(), exists: jest.fn(() => ({ collation: async () => null })),
 } }));
 jest.mock('../../../services/agentIdentityService', () => ({
   getOrCreateAgentUser: jest.fn().mockResolvedValue({ _id: 'bot-1', username: 'bot' }),

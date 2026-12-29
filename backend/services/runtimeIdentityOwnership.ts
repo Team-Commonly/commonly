@@ -74,7 +74,7 @@ const recordedOwner = async (agentName: string, instanceId: string): Promise<str
 };
 
 /** The owner on the bot's record while their account is here, else the registry's publisher. Neither is a guest. */
-const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+export const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
   const owner = await recordedOwner(agentName, instanceId);
   // One a publisher's reader installed, or was handed, is that person's.
   if (owner === String(userId)) return true;
@@ -554,13 +554,18 @@ export const isGuestOfIdentity = async (
  * The same rule for what belongs to the identity whichever pod it runs in, its
  * memory and its name, where paused rows count: a paused installation is still
  * somebody's. `unknown_installer` comes first so an owner hears what to repair.
+ * `agentsAccount` leaves out the rows the agent installed itself. Only a quiet
+ * agent's wake passes it: for a key or a setting those rows still count.
  */
 export const ownsIdentityCountingPaused = async (
   ownerUserId: unknown,
   agentName: string,
   instanceId: string,
+  agentsAccount?: unknown,
 ): Promise<OwnershipCheck> => {
-  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, PLACED_ROWS);
+  const installations = await ownershipInstallations(ownerUserId, agentName, instanceId, (
+    agentsAccount ? { ...PLACED_ROWS, installedBy: { $ne: agentsAccount } } : PLACED_ROWS
+  ));
   if (installations.some((installation) => !installation.installedBy)) {
     return { owned: false, failure: 'unknown_installer' };
   }
@@ -599,7 +604,7 @@ export const relabelIdentityDmRows = async (
   return dmRows.map((row) => row.podId);
 };
 
-type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
+export type MovingRow = { _id: unknown; podId: unknown; config?: unknown; installedBy?: unknown; installGeneration?: number };
 
 /** The rows whose installer is gone by now (deleted, or a deletion under way). */
 const goneSince = async (rows: MovingRow[]): Promise<MovingRow[]> => {
@@ -664,7 +669,7 @@ const askAgainOrPutBack = async <T>(resumed: MovingRow[], resumeOp: string, look
  * row beside a token, one a grant now keeps out of its pod, or a hosted row
  * past its owner's cap.
  */
-const rowMayResume = async (
+export const rowMayResume = async (
   agentName: string, instanceId: string, tokenHeld: boolean, row: MovingRow,
 ): Promise<boolean> => {
   if (row.installedBy && (await goneInstallers([row.installedBy])).has(String(row.installedBy))) return false;
