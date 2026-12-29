@@ -507,7 +507,7 @@ describe('/api/hosted', () => {
     expect(mockUserFindOne).toHaveBeenCalledWith({ username: 'scout-demo', isBot: true });
     expect(mockIssueToken).toHaveBeenCalledWith(
       expect.objectContaining({ _id: 'bot-1' }), 'Hosted runtime', installation,
-      { ownerUserId: 'owner-1', stillAuthorized: expect.any(Function) },
+      { ownerUserId: 'owner-1', forOurWorker: true, stillAuthorized: expect.any(Function) },
     );
     expect(mockRevokeRuntimeTokens).toHaveBeenCalledWith({
       agentUser: expect.objectContaining({ _id: 'bot-1' }),

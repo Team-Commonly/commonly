@@ -1,3 +1,10 @@
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 // These unit cases isolate runtime identity behavior. The deletion fence is
 // exercised with real models in service/accountDeletion.test.js.
 jest.mock('../../../services/accountDeletionState', () => ({ isAccountDeleting: jest.fn().mockResolvedValue(false) }));
@@ -185,8 +192,8 @@ describe('agent runtime tokens', () => {
     warn.mockRestore();
   });
 
-  // An agent Commonly runs in-process
-  // (native, or hosted on the native engine) holds no runtime token.
+  // An agent Commonly runs (native, or hosted on either engine) holds no
+  // runtime token but our own worker's (routes/hosted.ts).
   const mintFor = async (agentName, config) => {
     Pod.findById.mockReturnValue({
       lean: jest.fn().mockResolvedValue({ _id: '6a00000000000000000000a1', createdBy: 'user-1', members: ['user-1'] }),
@@ -254,16 +261,15 @@ describe('agent runtime tokens', () => {
     );
   });
 
-  it('matches every in-process shape in any spelling, and nothing else', async () => {
+  it('matches every shape Commonly runs in any spelling, and nothing else', async () => {
     await mintFor('scout', { runtime: { runtimeType: 'native' } });
     const [query] = AgentInstallation.exists.mock.calls[0];
     expect(query.status).toEqual({ $ne: 'uninstalled' });
     const [, runtimeRule] = query.$and;
-    const matches = (doc) => runtimeRule.$or.some((branch) => Object.entries(branch)
-      .every(([field, cond]) => cond.$regex.test(doc[field] || '')));
+    const matches = (doc) => Object.entries(runtimeRule).every(([field, cond]) => cond.$regex.test(doc[field] || ''));
     expect(matches({ 'config.runtime.runtimeType': ' Native ' })).toBe(true);
     expect(matches({ 'config.runtime.runtimeType': 'HOSTED', 'config.hosted.engine': 'native' })).toBe(true);
-    expect(matches({ 'config.runtime.runtimeType': 'hosted' })).toBe(false); // Durable Object engine
+    expect(matches({ 'config.runtime.runtimeType': 'hosted' })).toBe(true); // Durable Object engine
     expect(matches({ 'config.runtime.runtimeType': 'webhook' })).toBe(false);
   });
 

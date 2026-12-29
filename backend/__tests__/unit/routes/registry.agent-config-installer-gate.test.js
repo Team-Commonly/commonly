@@ -1,3 +1,10 @@
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 jest.mock('../../../services/runtimeControlValidation', () => ({ runtimeControlRefusal: jest.fn(async () => null) }));
 // TASK-055 / C4-SEC: PATCH /api/registry/pods/:podId/agents/:name is gated on
 // pod membership, and it writes `config` — which agentBinding projects to the

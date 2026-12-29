@@ -48,12 +48,12 @@ const ALLOWED = {
     + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
     + ' delete fails the step before it, so the retried run still finds these pods by'
     + ' Mongo membership and deletes again (F659).',
-  'services/ownershipTransferService.ts: { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },':
+  'services/agentDirectChats.ts: { $set: { closedAt: new Date() }, $pull: { members: agentUserId } },':
     'Mirrored first, by mirrorLeave just before it (PGPod.removeMember per pod): an'
     + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
     + ' delete fails the step before it, so the retried run still finds these pods by'
     + ' Mongo membership and deletes again (F659).',
-  'services/ownershipTransferService.ts: { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },':
+  'services/agentDirectChats.ts: { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },':
     'Mirrored first, by mirrorLeave just before it (PGPod.removeMember per pod): an'
     + ' ownership handover drops the Postgres rows before the Mongo pull, and a failed'
     + ' delete fails the step before it, so the retried run still finds these pods by'

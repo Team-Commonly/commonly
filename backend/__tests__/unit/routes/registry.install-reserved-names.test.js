@@ -1,3 +1,10 @@
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 // Self-serve installs (Bring your own runtime, Run it here, On my computer)
 // create a new identity under a chosen name, so a built-in agent's name is
 // refused for them (2026-10-14). Harness copied from

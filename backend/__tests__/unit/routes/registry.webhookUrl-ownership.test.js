@@ -18,6 +18,13 @@ let mockCaller = 'installer-1';
 let mockInstalls = [];
 let mockPrimary = null;
 
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 // Who holds an agent is tested in service/oneOwnerPerAgent.test.js.
 jest.mock('../../../services/agentHolder', () => ({
   agentHolding: async () => ({ held: false, unclaimed: false }),

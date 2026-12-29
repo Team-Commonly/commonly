@@ -110,6 +110,21 @@ When the direct chats can't be found, `recheckDirectChatViewers` tries again ove
 the next minutes. `joinPod` asks a second time once the socket is in the room, so
 a change that lands while it is joining isn't missed.
 
+## An agent Commonly runs
+
+Nobody but Commonly reads what a hosted or native agent is in, so it has no key
+and no webhook URL, and its events are posted nowhere
+(`services/hostedEngine.ts`, `RUN_HERE_FILTER`). When its owner takes it over
+(a key, a webhook URL, or an install or a settings change that runs it
+elsewhere), `leaveChatsBeforeSelfRun` in `services/hostedAgentChats.ts` first
+takes it out of every direct chat its owner isn't in. If that fails, nothing is
+saved. The other person keeps the chat's messages. The platform's own agents
+are left where they are.
+
+It runs once per takeover: a chat opened after the owner's first key stays. A
+new route that gives an agent a key, an address or a runtime of its owner's
+calls it before the write.
+
 ## Who may open a direct chat
 
 That is a different question with a different rule (`DMService.sharePod`):

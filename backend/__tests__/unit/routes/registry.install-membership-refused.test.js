@@ -1,3 +1,10 @@
+// Its own suite: __tests__/service/hostedAgentStaysHosted.test.js.
+jest.mock('../../../services/hostedAgentChats', () => ({
+  commonlyRunsAgent: jest.fn(async () => false),
+  leaveChatsBeforeOwnInstall: jest.fn(async () => undefined),
+  leaveChatsBeforeSelfRun: jest.fn(async () => undefined),
+  HOSTED_AGENT_NO_WEBHOOK: { code: 'hosted_agent_no_webhook' },
+}));
 // The install route writes an AgentInstallation only after ensureAgentInPod
 // has put the agent in the pod. ensureAgentInPod answers null rather than
 // throwing when it adds nobody (a DM that holds two others, a pod gone since it

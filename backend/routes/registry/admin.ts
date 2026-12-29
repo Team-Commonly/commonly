@@ -4,6 +4,7 @@ import { recordInstaller } from '../../repositories/agentInstallerRepository';
 import { logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue } from '../../services/auditService';
 import { adminKeyCheck, adminKeyRefusal } from '../../services/runtimeIdentityOwnership';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
+import { leaveChatsBeforeSelfRun } from '../../services/hostedAgentChats';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -408,6 +409,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!keyCheck.allowed) {
       return res.status(403).json({ code: keyCheck.failure, error: adminKeyRefusal[keyCheck.failure] });
     }
+    await leaveChatsBeforeSelfRun('claude-code', instanceId, getUserId(req));
     if (!keyCheck.owner) await logAdminTokenIssue(getUserId(req), 'claude-code', instanceId);
 
     // Default to Commonly's existing `<Primary> (Context)` parenthetical naming

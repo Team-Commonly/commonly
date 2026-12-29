@@ -41,6 +41,9 @@ const { deriveAgentState } = require('../../services/agentStateService');
 const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
+const {
+  commonlyRunsAgent, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeOwnInstall,
+} = require('../../services/hostedAgentChats');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName } = require('../../services/agentNames');
 const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
@@ -692,6 +695,11 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // A URL supplied at install is a new registration, so it must be https,
     // admins included.
     if (requestedWebhookUrl) {
+      // Commonly runs it, or would: its events go nowhere else.
+      if (HostedEngine.configRunsHere({ runtime: { runtimeType: runtimeAtRest } })
+        || await commonlyRunsAgent(safeAgentName, normalizedInstanceId)) {
+        return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
+      }
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
     }
@@ -1157,6 +1165,14 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       const stored = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
       const storedConfig = stored?.config instanceof Map ? Object.fromEntries(stored.config) : (stored?.config || {});
       if (storedConfig.spendCapUsdPerDay !== undefined) installConfig.spendCapUsdPerDay = storedConfig.spendCapUsdPerDay;
+    }
+
+    // An agent Commonly ran that its owner will now run themselves first leaves
+    // the direct chats its owner isn't in. A failure here installs nothing.
+    // Someone who isn't its only installer can't hold its key, so their install
+    // ends nobody's chat; the key routes ask again.
+    if (effectiveRuntimeType && !HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })) {
+      await leaveChatsBeforeOwnInstall(safeAgentName, normalizedInstanceId, userId);
     }
 
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };

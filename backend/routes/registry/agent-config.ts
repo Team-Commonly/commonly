@@ -60,7 +60,10 @@ const requestedRuntimeOver = (requested: any, existingConfig: any, isInstanceAdm
 };
 const { assertAgentRuntimeMayJoinPod } = require('../../services/outsiderGrantAgentJoinPolicy');
 const { runtimeControlRefusal } = require('../../services/runtimeControlValidation');
-const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
+const { configRunsHere, configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
+const {
+  commonlyRunsAgent, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeSelfRun,
+} = require('../../services/hostedAgentChats');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
 
@@ -324,6 +327,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // and an admin theirs, asked below once the rows the write reaches are
     // known. Clearing it, or resending the stored value to the same rows, does not.
     const requestedWebhookUrl = config?.runtime?.webhookUrl;
+    // Commonly runs it: its events go nowhere else, whoever asks.
+    if (requestedWebhookUrl && await commonlyRunsAgent(name.toLowerCase(), normalizedInstanceId)) {
+      return res.status(409).json(HOSTED_AGENT_NO_WEBHOOK);
+    }
     const storedWebhookUrl = normalizeConfigMap(installation.config)?.runtime?.webhookUrl;
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
@@ -721,6 +728,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           error: 'This agent changed hands or its settings changed while saving. Reload and try again.',
         });
       }
+    }
+
+    // An agent Commonly ran that this write hands to a runtime or an address of
+    // its owner's first leaves the direct chats its owner isn't in. A failure
+    // here saves nothing. Asked last, so a refused write ends no chat.
+    const leavesOurRuntime = (entry: any) => {
+      const stored = normalizeConfigMap(entry.config) || {};
+      if (!config?.runtime || !configRunsHere(stored)) return false;
+      return !configRunsHere({ runtime: runtimeKeepingType(requestedRuntimeOver(config.runtime, stored, isInstanceAdmin), stored,
+        { mayChangeType: isInstanceAdmin }) });
+    };
+    if (webhookUrlChangesARow || installationsToUpdate.some(leavesOurRuntime)) {
+      await leaveChatsBeforeSelfRun(name.toLowerCase(), normalizedInstanceId, installation.installedBy);
     }
 
     // The User row is the name source for chat and the pod roster. An explicit
