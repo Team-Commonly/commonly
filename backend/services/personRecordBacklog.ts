@@ -13,12 +13,18 @@
  * every number still matches. Records that pass 90 days in between are past the
  * cutoff, so they change nothing. A record can be in two parts, so the
  * parts don't add up to a total.
+ *
+ * A run can take some kinds only (KINDS): it then counts, checks and deletes
+ * nothing else.
  */
 import AccountDeletion from '../models/AccountDeletion';
 import InvitationCode from '../models/InvitationCode';
 import User from '../models/User';
 import { storeMode } from '../repositories/dualStore';
 import { personRecordCutoff, personRecordsOf, RECORDS } from './personRecordRetention';
+
+/** What one run can be limited to: each kind of record past 90 days, and the other two parts whole. */
+export const KINDS: string[] = [...RECORDS.map(([name]) => `past90.${name}`), 'deletedAccounts', 'invitationNotes'];
 
 export type Counts = Record<string, number>;
 export interface BacklogCount { cutoff: Date; counts: Counts; kept: Counts; accounts: number }
@@ -46,30 +52,35 @@ const deletedAccounts = async (): Promise<string[]> => {
   return ids.map(String).filter((id) => !live.has(id));
 };
 
-const pass = async (cutoff: Date, apply: boolean, counts: Counts, kept: Counts): Promise<number> => {
+const pass = async (cutoff: Date, apply: boolean, counts: Counts, kept: Counts, only?: string[]): Promise<number> => {
+  const takes = (kind: string): boolean => !only || only.includes(kind);
   /* eslint-disable no-await-in-loop -- one store at a time, on a live server */
-  for (const [name, step] of RECORDS) {
+  for (const [name, step] of RECORDS.filter(([record]) => takes(`past90.${record}`))) {
     add(counts, `past90.${name}`, await step(
       { cutoff, from: null, to: null }, apply, (why, count) => add(kept, `${name}: ${why}`, count),
     ));
   }
-  const accounts = await deletedAccounts();
+  const accounts = takes('deletedAccounts') ? await deletedAccounts() : [];
   for (const userId of accounts) {
     const found = await personRecordsOf(userId, apply);
     Object.entries(found).forEach(([name, count]) => add(counts, `deletedAccounts.${name}`, count));
   }
   /* eslint-enable no-await-in-loop */
-  add(counts, 'invitationNotes', apply
-    ? (await InvitationCode.updateMany(EMAIL_NOTE, { $set: { note: 'waitlist' } })).modifiedCount
-    : await InvitationCode.countDocuments(EMAIL_NOTE));
+  if (takes('invitationNotes')) {
+    add(counts, 'invitationNotes', apply
+      ? (await InvitationCode.updateMany(EMAIL_NOTE, { $set: { note: 'waitlist' } })).modifiedCount
+      : await InvitationCode.countDocuments(EMAIL_NOTE));
+  }
   return accounts.length;
 };
 
 /** Counts what would go and what would stay. Any store failing fails the count. */
-export const countPersonRecordBacklog = async (cutoff = personRecordCutoff()): Promise<BacklogCount> => {
+export const countPersonRecordBacklog = async (cutoff = personRecordCutoff(), only?: string[]): Promise<BacklogCount> => {
+  const unknown = only?.filter((kind) => !KINDS.includes(kind));
+  if (only && (!only.length || unknown?.length)) throw new Error(`Unknown kind: ${unknown?.join(', ') || 'none given'}`);
   const counts: Counts = {};
   const kept: Counts = {};
-  const accounts = await pass(cutoff, false, counts, kept);
+  const accounts = await pass(cutoff, false, counts, kept, only);
   return { cutoff, counts, kept, accounts };
 };
 
@@ -82,13 +93,15 @@ export type BacklogResult = BacklogCount & (
  * can say how far a failed run got.
  */
 export const deletePersonRecordBacklog = async (
-  { cutoff, expected, now = new Date(), deleted = {} }: { cutoff: Date; expected: Counts; now?: Date; deleted?: Counts },
+  {
+    cutoff, expected, only, now = new Date(), deleted = {},
+  }: { cutoff: Date; expected: Counts; only?: string[]; now?: Date; deleted?: Counts },
 ): Promise<BacklogResult> => {
   if (!(cutoff <= personRecordCutoff(now))) throw new Error('The cutoff must be at least 90 days ago.');
-  const count = await countPersonRecordBacklog(cutoff);
+  const count = await countPersonRecordBacklog(cutoff, only);
   const moved = [...new Set([...Object.keys(expected), ...Object.keys(count.counts)])]
     .filter((key) => (expected[key] || 0) !== (count.counts[key] || 0));
   if (moved.length) return { ...count, applied: false, moved };
-  await pass(cutoff, true, deleted, {});
+  await pass(cutoff, true, deleted, {}, only);
   return { ...count, applied: true, deleted };
 };

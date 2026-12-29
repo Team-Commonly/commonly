@@ -4,8 +4,10 @@
  *
  * Count, the default. It writes nothing, and ends with the line that deletes:
  *   npm run delete:old-person-records
+ * Some kinds only, as the count names them (deletedAccounts goes as a whole):
+ *   npm run delete:old-person-records -- --only=past90.newAccountAlerts,invitationNotes
  * Delete, with the cutoff and counts of that run:
- *   npm run delete:old-person-records -- --apply --cutoff=<time> --stores=<...> --expect=<name=count,...>
+ *   npm run delete:old-person-records -- --apply --cutoff=<time> [--only=<...>] --stores=<...> --expect=<name=count,...>
  *
  * It counts again first, and stops with nothing deleted if any number moved or
  * a store's mode differs. Check the printed modes against the server's own.
@@ -18,22 +20,26 @@
 /* eslint-disable no-console, global-require, @typescript-eslint/no-require-imports */
 import mongoose from 'mongoose';
 import {
-  countPersonRecordBacklog, deletePersonRecordBacklog, storeModes, type Counts,
+  countPersonRecordBacklog, deletePersonRecordBacklog, KINDS, storeModes, type Counts,
 } from '../services/personRecordBacklog';
 
-type Options = { apply: false } | { apply: true; cutoff: Date; stores: string; expected: Counts };
+type Options = { only?: string[] } & ({ apply: false } | { apply: true; cutoff: Date; stores: string; expected: Counts });
 
 export const formatCounts = (counts: Counts): string => (
   Object.keys(counts).sort().map((key) => `${key}=${counts[key]}`).join(','));
 
 export const parseArgs = (args: string[]): Options => {
   const value = (name: string) => args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const unknown = args.find((arg) => arg !== '--apply' && !/^--(cutoff|stores|expect)=/.test(arg));
+  const unknown = args.find((arg) => arg !== '--apply' && !/^--(cutoff|stores|expect|only)=/.test(arg));
   if (unknown) throw new Error(`Unknown argument: ${unknown}`);
   const [at, stores, expect] = [value('cutoff'), value('stores'), value('expect')];
+  const kinds = value('only');
+  const only = kinds === undefined ? undefined : kinds.split(',');
+  const wrong = only?.find((kind) => !KINDS.includes(kind));
+  if (wrong !== undefined) throw new Error(`--only= takes: ${KINDS.join(', ')}`);
   if (!args.includes('--apply')) {
     if (at || stores || expect) throw new Error('--cutoff, --stores and --expect go with --apply.');
-    return { apply: false };
+    return { apply: false, ...(only && { only }) };
   }
   const cutoff = new Date(at || '');
   if (!at || Number.isNaN(cutoff.getTime()) || cutoff.toISOString() !== at) {
@@ -48,7 +54,7 @@ export const parseArgs = (args: string[]): Options => {
     expected[match[1]] = Number(match[2]);
   }
   return {
-    apply: true, cutoff, stores, expected,
+    apply: true, cutoff, stores, expected, ...(only && { only }),
   };
 };
 
@@ -63,13 +69,14 @@ const list = (title: string, counts: Counts): void => {
 export const run = async (options: Options): Promise<number> => {
   const stores = storeModes();
   if (!options.apply) {
-    const { cutoff, counts, kept, accounts } = await countPersonRecordBacklog();
+    const { cutoff, counts, kept, accounts } = await countPersonRecordBacklog(undefined, options.only);
     console.log(`COUNT ONLY, nothing deleted. Cutoff ${cutoff.toISOString()}; ${accounts} accounts already deleted.`);
+    if (options.only) console.log(`Only: ${options.only.join(',')}`);
     console.log(`Stores: ${stores}`);
     list('Would go:', counts);
     list('Past 90 days, would stay:', kept);
     if (Object.keys(counts).length) {
-      console.log(`To delete exactly these:\n  --apply --cutoff=${cutoff.toISOString()} --stores=${stores} --expect=${formatCounts(counts)}`);
+      console.log(`To delete exactly these:\n  --apply --cutoff=${cutoff.toISOString()}${options.only ? ` --only=${options.only.join(',')}` : ''} --stores=${stores} --expect=${formatCounts(counts)}`);
     }
     return 0;
   }
@@ -77,10 +84,12 @@ export const run = async (options: Options): Promise<number> => {
     console.log(`STOPPED, nothing deleted: the stores differ from the count's. Now ${stores}`);
     return 2;
   }
-  const { cutoff, expected } = options;
+  const { cutoff, expected, only } = options;
   const deleted: Counts = {};
   try {
-    const result = await deletePersonRecordBacklog({ cutoff, expected, deleted });
+    const result = await deletePersonRecordBacklog({
+      cutoff, expected, only, deleted,
+    });
     if (!result.applied) {
       console.log('STOPPED, nothing deleted: these numbers moved since the count.');
       result.moved.forEach((key) => (

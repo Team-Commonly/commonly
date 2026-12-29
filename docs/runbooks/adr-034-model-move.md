@@ -447,7 +447,9 @@ and `HostedMcpDcrRegistration` has a delete path (and neither `AgentTaskRowWakeS
   (`services/personRecordRetention.ts`). `0051` gave their tables the tombstone shape, so **their backfill
   reset is `DELETE FROM <table> WHERE NOT pg_deleted`, never `TRUNCATE`.** The daily 90-day pass deletes
   records made since `PERSON_RECORDS_END_FROM` and only counts older ones; an account's deletion always deletes.
-  `npm run delete:old-person-records` is the one-time step for the older ones: it counts unless told to delete.
+  `npm run delete:old-person-records` is the one-time step for the older ones: it counts unless told to delete,
+  and `--only=` limits it to some kinds. Once it has run, `PERSON_RECORDS_END_FROM` can move to an earlier date and
+  the daily pass covers every record. Blank turns the pass's deleting off; it still logs a count of each kind daily.
 
 `AgentProviderKey`'s remove clears the binding's fields and keeps the document, and a refused or retired
 DCR client keeps its document. What the key's remove and a DCR refusal delete is the `ConnectorSecret`, a

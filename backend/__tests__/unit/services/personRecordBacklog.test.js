@@ -112,6 +112,29 @@ describe('the older records about a person, once (F850)', () => {
     expect((await countPersonRecordBacklog(CUTOFF)).counts).toEqual({});
   });
 
+  it('takes one kind and leaves the rest, uncounted and in place', async () => {
+    const gone = oid();
+    await receipt({ _id: gone });
+    await Promise.all([audit(), audit({ userId: gone, createdAt: ago(1) }), stall(), code('waitlist:ada@example.test')]);
+    const only = ['past90.stalledConnects'];
+    const { counts } = await countPersonRecordBacklog(CUTOFF, only);
+    expect(counts).toEqual({ 'past90.stalledConnects': 1 });
+    // A number that moved in another kind is not this run's business.
+    await audit();
+    expect(await deletePersonRecordBacklog({ cutoff: CUTOFF, expected: counts, only, now: NOW })).toMatchObject({ applied: true, deleted: counts });
+    expect(await StalledConnectEpisode.countDocuments({})).toBe(0);
+    expect(await AuditLog.countDocuments({})).toBe(3);
+    expect(await InvitationCode.countDocuments({ note: /@/ })).toBe(1);
+    expect(mockPgRecords.clearPersonRows).not.toHaveBeenCalled();
+    expect(mockPgRecords.expireAged).not.toHaveBeenCalled();
+    // The counts of another kind never delete it.
+    expect(await deletePersonRecordBacklog({
+      cutoff: CUTOFF, expected: { 'past90.securityLog': 2 }, only: ['invitationNotes'], now: NOW,
+    })).toMatchObject({ applied: false });
+    await expect(countPersonRecordBacklog(CUTOFF, ['securityLog'])).rejects.toThrow('Unknown kind: securityLog');
+    await expect(countPersonRecordBacklog(CUTOFF, [])).rejects.toThrow('Unknown kind');
+  });
+
   it('stops with nothing deleted when a number moved, up, down or new', async () => {
     await audit();
     await code('waitlist:ada@example.test');

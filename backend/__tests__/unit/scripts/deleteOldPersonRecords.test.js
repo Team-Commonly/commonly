@@ -1,6 +1,8 @@
 /** F850: the command that deletes takes its cutoff and counts from the count's own last line, or refuses. */
 const mockStores = 'AuditLog:mongo,NeedsYouEmail:dual';
-const mockBacklog = { countPersonRecordBacklog: jest.fn(), deletePersonRecordBacklog: jest.fn(), storeModes: () => mockStores };
+const mockBacklog = {
+  countPersonRecordBacklog: jest.fn(), deletePersonRecordBacklog: jest.fn(), storeModes: () => mockStores, KINDS: ['past90.securityLog', 'invitationNotes'],
+};
 jest.mock('../../../services/personRecordBacklog', () => mockBacklog);
 jest.mock('../../../config/db-pg', () => ({ pool: null }));
 const mongoose = require('mongoose');
@@ -29,7 +31,19 @@ describe('delete-old-person-records', () => {
     expect(parseArgs(args)).toEqual({ apply: true, cutoff: new Date(AT), stores: mockStores, expected: counts });
   });
 
+  it('one kind: the count and the delete command it prints both keep to it', async () => {
+    const only = ['invitationNotes'];
+    expect(await run(parseArgs(['--only=invitationNotes']))).toBe(0);
+    expect(mockBacklog.countPersonRecordBacklog).toHaveBeenCalledWith(undefined, only);
+    const options = parseArgs(out[out.length - 1].split('\n')[1].trim().split(' '));
+    expect(options).toMatchObject({ apply: true, only });
+    mockBacklog.deletePersonRecordBacklog.mockResolvedValue({ applied: true });
+    expect(await run(options)).toBe(0);
+    expect(mockBacklog.deletePersonRecordBacklog).toHaveBeenCalledWith(expect.objectContaining({ only }));
+  });
+
   it.each([
+    [['--only=']], [['--only=past90']], [['--only=invitationNotes,nope']],
     [['--apply']], [['--apply', `--cutoff=${AT}`, '--stores=s']], [['--apply', '--stores=s', '--expect=a=1']],
     [['--apply', `--cutoff=${AT}`, '--expect=a=1']], [['--apply', '--cutoff=2026-09-30', '--stores=s', '--expect=a=1']],
     [['--apply', `--cutoff=${AT}`, '--stores=s', '--expect=a']], [['--apply', `--cutoff=${AT}`, '--stores=s', '--expect=a=1,a=2']],
