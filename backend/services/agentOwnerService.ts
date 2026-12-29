@@ -192,7 +192,7 @@ const cameBack = (row: KeptInstall): boolean => (row.installGeneration || 0) > (
 const REMADE_AFTER_MS = 60 * 60 * 1000;
 const remade = (row: KeptInstall, firstInstalledAt: Map<string, Date>): boolean => {
   const first = firstInstalledAt.get(String(row.podId));
-  // The id carries when the row was inserted, on every write path.
+  // The id carries when the row was inserted: only the staging seed sets its own.
   return Boolean(first)
     && new mongoose.Types.ObjectId(String(row._id)).getTimestamp().getTime() - first!.getTime() > REMADE_AFTER_MS;
 };
@@ -230,7 +230,8 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * lists has one, and no pod's row came back from uninstalled or was made again
  * after an earlier one was deleted, since both can lose who put it there first.
  * That refuses some agents only one person installed. It can't see installs
- * from before the ledger.
+ * from before the ledger, nor which pod one was in from the day before the
+ * ledger's pod list began.
  *
  * A failed read throws, so an error is never taken for "nobody".
  */

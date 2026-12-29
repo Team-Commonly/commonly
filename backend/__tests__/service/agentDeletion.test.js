@@ -322,16 +322,16 @@ describe('an owner deletes their agent (F818)', () => {
       );
 
       test.each([
-        ['an install', { stampInstaller: true }],
-        ['a mention', { config: { autoJoinSource: 'mention-resolution' } }],
-      ])('nor when the first row there was deleted and %s made another', async (_how, extra) => {
+        ['an install', 'install', {}],
+        ['a mention', 'upsert', { config: { autoJoinSource: 'mention-resolution' } }],
+      ])('nor when the first row there was deleted and %s made another', async (_how, write, extra) => {
         const {
           ana, cal, seat, pod, put,
         } = await calsWasHere();
         await AgentInstallation.install(seat.name, pod._id, put(cal));
         await installedThere(seat, pod, 40);
         await AgentInstallation.deleteOne({ agentName: seat.name, podId: pod._id });
-        await AgentInstallation.upsert(seat.name, pod._id, put(ana, extra));
+        await AgentInstallation[write](seat.name, pod._id, put(ana, extra));
         expect((await rowsOf(seat)).filter((row) => String(row.installedBy) === String(cal._id))).toHaveLength(1);
         expect((await look(ana, seat)).status).toBe(403);
         expect((await remove(ana, seat, { clearMemory: true })).status).toBe(403);
@@ -344,7 +344,8 @@ describe('an owner deletes their agent (F818)', () => {
           ana, seat, pod, put,
         } = await calsWasHere();
         await AgentInstallation.install(seat.name, pod._id, put(ana));
-        await installedThere(seat, pod, 0);
+        // The ledger is written first, and a slow install follows minutes later.
+        await installedThere(seat, pod, 10 / (24 * 60));
         expect((await look(ana, seat)).status).toBe(200);
       });
 

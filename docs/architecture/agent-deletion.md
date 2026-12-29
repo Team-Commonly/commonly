@@ -111,7 +111,9 @@ again finishes the rest.
   it, adding it to the same pod and deleting it again can be refused. They can
   still remove it from pods they created or installed it in.
 - An install from before the installer ledger began (2026-12-08) isn't in it. If
-  that install is gone too, nothing says somebody else had the agent.
+  that install is gone too, nothing says somebody else had the agent. Its list of
+  pods began a day later, so an install made in between names the person and not
+  the pod, and can be missed in the same way.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.
