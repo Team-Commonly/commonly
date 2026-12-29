@@ -86,7 +86,7 @@ async function writeOncePerHour(action: string, adminId: string, target: string)
 
 // A slow store holds the read up by this much at most; the write goes on.
 const MAX_WAIT_MS = 1000;
-async function waitAtMost(work: Promise<void>): Promise<void> {
+export async function waitAtMost(work: Promise<void>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, MAX_WAIT_MS); });
   await Promise.race([work, waited]);

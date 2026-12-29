@@ -1,7 +1,10 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
 import { recordInstaller } from '../../repositories/agentInstallerRepository';
-import { logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue } from '../../services/auditService';
+import {
+  logAdminPodAccess, logAdminPodRemoval, logAdminTokenIssue, waitAtMost,
+} from '../../services/auditService';
+import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
 import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
 const express = require('express');
@@ -36,15 +39,16 @@ const {
 const adminRouter = express.Router();
 
 // Taking an agent out, or ending its key, is an admin's on any pod. In a
-// private pod they aren't in, it is logged.
-const logRemoval = async (podId: unknown, userId: unknown) => {
+// private pod they aren't in, it is logged. The read of the pod counts toward
+// the log's wait, so a slow one doesn't hold up what follows.
+const logRemoval = (podId: unknown, userId: unknown): Promise<void> => waitAtMost((async () => {
   try {
     const pod = await Pod.findById(podId).select('_id publicRead createdBy members').lean();
     if (pod && !userHasPodAccess(pod, userId)) await logAdminPodRemoval(userId, pod);
   } catch (err) {
     console.error('Error logging an admin removal:', (err as Error).message);
   }
-};
+})());
 
 /**
  * GET /api/registry/admin/installations
@@ -455,10 +459,11 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // person attaching now is recorded. Auth sets req.user.id, not _id.
     const attachingUserId = getUserId(req);
     // Whether this is a key to somebody else's agent, asked before the rows
-    // below name the admin. A session made here is nobody else's.
+    // below name the admin. A session made here is nobody else's. An older row
+    // with no instance id is the default instance's.
     const someoneElses = Boolean(await AgentInstallation.exists({
-      agentName: 'claude-code', instanceId: { $eq: String(instanceId) }, installedBy: { $ne: attachingUserId },
-    })) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
+      ...installationIdentityFilter('claude-code', String(instanceId)), installedBy: { $ne: attachingUserId },
+    }).collation(IDENTITY_COLLATION)) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
       .then((check) => check.owned, () => false));
     await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 

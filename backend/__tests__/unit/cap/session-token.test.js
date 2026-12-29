@@ -262,6 +262,13 @@ describe('POST /api/registry/admin/agents/claude-code/session-token', () => {
     });
     expect((await attach('theirs')).status).toBe(200);
     expect((await issued()).map((row) => row.target)).toEqual(['claude-code:theirs']);
+
+    // An older row, from before instance ids were stored, is the default one.
+    await AgentInstallation.collection.insertOne({
+      agentName: 'claude-code', podId: new mongoose.Types.ObjectId(), version: '1.0.0', status: 'active', installedBy: new mongoose.Types.ObjectId(),
+    });
+    expect((await attach('default')).status).toBe(200);
+    expect((await issued()).map((row) => row.target).sort()).toEqual(['claude-code:default', 'claude-code:theirs']);
   });
 
   test('second call with same instanceId issues a NEW token (never reuses)', async () => {

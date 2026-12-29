@@ -39,14 +39,22 @@ const codeOnly = (value: unknown): string | null => {
   const head = coded.split(':')[0].trim();
   return KNOWN_CODES.has(head) || CODE_WITH_STATUS.test(head) ? head : 'text_not_shown';
 };
-const triggerOf = (event: any): string | null => (
-  // Ours, never an agent's or a person's words.
-  event.type === 'heartbeat' && typeof event.payload?.trigger === 'string' ? event.payload.trigger.slice(0, 64) : null
-);
+// What the server starts a heartbeat with (schedulerService,
+// agentScheduleService, the admin list's button).
+const HEARTBEAT_TRIGGERS = new Set(['scheduled-interval', 'startup', 'schedule', 'unread-digest', 'admin-manual']);
+const knownTrigger = (value: unknown): string | null => {
+  if (value == null || value === '') return null;
+  return HEARTBEAT_TRIGGERS.has(String(value)) ? String(value) : 'text_not_shown';
+};
+const triggerOf = (event: any): string | null => (event.type === 'heartbeat' ? knownTrigger(event.payload?.trigger) : null);
+// The agent names the message when it acks, so only an id's own shape is
+// shown: a Postgres message's number, or a Mongo one's ObjectId.
+const MESSAGE_ID = /^(?:\d{1,10}|[0-9a-f]{24})$/i;
+const messageIdOf = (value: unknown): string | null => (MESSAGE_ID.test(String(value ?? '')) ? String(value) : null);
 const deliveryOf = (event: any) => (event.delivery ? {
   outcome: event.delivery.outcome || null,
   reason: codeOnly(event.delivery.reason),
-  messageId: event.delivery.messageId || null,
+  messageId: messageIdOf(event.delivery.messageId),
   updatedAt: event.delivery.updatedAt || null,
 } : null);
 
@@ -217,7 +225,7 @@ router.get('/', auth, adminAuth, async (req: any, res: any) => {
         lastHeartbeatAt: last?.createdAt || null,
         lastHeartbeatDeliveredAt: last?.deliveredAt || null,
         lastHeartbeatStatus: last?.status || null,
-        lastHeartbeatTrigger: last?.trigger || null,
+        lastHeartbeatTrigger: knownTrigger(last?.trigger),
       };
     });
 

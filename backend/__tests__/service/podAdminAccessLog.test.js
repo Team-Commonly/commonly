@@ -236,18 +236,29 @@ describe('what the admin role opens', () => {
       { ...base, status: 'failed', error: `native runtime failed: llm_error: ${SECRET}` },
       { ...base, status: 'failed', error: 'upstream-refused-429' },
       { ...base, status: 'delivered', delivery: { outcome: 'no_action', reason: SECRET, details: { note: SECRET } } },
-      { ...base, type: 'heartbeat', payload: { trigger: 'manual', content: SECRET }, status: 'delivered' },
+      {
+        ...base, type: 'heartbeat', payload: { trigger: 'admin-manual', content: SECRET }, status: 'delivered', delivery: { outcome: 'posted', messageId: '4821' },
+      },
+      {
+        ...base, instanceId: 'other', type: 'heartbeat', payload: { trigger: SECRET }, status: 'delivered', delivery: { outcome: 'posted', messageId: SECRET },
+      },
     ]);
+    await AgentInstallation.create({
+      agentName: 'nova', instanceId: 'other', podId: room._id, version: '1.0.0', installedBy: owner._id, status: 'active',
+    });
     const res = await call('get', '/api/admin/agents/events', admin).expect(200);
     expect(JSON.stringify(res.body)).not.toContain('harbour');
     expect(res.body.pendingEvents[0]).not.toHaveProperty('payload');
     expect(res.body.failedEvents.map((event) => event.error).sort()).toEqual([
       'llm_error', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'text_not_shown', 'tool_error', 'upstream-refused-429',
     ]);
-    expect(res.body.recentEvents.find((event) => event.delivery).delivery).toMatchObject({
+    expect(res.body.recentEvents.find((event) => event.delivery?.outcome === 'no_action').delivery).toMatchObject({
       outcome: 'no_action', reason: 'text_not_shown',
     });
-    expect(res.body.recentDeliveredHeartbeats[0].trigger).toBe('manual');
+    const beat = (instanceId) => res.body.recentDeliveredHeartbeats.find((event) => event.instanceId === instanceId);
+    expect(beat('default')).toMatchObject({ trigger: 'admin-manual', delivery: { messageId: '4821' } });
+    expect(beat('other')).toMatchObject({ trigger: 'text_not_shown', delivery: { messageId: null } });
+    expect(res.body.heartbeatInstallations[0].lastHeartbeatTrigger).toBe('text_not_shown');
   });
 
   it('changes a pod\'s parent on a private pod only, and logs it', async () => {
@@ -314,6 +325,21 @@ describe('what the admin role opens', () => {
       await install(mine);
       const res = await call('get', '/api/registry/admin/installations?q=someone', admin).expect(200);
       expect(res.body.installations.map((row) => row.pod.name)).toEqual([mine.name]);
+    });
+
+    it('doesn\'t wait on a slow read of the pod to clean up', async () => {
+      const row = await install(team);
+      const real = Pod.findById.bind(Pod);
+      const never = new Promise(() => {});
+      jest.spyOn(Pod, 'findById').mockImplementation((...args) => {
+        const query = real(...args);
+        const select = query.select.bind(query);
+        // The log's own read, by the fields it asks for.
+        query.select = (fields) => (fields === '_id publicRead createdBy members' ? { lean: () => never } : select(fields));
+        return query;
+      });
+      await call('delete', `/api/registry/admin/installations/${row._id}`, admin).expect(200);
+      expect((await AgentInstallation.findById(row._id).lean()).status).toBe('uninstalled');
     });
 
     it('logs a removal whose cleanup then failed', async () => {
