@@ -436,6 +436,24 @@ test('C2: renewing keeps a claim for the turn that made it, and maybe not for th
   assert.deepEqual(keeps(false), ['C2']);
 });
 
+test('C2: a second claim that was cut off takes nothing from the turn that has said it is done with the event', () => {
+  const renewedTo = (minute) => rules(write((w) => {
+    w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [event('e1', 'd1')] });
+    claimed(w);
+    w.add([2, 1], 'ack', 'a0', { event: 'e1', delivery: 'd1', checkpoint: true }, OK);
+    w.add([3, 2], 'claim', 'a0', { task: 't1' }, CUT);
+    w.board([3, 2], [row('claimed', 'a0', 30)]);
+    w.add([4, 10], 'renew', 'a0', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, renewed: ['e1'] });
+    w.board([4, 10], [row('claimed', 'a0', minute)]);
+    w.add([5, 11], 'complete', 'a0', { task: 't1' }, OK);
+    w.board([5, 11], [row('done', null, 0, 'a0')]);
+    w.end([6, 12]);
+  }));
+  assert.deepEqual(renewedTo(40), []);
+  // It said that the renewal worked, and the claim still ends when it was going to.
+  assert.deepEqual(renewedTo(30), ['C2']);
+});
+
 test('H4: an old delivery may close its event until the event is handed out again', () => {
   const late = (op, args, answer, again) => rules(write((w) => {
     const poll = (at, delivery) => w.add(at, 'poll', 'a0', {}, { ok: true, events: [event('e1', delivery)] });

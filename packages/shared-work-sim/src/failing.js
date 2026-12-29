@@ -60,8 +60,8 @@ function makeFailingPlan({ seed, hours = 96 }) {
   for (const one of agents) if (unowned.chance(0.2) && !one.remote) one.owner = null;
   const turns = (hours * HOUR) / TURN;
   const trouble = [];
-  // Trouble of one agent's own, and then one that stops a whole service, short or long,
-  // or a key that several agents of one owner use.
+  // Trouble of one agent's own, and then one that all agents on a service have, short or
+  // long: the service is down, or each has a key that its owner has to mend.
   for (const { id } of agents) {
     if (random.chance(0.6)) {
       const from = random.int(turns);
