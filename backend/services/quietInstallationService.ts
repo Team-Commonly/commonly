@@ -74,7 +74,11 @@ const somebodyPausedIt = async (
   return paused.some((row) => !gone.has(String(row.installedBy)));
 };
 
-/** The one person whose agent this is: everyone else's rows would stand in their way, the agent's own don't. */
+/**
+ * The one person whose agent this is: everyone else's rows would stand in their way, the agent's own don't.
+ * `held_before` doesn't: it keeps a built-in's memory and new keys from the one person left (agentHolder),
+ * and a wake gives them neither. It gives back a place of theirs, and ends the keys on record as others'.
+ */
 const personBehind = async (
   agentName: string, instanceId: string, agent: Types.ObjectId | null,
 ): Promise<string | null> => {
@@ -84,7 +88,8 @@ const personBehind = async (
   const people = [...new Set(placed.map((row) => String(row.installedBy || '')))]
     .filter((id) => id && id !== String(agent));
   const checks = await Promise.all(people.map((id) => ownsIdentityCountingPaused(id, agentName, instanceId, agent)));
-  return people.find((_id, index) => checks[index].owned) ?? null;
+  const theirs = checks.map((check) => check.owned || (check.owned === false && check.failure === 'held_before'));
+  return people.find((_id, index) => theirs[index]) ?? null;
 };
 
 /** The identity's stale rows that may come back, and the person whose agent it is. Null when none may. */

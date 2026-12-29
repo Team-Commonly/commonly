@@ -483,6 +483,82 @@ describe('a quiet agent keeps its key and its place', () => {
     expect((await call('cm_agent_older')).body.pods).toContain(String(quiet.podId));
   });
 
+  // Nobody owns a built-in a person runs once someone else has had it (services/agentHolder).
+  // That is about its memory and its keys, not about the place of the one person left.
+  describe('a built-in name someone else has had', () => {
+    const BUILT_IN = 'claude-code';
+    let quiet;
+    let room;
+
+    beforeEach(async () => {
+      await AgentRegistry.create({
+        agentName: BUILT_IN,
+        displayName: 'Claude Code',
+        description: 'Code',
+        registry: 'commonly-official',
+        manifest: { name: BUILT_IN, version: '1.0.0' },
+        latestVersion: '1.0.0',
+      });
+      agentUser = await AgentIdentityService.getOrCreateAgentUser(BUILT_IN, { instanceId: 'default' });
+      quiet = await joinPod({ agentName: BUILT_IN });
+      await joinPod({ agentName: BUILT_IN, installedBy: stranger, status: 'uninstalled' });
+      await markStale(quiet);
+      room = await DMService.getOrCreateAgentRoom(agentUser._id, stranger, { agentName: BUILT_IN, instanceId: 'default' });
+      await recordKey('cm_agent_theirs', stranger);
+      await recordKey('cm_agent_hers', maya);
+      // Their open DM keeps their key working, there and nowhere else.
+      expect((await call('cm_agent_theirs')).body.pods).toEqual([String(room._id)]);
+    });
+
+    test('the key of the one person left wakes it, and the other person\'s ends', async () => {
+      const woken = await call('cm_agent_hers');
+
+      expect(woken.status).toBe(200);
+      expect(woken.body.pods).toContain(String(quiet.podId));
+      expect((await rowNow(quiet)).status).toBe('active');
+      expect((await call('cm_agent_theirs')).status).toBe(401);
+    });
+
+    test('when the one person left sets it active in settings, the other person\'s key ends', async () => {
+      const saved = await request(app).patch(`/api/registry/pods/${quiet.podId}/agents/${BUILT_IN}`)
+        .set('Authorization', as(maya)).send({ instanceId: 'default', status: 'active' });
+
+      expect(saved.status).toBe(200);
+      expect((await rowNow(quiet)).status).toBe('active');
+      expect((await call('cm_agent_theirs')).status).toBe(401);
+      expect((await call('cm_agent_hers')).body.pods).toContain(String(quiet.podId));
+    });
+
+    test('taking it out of its last active pod ends the other person\'s key, not hers', async () => {
+      await AgentInstallation.updateOne({ podId: room._id }, { $set: { status: 'uninstalled' } });
+      const active = await joinPod({ agentName: BUILT_IN });
+
+      const removed = await request(app).delete(`/api/registry/agents/${BUILT_IN}/pods/${active.podId}`)
+        .set('Authorization', as(maya));
+
+      expect(removed.status).toBe(200);
+      expect((await call('cm_agent_theirs')).status).toBe(401);
+      expect((await call('cm_agent_hers')).body.pods).toContain(String(quiet.podId));
+    });
+
+    // The name is reserved, so it has no way in that would leave their key working.
+    test('installing it over the quiet place is refused, and the place stays quiet', async () => {
+      const again = await request(app).post('/api/registry/install').set('Authorization', as(maya))
+        .send({ agentName: BUILT_IN, podId: String(quiet.podId), scopes: [] });
+
+      expect(again.status).toBe(409);
+      expect(again.body.code).toBe('agent_name_reserved');
+      expect((await rowNow(quiet)).status).toBe('stale');
+    });
+
+    test('it stays quiet while its record names the other person as the owner', async () => {
+      await User.updateOne({ _id: agentUser._id }, { $set: { 'botMetadata.ownerUserId': String(stranger) } });
+
+      expect((await call('cm_agent_hers')).body.pods || []).not.toContain(String(quiet.podId));
+      expect((await rowNow(quiet)).status).toBe('stale');
+    });
+  });
+
   test('someone else installing over the quiet place ends their own key too', async () => {
     const { quiet, theirKey } = await strangersKeyBesideAQuietPlace();
     await recordKey('cm_agent_hers', maya);
