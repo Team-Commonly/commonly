@@ -18,14 +18,18 @@ test('every date moves, however deep, and nothing else does', () => {
 
 test('MongoDB: every collection, without knowing any name', async () => {
   const data = { one: [{ _id: 1, someDate: at(1) }, { _id: 2, n: 1 }], another: [{ _id: 3, list: [at(2)] }], 'system.views': [{ _id: 4, at: at(1) }] };
+  const asked = [];
   const db = (types = {}) => ({
     listCollections: () => ({ toArray: async () => [...Object.keys(data), 'aView'].map((name) => ({ name, type: types[name] || (name === 'aView' ? 'view' : 'collection') })) }),
     collection: (name) => ({
-      find: () => ({ toArray: async () => data[name] }),
+      find: (...args) => ({ toArray: async () => { asked.push([name, ...args]); return data[name]; } }),
       bulkWrite: async (ops) => ops.forEach(({ replaceOne: { filter, replacement } }) => { data[name][data[name].findIndex((d) => d._id === filter._id)] = replacement; }),
     }),
   });
   assert.equal(await ageMongo(db()), 2);
+  // All documents, and each value with the type it was saved with.
+  const typed = { promoteValues: false, bsonRegExp: true };
+  assert.deepEqual(asked, [['one', {}, typed], ['another', {}, typed]]);
   assert.deepEqual(data, { one: [{ _id: 1, someDate: before(1) }, { _id: 2, n: 1 }], another: [{ _id: 3, list: [before(2)] }], 'system.views': [{ _id: 4, at: at(1) }] });
   await assert.rejects(ageMongo(db({ another: 'timeseries' })), /can't age "another"/);
 });
@@ -39,6 +43,9 @@ test('Postgres: every timestamp column, with triggers off and in one step', asyn
     },
   };
   assert.equal(await agePostgres(client), 7);
+  // Only columns that hold a time, and only in tables: a view has no rows of its own.
+  const [catalog] = asked.filter((sql) => /information_schema/.test(sql));
+  assert.match(catalog, /WHERE table_type = 'BASE TABLE' AND data_type LIKE 'timestamp%' AND table_schema NOT IN \('pg_catalog', 'information_schema'\)/);
   assert.deepEqual(asked.filter((sql) => !/information_schema/.test(sql)), [
     'BEGIN', 'SET LOCAL session_replication_role = replica',
     `UPDATE "public"."odd""name" SET "a_at" = "a_at" - interval '25 hours', "B" = "B" - interval '25 hours'`, 'COMMIT',

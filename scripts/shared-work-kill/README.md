@@ -7,8 +7,8 @@ them in the middle of an action and checks that whatever was owed still arrives.
 It runs in GitHub Actions only: **Shared work, kill test** (`shared-work-kill.yml`).
 
 - **By hand** (Run workflow): one mode with the full numbers, 3 kills per gap or 300
-  random kills. `only` limits it to actions whose name contains a text, and `wait` sets how
-  long it waits for what is owed.
+  random kills. `only` limits it to actions whose name contains a text (not in the
+  mode faults, which needs them all), and `wait` sets how long it waits for what is owed.
 - **On a pull request that changes the test**: all modes with small numbers, 1 kill per
   gap and 40 random kills.
 
@@ -75,7 +75,10 @@ Three numbers come first, for gaps and random kills:
 3. **lost something**: how many of the second number broke a rule, and the rate.
 
 Each rule also counts the **kills that put it at risk**: after the action's own change was
-saved, and before what it owes was. Both come from the log of writes. Where the log can't tell
+saved, and before what it owes was. Whether the change was saved is read back through the API
+after the restart, or from the log of writes where the API can't show it. A write that was on
+its way at the kill counts if it was saved, since the killed server can't have done more after
+it. Whether what it owes was saved comes from the log of writes. Where the log can't tell
 which write saves what is owed, the kill doesn't count for that rule. So "saved whole" and
 what a person sees can be shown broken by a kill, but not kept.
 

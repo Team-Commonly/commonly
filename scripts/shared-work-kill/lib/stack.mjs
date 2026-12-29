@@ -96,8 +96,15 @@ export async function startStack({ backendDir, dir, preload, env, fault }) {
   // The scheduled jobs run on one of them only, as in production.
   const jobs = make('jobs', 5001, {});
   const web = make('web', 5002, { RUN_WORKER: '0', REQUIRE_SHARED_REDIS: '1' });
-  // One after the other: the first one brings the Postgres schema up to date.
-  await jobs.start();
-  await web.start();
-  return { jobs, web, servers: [jobs, web], stop: () => Promise.all([jobs.stop(), web.stop()]) };
+  const stop = () => Promise.all([jobs.stop(), web.stop()]);
+  try {
+    // One after the other: the first one brings the Postgres schema up to date.
+    await jobs.start();
+    await web.start();
+  } catch (error) {
+    // The caller never gets the servers, so nobody else can stop the one that runs.
+    await stop();
+    throw error;
+  }
+  return { jobs, web, servers: [jobs, web], stop };
 }

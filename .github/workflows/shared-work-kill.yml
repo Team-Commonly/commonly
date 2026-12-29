@@ -21,7 +21,7 @@ on:
         description: 'Kills per gap'
         default: '3'
       only:
-        description: 'Only actions whose name contains this'
+        description: 'Only actions whose name contains this (not with the mode faults)'
         default: ''
       kills:
         description: 'Random mode: how many kills must come after something was saved'

@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import trackerModule from '../preload/tracker.cjs';
 import hooks from '../preload/hooks.cjs';
-import { Server } from '../lib/stack.mjs';
+import { Server, startStack } from '../lib/stack.mjs';
 
 const { createTracker, parseKillAt } = trackerModule;
 const TASK = { store: 'mongo', table: 'tasks', kind: 'update' };
@@ -115,6 +118,28 @@ test('MongoDB hook: a duplicate-key answer is not a confirmed write', async () =
   hooks.hookMongo(Connection, tracker);
   await new Connection().command('db.$cmd', { insert: 'tasks' });
   assert.equal(lines[1].ok, false);
+});
+
+test('MongoDB hook: a command that fails is passed on as it is, and is no confirmed write', async () => {
+  const { tracker, lines, state } = setup();
+  const error = new Error('connection lost');
+  class Connection { async command() { throw error; } }
+  hooks.hookMongo(Connection, tracker);
+  const call = tracker.runRequest('r1', 'after:mongo:tasks:update:1', () => new Connection().command('db.$cmd', { update: 'tasks' }));
+  await assert.rejects(call, (thrown) => thrown === error);
+  assert.deepEqual(lines.map((l) => [l.t, l.ok]), [['sent', undefined], ['done', false]]);
+  assert.equal(state.kills, 0);
+});
+
+test('a start that fails leaves no server behind', async (t) => {
+  const error = new Error('web was never ready');
+  const stopped = [];
+  t.mock.method(Server.prototype, 'start', async function start() { if (this.name === 'web') throw error; });
+  t.mock.method(Server.prototype, 'stop', async function stop() { stopped.push(this.name); });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kill-test-'));
+  t.after(() => fs.rmdirSync(dir));
+  await assert.rejects(startStack({ dir, env: {} }), (thrown) => thrown === error);
+  assert.deepEqual(stopped, ['jobs', 'web']);
 });
 
 test('Postgres hook: callback and promise forms, transactions, errors', async () => {

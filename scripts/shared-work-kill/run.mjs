@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The kill test. See README.md.
 //   node run.mjs --mode gaps|outage|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1] [--wait 150]
+// --only can't be used with the mode faults.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
