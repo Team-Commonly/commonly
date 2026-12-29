@@ -737,10 +737,12 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
     // Before the rows are active, so no call reaches them with a key that ends here.
-    const wakingInstallers = new Set<string>(rowsResuming
-      .filter(({ previous }: any) => previous.status === 'stale')
-      .map(({ previous }: any) => String(previous.installedBy)));
-    for (const installer of wakingInstallers) {
+    // Pausing a quiet row counts too: a resume or an install later finds it paused
+    // and can't tell that it was quiet.
+    const quietInstallers = new Set<string>(!['active', 'paused'].includes(status) ? [] : installationsToUpdate
+      .filter((entry: any) => entry.status === 'stale' && !keptPaused.has(String(entry._id)))
+      .map((entry: any) => String(entry.installedBy)));
+    for (const installer of quietInstallers) {
       // eslint-disable-next-line no-await-in-loop
       await endKeysOthersMade(name.toLowerCase(), normalizedInstanceId, installer);
     }

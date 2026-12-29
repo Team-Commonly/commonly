@@ -326,11 +326,17 @@ export const retireHostedRoomRows = async (
       const { podsAgentIsIn } = require('./quietInstallationService');
       if ((await podsAgentIsIn(agentName, instanceId, inPods.map((row: any) => row.podId))).size) return 0;
     }
-    await AgentInstallation.updateMany(
-      { _id: { $in: hosted.map((row: any) => row._id) } },
+    // A pod's row that is active by now was installed again since the read, so it stays.
+    const ended = await AgentInstallation.updateMany(
+      {
+        $or: [
+          { _id: { $in: hosted.filter((row: any) => !inPods.includes(row)).map((row: any) => row._id) } },
+          { _id: { $in: inPods.map((row: any) => row._id) }, status: { $ne: 'active' } },
+        ],
+      },
       { $set: { status: 'uninstalled' } },
     );
-    return hosted.length;
+    return ended.modifiedCount || 0;
   } catch (error) {
     console.warn('[hosted] ending the DM rows of a removed agent failed:', (error as Error).message);
     return 0;

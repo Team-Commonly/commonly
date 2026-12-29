@@ -30,7 +30,7 @@ const agentWebSocketService = require('../../services/agentWebSocketService');
 const AgentCredential = require('../../models/AgentCredential');
 const AgentAutoJoinService = require('../../services/agentAutoJoinService');
 const { reviveStaleInstallations } = require('../../scripts/revive-stale-installations');
-const { endKeysOthersMade } = require('../../services/quietInstallationService');
+const { endKeysOthersMade, reviveInstallations } = require('../../services/quietInstallationService');
 const { hash } = require('../../utils/secret');
 
 const app = express();
@@ -329,6 +329,22 @@ describe('a quiet agent keeps its key and its place', () => {
     expect((await rowNow(room)).status).toBe(status);
   });
 
+  test('ending a hosted agent\'s rooms leaves a place someone installed it in meanwhile', async () => {
+    const runtime = { runtimeType: 'hosted' };
+    const left = await joinPod({ config: { runtime }, status: 'paused' }, { member: false });
+    const room = await joinPod({ config: { runtime, autoJoinSource: hostedRuntime.AGENT_ROOM_AUTO_JOIN_SOURCE } });
+    const write = AgentInstallation.updateMany.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'updateMany').mockImplementationOnce(async (...args) => {
+      await AgentInstallation.collection.updateOne({ _id: left._id }, { $set: { status: 'active' } });
+      return write(...args);
+    });
+
+    await hostedRuntime.retireHostedRoomRows(AGENT, 'default', maya);
+
+    expect((await rowNow(left)).status).toBe('active');
+    expect((await rowNow(room)).status).toBe('uninstalled');
+  });
+
   const as = (id) => `Bearer ${jwt.sign({ id: String(id) }, process.env.JWT_SECRET)}`;
   const published = (publisher) => {
     const manifest = { name: AGENT, version: '1.0.0', description: 'Published', context: { required: [] } };
@@ -467,10 +483,23 @@ describe('a quiet agent keeps its key and its place', () => {
 
   test.each([
     ['sets it active in settings', (podId) => request(app).patch(`/api/registry/pods/${podId}/agents/${AGENT}`)
-      .set('Authorization', as(maya)).send({ instanceId: 'default', status: 'active' })],
+      .set('Authorization', as(maya)).send({ instanceId: 'default', status: 'active' }), 'hers stay'],
     ['installs it over the quiet place', (podId) => request(app).post('/api/registry/install')
-      .set('Authorization', as(maya)).send({ agentName: AGENT, podId: String(podId), scopes: [] })],
-  ])('when its owner %s, the keys other people made end and hers stay', async (_name, activate) => {
+      .set('Authorization', as(maya)).send({ agentName: AGENT, podId: String(podId), scopes: [] }), 'hers stay'],
+    ['pauses it in settings and then resumes it', async (podId) => {
+      const set = (status) => request(app).patch(`/api/registry/pods/${podId}/agents/${AGENT}`)
+        .set('Authorization', as(maya)).send({ instanceId: 'default', status });
+      expect((await set('paused')).status).toBe(200);
+      return set('active');
+    }, 'hers stay'],
+    ['pauses it in settings and then installs it again', async (podId) => {
+      const paused = await request(app).patch(`/api/registry/pods/${podId}/agents/${AGENT}`)
+        .set('Authorization', as(maya)).send({ instanceId: 'default', status: 'paused' });
+      expect(paused.status).toBe(200);
+      return request(app).post('/api/registry/install')
+        .set('Authorization', as(maya)).send({ agentName: AGENT, podId: String(podId), scopes: [] });
+    }, 'hers end too, as on any install over a paused place'],
+  ])('when its owner %s, the keys other people made end', async (_name, activate, hersThen) => {
     const { quiet, theirKey } = await strangersKeyBesideAQuietPlace();
     await recordKey('cm_agent_hers', maya);
     await recordKey('cm_agent_older');
@@ -479,8 +508,11 @@ describe('a quiet agent keeps its key and its place', () => {
 
     expect((await rowNow(quiet)).status).toBe('active');
     expect((await call(theirKey)).status).toBe(401);
-    expect((await call('cm_agent_hers')).body.pods).toContain(String(quiet.podId));
-    expect((await call('cm_agent_older')).body.pods).toContain(String(quiet.podId));
+    for (const hers of ['cm_agent_hers', 'cm_agent_older']) {
+      const answer = await call(hers);
+      if (hersThen !== 'hers stay') expect(answer.status).toBe(401);
+      else expect(answer.body.pods).toContain(String(quiet.podId));
+    }
   });
 
   // Nobody owns a built-in a person runs once someone else has had it (services/agentHolder).
@@ -796,6 +828,56 @@ describe('a quiet agent keeps its key and its place', () => {
     expect(replay).toHaveBeenCalledTimes(ended ? 0 : 1);
   });
 
+  test.each([
+    ['ended gets nothing sent while it is checked', true],
+    ['still works gets what was sent while it was checked', false],
+  ])('a socket whose key %s', async (_name, ended) => {
+    const token = await issueKey(await joinPod());
+    const replay = jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockResolvedValue();
+    const credential = await AgentCredential.findOne({ tokenHash: hash(token) });
+    if (ended) credential.status = 'revoked';
+    let answer;
+    jest.spyOn(AgentCredential, 'findOne').mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    let connect;
+    agentWebSocketService.init({
+      of: () => ({ use: () => {}, on: (event, handler) => { if (event === 'connection') connect = handler; } }),
+    });
+    const socket = {
+      agentName: AGENT, instanceId: 'default', agentKey: `${AGENT}:default`, tokenHash: hash(token),
+      subscribedPods: new Set(), join: jest.fn(), leave: jest.fn(), on: jest.fn(), emit: jest.fn(),
+    };
+    const settled = new Promise((resolve) => {
+      socket.disconnect = jest.fn(resolve);
+      replay.mockImplementation(async () => resolve());
+    });
+    const event = { type: 'chat.mention', agentName: AGENT, instanceId: 'default', payload: {} };
+
+    try {
+      connect(socket);
+      socket.emit.mockClear(); // its hello
+      agentWebSocketService.pushEvent({ ...event, _id: 'waiting' });
+      agentWebSocketService.pushEvent({ ...event, _id: 'claimed', deliveryId: 'nonce' });
+      expect(replay).not.toHaveBeenCalled();
+      expect(socket.emit).not.toHaveBeenCalled();
+
+      answer(credential);
+      await settled;
+
+      expect(socket.disconnect).toHaveBeenCalledTimes(ended ? 1 : 0);
+      expect(replay).toHaveBeenCalledTimes(ended ? 0 : 1);
+      expect(socket.emit).toHaveBeenCalledTimes(ended ? 0 : 1);
+      if (!ended) {
+        expect(socket.emit).toHaveBeenCalledWith('event', expect.objectContaining({ _id: 'claimed', payload: { deliveryId: 'nonce' } }));
+        agentWebSocketService.pushEvent({ ...event, _id: 'later' });
+        expect(replay).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      agentWebSocketService.connectedAgents.delete(`${AGENT}:default`);
+      agentWebSocketService.stopPingInterval();
+      agentWebSocketService.agentNamespace = null;
+    }
+  });
+
   test('a key from before the records is not recorded as made by someone else', async () => {
     const quiet = await joinPod();
     await recordKey('cm_agent_older');
@@ -878,6 +960,26 @@ describe('a quiet agent keeps its key and its place', () => {
     expect((await rowNow(quiet)).status).toBe('active');
   });
 
+  test('a quiet place stored with capitals in its name keeps the owner\'s key as well', async () => {
+    const quiet = await joinPod({
+      runtimeTokens: [{ tokenHash: hash('cm_agent_old'), label: 'old', createdAt: new Date() }],
+    });
+    await AgentCredential.create({
+      agentUserId: agentUser._id, ownerUserId: maya, kind: 'runtime', status: 'active', tokenHash: hash('cm_agent_old'),
+    });
+    await markStale(quiet);
+    await AgentInstallation.collection.updateOne({ _id: quiet._id }, { $set: { agentName: 'Maya-Claude' } });
+    const active = await joinPod();
+
+    const removed = await request(app).delete(`/api/registry/agents/${AGENT}/pods/${active.podId}`)
+      .query({ instanceId: 'default' }).set('Authorization', as(maya));
+
+    expect(removed.status).toBe(200);
+    expect(await AgentCredential.findOne({ tokenHash: hash('cm_agent_old') }).lean()).toMatchObject({ status: 'active' });
+    expect(await reviveInstallations(AGENT, 'default', maya)).toBe(1);
+    expect((await rowNow(quiet)).status).toBe('active');
+  });
+
   // An exact read misses a row from before instance ids were stored.
   test('taking it out of the pod it is quiet in ends the key, on an older row too', async () => {
     const quiet = await joinPod();
@@ -942,6 +1044,22 @@ describe('a quiet agent keeps its key and its place', () => {
     const row = await AgentInstallation.findOne({ podId: room._id }).lean();
     expect(row).toMatchObject({ status: 'active', config: { runtime: { runtimeType: 'hosted' } } });
     expect(String(row.installedBy)).toBe(String(maya));
+  });
+
+  test('a DM opened with a quiet hosted agent past its owner\'s cap gets no row until there is room', async () => {
+    const quiet = await joinPod({ config: { runtime: { runtimeType: 'hosted' } }, status: 'stale' });
+    const friend = await person('friend');
+    await Pod.updateOne({ _id: quiet.podId }, { $addToSet: { members: friend } });
+    const cap = jest.spyOn(hostedRuntime, 'resumeCapRefusal').mockResolvedValue({ code: 'hosted_cap_reached' });
+    const open = () => DMService.getOrCreateAgentRoom(agentUser._id, friend, { agentName: AGENT, instanceId: 'default' });
+
+    const room = await open();
+    expect(await AgentInstallation.findOne({ podId: room._id }).lean()).toBeNull();
+
+    cap.mockResolvedValue(null);
+    expect(String((await open())._id)).toBe(String(room._id));
+    expect(await AgentInstallation.findOne({ podId: room._id }).lean()).toMatchObject({ status: 'active' });
+    expect((await rowNow(quiet)).status).toBe('stale');
   });
 
   test.each([
@@ -1091,5 +1209,17 @@ describe('a quiet agent keeps its key and its place', () => {
 
     expect(await reviveStaleInstallations({ apply: true })).toMatchObject({ revived: 1, leftWithoutKey: 0 });
     expect((await rowNow(row)).status).toBe('active');
+  });
+
+  test('the script asks for a key only for the places that may wake', async () => {
+    const native = await joinPod({ config: { runtime: { runtimeType: 'native' } } });
+    const left = await joinPod({ config: { runtime: { runtimeType: 'webhook' } } }, { member: false });
+    await markStale(native, left);
+
+    expect(await reviveStaleInstallations({ apply: true })).toMatchObject({
+      stale: 2, revived: 1, leftWithoutKey: 0, leftByRule: 1,
+    });
+    expect((await rowNow(native)).status).toBe('active');
+    expect((await rowNow(left)).status).toBe('stale');
   });
 });

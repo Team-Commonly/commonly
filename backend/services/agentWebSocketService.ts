@@ -60,6 +60,8 @@ interface IoServer {
 interface ConnectedAgentData {
   socket: AgentSocket;
   lastPong: number;
+  /** Set while the key is read again after the connect: the sends that wait for the answer. */
+  held?: Array<() => void>;
 }
 
 interface AgentTokenInfo {
@@ -193,6 +195,7 @@ class AgentWebSocketService {
       this.connectedAgents.set(socket.agentKey, {
         socket,
         lastPong: Date.now(),
+        ...(socket.tokenHash ? { held: [] } : {}),
       });
 
       socket.join(`agent:${socket.agentKey}`);
@@ -410,6 +413,12 @@ class AgentWebSocketService {
       }
     } catch (err) {
       console.warn('[agent-ws] could not read the key again after connect:', (err as Error).message);
+    }
+    const connected = this.connectedAgents.get(socket.agentKey);
+    if (connected?.socket === socket) {
+      const held = connected.held || [];
+      delete connected.held;
+      held.forEach((send) => send());
     }
     await this.replayPendingEvents(socket);
   }
@@ -630,10 +639,15 @@ class AgentWebSocketService {
       // replaces the socket. The event is already claimed, so the new
       // socket's replay can't recover a push sent to the old one. With none
       // connected, nothing is sent; the claimed event is the stuck sweep's.
-      const emit = (sent: typeof wireEvent) => this.connectedAgents.get(agentKey)?.socket.emit('event', {
-        ...sent,
-        payload: { ...sent.payload, deliveryId },
-      });
+      // A socket whose key is still being read again gets it once the key holds.
+      const emit = (sent: typeof wireEvent) => {
+        const now = this.connectedAgents.get(agentKey);
+        const send = () => {
+          now?.socket.emit('event', { ...sent, payload: { ...sent.payload, deliveryId } });
+        };
+        if (now?.held) now.held.push(send);
+        else send();
+      };
       // ADR-038 §9: a marked event goes out with its peer-work frame, built
       // now and never stored. An unmarked one is sent at once, as before.
       if ((wireEvent.payload as { workCue?: unknown } | undefined)?.workCue) {
@@ -643,10 +657,11 @@ class AgentWebSocketService {
       } else {
         emit(wireEvent);
       }
-    } else {
+    } else if (!target.held) {
       // A queued event has no delivery nonce until list() atomically claims
       // it. Do not broadcast the raw pending record: a socket that processes
       // that copy cannot later prove which delivery it is acknowledging.
+      // While the key is read again, the replay after that picks it up.
       void this.replayPendingEvents(target.socket);
     }
 

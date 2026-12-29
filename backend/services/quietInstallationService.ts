@@ -98,7 +98,7 @@ export const wakeableAgent = async (
 ): Promise<{ owner: string; rows: MovingRow[] } | null> => {
   const rows = await AgentInstallation.find({
     ...rowsOf(agentName, instanceId), status: 'stale',
-  }).select('_id podId installedBy config').lean<MovingRow[]>();
+  }).collation(IDENTITY_COLLATION).select('_id podId installedBy config').lean<MovingRow[]>();
   if (!rows.length) return null;
   const agent = await agentsAccount(agentName, instanceId);
   if (await somebodyPausedIt(agentName, instanceId, agent)) return null;
@@ -149,7 +149,8 @@ export const endKeysOthersMade = async (agentName: string, instanceId: string, i
 export const quietForSomeoneElse = async (agentName: string, instanceId: string, userId: unknown): Promise<boolean> => {
   const theirs = await AgentInstallation.find({
     ...rowsOf(agentName, instanceId), status: 'stale', installedBy: { $ne: userId as Types.ObjectId },
-  }).select('podId installedBy').lean<Array<{ podId: Types.ObjectId; installedBy?: unknown }>>();
+  }).collation(IDENTITY_COLLATION).select('podId installedBy')
+    .lean<Array<{ podId: Types.ObjectId; installedBy?: unknown }>>();
   if (!theirs.length) return false;
   const dms = await Pod.find({
     _id: { $in: theirs.map((row) => row.podId) }, type: { $in: ['agent-dm', 'agent-room'] },

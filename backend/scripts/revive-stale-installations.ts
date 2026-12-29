@@ -77,8 +77,11 @@ export const reviveStaleInstallations = async (options: { apply?: boolean } = {}
   for (const { _id: { agentName, instanceId }, configs } of identities) {
     result.stale += configs.length;
     const quiet = await wakeableAgent(agentName, instanceId);
-    if (!configs.every(configRunsInProcess) && !await holdsWorkingKey(agentName, instanceId, quiet?.owner)) {
-      result.leftWithoutKey += configs.length;
+    // Only the rows that may wake say whether the agent needs a key.
+    const asked = quiet ? quiet.rows.map((row) => row.config) : configs;
+    if (!asked.every(configRunsInProcess) && !await holdsWorkingKey(agentName, instanceId, quiet?.owner)) {
+      result.leftWithoutKey += asked.length;
+      result.leftByRule += configs.length - asked.length;
     } else {
       const revivable = quiet?.rows.length ?? 0;
       result.revivable += revivable;

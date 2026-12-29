@@ -7,7 +7,7 @@ import Pod from '../models/Pod';
 import User from '../models/User';
 import { AgentInstallation } from '../models/AgentRegistry';
 import {
-  AGENT_ROOM_AUTO_JOIN_SOURCE, isHostedInstallation, resolveHostedOwner,
+  AGENT_ROOM_AUTO_JOIN_SOURCE, findHeldHostedInstallation, isHostedInstallation, resolveHostedOwner, resumeCapRefusal,
 } from './hostedRuntimeService';
 import { HostedRoomRefusedError } from './hostedRoomRefusal';
 import { DmProvisioningIncompleteError } from './dmProvisioning';
@@ -130,6 +130,20 @@ type RoomRowPlan = {
   inherited: Record<string, unknown> | null;
   hosted: boolean;
   hostedOwner: Awaited<ReturnType<typeof resolveHostedOwner>>;
+  pastCap: boolean;
+};
+
+/**
+ * Whether an active room row would be one hosted agent more than its owner may
+ * run. Only when they run none of this agent: a quiet one holds no place under
+ * the cap, so the row takes one, as resuming the agent would.
+ */
+const wouldPassCap = async (
+  agentName: string, instanceId: string, hostedOwner: RoomRowPlan['hostedOwner'],
+): Promise<boolean> => {
+  if (!hostedOwner?.live || !hostedOwner.ownerId || hostedOwner.paused) return false;
+  if (await findHeldHostedInstallation(hostedOwner.ownerId, agentName, instanceId)) return false;
+  return Boolean(await resumeCapRefusal(hostedOwner.ownerId, agentName, instanceId));
 };
 
 const planRoomRow = async (agentName: string, instanceId: string, requestingUserId: unknown): Promise<RoomRowPlan> => {
@@ -137,13 +151,16 @@ const planRoomRow = async (agentName: string, instanceId: string, requestingUser
   const inherited = await resolveInstallInheritance(agentName.toLowerCase(), instanceId, paused ? 'paused' : 'active');
   const hosted = isHostedInstallation({ config: inherited });
   const hostedOwner = hosted ? await resolveHostedOwner(agentName, instanceId, requestingUserId) : null;
-  return { paused, inherited, hosted, hostedOwner };
+  const pastCap = !paused && await wouldPassCap(agentName, instanceId, hostedOwner);
+  return {
+    paused, inherited, hosted, hostedOwner, pastCap,
+  };
 };
 
 /**
  * Writes the agent's row in its room, unless nothing could answer there: a
- * hosted agent with no owner to name, or a retired moltbot runtime. True when
- * written. A failed write throws.
+ * hosted agent with no owner to name or past its owner's cap, or a retired
+ * moltbot runtime. True when written. A failed write throws.
  */
 const writeRoomRowFor = async ({
   podId, agentName, instanceId, requestingUserId, label, plan,
@@ -153,6 +170,12 @@ const writeRoomRowFor = async ({
   // With no owner to name there is no row: the agent can't answer here.
   if (plan.hosted && (!plan.hostedOwner?.live || !plan.hostedOwner.ownerId)) {
     console.warn(`[dm-service] no owner for the hosted agent in agent-room pod=${podId}; no installation written`);
+    return false;
+  }
+  // Not a paused row instead: a pause by its owner would keep the quiet agent
+  // asleep. The next open writes it once there is room (ensureRoomRow).
+  if (plan.pastCap) {
+    console.warn(`[dm-service] the hosted agent's owner is at their cap for agent-room pod=${podId}; no installation written`);
     return false;
   }
   // A retired moltbot runtime (ADR-021 Part B) gets no new row: nothing
@@ -682,6 +705,7 @@ class DMService {
       // Null for an agent nobody hosts, and not live once its last row has gone.
       const hostedOwner = await resolveHostedOwner(name, instanceId, requestingUserId);
       if (!hostedOwner?.live || !hostedOwner.ownerId) return false;
+      if (!paused && await wouldPassCap(name, instanceId, hostedOwner)) return false;
       await writeRoomRow({
         agentName: name,
         instanceId,
