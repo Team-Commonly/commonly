@@ -707,6 +707,7 @@
     "spendCapStopped": "{{name}} 达到每日花费上限，已停止运行",
     "stalledConnect": "{{name}} 还没有连接",
     "hostedMcpDrift_other": "{{title}}：{{count}}个已固定的工具在上游有变化",
+    "messageDeleted": "这条消息已被删除。",
     "handBackOverdueReviewerPlan": "{{agent}} {{age}}前发来了这个计划，还没有人裁定。请在卡片上接受或拒绝这个计划。",
     "handBackOverdueReviewerResult": "{{agent}} {{age}}前交回了成果，还没有人裁定。请在卡片上接受或拒绝这个成果。",
     "handBackOverdueRequesterPlan": "{{agent}} {{age}}前发来了这个计划，{{reviewer}} 还没有裁定。智能体或它的所有者可以撤回，改交给其他审核人。",
