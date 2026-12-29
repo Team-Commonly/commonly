@@ -28,7 +28,8 @@ const { isListedPodMember } = require('../utils/isPodMember');
 const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer'
+  | 'agent_failing' | 'model_outage';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -121,6 +122,7 @@ const recordForRecipients = async (
           options: payload.options,
           sourceCreatedAt: payload.sourceCreatedAt,
           ...(payload.agentDownReason ? { agentDownReason: payload.agentDownReason } : {}),
+          ...(payload.failure as Record<string, unknown> | undefined),
           status: 'open',
         },
       },
@@ -684,6 +686,91 @@ const closeEarlierAgentDownDays = async (recipientUserId: unknown, agentId: stri
     { _id: { $in: older }, status: 'open' },
     { $set: { status: 'resolved', resolvedAt: new Date() } },
   );
+};
+
+export type RunNotice = {
+  recipientUserId: unknown;
+  podId: unknown;
+  podName?: string;
+  sourceType: 'agent_failing' | 'model_outage';
+  sourceId: string;
+  title: string;
+  detail: string;
+  i18n?: AttentionText;
+  actorName?: string;
+  /** The one agent the row is about: its card shows that it needs its owner. */
+  actorUserId?: unknown;
+  /** Fixed words for the email: no names, no pod text. */
+  notice: { subject: string; line: string };
+  /** What still fails. Absent when the news is that it works again. */
+  failure?: {
+    failingAgents?: Array<{ agent: string; name: string; failedAt: Date }>;
+    sharedCause?: { cause: string; service: string; since: Date };
+  };
+};
+
+/**
+ * F853: one notice about hosted runs that keep failing, or work again
+ * (agentRunBackoffService). Good news asks nothing of its reader, but someone
+ * who was just here gets no email, so its row stays until they handle it or a
+ * week has gone by (ageOutGoodNews). Returns whether this call wrote the row.
+ */
+export const recordRunNotice = async (input: RunNotice): Promise<boolean> => {
+  const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'blocked',
+    sourceType: input.sourceType,
+    sourceId: sourceKey(input.sourceType, input.sourceId),
+    podId: input.podId,
+    podName: input.podName,
+    title: compact(input.title, 200),
+    detail: compact(input.detail, 1000),
+    i18n: input.i18n,
+    actorName: input.actorName,
+    actorUserId: input.actorUserId,
+    sourceCreatedAt: new Date(),
+    failure: input.failure ? { stillFailing: true, ...input.failure } : undefined,
+    emailRecipientId: String(input.recipientUserId),
+    deferEmail: true,
+  });
+  await Promise.all(emails.map((email) => sendNeedsYouEmail({ ...email, notice: input.notice })));
+  return emails.length > 0;
+};
+
+/** The rows of this kind about something that still fails, handled by their reader or not (F853). */
+export const stillFailingRows = async (sourceType: RunNotice['sourceType']): Promise<Array<{
+  _id: unknown; recipientUserId: unknown; source: { id: string };
+  failingAgents?: Array<{ agent: string; name: string; failedAt: Date; endedAt?: Date }>;
+  sharedCause?: { cause: string; service?: string; since: Date };
+}>> => AttentionItem.find({ 'source.type': sourceType, stillFailing: true })
+  .select('_id recipientUserId source failingAgents sharedCause').lean();
+
+/** "Works again" that nobody has handled for a week leaves the queue (F853). */
+export const ageOutGoodNews = async (now = new Date()): Promise<void> => {
+  await AttentionItem.updateMany({
+    kind: 'blocked',
+    'source.type': { $in: ['agent_failing', 'model_outage'] },
+    status: 'open',
+    stillFailing: { $ne: true },
+    createdAt: { $lt: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) },
+  }, { $set: { status: 'resolved', resolvedAt: now } });
+};
+
+/** These agents work again, or are gone. The row closes with the last agent it names (F853). */
+export const endFailingAgents = async (rowId: unknown, agents: string[], now = new Date()): Promise<void> => {
+  await AttentionItem.updateOne(
+    { _id: rowId },
+    { $set: { 'failingAgents.$[one].endedAt': now } },
+    { arrayFilters: [{ 'one.agent': { $in: agents }, 'one.endedAt': { $exists: false } }] },
+  );
+  const filter = { _id: rowId, failingAgents: { $not: { $elemMatch: { endedAt: { $exists: false } } } } };
+  await AttentionItem.updateOne({ ...filter, status: 'open' }, { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'actioned' } });
+  await AttentionItem.updateOne(filter, { $unset: { stillFailing: 1 } });
+};
+
+/** The shared cause is over: every admin's row about it closes (F853). */
+export const endSharedCause = async (rowIds: unknown[], now = new Date()): Promise<void> => {
+  await AttentionItem.updateMany({ _id: { $in: rowIds }, status: 'open' }, { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'actioned' } });
+  await AttentionItem.updateMany({ _id: { $in: rowIds } }, { $unset: { stillFailing: 1 } });
 };
 
 /**
@@ -1744,6 +1831,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, recordRunNotice, stillFailingRows, endFailingAgents, endSharedCause, ageOutGoodNews, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, recordRunNotice, stillFailingRows, endFailingAgents, endSharedCause, ageOutGoodNews, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

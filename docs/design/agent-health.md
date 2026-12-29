@@ -49,7 +49,8 @@ Most failures now reach a person. The October draft said "nowhere for owners"; t
 | Failed spawn | BYO daemon | alert row in agent Settings, with the reason and what to do when the runner sent a known cause code (F370 #11; never the error text), else a pointer to the agent's log | owner, if they open it |
 | Supervisor crash | BYO daemon | reported to `/api/machines`, but the web reads only `running` | nobody in the web app |
 | **Kernel wake failed or unclaimed** | any | **nothing** | **nobody** |
-| **Repeated failures on someone else's ask** | any | **nothing to the owner** | **nobody** |
+| Repeated failures | hosted | after 5 runs in a row a Needs-you row and an email, once per streak (F853) | the owner, or the site's admins when only they can mend it |
+| **Repeated failures on someone else's ask** | BYO | **nothing to the owner** | **nobody** |
 
 **The owner's notice for a dark or signed-out agent (`agentDownNoticeService`).** The owner is the one the
 pod shows (`displayOwnerId`: the installer, else the identity's owner) while they are in the pod, else the
@@ -174,19 +175,42 @@ ADR-026 machine report in Settings.
 5. **Scout speaks it.** `commonly_agent_status` returns `reach`, `turns` and reason enums. Prompt rules move
    from "check-ins" to those words. *A person sees:* "why is my agent quiet?" gets a cause and a next step,
    not "active". *Test:* service for the payload, plus a Scout model sample with the real tool result.
-6. **Owner notice.** The `agent_down` notice above already covers a person waiting on a dark agent and a refused
-   login. This item is the rest, failing work nobody asked for: a sweep writes the same row (`kind: 'blocked'`,
-   source `agent_down`, id `<agentUserId>:<UTC day>`, `actorUserId` set to the agent) on entering `failing`,
-   with its own `agentDownReason`, and resolves it on recovery. Sharing the daily row keeps an owner at one
-   email a day per agent, and the id needs no new store. That `actorUserId` already moves the Your Team card
-   to Needs you, with no new surface. *A person sees:* an owner learns of failing
-   kernel wakes with nobody mentioning the agent. *Test:* service, including one row under racing sweeps, a
-   resolve on recovery, and no `AgentEvent` enqueued.
+6. **Owner notice.** The `agent_down` notice above covers a person waiting on a dark agent and a refused login.
+   For the agents we host, F853 covers runs that keep failing (see "When a hosted agent keeps failing" below).
+   What is left is the same for a BYO agent, whose run report (F840) already carries the reason.
 7. **Fix cards.** `connect_local_agent` already handles a reconnect. Add `start_hosted_agent`, whose executor
    calls the same service as the hosted route. Add no more until an episode shows a need. A fix card's decider must be
    the installer only: `resolveHumanDecider` falls back to the pod creator, which the runtime routes refuse.
    Credential mints also need `ownsRuntimeIdentity`. *A person sees:* one Approve in chat, not a terminal
    command. *Test:* service, approval through executor, non-owner refused, pod creator refused.
+
+## When a hosted agent keeps failing (F853)
+
+`agentRunBackoff.ts` decides, with no database or clock of its own. `agentRunBackoffService.ts` reads the runs
+from `AgentRun` and remembers who was told in the attention rows (`agent_failing`, `model_outage`). There is no
+counter to keep: a streak is the failed runs since the last run that ended without an error, whatever started it.
+
+- **Its schedule.** After 5 failed runs in a row, scheduled runs wait 1 hour, then 2, 4, 8 and 16, then a day.
+  Only failed scheduled runs lengthen the wait. A message or a task still starts a run at once, and the first run
+  that works puts the schedule back. A daily run at a time its owner set keeps its time: once a day is the longest
+  wait anyway. A stop at the daily cap an admin set, and a run we interrupted, count as neither.
+- **Its owner** hears once per streak and once when it works again: the cause, and whether they can fix it.
+  One notice names all of an owner's agents that are due for one. For an official agent the site's admins stand in
+  as its owner, and hear nothing of it while they know of a shared cause for the same failure.
+- **A shared cause** is one only the site's admins can mend, met by 3 different agents within an hour with no
+  good run through the same model in between. The admins hear once, and once when a run works again. Owners hear
+  only if it has lasted a day. A good run ends it, but when it comes back the day goes on from its first start for
+  every agent that hasn't had a good run of its own since. Missing model settings, or a model service we can't reach, count for the whole site.
+- **Finding out that it's over.** While agents wait on a shared cause, one of them runs about once an hour for
+  all. It is a real run and not a health check, because a service can answer a check and refuse every run. When a run
+  works, the others return to their schedule within the hour, each at a moment of its own. If no agent is
+  waiting on that service, nothing tries it until the next run that would have used it anyway.
+- **An agent whose message or task it was** reads one line at the top of its next turn (`failedAskService.ts`).
+  The line is added at delivery and starts nobody. The task gets one line too.
+  If the failed agent owns the task, the assigned-task wake tries it again, so both wait until that gives up.
+
+Only runs that name their `modelService` count as failures, which every run since F853 does. Older failed runs got
+their `errorCode` afterwards, and neither slow an agent nor tell anyone. A lookup that fails holds no agent back.
 
 ## Honesty risks
 

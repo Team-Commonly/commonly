@@ -908,7 +908,11 @@ describe('a hosted turn the guard stops, or that fails', () => {
       expect(AgentMessageService.postMessage.mock.calls[0][0]).toMatchObject({
         failureNotice: true, personWaiting: true, kind: 'error', threadRootId: 4242,
       });
-      expect(AgentRun.create).not.toHaveBeenCalled();
+      // No model is called, but the failed run is on record: the back-off and
+      // the admins' notice (F853) count it.
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(AgentRun.create).toHaveBeenCalledTimes(1);
+      expect(AgentRun.create.mock.calls[0][0]).toMatchObject({ status: 'failed', errorKind: 'config', metered: false });
     });
 
     test('a model that goes away after the run row was written gets the same line', async () => {

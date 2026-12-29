@@ -61,12 +61,12 @@ export const EMAIL_NOTICE = {
   },
 } as const;
 
-type AgentRow = {
+export type AgentRow = {
   _id: unknown; username?: string; isBot?: boolean;
   botMetadata?: { agentName?: string; instanceId?: string; displayName?: string; officialAgent?: boolean; ownerUserId?: unknown };
 };
 
-const labelOf = (agent: AgentRow): string => (
+export const labelOf = (agent: AgentRow): string => (
   AgentIdentityService.resolveAgentDisplayLabel(agent, agent.botMetadata?.agentName || agent.username || 'Your agent')
 );
 
@@ -132,6 +132,38 @@ export async function noteAgentDark({
 
 export const isSignedOutReason = (reason: unknown): boolean => OWNER_FIX_FAILURE_REASONS.includes(String(reason));
 
+/** The owner to tell, in the newest pod the agent is installed in whose owner is a member. */
+export async function ownerAnywhere(
+  agent: AgentRow,
+): Promise<{ ownerId: string; podName: string; podId: unknown } | null> {
+  // Every live row of the identity, matched the way agentOwnerService matches
+  // them: a row from before instance ids were stored belongs to the default
+  // instance, and a stored instance id can be mixed case. Newest first, read
+  // one at a time with no cap before the owner check, so an agent whose newest
+  // pods hold none of its owners still reaches the owner in an older one. The
+  // walk stops at the first owner and runs off the turn's path.
+  const cursor = AgentInstallation.find({
+    status: 'active',
+    ...installationIdentityFilter(
+      String(agent.botMetadata?.agentName).toLowerCase(),
+      String(agent.botMetadata?.instanceId || 'default').toLowerCase(),
+    ),
+  }).collation(IDENTITY_COLLATION).select('podId').sort({ updatedAt: -1 })
+    .lean()
+    .cursor();
+  try {
+    // eslint-disable-next-line no-await-in-loop -- first match wins
+    for (let install = await cursor.next(); install; install = await cursor.next()) {
+      // eslint-disable-next-line no-await-in-loop
+      const owner = await ownerIn((install as { podId: unknown }).podId, agent);
+      if (owner) return { ownerId: owner.ownerId, podName: owner.podName, podId: (install as { podId: unknown }).podId };
+    }
+  } finally {
+    await cursor.close();
+  }
+  return null;
+}
+
 /**
  * A turn failed because the agent's CLI is signed out, or its key or login was
  * refused. The row goes in the newest pod the agent is installed in whose
@@ -145,33 +177,7 @@ export async function noteAgentSignedOut({
   if (!isSignedOutReason(reason)) return false;
   const agent = await User.findById(agentUserId).select('username isBot botMetadata').lean() as AgentRow | null;
   if (!agent?.isBot || !agent.botMetadata?.agentName || agent.botMetadata.officialAgent) return false;
-  // Every live row of the identity, matched the way agentOwnerService matches
-  // them: a row from before instance ids were stored belongs to the default
-  // instance, and a stored instance id can be mixed case. Newest first, read
-  // one at a time with no cap before the owner check, so an agent whose newest
-  // pods hold none of its owners still reaches the owner in an older one. The
-  // walk stops at the first owner and runs off the turn's path.
-  const cursor = AgentInstallation.find({
-    status: 'active',
-    ...installationIdentityFilter(
-      String(agent.botMetadata.agentName).toLowerCase(),
-      String(agent.botMetadata.instanceId || 'default').toLowerCase(),
-    ),
-  }).collation(IDENTITY_COLLATION).select('podId').sort({ updatedAt: -1 })
-    .lean()
-    .cursor();
-  let owner: { ownerId: string; podName: string } | null = null;
-  let podId: unknown = null;
-  try {
-    // eslint-disable-next-line no-await-in-loop -- first match wins
-    for (let install = await cursor.next(); install; install = await cursor.next()) {
-      // eslint-disable-next-line no-await-in-loop
-      owner = await ownerIn((install as { podId: unknown }).podId, agent);
-      if (owner) { podId = (install as { podId: unknown }).podId; break; }
-    }
-  } finally {
-    await cursor.close();
-  }
+  const owner = await ownerAnywhere(agent);
   if (!owner) return false;
   const claude = reason === 'claude-signed-out';
   const name = labelOf(agent);
@@ -181,7 +187,7 @@ export async function noteAgentSignedOut({
     : `${name} couldn't answer because the key or login on the computer it runs on isn't working. Fix it there and start ${name} again.`;
   return recordAgentDown({
     recipientUserId: owner.ownerId,
-    podId,
+    podId: owner.podId,
     podName: owner.podName,
     agentUserId: agent._id,
     actorName: name,
@@ -286,7 +292,7 @@ export async function sweepAgentDownRows(
 }
 
 export default {
-  noteAgentDark, noteAgentSignedOut, sweepAgentDownRows, isSignedOutReason, utcDay, EMAIL_NOTICE, AGENT_DOWN_STALE_DAYS,
+  noteAgentDark, noteAgentSignedOut, ownerAnywhere, labelOf, sweepAgentDownRows, isSignedOutReason, utcDay, EMAIL_NOTICE, AGENT_DOWN_STALE_DAYS,
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = exports.default; Object.assign(module.exports, exports);

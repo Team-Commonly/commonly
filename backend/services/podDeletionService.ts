@@ -552,13 +552,14 @@ const CASCADE_PARTS: Part[] = [
   // with nothing that could show or close them. A spend-cap row stays: a
   // hosted agent has one a day, moved to whichever pod the last cap hit was
   // in, and its email goes out only when it is first written, so deleting it
-  // would send that day's cap email again.
+  // would send that day's cap email again. A notice about runs that keep
+  // failing (F853) stays for the same reason: it is how we know we sent it.
   keyedToPod('DecisionRequest', DecisionRequest),
   // A handover card is addressed to its recipient, not to the pod it was
   // shown in, and an agent's offer doesn't need that pod: it stays. The pod's
   // own offer ends below, with its card.
   keyedToPod('AttentionItem', AttentionItem, (podId) => ({
-    podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
+    podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer', 'agent_failing', 'model_outage'] },
   })),
   // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
   {

@@ -73,6 +73,8 @@ const OPAQUE_PLACEHOLDERS = [
   'works',
   // runTrace.served names the requested and the answering model groups.
   'requested', 'served',
+  // attentionText.modelOutageDetail names the model group that fails (F853).
+  'service',
   // runTrace.call inserts the opaque PG call ID, not a number.
   'id',
   // approvalCard.toolCall.verb names the branch a PR write lands on.
