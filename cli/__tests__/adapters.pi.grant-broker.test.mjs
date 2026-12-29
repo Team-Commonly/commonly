@@ -101,6 +101,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+const PROVIDER = { baseUrl: 'https://models.example/v1' };
+
 const wrapCapture = () => (inner) => ['/usr/bin/sandbox-exec', '-p', '(version 1)(deny default)', ...inner];
 
 const publicCtx = (over = {}) => ({
@@ -109,7 +111,7 @@ const publicCtx = (over = {}) => ({
   runtimeToken: 'cm_agent_secret',
   instanceUrl: 'https://api.example',
   env: { PATH: `${binDir}:/usr/bin`, COMMONLY_LITELLM_KEY: 'sk-real-provider-key' },
-  environment: { model: 'deepseek-v4-flash', sandbox: { trust: 'public' }, mcp: [KERNEL, BROKER] },
+  environment: { model: 'deepseek-v4-flash', provider: PROVIDER, sandbox: { trust: 'public' }, mcp: [KERNEL, BROKER] },
   _piHome: home,
   _platform: 'darwin',
   _version: TESTED_PI_VERSIONS[0],
@@ -214,7 +216,7 @@ describe('the credential file lives only until pi has loaded its extensions', ()
       HEADER,
       () => { seen.afterHeader = existsSync(seen.path); },
       assistant('ok'),
-    ], { environment: { model: 'deepseek-v4-flash', sandbox: { trust: 'public' }, mcp: [KERNEL] } });
+    ], { environment: { model: 'deepseek-v4-flash', provider: PROVIDER, sandbox: { trust: 'public' }, mcp: [KERNEL] } });
     await run();
     expect(seen.afterHeader).toBe(false);
     expect(existsSync(seen.path)).toBe(false);
@@ -253,7 +255,7 @@ describe('the bridge deletes the credential inside pi, before the session exists
     expect(JSON.stringify(calls[0].opts.env)).not.toContain(broker.credentialDir.split('/').pop() + '"');
 
     const quiet = spawnWith([HEADER, assistant('ok')], {
-      environment: { model: 'deepseek-v4-flash', sandbox: { trust: 'public' }, mcp: [KERNEL] },
+      environment: { model: 'deepseek-v4-flash', provider: PROVIDER, sandbox: { trust: 'public' }, mcp: [KERNEL] },
     });
     await quiet.run();
     expect(quiet.calls[0].proc.fd3Payload).not.toContain('credentialDir');
@@ -262,7 +264,7 @@ describe('the bridge deletes the credential inside pi, before the session exists
   test('a data server on the same turn is not told the directory', async () => {
     const data = { name: 'docs', transport: 'http', url: 'https://api.example/mcp', headers: {} };
     const { calls, run } = spawnWith([HEADER, assistant('ok')], {
-      environment: { model: 'deepseek-v4-flash', sandbox: { trust: 'public' }, mcp: [KERNEL, data, BROKER] },
+      environment: { model: 'deepseek-v4-flash', provider: PROVIDER, sandbox: { trust: 'public' }, mcp: [KERNEL, data, BROKER] },
     });
     await run();
     const servers = JSON.parse(calls[0].proc.fd3Payload);
@@ -353,7 +355,7 @@ describe('every other pi seat refuses the broker', () => {
     try {
       for (const broker of [BROKER, { ...BROKER, byoNamed: true }]) {
         const { calls, run } = spawnWith([assistant('ok')], {
-          environment: { model: 'deepseek-v4-flash', mcp: [KERNEL, broker] },
+          environment: { model: 'deepseek-v4-flash', provider: PROVIDER, mcp: [KERNEL, broker] },
         });
         // eslint-disable-next-line no-await-in-loop
         await run();

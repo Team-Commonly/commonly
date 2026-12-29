@@ -27,6 +27,7 @@ import { fileURLToPath } from 'url';
 import { createHash } from 'crypto';
 
 import { requireSeatModel } from '../lib/adapters/seat-model.js';
+import { PROVIDER_MISSING_CODE } from '../lib/adapters/provider-setting.js';
 import { createClient } from '../lib/api.js';
 import { connectCodeRefusalLine, redeemConnectCode, savedKeyNote } from '../lib/connect-code.js';
 import {
@@ -1765,6 +1766,8 @@ export const performAttach = async ({
       log('environment: applied default with @commonlyai/mcp wired');
     }
   }
+  // Nothing is published for an agent that has no model to run on.
+  await adapter.requireProvider?.({ environment, cwd: workspace?.path });
 
   // Deny-by-default has to mean "absent = refuse". Runs outside the branch
   // above because the dangerous case is an agent attached with NO sandbox
@@ -2750,9 +2753,9 @@ export const performRun = ({
     if (!externalSignal) {
       consecutiveSpawnFailures += 1;
       // A failure that posts a line of its own (a matched wording, a model the
-      // route doesn't have, no model set) has already told the pod.
+      // route doesn't have, no model or provider set) has already told the pod.
       unrecognisedFailureStreak = cantAnswerNotice(err) || modelUnavailableFailure(err)
-        || err?.code === 'seat_model_missing'
+        || ['seat_model_missing', PROVIDER_MISSING_CODE].includes(err?.code)
         ? 0
         : unrecognisedFailureStreak + 1;
     }
@@ -3624,13 +3627,18 @@ export const performRun = ({
     if (adapter.requiresModel) {
       try {
         requireSeatModel(seatEnvironment, adapter.name, true);
+        await adapter.requireProvider?.({ environment: seatEnvironment, cwd: agentCwd });
       } catch (error) {
-        if (error.code === 'seat_model_missing' && eventPodId && !missingModelNotices.has(eventPodId)) {
+        const missingSetting = {
+          seat_model_missing: 'This agent has no model set; add environment.model to its configuration.',
+          [PROVIDER_MISSING_CODE]: 'This agent has no model provider set; add environment.provider to its configuration.',
+        }[error.code];
+        if (missingSetting && eventPodId && !missingModelNotices.has(eventPodId)) {
           try {
             const delivery = await deliverTurnNotice({
               client,
               podId: eventPodId,
-              text: "This agent has no model set; add environment.model to its configuration.",
+              text: missingSetting,
               limit: chatCharLimit,
               maxChunks: maxChatChunks,
               log,
@@ -7200,6 +7208,16 @@ Docs:
           console.error(`${stamp()} [${name}] ${bindingRefusal}`);
           process.exit(1);
         }
+      }
+
+      // Say it before the first turn. A run in someone's terminal stops here; one
+      // the daemon started keeps listening, so the person who writes to it is
+      // told in the pod.
+      try {
+        await adapter.requireProvider?.({ environment: runEnvironment, cwd: record.workspacePath || undefined });
+      } catch (err) {
+        console.error(`${stamp()} [${name}] ${err.message}`);
+        if (process.env.COMMONLY_MANAGED_RUNNER !== '1') process.exit(1);
       }
 
       // THE line to stamp, not just one of them. It is the first line of every

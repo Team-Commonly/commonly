@@ -55,7 +55,6 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const API = 'https://api.commonly.me';
-const MODEL_GATEWAY = 'https://litellm.commonly.me';
 const READY_TIMEOUT_MS = 8 * 60_000;
 const ANSWER_TIMEOUT_MS = 10 * 60_000;
 const POLL_MS = 10_000;
@@ -251,7 +250,7 @@ export const runLinuxProdWalk = async () => {
     console.log(`::error::linux walk: ${err.message}`);
     return 1;
   }
-  const { agentName, instanceId, podId, token, llmKey } = inputs;
+  const { agentName, instanceId, podId, token, llmKey, llmUrl } = inputs;
   const secrets = [token, llmKey];
   const log = (line) => console.log(redact(`${new Date().toISOString()} ${line}`, secrets));
   const fail = (line) => console.log(redact(`::error::linux walk: ${line}`, secrets));
@@ -313,7 +312,7 @@ export const runLinuxProdWalk = async () => {
   const env = {
     ...process.env,
     HOME: home,
-    ...walkModelEnv(adapter, llmKey, MODEL_GATEWAY),
+    ...walkModelEnv(adapter, llmKey, llmUrl),
     DISABLE_AUTOUPDATER: '1',
     NODE_OPTIONS: `--import=${pathToFileURL(resolve(HERE, 'windows-byo-ack-recorder.mjs')).href}`,
     COMMONLY_BYO_ACK_LOG: ackLog,

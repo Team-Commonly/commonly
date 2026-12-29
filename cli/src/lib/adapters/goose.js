@@ -1,9 +1,10 @@
 /** Goose wrapper (public seats: 1.54.0, 1.59.0). Public seats expose only the Commonly MCP extension. */
 import { requireSeatModel } from './seat-model.js';
+import { providerMissingError } from './provider-setting.js';
 import { probeVersion } from './tested-version.js';
 import { spawn as childSpawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { buildMemoryPreamble } from '../memory-bridge.js';
@@ -46,8 +47,6 @@ const publicHookConfig = () => ({ hooks: { PreToolUse: [{
 }] } });
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const TERMINATION_GRACE_MS = 5000;
-const DEFAULT_PROVIDER_HOST = 'https://litellm.commonly.me';
-const DEFAULT_PROVIDER_KEY = 'COMMONLY_LITELLM_KEY';
 const PLACEHOLDER_RE = /\$\{(COMMONLY_[A-Z_]+)\}/g;
 const SAFE_ENV = /^(?:PATH|LANG|LC_[A-Z_]+|TERM|USER|LOGNAME|NO_COLOR|CI|SSL_CERT_FILE|SSL_CERT_DIR)$/;
 const safeEnv = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => SAFE_ENV.test(name)));
@@ -332,13 +331,39 @@ const runGoose = ({
   });
 });
 
+/**
+ * Does the operator's own Goose have a provider? Goose takes GOOSE_PROVIDER
+ * from the environment, then `active_provider` or `GOOSE_PROVIDER` from its
+ * config file (config/providers.rs, config/paths.rs in 1.54 and 1.59). Its keys
+ * sit elsewhere (keyring, secrets.yaml) and are never read here.
+ */
+export const gooseHasOwnProvider = async (env = process.env, { platform = process.platform } = {}) => {
+  if (env.GOOSE_PROVIDER) return true;
+  const home = env.HOME || homedir();
+  const folder = isAbsolute(env.GOOSE_PATH_ROOT || '') ? join(env.GOOSE_PATH_ROOT, 'config')
+    : platform === 'win32' ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Block', 'goose', 'config')
+      : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'goose');
+  const config = await readFile(join(folder, 'config.yaml'), 'utf8').catch(() => '');
+  return /^(?:active_provider|GOOSE_PROVIDER):[ \t]*[^\s#]/m.test(config);
+};
+
+/** Refuse a seat with no provider: none in its settings, and none of Goose's own it may use. */
+const requireProvider = async ({ environment, env = process.env, _hasOwnProvider } = {}) => {
+  if (environment?.provider) return;
+  const isPublic = effectiveSandboxTrust(environment?.sandbox?.trust) === 'public';
+  if (!isPublic && await (_hasOwnProvider || gooseHasOwnProvider)(env)) return;
+  throw providerMissingError('goose', { isPublic, setUp: 'run `goose configure`' });
+};
+
 export default {
   requiresModel: true,
   name: 'goose',
-  // F684: always a key, its declared one or Commonly's LiteLLM key, in a fresh
-  // home with its provider fixed, so no stored goose login is reached.
-  settingsCredential: () => 'key',
-  providerKeyEnv: DEFAULT_PROVIDER_KEY,
+  // F684: with a provider block, always its declared key, in a fresh home with
+  // its provider fixed, so no stored goose login is reached. On the operator's
+  // own Goose setup, which can be a login, it counts as one.
+  settingsCredential: (environment) => (environment?.provider ? 'key' : 'login'),
+  usesOwnSetup: true,
+  requireProvider,
   supportsProvider: true,
 
   async validateEnvironment(environment, workspacePath) {
@@ -361,11 +386,11 @@ export default {
     const isPublic = effectiveSandboxTrust(ctx.environment?.sandbox?.trust) === 'public';
     const sourceEnv = ctx.env || process.env;
     const configured = ctx.environment?.provider;
-    const key = isPublic ? '' : configured
-      ? (await readFile(keyFile, 'utf8')).trim() : sourceEnv[DEFAULT_PROVIDER_KEY];
-    if (!isPublic && !key) throw new Error(`goose adapter: ${configured ? 'provider.keyFile' : DEFAULT_PROVIDER_KEY} is missing`);
-    const baseUrl = new URL(configured?.baseURL || `${DEFAULT_PROVIDER_HOST}/v1`);
-    if (!/^https?:$/.test(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) {
+    await requireProvider({ environment: ctx.environment, env: sourceEnv, _hasOwnProvider: ctx._hasOwnProvider });
+    const key = isPublic || !configured ? '' : (await readFile(keyFile, 'utf8')).trim();
+    if (configured && !isPublic && !key) throw new Error('goose adapter: provider.keyFile is missing');
+    const baseUrl = configured ? new URL(configured.baseURL) : null;
+    if (baseUrl && (!/^https?:$/.test(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash)) {
       throw new Error('goose adapter: provider.baseURL must be a plain HTTP(S) URL');
     }
     const model = seatModel;
@@ -437,7 +462,7 @@ export default {
       const args = [
         'run', '--no-session', ...(!isPublic ? ['--no-profile', '--with-builtin', 'developer'] : []),
         ...(isPublic ? ['--recipe', recipePath] : []),
-        '--output-format', 'stream-json', '--provider', 'openai', '--model', model,
+        '--output-format', 'stream-json', ...(configured ? ['--provider', 'openai'] : []), '--model', model,
         ...extensionArgs(ctx.environment?.mcp, {
           credentialFile: credential?.path || '', instanceUrl: ctx.instanceUrl || '',
           runtimeToken: ctx.runtimeToken || '',
@@ -458,7 +483,9 @@ export default {
         // only on a turn its owner woke.
         prompt: buildMemoryPreamble(prompt, ctx.memoryLongTerm, { freshSession: true, memoryReadOnly: ctx.ownerWoken !== true }),
       })), { mode: 0o600 });
-      const env = {
+      // With no provider block Goose keeps the operator's own environment and
+      // home, where its provider, keys and logins are.
+      const env = !configured ? { ...sourceEnv, GOOSE_MODE: 'auto', GOOSE_TELEMETRY_ENABLED: 'false' } : {
         ...safeEnv(sourceEnv),
         HOME: home,
         TMPDIR: home,
@@ -524,7 +551,7 @@ export default {
       }
       const text = await runGoose({
         binary: executable, args: spawnArgs, cwd: turnWorkspace || ctx.cwd, env, timeoutMs,
-        credentials: [...spawnCredentials(ctx, [DEFAULT_PROVIDER_KEY]), key, env.OPENAI_API_KEY],
+        credentials: [...spawnCredentials(ctx, []), key, env.OPENAI_API_KEY],
         optionalExtensions: brokerExtensions,
         spawnImpl,
       }).catch((err) => { throw releaseFailure || err; });

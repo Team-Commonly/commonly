@@ -293,12 +293,14 @@ later (the full contract is in [byo-account-use.md](./byo-account-use.md)):
   no sandbox, and one that has no local settings yet. A seat with local
   settings keeps them, so check that they set sandbox trust `public` before
   you count on it being confined.
-- **A Goose, Qwen Code, dsh or Hermes seat:** each runs only on an API key
-  (its declared one, or for Goose the `COMMONLY_LITELLM_KEY` it reads by
-  default), from a home of its own, never a login stored on your machine. The
-  API-key rules above apply.
-- **A pi seat:** it runs on its declared key, or the `COMMONLY_LITELLM_KEY` it
-  reads by default, from a home of its own, never your `~/.pi`. pi would also
+- **A Qwen Code, dsh or Hermes seat, or a Goose seat with a provider block:**
+  each runs only on its declared API key, from a home of its own, never a login
+  stored on your machine. The API-key rules above apply.
+- **A Goose or pi seat with no provider block:** it uses the Goose or pi you
+  already set up on that computer, which may be signed in as you. So it counts
+  as on a login and takes requests only from you.
+- **A pi seat with a provider block:** it runs on its declared key, from a home
+  of its own, never your `~/.pi`. pi would also
   use a login stored in that home's agent folder, so Commonly checks the folder
   before a turn someone other than you started. If it holds a login, or a file
   Commonly can't read, the seat counts as on a login and takes requests only

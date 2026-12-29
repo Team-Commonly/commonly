@@ -984,12 +984,19 @@ describe('performAttach', () => {
     // F684, CodeRabbit on #4498: an adapter bound by this change prints its
     // line too, worded by its real declaration (the three-adapter guard printed
     // none for these).
-    const attachReal = async (name) => {
+    const attachReal = async (name, environment) => {
       const real = (await import(`../src/lib/adapters/${name}.js`)).default;
       const client = makeClient({ runtimeToken: 'cm_agent_acct' });
       const logs = [];
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-acct-attach-'));
+      const envPath = environment ? path.join(root, 'environment.json') : null;
+      if (environment) {
+        const keyFile = path.join(root, 'provider-key');
+        fs.writeFileSync(keyFile, 'k', { mode: 0o600 });
+        fs.writeFileSync(envPath, JSON.stringify({ ...environment, provider: { ...environment.provider, keyFile } }));
+      }
       await performAttach({
-        client, adapterName: name, agentName: `${name}-seat`, podId: 'pod-acct',
+        client, adapterName: name, agentName: `${name}-seat`, podId: 'pod-acct', envPath,
         log: (line) => logs.push(line),
         seatbelt: () => ({ available: true }),
         bwrap: () => ({ available: true }),
@@ -997,13 +1004,33 @@ describe('performAttach', () => {
           getAdapter: () => ({ ...real, detect: async () => ({ path: `/bin/${name}`, version: '1' }) }),
           listAdapterNames: () => [name],
         },
-      });
+      }).finally(() => fs.rmSync(root, { recursive: true, force: true }));
       return logs;
     };
 
-    test('a goose attach says it runs on an API key', async () => {
-      expect(await attachReal('goose')).toContain('This Goose agent runs on an API key, so anyone in this pod can start a '
+    test('a goose attach with a provider says it runs on an API key', async () => {
+      const environment = { model: 'm', provider: { id: 'mine', baseURL: 'https://models.example/v1' } };
+      expect(await attachReal('goose', environment)).toContain('This Goose agent runs on an API key, so anyone in this pod can start a '
         + 'turn on it; in public or listed pods it answers only you.');
+    });
+
+    test.each(['pi', 'goose'])('a %s attach with no provider anywhere publishes nothing and says what to set', async (name) => {
+      const real = (await import(`../src/lib/adapters/${name}.js`)).default;
+      const client = makeClient({ runtimeToken: 'cm_agent_acct' });
+      const attach = performAttach({
+        client, adapterName: name, agentName: `${name}-seat`, podId: 'pod-acct', log: () => {},
+        adapterRegistry: {
+          getAdapter: () => ({
+            ...real,
+            detect: async () => ({ path: `/bin/${name}`, version: '1' }),
+            requireProvider: (args) => real.requireProvider({ ...args, _hasOwnProvider: async () => false }),
+          }),
+          listAdapterNames: () => [name],
+        },
+      });
+      await expect(attach).rejects.toMatchObject({ code: 'seat_provider_missing' });
+      await expect(attach).rejects.toThrow(/no model provider is set.*"baseURL"/);
+      expect(client.post).not.toHaveBeenCalled();
     });
 
     test('an opencode attach with no provider block counts as a login, and says how to open it', async () => {

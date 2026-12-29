@@ -97,12 +97,12 @@ const qwenCtx = async (binary) => {
   };
 };
 
-const gooseCtx = (binary) => ({
+const gooseCtx = async (binary) => ({
   cwd: process.cwd(), agentName: 'goose-probe', runtimeToken: 'cm_agent_probe', instanceUrl: 'https://api.commonly.me',
   _binaryPath: binary,
   _spawnImpl: fakeChild(`${JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], metadata: { userVisible: true } } })}\n${JSON.stringify({ type: 'complete' })}\n`),
-  env: { PATH: '/usr/bin', COMMONLY_LITELLM_KEY: 'litellm-probe-key' },
-  environment: { model: 'probe-model', mcp: [] },
+  env: { PATH: '/usr/bin' },
+  environment: { model: 'probe-model', provider: (await qwenCtx(binary)).environment.provider, mcp: [] },
 });
 
 describe('qwen', () => {
@@ -131,13 +131,13 @@ describe('qwen', () => {
 describe('goose', () => {
   test('a timer keeps firing while a slow goose answers --version', async () => {
     const { binary } = await fakeHarness('goose', TESTED_GOOSE_VERSIONS[0], PROBE_MS);
-    expect(await longestStall(() => goose.spawn('hi', gooseCtx(binary)))).toBeLessThan(STALL_MS);
+    expect(await longestStall(async () => goose.spawn('hi', await gooseCtx(binary)))).toBeLessThan(STALL_MS);
   });
 
   test('a second turn on the same binary does not probe again', async () => {
     const { binary, probes } = await fakeHarness('goose', TESTED_GOOSE_VERSIONS[0]);
     for (let i = 0; i < 2; i += 1) {
-      expect((await goose.spawn('hi', gooseCtx(binary))).text).toBe('ok');
+      expect((await goose.spawn('hi', await gooseCtx(binary))).text).toBe('ok');
     }
     expect(await probes()).toBe(1);
   });
@@ -146,7 +146,7 @@ describe('goose', () => {
     const { binary } = await fakeHarness('goose', `goose ${TESTED_GOOSE_VERSIONS[0]}-rc.1`);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect((await goose.spawn('hi', gooseCtx(binary))).text).toBe('ok');
+      expect((await goose.spawn('hi', await gooseCtx(binary))).text).toBe('ok');
       // The same check refuses a public seat; a private one says so and continues.
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(`installed ${TESTED_GOOSE_VERSIONS[0]}-rc.1 differs`));
     } finally { warn.mockRestore(); }
@@ -156,7 +156,7 @@ describe('goose', () => {
   test('a public seat refuses a prerelease of the tested version and spawns nothing', async () => {
     const { binary } = await fakeHarness('goose', `goose ${TESTED_GOOSE_VERSIONS[0]}-rc.1`);
     const spawned = jest.fn();
-    const ctx = gooseCtx(binary);
+    const ctx = await gooseCtx(binary);
     const keyFile = join(root, 'goose-provider-key');
     await writeFile(keyFile, 'upstream-secret', { mode: 0o600 });
     await expect(goose.spawn('hi', {
@@ -177,7 +177,7 @@ describe('goose', () => {
     const { binary } = await fakeHarness('goose', `goose ${TESTED_GOOSE_VERSIONS[0]}${tail}`);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect((await goose.spawn('hi', gooseCtx(binary))).text).toBe('ok');
+      expect((await goose.spawn('hi', await gooseCtx(binary))).text).toBe('ok');
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('installed unknown differs'));
     } finally { warn.mockRestore(); }
   });
@@ -187,7 +187,7 @@ describe('goose', () => {
       const { binary } = await fakeHarness('goose', shape(TESTED_GOOSE_VERSIONS[0]));
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        expect((await goose.spawn('hi', gooseCtx(binary))).text).toBe('ok');
+        expect((await goose.spawn('hi', await gooseCtx(binary))).text).toBe('ok');
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('installed unknown differs'));
       } finally { warn.mockRestore(); }
     },
@@ -207,7 +207,7 @@ describe('a bare binary name', () => {
   test('a private goose turn with no _binaryPath reuses the cache on the second turn', async () => {
     const { probes } = await fakeHarness('goose', TESTED_GOOSE_VERSIONS[0]);
     for (let i = 0; i < 2; i += 1) {
-      const ctx = gooseCtx(undefined);
+      const ctx = await gooseCtx(undefined);
       delete ctx._binaryPath;
       ctx.env = { ...ctx.env, PATH: `${join(root, 'bin')}:/usr/bin` };
       expect((await goose.spawn('hi', ctx)).text).toBe('ok');

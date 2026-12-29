@@ -3327,6 +3327,45 @@ describe('performRun', () => {
     else process.env.COMMONLY_REQUIRE_SEAT_MODEL = priorModelRequirement;
   });
 
+  // Commonly has no model address of its own, so a pi or goose seat with no
+  // provider stops before its first turn, and the person waiting is told once.
+  test.each(['pi', 'goose'])('%s with no provider posts one notice, starts nothing and keeps the event', async (name) => {
+    const realAdapter = (await import(`../src/lib/adapters/${name}.js`)).default;
+    const event = makeOwnEvent({ _id: `evt-provider-${name}` });
+    const get = jest.fn(async (route) => route.endsWith('/messages') ? { messages: [] } : { events: [event] });
+    const post = jest.fn().mockResolvedValue({});
+    createClient.mockReturnValue(withPrivatePods({ get, post }));
+    const scheduled = [];
+    const errors = [];
+    const leaseFactory = jest.fn();
+    const spawn = jest.fn();
+    const { stop } = performRun({
+      instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
+      agentName: 'my-stub', environment: { model: 'm' },
+      adapter: {
+        ...realAdapter, spawn, ...settledCredential(realAdapter),
+        requireProvider: (args) => realAdapter.requireProvider({ ...args, _hasOwnProvider: async () => false }),
+      },
+      setTimeoutImpl: (callback) => { scheduled.push(callback); return 0; },
+      onError: (error) => errors.push(error),
+      spawnCredentialLeaseFactory: leaseFactory,
+    });
+    await drainMicrotasks();
+    expect(scheduled).toHaveLength(1);
+    await scheduled.shift()();
+    await drainMicrotasks();
+    stop();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(leaseFactory).not.toHaveBeenCalled();
+    expect(replyPosts(post)).toEqual([[
+      '/api/agents/runtime/pods/pod-abc/messages',
+      { content: 'This agent has no model provider set; add environment.provider to its configuration.' },
+    ]]);
+    expect(ackPosts(post)).toHaveLength(0);
+    expect(wasEventHandled('my-stub', event._id)).toBe(false);
+    expect(errors).toHaveLength(2);
+  });
+
   test('adapter.spawn throws → no post, no ack (re-delivery path)', async () => {
     const events = [makeEvent({ _id: 'evt-boom' })];
     const mockGet = jest.fn().mockResolvedValue({ events });

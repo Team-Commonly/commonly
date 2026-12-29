@@ -91,6 +91,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+const PROVIDER = { baseUrl: 'https://models.example/v1' };
+
 const run = (steps, { childOpts = {}, ...over } = {}) => {
   const calls = [];
   const proxy = { closed: 0 };
@@ -105,7 +107,7 @@ const run = (steps, { childOpts = {}, ...over } = {}) => {
     runtimeToken: 'cm_agent_secret',
     instanceUrl: 'https://api.example',
     env: { PATH: `${binDir}:/usr/bin`, COMMONLY_LITELLM_KEY: PROVIDER_KEY },
-    environment: { model: 'deepseek-v4-flash', sandbox: { trust: 'public' }, mcp: [KERNEL] },
+    environment: { model: 'deepseek-v4-flash', provider: PROVIDER, sandbox: { trust: 'public' }, mcp: [KERNEL] },
     _piHome: home,
     _platform: 'darwin',
     _version: TESTED_PI_VERSIONS[0],

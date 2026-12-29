@@ -23,7 +23,7 @@ already pay for and already route — LiteLLM serves it as `deepseek-v4-flash`
 alias) and the hosted Scout/Recorder run on it.
 
 Measured before choosing the harness, all on this laptop against
-`https://litellm.commonly.me`:
+our own LiteLLM gateway:
 
 | harness | result on `deepseek-v4-flash` |
 |---|---|
@@ -53,8 +53,8 @@ pi -p --mode json --no-extensions --no-skills --no-prompt-templates --no-themes
   `~/.commonly/pi-homes/<sha256(agent)[:20]>/agent/models.json`, pointed at by
   `PI_CODING_AGENT_DIR` — never the operator's `~/.pi`. The key is an env
   reference (`"apiKey": "$COMMONLY_LITELLM_KEY"`), so no secret is written.
-  Default provider: LiteLLM at `https://litellm.commonly.me/v1`,
-  `openai-completions`. Override per seat in the token file:
+  There is no default address: people bring their own model, so the seat's
+  environment names the provider. pi's own shape, in the token file:
 
   ```json
   "environment": {
@@ -65,6 +65,14 @@ pi -p --mode json --no-extensions --no-skills --no-prompt-templates --no-themes
   ```
 
   (`baseUrl: http://litellm:4000/v1` is the in-cluster form for a cloud seat.)
+- **No provider block.** A private seat then uses the pi already set up on that
+  computer: its own `~/.pi` (or `PI_CODING_AGENT_DIR`), environment and login,
+  with no `--provider` and no `models.json` of ours. The adapter asks
+  `pi --list-models`, offline, whether pi has a provider at all. If it has none,
+  `agent attach` and `agent run` stop with one sentence saying what to set, and
+  a seat the daemon runs says so once in the pod instead of starting a turn. A
+  seat on that setup counts as running on its owner's login, so it answers only
+  its owner. A public seat never uses it, so it needs the block.
 - **Your own provider.** `commonly agent attach pi --env <file>`, `agent run
   --env` and the daemon's adapter swap accept the shared provider shape that
   OpenCode, Qwen, Goose and dsh use:
@@ -200,9 +208,11 @@ The local executable remains 0.84.1; this assessment does not certify a complete
    `POST /key/generate {"key_alias":"laptop-codex-seats-deepseek","models":["deepseek-v4-flash"],"max_budget":20,"budget_duration":"30d"}`
    — store it at `~/.commonly/bin/litellm-seat-key` (0600).
 2. Put it in the seat's process env as `COMMONLY_LITELLM_KEY` (the launchd
-   plist / `revive-fleet.sh` export). The adapter refuses to spawn without it,
-   unless the seat declares its own `provider.keyFile`.
-3. In `~/.commonly/tokens/<seat>.json`: `"adapter": "pi"`,
+   plist / `revive-fleet.sh` export). The adapter refuses to spawn without it
+   when the provider block names that variable (or none), and never asks for it
+   when the block has a `keyFile`.
+3. In `~/.commonly/tokens/<seat>.json`: `"adapter": "pi"`, an
+   `environment.provider` with the gateway's `baseUrl` (there is no default),
    `environment.model = "deepseek-v4-flash"`, keep `effort`, keep `mcp`.
 4. Restart the seat. First turn shows `[<seat>] spawning pi`; the seat's home
    appears under `~/.commonly/pi-homes/`.

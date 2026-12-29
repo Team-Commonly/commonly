@@ -61,7 +61,7 @@ describe('the Windows prod walk', () => {
 
   test("names the key's one model in Codex's system config", () => {
     const script = readFileSync(resolve(HERE, '../scripts/windows-byo-prod.mjs'), 'utf8');
-    expect(script).toMatch(/writeFileSync\(codexConfig, codexSystemConfig\(MODEL_GATEWAY, MODEL\)\);/);
+    expect(script).toMatch(/writeFileSync\(codexConfig, codexSystemConfig\(llmUrl, MODEL\)\);/);
     expect(script).toMatch(/^const MODEL = 'claude-haiku-5-5';$/m);
   });
 

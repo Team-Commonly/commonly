@@ -11,10 +11,11 @@
  * It passes when the agent's reply appears in the pod after that mention and
  * the CLI has acked the mention's event; it fails 10 minutes after READY.
  *
- * Fixed here, not inputs: the API (https://api.commonly.me), the model
- * gateway (https://litellm.commonly.me) and the model alias. The agent token
- * and the gateway key come from the step env and are never logged: every
- * line this prints passes through redact().
+ * Fixed here, not inputs: the API (https://api.commonly.me) and the model
+ * alias. The model gateway is a setting, the BYO_PROD_LLM_URL repository
+ * variable, and the walk stops when it is missing. The agent token and the
+ * gateway key come from the step env and are never logged: every line this
+ * prints passes through redact().
  *
  * The model route sits in Claude Code's machine-wide managed settings, the
  * same place the stub walk names its stub: a public seat's environment is an
@@ -43,7 +44,6 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const API = 'https://api.commonly.me';
-const MODEL_GATEWAY = 'https://litellm.commonly.me';
 const MODEL = 'claude-haiku-5-5';
 const READY_TIMEOUT_MS = 8 * 60_000;
 const ANSWER_TIMEOUT_MS = 10 * 60_000;
@@ -95,7 +95,7 @@ export const runProdWalk = async ({ pageConnectSnippet }) => {
     console.log(`::error::prod walk: ${err.message}`);
     return 1;
   }
-  const { agentName, instanceId, podId, token, llmKey } = inputs;
+  const { agentName, instanceId, podId, token, llmKey, llmUrl } = inputs;
   const secrets = [token, llmKey];
   const log = (line) => console.log(redact(`${new Date().toISOString()} ${line}`, secrets));
   const fail = (line) => console.log(redact(`::error::prod walk: ${line}`, secrets));
@@ -127,7 +127,7 @@ export const runProdWalk = async ({ pageConnectSnippet }) => {
 
   const managed = JSON.stringify({
     env: {
-      ANTHROPIC_BASE_URL: MODEL_GATEWAY,
+      ANTHROPIC_BASE_URL: llmUrl,
       ANTHROPIC_AUTH_TOKEN: llmKey,
       // The key allows this one alias; every model Claude Code may ask for
       // is named as it, so none of its calls is refused for the model.
@@ -144,7 +144,7 @@ export const runProdWalk = async ({ pageConnectSnippet }) => {
   const codexConfig = windowsCodexConfigPath(process.env);
   if (adapter === 'codex') {
     mkdirSync(dirname(codexConfig), { recursive: true });
-    writeFileSync(codexConfig, codexSystemConfig(MODEL_GATEWAY, MODEL));
+    writeFileSync(codexConfig, codexSystemConfig(llmUrl, MODEL));
   } else {
     MANAGED_DIRS.forEach((dir) => {
       mkdirSync(dir, { recursive: true });

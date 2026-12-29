@@ -1,8 +1,7 @@
 /**
  * pi adapter — ADR-005 adapter contract for the pi coding agent
  * (https://pi.dev, `@earendil-works/pi-coding-agent`), the harness that lets
- * a wrapper seat run on any OpenAI-compatible model: DeepSeek through
- * LiteLLM today, anything LiteLLM routes tomorrow.
+ * a wrapper seat run on any OpenAI-compatible model its owner brings.
  *
  * Why a third adapter (2026-09-18): the Luna code-writer seats ran codex on
  * ChatGPT quota, and when that ran out the fleet stalled. codex 0.153 cannot
@@ -25,6 +24,8 @@
  *     PI_CODING_AGENT_DIR — never the operator's ~/.pi. The API key is an
  *     env reference (`$COMMONLY_LITELLM_KEY`, or `$COMMONLY_PI_PROVIDER_KEY`
  *     for a seat with its own provider.keyFile), so it never lands on disk.
+ *     A private seat with no provider block runs on the operator's own pi setup
+ *     instead, and one with neither stops before its first turn.
  *   - Commonly's tools reach pi through pi-commonly-mcp.mjs, an extension
  *     that speaks MCP over stdio to every server in `environment.mcp` and
  *     registers each tool. The token rides through the child env, never argv
@@ -45,6 +46,7 @@
 import { requireSeatModel } from './seat-model.js';
 import { probeVersion } from './tested-version.js';
 import { resolveOnPath } from '../resolve-on-path.js';
+import { providerMissingError } from './provider-setting.js';
 import { spawn as childSpawn, spawnSync } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { existsSync, readFileSync, realpathSync, rmSync } from 'fs';
@@ -86,11 +88,10 @@ const DEFAULT_TIMEOUT_MS = (() => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 })();
 
-// The default provider is Commonly's own LiteLLM, reachable from a laptop
-// seat at the public ingress and from a cluster seat at the service.
-export const DEFAULT_PROVIDER = Object.freeze({
+// What pi's own provider shape leaves out. Never an address: people bring their
+// own model, so a block has to name its `baseUrl`.
+const PROVIDER_DEFAULTS = Object.freeze({
   name: 'litellm',
-  baseUrl: 'https://litellm.commonly.me/v1',
   api: 'openai-completions',
   apiKeyEnv: 'COMMONLY_LITELLM_KEY',
 });
@@ -373,7 +374,7 @@ const readOwnKey = async (keyFile) => {
   return key;
 };
 
-/** The provider block for models.json: the env spec's `provider` over the LiteLLM default. */
+/** The provider block for models.json, or null when the env spec names no provider address. */
 export const resolveProvider = (environment = {}) => {
   const spec = environment?.provider || {};
   if (isSharedProvider(spec)) {
@@ -385,12 +386,58 @@ export const resolveProvider = (environment = {}) => {
       reasoning: spec.models?.[environment.model]?.reasoning !== false,
     };
   }
+  if (!spec.baseUrl) return null;
   return {
-    name: spec.name || DEFAULT_PROVIDER.name,
-    baseUrl: spec.baseUrl || DEFAULT_PROVIDER.baseUrl,
-    api: spec.api || DEFAULT_PROVIDER.api,
-    apiKeyEnv: spec.apiKeyEnv || DEFAULT_PROVIDER.apiKeyEnv,
+    name: spec.name || PROVIDER_DEFAULTS.name,
+    baseUrl: spec.baseUrl,
+    api: spec.api || PROVIDER_DEFAULTS.api,
+    apiKeyEnv: spec.apiKeyEnv || PROVIDER_DEFAULTS.apiKeyEnv,
   };
+};
+
+const LIST_MODELS_TIMEOUT_MS = 30000;
+const piSetUp = new Set();
+
+/**
+ * Does the operator's own pi have a provider? pi answers it: `--list-models`
+ * lists only models whose provider has a key or a login, wherever that is kept
+ * (its agent folder or the environment), and makes no request under PI_OFFLINE.
+ * Only pi saying it has none counts as none; a probe that can't run leaves the
+ * turn to report pi's own error. A yes is remembered for the life of the run.
+ */
+export const piHasOwnProvider = (env, { spawnImpl = childSpawn, cwd } = {}) => {
+  const place = `${env.PI_CODING_AGENT_DIR || ''}|${env.HOME || ''}`;
+  if (piSetUp.has(place)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let out = '';
+    let timer;
+    const done = (code) => {
+      clearTimeout(timer);
+      const none = /^No models available/m.test(out);
+      if (code === 0 && !none) piSetUp.add(place);
+      resolve(!none);
+    };
+    const child = spawnImpl('pi', ['--no-extensions', '--list-models'], {
+      cwd,
+      env: withholdRuntimeCredential({ ...env, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    timer = setTimeout(() => { child.kill('SIGKILL'); done(null); }, LIST_MODELS_TIMEOUT_MS);
+    child.stdout?.on('data', (chunk) => { out += chunk; });
+    child.stderr?.on('data', (chunk) => { out += chunk; });
+    child.on('error', () => done(null));
+    child.on('close', done);
+  });
+};
+
+/** Refuse a seat with no provider: none in its settings, and none of pi's own it may use. */
+const requireProvider = async ({ environment, env = process.env, cwd, _hasOwnProvider } = {}) => {
+  if (resolveProvider(environment)) return;
+  const isPublic = effectiveSandboxTrust(normalizeSandboxTrust(environment?.sandbox)?.trust) === 'public';
+  // A public turn's jail holds no login and no key, so it needs a block. A block
+  // that names no address is a mistake to report, not a wish for pi's own setup.
+  if (!isPublic && !environment?.provider && await (_hasOwnProvider || piHasOwnProvider)(env, { cwd })) return;
+  throw providerMissingError('pi', { isPublic, setUp: 'run `pi` and sign in with /login' });
 };
 
 /** models.json content for one seat: one provider, one model, key by env reference. */
@@ -468,6 +515,8 @@ const legacyPiLogin = async (agentDir) => {
 export const piTurnCredential = async ({
   environment, agentName, cwd, _piHome,
 } = {}) => {
+  // On the operator's own pi setup, which can be a login: it counts as one.
+  if (!resolveProvider(environment)) return 'login';
   const publicSeat = effectiveSandboxTrust(normalizeSandboxTrust(environment?.sandbox)?.trust) === 'public';
   const agentDir = join(seatHome({ agentName, cwd, _piHome }, { publicSeat }), 'agent');
   let raw;
@@ -598,7 +647,7 @@ export const buildArgs = ({
     '--no-approve',
     '--no-context-files',
   ] : []),
-  '--provider', provider,
+  ...(provider ? ['--provider', provider] : []),
   '--model', model,
   ...(thinking ? ['--thinking', thinking] : []),
   '--session-dir', sessionDir,
@@ -818,7 +867,9 @@ export default {
   // of the seat dying at line ~406 with nothing naming the missing variable at
   // daemon level.
   // A seat with its own provider.keyFile doesn't need it; spawn doesn't ask.
-  providerKeyEnv: DEFAULT_PROVIDER.apiKeyEnv,
+  providerKeyEnv: PROVIDER_DEFAULTS.apiKeyEnv,
+  usesOwnSetup: true,
+  requireProvider,
 
   supportsProvider: true,
   providerApis: Object.keys(PI_PROVIDER_APIS),
@@ -861,13 +912,16 @@ export default {
     const keyFile = await sharedProviderKeyFile(ctx.environment, ctx.cwd, platform);
     const provider = resolveProvider(ctx.environment);
     const model = seatModel;
+    await requireProvider({
+      environment: ctx.environment, env: ctx.env || process.env, cwd: ctx.cwd, _hasOwnProvider: ctx._hasOwnProvider,
+    });
     const thinking = thinkingFor(ctx.environment?.effort);
     const baseEnv = ctx.env || process.env;
     // A public turn leaves the key file to the proxy, so this process holds the
     // value only for a private pi, which is the one that is handed it.
     const ownKey = keyFile && !isPublic ? await readOwnKey(keyFile) : null;
-    if (!keyFile && !baseEnv[provider.apiKeyEnv]) {
-      throw new Error(`pi adapter: ${provider.apiKeyEnv} is not set — the seat's environment must carry the provider key (LiteLLM virtual key)`);
+    if (provider && !keyFile && !baseEnv[provider.apiKeyEnv]) {
+      throw new Error(`pi adapter: ${provider.apiKeyEnv} is not set — the seat's environment must carry the provider key`);
     }
 
     // What a public turn runs inside the jail: the absolute pi entry, the
@@ -906,7 +960,7 @@ export default {
     // bridge carries. Snapshot them HERE — `withholdRuntimeCredential` removes
     // the token from the child copy below, and after that there is nothing left
     // to compare a refusal against.
-    const credentials = spawnCredentials(ctx, [provider.apiKeyEnv]);
+    const credentials = spawnCredentials(ctx, provider ? [provider.apiKeyEnv] : []);
     if (ownKey) credentials.push(ownKey);
 
     // Per-seat pi home: models.json holds the provider by env reference.
@@ -973,9 +1027,11 @@ export default {
           pinnedModel: model,
         });
       }
-      await writeFile(join(agentDir, 'models.json'), `${JSON.stringify(buildModelsJson(
-        proxy ? { ...provider, baseUrl: proxy.baseURL } : provider, model,
-      ), null, 2)}\n`, { mode: 0o600 });
+      if (provider) {
+        await writeFile(join(agentDir, 'models.json'), `${JSON.stringify(buildModelsJson(
+          proxy ? { ...provider, baseUrl: proxy.baseURL } : provider, model,
+        ), null, 2)}\n`, { mode: 0o600 });
+      }
       const childEnv = isPublic ? {
         // A scrubbed environment: nothing of the operator's crosses into the
         // jail, and the provider variable holds the proxy's token, not the key.
@@ -988,15 +1044,17 @@ export default {
         [provider.apiKeyEnv]: proxy.token,
       } : {
         ...baseEnv,
-        PI_CODING_AGENT_DIR: agentDir,
+        // With no provider block pi keeps its own agent folder, where its keys,
+        // logins and models are.
+        ...(provider ? { PI_CODING_AGENT_DIR: agentDir } : {}),
         PI_SKIP_VERSION_CHECK: '1',
         // A variable NAME, never its value. The always-loaded extension uses
         // this to scrub custom provider keys as well as the default LiteLLM key.
-        COMMONLY_PI_PROVIDER_KEY_ENV: provider.apiKeyEnv,
+        COMMONLY_PI_PROVIDER_KEY_ENV: (provider || PROVIDER_DEFAULTS).apiKeyEnv,
         ...(ownKey ? { [provider.apiKeyEnv]: ownKey } : {}),
       };
       // This seat brought its own key, so it has no use for ours.
-      if (ownKey) delete childEnv[DEFAULT_PROVIDER.apiKeyEnv];
+      if (ownKey) delete childEnv[PROVIDER_DEFAULTS.apiKeyEnv];
       // `baseEnv` is normally the process environment, which carries the
       // bootstrap export. Nothing below this process needs the value: the bridge
       // is handed the servers, their resolved values included, over fd 3. It has
@@ -1008,7 +1066,7 @@ export default {
         credentialFile: credential?.path || null,
       });
       const args = buildArgs({
-        prompt: fullPrompt, provider: provider.name, model, thinking, sessionId, isResume, sessionDir,
+        prompt: fullPrompt, provider: provider?.name, model, thinking, sessionId, isResume, sessionDir,
         bridge: servers.length ? (ctx._bridgePath || BRIDGE_PATH) : null,
         publicSeat: isPublic,
         ownerWoken: ctx.ownerWoken,

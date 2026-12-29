@@ -79,6 +79,7 @@ realSeatbeltTest('the jailed pi, the MCP server it starts and its shell all stay
       env: { PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`, COMMONLY_LITELLM_KEY: 'sk-real' },
       environment: {
         model: 'smoke-model',
+        provider: { baseUrl: 'https://models.example/v1' },
         sandbox: { trust: 'public' },
         mcp: [{ name: 'commonly', transport: 'stdio', command: ['node', serverPath] }],
       },
@@ -144,6 +145,7 @@ realSeatbeltTest('the jailed pi can delete its own per-spawn credential director
       env: { PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`, COMMONLY_LITELLM_KEY: 'sk-real' },
       environment: {
         model: 'smoke-model',
+        provider: { baseUrl: 'https://models.example/v1' },
         sandbox: { trust: 'public' },
         mcp: [{
           name: 'commonly-grant-broker',

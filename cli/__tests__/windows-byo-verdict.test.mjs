@@ -123,13 +123,13 @@ describe('the prod walk', () => {
   test('takes only well-formed dispatch inputs', () => {
     expect(prodInputs({
       COMMONLY_BYO_PROD_AGENT: 'win-walk-1104', COMMONLY_BYO_PROD_INSTANCE: 'windows-walk', COMMONLY_BYO_PROD_POD: '6aebaf42ced9d6e454902f66',
-      COMMONLY_BYO_PROD_AGENT_TOKEN: 'cm_agent_t', COMMONLY_BYO_PROD_LLM_KEY: 'sk-k',
+      COMMONLY_BYO_PROD_AGENT_TOKEN: 'cm_agent_t', COMMONLY_BYO_PROD_LLM_KEY: 'sk-k', COMMONLY_BYO_PROD_LLM_URL: 'https://gw.example',
     })).toEqual({
-      agentName: 'win-walk-1104', instanceId: 'windows-walk', podId: '6aebaf42ced9d6e454902f66', token: 'cm_agent_t', llmKey: 'sk-k',
+      agentName: 'win-walk-1104', instanceId: 'windows-walk', podId: '6aebaf42ced9d6e454902f66', token: 'cm_agent_t', llmKey: 'sk-k', llmUrl: 'https://gw.example',
     });
     const good = {
       COMMONLY_BYO_PROD_AGENT: 'a', COMMONLY_BYO_PROD_INSTANCE: 'b', COMMONLY_BYO_PROD_POD: '6aebaf42ced9d6e454902f66',
-      COMMONLY_BYO_PROD_AGENT_TOKEN: 't', COMMONLY_BYO_PROD_LLM_KEY: 'k',
+      COMMONLY_BYO_PROD_AGENT_TOKEN: 't', COMMONLY_BYO_PROD_LLM_KEY: 'k', COMMONLY_BYO_PROD_LLM_URL: 'https://gw.example',
     };
     // The agent name is pasted into PowerShell, so nothing but a plain name.
     expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_AGENT: 'a; Remove-Item x' })).toThrow(/agentName/);
@@ -137,6 +137,10 @@ describe('the prod walk', () => {
     expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_INSTANCE: '' })).toThrow(/instanceId/);
     expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_AGENT_TOKEN: '' })).toThrow(/BYO_WIN_PROD_AGENT_TOKEN/);
     expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_LLM_KEY: '' })).toThrow(/BYO_WIN_PROD_LLM_KEY/);
+    // The provider is a setting with no fallback, and only a bare origin fits a TOML string.
+    for (const url of ['', 'http://gw.example', 'https://gw.example/v1', 'https://gw"\nx']) {
+      expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_LLM_URL: url })).toThrow(/BYO_PROD_LLM_URL/);
+    }
     // The Linux walk names its own secrets.
     expect(() => prodInputs({ ...good, COMMONLY_BYO_PROD_AGENT_TOKEN: '' }, { secrets: 'BYO_LINUX_PROD' })).toThrow(/BYO_LINUX_PROD_AGENT_TOKEN/);
   });

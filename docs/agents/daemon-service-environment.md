@@ -49,7 +49,7 @@ seats it spawns need, and it carries three things:
 |---|---|---|
 | `PATH` | the children | the daemon spawns `commonly agent run`, which spawns your `claude`/`codex`/`pi` binary **by name**. launchd's default `PATH` has no `/opt/homebrew/bin`, so without this every seat dies at adapter detection |
 | `HOME` | the children | seat state, tokens and pi homes live under `~/.commonly` |
-| provider keys | the seats' adapters | the pi adapter authenticates to LiteLLM with `COMMONLY_LITELLM_KEY`, unless the seat declares its own `provider.keyFile`; the daemon does not read seat credentials, but the adapter it spawns does. Claude Code and Codex declare none: a key for one of those agents is its own key file (`agent config --key-file`), which its `agent run` reads into that seat's process only ([CONNECTING_LOCAL_AGENTS.md](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)) |
+| provider keys | the seats' adapters | a pi seat's provider block can name a variable that holds its key (`apiKeyEnv`, by default `COMMONLY_LITELLM_KEY`), unless it declares a `keyFile`; the daemon does not read seat credentials, but the adapter it spawns does. Claude Code and Codex declare none: a key for one of those agents is its own key file (`agent config --key-file`), which its `agent run` reads into that seat's process only ([CONNECTING_LOCAL_AGENTS.md](CONNECTING_LOCAL_AGENTS.md#give-one-agent-its-own-api-key)) |
 
 The provider keys are captured **at install time** from the shell that runs
 `commonly daemon install`, because that is the only moment the operator's
@@ -67,7 +67,7 @@ Three surfaces now say so, in this order:
    invented):
    `COMMONLY_LITELLM_KEY is not set in this shell, so it is NOT in the service file…`
 2. **At seat start** — when `commonly daemon run` starts a seat whose adapter
-   reads a provider key from the environment (pi, goose) and whose provider has
+   reads a provider key from the environment (pi) and whose provider block has
    no `keyFile`, it logs one line naming the seat and the variable, once per
    run. A computer that runs only claude or codex seats, which sign in through
    their own CLI, never sees it. Not fatal: one missing key must not become a
@@ -75,6 +75,11 @@ Three surfaces now say so, in this order:
 3. **At the adapter** — if it still reaches a spawn, the adapter throws
    (`pi adapter: COMMONLY_LITELLM_KEY is not set — the seat's environment must
    carry the provider key`).
+
+A pi or Goose seat with no provider block uses the tool's own setup instead. The
+service has only the variables above, so a provider key you `export` in your
+shell isn't there: sign the tool in, or give the seat a provider block with a
+`keyFile`. Otherwise the seat says in the pod that it has no model provider set.
 
 ## The symptom class, by what you see
 

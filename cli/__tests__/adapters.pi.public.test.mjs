@@ -80,6 +80,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+const PROVIDER = { baseUrl: 'https://models.example/v1' };
+
 const publicCtx = (over = {}) => ({
   cwd: workspace,
   agentName: 'kai-public',
@@ -88,6 +90,7 @@ const publicCtx = (over = {}) => ({
   env: { PATH: `${binDir}:/usr/bin`, COMMONLY_LITELLM_KEY: 'sk-real-provider-key', OPERATOR_SECRET: 'do-not-leak' },
   environment: {
     model: 'deepseek-v4-flash',
+    provider: PROVIDER,
     sandbox: { trust: 'public' },
     mcp: [{ name: 'commonly', transport: 'stdio', command: ['node', '/opt/mcp/server.js'], env: { COMMONLY_AGENT_TOKEN: '${COMMONLY_AGENT_TOKEN}' } }],
   },
@@ -270,7 +273,7 @@ describe('a public pi turn runs inside Seatbelt', () => {
     }
     const priv = makeSpawnImpl({ stdout: assistant('ok') });
     const ctx = publicCtx({ _spawnImpl: priv.impl, memoryLongTerm: '' });
-    ctx.environment = { model: 'deepseek-v4-flash' };
+    ctx.environment = { model: 'deepseek-v4-flash', provider: PROVIDER };
     await pi.spawn('hi', ctx);
     expect(priv.calls[0].args.at(-1)).toContain('commonly_save_my_memory');
   });
@@ -347,7 +350,7 @@ describe('public and private turns keep separate pi homes', () => {
   test('a private turn keeps the home it always had', async () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('ok') });
     const ctx = publicCtx({ _spawnImpl: impl });
-    ctx.environment = { model: 'deepseek-v4-flash' };
+    ctx.environment = { model: 'deepseek-v4-flash', provider: PROVIDER };
     await pi.spawn('hi', ctx);
     expect(flagValue(calls[0].args, '--session-dir')).toBe(join(home, 'sessions'));
     expect(calls[0].opts.env.PI_CODING_AGENT_DIR).toBe(join(home, 'agent'));
@@ -360,7 +363,7 @@ describe('public and private turns keep separate pi homes', () => {
     // The private seat resumes it...
     const priv = makeSpawnImpl({ stdout: assistant('ok') });
     const privateCtx = publicCtx({ _spawnImpl: priv.impl, sessionId: privateId });
-    privateCtx.environment = { model: 'deepseek-v4-flash' };
+    privateCtx.environment = { model: 'deepseek-v4-flash', provider: PROVIDER };
     expect((await pi.spawn('hi', privateCtx)).newSessionId).toBe(privateId);
     expect(flagValue(priv.calls[0].args, '--session')).toBe(privateId);
     // ...the same id handed to a public turn starts fresh in the public home.
@@ -393,7 +396,7 @@ describe('a public pi turn refuses what it cannot confine', () => {
     (ctx) => ({ ...ctx, _version: '0.1.0' }), /untested pi version 0\.1\.0/,
   ));
   test('a provider API the loopback proxy does not carry', () => refuses(
-    (ctx) => ({ ...ctx, environment: { ...ctx.environment, provider: { api: 'anthropic-messages' } } }), /openai-completions/,
+    (ctx) => ({ ...ctx, environment: { ...ctx.environment, provider: { ...PROVIDER, api: 'anthropic-messages' } } }), /openai-completions/,
   ));
   test('a declared read-outside grant', () => refuses(
     (ctx) => ({ ...ctx, environment: { ...ctx.environment, sandbox: { trust: 'public', filesystem: { 'read-outside': ['/etc'] } } } }), /read-outside/,
@@ -521,7 +524,7 @@ describe('a private pi seat is unchanged', () => {
     const { impl, calls } = makeSpawnImpl({ stdout: assistant('ok') });
     const { wrap, seen } = captureWrap();
     const ctx = publicCtx({ _spawnImpl: impl, _wrapArgvWithSeatbelt: wrap });
-    ctx.environment = { model: 'deepseek-v4-flash' };
+    ctx.environment = { model: 'deepseek-v4-flash', provider: PROVIDER };
     await pi.spawn('hi', ctx);
     expect(seen).toHaveLength(0);
     expect(calls[0].cmd).toBe('pi');

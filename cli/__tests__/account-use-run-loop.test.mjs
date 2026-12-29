@@ -157,6 +157,8 @@ const run = async ({
       name: adapterName,
       detect: stubAdapter.detect,
       spawn,
+      // pi's own provider shape is checked by pi; the shared one by this flag.
+      ...(environment?.provider ? { supportsProvider: true, providerVerdict: () => null } : {}),
       ...(turnCredential ? { turnCredential } : {}),
       ...(settingsCredential ? { settingsCredential } : {}),
     },
@@ -1229,13 +1231,20 @@ describe('every wrapped CLI adapter (F684)', () => {
   });
 
   test('a goose seat runs a teammate\'s turn, refuses a stranger in an open pod, and answers its owner anywhere', async () => {
-    const team = await run({ events: [mention({ pod: TEAM })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    const environment = { model: 'm', sandbox: { trust: 'public' }, provider: { id: 'own', baseURL: 'https://models.example/v1', keyFile: '/k' } };
+    const team = await run({ events: [mention({ pod: TEAM })], adapterName: 'goose', environment, settingsCredential: gooseAdapter.settingsCredential });
     expect(team.spawn).toHaveBeenCalledTimes(1);
-    const open = await run({ events: [mention({ pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    const open = await run({ events: [mention({ pod: LISTED })], adapterName: 'goose', environment, settingsCredential: gooseAdapter.settingsCredential });
     expect(open.spawn).not.toHaveBeenCalled();
     expect(open.notices).toEqual([expect.stringMatching(/own Goose login or API key, and this pod is open/)]);
-    const owner = await run({ events: [mention({ from: OWNER, pod: LISTED })], adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential });
+    const owner = await run({ events: [mention({ from: OWNER, pod: LISTED })], adapterName: 'goose', environment, settingsCredential: gooseAdapter.settingsCredential });
     expect(owner.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  test('a goose seat on the operator\'s own Goose setup answers only its owner', async () => {
+    const opts = { adapterName: 'goose', settingsCredential: gooseAdapter.settingsCredential };
+    expect((await run({ events: [mention({ pod: TEAM })], ...opts })).spawn).not.toHaveBeenCalled();
+    expect((await run({ events: [mention({ from: OWNER, pod: TEAM })], ...opts })).spawn).toHaveBeenCalledTimes(1);
   });
 
   test('a settings read that throws counts as a login', async () => {
@@ -1293,7 +1302,7 @@ describe('every wrapped CLI adapter (F684)', () => {
     };
     // A private pi seat runs unconfined, so it answers only in pods the server
     // lists as private and invite-only: this one is.
-    const privateSeat = { model: 'm' };
+    const privateSeat = { model: 'm', provider: { baseUrl: 'https://models.example/v1' } };
     const privateTeamPod = {
       ownerUserId: OWNER,
       installations: [{
@@ -1361,6 +1370,7 @@ describe('every wrapped CLI adapter (F684)', () => {
   });
 
   test('a public pi seat reads its own public home, not the private one', async () => {
+    const environment = { model: 'm', sandbox: { trust: 'public' }, provider: { baseUrl: 'https://models.example/v1' } };
     const { getAdapter } = await import('../src/lib/adapters/index.js');
     const pi = getAdapter('pi');
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-home-'));
@@ -1369,11 +1379,11 @@ describe('every wrapped CLI adapter (F684)', () => {
       const turnCredential = (args) => pi.turnCredential({ ...args, _piHome: base });
       fs.mkdirSync(path.join(base, 'agent'), { recursive: true });
       fs.writeFileSync(path.join(base, 'agent', 'auth.json'), login);
-      const privateOnly = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      const privateOnly = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', environment, turnCredential });
       expect(privateOnly.spawn).toHaveBeenCalledTimes(1);
       fs.mkdirSync(path.join(`${base}-public`, 'agent'), { recursive: true });
       fs.writeFileSync(path.join(`${base}-public`, 'agent', 'auth.json'), login);
-      const own = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', turnCredential });
+      const own = await run({ events: [mention({ pod: TEAM })], adapterName: 'pi', environment, turnCredential });
       expect(own.spawn).not.toHaveBeenCalled();
       expect(own.acks[0].result).toEqual(REFUSED_ACK);
     } finally {
