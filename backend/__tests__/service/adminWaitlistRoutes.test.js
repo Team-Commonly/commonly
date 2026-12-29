@@ -242,7 +242,7 @@ describe(`waitlist routes (${MODE})`, () => {
     expect(res.status).toBe(200);
     const doc = await Model.findById(id).lean();
     const invite = await InvitationCode.findOne({ code: 'CM-INVITE1' }).lean();
-    expect(invite).toMatchObject({ note: 'waitlist:invite@test.invalid', maxUses: 2, createdBy: admin._id });
+    expect(invite).toMatchObject({ note: 'waitlist', maxUses: 2, createdBy: admin._id });
     expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'invite@test.invalid' }));
     expect(doc).toMatchObject({
       status: 'invited', invitationCode: invite._id, invitedBy: admin._id,

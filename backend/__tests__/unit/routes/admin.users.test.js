@@ -26,6 +26,7 @@ jest.mock('../../../models/User', () => ({
 }));
 
 jest.mock('../../../models/InvitationCode', () => ({
+  updateMany: jest.fn(),
   find: jest.fn(),
   countDocuments: jest.fn(),
   findOne: jest.fn(),
@@ -167,7 +168,7 @@ describe('admin users routes', () => {
     // The receipt is durable before the row goes; the ids go once the row has.
     expect(AccountDeletion.updateOne).toHaveBeenCalledWith({ _id: target._id }, {
       $setOnInsert: {
-        createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'], memoryDue: true,
+        createdAt: expect.any(Date), soloPodsDue: true, soloPodIds: ['pod-a'], memoryDue: true, personRecordsDue: true,
       },
     }, { upsert: true });
     expect(AccountDeletion.updateOne.mock.invocationCallOrder[0]).toBeLessThan(User.findOneAndDelete.mock.invocationCallOrder[0]);
@@ -210,6 +211,27 @@ describe('admin users routes', () => {
     );
     expect(User.findOneAndDelete).not.toHaveBeenCalled();
     expect(deleteOpeningsFor).not.toHaveBeenCalled();
+  });
+
+  // F850: past the receipt the deletion is decided. Handing the person back
+  // would let the sweep clear a live person's records.
+  it('keeps the claim if their invitation request can\'t be cleared, so the sweep finishes', async () => {
+    const handler = getRouteHandler('/:userId', 'delete');
+    const target = {
+      _id: '000000000000000000000002', role: 'user', isBot: false, email: 'ada@example.test',
+    };
+    User.findById.mockResolvedValue(target);
+    User.updateOne.mockResolvedValue({ matchedCount: 1 });
+    InvitationCode.updateMany.mockRejectedValueOnce(new Error('store unavailable'));
+    const res = createRes();
+
+    await handler({ params: { userId: target._id }, user: { id: 'admin-1' } }, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(AccountDeletion.updateOne.mock.invocationCallOrder[0])
+      .toBeLessThan(InvitationCode.updateMany.mock.invocationCallOrder[0]);
+    expect(User.updateOne).toHaveBeenCalledTimes(1);
+    expect(User.findOneAndDelete).not.toHaveBeenCalled();
   });
 
   it('answers success when the row went but the ids didn\'t: the receipt lets the sweep finish', async () => {

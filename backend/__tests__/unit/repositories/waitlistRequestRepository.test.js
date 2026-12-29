@@ -10,8 +10,11 @@ jest.mock('../../../repositories/dualStore', () => {
     ...actual,
     pgTableAdapter: (options) => {
       mockPg.options = options;
-      return Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'scan', 'findWhere']
-        .map((m) => [m, forward(m)]));
+      return {
+        ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'getAny', 'scan', 'findWhere']
+          .map((m) => [m, forward(m)])),
+        tombstones: options.tombstones,
+      };
     },
   };
 });
@@ -55,7 +58,7 @@ describe('waitlist request repository (ADR-034 step 2)', () => {
     await Promise.all([Model.deleteMany({}), InvitationCode.deleteMany({}), User.deleteMany({})]);
     admin = await User.create({ username: 'wl-admin', email: 'wl-admin@test.invalid', password: 'x' });
     code = await InvitationCode.create({ code: 'CM-WAITLIST1', createdBy: admin._id });
-    mockPg.current = fakePg();
+    mockPg.current = fakePg({ tombstones: true });
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     // The store's 5-second flag cache outlives a test; a repair pass on an
     // empty collection resets it, so each test starts unflagged.

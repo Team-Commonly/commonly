@@ -15,6 +15,7 @@ jest.mock('../../config/db-pg', () => ({
 }));
 
 const { createRealPgSchema } = require('../utils/realPgSchema');
+const { tombstoneSqlFor } = require('../utils/personRecordTombstones');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const NeedsYouEmail = require('../../models/NeedsYouEmail');
 const {
@@ -23,7 +24,9 @@ const {
 } = require('../../repositories/needsYouEmailRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../../config/migrations/0024_needs_you_emails.sql'), 'utf8');
+// With 0051's part for this table (F850): its stores delete through tombstones.
+const MIGRATION = `${fs.readFileSync(path.join(__dirname, '../../config/migrations/0024_needs_you_emails.sql'), 'utf8')}
+${tombstoneSqlFor('needs_you_emails')}`;
 const ENV = 'STORE_MODE_NEEDS_YOU_EMAIL';
 const at = (minute) => new Date(Date.UTC(2026, 0, 1, 0, minute));
 // Obviously fake 48-hex tokens.
@@ -57,7 +60,8 @@ real('NeedsYouEmail on real PostgreSQL (ADR-034 step 2)', () => {
         AND tablename = 'needs_you_emails' ORDER BY indexname`,
     );
     expect(rows.map((r) => r.indexname)).toEqual([
-      'needs_you_emails_attention_item_id', 'needs_you_emails_click_token', 'needs_you_emails_pkey',
+      'needs_you_emails_attention_item_id', 'needs_you_emails_click_token', 'needs_you_emails_deleted',
+      'needs_you_emails_pkey',
       'needs_you_emails_recipient_user_id',
     ]);
     const insert = (id, item, clickToken) => database.pool.query(

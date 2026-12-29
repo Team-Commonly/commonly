@@ -71,7 +71,7 @@ describe('Synthetic purge DM preservation', () => {
       await purgeSyntheticAccounts({ apply: true, now: NOW, pool });
       // F265: this path forgets a person's record ids too, and leaves the sweep a receipt.
       expect((await pool.query('SELECT subject FROM record_openings')).rows).toEqual([{ subject: String(other._id) }]);
-      expect(await require('../../models/AccountDeletion').exists({ _id: human._id })).toBeTruthy();
+      expect(await require('../../models/AccountDeletion').exists({ _id: human._id, personRecordsDue: true })).toBeTruthy();
       const after = await Pod.findById(pod._id);
       const pair = pod.members.map(String).sort();
       expect(after?.members.map(String).sort()).toEqual(pair);

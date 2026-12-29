@@ -34,6 +34,7 @@
     "audit:replied-attention-stamps": "node dist/scripts/audit-replied-attention-stamps.js",
     "sweep:done-task-handoffs": "node dist/scripts/sweep-done-task-handoffs.js",
     "sweep:leftover-runtime-tokens": "node dist/scripts/sweep-leftover-runtime-tokens.js",
+    "delete:old-person-records": "node dist/scripts/delete-old-person-records.js",
     "sweep:stale-digest": "node dist/scripts/sweep-stale-digest.js",
     "backfill:hosted-mcp-client-id": "node dist/scripts/backfill-hosted-mcp-client-id.js",
     "retire:hosted-mcp-dcr-client": "node dist/scripts/retire-hosted-mcp-dcr-client.js",
