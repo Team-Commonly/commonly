@@ -5,7 +5,9 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useV2Api } from './useV2Api';
 import type { V2Message } from './useV2PodDetail';
-import { askDraftText, mentionsOf, quoteOf } from '../utils/ownerAskDraft';
+import {
+  askDraftText, hasOwnWords, quoteOf, quoteStart, withoutQuote,
+} from '../utils/ownerAskDraft';
 
 // Some agents take requests only from their owner. When a teammate asks one,
 // the owner can open that request here as a draft: the request quoted, their
@@ -20,6 +22,7 @@ interface OwnerAskDraft {
   replyToMessageId: string | null;
   agent: { handle: string; name: string };
   asker: { name: string };
+  source: { type: 'message' | 'task'; id: string };
   request: string;
 }
 
@@ -29,30 +32,12 @@ interface OpenAsk {
   threadId: string | null;
   handle: string;
   agentName: string;
-  askerName: string;
-  /** "Ben asked:", as it was written into the draft. */
-  heading: string;
+  /** Who asked, or null when the draft quotes a task. */
+  askerName: string | null;
   quote: string;
   /** What the composer held before the draft opened. */
   before: string;
 }
-
-const isQuoted = (line: string) => line.trimStart().startsWith('>');
-
-/** True once the draft holds words beside the quote, its heading, the agent's handle and attached files. */
-const hasOwnWords = (draft: string, ask: OpenAsk) => draft.split('\n').some((line) => !isQuoted(line)
-  && line.trim() !== ask.heading && line.replace(mentionsOf(ask.handle), '').replace(/\[\[upload:[^\]]*\]\]/g, '').trim() !== '');
-
-/** The draft without its quote. An address with nothing written after it goes too. */
-const withoutQuote = (draft: string, ask: OpenAsk) => {
-  let inQuote = false;
-  const rest = draft.split('\n').filter((line) => {
-    inQuote = line.trim() === ask.heading || (isQuoted(line) && (inQuote || ask.quote.includes(line)));
-    return !inQuote;
-  }).join('\n').trimEnd();
-  const address = `@${ask.handle}`;
-  return rest === address || rest.endsWith(`\n${address}`) ? rest.slice(0, -address.length).trimEnd() : rest;
-};
 
 interface UseOwnerAskOptions {
   podId: string | null;
@@ -120,22 +105,25 @@ export const useOwnerAsk = ({
         setNotice(t('podChat.ownerAsk.sent', { agent: data.agent.name }));
         return data;
       }
-      const heading = t('podChat.ownerAsk.heading', { asker: data.asker.name });
-      const quote = quoteOf(data.request);
+      // A task's notes can be anyone's, so its quote names the task and nobody.
+      const isTask = data.source?.type === 'task';
+      const quote = quoteOf(isTask
+        ? t('podChat.ownerAsk.taskHeading', { task: data.source.id })
+        : t('podChat.ownerAsk.heading', { asker: data.asker.name }), data.request);
       const { draft: current, ask: previous } = latest.current;
       const before = previous ? withoutQuote(current, previous) : current.trimEnd();
       const handle = data.agent.handle.replace(/^@/, '');
       const kept = leftBehind.current.get(askId);
       leftBehind.current.delete(askId);
-      const text = !kept ? askDraftText({ before, handle, heading, quote }) : (kept.startsWith(before) ? kept : `${before}\n\n${kept}`);
+      const text = !kept ? askDraftText({ before, handle, quote }) : (kept.startsWith(before) ? kept : `${before}\n\n${kept}`);
       const thread = data.threadRootId || data.replyToMessageId;
       const threadToOpen = thread ? String(thread) : null;
       aim(threadToOpen);
       setAsk({
-        id: askId, podId: data.podId, threadId: threadToOpen, handle, agentName: data.agent.name, askerName: data.asker.name, heading, quote, before,
+        id: askId, podId: data.podId, threadId: threadToOpen, handle, agentName: data.agent.name, askerName: isTask ? null : data.asker.name, quote, before,
       });
       setDraft(text);
-      const cursor = Math.max(0, text.indexOf(`\n\n${heading}`));
+      const cursor = Math.max(0, quoteStart(text, quote));
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.setSelectionRange(cursor, cursor);
@@ -203,12 +191,12 @@ export const useOwnerAsk = ({
     closeAsk,
     askId: ask?.id,
     /** Nothing but the quote so far, so there is nothing of the owner's to send. */
-    needsWords: Boolean(ask && !hasOwnWords(draft, ask)),
-    note: ask ? t('podChat.ownerAsk.note', { agent: ask.agentName, asker: ask.askerName }) : notice,
+    needsWords: Boolean(ask && !hasOwnWords(draft, ask.handle)),
+    note: ask ? t(ask.askerName === null ? 'podChat.ownerAsk.taskNote' : 'podChat.ownerAsk.note', { agent: ask.agentName, asker: ask.askerName }) : notice,
     /** Puts an attached file with the owner's words, above the quote. */
     withFile: (current: string, file: string) => {
       const open = latest.current.ask;
-      const at = open ? current.indexOf(`\n\n${open.heading}`) : -1;
+      const at = open ? quoteStart(current, open.quote) : -1;
       const own = at < 0 ? current : current.slice(0, at);
       return `${own.trimEnd()}${own.trim() ? ' ' : ''}${file}${at < 0 ? '' : current.slice(at)}`;
     },

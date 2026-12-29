@@ -70,6 +70,7 @@ const AccountDeletion = require('../models/AccountDeletion');
 const { AgentRegistry, AgentInstallation } = require('../models/AgentRegistry');
 const { perUserInstanceId } = require('./personaHireService');
 const { deletePodCascade } = require('./podDeletionService');
+const { onAnySide } = require('../repositories/ownerAskRepository');
 
 const SYNTHETIC_USERNAME = /^eng-smoke-journey-\d{10}$/;
 const SYNTHETIC_EMAIL_DOMAIN = '@ops.commonly.invalid';
@@ -169,6 +170,7 @@ const purgeSyntheticAccountsUnlocked = async (
   if (pool && candidates.length > 0) {
     await pool.query('SELECT 1 FROM record_openings LIMIT 0');
     await pool.query('SELECT 1 FROM agent_turn_usage LIMIT 0');
+    await pool.query('SELECT 1 FROM owner_asks LIMIT 0');
   }
 
   for (const human of candidates) {
@@ -280,6 +282,18 @@ const purgeSyntheticAccountsUnlocked = async (
         await deletePodCascade(podId);
       }
       tally('pods', 1);
+    }
+
+    // Requests these accounts made or were given, with the Activity rows other
+    // people have of them. Before any account goes, so a run that stops here
+    // still finds them. The account's own rows are counted below.
+    if (pool) {
+      const accounts = [...ownIds];
+      const { rows } = await pool.query(`SELECT id ${onAnySide(accounts.length)}`, accounts);
+      await remove('attentionitems', AttentionItem, {
+        recipientUserId: { $ne: human._id }, 'source.type': 'owner_ask', 'source.id': { $in: rows.map((row) => String(row.id)) },
+      });
+      await pgRemove('pg.owner_asks', `DELETE ${onAnySide(accounts.length)}`, accounts);
     }
 
     if (scoutBot) {

@@ -178,6 +178,9 @@ class Message {
     // installation, the claimed wake message), not from request fields;
     // written only when a value is present, and never returned.
     actor: MessageActor | null = null,
+    // What the author wrote themselves, when the rest quotes someone else's
+    // request: only these words mention or answer anybody. Not stored.
+    ownWords: string | null = null,
   ): Promise<MessageRow> {
     if (replyToMessageId != null && replyToMessageId !== '') {
       const resolvedReply = await Message.resolveId(replyToMessageId);
@@ -291,7 +294,7 @@ class Message {
           resolveMentionAttentionForReply,
         } = require('../../services/attentionItemService');
         await recordMentionedUsers({
-          ...row, podId, userId, content, threadRootId: resolvedThreadRootId, answeringMessageId, greetedUserId,
+          ...row, podId, userId, content: ownWords ?? content, threadRootId: resolvedThreadRootId, answeringMessageId, greetedUserId,
         });
         await resolveMentionAttentionForReply({
           podId,
@@ -299,7 +302,7 @@ class Message {
           repliedAt: row.created_at,
           threadRootId: row.thread_root_id,
           replyToMessageId: row.reply_to_message_id,
-          content,
+          content: ownWords ?? content,
         });
       } catch (attentionErr) {
         console.warn('[Message.create] attention bookkeeping failed after insert:', (attentionErr as Error).message);

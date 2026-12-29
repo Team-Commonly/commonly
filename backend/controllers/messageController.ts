@@ -213,6 +213,12 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     }
 
     const messageContent = content || text;
+    // A message that carries an ask quotes someone else. Whom it mentions, wakes
+    // and notifies is read from this from here on, never from the quote.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const ownWords: string | undefined = ownerAskId ? require('../services/agentMentionService').withoutQuotedLines(messageContent || '') : undefined;
+    const quoting: [] | [string] = ownWords === undefined ? [] : [ownWords];
+    const plain: [] | [null, null, null, false, null, null, string] = ownWords === undefined ? [] : [null, null, null, false, null, null, ownWords];
     if (!messageContent && (!attachments || attachments.length === 0)) {
       res.status(400).json({ msg: 'Message text or attachments are required' });
       return;
@@ -341,7 +347,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
         const created = actor
           ? await PGMessage.create(
             podId, userId, messageContent || '', 'text', replyToMessageId || null, null, resolvedThreadRootId,
-            null, null, null, false, null, actor,
+            null, null, null, false, null, actor, ...quoting,
           )
           : await PGMessage.create(
             podId,
@@ -351,6 +357,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
             replyToMessageId || null,
             null,
             resolvedThreadRootId,
+            ...plain,
           );
         // create() returns the raw INSERT row with no users JOIN, so the
         // response would lack username/profile_picture and the v2 chat would
@@ -411,7 +418,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       suppressImplicitReplyTarget: firstTaskProposed && pod.firstTaskOnboarding?.agentName
         ? { agentName: pod.firstTaskOnboarding.agentName, instanceId: pod.firstTaskOnboarding.instanceId }
         : undefined,
-      ...(ownerAskId ? { quotedLinesAddressNobody: true } : {}),
+      ...(ownWords === undefined ? {} : { ownWords }),
     });
 
     // Live-broadcast the new message to every connected client in this pod's
@@ -473,7 +480,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     // It never throws, and the message is sent whatever the ask says. The answer
     // waits a moment, so a page that reads its asks again next sees this one sent.
     if (ownerAskId) {
-      await settledWithin(noteAskSent({ askId: ownerAskId, authorUserId: userId, podId, message }), ASK_NOTED_WITHIN_MS);
+      await settledWithin(noteAskSent({
+        askId: ownerAskId, authorUserId: userId, podId, message, ownWords: ownWords || '',
+      }), ASK_NOTED_WITHIN_MS);
     }
 
     res.json(responseMessage);
