@@ -1937,7 +1937,7 @@ describe('v2 layout invariants (CSS rule presence)', () => {
     expect(lastRuleBody(v2, '.v2-root button.v2-composer__send')).not.toContain('background');
     // S3c: Send is drawn at rest and disabled while the draft is empty;
     // only an in-flight send takes the dimmed progress look.
-    expect(composer).toContain('disabled={sending || !hasText}');
+    expect(composer).toContain('disabled={sending || !hasText || sendBlocked}');
     expect(composer).not.toContain('{hasText && (');
     expect(ruleBody(v2, '.v2-root .v2-composer--typing button.v2-composer__send:disabled')).toContain('opacity: 0.6');
     expect(ruleBody(v2, '.v2-root button.v2-composer__send:disabled')).not.toContain('opacity');

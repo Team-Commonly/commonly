@@ -110,6 +110,9 @@
   text-decoration: underline;
 }
 
+/* Under the sentence, so it lines up with the words on every width. */
+.v2-system-action-line__ask { display: flex; width: max-content; margin-top: 6px; }
+
 /* Design .sumrow: a run of claim lines folds to one 34px bar in the text
    column: board glyph, up to four 20px faces, "N claims · first to last",
    the run's time, a chevron. The toggle is a control with its state on

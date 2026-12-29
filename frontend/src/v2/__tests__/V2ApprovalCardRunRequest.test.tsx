@@ -33,12 +33,13 @@ const base = {
   params: { requesterName: 'Ben', request: REQUEST, reach: ['pod:read', 'pod:post', 'memory:write', 'calendar:write'] },
 };
 
-const renderCard = (payload: Record<string, unknown>) => render(
+const renderCard = (payload: Record<string, unknown>, onOwnerAsk?: () => void) => render(
   <MemoryRouter>
     <V2ApprovalCard
       message={{ id: 'm1', pod_id: 'pod-1', content: '[approval needed] fallback', payload } as never}
       authorLabel="Nova"
       time="3:45 PM"
+      onOwnerAsk={onOwnerAsk}
     />
   </MemoryRouter>,
 );
@@ -168,9 +169,46 @@ describe('a held run request', () => {
   test('zh-CN carries every run-request string', () => {
     const zh = (zhCN.approvalCard as { runRequest?: Record<string, string> }).runRequest || {};
     expect(Object.keys(zh).sort()).toEqual(Object.keys(rr).sort());
+    // Chinese may ask for spacing around a name: {{agent, gap}}.
+    const names = (value: string) => [...value.matchAll(/{{(\w+)(?:, gap[^}]*)?}}/g)].map((match) => match[1]).sort();
     Object.entries(rr).forEach(([key, value]) => {
-      const vars = (value.match(/{{\w+}}/g) || []).sort();
-      expect({ key, vars: (zh[key].match(/{{\w+}}/g) || []).sort() }).toEqual({ key, vars });
+      expect({ key, vars: names(zh[key]) }).toEqual({ key, vars: names(value) });
     });
+  });
+});
+
+describe('a held request only the owner can ask for', () => {
+  const mustAsk = { ...base, ownerMustAsk: true, askId: 'ask-1', ownerName: 'Ana' };
+  const names = () => screen.queryAllByRole('button').map((button) => button.textContent);
+
+  test('the owner asks it themselves or declines, and cannot approve', async () => {
+    const onOwnerAsk = jest.fn();
+    renderCard(mustAsk, onOwnerAsk);
+    expect(screen.getByText("Nova runs on your own login, so approving can't run this. Ask it yourself instead.")).toBeInTheDocument();
+    expect(names()).toEqual(['Ask it yourself', 'Decline']);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask it yourself' }));
+    expect(onOwnerAsk).toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
+    mockPost.mockResolvedValue({});
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/api/approvals/r1/resolve', { decision: 'declined' }));
+  });
+
+  test('without a request of their own to open, the owner can still decline', () => {
+    renderCard(mustAsk);
+    expect(names()).toEqual(['Decline']);
+  });
+
+  test('everyone else reads who has been asked', () => {
+    mockViewer = 'someone-else';
+    renderCard(mustAsk);
+    expect(screen.getByText('Ana has been asked to send this to Nova.')).toBeInTheDocument();
+    expect(names()).toEqual([]);
+  });
+
+  test('once the owner has asked, the card says so', () => {
+    renderCard({ ...mustAsk, status: 'moot' }, jest.fn());
+    expect(screen.getByText('Ana has asked Nova.')).toBeInTheDocument();
+    expect(names()).toEqual([]);
   });
 });
