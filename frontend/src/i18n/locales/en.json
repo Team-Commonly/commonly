@@ -2238,7 +2238,7 @@
       "hideEarlierUpdates": "Hide earlier updates",
       "depends": "Depends on",
       "noDeps": "None",
-      "owner": "Owner",
+      "owner": "Assignee",
       "prRow": "PR",
       "more": "More",
       "watcherCount": "{{count}} following",
