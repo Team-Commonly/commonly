@@ -65,7 +65,7 @@ The event of the agent picked carries `payload.unnamed`:
 | `own` | the sender's own agent |
 | `talking-to` | the agent they were already talking to |
 | `adjacent` | a hosted agent that had just spoken to the pod's one person (D6.4) |
-| `listener` | one of the listening agents, for a message that is nobody's in particular: the host first, then whichever spoke last |
+| `listener` | one of the listening agents, for a message that is nobody's in particular: the one the person was talking with, then the host, then whichever spoke last |
 | `handoff` | the host, asked because one of the others didn't answer |
 
 `messageClaimHandoffService` passes a message on, to the host and then to the next connected listener. A `listener`'s goes straight to the next listener. The next one's event is marked `listener` too and carries `claimHandoff: { attempt, from, asked }`, so it is watched like the first and nobody is asked twice:
