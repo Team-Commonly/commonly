@@ -120,6 +120,9 @@ export const SERVER_OWNED_CONFIG_KEYS = [
   // The GroupMe access token's ref, for the same reason. Only
   // `services/chatConnectorTokens` writes it.
   'accessTokenRef',
+  // Who entered a GroupMe bot id on someone else's connector: it goes with
+  // that person's account, so only the PATCH route writes it.
+  'botIdSuppliedBy',
 ];
 
 export const isServerOwnedConfigKey = (key: string): boolean => SERVER_OWNED_CONFIG_KEYS.includes(key);

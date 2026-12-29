@@ -295,6 +295,7 @@ function createXProvider(integration: { _id: unknown; config?: XConfig; [key: st
     async syncRecent({ sinceId, sinceTimestamp } = {}): Promise<unknown> {
       let accessToken = await readFeedAccessToken(config);
       let refreshToken = await readFeedRefreshToken(config);
+      const read = { accessToken, refreshToken };
       const previousSinceByUser = (config.lastExternalIdsByUser && typeof config.lastExternalIdsByUser === 'object')
         ? Object.entries(config.lastExternalIdsByUser).reduce<Record<string, string>>((acc, [key, value]) => {
           const normalizedKey = String(key || '').trim();
@@ -524,6 +525,8 @@ function createXProvider(integration: { _id: unknown; config?: XConfig; [key: st
           watchedViaFollowing: followFromAuthenticatedUser,
           lastExternalIdsByUser,
           tokenRefreshed,
+          // What the refresh was made from, so it only replaces that.
+          refreshedFrom: tokenRefreshed ? read : undefined,
           refreshedAccessToken: tokenRefreshed ? accessToken : undefined,
           refreshedRefreshToken: tokenRefreshed ? refreshToken : undefined,
           refreshedTokenType: (refreshMeta as RefreshMeta | null)?.tokenType || undefined,

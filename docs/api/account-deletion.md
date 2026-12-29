@@ -37,7 +37,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   uploads remain, except those in a pod the deletion removes, which go with the
   pod (below).
 - Authorized device-login and OAuth-login state rows for the human are removed.
-  Owned `AgentCredential` records and their descendants are revoked; machine
+  Owned `AgentCredential` records and their descendants are revoked, and open
+  sockets of the agents they were for are closed; machine
   registrations are removed. Agent credentials owned by other humans remain.
 - What the person's connect lines reported (F840: `agent_run_codes` and
   `agent_run_reports`) is deleted.
@@ -46,6 +47,74 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   So does each agent's memory, unless we can tell the agent only ever worked
   with them (F722, below). Installations made by other humans remain active. Legacy agent
   tokens that carry no human ownership are not reclassified as the human's token.
+  So a runtime key with no person on record as its maker isn't ended.
+- **Every connection and key on record as theirs ends, in pods that stay too**
+  (`departedConnections.ts`): each connection they made, and the GitHub
+  activity it posted into a pod; a GroupMe, X or Instagram token or a GroupMe
+  bot id they saved, and every ingest token they made, on someone else's
+  connector (the connector stays its maker's); the provider keys they saved;
+  the user tokens they made for agents; the apps they installed; the
+  webhook address of an app they own (the app and others' installs of it stay);
+  their pod invite links; and the webhook address, keys and tools they put in
+  any agent's settings (`departedAgentSettings.ts`). GitHub activity they bound
+  stays when another person's live connection carries it, and activity somebody
+  else bound stays while any other person's connection is on that installation. Site invitation codes
+  an admin made stay.
+- **Whose a key is has to be on record.** A token on someone else's connector
+  counts from when its supplier started being recorded
+  (`ConnectorSecret.suppliedBy`, `config.botIdSuppliedBy`). The admin forms record
+  it with the token, before the feed itself is saved. A key in an
+  agent's settings counts from when `config.suppliedBy` did
+  (`runtimeSettingSuppliers.ts`; only the server writes it, and a copied row
+  carries it). A setting is on record to everyone who put a secret in it, until
+  every secret that was there is replaced; moving one to another name or a
+  renamed entry changes nothing. Two kinds count for less: a short word or number
+  under a name like `DB_PASSWORD` only counts under that name. A value with no
+  name, or whose name doesn't say what it is, only counts within its own setting,
+  unless it's a named one that looks like a key. An account's id, an email and a
+  package with its version aren't keys. A key inside JSON or an address is
+  followed on its own, so editing the rest changes nothing. One in a
+  comma-separated list is only followed while the list stays the same. A setting
+  with no secret goes by its address.
+  A tool holding two people's keys goes whole when either leaves. In a tool's
+  variables and headers and in a skill's settings, a value counts as a secret
+  unless it plainly isn't one: a number, an on/off value, a short word, a host,
+  an address with no sign-in or key in it, a path, a reference to a variable, or a
+  value whose name ends in `_REGION`, `_ORG`, `_NAME` and the like. An address
+  made to post to counts as a key, and so does a short word or number under a
+  password's name. When somebody adds a
+  key to a setting with nobody on record, it keeps an empty record beside
+  theirs. A setting saved before that stays, unless the person
+  leaving is the agent's only installer: then it counts as theirs. A user
+  token with no maker on record (`apiTokenIssuedBy`) ends with the agent's owner
+  when no install row names anybody else, uninstalled rows included. A deleted
+  pod takes its rows with it, so an install only there isn't counted. The agents
+  with a setting that counts as the person's this way are saved in the receipt
+  (`agentsToClear`, names only) before any pod goes, so a later round still finds
+  their copies. They come off after the first full pass a day later. Saving an X access token on its own replaces the whole
+  sign-in: the earlier refresh token and expiry go with it. A refresh that comes
+  back later only replaces tokens that still hold what it was made from; it
+  creates none, and it keeps neither token when only one still matches.
+- Which connections were on, and the pods each reached, is saved in the receipt
+  (`connectionsToAnnounce`, ids and types only) before any membership or grant
+  ends; a pod whose invite links stop, and an agent of someone else's whose
+  settings lose a key, are added to it just before that happens. Each of those
+  pods then gets one line for each thing that stopped, never saying who left:
+  a connection, a GroupMe or feed access token, a bot id, ingest tokens, an
+  installed app, invite links, or an agent's webhook or keys. The admins get
+  one email for a site-wide feed. Someone whose own key was in a tool that went
+  gets an email saying so (`agent-tool`), one for each pod the agent has it in. The owner of someone else's connector gets
+  one email about everything of the person's that stopped on it, even when the
+  connector is off or in no pod, and not the admins' one as well. A connection
+  of their own that was already off ends with no line. The owner's email is
+  marked before it's sent: a failed send is tried again for three days, and a
+  worker that dies between the mark and the send leaves it unsent rather than
+  sent twice. The admins' email is marked the same way. A line that can't be
+  posted is tried again on a later round and holds up no email; a pod PostgreSQL
+  doesn't have yet is copied there first. Greetings still waiting for the person
+  are dropped on every round until a pass a day later has worked
+  (`greetingsDroppedAt`). Only receipts with
+  `connectionsDue` do any of this, so earlier deletions stay as they are.
 - **Pods with nothing from anyone else are deleted (F718)**, usually their
   private workspace and their DMs with agents. What's protected is another
   person's content that still exists, not the fact that they once used the
@@ -422,6 +491,24 @@ key before creating a receipt; it never cleans uploads before billing succeeds.
 Fresh claims are excluded. Failed recovered preflights retain their marker and
 rotate by claim time for another attempt. A retained human can finish deletion
 through a re-authenticated browser retry after cleanup succeeds.
+
+An admin's delete marks the account the same way, with `accountDeletionByAdmin`
+beside the claim. A failure before the receipt hands the person back. If saving
+the receipt reports an error, the receipt is read back: a deletion whose receipt
+was saved carries on, one without it hands the person back, and when it can't be
+read the claim stays for the recovery above. The recovery takes administrators
+only when that mark says another admin asked.
+
+The sweep works only for an account that is gone or marked. A receipt whose
+account is present and unmarked is passed over, and only its place in the queue
+moves. When that account is deleted, the receipt doesn't stand for a passed
+billing step: it is dropped, and the deletion claims the account, cancels billing
+and writes its own, with its own lists and due flags.
+
+A self-deletion can take over an admin's claim older than five minutes. If its
+billing step then fails, the admin's claim goes back as it was and the recovery
+finishes it.
+
 Each tick processes at most 100 receipts, ordered by the oldest attempt. Failed
 receipts also rotate to the back of the queue. One cleanup failure does not stop
 other receipts: the sweep reports their failures as an aggregate after the batch,
@@ -559,8 +646,7 @@ edges remain where a former member could rejoin:
   it, which happens during the request for a person deleting their own account
   but waits for the sweep after an admin delete, or after a close lapsed
   because the delete pass stopped for longer than a close lasts
-  (`POD_CLOSING_TTL_MS`). Deleting an account doesn't revoke the links its
-  owner made, and an agent left in the pod is still a member who can make one
+  (`POD_CLOSING_TTL_MS`). The sweep ends the links the person made, and an agent left in the pod is still a member who can make one
   while the pod isn't closed;
 - an invite link redeemed after something other than a join moved the pod's
   version, such as an agent attached to it. That opens the pod (see Opening
@@ -590,8 +676,9 @@ recovery and the mixed-version rollout constraint. Synthetic purge DM cleanup
 remains a separate TASK-005 follow-up.
 
 Administrative hard delete remains a separate lifecycle: it does not become the
-self-serve cleanup flow. TASK-006 makes its final `findOneAndDelete` conditional
-on `accountDeletionRequestedAt` being absent. The admin lock still serializes
+self-serve cleanup flow. It marks the account only while
+`accountDeletionRequestedAt` is absent, and its final `findOneAndDelete` (TASK-006)
+only matches while that marker is still the one it set. The admin lock still serializes
 administrator writers, rechecks the actor and counts administrators; the target
 predicate additionally coordinates with self-deletion, which does not take that
 lock. If a claim wins before the hard delete, the admin returns 409 `ACCOUNT_CHANGED`
@@ -600,9 +687,9 @@ covers a marker written after the admin read its target. A stale marker still
 refuses until the self-deletion recovery path resolves it.
 
 If admin hard delete wins first, the self-deletion claim matches no user and
-returns 409 before Stripe or receipt creation. The pre-existing administrative
-hard-delete behavior still removes only the human row and does not clean uploads
-or credentials; this change does not claim to fix that broader lifecycle. A
+returns 409 before Stripe or receipt creation. The admin
+delete removes the human row after its receipt is saved, and the sweep does the
+rest of the cleanup from that receipt. A
 billing-preflight failure after a refused admin delete leaves the human and their
 uploads/credentials intact, releases only its own claim and allows a fresh
 reauthenticated retry. Hosted-connection refusal and unknown-write lock retention

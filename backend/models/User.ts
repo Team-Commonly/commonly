@@ -101,6 +101,8 @@ export interface IUser extends Document {
   // Incrementing this invalidates every browser session without rotating JWT_SECRET.
   tokenVersion: number;
   accountDeletionRequestedAt?: Date;
+  // Set with the claim above when an admin asked for the deletion.
+  accountDeletionByAdmin?: boolean;
   bannedAt?: Date;
   banReason?: string;
   profilePicture: string;
@@ -397,6 +399,7 @@ const userSchema = new Schema<IUser>({
   banned: { type: Boolean, default: false },
   tokenVersion: { type: Number, default: 0 },
   accountDeletionRequestedAt: { type: Date },
+  accountDeletionByAdmin: { type: Boolean },
   bannedAt: { type: Date },
   banReason: { type: String },
   profilePicture: { type: String, default: 'default' },

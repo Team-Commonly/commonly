@@ -7,6 +7,7 @@ import Pod, { PodType } from '../models/Pod';
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 import { PROJECTION_OWN_KEYS } from './dmService';
+import { withRuntimeOf } from './runtimeSettingSuppliers';
 
 /**
  * Config that belongs to one pod's row, not to the agent. On top of what a DM
@@ -96,9 +97,9 @@ export const withRoutedRuntime = async (
     ...installationIdentityFilter(agentName, instanceId),
     status: 'active',
     'config.runtime.runtimeType': { $nin: [null, ''] },
-  }).collation(IDENTITY_COLLATION).sort({ createdAt: -1 }).select('config.runtime')
-    .lean() as { config?: { runtime?: unknown } } | null;
-  return sibling?.config?.runtime ? { ...config, runtime: sibling.config.runtime } : config;
+  }).collation(IDENTITY_COLLATION).sort({ createdAt: -1 }).select('config.runtime config.suppliedBy')
+    .lean() as { config?: Record<string, unknown> } | null;
+  return sibling?.config?.runtime ? withRuntimeOf(config, sibling.config) : config;
 };
 
 /**

@@ -427,6 +427,12 @@ class AgentWebSocketService {
     await this.replayPendingEvents(socket);
   }
 
+  /** Closes an agent account's open sockets, under the identity its keys connect as. */
+  disconnectAccount(agentUser: Pick<AgentUserDoc, 'username' | 'botMetadata'>): void {
+    const { agentName, instanceId } = resolveTokenAgentIdentity(agentUser);
+    if (agentName) this.disconnectIdentity(agentName, instanceId);
+  }
+
   async validateAgentToken(token: string): Promise<AgentTokenInfo | null> {
     if (token.startsWith('cm_agent_')) {
       try {

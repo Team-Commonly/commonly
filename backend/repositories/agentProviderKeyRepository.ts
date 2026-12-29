@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import AgentProviderKey from '../models/AgentProviderKey';
-import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
+import { createDualStore, pgTableAdapter, readAllMongo, storeMode, type DualStore } from './dualStore';
 
 const NAME = 'AgentProviderKey';
 
@@ -156,6 +156,19 @@ export async function findProviderKeyBySecretRef(
     ? await providerKeyStore().findOneWhere({ secretRef }, { fields: ['secretRef'] })
     : (await providerKeyStore().findPageMongo({ secretRef }, { limit: 1, fields: ['secretRef'] }))[0] ?? null;
   return found as { _id: unknown; secretRef: string } | null;
+}
+
+/**
+ * Every binding a person holds, for the end of their account. Reads Mongo in
+ * mongo, dual and pg-read, so a lagging Postgres row can't hide a key. pg
+ * refuses until step 4, as `clearProviderKey`, which each one goes to next.
+ */
+export async function findProviderKeysOfOwner(ownerUserId: string): Promise<ProviderKeyRow[]> {
+  refuseInPg('findProviderKeysOfOwner');
+  if (storeMode(NAME) === 'mongo') {
+    return AgentProviderKey.find({ ownerUserId }).lean() as unknown as Promise<ProviderKeyRow[]>;
+  }
+  return readAllMongo(providerKeyStore(), { ownerUserId }) as unknown as Promise<ProviderKeyRow[]>;
 }
 
 /**

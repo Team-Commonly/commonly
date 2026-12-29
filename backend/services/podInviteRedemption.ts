@@ -21,7 +21,7 @@ export const POD_INVITE_TOKEN = /^[a-f0-9]{32}$/;
 
 // The query form of PodInvite.isUsable(): not revoked, not expired, and a use
 // left (maxUses null means unlimited; 0 means none, as isUsable() reads it).
-const usableInviteFilter = (now: Date) => ({
+export const usableInviteFilter = (now: Date) => ({
   revokedAt: null,
   $and: [
     { $or: [{ expiresAt: null }, { expiresAt: { $gte: now } }] },

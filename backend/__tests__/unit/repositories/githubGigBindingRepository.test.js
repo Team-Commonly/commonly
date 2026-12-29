@@ -31,6 +31,7 @@ const mongoose = require('mongoose');
 const GithubGigBinding = require('../../../models/GithubGigBinding');
 const {
   githubGigBindingStore, upsertGithubGigBinding, removeGithubGigBinding, findGithubGigBinding,
+  findGithubGigBindingsOf,
 } = require('../../../repositories/githubGigBindingRepository');
 const { setupMongoDb, closeMongoDb } = require('../../utils/testUtils');
 const { fakePg } = require('../../utils/fakePgAdapter');
@@ -94,6 +95,24 @@ describe('github gig binding repository (ADR-034 step 2, tombstone deletes)', ()
     // The compound unique index is plain (no partial filter), so the sentinel frees it.
     const unique = GithubGigBinding.schema.indexes().filter(([, options]) => options.unique);
     expect(unique).toEqual([[{ installationId: 1, owner: 1, repo: 1 }, { unique: true }]]);
+  });
+
+  it.each(['mongo', 'dual', 'pg-read'])('%s: finds every binding of a person or an installation, past one read', async (mode) => {
+    process.env[ENV] = mode;
+    const createdBy = new ObjectId();
+    const binding = (repo, extra = {}) => ({ ...KEY, repo, podId: new ObjectId(), createdBy, ...extra });
+    await GithubGigBinding.insertMany([
+      ...Array.from({ length: 1001 }, (_, index) => binding(`repo-${index}`)),
+      binding('by-another', { createdBy: new ObjectId() }),
+      binding('elsewhere', { createdBy: new ObjectId(), installationId: '1000002' }),
+    ]);
+    const repos = async (of) => (await findGithubGigBindingsOf(of)).map((row) => row.repo);
+    const theirs = await repos({ installationIds: [], createdBy: String(createdBy) });
+    expect(new Set(theirs).size).toBe(1001);
+    expect(theirs).not.toContain('by-another');
+    const both = await repos({ installationIds: ['1000002'], createdBy: String(createdBy) });
+    expect(both).toHaveLength(1002);
+    expect(both).toContain('elsewhere');
   });
 
   it('names the columns 0046 creates, with the tombstone columns, the unique key and the CHECK', () => {

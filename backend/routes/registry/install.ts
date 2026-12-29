@@ -46,6 +46,7 @@ const {
   commonlyRunsAgent, hasWebhookAddress, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeOwnInstall, leaveChatsBeforeSelfRun,
   WEBHOOK_AGENT_NOT_HOSTED,
 } = require('../../services/hostedAgentChats');
+const { withSuppliers } = require('../../services/runtimeSettingSuppliers');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName, isPersonRunBuiltIn } = require('../../services/agentNames');
 const { agentHeldRefusal, agentHolding, agentIsSomeoneElses } = require('../../services/agentHolder');
@@ -1225,6 +1226,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
 
     const installationKey = { agentName: agentName.toLowerCase(), podId, instanceId: normalizedInstanceId };
     const rowBefore = await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId);
+    // Whose each webhook address and key in these settings is, so it can go with
+    // their account. An agent added to another pod brings its own record; an
+    // install takes none from the body and keeps what the stored row says.
+    const recordedConfig = withSuppliers(addition ? installConfig : rowBefore?.config, installConfig, userId);
     const previousRow = installsInProcess ? rowBefore : null;
     // The row keeps its installer, so this is their quiet place waking.
     if (rowBefore?.status === 'stale') {
@@ -1257,7 +1262,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     };
     const installation = await Promise.resolve(AgentInstallation.install(agentName, podId, {
       version: version || agent.latestVersion,
-      config: installConfig,
+      config: recordedConfig,
       scopes: grantedScopes,
       githubIssueWrite,
       installedBy: userId,
@@ -1278,7 +1283,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
           // Settings saved since then are on this row too, so the undo compares
           // with what the install wrote, and those stand.
           if (landed) {
-            const { schedule: _schedule, ...configWritten } = installConfig as Record<string, unknown>;
+            const { schedule: _schedule, ...configWritten } = recordedConfig as Record<string, unknown>;
             await takeBackUnlessTheirs(landed, {
               ...landed.toObject(),
               status: 'active',

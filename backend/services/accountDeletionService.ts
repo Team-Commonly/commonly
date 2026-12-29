@@ -14,13 +14,14 @@ import { AgentInstallation } from '../models/AgentRegistry';
 import { getObjectStore } from './objectStore';
 import { disconnectUserSessionSockets } from './sessionSocketService';
 import { cancelSubscriptionForDeletion } from './billingService';
+import { dropReceiptIfNotLeaving } from './accountDeletionState';
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteRunReportsFor } from './agentRunReportService';
 import { clearStopReportsOfOwner } from './agentStopReports';
 import { deleteUiEventsFor } from './usageEvents';
-import { deleteInvitationRequestsOf, deletePersonRecords } from './personRecordRetention';
+import { deleteInvitationRequestsOf, deletePersonRecords, LATE_WRITE_MS } from './personRecordRetention';
 import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
 import { deleteDigestsOf } from './digestQuotes';
 import { removeRecapCopies } from './recapCopies';
@@ -30,58 +31,21 @@ import {
 import {
   deleteMemoryThatGoes, identitiesWithMemoryInstalledBy, type PodCheck,
 } from './agentMemoryRetention';
+import {
+  connectionsToAnnounceFor, removeOwnedConnections, removeOwnedProviderKeys, removeTokensTheyMade,
+} from './departedConnections';
+import { agentsWithUnrecordedSettings } from './departedAgentSettings';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const Integration = require('../models/Integration');
+const AgentEvent = require('../models/AgentEvent');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Message = require('../models/Message');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Summary = require('../models/Summary');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { HOSTED_MCP_TYPE, removeConnection, removeGithubAppRepositoryConnection } = require('./connectionRemovalService');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { endOwnerGrants, revokeConnectionGrants, SYSTEM_REVOKER } = require('./roomGrantService');
-
-/**
- * A deleted person's hosted connections go too: grants, then the token is
- * revoked at the vendor, then the stored material is removed, in the same
- * order a person's own removal runs (connectionRemovalService). Every row gets
- * its attempt even when an earlier one failed. A connection that can't finish
- * this round (the vendor refused or threw, or a token write held the row)
- * makes this throw once all rows have been tried, so the receipt is retried
- * next round. Their GitHub App repository rows go after (F664).
- */
-const removeOwnedConnections = async (userId: string): Promise<void> => {
-  const rows = await Integration.find({ type: HOSTED_MCP_TYPE, createdBy: userId });
-  const unfinished: string[] = [];
-  for (const connection of rows) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      const result = await removeConnection({ connection, removedBy: SYSTEM_REVOKER, revokeGrants: revokeConnectionGrants });
-      if (!result.removed) unfinished.push(`${String(connection._id)}:${result.code}`);
-    } catch (error) {
-      unfinished.push(`${String(connection._id)}:${(error as Error)?.name || 'Error'}`);
-    }
-  }
-  // F664: their GitHub App repository connections go through the same removal
-  // the integrations route runs for one: the owner's grants on the row end,
-  // then the row is deleted, both scoped to this owner. A row someone else
-  // took over since the read is left alone.
-  const githubRows = await Integration.find({ type: 'github-app', createdBy: userId });
-  for (const connection of githubRows) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      await removeGithubAppRepositoryConnection({
-        connection, removedBy: SYSTEM_REVOKER, revokeGrants: revokeConnectionGrants,
-      });
-    } catch (error) {
-      unfinished.push(`${String(connection._id)}:${(error as Error)?.name || 'Error'}`);
-    }
-  }
-  if (unfinished.length) throw new Error(`connections not removed yet: ${unfinished.join(', ')}`);
-};
+const { endOwnerGrants } = require('./roomGrantService');
 
 export class AccountDeletionError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -157,7 +121,17 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
     $unset: { apiToken: 1, apiTokenHash: 1, apiTokenLast4: 1, apiTokenCreatedAt: 1, apiTokenScopes: 1 },
   });
 
-  const credentials = await AgentCredential.find({ ownerUserId: userId }).select('_id').lean();
+  const credentials = await AgentCredential.find({ ownerUserId: userId }).select('_id status agentUserId').lean();
+  // A key is only checked when a socket opens, so the open ones close with it.
+  // They go first: a key whose owner is leaving is refused already, and a round
+  // that stops here finds the key still active next time. Somebody else's
+  // runtime for the same agent can connect again. A key that had ended before
+  // this round closes nothing.
+  const ending = credentials.flatMap(({ status, agentUserId }) => (status === 'active' && agentUserId ? [agentUserId] : []));
+  const agents = ending.length ? await User.find({ _id: { $in: ending } })
+    .select('username botMetadata').lean() : [];
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  if (agents.length) agents.forEach((agent) => require('./agentWebSocketService').disconnectAccount(agent));
   await AgentCredential.revokeCascade(credentials.map((credential) => credential._id));
   await Machine.deleteMany({ ownerUserId: userId });
   // DM membership is historical: removing one side would break strict 1:1.
@@ -184,6 +158,8 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
     { installedBy: userId, status: { $in: ['active', 'stale'] } },
     { $set: { status: 'paused' } },
   );
+  // The agent stays; how its last turn on their computer ended does not.
+  await User.updateMany({ isBot: true, 'botMetadata.ownerUserId': userId }, { $set: { lastTurn: null } });
   await DeviceAuthorization.deleteMany({ userId });
   await OAuthLoginState.deleteMany({ userId });
   // F765 (ADR-038 §8): the hand-back snapshots of their agents' work, stored
@@ -395,19 +371,29 @@ const deleteOwnedUploads = async (userId: string): Promise<void> => {
   }
 };
 
+// An admin gives up the role before deleting their own account. Another admin
+// can delete one who still has it, and says so on the claim.
+const MAY_BE_DELETED = { $or: [{ role: { $ne: 'admin' as const } }, { accountDeletionByAdmin: true }] };
+
 // Only called after request re-authentication or for an already authorized,
 // stale marker. Recovery retains a failed preflight for a later bounded retry.
 const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = true): Promise<void> => {
   const userId = String(user._id);
+  await dropReceiptIfNotLeaving(userId);
   // A receipt means billing preflight already succeeded. Otherwise claim the
   // non-admin row before Stripe. A stale claim recovers a crashed preflight;
   // the provider request is bounded below this five-minute lease.
   if (!await AccountDeletion.exists({ _id: userId })) {
+    // Only a claim at least that old can be taken over, so it is here to read.
+    const earlier = await User.findById(userId).select('accountDeletionRequestedAt accountDeletionByAdmin').lean();
     const claimedAt = new Date();
     const claimed = await User.updateOne({
-      _id: userId, isBot: { $ne: true }, role: { $ne: 'admin' },
-      $or: [{ accountDeletionRequestedAt: { $exists: false } },
-        { accountDeletionRequestedAt: { $lt: new Date(claimedAt.getTime() - 300_000) } }],
+      _id: userId,
+      isBot: { $ne: true },
+      $and: [MAY_BE_DELETED, {
+        $or: [{ accountDeletionRequestedAt: { $exists: false } },
+          { accountDeletionRequestedAt: { $lt: new Date(claimedAt.getTime() - 300_000) } }],
+      }],
     }, { $set: { accountDeletionRequestedAt: claimedAt } });
     if (claimed.matchedCount !== 1) {
       throw new AccountDeletionError(409, 'ACCOUNT_CHANGED',
@@ -417,20 +403,28 @@ const establishCleanupReceipt = async (user: IUser, releaseOnBillingFailure = tr
       await cancelSubscriptionForDeletion(userId, user.billing);
     } catch (error) {
       // Release only this attempt's claim. Credentials and uploads are intact.
+      // An admin's claim it took over goes back as it was, for the recovery.
       if (releaseOnBillingFailure) {
         await User.updateOne({ _id: userId, accountDeletionRequestedAt: claimedAt },
-          { $unset: { accountDeletionRequestedAt: 1 } });
+          earlier?.accountDeletionByAdmin && earlier.accountDeletionRequestedAt
+            ? { $set: { accountDeletionRequestedAt: earlier.accountDeletionRequestedAt } }
+            : { $unset: { accountDeletionRequestedAt: 1, accountDeletionByAdmin: 1 } });
       }
       throw error;
     }
-    // F718: the pods to check go in with the receipt, in one write, so a
-    // receipt never exists without them. A failed read leaves no receipt, and
-    // nothing has been revoked yet: the request fails, and the stranded
-    // recovery in the sweep tries again with every membership still in place.
+    // F718: the pods to check, and the connections whose pods will be told, go
+    // in with the receipt, in one write, so a receipt never exists without
+    // them. A failed read leaves no receipt, and nothing has been revoked yet:
+    // the request fails, and the stranded recovery in the sweep tries again
+    // with every membership still in place.
     const soloPodIds = await candidatePodIdsOf(userId);
+    const connectionsToAnnounce = await connectionsToAnnounceFor(userId);
+    const agentsToClear = await agentsWithUnrecordedSettings(userId);
     await AccountDeletion.updateOne({ _id: userId },
-      { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
-      { upsert: true });
+      { $setOnInsert: {
+        createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true,
+        connectionsDue: true, soloPodIds, connectionsToAnnounce, agentsToClear,
+      } }, { upsert: true });
   }
 };
 
@@ -445,6 +439,20 @@ const ACCOUNT_DELETION_DUE_SLOTS = ACCOUNT_DELETION_SWEEP_BATCH / 2;
 export const SOLO_POD_RETRY_BACKOFF_MS = 5 * 60 * 1000;
 const SWEEP_LEASE_ID = 'account-deletion-sweep';
 const SWEEP_LEASE_MS = 120_000;
+
+// A greeting still waiting for someone who has left would make an agent welcome
+// a person who isn't there. It repeats until a pass has succeeded a day after
+// the receipt: no request that could queue one outlives that, and the lookup
+// has no index.
+const dropWaitingGreetings = async (userId: string): Promise<void> => {
+  const receipt = await AccountDeletion.findOne({ _id: userId, connectionsDue: true, greetingsDroppedAt: { $exists: false } })
+    .select('createdAt').lean();
+  if (!receipt) return;
+  await AgentEvent.deleteMany({ type: 'first_contact', status: 'pending', 'payload.userId': userId });
+  if (Date.now() - receipt.createdAt.getTime() > LATE_WRITE_MS) {
+    await AccountDeletion.updateOne({ _id: userId }, { $set: { greetingsDroppedAt: new Date() } });
+  }
+};
 
 /** Bounded, fair retries retain intents until all late producers are fenced. */
 export const sweepAccountDeletions = async (): Promise<void> => {
@@ -474,7 +482,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
     // Fresh billing preflights are excluded. Existing receipts need no recovery.
     const stranded = await User.aggregate<IUser>([
       { $match: { accountDeletionRequestedAt: { $lt: new Date(Date.now() - 300_000) },
-        role: { $ne: 'admin' }, isBot: { $ne: true } } },
+        isBot: { $ne: true }, ...MAY_BE_DELETED } },
       { $sort: { accountDeletionRequestedAt: 1, _id: 1 } },
       { $lookup: { from: AccountDeletion.collection.name, localField: '_id',
         foreignField: '_id', as: 'cleanupReceipt' } },
@@ -503,6 +511,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
     const rotation = await AccountDeletion.find({ _id: { $nin: due.map((receipt) => receipt._id) } })
       .sort({ lastSweptAt: 1, _id: 1 }).limit(ACCOUNT_DELETION_SWEEP_BATCH - due.length).select('_id').lean();
     const receipts = [...due, ...rotation];
+    const leavers: typeof receipts = [];
     for (const receipt of receipts) {
       // Renew between receipts. If this worker lost its lease, stop starting
       // work; expiry recovers a crashed worker and deletes remain idempotent.
@@ -559,11 +568,31 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         // This also catches a connection created after the receipt by a
         // request that was already past auth when the account was marked.
         () => removeOwnedConnections(userId),
+        () => removeOwnedProviderKeys(userId),
+        () => removeTokensTheyMade(userId),
+        () => dropWaitingGreetings(userId),
         // The pod offers run in their own pass, below.
       ];
       let failed = false;
-      let soloPodsFailed = false;
-      for (const step of steps) {
+      // Whoever writes a receipt has marked the account first, or removed it,
+      // and a mark stays once the receipt is there. So an account that is here
+      // with no mark isn't being deleted, and nothing of it is touched. The
+      // receipt is read again after the mark: a new deletion drops an old
+      // receipt before it marks the account, and writes its own only once
+      // billing has passed. Until then it can still be called off.
+      let leaving = false;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        leaving = !await User.exists({ _id: userId, accountDeletionRequestedAt: { $exists: false } })
+          && Boolean(await AccountDeletion.exists({ _id: userId }));
+      } catch (error) {
+        errors.push(error);
+        failed = true;
+      }
+      if (leaving) leavers.push(receipt);
+      // A receipt passed over moves its deadline too, so it holds no due slot.
+      let soloPodsFailed = !leaving;
+      for (const step of leaving ? steps : []) {
         try {
           // eslint-disable-next-line no-await-in-loop
           await step();
@@ -620,11 +649,11 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         bound.done.then(() => ({ spent: true })),
       ]);
     };
-    let offerOrder: Array<{ _id: Types.ObjectId }> = receipts;
+    let offerOrder: Array<{ _id: Types.ObjectId }> = leavers;
     try {
-      const read = await beforeSpent(AccountDeletion.find({ _id: { $in: receipts.map((receipt) => receipt._id) } })
+      const read = await beforeSpent(AccountDeletion.find({ _id: { $in: leavers.map((receipt) => receipt._id) } })
         .sort({ podOffersTriedAt: 1, _id: 1 }).select('_id').lean().exec() as Promise<Array<{ _id: Types.ObjectId }>>);
-      offerOrder = read.spent ? [] : read.value || receipts;
+      offerOrder = read.spent ? [] : read.value || leavers;
     } catch (error) {
       console.error('[account-deletion] reading the pod offer order failed; this round offers in cleanup order:',
         (error as Error)?.message);

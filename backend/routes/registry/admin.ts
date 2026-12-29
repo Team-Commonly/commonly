@@ -171,7 +171,7 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
         updatedAt: install.updatedAt,
         config: (() => {
           if (!open) return {};
-          const normalizedConfig = normalizeConfigMap(install.config) || {};
+          const { suppliedBy: _whose, ...normalizedConfig } = normalizeConfigMap(install.config) || {};
           if (normalizedConfig.runtime) {
             normalizedConfig.runtime = sanitizeRuntimeConfig(normalizedConfig.runtime);
           }

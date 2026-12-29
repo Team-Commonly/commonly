@@ -51,6 +51,15 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'agent-needs-new-key': 'agentNeedsNewKey',
   'run-request-ended': 'runRequestEnded',
   'wake-gave-up': 'wakeGaveUp',
+  'connection-ended': 'connectionEnded',
+  'ingest-token-ended': 'ingestTokenEnded',
+  'chat-token-ended': 'chatTokenEnded',
+  'feed-token-ended': 'feedTokenEnded',
+  'bot-id-ended': 'botIdEnded',
+  'app-install-ended': 'appInstallEnded',
+  'invite-links-ended': 'inviteLinksEnded',
+  'agent-webhook-ended': 'agentWebhookEnded',
+  'agent-keys-ended': 'agentKeysEnded',
 };
 
 // Stands in for the pod list while the line is translated: a pod may be named
@@ -805,9 +814,11 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
           src={message.user?.profile_picture || undefined}
           size="sm"
           tone="flat"
-          // The decline line is the owner's, a person, and the gave-up line stands
-          // beside its message's author. The others speak for an agent.
-          kind={noticeKey === 'runRequestDeclined'
+          // The decline line is the owner's, a person; the gave-up line stands beside
+          // its message's author; an ended connection is no agent either. The others
+          // speak for an agent.
+          kind={['runRequestDeclined', 'connectionEnded', 'ingestTokenEnded', 'chatTokenEnded', 'feedTokenEnded', 'botIdEnded',
+            'appInstallEnded', 'inviteLinksEnded'].includes(noticeKey)
             || (noticeKey === 'wakeGaveUp' && message.user?.isBot === false) ? 'human' : 'agent'}
           seed={message.user_id || undefined}
         />

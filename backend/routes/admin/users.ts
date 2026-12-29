@@ -2,6 +2,7 @@ import { isValidObjectId } from 'mongoose';
 import { AdminUserMutationError, withAdminUserMutation } from '../../services/adminUserMutationService';
 import { escapeRegExp } from '../../utils/escape';
 import { publicAppUrl } from '../../utils/publicAppUrl';
+import { dropReceiptIfNotLeaving } from '../../services/accountDeletionState';
 export {};
 const express = require('express');
 const crypto = require('crypto');
@@ -23,6 +24,10 @@ const { deleteOpeningsFor } = require('../../repositories/recordChainRepository'
 const AccountDeletion = require('../../models/AccountDeletion');
 const { candidatePodIdsOf } = require('../../services/soloPodService');
 const { deleteInvitationRequestsOf } = require('../../services/personRecordRetention');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { connectionsToAnnounceFor } = require('../../services/departedConnections');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { agentsWithUnrecordedSettings } = require('../../services/departedAgentSettings');
 const { logOutboundFailure, smtp2goReason } = require('../../utils/safeErrorLog');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { cancelSubscriptionForDeletion } = require('../../services/billingService');
@@ -418,19 +423,24 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
       // that starts after this receipt exists skips its claim and billing preflight
       // (establishCleanupReceipt reads a receipt as a passed preflight). That holds,
       // because this delete cancels billing below before it writes the receipt.
+      await dropReceiptIfNotLeaving(String(target._id));
       const claimedAt = new Date();
       const claimed = await User.updateOne(
         { _id: target._id, accountDeletionRequestedAt: { $exists: false } },
-        { $set: { accountDeletionRequestedAt: claimedAt } },
+        { $set: { accountDeletionRequestedAt: claimedAt, accountDeletionByAdmin: true } },
       );
       if (claimed.matchedCount !== 1) return changed();
+      const releaseClaim = () => User.updateOne(
+        { _id: target._id, accountDeletionRequestedAt: claimedAt },
+        { $unset: { accountDeletionRequestedAt: 1, accountDeletionByAdmin: 1 } },
+      );
       // Cancel the subscription before the receipt, as self-deletion does. Once the
       // row is gone nothing links the subscription to anyone, and it keeps
       // charging. A cancel that fails hands the person back with no receipt.
       try {
         await cancelSubscriptionForDeletion(String(target._id), target.billing);
       } catch (error) {
-        await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
+        await releaseClaim();
         console.warn('[admin] delete refused, subscription not cancelled:', (error as Error).message);
         return mutationResponse(502, {
           error: 'Could not cancel this user\'s subscription, so nothing was deleted. Try again shortly.',
@@ -439,18 +449,39 @@ router.delete('/:userId', adminWriteLimiter, auth, adminAuth, async (req: any, r
       }
       // The receipt goes before the row, so a crash from here on still reaches the
       // sweep, which also re-clears any id a late line brings back.
+      // soloPodsDue: the sweep deletes the pods nobody else used (F718), and
+      // memoryDue: then the memory of agents that only worked with them (F722).
+      // connectionsDue: every connection and provider key of theirs ends.
+      // The pods to check, and the connections whose pods will be told, go in
+      // the same write, so no receipt is without them and no membership or
+      // grant ends before they're saved.
+      let soloPodIds;
+      let connectionsToAnnounce;
+      let agentsToClear;
       try {
-        // soloPodsDue: the sweep deletes the pods nobody else used (F718), and
-        // memoryDue: then the memory of agents that only worked with them (F722).
-        // The pods to check go in the same write, so no receipt is without
-        // them and no membership is removed before they're saved.
-        const soloPodIds = await candidatePodIdsOf(String(target._id));
+        soloPodIds = await candidatePodIdsOf(String(target._id));
+        connectionsToAnnounce = await connectionsToAnnounceFor(String(target._id));
+        agentsToClear = await agentsWithUnrecordedSettings(String(target._id));
+      } catch (error) {
+        await releaseClaim();
+        throw error;
+      }
+      try {
         await AccountDeletion.updateOne({ _id: target._id },
-          { $setOnInsert: { createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true, soloPodIds } },
+          { $setOnInsert: {
+            createdAt: new Date(), soloPodsDue: true, memoryDue: true, personRecordsDue: true,
+            connectionsDue: true, soloPodIds, connectionsToAnnounce, agentsToClear,
+          } },
           { upsert: true });
       } catch (error) {
-        await User.updateOne({ _id: target._id, accountDeletionRequestedAt: claimedAt }, { $unset: { accountDeletionRequestedAt: 1 } });
-        throw error;
+        // The receipt decides. A deletion whose receipt was saved carries on, and
+        // one without it hands the person back. When even that can't be read the
+        // claim stays, and the sweep's recovery finishes the deletion.
+        const saved = await AccountDeletion.exists({ _id: target._id });
+        if (!saved) {
+          await releaseClaim();
+          throw error;
+        }
       }
       // F850: only their email finds an invitation request, so it goes while the
       // row is still here. The receipt decided the deletion, so a failure from

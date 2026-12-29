@@ -80,12 +80,12 @@ describe('connectorSecrets', () => {
     expect((await ConnectorSecret.findById(ref).lean()).writeGeneration).toBe(2);
   });
 
-  it('declares exactly one index, on the pair — a leftover single-field unique would still be enforced at boot', async () => {
+  it('declares exactly one unique index, on the pair — a leftover single-field unique would still be enforced at boot', async () => {
     // `syncIndexes()` keeps every declared index, so a `unique: true` left on
     // `integrationId` while the compound index is added leaves the OLD key
     // enforced: the second kind is rejected by an index whose name no longer
     // says what it does.
-    const declared = ConnectorSecret.schema.indexes();
+    const declared = ConnectorSecret.schema.indexes().filter(([, options]) => options.unique);
     expect(declared).toHaveLength(1);
     const [spec, options] = declared[0];
     expect(spec).toEqual({ integrationId: 1, kind: 1 });

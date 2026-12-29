@@ -29,6 +29,7 @@ const { issueRuntimeTokenForAgent } = require('../../routes/registry/tokens');
 const agentRuntimeAuth = require('../../middleware/agentRuntimeAuth');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
 const { soloPodSettle } = require('../../services/soloPodService');
+const agentWebSocketService = require('../../services/agentWebSocketService');
 const AccountDeletion = require('../../models/AccountDeletion');
 const { issueSessionToken } = require('../../services/sessionTokenService');
 const { getObjectStore } = require('../../services/objectStore');
@@ -192,6 +193,20 @@ describe('Self-serve account deletion', () => {
     await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
     await sweepAccountDeletions();
     expect(await left(other)).toEqual(gone);
+  });
+
+  it('clears the last turn report of the agents the person owned, and nobody else\'s', async () => {
+    const [user, other] = [await makeUser(), await makeUser()];
+    const lastTurn = { harness: 'goose', version: '1.59.0', outcome: 'failed', reason: null, at: new Date() };
+    const agentOf = (owner) => makeUser({ isBot: true, lastTurn, botMetadata: { agentName: 'maya', ownerUserId: owner._id } });
+    const [mine, theirs] = [await agentOf(user), await agentOf(other)];
+
+    await deletion(app, issueSessionToken(user)).expect(204);
+
+    const kept = await User.findById(mine._id).select('+lastTurn').lean();
+    expect(kept.botMetadata.agentName).toBe('maya');
+    expect(kept.lastTurn).toBeNull();
+    expect((await User.findById(theirs._id).select('+lastTurn').lean()).lastTurn).toMatchObject({ outcome: 'failed' });
   });
 
   it('deletes their own agents\' turn usage on both delete paths, in a pod that stays, and nobody else\'s', async () => {
@@ -794,11 +809,171 @@ describe('Self-serve account deletion', () => {
     expect(await User.findById(user.id)).toBeNull();
   });
 
-  it('the sweep never deletes a row whose receipt has no deletion claim on it', async () => {
+  it('the sweep leaves an account with no deletion claim on it alone, even with a receipt', async () => {
     const user = await makeUser();
-    await AccountDeletion.create({ _id: user._id });
+    await addFile(user, 'kept.png');
+    await opening(String(user._id));
+    await AccountDeletion.create({ _id: user._id, soloPodsDue: true, memoryDue: true, connectionsDue: true });
     await sweepAccountDeletions();
-    expect(await User.findById(user.id)).not.toBeNull();
+    expect((await User.findById(user.id)).username).toBe(user.username);
+    expect(await File.countDocuments({ uploadedBy: user._id })).toBe(1);
+    expect(await openingsOf(String(user._id))).toBeGreaterThan(0);
+    // It keeps its turn in the queue, so it holds back no other receipt.
+    expect((await AccountDeletion.findById(user._id)).lastSweptAt).toBeTruthy();
+    // They can still delete the account themselves.
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await User.findById(user.id)).toBeNull();
+  });
+
+  describe('with a receipt already there for an account that is not marked as leaving', () => {
+    const setUp = async () => {
+      const user = await makeUser({ billing: { subscriptionId: 'sub_again', subscriptionStatus: 'active' } });
+      const pod = await Pod.create({ name: 'Joined since', type: 'chat', createdBy: user._id, members: [user._id] });
+      const earlier = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      // An older receipt: no connections due, and its pod pass already done.
+      await AccountDeletion.create({ _id: user._id, createdAt: earlier, soloPodsDue: true, soloPodIds: [], soloPodsDeletedAt: earlier });
+      mockStripe.subscriptions.cancel.mockClear();
+      return { user, pod, earlier };
+    };
+
+    it.each(['their own request', 'an admin'])('%s cancels billing and starts from a fresh receipt', async (who) => {
+      const { user, pod, earlier } = await setUp();
+      let billedWith;
+      mockStripe.subscriptions.cancel.mockImplementationOnce(async () => {
+        billedWith = await AccountDeletion.countDocuments();
+        return { status: 'canceled' };
+      });
+      if (who === 'an admin') {
+        const admin = await makeUser({ role: 'admin' });
+        await request(app).delete(`/api/admin/users/${user.id}`)
+          .set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+      } else {
+        await deletion(app, issueSessionToken(user)).expect(204);
+      }
+      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+      // Until billing passes there's no receipt, so a stop there is recovered.
+      expect(billedWith).toBe(0);
+      const receipt = await AccountDeletion.findById(user._id).lean();
+      expect(receipt).toMatchObject({ soloPodsDue: true, memoryDue: true, connectionsDue: true });
+      expect(receipt.createdAt.getTime()).toBeGreaterThan(earlier.getTime());
+      await sweepAccountDeletions();
+      expect(await User.findById(user.id)).toBeNull();
+      expect(await Pod.findById(pod._id)).toBeNull();
+    });
+
+    it('keeps the account when billing can\'t be cancelled', async () => {
+      const { user } = await setUp();
+      mockStripe.subscriptions.cancel.mockRejectedValueOnce(new Error('Provider unavailable'));
+      await deletion(app, issueSessionToken(user)).expect(503);
+      expect(await User.findById(user.id).lean()).not.toHaveProperty('accountDeletionRequestedAt');
+      expect(await AccountDeletion.countDocuments()).toBe(0);
+    });
+
+    // The sweep has the old receipt in hand when the new deletion drops it and marks the account.
+    it.each(['their own request', 'an admin'])('a sweep under way removes nothing when billing then fails for %s', async (who) => {
+      const { user, pod } = await setUp();
+      await addFile(user, 'kept.png');
+      await opening(String(user._id));
+      await AccountDeletion.updateOne({ _id: user._id }, { $set: { connectionsDue: true, memoryDue: true }, $unset: { soloPodsDeletedAt: 1 } });
+      const admin = await makeUser({ role: 'admin' });
+
+      let failBilling;
+      const billing = new Promise((_, reject) => { failBilling = reject; });
+      let atBilling;
+      const billingAsked = new Promise((resolve) => { atBilling = resolve; });
+      mockStripe.subscriptions.cancel.mockImplementationOnce(() => { atBilling(); return billing; });
+
+      let asked;
+      const exists = User.exists.bind(User);
+      const look = jest.spyOn(User, 'exists').mockImplementation(async (filter) => {
+        if (!asked && String(filter?._id) === user.id && filter.accountDeletionRequestedAt?.$exists === false) {
+          asked = (who === 'an admin'
+            ? request(app).delete(`/api/admin/users/${user.id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`)
+            : deletion(app, issueSessionToken(user))).then((res) => res.status);
+          await billingAsked;
+        }
+        return exists(filter);
+      });
+      await sweepAccountDeletions();
+      look.mockRestore();
+      expect(asked).toBeTruthy();
+      failBilling(new Error('Provider unavailable'));
+      expect(await asked).toBe(who === 'an admin' ? 502 : 503);
+
+      expect(await User.findById(user.id).lean()).not.toHaveProperty('accountDeletionRequestedAt');
+      expect((await Pod.findById(pod._id).lean()).members.map(String)).toEqual([user.id]);
+      expect(await File.countDocuments({ uploadedBy: user._id })).toBe(1);
+      expect(await openingsOf(String(user._id))).toBeGreaterThan(0);
+    });
+  });
+
+  it('a self-deletion whose billing step fails gives an admin\'s claim back, and the sweep finishes it', async () => {
+    const asked = new Date(Date.now() - 301000);
+    const user = await makeUser({
+      billing: { subscriptionId: 'sub_claimed', subscriptionStatus: 'active' },
+      accountDeletionRequestedAt: asked,
+      accountDeletionByAdmin: true,
+    });
+    mockStripe.subscriptions.cancel.mockRejectedValueOnce(new Error('Provider unavailable'));
+    await deletion(app, issueSessionToken(user)).expect(503);
+    expect(await User.findById(user.id).lean()).toMatchObject({ accountDeletionRequestedAt: asked, accountDeletionByAdmin: true });
+    expect(await AccountDeletion.countDocuments()).toBe(0);
+
+    await sweepAccountDeletions();
+    expect(await AccountDeletion.exists({ _id: user._id })).toBeTruthy();
+    await User.updateOne({ _id: user._id }, { $set: { accountDeletionRequestedAt: asked } });
+    await sweepAccountDeletions();
+    expect(await User.findById(user.id)).toBeNull();
+  });
+
+  it('an admin delete whose receipt was saved carries on when the save reports an error', async () => {
+    const admin = await makeUser({ role: 'admin' }); const user = await makeUser();
+    const write = AccountDeletion.updateOne.bind(AccountDeletion);
+    jest.spyOn(AccountDeletion, 'updateOne').mockImplementationOnce(async (...args) => {
+      await write(...args);
+      throw new Error('reply lost');
+    });
+    await request(app).delete(`/api/admin/users/${user.id}`)
+      .set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    expect(await User.findById(user.id)).toBeNull();
+    expect(await AccountDeletion.exists({ _id: user._id })).toBeTruthy();
+  });
+
+  it('an admin delete whose receipt was not saved leaves the account as it was', async () => {
+    const admin = await makeUser({ role: 'admin' }); const user = await makeUser();
+    await addFile(user, 'still-here.png');
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(AccountDeletion, 'updateOne').mockRejectedValueOnce(new Error('store unavailable'));
+    await request(app).delete(`/api/admin/users/${user.id}`)
+      .set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(500);
+    log.mockRestore();
+    await sweepAccountDeletions();
+    const kept = await User.findById(user.id).lean();
+    expect(kept).not.toHaveProperty('accountDeletionRequestedAt');
+    expect(kept).not.toHaveProperty('accountDeletionByAdmin');
+    expect(await AccountDeletion.countDocuments()).toBe(0);
+    expect(await File.countDocuments({ uploadedBy: user._id })).toBe(1);
+    await request(app).get('/session-probe').set('Authorization', `Bearer ${issueSessionToken(user)}`).expect(204);
+  });
+
+  it.each(['user', 'admin'])('the sweep finishes an admin delete of a %s when its receipt could not be checked', async (role) => {
+    const admin = await makeUser({ role: 'admin' }); const user = await makeUser({ role });
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const write = jest.spyOn(AccountDeletion, 'updateOne').mockRejectedValueOnce(new Error('store unavailable'));
+    const check = jest.spyOn(AccountDeletion, 'exists').mockRejectedValueOnce(new Error('store unavailable'));
+    await request(app).delete(`/api/admin/users/${user.id}`)
+      .set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(500);
+    log.mockRestore(); write.mockRestore(); check.mockRestore();
+    expect((await User.findById(user.id)).accountDeletionRequestedAt).toBeTruthy();
+
+    const old = () => User.updateOne({ _id: user._id }, { $set: { accountDeletionRequestedAt: new Date(Date.now() - 301000) } });
+    await old();
+    await sweepAccountDeletions();
+    expect(await AccountDeletion.exists({ _id: user._id })).toBeTruthy();
+    // The recovery took a fresh claim; the row goes once that is past its lease.
+    await old();
+    await sweepAccountDeletions();
+    expect(await User.findById(user.id)).toBeNull();
   });
 
   it('leaves the account and uploads intact if subscription cancellation fails', async () => {
@@ -1071,7 +1246,8 @@ describe('Self-serve account deletion', () => {
   });
 
   it('continues past one failed receipt and reports aggregate failure after cleaning the next', async () => {
-    const a = await makeUser(); const b = await makeUser();
+    const marked = { accountDeletionRequestedAt: new Date() };
+    const a = await makeUser(marked); const b = await makeUser(marked);
     await AccountDeletion.create([{ _id: a._id }, { _id: b._id }]);
     await addFile(a, 'fail.png'); await addFile(b, 'clean.png');
     const remove = getObjectStore().delete.bind(getObjectStore());
@@ -1088,7 +1264,7 @@ describe('Self-serve account deletion', () => {
   });
 
   it('skips a sweep held by another worker and recovers an expired lease', async () => {
-    const user = await makeUser(); await AccountDeletion.create({ _id: user._id });
+    const user = await makeUser({ accountDeletionRequestedAt: new Date() }); await AccountDeletion.create({ _id: user._id });
     await addFile(user, 'lease.png');
     await SchedulerLease.create({ _id: 'account-deletion-sweep', ownerId: 'another-worker',
       expiresAt: new Date(Date.now() + 120000) });
@@ -1150,6 +1326,35 @@ describe('Self-serve account deletion', () => {
     expect((await User.findById(agent._id)).agentRuntimeTokens).toHaveLength(0);
     expect((await AgentInstallation.findById(installation._id)).runtimeTokens).toHaveLength(0);
     expect((await AgentInstallation.findById(installation._id)).status).toBe('paused');
+  });
+
+  it('closes the open sockets of the agents whose keys end, once, and nobody else\'s', async () => {
+    const owner = await makeUser(); const other = await makeUser();
+    const agentNamed = (agentName, instanceId) => makeUser({
+      username: `${agentName}-${instanceId}`, isBot: true, botMetadata: { agentName, instanceId },
+    });
+    const key = (tokenHash, person, agent, fields) => AgentCredential.create({
+      tokenHash, kind: 'runtime', ownerUserId: person._id, agentUserId: agent._id, ...fields,
+    });
+    const mine = await key('socket-mine', owner, await agentNamed('quire', 'reader'));
+    await key('socket-ended', owner, await agentNamed('quire', 'old'), { status: 'revoked' });
+    await key('socket-theirs', other, await agentNamed('quire', 'theirs'));
+    await AgentCredential.create({ tokenHash: 'socket-daemon', kind: 'daemon', ownerUserId: owner._id });
+    const closed = [];
+    const before = agentWebSocketService.agentNamespace;
+    agentWebSocketService.agentNamespace = { in: (room) => ({ disconnectSockets: () => closed.push(room) }) };
+    try {
+      await deletion(app, issueSessionToken(owner)).expect(204);
+      expect(closed).toEqual(['agent:quire:reader']);
+      await sweepAccountDeletions();
+      expect(closed).toHaveLength(1);
+      // A key made late, by a request already past sign-in, ends with its socket too.
+      await AgentCredential.updateOne({ _id: mine._id }, { $set: { status: 'active' } });
+      await sweepAccountDeletions();
+      expect(closed).toEqual(['agent:quire:reader', 'agent:quire:reader']);
+    } finally {
+      agentWebSocketService.agentNamespace = before;
+    }
   });
 
   it('a late backfill refusal preserves an existing token owned by someone else', async () => {

@@ -45,15 +45,19 @@ export const takeChatTokens = (
 /**
  * Encrypt a GroupMe access token under the row's id and return the ref field to
  * set on its config. A blank token writes nothing, so a save that leaves the
- * field empty keeps the ref already on the row.
+ * field empty keeps the ref already on the row. `suppliedBy` is who saved it
+ * when that isn't the row's owner, and null when it is.
  */
 export const storeGroupmeAccessToken = async (
   integrationId: string,
   accessToken: unknown,
+  suppliedBy?: string | null,
 ): Promise<{ accessTokenRef?: string }> => {
   const material = typeof accessToken === 'string' ? accessToken.trim() : '';
   if (!material) return {};
-  return { accessTokenRef: await connectorSecrets.put(integrationId, GROUPME_ACCESS_TOKEN, material) };
+  return {
+    accessTokenRef: await connectorSecrets.put(integrationId, GROUPME_ACCESS_TOKEN, material, undefined, suppliedBy),
+  };
 };
 
 export const readGroupmeAccessToken = async (

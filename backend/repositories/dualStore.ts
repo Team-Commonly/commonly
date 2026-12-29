@@ -1803,3 +1803,20 @@ export function createDualStore(
   };
   return api;
 }
+
+const MONGO_READ_PAGE = 500;
+
+/** Every row a Mongo-only read matches, however many pages that takes. */
+export async function readAllMongo(store: DualStore, filter: Doc, pageSize = MONGO_READ_PAGE): Promise<Doc[]> {
+  const out: Doc[] = [];
+  let after: unknown = null;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop -- keyset paging
+    const page = await store.findPageMongo(after == null ? filter : { $and: [filter, { _id: { $gt: after } }] }, {
+      sort: { _id: 1 }, limit: pageSize,
+    });
+    out.push(...page);
+    if (page.length < pageSize) return out;
+    after = page[page.length - 1]._id;
+  }
+}

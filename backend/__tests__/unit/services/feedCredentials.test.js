@@ -25,6 +25,9 @@ const externalFeedService = require('../../../services/externalFeedService');
 const {
   readFeedAccessToken,
   readFeedRefreshToken,
+  feedRefreshTokenRemoval,
+  replaceRefreshedFeedTokens,
+  storeFeedTokens,
   takeFeedTokens,
 } = require('../../../services/feedCredentials');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../../utils/testUtils');
@@ -138,6 +141,53 @@ describe('feed credentials are stored through connectorSecrets', () => {
     expect(after.config.feedRefreshTokenRef).toBe(before.config.feedRefreshTokenRef);
     expect(await readFeedAccessToken(after.config)).toBe('x-access-2');
     expect(await readFeedRefreshToken(after.config)).toBe('x-refresh-2');
+  });
+
+  it('lets go of the OAuth refresh token when an admin types an access token over it', async () => {
+    await connectX();
+    const before = await rawRow('x');
+    const res = createRes();
+    await handlerFor('/x', 'post')({
+      userId: String(new mongoose.Types.ObjectId()),
+      body: { enabled: true, username: 'commonly', userId: 'x-user-1', accessToken: 'x-typed' },
+    }, res);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+    const after = await rawRow('x');
+    expect(await readFeedAccessToken(after.config)).toBe('x-typed');
+    expect(after.config.feedRefreshTokenRef).toBeUndefined();
+    expect(after.config.tokenExpiresAt).toBeNull();
+    expect(await ConnectorSecret.exists({ _id: before.config.feedRefreshTokenRef })).toBeNull();
+  });
+
+  const pair = (config) => Promise.all([readFeedAccessToken(config), readFeedRefreshToken(config)]);
+
+  it('keeps a refresh token saved while an earlier one was being let go of', async () => {
+    const row = String(new mongoose.Types.ObjectId());
+    const refs = await storeFeedTokens(row, 'x', { accessToken: 'a-0', refreshToken: 'r-0' });
+    const removeEarlier = await feedRefreshTokenRemoval(refs);
+    // Somebody else's whole new sign-in lands first, in the same refs.
+    expect(await storeFeedTokens(row, 'x', { accessToken: 'a-1', refreshToken: 'r-1' })).toEqual(refs);
+    await removeEarlier();
+    expect(await pair(refs)).toEqual(['a-1', 'r-1']);
+    await (await feedRefreshTokenRemoval(refs))();
+    expect(await ConnectorSecret.exists({ _id: refs.feedRefreshTokenRef })).toBeNull();
+    // Nothing stored, nothing to do.
+    await (await feedRefreshTokenRemoval({}))();
+  });
+
+  it('keeps none of a refreshed pair when only the refresh token was replaced meanwhile', async () => {
+    const row = String(new mongoose.Types.ObjectId());
+    const refs = await storeFeedTokens(row, 'x', { accessToken: 'a-0', refreshToken: 'r-0' });
+    const read = { accessToken: 'a-0', refreshToken: 'r-0' };
+    await storeFeedTokens(row, 'x', { refreshToken: 'r-typed' });
+    expect(await replaceRefreshedFeedTokens(refs, read, { accessToken: 'a-1', refreshToken: 'r-1' })).toBe(false);
+    expect(await pair(refs)).toEqual(['a-0', 'r-typed']);
+
+    expect(await replaceRefreshedFeedTokens(refs, { accessToken: 'a-0', refreshToken: 'r-typed' }, {
+      accessToken: 'a-2', refreshToken: 'r-2',
+    })).toBe(true);
+    expect(await pair(refs)).toEqual(['a-2', 'r-2']);
   });
 
   it('stores the Instagram token from the save form and keeps it on a blank re-save', async () => {

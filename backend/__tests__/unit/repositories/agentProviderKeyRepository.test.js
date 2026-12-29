@@ -20,7 +20,7 @@ const path = require('path');
 const { Types } = require('mongoose');
 const AgentProviderKey = require('../../../models/AgentProviderKey');
 const {
-  providerKeyStore, findProviderKey, findProviderKeyForLaunch, findProviderKeyBySecretRef, clearProviderKey,
+  providerKeyStore, findProviderKey, findProviderKeyForLaunch, findProviderKeyBySecretRef, findProviderKeysOfOwner, clearProviderKey,
   bumpProviderKeyGeneration, commitProviderKey, markProviderKeyUsed,
 } = require('../../../repositories/agentProviderKeyRepository');
 const { setupMongoDb, closeMongoDb } = require('../../utils/testUtils');
@@ -388,6 +388,33 @@ describe('agent provider key repository (ADR-034 step 2)', () => {
     });
   });
 
+  it.each(['mongo', 'dual', 'pg-read'])('%s: finds every binding one person holds, from Mongo', async (mode) => {
+    process.env[ENV] = mode;
+    const one = newOwner();
+    const two = { ...newOwner(), ownerUserId: one.ownerUserId };
+    const other = newOwner();
+    for (const owner of [one, two, other]) {
+      // eslint-disable-next-line no-await-in-loop
+      await bumpProviderKeyGeneration(owner, DEST);
+    }
+    // Postgres lost its copies: the answer must not depend on them.
+    mockPg.current.rows.clear();
+    const found = await findProviderKeysOfOwner(one.ownerUserId);
+    expect(found.map((row) => String(row.agentUserId)).sort())
+      .toEqual([String(one.agentUserId), String(two.agentUserId)].sort());
+  });
+
+  it('dual: finds them all when they fill more than one read, cleared ones included', async () => {
+    process.env[ENV] = 'dual';
+    const ownerUserId = new Types.ObjectId();
+    await AgentProviderKey.insertMany(Array.from({ length: 1003 }, (_, index) => ({
+      agentUserId: new Types.ObjectId(), ownerUserId, ...DEST, generation: 1, secretRef: index === 1002 ? ref() : null,
+    })));
+    const found = await findProviderKeysOfOwner(String(ownerUserId));
+    expect(new Set(found.map((row) => String(row.agentUserId))).size).toBe(1003);
+    expect(found.filter((row) => row.secretRef)).toHaveLength(1);
+  });
+
   it('pg: reads Postgres, and the writes refuse until step 4, before any write', async () => {
     process.env[ENV] = 'pg';
     const owner = newOwner();
@@ -412,6 +439,7 @@ describe('agent provider key repository (ADR-034 step 2)', () => {
     await expect(bumpProviderKeyGeneration(owner, DEST)).rejects.toThrow(refused);
     await expect(commitProviderKey(owner, 2, commit(ref(), owner.ownerUserId))).rejects.toThrow(refused);
     await expect(clearProviderKey(owner)).rejects.toThrow(refused);
+    await expect(findProviderKeysOfOwner(owner.ownerUserId)).rejects.toThrow(refused);
     await expect(markProviderKeyUsed({ _id: id, secretRef, generation: 2 }, NOW)).rejects.toThrow(refused);
     expect(mockPg.current.calls).toEqual([]);
     expect(await AgentProviderKey.countDocuments({})).toBe(0);
