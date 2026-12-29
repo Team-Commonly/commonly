@@ -602,6 +602,18 @@ describe('V2Thread agent delivery hint', () => {
     }
   });
 
+  test('stays hidden over a message that names only people, and leaves the once-per-session hint unused (F842)', async () => {
+    renderHarness(makeMessage('@ben can you look?', {
+      enqueued: 0, implicit: [], agentsInPod: 1, forPeople: true,
+    }));
+
+    sendDraft('@ben can you look?');
+    await screen.findByText(/can you look\?/);
+
+    expect(screen.queryByText(/No agent was notified/i)).not.toBeInTheDocument();
+    expect(sessionStorage.getItem('v2.agentDeliveryHint.pod-1')).toBeNull();
+  });
+
   test('stays hidden when every agent in the pod was woken', async () => {
     const sendSpy = jest.fn();
     renderHarness(

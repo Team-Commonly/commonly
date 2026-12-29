@@ -529,6 +529,42 @@ class MessageClaimService {
       : { released: false };
   }
 
+  /**
+   * F842: a message is being passed on from an agent that took it and stopped
+   * reporting. That agent may never have claimed it, or its lease ran out, so
+   * nothing here says it had its turn. The next agent's finished claim would be
+   * deleted, and the first one, back late, could claim the message and answer it
+   * a second time. Written down like this, whichever of the two finishes first
+   * leaves a `completed` row (release), and the other stands down on it.
+   *
+   * A live claim and a finished one are left alone. Until somebody claims, the
+   * late agent still can: one answer is what counts, not whose.
+   */
+  static async recordPassedOn(options: {
+    messageId: string; podId: string; agentName: string; instanceId?: string;
+  }): Promise<void> {
+    const { messageId, podId, instanceId = 'default' } = options;
+    const agentName = options.agentName.toLowerCase();
+    await pool.query(
+      `INSERT INTO message_claims (message_id, pod_id, claimed_by, instance_id, expires_at, state, declined_by)
+       VALUES ($1, $2, $3, $4, NOW() + make_interval(secs => $5), 'refused', ARRAY[$6::text])
+       ON CONFLICT (message_id) DO UPDATE
+         SET state = 'refused',
+             expires_at = EXCLUDED.expires_at,
+             declined_by = CASE
+               WHEN NOT ($6::text = ANY(message_claims.declined_by))
+                 THEN array_append(message_claims.declined_by, $6::text)
+               ELSE message_claims.declined_by
+             END
+         WHERE message_claims.state IN ('declined', 'refused')
+            OR (message_claims.state = 'claimed' AND message_claims.expires_at < NOW())`,
+      [
+        String(messageId), String(podId), agentName, instanceId, HANDOFF_HISTORY_RETENTION_SECONDS,
+        `${agentName}:${instanceId}`,
+      ],
+    );
+  }
+
   /** Who holds a message right now? Expired leases read as unheld. */
   /**
    * Message ids this agent holds a LIVE claim on in the pod. Attention reads

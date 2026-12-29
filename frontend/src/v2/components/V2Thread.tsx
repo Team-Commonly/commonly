@@ -2497,6 +2497,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         if (
           delivery
           && delivery.enqueued === 0
+          // "@ben can you look at this?" is for Ben: starting no agent is what
+          // the sender asked for (F842).
+          && !delivery.forPeople
           // A wake-on-message agent (the Guide in every fresh workspace) WAS
           // notified — "No agent was notified" would be false on screen while
           // it's already typing (#914).

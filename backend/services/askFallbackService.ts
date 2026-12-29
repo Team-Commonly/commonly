@@ -16,7 +16,7 @@
 import { hostedStoppedAt } from './hostedEngine';
 import { agentReach } from './neverConnectedMentionService';
 import { approverFor } from './runRequestService';
-import type { UnnamedVia } from './unnamedMessage';
+import { HEARD_ALONE_CUE, type UnnamedVia } from './unnamedMessage';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
@@ -36,7 +36,7 @@ type CannotRunReason = 'never-connected' | 'offline' | 'stopped' | 'out-of-turns
  * F842: why the agent that heard an unnamed message first didn't answer it
  * (messageClaimHandoffService.passUnnamedOn).
  */
-export type UnansweredReason = 'silent' | 'failed' | 'spend-cap' | 'turns-used' | 'not-picked-up';
+export type UnansweredReason = 'failed' | 'spend-cap' | 'turns-used' | 'not-picked-up';
 
 const REASON_TEXT: Record<CannotRunReason, string> = {
   'never-connected': 'it has never connected',
@@ -57,7 +57,6 @@ const handoffFrame = (label: string, reason: CannotRunReason, placed = false): s
   + 'This is addressed to you.]';
 
 const UNANSWERED_TEXT: Record<UnansweredReason, string> = {
-  silent: 'ended its turn without answering',
   failed: 'couldn\'t finish its turn',
   'spend-cap': 'has reached its spend cap for today',
   'turns-used': 'has no turns left today',
@@ -71,13 +70,13 @@ const isUnanswered = (reason: CannotRunReason | UnansweredReason): reason is Una
 // Nobody was named, so the pod carries no "can't answer" line and the host says
 // why it is the one answering. Only the spend cap leaves a line, because its
 // next step is someone's. `forSomeoneElse`: another person is in the pod, so
-// the first agent's silence may have been right.
+// the message may be for them.
 const unansweredFrame = (label: string, reason: UnansweredReason, forSomeoneElse: boolean): string => (
   `[Nobody was named in this message. ${label} heard it first and ${UNANSWERED_TEXT[reason]}`
   + `${reason === 'spend-cap' ? ', and the pod already says so' : ''}. You are this pod's host and the person is `
   + `waiting: answer them yourself, and say in a few words why it's you and not ${label}. `
   + `${forSomeoneElse ? 'If the message is plainly meant for someone else, return NO_REPLY as your ENTIRE reply. ' : ''}`
-  + 'This is addressed to you.]'
+  + `This is addressed to you.]\n${HEARD_ALONE_CUE}`
 );
 
 /**

@@ -23,23 +23,47 @@ export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacen
 /** How the CLI acknowledges a message another agent claimed: that agent has it. */
 export const CLAIM_HELD_REASON = 'claim-held';
 
+/** The CLI's reason for an event it can't take now, because its agent is at work on something else. */
+const BUSY_REASON = 'claimed-work';
 /**
- * What an acknowledgement says about a message nobody else woke on, when it says
- * there is no answer. `skipped` is a reply that was held or left out, so nothing
- * was posted. Null is an answer, or only "I have it".
+ * Endings with a reason that still leave nothing to pass on: a bare NO_REPLY the
+ * server took out of a reply, a message another agent has, and an event this
+ * agent had finished before.
  */
-export const declinedReason = (outcome: unknown): 'silent' | 'failed' | null => {
-  if (outcome === 'no_action' || outcome === 'skipped') return 'silent';
-  return outcome === 'error' ? 'failed' : null;
+const NOTHING_TO_PASS_ON = new Set(['silent_or_empty', CLAIM_HELD_REASON, 'duplicate-delivery']);
+
+/**
+ * Why the agent that heard a message before the rest of the pod didn't answer it,
+ * read from how it settled the event. Null when nobody else has to be asked: it
+ * answered, it says it has the message, or it read the message and chose to say
+ * nothing, and that ends it. A reason on `no_action`, and `skipped`, say that it
+ * didn't act on this event (AckResult in docs/openapi/cap-kernel.yaml), the same
+ * line digestConsumedBy draws (agentEventService).
+ */
+export const unansweredBecause = (
+  delivery: { outcome?: unknown; reason?: unknown } | null | undefined,
+): 'failed' | 'not-picked-up' | null => {
+  const outcome = delivery?.outcome;
+  const reason = String(delivery?.reason || '');
+  if (outcome === 'error') return 'failed';
+  if (outcome !== 'skipped' && !(outcome === 'no_action' && reason)) return null;
+  if (NOTHING_TO_PASS_ON.has(reason)) return null;
+  return reason === BUSY_REASON ? 'not-picked-up' : 'failed';
 };
 
 /**
- * It was nobody's in particular, so a listener that has nothing to say isn't
- * someone the pod's host has to stand in for: the next listener hears it.
+ * What an agent reads with a message nobody else woke on (F842). Its silence ends
+ * it, so an agent that thinks another one should answer has to say so.
+ */
+export const HEARD_ALONE_CUE = '[No other agent is asked if you stay silent. If another agent here should answer, @mention it.]';
+
+/**
+ * It was nobody's in particular, so a listener that can't answer isn't someone
+ * the pod's host has to stand in for: the next listener hears it.
  */
 export const heardAsListener = (payload: unknown): boolean => viaOf(payload) === 'listener';
 
-/** Nobody else woke on this message, so this agent's silence has to be passed on. */
+/** Nobody else woke on this message, so it has to be passed on when this agent's turn fails. */
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));
 
 /**

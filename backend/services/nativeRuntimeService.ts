@@ -107,8 +107,8 @@ export interface NativeRunResult {
   errorMessage?: string;
   /** Why a succeeded run did nothing, when the kernel stopped it. */
   noActionReason?: string;
-  /** F842: it alone heard the message, said nothing, and nobody else has it yet. */
-  notPassedOn?: true;
+  /** A succeeded run that said nothing: by its own choice, or because it had nothing to give. */
+  ended?: 'silent' | 'unanswered';
 }
 
 // --- tuning constants ------------------------------------------------------
@@ -2795,9 +2795,9 @@ export async function runAgent(
   // The message this turn claimed, held until emitStop or passOn lets it go.
   let claimHeld = false;
 
-  // F842: this agent heard an unnamed message before anyone else, so its silence
-  // or its failure would be the whole pod's. True when another agent has the
-  // message now; its answer says why, so no line is posted here.
+  // F842: this agent heard an unnamed message before anyone else, so its failure
+  // would leave the person with nobody. True when another agent has the message
+  // now; its answer says why, so no line is posted here.
   const passOn = async (reason: UnansweredReason): Promise<boolean> => {
     if (!heardItFirst(trigger.payload)) return false;
     const held = claimHeld;
@@ -3243,7 +3243,7 @@ export async function runAgent(
   // The claim releases in the same cleanup: typing-stops and lease-release
   // are one moment (D7 — "someone's on it" ends when the turn ends), and
   // emitStop is already called on every terminal path of this function.
-  const emitStop = (claimOutcome?: 'declined' | 'completed') => {
+  const emitStop = (claimOutcome?: 'declined' | 'completed' | 'refused') => {
     try {
       const typing = require('./agentTypingService');
       typing.emitAgentTypingStop({ podId, agentName, instanceId });
@@ -3256,10 +3256,10 @@ export async function runAgent(
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const MessageClaimService = require('./messageClaimService');
         // A native runtime shares the kernel handoff contract with the CLI:
-        // only a normal, silent human broadcast advances to another original
-        // wake target. Failure keeps legacy release semantics so event
-        // redelivery remains possible.
-        const ClaimReleaseService = claimOutcome === 'declined'
+        // only a human broadcast that ended without an answer can advance to
+        // another original wake target. A failed run keeps legacy release
+        // semantics so event redelivery remains possible.
+        const ClaimReleaseService = claimOutcome === 'declined' || claimOutcome === 'refused'
           ? require('./messageClaimHandoffService')
           : MessageClaimService;
         // Fire-and-forget: a miss just means the lease already lapsed.
@@ -4614,9 +4614,12 @@ export async function runAgent(
   const completedSilently = run.status === 'succeeded'
     && !finalMessage
     && !postedViaTool;
-  // Before the run is saved as finished: a finished run is never run again, so a
-  // server that stopped in between would leave the message with nobody.
-  const notPassedOn = completedSilently && heardItFirst(trigger.payload) && !await passOn('silent');
+  // F842: silence somebody chose is an answer. An empty completion, or a reply the
+  // run cap refused, isn't one, so the message is passed on. Before the run is
+  // saved as finished: a finished run is never run again, so a server that stopped
+  // in between would leave the message with nobody.
+  const leftUnanswered = completedSilently && Boolean(dispatchCtx.floorHeld || run.emptyCompletion);
+  if (leftUnanswered) await passOn('failed');
 
   run.completedAt = new Date();
   try {
@@ -4673,7 +4676,7 @@ export async function runAgent(
     ? (trigger.type === 'message.posted'
       && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true
       && completedSilently
-        ? 'declined'
+        ? (leftUnanswered ? 'refused' : 'declined')
         : 'completed')
     : undefined;
   emitStop(claimOutcome);
@@ -4688,7 +4691,7 @@ export async function runAgent(
     errorMessage: run.errorMessage,
     ...(dispatchCtx.floorHeld && !postedViaTool && run.status !== 'failed'
       ? { noActionReason: 'consecutive_run_cap' } : {}),
-    ...(notPassedOn ? { notPassedOn } : {}),
+    ...(completedSilently ? { ended: leftUnanswered ? 'unanswered' as const : 'silent' as const } : {}),
   };
 }
 

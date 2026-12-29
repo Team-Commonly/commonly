@@ -662,6 +662,24 @@ describe('driver paths reach a terminal state', () => {
       acknowledge.mockRestore();
     });
 
+    // F842: how a person's messages end is counted from these rows.
+    test.each([
+      ['an answer', {}, {}],
+      ['a silence it chose', { ended: 'silent' }, { details: { ended: 'silent' } }],
+      ['a reply the model never gave', { ended: 'unanswered' }, { details: { ended: 'unanswered' } }],
+    ])('a finished turn that ended in %s says so on its event', async (_label, result, recorded) => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      runAgent.mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 1, ...result });
+      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
+      await enqueueNative();
+      expect(acknowledge).toHaveBeenCalledWith(
+        'evt-n', 'clerk', 'default',
+        { outcome: 'acknowledged', reason: 'native-runtime-completed', ...recorded },
+        null, 'native',
+      );
+      acknowledge.mockRestore();
+    });
+
     test('a run that stopped because the agent holds the floor settles as a decline with that reason', async () => {
       AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
       runAgent.mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 2, noActionReason: 'consecutive_run_cap' });
@@ -670,20 +688,6 @@ describe('driver paths reach a terminal state', () => {
       expect(acknowledge).toHaveBeenCalledWith(
         'evt-n', 'clerk', 'default',
         { outcome: 'no_action', reason: 'consecutive_run_cap' },
-        null, 'native',
-      );
-      acknowledge.mockRestore();
-    });
-
-    // F842: nobody has the message, so the check for quiet turns has to see it.
-    test('a silent turn that passed its message to nobody settles with that said', async () => {
-      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
-      runAgent.mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 1, notPassedOn: true });
-      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
-      await enqueueNative();
-      expect(acknowledge).toHaveBeenCalledWith(
-        'evt-n', 'clerk', 'default',
-        { outcome: 'acknowledged', reason: 'native-runtime-completed', notPassedOn: true },
         null, 'native',
       );
       acknowledge.mockRestore();

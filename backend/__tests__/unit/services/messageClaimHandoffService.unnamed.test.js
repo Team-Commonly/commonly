@@ -1,12 +1,11 @@
 /**
  * F842: a message that named nobody goes to one agent first, and everyone else
- * has it as a digest. When that agent doesn't answer, the pod's host is asked,
- * then the next listener, and what they read is the whole message.
+ * has it as a digest. When that agent doesn't take it or its turn fails, the pod's
+ * host is asked, then the next listener, and what they read is the whole message.
+ * When it chooses to say nothing, that ends it.
  *
  * The hand-over to the host runs for real, so its frame is what is checked.
  */
-const mockReactedBy = jest.fn();
-jest.mock('../../../models/pg/MessageReaction', () => ({ hasReactionBy: (...args) => mockReactedBy(...args) }));
 const mockEvent = {
   find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn(), exists: jest.fn(),
 };
@@ -21,8 +20,10 @@ jest.mock('../../../models/AgentRegistry', () => ({
 }));
 jest.mock('../../../models/User', () => ({ find: jest.fn(), findById: jest.fn(), findOne: jest.fn() }));
 jest.mock('../../../models/Pod', () => ({ findById: jest.fn() }));
+const mockReactedBy = jest.fn();
+jest.mock('../../../models/pg/MessageReaction', () => ({ hasReactionBy: (...args) => mockReactedBy(...args) }));
 jest.mock('../../../services/agentEventService', () => ({ enqueue: jest.fn() }));
-jest.mock('../../../services/messageClaimService', () => ({ release: jest.fn(), holder: jest.fn() }));
+jest.mock('../../../services/messageClaimService', () => ({ release: jest.fn(), holder: jest.fn(), recordPassedOn: jest.fn() }));
 jest.mock('../../../services/neverConnectedMentionService', () => ({ agentReach: jest.fn() }));
 jest.mock('../../../services/runRequestService', () => ({ approverFor: jest.fn() }));
 jest.mock('../../../services/unansweredMentionService', () => ({
@@ -40,7 +41,7 @@ const { approverFor } = require('../../../services/runRequestService');
 const { resetHandoffsForTest } = require('../../../services/askFallbackService');
 const { rowsPostedSince } = require('../../../services/unansweredMentionService');
 const {
-  release, passUnnamedOn, passDeclinedOn, passOnUnheard,
+  release, passUnnamedOn, passFailedOn, passOnUnheard,
 } = require('../../../services/messageClaimHandoffService');
 
 const PRIYA = '64b000000000000000000001';
@@ -95,6 +96,7 @@ beforeEach(() => {
   enqueue.mockResolvedValue({ _id: 'new-event' });
   MessageClaimService.release.mockResolvedValue({ released: true, podId: 'pod-1', declinedBy: ['nova:default'] });
   MessageClaimService.holder.mockResolvedValue({ claimed: false });
+  MessageClaimService.recordPassedOn.mockResolvedValue(undefined);
   rowsPostedSince.mockResolvedValue(new Set());
   mockReactedBy.mockResolvedValue(false);
 });
@@ -106,15 +108,14 @@ const nova = {
 
 describe('the hosted agent that heard it first', () => {
   test.each([
-    ['silent', 'declined', 'Nova heard it first and ended its turn without answering'],
-    ['failed', 'refused', 'Nova heard it first and couldn\'t finish its turn'],
-    ['spend-cap', 'refused', 'Nova heard it first and has reached its spend cap for today, and the pod already says so'],
-    ['turns-used', 'refused', 'Nova heard it first and has no turns left today'],
-  ])('%s: lets its claim go, then Scout is asked with the whole message and the reason', async (reason, outcome, says) => {
+    ['failed', 'Nova heard it first and couldn\'t finish its turn'],
+    ['spend-cap', 'Nova heard it first and has reached its spend cap for today, and the pod already says so'],
+    ['turns-used', 'Nova heard it first and has no turns left today'],
+  ])('%s: lets its claim go, then Scout is asked with the whole message and the reason', async (reason, says) => {
     expect(await passUnnamedOn({ ...nova, reason, claimHeld: true })).toBe(true);
 
     expect(MessageClaimService.release).toHaveBeenCalledWith({
-      messageId: '901', agentName: 'nova', instanceId: 'default', outcome, reason,
+      messageId: '901', agentName: 'nova', instanceId: 'default', outcome: 'refused', reason,
     });
     expect(MessageClaimService.release.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]);
     expect(asked()).toHaveLength(1);
@@ -127,19 +128,20 @@ describe('the hosted agent that heard it first', () => {
     });
     expect(payload.content).toContain(says);
     expect(payload.content).toContain('say in a few words why it\'s you and not Nova');
+    expect(payload.content).toContain('No other agent is asked if you stay silent.');
     expect(payload.content).toContain('The last line matters.');
     expect(payload.content).not.toContain('[a frame for nova]');
     expect(payload).not.toHaveProperty('wakeOnMessage');
   });
 
   test('Scout may stay quiet only where another person could be meant', async () => {
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
+    await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true });
     expect(asked()[0].payload.content).not.toContain('NO_REPLY');
 
     resetHandoffsForTest();
     enqueue.mockClear();
     people = [PRIYA, MAYA];
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
+    await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true });
     expect(asked()[0].payload.content).toContain('If the message is plainly meant for someone else, return NO_REPLY');
   });
 
@@ -152,19 +154,19 @@ describe('the hosted agent that heard it first', () => {
   test('its lease ran out and somebody else has the message: nobody is asked again', async () => {
     MessageClaimService.release.mockResolvedValue({ released: false });
     MessageClaimService.holder.mockResolvedValue({ claimed: true, claimedBy: 'seat-b' });
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true })).toBe(true);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(true);
     expect(enqueue).not.toHaveBeenCalled();
   });
 
   test('its lease ran out and nobody took the message: Scout is asked', async () => {
     MessageClaimService.release.mockResolvedValue({ released: false });
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true })).toBe(true);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(true);
     expect(asked().map((event) => event.agentName)).toEqual(['scout']);
   });
 
   test('a message it was named in is not passed on', async () => {
     mockEvent.findOne.mockReturnValue(lean(null));
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true })).toBe(false);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(mockEvent.findOne).toHaveBeenCalledWith(expect.objectContaining({
       'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
@@ -184,53 +186,48 @@ describe('the hosted agent that heard it first', () => {
   });
 });
 
-// A message that arrives during a turn, or after a post, is delivered with "if
-// your reply covers this, return NO_REPLY". That silence is an answer.
 describe('an agent whose earlier post already covers the message', () => {
-  beforeEach(() => { rowsPostedSince.mockResolvedValue(new Set(['event-nova'])); });
-
-  test('a hosted agent stays silent: nobody is asked to answer it twice', async () => {
-    const createdAt = new Date('2026-12-28T11:59:00Z');
-    mockEvent.findOne.mockReturnValue(lean(row('nova', {}, { createdAt })));
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
-    expect(enqueue).not.toHaveBeenCalled();
-    expect(rowsPostedSince).toHaveBeenCalledWith('nova', 'default', [{
-      _id: 'event-nova', podId: 'pod-1', since: createdAt, payload: expect.objectContaining({ messageId: '901' }),
-    }], { answersOnly: true });
-    // Its claim is still let go.
-    expect(MessageClaimService.release).toHaveBeenCalledTimes(1);
-  });
-
-  test('so does one on a computer', async () => {
-    mockEvent.findOne.mockReturnValue(lean(row('nova', { wakeOnMessage: true }, { type: 'message.posted' })));
-    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    const result = await release({ messageId: '901', agentName: 'nova', outcome: 'declined' });
-    expect(result).toMatchObject({ released: true, handoff: { queued: false, reason: 'already_answered' } });
-    expect(enqueue).not.toHaveBeenCalled();
-  });
-
   test('a turn that failed is passed on all the same: the earlier post says nothing about it', async () => {
+    rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
     expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(true);
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
-  });
-
-  test('a lookup that fails counts as no answer', async () => {
-    rowsPostedSince.mockRejectedValue(new Error('db down'));
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
     expect(asked().map((event) => event.agentName)).toEqual(['scout']);
   });
 });
 
-// An agent that polls for its events and never claims them tells us it won't
+// "Ok, thanks" would start every agent in the pod one after another otherwise.
+describe('an agent that chose to say nothing', () => {
+  test.each([
+    ['the sender\'s own agent', {}],
+    ['a listener', { unnamed: 'listener' }],
+  ])('%s: nobody else is asked', async (_who, payload) => {
+    mockEvent.findOne.mockReturnValue(lean(row('nova', { wakeOnMessage: true, ...payload }, { type: 'message.posted' })));
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    const result = await release({ messageId: '901', agentName: 'nova', outcome: 'declined' });
+    expect(result).toMatchObject({ released: true, handoff: { queued: false, reason: 'left_to_ending' } });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  // The server took a bare NO_REPLY out of its reply. The event says so next.
+  test('its reply was refused on delivery: the event\'s own ending decides', async () => {
+    mockEvent.findOne.mockReturnValue(lean(row('nova', { wakeOnMessage: true }, { type: 'message.posted' })));
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    await release({
+      messageId: '901', agentName: 'nova', outcome: 'refused', reason: 'delivery-refused',
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+// An agent that polls for its events and never claims them tells us it couldn't
 // answer only by how it acknowledges the event.
-describe('an agent that acknowledged the message without answering', () => {
+describe('an agent whose acknowledgement says it couldn\'t answer', () => {
   const taken = (extra = {}) => row('nova', { wakeOnMessage: true }, { type: 'message.posted', ...extra });
   beforeEach(() => { mockEvent.findOne.mockReturnValue(lean(taken())); });
 
-  test('Scout is asked, with the reason', async () => {
-    expect(await passDeclinedOn(taken(), 'silent')).toBe(true);
+  test.each(['failed', 'not-picked-up'])('Scout is asked, with the reason (%s)', async (reason) => {
+    expect(await passFailedOn(taken(), reason)).toBe(true);
     expect(asked()).toHaveLength(1);
-    expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: 'silent' } });
+    expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: reason } });
     expect(MessageClaimService.release).not.toHaveBeenCalled();
   });
 
@@ -239,53 +236,53 @@ describe('an agent that acknowledged the message without answering', () => {
     ['another turn of its own', { claimed: true, claimedBy: 'nova', instanceId: 'default' }],
   ])('%s holds the message: nobody else is asked', async (_who, holder) => {
     MessageClaimService.holder.mockResolvedValue(holder);
-    await passDeclinedOn(taken(), 'silent');
+    await passFailedOn(taken(), 'failed');
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  test.each(['silent', 'failed'])('it had already answered (%s): nobody else is asked', async (reason) => {
+  test('it had already answered: nobody else is asked', async () => {
+    const createdAt = new Date('2026-12-28T11:59:00Z');
     rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
-    await passDeclinedOn(taken(), reason);
+    expect(await passFailedOn(taken({ createdAt }), 'failed')).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
+    expect(rowsPostedSince).toHaveBeenCalledWith('nova', 'default', [{
+      _id: 'event-nova', podId: 'pod-1', since: createdAt, payload: expect.objectContaining({ messageId: '901' }),
+    }], { answersOnly: true });
   });
 
-  // F550: a reaction is the whole answer to "thanks", and closes the wake.
-  test('it reacted to the message and said nothing more: nobody else is asked', async () => {
+  test('its earlier posts can\'t be read: that counts as no answer', async () => {
+    rowsPostedSince.mockRejectedValue(new Error('db down'));
+    expect(await passFailedOn(taken(), 'failed')).toBe(true);
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
+  // F550: a reaction is the whole answer to "thanks". A model that reacts and then
+  // prints nothing is reported as an empty turn.
+  test('it reacted and printed nothing: nobody else is asked', async () => {
     mockReactedBy.mockResolvedValue(true);
-    expect(await passDeclinedOn(taken(), 'silent')).toBe(false);
+    expect(await passFailedOn(taken({ delivery: { outcome: 'no_action', reason: 'empty-output' } }), 'failed')).toBe(false);
     expect(mockReactedBy).toHaveBeenCalledWith('901', NOVA_BOT);
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  // It had an answer, so the reaction wasn't the whole of it.
-  test('it reacted, and its reply was held: Scout is asked', async () => {
+  test.each([
+    ['its turn failed', { outcome: 'error' }],
+    ['its reply was held', { outcome: 'skipped', reason: 'unseen_messages' }],
+  ])('it reacted, and %s: Scout is asked', async (_what, delivery) => {
     mockReactedBy.mockResolvedValue(true);
-    expect(await passDeclinedOn(taken({ delivery: { outcome: 'skipped', reason: 'unseen_messages' } }), 'silent')).toBe(true);
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
-  });
-
-  test('it reacted, and its reply was a bare NO_REPLY: nobody else is asked', async () => {
-    mockReactedBy.mockResolvedValue(true);
-    expect(await passDeclinedOn(taken({ delivery: { outcome: 'skipped', reason: 'silent_or_empty' } }), 'silent')).toBe(false);
-    expect(enqueue).not.toHaveBeenCalled();
-  });
-
-  test('it reacted, and its turn failed: Scout is asked', async () => {
-    mockReactedBy.mockResolvedValue(true);
-    expect(await passDeclinedOn(taken(), 'failed')).toBe(true);
+    expect(await passFailedOn(taken({ delivery }), 'failed')).toBe(true);
     expect(asked().map((event) => event.agentName)).toEqual(['scout']);
   });
 
   test('its reactions can\'t be read: Scout is asked', async () => {
     mockReactedBy.mockRejectedValue(new Error('db down'));
-    expect(await passDeclinedOn(taken(), 'silent')).toBe(true);
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+    expect(await passFailedOn(taken({ delivery: { outcome: 'no_action', reason: 'empty-output' } }), 'failed')).toBe(true);
   });
 
-  test('its declined claim passed the message on before this: nobody is asked twice', async () => {
+  test('its refused claim passed the message on before this: nobody is asked twice', async () => {
     mockEvent.exists.mockResolvedValue({ _id: 'the-next-listener' });
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    await passDeclinedOn(taken(), 'silent');
+    await passFailedOn(taken(), 'failed');
     expect(enqueue).not.toHaveBeenCalled();
   });
 });
@@ -295,7 +292,7 @@ describe('no Scout to ask', () => {
 
   test('the next listener is asked, with the whole message in place of its digest preview', async () => {
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true })).toBe(true);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(true);
     expect(asked()).toHaveLength(1);
     expect(asked()[0]).toMatchObject({ agentName: 'seat-b', type: 'message.posted', payload: { claimHandoff: { attempt: 1 } } });
     expect(asked()[0].payload.content).toContain('The last line matters.');
@@ -306,7 +303,7 @@ describe('no Scout to ask', () => {
   test.each(['gone-dark', 'never-connected'])('a listener that is %s is passed over', async (state) => {
     mockEvent.find.mockReturnValue(lean([digest('seat-b'), digest('seat-c')]));
     agentReach.mockImplementation(async ({ agentName }) => ({ state: agentName === 'seat-b' ? state : 'listening' }));
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
+    await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true });
     expect(asked().map((event) => event.agentName)).toEqual(['seat-c']);
   });
 
@@ -314,7 +311,7 @@ describe('no Scout to ask', () => {
     mockEvent.find.mockReturnValue(lean([digest('seat-b'), digest('seat-c')]));
     AgentInstallation.findOne.mockImplementation(({ agentName }) => lean(agentName === 'seat-b'
       ? { config: { runtime: { runtimeType: 'hosted' }, hosted: { engine: 'native', provisionedAt: new Date() } } } : { _id: 'install-c' }));
-    await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true });
+    await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true });
     expect(asked().map((event) => event.agentName)).toEqual(['seat-c']);
   });
 
@@ -328,14 +325,17 @@ describe('no Scout to ask', () => {
 describe('a listener that was picked for a message that is nobody\'s', () => {
   const picked = (agentName, extra = {}) => row(agentName, { unnamed: 'listener', wakeOnMessage: true }, { type: 'message.posted', ...extra });
 
-  test.each([['declined'], ['refused']])('%s: the next listener has it as an ordinary wake', async (outcome) => {
+  test('its model refused the turn: the next listener has it as an ordinary wake', async () => {
     mockEvent.findOne.mockReturnValue(lean(picked('nova')));
     mockEvent.find.mockReturnValue(lean([picked('nova'), digest('seat-b'), digest('seat-c')]));
-    const result = await release({ messageId: '901', agentName: 'nova', outcome });
+    const result = await release({
+      messageId: '901', agentName: 'nova', outcome: 'refused', reason: 'upstream-refused',
+    });
     expect(result).toMatchObject({ handoff: { queued: true, agentName: 'seat-b' } });
     expect(asked()).toHaveLength(1);
     expect(asked()[0]).toMatchObject({ type: 'message.posted', payload: { claimHandoff: { attempt: 1 } } });
     expect(asked()[0].payload.content).toContain('[Wake-on-message:');
+    expect(asked()[0].payload.content).toContain('No other agent is asked if you stay silent.');
     // Nobody else has the message now, so this one is watched too.
     expect(asked()[0].payload).toMatchObject({
       unnamed: 'listener', claimHandoff: { from: 'nova:default', asked: ['nova:default'] },
@@ -343,10 +343,10 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
     expect(asked()[0].payload).not.toHaveProperty('handoffReason');
   });
 
-  test('Scout staying quiet goes to the next listener too', async () => {
+  test('Scout\'s own failure goes to the next listener too', async () => {
     mockEvent.findOne.mockReturnValue(lean({ ...picked('scout'), instanceId: 'u-1' }));
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    await passUnnamedOn({ ...nova, agentName: 'scout', instanceId: 'u-1', reason: 'silent', claimHeld: false });
+    await passUnnamedOn({ ...nova, agentName: 'scout', instanceId: 'u-1', reason: 'failed', claimHeld: false });
     expect(asked().map((event) => event.agentName)).toEqual(['seat-b']);
   });
 
@@ -374,8 +374,10 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
   });
 
   test.each([
-    ['says so without claiming it', () => passDeclinedOn(passedTo('seat-b', 'nova:default'), 'silent')],
-    ['declines its claim', () => release({ messageId: '901', agentName: 'seat-b', outcome: 'declined' })],
+    ['says it failed without claiming it', () => passFailedOn(passedTo('seat-b', 'nova:default'), 'failed')],
+    ['refuses its claim', () => release({
+      messageId: '901', agentName: 'seat-b', outcome: 'refused', reason: 'upstream-refused',
+    })],
   ])('the second one %s: the third has it, though the first never claimed either', async (_how, end) => {
     mockEvent.findOne.mockReturnValue(lean(passedTo('seat-b', 'nova:default')));
     mockEvent.find.mockReturnValue(lean([picked('nova'), digest('seat-b'), digest('seat-c')]));
@@ -388,7 +390,7 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
     mockEvent.findOne.mockReturnValue(lean(picked('nova')));
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
     mockEvent.updateOne.mockRejectedValueOnce(new Error('db down'));
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: false })).toBe(true);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: false })).toBe(true);
     expect(mockEvent.updateOne).toHaveBeenCalledWith(
       { _id: 'event-seat-b', status: 'pending', deliveryMode: 'digest' },
       { $set: { status: 'acked', deliveredAt: expect.any(Date) } },
@@ -397,28 +399,32 @@ describe('a listener that was picked for a message that is nobody\'s', () => {
 
   test('with no listener left, nobody is asked, Scout included', async () => {
     mockEvent.findOne.mockReturnValue(lean(picked('nova')));
-    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: false })).toBe(false);
+    expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: false })).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
   });
 });
 
 describe('an agent on a computer that heard it first', () => {
-  test.each([['declined', 'silent'], ['refused', 'failed']])('released as %s: Scout is asked before any other listener', async (outcome, reason) => {
+  test('its model refused the turn: Scout is asked before any other listener', async () => {
     mockEvent.findOne.mockReturnValue(lean(row('nova', { wakeOnMessage: true }, { type: 'message.posted' })));
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    const result = await release({ messageId: '901', agentName: 'nova', outcome });
+    const result = await release({
+      messageId: '901', agentName: 'nova', outcome: 'refused', reason: 'upstream-refused',
+    });
     expect(result).toMatchObject({ handoff: { queued: true, agentName: 'scout' } });
     expect(asked()).toHaveLength(1);
-    expect(asked()[0].payload.handoffReason).toBe(reason);
+    expect(asked()[0].payload.handoffReason).toBe('failed');
   });
 
-  test('Scout staying quiet itself goes to the next listener, never back to Scout', async () => {
+  test('Scout\'s own turn refused goes to the next listener, never back to Scout', async () => {
     mockEvent.findOne.mockReturnValue(lean({
       ...row('scout', { unnamed: 'talking-to', wakeOnMessage: true }, { type: 'message.posted' }), instanceId: 'u-1',
     }));
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
     MessageClaimService.release.mockResolvedValue({ released: true, podId: 'pod-1', declinedBy: ['scout:u-1'] });
-    await release({ messageId: '901', agentName: 'scout', instanceId: 'u-1', outcome: 'declined' });
+    await release({
+      messageId: '901', agentName: 'scout', instanceId: 'u-1', outcome: 'refused', reason: 'upstream-refused',
+    });
     expect(asked().map((event) => event.agentName)).toEqual(['seat-b']);
   });
 });
@@ -443,6 +449,8 @@ describe('an agent on a computer that never picked it up', () => {
     expect(update.$set['payload.content']).toHaveLength(500);
     expect(asked()).toHaveLength(1);
     expect(asked()[0].payload.content).toContain('Nova heard it first and hasn\'t got to it yet');
+    // It never had the message, so it can't come back with an answer.
+    expect(MessageClaimService.recordPassedOn).not.toHaveBeenCalled();
   });
 
   test('picked up in the meantime: nobody else is asked', async () => {
@@ -464,10 +472,10 @@ describe('an agent on a computer that never picked it up', () => {
   });
 });
 
-describe('an agent on a computer that took the message and went quiet', () => {
+describe('an agent on a computer that took the message and didn\'t answer', () => {
   const now = new Date('2026-12-28T12:00:00Z');
   const requeued = () => row('nova', { wakeOnMessage: true }, { type: 'message.posted', attempts: 1 });
-  const acked = (delivery = { outcome: 'acknowledged' }) => row('nova', { wakeOnMessage: true }, {
+  const acked = (delivery = { outcome: 'error' }) => row('nova', { wakeOnMessage: true }, {
     type: 'message.posted', status: 'acked', attempts: 1, delivery,
   });
   const sweep = (pending, done) => mockEvent.find
@@ -478,6 +486,24 @@ describe('an agent on a computer that took the message and went quiet', () => {
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
     expect(asked()).toHaveLength(1);
     expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: 'not-picked-up' } });
+  });
+
+  // It may wake up with the message still in hand, after Scout has answered.
+  test('its earlier turn goes on the claim before Scout is asked', async () => {
+    sweep([requeued()], []);
+    await passOnUnheard(now);
+    expect(MessageClaimService.recordPassedOn).toHaveBeenCalledTimes(1);
+    expect(MessageClaimService.recordPassedOn).toHaveBeenCalledWith({
+      messageId: '901', podId: 'pod-1', agentName: 'nova', instanceId: 'default',
+    });
+    expect(MessageClaimService.recordPassedOn.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]);
+  });
+
+  test('that can\'t be recorded: Scout is asked all the same', async () => {
+    MessageClaimService.recordPassedOn.mockRejectedValue(new Error('db down'));
+    sweep([requeued()], []);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+    expect(asked()).toHaveLength(1);
   });
 
   test('that turn still holds the message: it is left alone', async () => {
@@ -496,89 +522,48 @@ describe('an agent on a computer that took the message and went quiet', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  test('it said "received" and nothing after that for five minutes: Scout is asked', async () => {
-    mockEvent.findOne.mockReturnValue(lean(acked()));
-    sweep([], [acked()]);
+  // The server can stop between the acknowledgement and the hand-over.
+  test.each([
+    [{ outcome: 'error' }, 'failed'],
+    [{ outcome: 'skipped' }, 'failed'],
+    [{ outcome: 'no_action', reason: 'empty-output' }, 'failed'],
+    [{ outcome: 'no_action', reason: 'claimed-work' }, 'not-picked-up'],
+  ])('it ended with %j and nobody was asked then: Scout is asked now', async (delivery, reason) => {
+    sweep([], [acked(delivery)]);
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
-    expect(asked()[0].payload.handoffReason).toBe('silent');
+    expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: reason } });
 
     expect(mockEvent.find.mock.calls[1][0]).toMatchObject({
-      // A hosted agent hears it as a mention, and only a turn of its that left
-      // the message with nobody says `false`.
-      $or: [
-        { type: 'message.posted', 'payload.silenceChecked': { $ne: true } },
-        { type: 'chat.mention', 'payload.silenceChecked': false },
-      ],
+      type: 'message.posted',
       status: 'acked',
       deliveryMode: 'wake',
-      createdAt: { $gte: new Date('2026-12-28T11:00:00Z') },
-      deliveredAt: { $lte: new Date('2026-12-28T11:55:00Z') },
-      'delivery.outcome': { $ne: 'posted' },
-      'delivery.reason': { $ne: 'claim-held' },
+      'payload.endingChecked': { $ne: true },
+      createdAt: { $gte: new Date('2026-12-28T11:30:00Z') },
+      deliveredAt: { $lte: new Date('2026-12-28T11:59:00Z') },
+      'delivery.outcome': { $in: ['no_action', 'skipped', 'error'] },
       'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
     });
     // Looked at once, by one replica.
     expect(mockEvent.updateOne).toHaveBeenCalledWith(
-      { _id: 'event-nova', 'payload.silenceChecked': { $ne: true } },
-      { $set: { 'payload.silenceChecked': true } },
+      { _id: 'event-nova', 'payload.endingChecked': { $ne: true } },
+      { $set: { 'payload.endingChecked': true } },
     );
   });
 
-  test('a hosted agent said nothing, and nobody could be asked then: Scout is asked now', async () => {
-    const quiet = acked({ outcome: 'acknowledged', reason: 'native-runtime-completed' });
-    const row = { ...quiet, type: 'chat.mention', payload: { ...quiet.payload, silenceChecked: false } };
-    mockEvent.findOne.mockReturnValue(lean(row));
-    sweep([], [row]);
-    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
-    expect(asked()[0].payload).not.toHaveProperty('silenceChecked');
-  });
-
-  test('Scout\'s own event could not be saved the first time: Scout is still asked the second time', async () => {
-    const quiet = acked({ outcome: 'acknowledged', reason: 'native-runtime-completed' });
-    const row = { ...quiet, type: 'chat.mention', payload: { ...quiet.payload, silenceChecked: false } };
-    mockEvent.findOne.mockReturnValue(lean(row));
-    enqueue.mockRejectedValue(new Error('db down'));
-    sweep([], [row]);
-    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
-    enqueue.mockReset();
-    enqueue.mockResolvedValue({});
-    sweep([], [row]);
-    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
-    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
-  });
-
-  test('it answered after saying "received": nobody else is asked, and it isn\'t looked at again', async () => {
-    mockEvent.findOne.mockReturnValue(lean(acked()));
-    rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
-    sweep([], [acked()]);
+  test.each([
+    [{ outcome: 'no_action' }],
+    [{ outcome: 'no_action', reason: 'claim-held' }],
+    [{ outcome: 'skipped', reason: 'silent_or_empty' }],
+  ])('it ended with %j: nobody else is asked, and it isn\'t looked at again', async (delivery) => {
+    sweep([], [acked(delivery)]);
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(mockEvent.updateOne).toHaveBeenCalledTimes(1);
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  // Only "received" was said. An "I'll look" reaction promises an answer; it isn't one.
-  test('it reacted, and never came back: Scout is asked', async () => {
-    mockEvent.findOne.mockReturnValue(lean(acked()));
-    mockReactedBy.mockResolvedValue(true);
+  test('it failed after it had answered: nobody else is asked', async () => {
+    rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
     sweep([], [acked()]);
-    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
-  });
-
-  // The server can stop between the acknowledgement and the hand-over.
-  test.each([['no_action', 'silent'], ['skipped', 'silent'], ['error', 'failed']])(
-    'it said %s and nobody was asked then: Scout is asked now',
-    async (outcome, reason) => {
-      sweep([], [acked({ outcome })]);
-      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
-      expect(asked()[0]).toMatchObject({ agentName: 'scout', payload: { handoffReason: reason } });
-    },
-  );
-
-  test('it reacted, and said it had nothing to add: nobody is asked five minutes later either', async () => {
-    mockReactedBy.mockResolvedValue(true);
-    sweep([], [acked({ outcome: 'no_action' })]);
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(enqueue).not.toHaveBeenCalled();
   });
@@ -599,28 +584,36 @@ describe('an agent on a computer that took the message and went quiet', () => {
   });
 });
 
-// Every other message a listener is handed after a declined claim: a reply, a
-// mention, a task's owner. In the channel only one agent had it.
-describe('an agent that was addressed and declined', () => {
+// A reply, a mention, a task's owner. In the channel only one agent had it.
+describe('an agent that was addressed', () => {
   const decline = () => release({ messageId: '901', agentName: 'nova', outcome: 'declined' });
   beforeEach(() => { mockEvent.findOne.mockReturnValue(lean(null)); });
   afterEach(() => { delete process.env.UNNAMED_OWN_AGENT_FIRST; });
 
-  test('the listener asked next is watched', async () => {
+  test('declines in the channel: that is its answer, and nobody else is asked', async () => {
     mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
-    await decline();
+    expect(await decline()).toMatchObject({ handoff: { queued: false, reason: 'stayed_silent' } });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  test('can\'t run its turn: the listener asked next is watched', async () => {
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    await release({
+      messageId: '901', agentName: 'nova', outcome: 'refused', reason: 'upstream-refused',
+    });
     expect(asked()[0]).toMatchObject({ agentName: 'seat-b', payload: { unnamed: 'listener', claimHandoff: { from: 'nova:default' } } });
   });
 
   test.each([
     ['in a thread, where its other listeners woke too', () => ({ threadRootId: '88' }), () => {}],
     ['with the switch off', () => ({}), () => { process.env.UNNAMED_OWN_AGENT_FIRST = '0'; }],
-  ])('%s, the re-offer is as it was', async (_when, extra, setUp) => {
+  ])('declines %s: the next listener has it, as it was', async (_when, extra, setUp) => {
     setUp();
     const source = digest('seat-b');
     mockEvent.find.mockReturnValue(lean([{ ...source, payload: { ...source.payload, ...extra() } }]));
     await decline();
     expect(asked()[0].payload.claimHandoff).toEqual({ attempt: 1 });
     expect(asked()[0].payload).not.toHaveProperty('unnamed');
+    expect(asked()[0].payload.content).not.toContain('No other agent is asked');
   });
 });

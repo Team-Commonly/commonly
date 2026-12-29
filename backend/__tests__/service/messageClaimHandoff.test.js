@@ -24,14 +24,18 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
   const ownerId = new mongoose.Types.ObjectId();
   const messageId = 'human-message-claim-handoff';
 
-  const sourcePayload = (agentName) => ({
+  // A thread, where every listener that follows it woke. In the channel one agent
+  // has the message, and its decline ends it (F842).
+  const inThread = { threadRootId: '88' };
+  const sourcePayload = (agentName, place) => ({
     messageId,
     content: `Human message, addressed to ${agentName}.`,
     wakeOnMessage: true,
     senderIsHuman: true,
+    ...place,
   });
 
-  const seedCohort = async (names) => {
+  const seedCohort = async (names, place = inThread) => {
     await Promise.all(names.map((agentName) => AgentInstallation.create({
       agentName,
       instanceId: 'default',
@@ -45,7 +49,7 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
       instanceId: 'default',
       podId,
       type: 'message.posted',
-      payload: sourcePayload(agentName),
+      payload: sourcePayload(agentName, place),
     })));
   };
 
@@ -87,12 +91,78 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
     expect(reoffers).toHaveLength(1);
     expect(reoffers[0]).toMatchObject({
       agentName: 'seat-b',
-      payload: expect.objectContaining({ claimHandoff: { attempt: 1, from: 'seat-a:default', asked: ['seat-a:default'] }, senderIsHuman: true }),
+      payload: expect.objectContaining({ claimHandoff: { attempt: 1 }, senderIsHuman: true }),
     });
 
     expect(await MessageClaimService.claim({
       messageId, podId: String(podId), agentName: 'seat-b',
     })).toMatchObject({ claimed: true, declinedBy: ['seat-a:default'] });
+  });
+
+  test('in the channel a decline ends it, and a refusal still reaches the next one', async () => {
+    await seedCohort(['seat-a', 'seat-b'], {});
+    const claim = () => MessageClaimService.claim({ messageId, podId: String(podId), agentName: 'seat-a' });
+    await claim();
+    expect(await MessageClaimHandoffService.release({
+      messageId, agentName: 'seat-a', outcome: 'declined',
+    })).toMatchObject({ handoff: { queued: false, reason: 'stayed_silent' } });
+    expect(await AgentEvent.countDocuments({ 'payload.claimHandoff': { $exists: true } })).toBe(0);
+
+    await pool.query('DELETE FROM message_claims');
+    await claim();
+    expect(await MessageClaimHandoffService.release({
+      messageId, agentName: 'seat-a', outcome: 'refused', reason: 'upstream-refused', status: 429,
+    })).toMatchObject({ handoff: { queued: true, agentName: 'seat-b' } });
+    const [reoffer] = await AgentEvent.find({ 'payload.claimHandoff': { $exists: true } }).lean();
+    expect(reoffer.payload).toMatchObject({
+      unnamed: 'listener', claimHandoff: { attempt: 1, from: 'seat-a:default', asked: ['seat-a:default'] },
+    });
+  });
+
+  // F842: seat-a took the message, its computer slept, and seat-b was asked.
+  describe('an agent that comes back after its message was passed on', () => {
+    const as = (agentName) => ({ messageId, podId: String(podId), agentName });
+    const finish = (agentName) => MessageClaimService.release({ messageId, agentName, outcome: 'completed' });
+    const lapse = () => pool.query("UPDATE message_claims SET expires_at = NOW() - interval '1 minute'");
+
+    test.each([
+      ['it had never claimed the message', async () => {}],
+      ['its claim ran out', async () => { await MessageClaimService.claim(as('seat-a')); await lapse(); }],
+    ])('%s: it stands down once the next one has answered', async (_when, before) => {
+      await before();
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: true, declinedBy: ['seat-a:default'] });
+      expect(await MessageClaimService.claim(as('seat-a'))).toMatchObject({ claimed: false, claimedBy: 'seat-b' });
+      expect(await finish('seat-b')).toMatchObject({ released: true, state: 'completed' });
+      expect(await MessageClaimService.claim(as('seat-a'))).toMatchObject({ claimed: false, claimedBy: 'seat-b', state: 'completed' });
+    });
+
+    test('it is back before the next one starts: it answers, and the next one stands down', async () => {
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      expect(await MessageClaimService.claim(as('seat-a'))).toMatchObject({ claimed: true });
+      expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: false, claimedBy: 'seat-a' });
+      await finish('seat-a');
+      expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: false, state: 'completed' });
+    });
+
+    test('a claim somebody holds, and a finished one, are left as they are', async () => {
+      await MessageClaimService.claim(as('seat-b'));
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      expect(await MessageClaimService.holder(messageId)).toMatchObject({ claimed: true, claimedBy: 'seat-b' });
+
+      await pool.query('DELETE FROM message_claims');
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      await MessageClaimService.claim(as('seat-b'));
+      await finish('seat-b');
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      expect(await MessageClaimService.claim(as('seat-a'))).toMatchObject({ claimed: false, state: 'completed' });
+    });
+
+    test('recorded twice, it is listed once', async () => {
+      await MessageClaimService.recordPassedOn(as('Seat-A'));
+      await MessageClaimService.recordPassedOn(as('seat-a'));
+      expect((await pool.query('SELECT declined_by FROM message_claims')).rows).toEqual([{ declined_by: ['seat-a:default'] }]);
+    });
   });
 
   test('five declines consume the original five-seat cohort and stop', async () => {

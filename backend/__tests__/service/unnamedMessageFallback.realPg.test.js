@@ -5,9 +5,9 @@
  * stored answer. Only the model is a stand-in, a local server that answers for
  * each agent by the name in its instructions.
  *
- *   the person's own hosted agent answers · its silence and its failure each end
- *   with Scout answering · a follow-up to Scout stays with Scout · two people's
- *   agents never both answer
+ *   the person's own hosted agent answers · its failure ends with Scout answering,
+ *   and its silence ends it · a follow-up to Scout stays with Scout · two people's
+ *   agents never both answer · a message for a person starts no agent
  */
 const http = require('http');
 const { runPgMigrations } = require('../../config/run-pg-migrations');
@@ -175,11 +175,18 @@ real('a message that names nobody (F842)', () => {
       expect(digests.map((event) => event.agentName)).toEqual(['scout']);
     });
 
-    it.each([
-      ['stays silent', 'NO_REPLY', 'ended its turn without answering'],
-      ['fails', null, 'couldn\'t finish its turn'],
-    ])('their own agent %s: Scout answers, once, and is told why', async (_label, reply, why) => {
-      replies.Maya = reply;
+    it('their own agent stays silent: that ends it, and Scout reads it later', async () => {
+      replies.Maya = 'NO_REPLY';
+      const message = await say(maya, 'ok, thanks');
+      await settled(1);
+
+      expect(asked).toEqual(['Maya']);
+      expect(await spoken()).toEqual([]);
+      expect((await wakesFor(message)).map((event) => event.agentName)).toEqual(['maya-agent']);
+    });
+
+    it('their own agent fails: Scout answers, once, and is told why', async () => {
+      replies.Maya = null;
       const long = `When do we ship? ${'Some background. '.repeat(60)}And who writes the note?`;
       const message = await say(maya, long);
       await waitFor(async () => (await spoken()).length > 0, { timeout: 45000, interval: 50 });
@@ -191,12 +198,12 @@ real('a message that names nobody (F842)', () => {
       const wakes = await wakesFor(message);
       expect(wakes.map((event) => event.agentName)).toEqual(['maya-agent', 'scout']);
       expect(wakes[1].payload).toMatchObject({ unnamed: 'handoff', handoffFrom: 'maya-agent:default', rawContent: long });
-      expect(wakes[1].payload.content).toContain(why);
+      expect(wakes[1].payload.content).toContain('couldn\'t finish its turn');
       expect(wakes[1].payload.content).toContain('And who writes the note?');
     });
 
     it('a follow-up to Scout stays with Scout', async () => {
-      replies.Maya = 'NO_REPLY';
+      replies.Maya = null;
       await say(maya, 'When do we ship?');
       await waitFor(async () => (await spoken()).length > 0, { timeout: 45000, interval: 50 });
       await settled(2);
@@ -224,5 +231,11 @@ real('a message that names nobody (F842)', () => {
     expect((await wakesFor(message)).map((event) => event.agentName)).toEqual(['theo-agent']);
     expect(asked).toEqual(['Theo']);
     expect((await spoken()).map((row) => row.content)).toEqual(['Theo\'s agent here.']);
+
+    const forMaya = await say(theo, '@maya-owner can you look at this?');
+    expect(await wakesFor(forMaya)).toEqual([]);
+    expect(await models.AgentEvent.countDocuments({
+      'payload.messageId': String(forMaya.id), deliveryMode: 'digest',
+    })).toBe(3);
   });
 });
