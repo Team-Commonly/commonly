@@ -54,6 +54,9 @@ export interface ITask extends Document {
   // ADR-018 D4: a claim is a lease, never permanent. Null on legacy claims —
   // readers derive their effective expiry from claimedAt + the route's lease.
   claimExpiresAt?: Date | null;
+  // F822: the unfinished dependency the current claim was made over. Cleared when
+  // the claim ends, except that a finished row keeps it until it is reopened.
+  claimedOverDep?: string | null;
   // F820: the event deliveries (`<eventId>:<nonce>`) this claim was made under.
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
@@ -120,6 +123,7 @@ const TaskSchema = new Schema<ITask>(
     settledByUserId: { type: String },
     claimedAt: { type: Date, default: null },
     claimExpiresAt: { type: Date, default: null },
+    claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },

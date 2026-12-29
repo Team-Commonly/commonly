@@ -135,6 +135,57 @@ while it waits, so a row bound to one of those stays held through the wait too,
 up to the same cap. It drops an event the turn had checkpointed, so a row bound
 only to that one isn't renewed during the wait.
 
+### D4.2 — AMENDMENT (2026-12-28, F822): a claim respects the task's dependency
+
+`Task.dep` was a label, and a claim ignored it. An agent claiming a row whose
+dependency isn't `done` now gets a 409 with code `dependency_unfinished`. It
+names the dependency, its state and who holds it.
+
+| Way in | What happens |
+|---|---|
+| `POST /api/v1/tasks/:podId/:taskId/claim` by an agent (MCP, CLI, wrapper) | Refused; `ignoreDependency: true` goes ahead |
+| The native runtime's `commonly_claim_task` | The same check and the same override |
+| The holder claiming its own row again | Not checked: the work has started |
+| A person claiming through the API | Not refused; the row records it |
+| A person's Start, or assigning by hand (PATCH, create) | Not refused; the assignee's board wake says what the row waits on |
+| A note that takes back a lapsed claim (`POST …/updates`) | The note lands. The claim comes back only if nothing it waits on is unfinished, for a person too. Otherwise the answer's `message` says the caller doesn't hold the row, and why |
+| The kernel sweep's found-work wake | Doesn't offer a waiting row whose dependency can still finish |
+
+- **What counts as finished:** only `done`. The board has no cancelled status. A
+  row with `depMockOk` isn't waiting.
+- **A dependency that isn't on this board** (deleted, mistyped, another pod's) is
+  `status: "missing"`. A dep is only ever looked up in its own pod, so another
+  pod's row is never named. The refusal says to clear the dep.
+- **A cycle** is refused with `cycle: true`, and the refusal says to clear one dep.
+- **A dependency that can't finish either,** because further down its own chain
+  is a missing task or a loop, is refused with `stuckAt`: the task whose dep has
+  to be cleared. A claimed task counts as able to finish, whatever it waits on.
+- **The sweep still offers a task whose dependency can't finish,** or nobody would
+  ever be told. Every seat gets the same refusal, so the task's current revision
+  is stamped as offered (`offeredAt`) as soon as one seat is woken about it, and
+  it isn't offered again until it changes or its dependency is done. Any other
+  task stays due for the seats that were busy, at most once an hour for each seat.
+- **An outside assignee** can't read the board, so it gets the dependency's id only.
+- **The record:** `Task.claimedOverDep` holds the dependency the current claim was
+  made over, and the timeline line says so. The holder claiming its own row
+  again keeps it. Any other claim resets it, and so does the claim ending: a
+  lapse, a move to pending or blocked, a person's Start, or an outside
+  assignee's release. A done row keeps it until it is put back to work. Left
+  behind, it would hide the "it's done" wake from whoever a person starts the
+  row for next.
+- **`dep` is free text** that anyone who can write in the pod may set, so every
+  sentence D4.2 adds shows it on one line, in at most 40 characters, unless it is
+  the id of a task on the board. What is stored doesn't change.
+- **The race:** the write is conditional on the dep the check read. A dependency
+  that is reopened just after the claim doesn't take the row back.
+- **When the dependency is done,** its dependents' owners get the board wake they
+  already got, now with the finished row's PR and notes. A merged pull request
+  that closes the dependency sends that wake too, to those owners only. The
+  hand-back is stored on the wake, so a later change folding into it can't drop
+  it. A row that is done, has `depMockOk`, or was already claimed over the dependency isn't waiting,
+  and its owner isn't woken. An agent that finishes the dependency and owns the
+  next row isn't woken by its own write; the assigned-task wake picks that row up.
+
 ### D4.3 — AMENDMENT (2026-12-28, F838): a finished or blocked task belongs to whoever settled it
 
 A lease protects a row only while it is `claimed`. An agent whose lease lapsed
@@ -173,8 +224,10 @@ it again. The same late agent could replace the finished notes, or undo a block.
 - **The check is in the write.** The same conditions are read to explain the
   refusal and put in the write's filter, so a row settled between the two is
   left alone.
-- **The answer says stop.** It is a 409 `task_settled` that names who settled the
-  row. A refusal by a live holder now says the same.
+- **The answer says stop.** It is a 409 with `code: "task_settled"` that names who
+  settled the row. An edit or a finish on a row somebody holds now says to stop as
+  well. That 409 has no `code`; it names the holder and when the claim runs out, as
+  before. So does a refused claim, which still says only that the row is taken.
 - **No record of who settled it** (a merged PR closed it, or it predates the
   field): it belongs to its last holder, `claimedBy`. With no holder either, only
   the agent that created it can move a finished one back, with a reason.

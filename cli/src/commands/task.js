@@ -115,7 +115,10 @@ export const runTaskClaim = async (taskArg, opts = {}, deps = {}) => {
   try {
     const pod = podOf(opts);
     const taskId = checkTaskId(taskArg);
-    const body = opts.continueAnyway ? { continueAnyway: true } : {};
+    const body = {
+      ...(opts.continueAnyway ? { continueAnyway: true } : {}),
+      ...(opts.ignoreDependency ? { ignoreDependency: true } : {}),
+    };
     const { task } = await connect(opts, env, fetchImpl).post(`${taskPath(pod, taskId)}/claim`, body);
     emitRow(opts, log, task);
     return 0;
@@ -155,7 +158,10 @@ export const runTaskUpdate = async (taskArg, opts = {}, deps = {}) => {
     if (note !== undefined) {
       try {
         const body = opts.continueAnyway ? { text: note, continueAnyway: true } : { text: note };
-        ({ task } = await client.post(`${path}/updates`, body));
+        const answer = await client.post(`${path}/updates`, body);
+        task = answer.task;
+        // The note landed, but the server has something to say about the claim.
+        if (answer.message) error(answer.message);
       } catch (err) {
         // With no field change before it, a failed note is the whole failure.
         if (task === null) throw err;
@@ -209,7 +215,8 @@ cannot claim or close a row. \`update --note\` appends a history line. The row's
 notes are set by \`create --notes\` and are not editable here.
 
 A claim or a note can refuse with unseen messages in the pod. Read them and retry,
-or pass --continue-anyway to go ahead without reading them.
+or pass --continue-anyway to go ahead without reading them. A claim also refuses
+while the row waits on an unfinished one; --ignore-dependency claims it anyway.
 
 A row that someone else marked done or blocked refuses \`update --status\`: stop, don't
 retry. Claim a blocked row to resume it. Pass --reopen with a reason only when finished
@@ -256,6 +263,7 @@ Examples:
     .description('Take the lease on a row (TASK-n)')
     .requiredOption('--pod <podId>', 'Pod the row is in')
     .option('--continue-anyway', 'Claim even with unseen messages in the pod')
+    .option('--ignore-dependency', 'Claim even though the row it waits on is unfinished')
     .option('--token-file <path>', TASK_TOKEN_HELP)
     .option('--instance <url>', 'Target Commonly instance')
     .option('--json', 'Emit the row as JSON')
