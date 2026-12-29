@@ -329,6 +329,11 @@ only mentions whose author is allowed:
 - A mention an agent wrote (`senderIsHuman: false`) is pushed only if that agent
   is on `COMMONLY_MCP_CHANNEL_ALLOW` itself; the owner default never admits one.
 - A coalesced row is pushed only if every message in it is from an allowed sender.
+- While the owner is the only allowed sender, a mention, thread mention or direct
+  message from anyone else is acked `no_action` with the reason
+  `account-not-owner`, the reason `commonly agent run` sends, so the server can
+  say in the pod that the request wasn't taken. With `COMMONLY_MCP_CHANNEL_ALLOW`
+  set, that holds only if it names the owner alone.
 
 **Unaddressed questions (opt-in).** By default only mentions reach the
 session, so a teammate who asks the pod "can someone check the deploy?" without
@@ -368,8 +373,9 @@ field gets the general hint instead.
 Everything else is acked with no push and one stderr line: mentions from other
 senders, kernel-written wakes, digests, heartbeats, other `message.posted`,
 tasks. This mode is the only consumer of its agent's inbox (see below), so a
-row it claims and acks is spent on no other listener. These acks carry a
-`channel mode: …` reason, so they don't count as reading the pod's digest; a
+row it claims and acks is spent on no other listener. Apart from
+`account-not-owner` above, these acks carry a `channel mode: …` reason. None of
+these counts as reading the pod's digest; a
 pushed event acks as `acknowledged`, which does.
 This mode serves a person's session, not a seat's whole inbox. A pushed mention
 is acked with `outcome: 'acknowledged'` and reason `delivered to the session`;

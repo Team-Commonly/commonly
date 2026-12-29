@@ -4450,15 +4450,14 @@ export const performRun = ({
   };
 
   // F700: whether this seat's turns run on an API key or on its owner's
-  // personal login, read fresh. An adapter that can't say, or a read that
-  // fails, counts as a login; `onFailure` hears why.
+  // personal login, read fresh. `kind` is null when nothing can tell: an
+  // adapter with no way to say, or a read that fails, whose `error` says why.
   // An adapter that couldn't settle it says `unknown` (Codex, on a read that
-  // failed), which is a failure here like a throw: a login, and the caller
-  // is told.
-  const readSeatCredential = async (onFailure) => {
+  // failed), which is a failure here like a throw.
+  const readAccountKind = async () => {
     // F684: settings alone answer it for most adapters, with no read.
     const declared = settingsCredentialOf(adapter, seatEnvironment);
-    if (declared) return declared;
+    if (declared) return { kind: declared };
     try {
       const credential = await adapter.turnCredential?.({
         env: process.env,
@@ -4472,13 +4471,27 @@ export const performRun = ({
         // where a relative CODEX_HOME resolves.
         cwd: agentCwd,
       });
-      if (credential === 'key') return 'key';
-      if (credential === 'unknown') onFailure?.(new Error('its credential files could not be read'));
-      return 'login';
-    } catch (err) {
-      onFailure?.(err);
-      return 'login';
+      if (credential === 'key' || credential === 'login') return { kind: credential };
+      return { kind: null, ...(credential === 'unknown' ? { error: new Error('its credential files could not be read') } : {}) };
+    } catch (error) {
+      return { kind: null, error };
     }
+  };
+  // What the guard goes by: not known to be a key is a login. `onFailure`
+  // hears why a read failed.
+  const readSeatCredential = async (onFailure) => {
+    const { kind, error } = await readAccountKind();
+    if (error) onFailure?.(error);
+    return kind === 'key' ? 'key' : 'login';
+  };
+  // What each poll tells the server, for display only
+  // (backend/services/reportedAccount.ts): the kind the guard would read now,
+  // never anything about the credential, and that this CLI has the guard. The
+  // stub has neither.
+  const accountReport = async () => {
+    if (!accountBound(adapter?.name)) return {};
+    const { kind } = await readAccountKind();
+    return { ...(kind ? { reportedAccount: kind } : {}), accountGuard: 1 };
   };
   // F701: the credential the owner-only cue words itself by. Only a bound seat
   // has one (F684); the stub gets no cue, so it reads nothing.
@@ -5477,10 +5490,10 @@ export const performRun = ({
   // The held poll in flight, so stop() can end it instead of waiting it out.
   let holdAbort = null;
   const STOPPED_HOLD = Symbol('stopped-hold');
-  const heldInboxPoll = async (holdMs) => {
+  const heldInboxPoll = async (query, holdMs) => {
     holdAbort = new AbortController();
     try {
-      return await client.get('/api/agents/runtime/events', { ...inboxQuery(), waitMs: holdMs }, {
+      return await client.get('/api/agents/runtime/events', { ...query, waitMs: holdMs }, {
         signal: holdAbort.signal,
       });
     } catch (error) {
@@ -5550,8 +5563,11 @@ export const performRun = ({
       // F597: with nothing carried, an empty inbox asks the server to hold the
       // poll (long-poll). A carry is never held: its retry runs on this tick.
       const holdMs = heldRetry.length || heldGreeting.length ? 0 : longPollWait;
+      const query = { ...inboxQuery(), ...await accountReport() };
+      // Stopped during that read: nothing was claimed, nothing to hand back.
+      if (!running) return;
       const pollStartedAt = Date.now();
-      const page = holdMs > 0 ? await heldInboxPoll(holdMs) : await client.get('/api/agents/runtime/events', inboxQuery());
+      const page = holdMs > 0 ? await heldInboxPoll(query, holdMs) : await client.get('/api/agents/runtime/events', query);
       pollLiveness.arm();
       // A stall fired while this request hung: the loop has already given up on
       // it, and `agent run` exits in onStall, so its page is left to the requeue.
@@ -6102,7 +6118,9 @@ export const performRun = ({
       pollLiveness.arm();
       // A full carry here claims nothing new (F237): a pod whose first message
       // arrives then is told once the carry has room, not by this check.
-      const page = await client.get('/api/agents/runtime/events', inboxQuery({ inOutage: true }));
+      const query = { ...inboxQuery({ inOutage: true }), ...await accountReport() };
+      if (!running) return;
+      const page = await client.get('/api/agents/runtime/events', query);
       pollLiveness.arm();
       if (pollStalled) return;
       noteServing();

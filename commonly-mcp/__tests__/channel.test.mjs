@@ -175,6 +175,59 @@ describe('poll loop', () => {
     expect(logs.join('\n')).toMatch(/not allowed/);
   });
 
+  // `account-not-owner` is the reason the server posts its one line on, so the
+  // people hear that a request wasn't taken.
+  describe('the reason a refused request is acked with', () => {
+    const TOLD = { outcome: 'no_action', reason: 'account-not-owner' };
+    const ackOf = async (event, env = {}) => {
+      const api = fakeApi({ pages: [[event]] });
+      const { pushed } = await drive({ api, env, until: () => api.acks().length >= 1 });
+      expect(pushed).toHaveLength(0);
+      expect(api.acks()[0].body.deliveryId).toBe('d1');
+      return api.acks()[0].body.result;
+    };
+    const untold = (reason) => ({ outcome: 'no_action', reason: `channel mode: ${reason}` });
+
+    it.each([
+      ['a mention', mention({}, { userId: STRANGER })],
+      ["another agent's mention", mention({}, { userId: AGENT, senderIsHuman: false })],
+      ['a thread mention', mention({ type: 'thread.mention' }, { userId: STRANGER, threadRootId: 40 })],
+      ['a direct message', mention({ type: 'dm.message' }, { userId: STRANGER })],
+      ['a reply to the agent that names nobody else', mention({}, { userId: STRANGER, implicitReply: true })],
+      ["one joined to the owner's", mention({}, { coalesced: [{ messageId: '502', userId: STRANGER }] })],
+    ])('%s from someone who is not the owner is told', async (_what, event) => {
+      expect(await ackOf(event)).toEqual(TOLD);
+    });
+
+    it.each([
+      ['a digest row', mention({ deliveryMode: 'digest' }, { userId: STRANGER })],
+      ['a wake the kernel wrote', mention({}, { userId: STRANGER, triggerAuthor: 'kernel', boardWake: true })],
+      ['a board wake that names no author', mention({}, { userId: STRANGER, boardWake: true })],
+      ['a welcome', mention({}, { userId: STRANGER, welcomeWake: true })],
+      ['a message beside the agent\'s own', mention({}, { userId: STRANGER, adjacentReply: true })],
+      ['a reply that asked someone else', mention({}, { userId: STRANGER, implicitReply: true, mentions: ['ana'] })],
+      ['a joined message that asked nothing', mention({}, { coalesced: [{ messageId: '502', userId: STRANGER, notAnAsk: true }] })],
+      ['a row with no sender', mention({}, { userId: undefined })],
+      ['a message nobody was named in', mention({ type: 'message.posted' }, { userId: STRANGER })],
+      ['a heartbeat', mention({ type: 'heartbeat' }, { userId: STRANGER })],
+      ["the owner's own direct message", mention({ type: 'dm.message' })],
+    ])('%s is acked as before', async (_what, event) => {
+      expect(await ackOf(event)).toEqual({ outcome: 'no_action', reason: expect.stringMatching(/^channel mode: /) });
+    });
+
+    it('a list set by hand may let others in, so "only takes requests from its owner" isn\'t claimed', async () => {
+      const event = mention({}, { userId: STRANGER });
+      expect(await ackOf(event, { COMMONLY_MCP_CHANNEL_ALLOW: `${OWNER},${AGENT}` })).toEqual(untold('sender is not allowed'));
+      expect(await ackOf(event, { COMMONLY_MCP_CHANNEL_ALLOW: OWNER })).toEqual(untold('sender is not allowed'));
+    });
+
+    it('a list that names the owner alone, by the server\'s own word, is told', async () => {
+      const event = mention({}, { userId: STRANGER, accountUse: { v: 1, ownerUserId: OWNER } });
+      expect(await ackOf(event, { COMMONLY_MCP_CHANNEL_ALLOW: OWNER })).toEqual(TOLD);
+      expect(await ackOf(event, { COMMONLY_MCP_CHANNEL_ALLOW: AGENT })).toEqual(untold('sender is not allowed'));
+    });
+  });
+
   it('acks a coalesced row that carries another author, and pushes nothing', async () => {
     const api = fakeApi({ pages: [[mention({}, { coalesced: [{ messageId: '502', userId: STRANGER }] })]] });
     const { pushed } = await drive({ api, until: () => api.acks().length >= 1 });
