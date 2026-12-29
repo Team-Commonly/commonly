@@ -47,6 +47,7 @@ const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
 const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
+const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
@@ -210,17 +211,16 @@ describe('a task the owner wrote for their agent', () => {
     expect(event.text).not.toContain('Half done.');
   });
 
-  it('starts it even when an earlier wake is answered late', async () => {
+  it('starts it in a wake of its own when an earlier one comes back', async () => {
     await create(as(ana));
-    const [handed] = await poll();
-    // A wake with no answer goes back in the queue. The turn that had it can still answer it.
-    await AgentEvent.updateOne({ _id: handed._id }, { $set: { status: 'pending' } });
+    const [handled] = await poll();
+    // Its answer was lost, so it goes back in the queue. The CLI knows it has
+    // handled this one and answers it without a run.
+    await AgentEvent.updateOne({ _id: handled._id }, { $set: { status: 'pending', deliveredAt: null, deliveryNonce: null } });
     const second = await create(as(ana), { title: 'Fix the footer' });
-    await settled();
-    await refuse(handed, 'silent_or_empty');
-    const events = started(await poll());
-    expect(events).toHaveLength(1);
-    expect(events[0].text).toContain(second.taskId);
+    const fresh = started(await poll()).filter((event) => event._id !== handled._id);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].text).toContain(second.taskId);
   });
 
   it('starts it when its claim runs out', async () => {
@@ -932,15 +932,118 @@ describe('the reminder about open work', () => {
     expect(started(await poll())).toHaveLength(1);
   });
 
-  it("isn't repeated for a finished dependency that has just started the agent", async () => {
+  it("doesn't start on a lifted task because its last run had nothing to say", async () => {
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    const [event] = await poll();
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await refuse(event, 'silent_or_empty');
+    await edit(as(ben), task, { status: 'pending' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+  });
+
+  it("doesn't start on a lifted task for what the owner wrote before the agent stopped", async () => {
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await comment(ana, task);
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await edit(as(ben), task, { status: 'pending' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+  });
+
+  it('treats a lifted task like any other while the owner has the last word on it', async () => {
+    const first = await create(as(ana));
+    const second = await create(as(ana), { title: 'Fix the footer' });
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), first, { status: 'blocked' });
+    await edit(as(ben), first, { status: 'pending' });
+    await comment(ana, first);
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await edit(asSeat(novaToken), second, { status: 'blocked' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(1);
+    expect(started(await poll())[0].text).toContain(first.taskId);
+  });
+
+  // Finishing what a task waits on starts the agent only when the owner or the
+  // agent chose that wait. A teammate can't choose one and finish it themselves.
+  it.each([
+    ['there was none', null],
+    ['the owner had set one', () => as(ana)],
+    ['the agent had set one', () => asSeat(novaToken)],
+  ])("doesn't start on a wait a teammate set and then finished, when %s", async (_case, setter) => {
+    const waitOn = (title) => create(as(ben), { title, assignee: undefined });
+    const task = await create(as(ana));
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    if (setter) await edit(setter(), task, { dep: (await waitOn('Order the lock')).taskId });
+    await clear({ status: 'pending' });
+    const theirs = await waitOn('Order the keys');
+    await edit(as(ben), task, { dep: theirs.taskId });
+    await request(app).post(`${board()}/${theirs.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    await dispatchAssignedTaskWakes(minutes(40));
+    expect(started(await poll())).toHaveLength(0);
+  });
+
+  it('starts once when PRs on several of its tasks merge close together', async () => {
+    await create(as(ana));
+    const linked = [];
+    for (const title of ['Fix the footer', 'Fix the header', 'Fix the menu']) {
+      const task = await create(as(ana), { title });
+      const prUrl = `https://github.com/acme/site/pull/${linked.length + 1}`;
+      await Task.updateOne({ taskId: task.taskId }, { $set: { prUrl } });
+      linked.push({ task, prUrl });
+    }
+    const merge = ({ prUrl }) => completeTaskForMergedPull(String(pod._id), prUrl);
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await merge(linked[0]);
+    await merge(linked[1]);
+    // Nothing waits on these, so a merge sends nothing. One reminder answers for both.
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(1);
+    const events = await poll();
+    expect(started(events)).toHaveLength(1);
+    await answer(events, minutes(41));
+    // One more, just after that run, waits for the next 30 minutes and counts once.
+    await merge(linked[2]);
+    await Task.updateOne({ taskId: linked[2].task.taskId }, { $set: { completedAt: minutes(42) } });
+    expect((await dispatchAssignedTaskWakes(minutes(60))).woken).toBe(0);
+    expect((await dispatchAssignedTaskWakes(minutes(75))).woken).toBe(1);
+    await answer(await poll(), minutes(76));
+    expect((await dispatchAssignedTaskWakes(minutes(110))).woken).toBe(0);
+  });
+
+  it('starts the agent for a finished dependency at most once in 30 minutes', async () => {
     const dep = await create(as(ben), { title: 'Order the keys', assignee: undefined });
     await create(as(ana), { dep: dep.taskId });
     await clear();
-    await request(app).post(`${board()}/${dep.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const finish = () => request(app).post(`${board()}/${dep.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    await finish();
     const events = await poll();
     expect(started(events)).toHaveLength(1);
-    await answer(events, minutes(1));
+    await answer(events, new Date());
     expect((await dispatchAssignedTaskWakes(minutes(10))).woken).toBe(0);
+    await edit(as(ben), dep, { status: 'pending' });
+    await finish();
+    expect(started(await poll())).toHaveLength(0);
+    await clear({ status: { $ne: 'acked' } });
+    expect((await dispatchAssignedTaskWakes(minutes(20))).woken).toBe(0);
+    expect((await dispatchAssignedTaskWakes(minutes(31))).woken).toBe(1);
+    expect(started(await poll())).toHaveLength(1);
   });
 
   it("goes to the pod with the owner's task before one where the agent would refuse", async () => {
