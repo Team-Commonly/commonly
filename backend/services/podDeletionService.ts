@@ -25,6 +25,7 @@ const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
 const AttentionItem = require('../models/AttentionItem');
 const handBackRepository = require('../repositories/handBackRepository');
+const ownerAskRepository = require('../repositories/ownerAskRepository');
 const onboardingSilenceEpisodeRepository = require('../repositories/onboardingSilenceEpisodeRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('./agentDmRowService');
@@ -492,6 +493,7 @@ const drainPostgres = async (
         [lockedIds]],
       ['messages', 'DELETE FROM messages WHERE id = ANY($1::int[]) RETURNING *', [lockedIds]],
       ['hand_backs', 'DELETE FROM hand_backs WHERE pod_id = $1 RETURNING *', [podId]],
+      ['owner_asks', 'DELETE FROM owner_asks WHERE pod_id = $1 RETURNING *', [podId]],
       ...(withLeftovers
         ? [['message_claims', 'DELETE FROM message_claims WHERE pod_id = $1 RETURNING *', [podId]] as Step]
         : []),
@@ -557,11 +559,12 @@ const CASCADE_PARTS: Part[] = [
   keyedToPod('AttentionItem', AttentionItem, (podId) => ({
     podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
   })),
-  // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
+  // With a copy, Postgres's hand-backs and asks go in drainPostgres's transaction.
   {
     part: 'hand_backs',
     run: async (podId, copy) => (copy ? 0 : (await handBackRepository.deleteForPod(String(podId))) ?? 0),
   },
+  { part: 'owner_asks', run: async (podId, copy) => (copy ? 0 : ownerAskRepository.deleteForPod(String(podId))) },
   {
     part: 'qr',
     // Image bytes, not rows: never counted, never copied.

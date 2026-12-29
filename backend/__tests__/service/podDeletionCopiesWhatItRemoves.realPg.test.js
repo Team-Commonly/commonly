@@ -31,6 +31,7 @@ const OF_POD = {
   message_reactions: 'SELECT r.* FROM message_reactions r JOIN messages m ON m.id = r.message_id WHERE m.pod_id = $1',
   thread_user_state: 'SELECT t.* FROM thread_user_state t JOIN messages m ON m.id = t.thread_root_id WHERE m.pod_id = $1',
   hand_backs: 'SELECT * FROM hand_backs WHERE pod_id = $1',
+  owner_asks: 'SELECT * FROM owner_asks WHERE pod_id = $1',
   message_claims: 'SELECT * FROM message_claims WHERE pod_id = $1',
 };
 const asText = (rows) => rows.map((row) => JSON.stringify(row)).sort();
@@ -71,7 +72,7 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
   afterEach(async () => {
     await clearMongoDb();
     await pool.query('TRUNCATE pods, pod_members, messages, message_reactions, thread_user_state, '
-      + 'pod_message_revisions, hand_backs, message_claims RESTART IDENTITY CASCADE');
+      + 'pod_message_revisions, hand_backs, owner_asks, message_claims RESTART IDENTITY CASCADE');
   });
 
   const rowsOf = async (podId) => {
@@ -112,6 +113,9 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
     await pool.query(`INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked,
       reviewer_user_id, plan, status) VALUES ($1, $2, 'agent-1', 'nova', 'default', $3, $4, '{}', 'planned')`,
     [`hb-${id}`, id, JSON.stringify({ requesterUserId: PERSON }), PERSON]);
+    await pool.query(`INSERT INTO owner_asks (id, pod_id, agent_user_id, agent_key, owner_user_id, asker_user_id,
+      asker_is_agent, source_type, source_id) VALUES ($1, $2, 'agent-1', 'nova:default', $3, 'agent-2', true, 'message', $4)`,
+    [`ask-${id}`, id, PERSON, String(root)]);
     await pool.query(`INSERT INTO message_claims (message_id, pod_id, claimed_by, expires_at)
       VALUES ($1, $2, 'nova', NOW() + INTERVAL '1 hour')`, [String(root), id]);
     return { id, root };
