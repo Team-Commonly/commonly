@@ -91,7 +91,9 @@ function checkAs(exact, history, { agents }, limits) {
             // it, and one that was in it may have failed for another reason since. Both may
             // go back too, or wait on.
             if (its && !other.earlier) other.mended = now.time;
-            if (its || one.members.has(other.id)) Object.assign(other, { sure: 0, plain: 0, sureScheduled: 0, ...(byCheck ? {} : { steady: 0, owedSince: null, unsaid: null, keepsAt: null }) });
+            if (!its && !one.members.has(other.id)) continue;
+            Object.assign(other, { sure: 0, plain: 0, sureScheduled: 0, ...(byCheck ? {} : { steady: 0, owedSince: null, unsaid: null, keepsAt: null }) });
+            if (other.scheduled) other.scheduled.row = 0;
           }
           if (byCheck) { one.eased = true; continue; }
           works('over', one);

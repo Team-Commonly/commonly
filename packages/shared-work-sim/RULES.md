@@ -85,7 +85,8 @@ None of these is reported, and the reference server for this part can do each of
 - Failures exactly as far apart as the stated time are an outage, or they aren't. A
   server may do either, but the same all the time.
 - Failures in an outage count toward an agent's own row, or they don't. After an outage,
-  or after a check that worked, its row and its waits may start over.
+  or after a check that worked, its row and its waits may start over. For the notice of an
+  outage that lasts, a check starts nothing over.
 - A notice goes out within the stated time, also if the state has changed by then.
 - After an outage it waits for the next failure before it tells an owner about an agent
   that had failed often enough before.

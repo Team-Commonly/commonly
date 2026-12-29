@@ -269,13 +269,18 @@ function check(history, limits) {
    * any agent or makes a task.
    */
   const byPerson = calls.filter((call) => call.who === 'person' && ['post', 'createTask'].includes(call.op));
+  /** Whether a delivery may have started a scheduled turn, or one that reminds of open work. */
+  const timed = (delivery) => {
+    const { to, reminds } = events.get(delivery.event);
+    return reminds || of('schedule').some((one) => one.args.to === to && one.start < delivery.call.end);
+  };
   const takeTurns = (one, other, has, wasHeld) => {
     const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
     return all.every((next, n) => {
       const last = all[n - 1];
       if (!last || last.event === next.event) return true;
       const worked = (acks.get(last.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
-      if (wasHeld && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
+      if (wasHeld && timed(last) && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
       return last.call.end < next.call.start && failedBefore(last, next.call) && !worked.length;
     });
   };
