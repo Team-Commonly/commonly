@@ -262,7 +262,8 @@ describe('agentWebSocketService', () => {
         _id: 'inst-9', agentName: 'older', podId: 'pod-9', runtimeTokens: [{ tokenHash: hash('cm_agent_legacy') }],
       });
       await agentWebSocketService.validateAgentToken('cm_agent_legacy');
-      expect(mockCompleteOnFirstListen).toHaveBeenLastCalledWith(['pod-9'], 'older');
+      await new Promise(setImmediate);
+      expect(mockCompleteOnFirstListen).toHaveBeenLastCalledWith(['pod-9', 'pod-123'], 'older');
     });
 
     it('rejects a User-row token after the last installation is gone', async () => {

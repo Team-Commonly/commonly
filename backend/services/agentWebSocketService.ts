@@ -500,22 +500,35 @@ class AgentWebSocketService {
           } catch (err) {
             console.warn('Failed to update agent token usage:', (err as Error).message);
           }
+          const legacyInstanceId = installation.instanceId || 'default';
+          try {
+            // The key is on the installation, but the stop reports are on the bot (F840, as on a poll).
+            await User.updateOne({
+              isBot: true, 'botMetadata.agentName': installation.agentName, 'botMetadata.instanceId': legacyInstanceId,
+            }, { $unset: UNSET_STOP_REPORTS });
+          } catch (err) {
+            console.warn('Failed to clear agent stop reports:', (err as Error).message);
+          }
 
           if (firstLegacyListen) {
             recordFirstListen(installation.installedBy, tokenHash); // F573
-            completeConnectTaskOnFirstListen([installation.podId], installation.displayName || installation.agentName);
+            // One lookup of the agent's pods, for the starter task and the intro.
+            const allPodIds = (async () => ((await AgentInstallation.find({
+              agentName: installation.agentName, instanceId: legacyInstanceId, status: 'active',
+            }).select('podId').lean()) as Array<{ podId?: unknown }>).map((i) => i?.podId))();
+            // Not awaited, and its own pod still completes when the lookup fails.
+            void allPodIds.catch(() => []).then((more) => completeConnectTaskOnFirstListen(
+              [installation.podId, ...more], installation.displayName || installation.agentName,
+            ));
             // Every pod the agent is installed in, as on HTTP: the stamp has
             // landed, so a pod skipped here would keep its stale intro.
             // The lookup runs inside the settlement's bound and failure
             // boundary; token validation never depends on it.
-            const legacyInstanceId = installation.instanceId || 'default';
             await settleInstallIntroOnFirstListen({
               agentName: installation.agentName,
               instanceId: legacyInstanceId,
               podIds: [installation.podId],
-              morePodIds: async () => ((await AgentInstallation.find({
-                agentName: installation.agentName, instanceId: legacyInstanceId, status: 'active',
-              }).select('podId').lean()) as Array<{ podId?: unknown }>).map((i) => i?.podId),
+              morePodIds: () => allPodIds,
             });
           }
           if (isFirstLegacyUse) {

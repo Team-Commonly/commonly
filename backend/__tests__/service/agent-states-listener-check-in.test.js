@@ -102,6 +102,8 @@ describe('GET /api/pods/:podId/agent-states reads listener check-ins', () => {
       state: 'never-connected', listenReason: { reason: 'harness-signed-out', harness: 'claude' },
     });
 
+    // The other report the same check-in clears.
+    await User.updateOne({ _id: seat._id }, { $set: { 'botMetadata.harnessMissing': { harness: 'claude', at: new Date() } } });
     recordListenerCheckIn(seat._id, 'h-signed-out');
     await landed(User, { username: 'signed-out', 'agentRuntimeTokens.lastListenedAt': { $ne: null } });
     expect((await states())['signed-out']).not.toHaveProperty('listenReason');
