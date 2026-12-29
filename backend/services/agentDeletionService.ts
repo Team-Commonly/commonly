@@ -16,8 +16,8 @@
  * person who installed it in a pod (the rule a handover uses). A pod someone
  * pulled it into by mentioning it doesn't make them an installer. An agent
  * somebody else did install in a pod is refused, because it is theirs too. So
- * is a built-in or published one with no owner on record: everyone who
- * installs it shares its identity and memory.
+ * is one with no owner on record that is built in or somebody else's listing:
+ * everyone who installs it shares its identity and memory.
  *
  * The order, and why. The agent is held against a handover first
  * (withAgentHeld), so an Accept can't land halfway. Its installs end before
@@ -106,21 +106,24 @@ const installersIn = (bot: Bot, rows: Row[]): string[] => unique(
 );
 
 /**
- * The owner on its record, else the one person who installed it. Once it is in
- * no pod, the installs it kept say who that was. With no owner on record, a
- * built-in or published agent is nobody's, even where only one person has it
- * installed: others had it before or will after, under the same identity. A
- * self-serve agent's registry entry is `ephemeral`; anything else is shared,
- * and so is one with no entry left, since a publisher can delete a listing.
+ * The owner on its record, else the one person who ever installed it, if its
+ * registry entry is theirs too. Connecting an agent makes that entry in the
+ * person's name, on the web and with `commonly agent attach`, which lists it
+ * and records no owner. Anything else is shared under one identity: a built-in
+ * agent, somebody else's listing, or one with no entry left, since a publisher
+ * can delete a listing. The installs it kept count, uninstalled ones included:
+ * somebody who took it out again used the same memory.
  */
 const ownerOf = async ({ name, instance, bot }: Agent, rows: Row[]): Promise<string | null> => {
   if (bot.botMetadata?.ownerUserId) return String(bot.botMetadata.ownerUserId);
-  const now = standing(rows).filter((row) => !isDmRow(row));
-  const installers = installersIn(bot, now.length ? now : rows);
+  const installers = installersIn(bot, rows);
   if (installers.length !== 1) return null;
   const entries = await AgentRegistry.find({ agentName: { $in: AgentIdentityService.identityNames(name) } })
-    .select('ephemeral').lean() as Array<{ ephemeral?: boolean }>;
-  if (!entries.length || entries.some((entry) => entry.ephemeral !== true)) return null;
+    .select('registry publisher.userId').lean() as Array<{ registry?: string; publisher?: { userId?: unknown } }>;
+  const theirs = entries.filter((entry) => (
+    entry.registry !== 'commonly-official' && sameId(entry.publisher?.userId, installers[0])
+  ));
+  if (!entries.length || theirs.length !== entries.length) return null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { reservedAgentNameRefusal } = require('./agentNameReservation');
   if (instance === 'default' && await reservedAgentNameRefusal(name)) return null;
@@ -307,12 +310,13 @@ export const deleteAgent = async (input: {
   await endOffer(agent, input.actorId);
 
   const ended: Row[] = await ownership.withAgentHeld(agent, async (hold: { ours: unknown }) => {
-    const installs = await endInstalls(agent, ownerId);
-    // With no owner on record, this puts the person it belonged to there: a
-    // retry finds them, and nobody else can take the name and what it keeps.
+    // With no owner on record, this puts the person it belongs to there first:
+    // a retry finds them, whoever else has installed it by then, and nobody
+    // else can take the name and what it keeps.
     if (!agent.bot.botMetadata?.ownerUserId) {
       await User.updateOne(hold.ours, { $set: { 'botMetadata.ownerUserId': ownerId } });
     }
+    const installs = await endInstalls(agent, ownerId);
     await ownership.endHeldAgentAccess(hold, () => nothingInstalls(agent));
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./agentProviderKey').removeProviderKey({ agentUserId: agent.bot._id, ownerUserId: ownerId });

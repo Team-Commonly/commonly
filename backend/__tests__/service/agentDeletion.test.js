@@ -122,11 +122,12 @@ describe('an owner deletes their agent (F818)', () => {
     agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: installer._id,
     version: '1.0.0', status, config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' }, ...config },
   });
-  /** The unlisted entry an agent somebody connects themselves gets. */
-  const register = (owner) => AgentRegistry.create({
-    agentName: 'scout', displayName: 'Scout', description: 'Ana\'s agent', registry: 'private', ephemeral: true,
+  /** The unlisted entry an agent somebody connects on the web gets. */
+  const register = (owner, { name = 'scout', ...extra } = {}) => AgentRegistry.create({
+    agentName: name, displayName: 'Scout', description: 'Ana\'s agent', registry: 'private', ephemeral: true,
     publisher: { userId: owner._id }, latestVersion: '1.0.0',
-    manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+    manifest: { name, version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+    ...extra,
   });
   const waiting = (seat, pod, type = 'chat.mention') => AgentEvent.create({
     agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, type, payload: { content: 'hi' },
@@ -225,8 +226,43 @@ describe('an owner deletes their agent (F818)', () => {
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
+    // `commonly agent attach` publishes the entry itself, and records no owner.
+    test('an agent attached with the CLI is the person\'s who attached it', async () => {
+      const ana = await person('ana');
+      const seat = await agent(ana, { recorded: false });
+      const pod = await teamPod(ana, [ana, seat.bot]);
+      const published = await request(app).post('/api/registry/publish').set(as(ana)).send({
+        manifest: { name: 'scout', version: '1.0.0', description: 'A local claude agent.', runtimeType: 'claude' },
+        displayName: 'Scout',
+      });
+      expect(published.status === 200 ? 200 : published.body).toBe(200);
+      expect((await AgentRegistry.findOne({ agentName: 'scout' }).lean()).ephemeral).not.toBe(true);
+      await install(seat, pod, ana);
+      expect((await look(ana, seat)).status).toBe(200);
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await statusesOf(seat)).toEqual(['uninstalled']);
+    });
+
+    test('with no owner on record, somebody who has taken it out again still counts', async () => {
+      const { ana, ben, seat } = await scene({ recorded: false });
+      await register(ana);
+      await install(seat, await teamPod(ben, [ben]), ben, { status: 'uninstalled' });
+      expect((await look(ana, seat)).status).toBe(403);
+      expect((await remove(ana, seat, { clearMemory: true })).status).toBe(403);
+      expect(await memoryOf(seat)).toBeTruthy();
+      expect(await liveKeys(seat)).toBe(1);
+    });
+
+    test('an official agent with no owner on record is refused, even to the person its entry names', async () => {
+      const { ana, seat } = await scene({ recorded: false });
+      await register(ana, { registry: 'commonly-official', ephemeral: false });
+      expect((await remove(ana, seat)).status).toBe(403);
+      expect(await liveKeys(seat)).toBe(1);
+    });
+
     test('a built-in agent with no owner on record is nobody\'s to delete, even with one installer', async () => {
       const { ana, seat } = await scene({ recorded: false, name: 'claude-code' });
+      await register(ana, { name: 'claude-code' });
       expect((await remove(ana, seat)).status).toBe(403);
       expect(await statusesOf(seat)).toContain('active');
       expect(await liveKeys(seat)).toBe(1);
@@ -234,14 +270,9 @@ describe('an owner deletes their agent (F818)', () => {
 
     // Everyone who installs a published agent shares its identity and memory.
     test.each([['default'], ['mine']])('a published agent with no owner on record is nobody\'s to delete (%s)', async (instanceId) => {
-      const { ana, ben, seat, podA } = await scene({ recorded: false, instanceId });
-      await AgentRegistry.create({
-        agentName: 'scout', displayName: 'Scout', description: 'for everyone', registry: 'commonly-community',
-        publisher: { userId: (await person('pat'))._id }, latestVersion: '1.0.0',
-        manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
-      });
-      // Ben used it and took it out again, so Ana is the only one it stands for.
-      await install(seat, await teamPod(ben, [ben]), ben, { status: 'uninstalled' });
+      const { ana, seat, podA } = await scene({ recorded: false, instanceId });
+      // Pat publishes it, and Ana is the only one who has installed it so far.
+      await register(await person('pat'), { registry: 'commonly-community', ephemeral: false });
       expect((await look(ana, seat)).status).toBe(403);
       const res = await remove(ana, seat, { clearMemory: true });
       expect(res.status).toBe(403);
@@ -538,6 +569,22 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await liveKeys(seat)).toBe(1);
       expect(await isMember(bens, seat)).toBe(true);
       expect((await look(ana, seat)).body.blocked).toBe('another_installer');
+    });
+
+    test('with no owner on record, its person can still try again after somebody else installs it', async () => {
+      const { ana, ben, seat } = await scene({ recorded: false });
+      await register(ana);
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      const real = transferRepo.nextGeneration;
+      jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        await install(seat, bens, ben);
+        return real();
+      });
+      expect((await remove(ana, seat)).body.error).toBe('agent_changed');
+      expect((await remove(ana, seat)).body.error).toBe('another_installer');
+      await AgentInstallation.updateOne({ podId: bens._id }, { $set: { status: 'uninstalled' } });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await liveKeys(seat)).toBe(0);
     });
 
     test('an agent installed again before its memory was cleared keeps it', async () => {

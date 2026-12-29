@@ -29,13 +29,16 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 ## Who can
 
 - The person on its record (`botMetadata.ownerUserId`).
-- With nobody on record, the one person who installed it in a pod. Someone who
-  only mentioned it into a pod isn't an installer. A built-in or published
-  agent with nobody on record can't be deleted this way at all, nor can one
-  whose listing its publisher has deleted. People who install a published agent
-  share its identity and its memory, so removing it from your pods is yours to
-  do and ending it for everyone isn't. A person's own signup guide or hired
-  persona isn't shared, but its record names no owner yet, so it is refused too.
+- With nobody on record, the one person who ever installed it in a pod, if they
+  also published its registry entry. That covers an agent attached with the CLI,
+  which publishes the entry and records no owner. Someone who only mentioned it
+  into a pod isn't an installer.
+- Otherwise an agent with nobody on record is refused: a built-in one, somebody
+  else's listing, one whose listing was deleted, and one a second person has
+  ever installed. Those people share its identity and its memory, so removing it
+  from your pods is yours to do and ending it for everyone isn't. A person's own
+  signup guide or hired persona isn't shared, but its record names no owner yet,
+  so it is refused too.
 - Not an instance admin who doesn't own it, and not an agent's own token.
 - If somebody else also installed it in a pod, the delete is refused
   (`another_installer`) until they remove it.
@@ -56,7 +59,8 @@ Only `clearMemory: true` clears the memory.
 
 1. The agent is held against a handover (`withAgentHeld`, shared with
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
-2. Its installs end. Each is written only as it was read, so one that somebody
+2. With nobody on record, the person deleting it is recorded as its owner, so
+   trying again finds them. Then its installs end. Each is written only as it was read, so one that somebody
    installs again meanwhile is read again and not overwritten.
 3. Its keys end, only while no install of it stands. If somebody installed it
    in between, that agent keeps its key and the owner gets a 409
@@ -84,9 +88,6 @@ again finishes the rest.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.
-- With nobody on record, an installer who turns up while a delete is running
-  leaves no one person to name as the owner. The delete stops, and trying again
-  answers 403 rather than `another_installer`.
 - A hosted agent on the older external worker loses its key, so it can't act,
   but the worker isn't told to stop and keeps its transcript. No live install
   runs there ([agent health](../design/agent-health.md)).
