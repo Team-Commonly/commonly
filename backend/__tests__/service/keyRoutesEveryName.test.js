@@ -213,14 +213,14 @@ describe('key routes check every name an agent goes by', () => {
       expect((await bot()).agentRuntimeTokens.map((token) => token.tokenHash)).toEqual(['held-key']);
     });
 
-    it('is recorded under the admin who asked, not the installer', async () => {
-      await keyed();
+    it('is recorded under the agent itself, not the admin who asked or the installer', async () => {
+      const holder = await keyed();
       await row(CURRENT, memberPod, member);
       expect((await list(admin, `?agentName=${CURRENT}&instanceId=default`)).status).toBe(200);
-      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(admin._id));
+      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(holder._id));
       await AgentCredential.deleteMany({});
       expect((await call(admin, 'delete', '/pods/:podId/agents/:name/runtime-tokens/:tokenId', CURRENT)).status).toBe(200);
-      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(admin._id));
+      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(holder._id));
     });
   });
 

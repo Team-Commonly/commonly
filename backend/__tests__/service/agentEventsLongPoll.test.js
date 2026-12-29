@@ -439,6 +439,7 @@ describe('F662: the DM team-pod check runs on real Mongo', () => {
     ];
     await stampAccountUse(events, {
       agentUser: bot.toObject(),
+      credential: { ownerUserId: owner._id },
       installations: [{ config: { runtime: { runtimeType: 'webhook', host: 'byo' } } }],
     });
     expect(events[0].payload.accountUse.requesterSharesTeamPod).toBe(true);

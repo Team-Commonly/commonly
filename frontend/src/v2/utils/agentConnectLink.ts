@@ -18,3 +18,20 @@ export const agentConnectLink = (agent?: {
     ? `/v2/agents/byo?pod=${encodeURIComponent(agent.connectPodId)}&name=${encodeURIComponent(agent.agentName)}&instanceId=${encodeURIComponent(agent.instanceId || 'default')}&reconnect=1`
     : ''
 );
+
+/**
+ * Where the owner of an agent makes it a new key: its connect page, or its
+ * settings when no pod of theirs would open that page. Empty for anyone else.
+ */
+export const newKeyLinkFor = (
+  payload?: { agentKey?: unknown; connectPodId?: unknown } | null, ownedAgentKeys?: Set<string>,
+): string => {
+  if (typeof payload?.agentKey !== 'string') return '';
+  const key = normalizeAgentKey(payload.agentKey);
+  if (!ownedAgentKeys?.has(key)) return '';
+  const agentName = key.slice(0, key.indexOf(':'));
+  const instanceId = key.slice(key.indexOf(':') + 1);
+  return typeof payload.connectPodId === 'string' && payload.connectPodId
+    ? agentConnectLink({ agentName, instanceId, connectPodId: payload.connectPodId })
+    : `/v2/agents/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`;
+};

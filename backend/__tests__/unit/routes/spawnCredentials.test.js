@@ -27,13 +27,7 @@ jest.mock('../../../models/AgentCredential', () => ({
   updateMany: jest.fn(),
 }));
 
-jest.mock('../../../models/AgentRegistry', () => ({
-  AgentInstallation: { findOne: jest.fn() },
-  AgentRegistry: {},
-}));
-
 const AgentCredential = require('../../../models/AgentCredential');
-const { AgentInstallation } = require('../../../models/AgentRegistry');
 const spawnCredentialRoutes = require('../../../routes/spawnCredentials');
 const { clampSpawnTtlSeconds } = require('../../../services/spawnCredentialService');
 
@@ -188,18 +182,16 @@ describe('POST /api/agents/runtime/spawn-credentials', () => {
     expect(AgentCredential.create).not.toHaveBeenCalled();
   });
 
-  test('a seat that already has a row is not re-derived from an installation', async () => {
+  test('a seat that already has a row gets no second one', async () => {
     await request(app).post('/api/agents/runtime/spawn-credentials').send({ spawnId: 'spawn-12' });
 
-    expect(AgentInstallation.findOne).not.toHaveBeenCalled();
+    expect(AgentCredential.updateOne).not.toHaveBeenCalled();
   });
 
-  test('a legacy seat token with no row is backfilled, using the installation as the owner', async () => {
-    const installer = new Types.ObjectId();
+  test('a legacy seat token with no row is backfilled under the agent itself', async () => {
     mockAuthState = { agentUser: { _id: AGENT_USER_ID }, agentCredential: null, agentTokenHash: 'legacy-hash' };
-    AgentInstallation.findOne.mockReturnValue(chain({ installedBy: installer }));
     // First lookup: nothing there yet. Second: the row the upsert created.
-    const backfilled = seatRow({ ownerUserId: installer });
+    const backfilled = seatRow({ ownerUserId: AGENT_USER_ID });
     AgentCredential.findOne
       .mockImplementationOnce(() => chain(null))
       .mockImplementationOnce(() => chain(backfilled));
@@ -209,7 +201,7 @@ describe('POST /api/agents/runtime/spawn-credentials', () => {
     expect(res.status).toBe(201);
     const insert = AgentCredential.updateOne.mock.calls[0];
     expect(insert[0]).toEqual({ tokenHash: 'legacy-hash' });
-    expect(insert[1].$setOnInsert.ownerUserId).toBe(installer);
+    expect(insert[1].$setOnInsert.ownerUserId).toBe(AGENT_USER_ID);
     expect(insert[2]).toEqual({ upsert: true });
   });
 });
@@ -361,7 +353,6 @@ describe('the boot sweep', () => {
 
   test('a legacy seat on its first boot is a clean zero, not a 500', async () => {
     mockAuthState = { agentUser: { _id: AGENT_USER_ID }, agentCredential: null, agentTokenHash: 'legacy-hash' };
-    AgentInstallation.findOne.mockReturnValue(chain({ installedBy: AGENT_USER_ID }));
     AgentCredential.findOne
       .mockImplementationOnce(() => chain(null))
       .mockImplementationOnce(() => chain(seatRow()));

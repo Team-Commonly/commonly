@@ -301,3 +301,44 @@ describe("the not-connected notice under the owner's own mention", () => {
     expect(line.querySelector('a')).toBeNull();
   });
 });
+
+// The agent's row in agent-states says whose it is; the notice only names the agent.
+describe('the new-key notice, in the pod and in a thread', () => {
+  const at = (id, extra = {}) => ({
+    id, pod_id: 'p1', user_id: 'bot-1', content: 'stored server text', message_type: 'system',
+    created_at: '2026-12-29T15:01:00.000Z',
+    payload: { kind: 'system-action', action: 'agent-needs-new-key', actorName: 'Sam Agent', agentKey: 'sam-agent:default', connectPodId: 'p1' },
+    user: { username: 'sam-agent', isBot: true },
+    ...extra,
+  });
+  const messages = [
+    {
+      id: '40', pod_id: 'p1', user_id: 'u1', content: 'Can you look at this?', message_type: 'text',
+      created_at: '2026-12-29T15:00:00.000Z', user: { username: 'solo-user', isBot: false },
+    },
+    at('41', { thread_root_id: '40' }),
+    at('42'),
+  ];
+  const show = (isOwner) => {
+    mockStates([{ agentName: 'sam-agent', instanceId: 'default', displayName: 'Sam Agent', state: 'never-connected', lastUsedAt: null, isOwner }]);
+    renderChat(makeDetail({ messages }));
+  };
+  const openThread = () => fireEvent.click(screen.getByRole('button', { name: /^Expand thread/ }));
+
+  test('links its owner to where they make one', async () => {
+    show(true);
+    await screen.findByRole('link', { name: 'Make a new key' });
+    openThread();
+    await waitFor(() => expect(screen.getAllByRole('link', { name: 'Make a new key' })).toHaveLength(2));
+    screen.getAllByRole('link', { name: 'Make a new key' }).forEach((link) => (
+      expect(link).toHaveAttribute('href', '/v2/agents/byo?pod=p1&name=sam-agent&instanceId=default&reconnect=1')));
+  });
+
+  test('gives anyone else the words and no link', async () => {
+    show(false);
+    await screen.findByTestId('pod-agent-liveness');
+    openThread();
+    await waitFor(() => expect(screen.getAllByText(/Sam Agent needs a new key/)).toHaveLength(2));
+    expect(screen.queryByRole('link', { name: 'Make a new key' })).not.toBeInTheDocument();
+  });
+});

@@ -247,7 +247,7 @@ describe('an agent-room row and who owns the agent', () => {
   });
 
   describe('the rows beside a room', () => {
-    it('a legacy key is recorded under the owner when a guest\'s DM row is read first', async () => {
+    it('a legacy key is recorded under the agent itself, whoever asked', async () => {
       const room = await seedRoom(guest);
       const later = await pod('Later', [owner._id]);
       await seedRow(guest._id, room._id);
@@ -259,7 +259,7 @@ describe('an agent-room row and who owns the agent', () => {
         .query({ agentName: NAME, instanceId: 'default' });
       expect(res.status).toBe(200);
       const credential = await AgentCredential.findOne({ tokenHash: 'legacy-hash' }).lean();
-      expect(String(credential.ownerUserId)).toBe(String(owner._id));
+      expect(String(credential.ownerUserId)).toBe(String(credential.agentUserId));
     });
 
     it('a hosted room row, which names the owner, changes nothing', async () => {
@@ -1092,7 +1092,7 @@ describe('an agent-room row and who owns the agent', () => {
     const legacyKey = { runtimeTokens: [{ tokenHash: 'admin-hash', label: 'old', createdAt: new Date() }] };
     const recordedOwner = async () => {
       const credential = await AgentCredential.findOne({ tokenHash: 'admin-hash' }).lean();
-      return String(credential.ownerUserId);
+      return String(credential.ownerUserId) === String(credential.agentUserId) ? 'the agent' : String(credential.ownerUserId);
     };
 
     beforeEach(async () => {
@@ -1102,60 +1102,21 @@ describe('an agent-room row and who owns the agent', () => {
       });
     });
 
-    it('go to the pod row\'s installer when a guest\'s DM row is read first', async () => {
-      await seedRow(guest._id, (await seedRoom(guest))._id);
-      await seedRow(owner._id, (await pod('Later', [owner._id]))._id, legacyKey);
-      expect((await listAsAdmin()).status).toBe(200);
-      expect(await recordedOwner()).toBe(String(owner._id));
+    it.each([
+      ['a pod row and a guest\'s DM', async () => {
+        await seedRow(guest._id, (await seedRoom(guest))._id);
+        await seedRow(owner._id, (await pod('Later', [owner._id]))._id, legacyKey);
+      }],
+      ['only a DM row', async () => seedRow(guest._id, (await seedRoom(guest))._id, legacyKey)],
+      ['a pod row with no recorded installer', () => seedRow(undefined, home._id, legacyKey)],
+    ])('go on record under the agent itself, with %s', async (_label, seed) => {
+      await seed();
+      const res = await listAsAdmin();
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(1);
+      expect(await recordedOwner()).toBe('the agent');
       const guestRows = await request(app).get('/api/credentials').set('Authorization', bearer(guest));
       expect(guestRows.body).toEqual([]);
-    });
-
-    it('go to the pod row\'s installer when an agent-dm row is read first', async () => {
-      const dm = await Pod.create({ name: 'DM', type: 'agent-dm', createdBy: guest._id, members: [guest._id] });
-      await seedRow(guest._id, dm._id);
-      await seedRow(owner._id, (await pod('Later', [owner._id]))._id, legacyKey);
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(owner._id));
-    });
-
-    it('go to a paused pod row\'s installer', async () => {
-      await seedRow(guest._id, (await seedRoom(guest))._id);
-      await seedRow(owner._id, (await pod('Later', [owner._id]))._id, { status: 'paused', ...legacyKey });
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(owner._id));
-    });
-
-    it('go to the admin when only DM rows are left', async () => {
-      await seedRow(guest._id, (await seedRoom(guest))._id, legacyKey);
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(admin._id));
-    });
-
-    it('go to the admin when the pod row has no recorded installer', async () => {
-      await seedRow(undefined, home._id, legacyKey);
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(admin._id));
-    });
-
-    it('pass over a pod row with no recorded installer for one that has one', async () => {
-      await seedRow(undefined, (await pod('Old', [third._id]))._id);
-      await seedRow(owner._id, (await pod('Later', [owner._id]))._id, legacyKey);
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(owner._id));
-    });
-
-    it('go to the admin when the only pod row is uninstalled', async () => {
-      await seedRow(guest._id, (await pod('Gone', [guest._id]))._id, { status: 'uninstalled', ...legacyKey });
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(admin._id));
-    });
-
-    it('skip an uninstalled pod row', async () => {
-      await seedRow(guest._id, (await pod('Gone', [guest._id]))._id, { status: 'uninstalled' });
-      await seedRow(owner._id, (await pod('Later', [owner._id]))._id, legacyKey);
-      await listAsAdmin();
-      expect(await recordedOwner()).toBe(String(owner._id));
     });
   });
 });

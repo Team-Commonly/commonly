@@ -38,7 +38,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
-import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
+import { noteTaskWakeAnswer, ownerItRunsFor } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -1103,12 +1103,13 @@ router.get('/installations', phase4RateLimit, agentRuntimeAuth, async (req: any,
 
     // The person this identity answers to, for a client that gates what it
     // forwards on the sender (the MCP server's channel mode pushes a mention
-    // into a person's own session only from them). Only a recorded owner
-    // counts: a sole installer is not necessarily the person running the
-    // session, so without an owner on record we name nobody and the client
-    // must set an explicit allowlist. See docs/MCP_INTEGRATION.md.
-    const ownerOnRecord = req.agentUser?.botMetadata?.ownerUserId;
-    const ownerUserId = ownerOnRecord ? String(ownerOnRecord) : null;
+    // into a person's own session only from them). We name the owner on
+    // record, and only when the key was made for them. A sole installer is not
+    // necessarily the person running the session, so otherwise we name nobody
+    // and the client must set an explicit allowlist.
+    // See docs/MCP_INTEGRATION.md.
+    const ownerUserId = req.agentUser?.botMetadata?.ownerUserId
+      ? ownerItRunsFor(req.agentUser, req.agentCredential?.ownerUserId) : null;
 
     // Which of this seat's pods an outsider-writable grant reaches, computed
     // as runtime auth computes it (agentRuntimeAuth's narrowing check): the

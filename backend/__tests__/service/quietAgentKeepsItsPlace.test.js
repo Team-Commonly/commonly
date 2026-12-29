@@ -962,31 +962,11 @@ describe('a quiet agent keeps its key and its place', () => {
       .set('Authorization', as(stranger)).send({ label: 'theirs' });
 
     expect(asked.body).toMatchObject({ existing: true });
-    expect(await AgentCredential.exists({ tokenHash: hash('cm_agent_older') })).toBeNull();
+    expect(await AgentCredential.findOne({ tokenHash: hash('cm_agent_older') }).lean())
+      .toMatchObject({ ownerUserId: agentUser._id });
     await request(app).delete(`/api/registry/agents/${AGENT}/pods/${theirs._id}`)
       .query({ instanceId: 'default' }).set('Authorization', as(stranger));
     expect((await rowNow(quiet)).status).toBe('stale');
-  });
-
-  test.each([
-    ['a guest\'s quiet DM does not keep her older key off the record', () => {}, { existing: true }, true],
-    ['the quiet DM of the owner on record does, and she gets no key', () => User.updateOne(
-      { _id: agentUser._id }, { $set: { 'botMetadata.ownerUserId': stranger } },
-    ), { code: 'another_installer' }, false],
-    ['the quiet DM of whoever published the name does too', () => (
-      published({ userId: stranger, name: 'stranger' })
-    ), { existing: true }, false],
-  ])('%s', async (_name, arrange, answer, recorded) => {
-    const row = await joinPod();
-    await recordKey('cm_agent_older');
-    await guestDm('stale');
-    await arrange();
-
-    const asked = await request(app).post(`/api/registry/pods/${row.podId}/agents/${AGENT}/runtime-tokens`)
-      .set('Authorization', as(maya)).send({ label: 'hers' });
-
-    expect(asked.body).toMatchObject(answer);
-    expect(Boolean(await AgentCredential.exists({ tokenHash: hash('cm_agent_older') }))).toBe(recorded);
   });
 
   // One rule for whose key it is: an admin who couldn't get this agent's key

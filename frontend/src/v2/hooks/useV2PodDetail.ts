@@ -118,6 +118,8 @@ export interface V2Message {
     mcpOnly?: boolean;
     /** On agent-not-connected: placed on a computer, which starts it, so nobody has to connect it. */
     placed?: boolean;
+    /** On agent-needs-new-key: the pod its connect page opens on. */
+    connectPodId?: string;
     /** On an install intro the agent's first listen rewrote: 'listening' (F576). */
     introState?: string;
     /** On a run-request-declined or -ended line: who asked, and the agent's label (F449). */

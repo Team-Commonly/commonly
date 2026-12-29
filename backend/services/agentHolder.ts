@@ -6,11 +6,12 @@
  * The install that makes such an agent writes its installer on the account
  * (`botMetadata.ownerUserId`), because install rows go away with their pod. An
  * account from before that is read off its rows, then off the installer ledger,
- * which outlives them. Never off whether a key exists: a key can be made a
- * moment after this asks. A row a mention wrote, a DM's row, or one the agent
- * wrote for itself holds nothing. Not covered: the platform's own agents and
- * first-party apps, which everyone shares by design, and several people's
- * installs that all run in this process, which take no key.
+ * which outlives them. A key never makes someone its holder, but while one a
+ * person made still works, nobody else goes on record (othersKeyWorks). A row a
+ * mention wrote, a DM's row, or one the agent wrote for itself holds nothing.
+ * Not covered: the platform's own agents and first-party apps, which everyone
+ * shares by design, and several people's installs that all run in this process,
+ * which take no key.
  *
  * A built-in name a person runs (agentNames, isPersonRunBuiltIn) is covered, and
  * goes one step further: once two people have had a copy, whoever is left is not
@@ -31,15 +32,17 @@ import { goneInstallers } from './runtimeIdentityOwnership';
 
 type Row = {
   podId?: unknown; installedBy?: unknown; status?: string; instanceId?: unknown;
+  runtimeTokens?: unknown[];
   config?: { autoJoinSource?: unknown; autonomy?: { autoJoinSource?: unknown } } | null;
 };
 type Account = {
   _id: Types.ObjectId; agentRuntimeTokens?: unknown[]; isBot?: boolean; email?: string | null; botType?: string | null;
   botMetadata?: { ownerUserId?: unknown; instanceId?: unknown; agentName?: string | null } | null;
 };
+type HeldKey = { tokenHash?: string; expiresAt?: Date | null };
 type Entry = { _id?: unknown; publisher?: { userId?: unknown } | null };
 
-const ROW_FIELDS = 'podId installedBy status instanceId config';
+const ROW_FIELDS = 'podId installedBy status instanceId config runtimeTokens';
 
 /** The rows that name a holder: not a mention's, not a DM's, and not one the agent wrote (`accountIds`). */
 const holdingRows = async (rows: Row[], accountIds: Set<string>): Promise<Row[]> => {
@@ -95,6 +98,36 @@ const everHadKey = async (account: Account): Promise<boolean> => Boolean(account
   || Boolean(await AgentCredential.exists({ agentUserId: account._id }));
 
 /**
+ * Whether a key that may be someone else's still works. The ledger of keys says
+ * who made one. An older key has no maker on record, or names the agent itself:
+ * it counts unless the installer ledger saw the agent's whole life and names
+ * nobody but this person.
+ */
+const othersKeyWorks = async (
+  userId: unknown, agentName: string, instanceId: string, account: Account, rows: Row[],
+): Promise<boolean> => {
+  const held = [...(account.agentRuntimeTokens || []), ...rows.flatMap((row) => row.runtimeTokens || [])] as HeldKey[];
+  const hashes = held.map((key) => key.tokenHash).filter((hash): hash is string => Boolean(hash));
+  // A spawn's short-lived key ends with the key it came from, which is counted itself.
+  const records = await AgentCredential.find({
+    kind: 'runtime', scopes: { $ne: 'spawn' }, $or: [{ agentUserId: account._id }, { tokenHash: { $in: hashes } }],
+  }).select('tokenHash ownerUserId status expiresAt').lean();
+  const expired = (key: { expiresAt?: Date | null }) => Boolean(key.expiresAt && new Date(key.expiresAt) < new Date());
+  // A key recorded from the agent's own copy doesn't carry the end date that copy has.
+  const ranOut = new Set(held.filter(expired).map((key) => key.tokenHash));
+  const working = records.filter((record) => record.status === 'active' && !expired(record) && !ranOut.has(record.tokenHash));
+  const makers = working.map((record) => String(record.ownerUserId)).filter((id) => id !== String(account._id));
+  if (makers.some((id) => id !== String(userId))) return true;
+  const recorded = new Set(records.map((record) => record.tokenHash));
+  const unknown = working.length > makers.length
+    || held.some((key) => key.tokenHash && !recorded.has(key.tokenHash) && !expired(key));
+  if (!unknown) return false;
+  const ledger = await installersOf(identityNames(agentName), instanceId);
+  if (!ledger?.since || account._id.getTimestamp() < ledger.since) return true;
+  return ledger.installers.some((id) => id !== String(userId) && id !== String(account._id));
+};
+
+/**
  * Whether a built-in name a person runs may have had someone other than this
  * person. Always no for any other agent. The owner on record is asked first:
  * they made it, or were handed it. With nobody on record, everybody else the
@@ -133,7 +166,7 @@ export const ownerOnAccount = async (agentName: string, instanceId: string): Pro
  * Someone who has it installed already is not refused, unless they are moving an
  * agent several people share in this process onto a runtime of their own.
  */
-export const agentHolding = async (input: {
+const holdingByRecord = async (input: {
   agentName: string; instanceId: string; userId: unknown; entry: Entry; runsInProcess: boolean; sharedByDesign: boolean;
 }): Promise<AgentHolding> => {
   const {
@@ -185,6 +218,19 @@ export const agentHolding = async (input: {
   // A ledger that saw only part of its life doesn't settle it: that takes a row
   // of their own, or being its publisher.
   return ledgerSawItAll || mine.length || isCaller(entry.publisher?.userId) ? UNCLAIMED : HELD;
+};
+
+/**
+ * Whose agent it is, as above. It isn't free while a key someone else made still
+ * works, whatever the rows say: whoever has it installed keeps it and nobody goes
+ * on record, and a new person is refused. An agent shared in this process has none.
+ */
+export const agentHolding = async (input: Parameters<typeof holdingByRecord>[0]): Promise<AgentHolding> => {
+  const holding = await holdingByRecord(input);
+  if (!holding.unclaimed || (input.runsInProcess && input.sharedByDesign)) return holding;
+  const { account, all, rows } = await readIdentity(input.agentName, input.instanceId);
+  if (!account || !await othersKeyWorks(input.userId, input.agentName, input.instanceId, account, all)) return holding;
+  return rows.some((row) => String(row.installedBy) === String(input.userId)) ? OPEN : HELD;
 };
 
 /**

@@ -64,15 +64,25 @@ export const OWNER_TASK_WAKE_NOTE = [
 const idOf = (value: unknown): string => String(value ?? '');
 
 /**
+ * Whose requests an agent takes: the person its key was made for, who is also
+ * its owner on record when anyone is. Null when the two differ or the key names
+ * nobody. A key on record under the agent itself has no known maker.
+ */
+export function ownerItRunsFor(agentUser: Row | null | undefined, keyOwner: unknown): string | null {
+  const madeFor = idOf(keyOwner);
+  const onRecord = idOf(agentUser?.botMetadata?.ownerUserId);
+  if (!madeFor || madeFor === idOf(agentUser?._id)) return null;
+  return onRecord && onRecord !== madeFor ? null : madeFor;
+}
+
+/**
  * The seat as its owner's: the person its key was made for, who is also the one
  * on record for the agent when anyone is. Null otherwise. The key says whose
  * machine and account answer, and an agent on record for one person can still
  * run on a key made for another. So a key with no owner proves nothing.
  */
 export function ownedSeatOf(agentUser: Row | null | undefined, keyOwner: unknown): OwnedSeat | null {
-  const ownerUserId = idOf(keyOwner);
-  const onRecord = idOf(agentUser?.botMetadata?.ownerUserId);
-  if (onRecord && onRecord !== ownerUserId) return null;
+  const ownerUserId = ownerItRunsFor(agentUser, keyOwner);
   const agentUserId = idOf(agentUser?._id);
   const boardName = agentUser ? boardNameOf(resolveTokenAgentIdentity(agentUser)) : '';
   return ownerUserId && agentUserId && boardName ? { ownerUserId, agentUserId, boardName } : null;

@@ -11,6 +11,7 @@ const ROOM_NOTICE_ACTIONS: ReadonlySet<unknown> = new Set([
   'agent-offline',
   'agent-unsandboxed-pod',
   'agent-not-connected',
+  'agent-needs-new-key',
   'mention-unanswered',
 ]);
 
