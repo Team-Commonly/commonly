@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { createHash } from 'crypto';
+import { logAdminTokenIssue } from '../../services/auditService';
 import { isPlatformAgent } from '../../services/agentNames';
 import { effectiveApiTokenScopes } from '../../services/apiTokenService';
 
@@ -77,12 +78,21 @@ const agentTokensRouter = express.Router();
  * every pod where that identity is installed, so these routes apply the same
  * sole-installer rule as the daemon routes. Admins are exempt, because
  * operators renew shared fleet seats, except in a personal pod they are not a
- * member of (adminMayActOnPod).
+ * member of (adminMayActOnPod). A key an admin makes for an agent they don't
+ * own is logged, since it works in every pod the agent is in.
  */
 const credentialRefusal = async (
-  pod: unknown, userId: unknown, agentName: string, instanceId: string,
+  pod: unknown, userId: unknown, agentName: string, instanceId: string, { issuing = false } = {},
 ) => {
-  if (await adminMayActOnPod(pod, userId)) return null;
+  if (await adminMayActOnPod(pod, userId)) {
+    if (issuing) {
+      const name = String(agentName).toLowerCase();
+      const owned = await ownsRuntimeIdentity(userId, name, instanceId)
+        .then((check: { owned?: boolean }) => check?.owned === true, () => false);
+      if (!owned) await logAdminTokenIssue(userId, name, instanceId);
+    }
+    return null;
+  }
   const check = await ownsRuntimeIdentity(userId, String(agentName).toLowerCase(), instanceId);
   if (check.owned) return null;
   return { code: check.failure, error: runtimeCredentialRefusal[check.failure] };
@@ -221,7 +231,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       return res.status(404).json({ error: 'Agent not installed in this pod' });
     }
 
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
+    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true });
     if (refusal) return res.status(403).json(refusal);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
@@ -542,7 +552,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     // runtime-token routes: one without `force` still mints when no token
     // exists and rewrites the scopes of one that does. A stored token is a
     // digest, so it is never returned.
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
+    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true });
     if (refusal) return res.status(403).json(refusal);
 
     const issued = await issueUserTokenForInstallation({

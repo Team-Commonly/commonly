@@ -15,8 +15,12 @@ import { recordAudit } from '../repositories/auditLogRepository';
 export const ACTION_ATTACHMENT_TOKEN_MINT = 'attachment.token.mint';
 /** An admin opened a private pod they aren't in, or acted on an agent there. */
 export const ACTION_POD_ADMIN_ACCESS = 'pod.admin_access';
+/** An admin deleted a private pod, or removed an agent from one, that they aren't in. */
+export const ACTION_POD_ADMIN_REMOVAL = 'pod.admin_removal';
 /** An admin joined a pod nobody invited them to. */
 export const ACTION_POD_ADMIN_JOIN = 'pod.admin_join';
+/** An admin made a key for an agent they don't own. */
+export const ACTION_TOKEN_ADMIN_ISSUE = 'agent_token.admin_issue';
 /** An admin opened or edited the memory of an agent they don't own. */
 export const ACTION_MEMORY_ADMIN_ACCESS = 'agent_memory.admin_access';
 
@@ -51,10 +55,9 @@ const written = new Set<string>();
 /**
  * One row per admin, action, target and hour. The row's id is made from those
  * four, so the second write of the same hour is a duplicate key, whichever
- * process makes it. Never throws and never blocks the read: a row that can't
- * be written is logged.
+ * process makes it. Never throws: a row that can't be written is logged.
  */
-async function logOncePerHour(action: string, adminId: string, target: string): Promise<void> {
+async function writeOncePerHour(action: string, adminId: string, target: string): Promise<void> {
   const hour = Math.floor(Date.now() / HOUR_MS);
   if (hour !== writtenHour) {
     writtenHour = hour;
@@ -79,6 +82,15 @@ async function logOncePerHour(action: string, adminId: string, target: string): 
     }
   }
   if (hour === writtenHour) written.add(key);
+}
+
+// A slow store holds the read up by this much at most; the write goes on.
+const MAX_WAIT_MS = 1000;
+async function logOncePerHour(action: string, adminId: string, target: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const waited = new Promise<void>((resolve) => { timer = setTimeout(resolve, MAX_WAIT_MS); });
+  await Promise.race([writeOncePerHour(action, adminId, target), waited]);
+  if (timer) clearTimeout(timer);
 }
 
 /** A pod anyone can read without signing in is not a private one. */
@@ -112,10 +124,23 @@ export async function logAdminPodAccess(
   await logAdminPodEvent(ACTION_POD_ADMIN_ACCESS, adminId, pod);
 }
 
+/** Open on a personal pod too: removing something shows nothing of it. */
+export async function logAdminPodRemoval(
+  adminId: unknown, pod: { _id?: unknown; publicRead?: boolean } | null | undefined,
+): Promise<void> {
+  await logAdminPodEvent(ACTION_POD_ADMIN_REMOVAL, adminId, pod);
+}
+
 export async function logAdminPodJoin(
   adminId: unknown, pod: { _id?: unknown; publicRead?: boolean } | null | undefined,
 ): Promise<void> {
   await logAdminPodEvent(ACTION_POD_ADMIN_JOIN, adminId, pod);
+}
+
+/** For an agent the admin doesn't own; the caller has checked that. */
+export async function logAdminTokenIssue(adminId: unknown, agentName: string, instanceId: string): Promise<void> {
+  if (!adminId) return;
+  await logOncePerHour(ACTION_TOKEN_ADMIN_ISSUE, String(adminId), `${agentName}:${instanceId}`);
 }
 
 /** For an agent the admin doesn't own; the caller has checked that. */

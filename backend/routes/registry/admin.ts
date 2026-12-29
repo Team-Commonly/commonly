@@ -1,6 +1,8 @@
 // Admin-only registry routes — extracted from registry.js (GH#112)
 import { assertAgentRuntimeMayJoinPod, OutsiderGrantAgentJoinError } from '../../services/outsiderGrantAgentJoinPolicy';
 import { recordInstaller } from '../../repositories/agentInstallerRepository';
+import { logAdminPodAccess, logAdminPodRemoval } from '../../services/auditService';
+import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -13,11 +15,13 @@ const { retireHostedRoomRows } = require('../../services/hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const { hash, randomSecret } = require('../../utils/secret');
 const {
+  adminRoleReachesPod,
   escapeRegExp,
   getUserId,
   serializeRuntimeTokens,
   normalizeConfigMap,
   sanitizeRuntimeConfig,
+  userHasPodAccess,
 } = require('./helpers');
 const { reprovisionInstallation } = require('./reprovision');
 const { takeAgentOutOfPod } = require('./uninstallCleanup');
@@ -29,6 +33,17 @@ const {
 } = require('./tokens');
 
 const adminRouter = express.Router();
+
+// Taking an agent out, or ending its key, is an admin's on any pod. In a
+// private pod they aren't in, it is logged.
+const logRemoval = async (podId: unknown, userId: unknown) => {
+  try {
+    const pod = await Pod.findById(podId).select('_id publicRead createdBy members').lean();
+    if (pod && !userHasPodAccess(pod, userId)) await logAdminPodRemoval(userId, pod);
+  } catch (err) {
+    console.error('Error logging an admin removal:', (err as Error).message);
+  }
+};
 
 /**
  * GET /api/registry/admin/installations
@@ -53,7 +68,8 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
 
     if (q) {
       const regex = new RegExp(escapeRegExp(String(q).trim()), 'i');
-      const matchedPods = await Pod.find({ name: regex }).select('_id').lean();
+      // Not by the name of a personal pod: the list doesn't show it.
+      const matchedPods = await Pod.find({ name: regex, type: { $nin: [...PERSONAL_POD_TYPES] } }).select('_id').lean();
       const matchedPodIds = (matchedPods as any[]).map((pod: any) => pod._id);
       filter.$or = [
         { agentName: regex },
@@ -74,7 +90,7 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
 
     const podIds = (installations as any[]).map((install: any) => install.podId).filter(Boolean);
     const pods = await Pod.find({ _id: { $in: podIds } })
-      .select('_id name createdBy')
+      .select('_id name type members createdBy')
       .lean();
     const podMap = new Map((pods as any[]).map((pod: any) => [pod._id.toString(), pod]));
 
@@ -95,6 +111,9 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
 
     const payload = (installations as any[]).map((install: any) => {
       const pod: any = podMap.get(install.podId?.toString?.() || '');
+      // The row stays, so an admin can end it. A personal pod's name and the
+      // agent's settings there do not.
+      const open = !pod || adminRoleReachesPod(pod, getUserId(req));
       const installedBy: any = install.installedBy
         ? userMap.get(install.installedBy.toString())
         : null;
@@ -113,7 +132,7 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
         pod: pod
           ? {
             id: pod._id?.toString(),
-            name: pod.name,
+            name: open ? pod.name : null,
             createdBy: podOwner
               ? {
                 id: podOwner._id?.toString(),
@@ -137,6 +156,7 @@ adminRouter.get('/admin/installations', auth, adminAuth, async (req: any, res: a
         createdAt: install.createdAt,
         updatedAt: install.updatedAt,
         config: (() => {
+          if (!open) return {};
           const normalizedConfig = normalizeConfigMap(install.config) || {};
           if (normalizedConfig.runtime) {
             normalizedConfig.runtime = sanitizeRuntimeConfig(normalizedConfig.runtime);
@@ -251,6 +271,7 @@ adminRouter.delete('/admin/installations/:installationId/runtime-tokens/:tokenId
       return res.status(404).json({ error: 'Runtime token not found' });
     }
 
+    await logRemoval(installation.podId, getUserId(req));
     await revokeRuntimeTokenEverywhere(record.tokenHash);
     return res.json({ success: true });
   } catch (error) {
@@ -340,6 +361,7 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
     }
 
     await finishUninstall(installation);
+    await logRemoval(installation.podId, getUserId(req));
 
     return res.json({ success: true });
   } catch (error) {
@@ -364,6 +386,12 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!pod) {
       return res.status(404).json({ error: 'Pod not found' });
     }
+
+    // The token reads and posts in the pod, so this is opening it.
+    if (!adminRoleReachesPod(pod, getUserId(req))) {
+      return res.status(403).json({ code: 'personal_pod', error: 'This is a direct chat you are not in.' });
+    }
+    if (!userHasPodAccess(pod, getUserId(req))) await logAdminPodAccess(getUserId(req), pod);
 
     // A session token also installs and joins a non-native seat. Refuse before
     // creating its identity, membership, installation, or token.
@@ -536,7 +564,18 @@ adminRouter.post('/admin/agents/:agentName/trigger-heartbeat', auth, adminAuth, 
       });
     }
 
-    const installation = installations[0];
+    const pods = await Pod.find({ _id: { $in: installations.map((row: any) => row.podId) } })
+      .select('_id type publicRead createdBy members').lean();
+    const podById = new Map((pods as any[]).map((pod: any) => [String(pod._id), pod]));
+    const installation = (installations as any[]).find((row: any) => {
+      const pod = podById.get(String(row.podId));
+      return pod && adminRoleReachesPod(pod, getUserId(req));
+    });
+    if (!installation) {
+      return res.status(403).json({ code: 'personal_pod', error: 'This agent is only in direct chats you are not in.' });
+    }
+    const pod = podById.get(String(installation.podId));
+    if (!userHasPodAccess(pod, getUserId(req))) await logAdminPodAccess(getUserId(req), pod);
     await AgentEventService.enqueue({
       agentName: installation.agentName,
       instanceId: installation.instanceId,

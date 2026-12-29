@@ -16,14 +16,17 @@ const toPositiveInt = (value: any, fallback: any, { min = 1, max = 500 } = {}) =
 // message that woke the agent, and an error or an agent's reason for not
 // answering is free text that can quote one. A code is kept; other text only
 // says that there was some.
-const CODE = /^[\w.-]{1,64}$/;
+const CODE = /^[a-z0-9]+(?:[_.-][a-z0-9]+)+$/;
+const ONE_WORD_CODES = new Set(['skipped', 'timeout', 'expired', 'cancelled', 'silent', 'error']);
 const codeOnly = (value: unknown): string | null => {
   if (value == null || value === '') return null;
   const head = String(value).split(':')[0].trim();
-  return CODE.test(head) ? head : 'text_not_shown';
+  if (ONE_WORD_CODES.has(head)) return head;
+  return head.length <= 64 && CODE.test(head) ? head : 'text_not_shown';
 };
 const triggerOf = (event: any): string | null => (
-  event.type === 'heartbeat' ? codeOnly(event.payload?.trigger) : null
+  // Ours, never an agent's or a person's words.
+  event.type === 'heartbeat' && typeof event.payload?.trigger === 'string' ? event.payload.trigger.slice(0, 64) : null
 );
 const deliveryOf = (event: any) => (event.delivery ? {
   outcome: event.delivery.outcome || null,

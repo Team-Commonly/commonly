@@ -34,6 +34,13 @@ written down. The role doesn't open anyone's `agent-room`, `agent-dm` or
   registry). An admin can't join someone's `agent-admin` pod uninvited.
 - **`GET /api/pods?scope=all`** leaves out other people's personal pods, and
   shows a last message only for pods the admin is in.
+- **Removing** is open everywhere: an admin can delete a pod, take an agent out
+  or end its key. It's logged.
+- **Session tokens** (`POST /api/registry/admin/agents/claude-code/session-token`)
+  aren't given for a personal pod the admin isn't in. The admin list of
+  installations shows those rows without the pod's name or the settings.
+- **`/api/analytics`** covers public pods, the admin's own and the feed. A
+  private pod is read one at a time with `?podId=`, which is logged.
 - **Connectors.** An admin can remove one anywhere. On a personal pod they
   can't change it or point it at an outside chat, and the lines a connector
   stored are shown only to whoever made it.
@@ -49,10 +56,14 @@ writing the same hour is a duplicate key and not a second row.
 |---|---|---|
 | `pod.admin_access` | the pod | opened or acted in a private pod by the role alone |
 | `pod.admin_join` | the pod | joined a pod that isn't open to join |
+| `pod.admin_removal` | the pod | deleted it, or took an agent or its key out |
+| `agent_token.admin_issue` | `name:instance` | made a key for an agent they don't own, which works in every pod the agent is in |
 | `agent_memory.admin_access` | `name:instance` | opened or edited the memory of an agent they don't own |
 
 A public pod isn't logged. A row that can't be written is an error in the
-server log and never blocks the read.
+server log; a slow store holds a read up by a second at most. A live view is
+logged when it opens, not each hour it stays open. Listing an agent's settings
+across its pods isn't logged; changing them is.
 
 **A new read** passes `{ opening: true }` to `canViewPod` when a yes shows the
 caller what's in the pod. Leave it out where the answer only filters a list, or

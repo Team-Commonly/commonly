@@ -133,6 +133,7 @@ const isGlobalAdminUser = async (userId: unknown): Promise<boolean> => {
 const filterSummariesToViewable = async (
   userId: unknown,
   summaries: unknown[],
+  shown = Infinity,
 ): Promise<unknown[]> => {
   const list = (summaries || []).filter(Boolean) as Array<{
     podId?: unknown;
@@ -140,18 +141,22 @@ const filterSummariesToViewable = async (
     metadata?: { userId?: string };
   }>;
   const podIds = [...new Set(list.filter((s) => s.podId).map((s) => String(s.podId)))];
-  const allowed = new Set<string>();
+  const allowed = new Map<string, unknown>();
   if (podIds.length > 0) {
     const pods = await Pod.find({ _id: { $in: podIds } }).select('_id members type').lean() as Array<{ _id: unknown; members?: unknown[]; type?: string }>;
     await Promise.all(pods.map(async (pod) => {
-      if (await DMService.canViewPod(userId, pod, { opening: true })) allowed.add(String(pod._id));
+      if (await DMService.canViewPod(userId, pod)) allowed.set(String(pod._id), pod);
     }));
   }
-  return list.filter((s) => {
+  const result = list.filter((s) => {
     if (s.podId) return allowed.has(String(s.podId));
     if (s.type === 'daily-digest') return String(s.metadata?.userId || '') === String(userId);
     return isFeedOnlySummary(s);
-  });
+  }).slice(0, shown);
+  // Only the pods whose summaries go out were opened.
+  await Promise.all([...new Set(result.filter((s) => s.podId).map((s) => String(s.podId)))]
+    .map((podId) => DMService.canViewPod(userId, allowed.get(podId), { opening: true })));
+  return result;
 };
 
 router.get('/', summariesReadRateLimit, auth, async (req: AuthReq, res: Res) => {
@@ -177,7 +182,7 @@ router.get('/latest', summariesReadRateLimit, auth, async (req: AuthReq, res: Re
         console.warn('Failed to build on-demand all-posts summary:', (allPostsError as Error).message);
       }
     }
-    const viewableChats = await filterSummariesToViewable(userId, chatSummaries);
+    const viewableChats = await filterSummariesToViewable(userId, chatSummaries, 1);
     res.json({ posts, chats: viewableChats[0] || null });
   } catch (error) {
     logOutboundFailure('Error fetching latest summaries:', error);
@@ -238,7 +243,7 @@ router.get('/chat-rooms/latest', summariesReadRateLimit, auth, async (req: AuthR
   try {
     const userId = req.userId || req.user?.id;
     const recentChatSummaries = await ChatSummarizerService.getRecentChatSummariesByPodType('chat', 20);
-    const viewable = await filterSummariesToViewable(userId, recentChatSummaries);
+    const viewable = await filterSummariesToViewable(userId, recentChatSummaries, 1);
     res.json(viewable[0] || null);
   } catch (error) {
     logOutboundFailure('Error fetching latest chat room summary:', error);

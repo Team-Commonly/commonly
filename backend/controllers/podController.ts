@@ -1,4 +1,4 @@
-import { logAdminPodJoin } from '../services/auditService';
+import { logAdminPodAccess, logAdminPodJoin, logAdminPodRemoval } from '../services/auditService';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { leaveUnviewablePodRooms, recheckDirectChatViewers } from '../services/sessionSocketService';
@@ -684,6 +684,14 @@ exports.updatePodParent = async (req: any, res: any) => {
     if (pod.createdBy.toString() !== String(userId) && !isGlobalAdminRequest(req)) {
       return res.status(403).json({ code: 'pod_admin_required', msg: 'Only pod admins can change its parent' });
     }
+    // An admin by role alone: not on a personal pod, and logged on a private one.
+    if (pod.createdBy.toString() !== String(userId)
+      && !(pod.members || []).some((member: any) => String(member) === String(userId))) {
+      if (isPersonalPodType(pod.type)) {
+        return res.status(403).json({ code: 'pod_admin_required', msg: 'Only pod admins can change its parent' });
+      }
+      await logAdminPodAccess(userId, pod);
+    }
     const parentError = await validatePodParent(req.body.parentPod, userId, childId);
     if (parentError) return res.status(parentError.status).json(parentError);
     pod.parentPod = req.body.parentPod === null ? undefined : req.body.parentPod;
@@ -1002,6 +1010,7 @@ exports.deletePod = async (req: any, res: any) => {
     if (!isCreator && !isGlobalAdmin) {
       return res.status(401).json({ msg: 'Not authorized to delete this pod' });
     }
+    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
 
     // F659: the delete claims the pod before anything goes, while the creator
     // read above still holds it, and never while another delete's claim

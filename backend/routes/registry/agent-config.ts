@@ -418,13 +418,15 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
 
     let accessiblePodIds = [podId.toString()];
     const dmPeerPodIds = new Set<string>();
+    let podsByRole: any[] = [];
     if (peerByPod.size > 1) {
       const peerPodIds = Array.from(peerByPod.keys()).filter(Boolean);
       const peerPods = await Pod.find({ _id: { $in: peerPodIds } })
-        .select('_id members createdBy type')
+        .select('_id members createdBy type publicRead')
         .lean();
       peerPods.filter((entry: any) => AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(entry.type)))
         .forEach((entry: any) => dmPeerPodIds.add(entry._id.toString()));
+      podsByRole = isInstanceAdmin ? peerPods.filter((entry: any) => !userHasPodAccess(entry, userId)) : [];
       accessiblePodIds = peerPods
         // The fan-out reaches a personal pod only for a member.
         .filter((entry: any) => (isInstanceAdmin && adminRoleReachesPod(entry, userId))
@@ -527,6 +529,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         });
       }
     }
+    // The other private pods this change reaches by the admin role alone.
+    const reached = new Set(installationsToUpdate.map((entry: any) => String(entry.podId)));
+    await Promise.all(podsByRole.filter((entry: any) => reached.has(String(entry._id)))
+      .map((entry: any) => logAdminPodAccess(userId, entry)));
     // Decide for every fan-out target before saving any row. A runtime object
     // without runtimeType also removes an existing native declaration here.
     if (config?.runtime !== undefined || status === 'active') {

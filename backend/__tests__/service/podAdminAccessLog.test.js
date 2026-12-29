@@ -13,6 +13,8 @@ const AgentEvent = require('../../models/AgentEvent');
 const AuditLog = require('../../models/AuditLog');
 const Integration = require('../../models/Integration');
 const Pod = require('../../models/Pod');
+const Summary = require('../../models/Summary');
+const { AgentInstallation } = require('../../models/AgentRegistry');
 const User = require('../../models/User');
 const auditLogRepository = require('../../repositories/auditLogRepository');
 const DMService = require('../../services/dmService');
@@ -47,6 +49,9 @@ describe('what the admin role opens', () => {
     app.use(express.json());
     app.use('/api/pods', require('../../routes/pods'));
     app.use('/api/integrations', require('../../routes/integrations'));
+    app.use('/api/analytics', require('../../routes/analytics'));
+    app.use('/api/discord', require('../../routes/discord'));
+    app.use('/api/registry', require('../../routes/registry'));
     app.use('/api/admin/agents/events', require('../../routes/admin/agentEvents'));
   });
 
@@ -122,9 +127,10 @@ describe('what the admin role opens', () => {
 
     it('never fails the read when a row cannot be written', async () => {
       jest.spyOn(console, 'error').mockImplementation(() => {});
-      jest.spyOn(AuditLog, 'create').mockRejectedValue(new Error('store is down'));
-      jest.spyOn(AuditLog.prototype, 'save').mockRejectedValue(new Error('store is down'));
+      const write = jest.spyOn(auditLogRepository, 'recordAudit').mockRejectedValue(new Error('store is down'));
       await call('get', `/api/pods/${team._id}/announcements`, admin).expect(200);
+      expect(write).toHaveBeenCalled();
+      expect(await rows()).toHaveLength(0);
     });
   });
 
@@ -180,17 +186,85 @@ describe('what the admin role opens', () => {
       { ...base, status: 'pending' },
       { ...base, status: 'failed', error: `They said: ${SECRET}` },
       { ...base, status: 'failed', error: `model_error: ${SECRET}` },
+      { ...base, status: 'failed', error: 'Alice: hello' },
       { ...base, status: 'delivered', delivery: { outcome: 'no_action', reason: SECRET, details: { note: SECRET } } },
       { ...base, type: 'heartbeat', payload: { trigger: 'manual', content: SECRET }, status: 'delivered' },
     ]);
     const res = await call('get', '/api/admin/agents/events', admin).expect(200);
     expect(JSON.stringify(res.body)).not.toContain('harbour');
     expect(res.body.pendingEvents[0]).not.toHaveProperty('payload');
-    expect(res.body.failedEvents.map((event) => event.error).sort()).toEqual(['model_error', 'text_not_shown']);
+    expect(res.body.failedEvents.map((event) => event.error).sort()).toEqual(['model_error', 'text_not_shown', 'text_not_shown']);
     expect(res.body.recentEvents.find((event) => event.delivery).delivery).toMatchObject({
       outcome: 'no_action', reason: 'text_not_shown',
     });
     expect(res.body.recentDeliveredHeartbeats[0].trigger).toBe('manual');
+  });
+
+  it('changes a pod\'s parent on a private pod only, and logs it', async () => {
+    await call('patch', `/api/pods/${room._id}/parent`, admin).send({ parentPod: null }).expect(403);
+    expect(await rows()).toHaveLength(0);
+    await call('patch', `/api/pods/${team._id}/parent`, admin).send({ parentPod: null }).expect(200);
+    expect(await rows('pod.admin_access')).toHaveLength(1);
+  });
+
+  it('analytics cover public pods, and one private pod at a time, logged', async () => {
+    const open = await makePod('open', { publicRead: true });
+    const summary = (pod, word) => Summary.create({
+      type: 'chats',
+      podId: pod._id,
+      title: 'summary',
+      content: 'summary',
+      timeRange: { start: new Date(Date.now() - 1000), end: new Date() },
+      analytics: { keywords: { main_topics: [{ keyword: word, frequency: 3, sentiment: 'neutral', context: word }] } },
+    });
+    await Promise.all([summary(room, 'roomword'), summary(team, 'teamword'), summary(open, 'openword')]);
+
+    const all = await call('get', '/api/analytics/keywords', admin).expect(200);
+    expect(JSON.stringify(all.body)).toContain('openword');
+    expect(JSON.stringify(all.body)).not.toMatch(/roomword|teamword/);
+    await call('get', `/api/analytics/keywords?podId=${room._id}`, admin).expect(404);
+    expect(await rows()).toHaveLength(0);
+
+    const one = await call('get', `/api/analytics/keywords?podId=${team._id}`, admin).expect(200);
+    expect(JSON.stringify(one.body)).toContain('teamword');
+    expect(await rows('pod.admin_access')).toHaveLength(1);
+  });
+
+  describe('agents, from the admin list', () => {
+    const install = (pod) => AgentInstallation.create({
+      agentName: 'nova',
+      instanceId: 'default',
+      podId: pod._id,
+      installedBy: owner._id,
+      version: '1.0.0',
+      status: 'active',
+      config: { systemPrompt: 'private words' },
+    });
+
+    it('lists an agent in a personal pod without the pod\'s name or the agent\'s settings', async () => {
+      await install(room);
+      const res = await call('get', '/api/registry/admin/installations', admin).expect(200);
+      expect(res.body.installations).toHaveLength(1);
+      expect(res.body.installations[0].pod.name).toBeNull();
+      expect(res.body.installations[0].config).toEqual({});
+    });
+
+    it('can remove one anywhere, which is logged', async () => {
+      const row = await install(room);
+      await call('delete', `/api/registry/admin/installations/${row._id}`, admin).expect(200);
+      expect(await rows('pod.admin_removal')).toHaveLength(1);
+    });
+
+    it('can\'t start one that is only in a personal pod', async () => {
+      await install(room);
+      await call('post', '/api/registry/admin/agents/nova/trigger-heartbeat', admin).send({}).expect(403);
+      expect(await AgentEvent.countDocuments({ type: 'heartbeat' })).toBe(0);
+    });
+  });
+
+  it('logs an admin who deletes someone else\'s pod', async () => {
+    await call('delete', `/api/pods/${team._id}`, admin).expect(200);
+    expect(await rows('pod.admin_removal')).toHaveLength(1);
   });
 
   describe('connectors', () => {
@@ -213,6 +287,25 @@ describe('what the admin role opens', () => {
 
       const onTeam = await connect(team);
       await call('post', `/api/integrations/${onTeam._id}/ingest-tokens`, admin).send({}).expect(200);
+      expect(await rows('pod.admin_access')).toHaveLength(1);
+    });
+
+    it('the Discord read follows the same rule and never returns the stored lines', async () => {
+      const discord = (pod) => Integration.create({
+        podId: pod._id,
+        scope: 'pod',
+        type: 'discord',
+        status: 'connected',
+        createdBy: owner._id,
+        isActive: true,
+        config: { serverId: '1'.repeat(18), channelId: '2'.repeat(18), messageBuffer: [{ messageId: 'm', content: 'a line' }] },
+      });
+      await discord(room);
+      await discord(team);
+      await call('get', `/api/discord/binding/${room._id}`, admin).expect(403);
+      expect(await rows()).toHaveLength(0);
+      const res = await call('get', `/api/discord/binding/${team._id}`, admin).expect(200);
+      expect(JSON.stringify(res.body)).not.toContain('a line');
       expect(await rows('pod.admin_access')).toHaveLength(1);
     });
 
