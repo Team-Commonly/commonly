@@ -43,7 +43,7 @@
 import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
-import { classifyRuntime } from './agentStateService';
+import { classifyRuntime, keepsPlacedLimits } from './agentStateService';
 import { podVisibility, PodVisibility } from './podVisibility';
 import { describeError } from '../utils/safeErrorLog';
 
@@ -149,10 +149,17 @@ const senderIdsOf = (event: ServedEvent): Array<string | null> => {
  * self-serve and approval-created seats carry (as reportedCli.ts also reads).
  * A token answers for one agent identity, which runs in one place, so any
  * installation of it being BYO makes the poller a BYO seat.
+ *
+ * Except an install placed on a computer (`keepsPlacedLimits`, F844). With no
+ * stamp the computer's guard works the sender out from its own reads and
+ * refuses what it can't place (cli account-use-guard). A stamp can name a DM
+ * sender a teammate where those reads can't, so stamping these seats would let
+ * them answer more than they do today.
  */
 export const isByoSeat = (installations: Row[] | null | undefined): boolean => (
   Array.isArray(installations)
-  && installations.some((inst) => Boolean(inst) && classifyRuntime(inst as never).isByo)
+  && installations.some((inst) => Boolean(inst)
+    && classifyRuntime(inst as never).isByo && !keepsPlacedLimits(inst as never))
 );
 
 // A sender as its own user row: a person, or an agent's bot (never mapped to

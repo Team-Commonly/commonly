@@ -1,0 +1,27 @@
+name: Waking try
+# Scratch: runs only on this branch, which is never merged.
+on:
+  push:
+    branches: [research/wake-limit-try]
+permissions:
+  contents: read
+concurrency:
+  group: waking-try
+  cancel-in-progress: true
+jobs:
+  scenes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd backend && npm ci --include=dev --no-audit --no-fund
+      - name: the scenes on Commonly's code
+        env:
+          SHARED_WORK_RESULTS: ${{ github.workspace }}/scenes.ndjson
+          SHARED_WORK_SEEDS: '2'
+        run: cd backend && npx jest -c jest.shared-work-sim.config.js waking --forceExit
+      - name: what each scene showed
+        if: always()
+        run: cat scenes.ndjson || true

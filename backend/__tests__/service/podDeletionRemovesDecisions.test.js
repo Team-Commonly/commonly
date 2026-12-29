@@ -22,6 +22,8 @@ const { pool } = require('../../config/db-pg');
 const Pod = require('../../models/Pod');
 const DecisionRequest = require('../../models/DecisionRequest');
 const AttentionItem = require('../../models/AttentionItem');
+const AgentAsk = require('../../models/AgentAsk');
+const AgentWakeLimit = require('../../models/AgentWakeLimit');
 const { deletePodCascade } = require('../../services/podDeletionService');
 
 // 0041 (F765) adds the work snapshot columns the hand-back writes clear.
@@ -78,6 +80,22 @@ describe('deleting a pod removes its decision records (F714)', () => {
 
     expect(await countFor(doomed)).toEqual({ decisions: 0, attention: 0, handBacks: 0 });
     expect(await countFor(kept)).toEqual({ decisions: 2, attention: 2, handBacks: 1 });
+  });
+
+  test('its agents\' questions to each other and its wake counts go; another pod keeps its own', async () => {
+    const doomed = await makePod('Doomed');
+    const kept = await makePod('Kept');
+    await Promise.all([doomed, kept].map(({ _id }) => Promise.all([
+      AgentAsk.create({
+        requestId: `ask-${_id}`, podId: _id, fromAgent: 'aria', targetAgent: 'cody', question: 'is it ready?',
+      }),
+      AgentWakeLimit.create({ _id }),
+    ])));
+
+    await deletePodCascade(String(doomed._id));
+
+    expect((await AgentAsk.find().lean()).map(({ podId }) => String(podId))).toEqual([String(kept._id)]);
+    expect((await AgentWakeLimit.find().lean()).map(({ _id }) => String(_id))).toEqual([String(kept._id)]);
   });
 
   // A hosted agent's one spend-cap row for the day moves between pods, and

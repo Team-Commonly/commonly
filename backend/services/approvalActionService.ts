@@ -25,7 +25,9 @@ import { nextFreeByoName } from './byoNameAllocator';
 import { prWriteApprovalSummary } from './prWriteScope';
 import { APPROVAL_OUTCOME_UNKNOWN } from './brokerWriteOutcome';
 import { PLACEHOLDER_AGENT_DESCRIPTION } from './agentInstallationIdentity';
-import { releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded } from './runRequestService';
+import {
+  releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded, withoutHeldWords,
+} from './runRequestService';
 import { mirrorRegistryRow } from './installable/registryReconciler';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1408,6 +1410,11 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
   // — caught by pod-architect in the 2026-08-13 fleet review.)
   const decidedAfterExpiry = !!(row.expiresAt && row.expiresAt.getTime() < Date.now());
 
+  // The card is a message of its own and keeps its words, so what it shows is
+  // read here, before the row lets go of them.
+  const runRequest = row.actionType === 'run_request';
+  const shownParams = row.params || {};
+
   // Atomic transition — the status filter makes a concurrent double-resolve
   // lose cleanly instead of double-executing.
   const resolvedAt = new Date();
@@ -1433,6 +1440,8 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
           }),
         } : {}),
         ...(decidedAfterExpiry ? { decidedAfterExpiry: true } : {}),
+        // An approved request keeps its copy until its run is queued, below.
+        ...(runRequest && decision === 'declined' ? withoutHeldWords(row) : {}),
       },
       ...(parkedCall ? { $unset: { 'toolCall.canonicalArgs': 1 } } : {}),
     },
@@ -1446,6 +1455,12 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     };
   }
   if (parkedCall && transitioned.toolCall) transitioned.toolCall.canonicalArgs = undefined;
+  // A person answered a request here, so nothing agents asked of each other in
+  // this pod waits any longer (ADR-018 D6.6). Never throws.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { personActed, sendAllHeldIn } = require('./heldWakeService') as typeof import('./heldWakeService');
+  await personActed(transitioned.podId);
+  await sendAllHeldIn(transitioned.podId);
   // The ask is answered either way; the inbox row leaves with it.
   // eslint-disable-next-line global-require
   const { resolve: resolveAttention } = require('./attentionItemService');
@@ -1464,14 +1479,13 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
           agentName: row.agentName ? String(row.agentName) : undefined,
           instanceId: row.instanceId ? String(row.instanceId) : undefined,
         })
-        : transitioned.actionType === 'run_request'
+        : runRequest
           ? await releaseRunRequest(transitioned, { name: approverName || 'The owner', narrowedTo })
           : await executeAction(transitioned);
       transitioned.executedAt = new Date();
-      if (transitioned.actionType === 'run_request' && narrowedTo) {
-        transitioned.params = { ...(transitioned.params || {}), narrowedTo };
-        transitioned.markModified?.('params');
-      }
+      // The run is queued, so the copy goes in the save below that records it.
+      // One that could not be queued keeps it.
+      if (runRequest) Object.assign(transitioned, withoutHeldWords(transitioned));
       if (parkedCall) {
         const call = result as Awaited<ReturnType<typeof executeApprovedToolCall>>;
         transitioned.toolCallEnding = call.outcome === 'ok' ? 'ran' : 'failed';
@@ -1551,8 +1565,12 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     return { status: 200, body: { ok: true, approval: buildCardPayload(transitioned) } };
   }
 
+  if (runRequest) {
+    // For the card and the answer only: nothing saves this row again.
+    transitioned.params = { ...shownParams, ...(narrowedTo && transitioned.executedAt ? { narrowedTo } : {}) };
+  }
   await updateCardEverywhere(transitioned);
-  if (transitioned.actionType === 'run_request') {
+  if (runRequest) {
     // The held wake is the agent's turn, so there is no proposer to tell.
     if (decision === 'declined') {
       await noteRunRequestDeclined(transitioned, {
@@ -1572,16 +1590,22 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
 
 /**
  * F371: close a run request nobody answered, as `expired` with no decision, since
- * nobody made one, then re-render its card and tell the person who asked. The
- * status filter lets an answer that lands first win.
+ * nobody made one, then re-render its card and tell the person who asked. Its copy
+ * of the message goes in the write that closes it. The status filter lets an
+ * answer that lands first win.
  */
 const endRunRequest = async (match: Record<string, unknown>, set: Record<string, unknown> = {}): Promise<boolean> => {
+  const open: Record<string, unknown> = { ...match, actionType: 'run_request', status: 'flagged' };
+  const waiting = await ApprovalAction.findOne(open);
+  if (!waiting) return false;
   const ended = await ApprovalAction.findOneAndUpdate(
-    { ...match, actionType: 'run_request', status: 'flagged' },
-    { $set: { ...set, status: 'expired', resolvedAt: new Date() } },
+    open,
+    { $set: { ...set, ...withoutHeldWords(waiting), status: 'expired', resolvedAt: new Date() } },
     { returnDocument: 'after' },
   );
   if (!ended) return false;
+  // The card keeps its words, so it is rendered with what the row just let go of.
+  ended.params = waiting.params;
   await updateCardEverywhere(ended);
   await noteRunRequestEnded(ended, await agentLabelFor(ended));
   return true;

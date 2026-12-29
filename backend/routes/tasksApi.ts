@@ -35,6 +35,8 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
 const { emitTaskUpdated, notifyPodAgents } = require('../services/taskEventService');
 // eslint-disable-next-line global-require
+const { heldAnswer } = require('../services/heldWakeService') as typeof import('../services/heldWakeService');
+// eslint-disable-next-line global-require
 const { emitSystemActionLine } = require('../services/systemActionLineService');
 // eslint-disable-next-line global-require
 const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
@@ -109,13 +111,18 @@ const notifyAgentsAs = (
     if (pending?.catch) {
       pending.catch((e: Error) => console.warn('[tasks] agent notify failed:', e.message));
     }
+    return pending;
   } catch (e) {
     console.warn('[tasks] agent notify threw:', (e as Error).message);
+    return undefined;
   }
 };
 const notifyAgents = (req: any, podId: unknown, task: unknown, kind: string, previousTask?: unknown) => (
   notifyAgentsAs(actorOf(req), podId, task, kind, previousTask)
 );
+
+/** What an agent reads when its change woke nobody yet because of the wake limit. A person's change is never held. */
+const heldFrom = async (req: any, wakes: Promise<unknown> | undefined) => (actorOf(req).isAgent ? heldAnswer(wakes) : {});
 
 interface AuthReq {
   userId?: string;
@@ -716,7 +723,7 @@ router.post('/:podId', rateLimit({
           const reopenedObj = reopened.toObject();
           emitTaskUpdated(podId, reopenedObj, 'updated');
           // The pre-image tells the agent that finished it (F838).
-          notifyAgents(req, podId, reopenedObj, 'updated', {
+          const wakes = notifyAgents(req, podId, reopenedObj, 'updated', {
             status: 'done', settledByUserId: existing.settledByUserId, claimedBy: existing.claimedBy,
           });
           // `alreadyExists: true`, because it does: this request did not create
@@ -725,7 +732,9 @@ router.post('/:podId', rateLimit({
           // its create landed — so a caller concluded it had created a task
           // while holding a different task's row (TASK-063). `reopened` carries
           // what happened instead.
-          return res.json({ task: trimTaskHistory(reopenedObj), alreadyExists: true, reopened: true });
+          return res.json({
+            task: trimTaskHistory(reopenedObj), alreadyExists: true, reopened: true, ...await heldFrom(req, wakes),
+          });
         }
         return res.json({ task: trimTaskHistory(existing), alreadyExists: true });
       }
@@ -795,8 +804,8 @@ router.post('/:podId', rateLimit({
       return res.json({ task: trimTaskHistory(existing), alreadyExists: true });
     }
     emitTaskUpdated(podId, task, 'created');
-    notifyAgents(req, podId, task, 'created');
-    return res.status(201).json({ task: trimTaskHistory(task) });
+    const wakes = notifyAgents(req, podId, task, 'created');
+    return res.status(201).json({ task: trimTaskHistory(task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks error:', err);
@@ -1254,7 +1263,7 @@ const claimantOf = async (req: AuthReq): Promise<TaskClaimant> => {
   };
 };
 
-type TaskClaimResult = { status: 200; task: unknown } | { status: number; body: Record<string, unknown> };
+type TaskClaimResult = { status: 200; task: unknown; wakes?: Promise<unknown> } | { status: number; body: Record<string, unknown> };
 
 /**
  * F822: the answer to an agent claiming a row whose dependency isn't finished.
@@ -1480,8 +1489,9 @@ const claimTaskAs = async (
     // A fresh claim and a takeover both still fan out.
     const isSameHolderContinuation = !!preClaim
       && (preClaim.claimedBy === claimedBy || preClaim.lapsedFrom === claimedBy);
+    let wakes: Promise<unknown> | undefined;
     if (!isSameHolderContinuation) {
-      notifyAgentsAs(claimant.notifyAs, podId, task, 'updated', preClaim);
+      wakes = notifyAgentsAs(claimant.notifyAs, podId, task, 'updated', preClaim);
       const { actorUser } = claimant;
       const actorName = actorUser?.isBot
         ? resolveAgentDisplayLabel(actorUser, author)
@@ -1499,7 +1509,7 @@ const claimTaskAs = async (
         taskId: String(task.taskId || taskId),
       }).catch((error: Error) => console.warn('[tasks] system action line failed:', error.message));
     }
-    return { status: 200, task };
+    return { status: 200, task, wakes };
 };
 
 router.post('/:podId/:taskId/claim', rateLimit({
@@ -1529,7 +1539,7 @@ router.post('/:podId/:taskId/claim', rateLimit({
       ignoreDependency: req.body?.ignoreDependency === true,
     });
     if ('body' in result) return res.status(result.status).json(result.body);
-    return res.json({ task: writeRow(access, result.task) });
+    return res.json({ task: writeRow(access, result.task), ...await heldFrom(req, result.wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/claim error:', err);
@@ -1618,8 +1628,8 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     await onTaskClosed(task);
     await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    notifyAgents(req, podId, task, 'updated', { status: 'claimed' });
-    return res.json({ task: writeRow(access, task) });
+    const wakes = notifyAgents(req, podId, task, 'updated', { status: 'claimed' });
+    return res.json({ task: writeRow(access, task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/complete error:', err);
@@ -1878,7 +1888,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     }
     await recordTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    notifyAgents(req, podId, task, 'updated');
+    const wakes = notifyAgents(req, podId, task, 'updated');
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
@@ -1903,6 +1913,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
       } : {}),
       task: writeRow(access, task),
       leaseRenewed,
+      ...await heldFrom(req, wakes),
     });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
@@ -2137,8 +2148,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     }
     if (fieldUpdates.status !== undefined && fieldUpdates.status !== 'blocked') await resolveTaskAttention(task);
     emitTaskUpdated(podId, task, 'updated');
-    notifyAgents(req, podId, task, 'updated', previousTask);
-    return res.json({ task: writeRow(access, task) });
+    const wakes = notifyAgents(req, podId, task, 'updated', previousTask);
+    return res.json({ task: writeRow(access, task), ...await heldFrom(req, wakes) });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('PATCH /tasks error:', err);

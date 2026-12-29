@@ -92,7 +92,10 @@ export interface IApprovalAction extends Document {
   toolCall?: ApprovalToolCall;
   /**
    * run_request only (F371): the wake the mention path would have queued.
-   * Server-only, like a tool call's arguments: the card shows `params`.
+   * Server-only, like a tool call's arguments: the card shows `params`. When the
+   * request ends only the type and message ids stay, and `params` keeps no words
+   * either: an ending clears both in its own write, an approval in the save that
+   * records its run as queued. Without that save they stay.
    */
   heldEvent?: { type: string; payload: Record<string, unknown> };
   /**

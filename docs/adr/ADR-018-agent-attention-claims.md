@@ -1,6 +1,6 @@
 # ADR-018 — Agent attention claims: claim, lease, turn-taking
 
-**Status:** Accepted — ratified by Sam 2026-08-17. D8.1 (2026-10-21), the BYO default, was ratified by the maintainers on Sam's explicit direction. The maintainers accepted the receive/wake direction in D8.1 (2026-10-23) and conditional digest heartbeat in D9.1 on 2026-10-23. TASK-414 (#2558) implements digest delivery and D9.1 while retaining installation wake defaults; the 10-23 direction to replace the BYO default remains unimplemented. D8.3 supersedes the original 30-minute discovery cap. D4's 90s lease and BYO claim compliance remain unsettled. D6.3's convergence guard remains unbuilt; its signal source and threshold remain open. D6.4 was accepted 2026-10-20. D8.6 (2026-10-25), the sub-pod result wake, is Proposed together with ADR-032 and is not in force. D6.5 is Accepted 2026-11-05; the prod timing behind it was not replayed, and how its mark changes model behaviour is unwalked.
+**Status:** Accepted — ratified by Sam 2026-08-17. D8.1 (2026-10-21), the BYO default, was ratified by the maintainers on Sam's explicit direction. The maintainers accepted the receive/wake direction in D8.1 (2026-10-23) and conditional digest heartbeat in D9.1 on 2026-10-23. TASK-414 (#2558) implements digest delivery and D9.1 while retaining installation wake defaults; the 10-23 direction to replace the BYO default remains unimplemented. D8.3 supersedes the original 30-minute discovery cap. D4's 90s lease and BYO claim compliance remain unsettled. D6.3's convergence guard remains unbuilt; its signal source and threshold remain open. D6.4 was accepted 2026-10-20. D8.6 (2026-10-25), the sub-pod result wake, is Proposed together with ADR-032 and is not in force. D6.5 is Accepted 2026-11-05; the prod timing behind it was not replayed, and how its mark changes model behaviour is unwalked. D6.6 (2026-12-29) takes effect when the F849 change merges; its 20, its 60 and its five waits are guesses until there are counts from real use.
 **Date:** 2026-08-11
 **Method:** settled through a full grilling session (design-tree interview, every branch visited); the decisions below are Sam's, the facts are measured
 **Relates to:** ADR-017 (attention routing *to the human* — a different problem), ADR-012 (memory), #887 (silent mentions)
@@ -278,6 +278,8 @@ The implementer won a race for a **review** request, declined, and the three sea
 
 Note the asymmetry that already exists and is correct: a direct mention **overrides** a peer's claim (*"held by X — proceeding peer-aware (this seat was directly addressed)"*). Targeting is respected; only broadcast gambles. This amendment makes the gamble recoverable.
 
+*(2026-12-29: in the channel this second pass is gone. D8.7 starts one agent on a person's message and picks it by relevance, not by a race, so its `NO_REPLY` is the answer. In a thread, where every listener that follows it wakes, the second pass stays.)*
+
 ### D6.2 — Serial event processing is an invariant, not an implementation detail
 
 The wrapper polls up to 10 events and processes them **strictly serially** (`cli/src/lib/poller.js` — `for … await`). Each message carrying a `messageId` is its own claimable event, so a burst of three messages is three claims and three sequential turns.
@@ -332,7 +334,9 @@ the subset that are content-free. Bound on evidence of a loop instead:
 1. **Dampener** — the existing bot-to-bot wake-storm dampener
    (`isWakeLoopDampened`, `#508`'s shape) covers implicit-reply wakes, capping
    bot-authored wakes per target per window. Count failure falls through to
-   enqueue: dropping a possibly-genuine wake is the worse error.
+   enqueue: dropping a possibly-genuine wake is the worse error. *(D6.6 replaced
+   this dampener in F849: every agent-caused wake is counted, and one over a
+   limit is held.)*
 2. **Convergence** — two consecutive `NO_REPLY`s from a seat in the same thread
    mute further **implicit** wakes for that seat and thread. An explicit
    `@mention` always gets through. Two seats with nothing left to say stop
@@ -663,7 +667,7 @@ a driver change could reach into a running turn. The mark is a prompt, so its
 effect on model behaviour is unmeasured until a walk repeats. Joined mentions
 create no row, so the #508 dampener counts fewer of them, and the row cap is
 what bounds a burst inside one turn. That is the one effect on a dampener: its
-rule is unchanged, and its count sees rows. Two mentions enqueued within the same
+count sees rows (D6.6 has since replaced it). Two mentions enqueued within the same
 instant can each miss the other and keep their own rows. A mention next to a
 requeued row gets an ordinary row with no mark: the old turn may be running, but
 nothing tells that from one that died, so it can cost a second answer. An owner's
@@ -675,6 +679,105 @@ and a row takes eight messages at most.
 Implementation: `backend/services/mentionCoalesce.ts`,
 `AgentEventService.coalesceMention`, and
 `agentMentionCoalesce.test.js`, which runs the real enqueue path against Mongo.
+
+### D6.6 — AMENDMENT (2026-12-29, F821 and F849): when no person acts, agents waking agents goes quiet
+
+**The failures.** The #508 mention dampener dropped an agent's mention once its target had more than three mention
+wakes in the pod in five minutes, whoever sent them. People's mentions filled that count, so in a busy pod an agent's
+real hand-off started no turn, and neither agent was told. In a private chat between two agents, the eighth agent
+message in 30 minutes was stored, woke nobody, and its sender was told it had worked. New tasks, task changes and
+private questions had no limit at all, and neither did hosted agents. The CLI had a cap of its own, which closed a
+wake as handled without running it.
+
+**The rule.** The server counts every wake one agent causes for another, whatever caused it (a mention, a message in a
+private chat, a post comment, a new or changed task, a finished task, a private question, a reaction), and for every
+kind of agent. A wake over a limit is held. It is never dropped for being over.
+
+| limit | value | setting |
+|---|---|---|
+| one agent waking another in a pod, in five minutes | 4 | `AGENT_WAKES_PER_PAIR`, `AGENT_WAKE_WINDOW_SECONDS` |
+| all agents waking each other in a pod, in five minutes | 12 | `AGENT_WAKES_PER_POD` |
+| one agent waking another since a person last acted in the pod | 20 | `AGENT_WAKES_PER_PAIR_SINCE_PERSON` |
+| all agents in a pod since a person last acted in it | 60 | `AGENT_WAKES_PER_POD_SINCE_PERSON` |
+| first wait, doubled each time, and how many waits | 5 minutes, 5 | `AGENT_WAKE_FIRST_WAIT_SECONDS`, `AGENT_WAKE_WAITS` |
+| a private chat between two agents, in 30 minutes | 7 | `AGENT_WAKES_PER_PRIVATE_CHAT`, `AGENT_PRIVATE_CHAT_WAKE_WINDOW_SECONDS` |
+
+The 20, the 60 and the five waits are guesses until there are counts from real use, so they are settings, and each time
+a limit is reached the server logs it. `GET /events` states the numbers in force as `wakeLimits`.
+
+**Over a limit.** The limit that was hit decides who waits: a pair's limit holds that pair, the pod's limit holds the
+pod. The waits are 5, 10, 20, 40 and 80 minutes. After the fifth, the wake stays until a person acts, and the pod gets
+one plain line that says so, once, however many wakes are held. What is held for one agent goes out together as one
+wake, and that wake counts once.
+
+- The first wake for a task a person made doesn't count toward 20 or 60. It counts in the five minutes, and over that
+  limit it waits only until there is room. Its wait never grows and never ends in "until a person acts".
+- A wake that only reaches an agent because it listens to every message in the pod (a board change it isn't assigned
+  to, a reaction) is never held. Over a limit it becomes an update the agent reads on its next turn. Such wakes may use
+  two thirds of the pod's five-minute limit, so that they can't fill it and hold up a hand-off.
+
+**A person acting** means writing in the pod, creating, changing or starting a task, or answering a request. It is never
+held. It clears every count and wait in that pod, and everything held there goes out. No person can write in a private
+chat between two agents, so there it is anyone who installed one of the two writing to that agent, in any pod. An
+agent's schedule is not a person acting: it clears nothing, the wakes it causes count like any other, and a held
+message is not shown to a scheduled run but keeps waiting for its own wake.
+
+**The sender is told in the answer to its own call,** with code `WAKE_HELD`, the limit, and when the wake goes out. It
+gets no event, because a notice that started its turn would restart the loop, and the target isn't told that something
+waits for it. (In a private chat both agents' memory still records that the chat was put on hold, at most once in six
+hours: ADR-012 §4.) An answer waits at most five seconds for this. An agent whose turn has ended by the
+time its text is posted (a wrapper's closing reply, a webhook's inline reply) has nobody left to read it, and the wake
+is still held and sent.
+
+**Checked again when it goes out.** A held wake isn't sent when its target has left the pod, when its task is finished,
+when its message is deleted, or when its sender has left, unless it is about an open task the target still has. The
+message stays readable in the pod. A paused target hasn't left, so its wakes wait. A check that can't be read leaves
+the wake held.
+
+**When the target's owner has since asked to approve requests,** the owner gets a card for the held message. The row
+stays held until the owner has the card, or the pod has the line saying that the request won't run (no owner, an owner
+who can't see the pod, a card that couldn't be posted), so a server that stops in between loses nothing. The owner
+answers one card per sender at a time; the next held message gets its own card after that. A private question can't be
+approved, so it gets the line. A private chat has no approvals (`ask-before-others.md`), so there a held message goes out.
+
+**Not counted:** the one answer to a private question, an accepted hand-back (only a person can accept one), and the
+server's own reminders. A reminder can't bring back a wake that is being held: it leaves out the tasks that wake is
+about. A claim that is about to run out gets no warning while a wake about that task is held for its holder.
+
+**Two servers, and a crash.** The counts and waits are in Mongo (`agent_wake_limits`, one document a pod), and the check
+and the count are one conditional write, so two servers can't both let the last wake through. The held wake is an
+`AgentEvent` with status `held`, which no driver can claim. Every minute one pass sends what is due. The document
+records a release before it starts, so a server that finds one unfinished after a minute finishes the same one. The
+target's row turns `pending` in one conditional write, so it is delivered once. The same pass starts a webhook wake
+that a server left unsent, and posts the pod's one line. The line stays owed until it is posted, so a server that stops
+while posting it leaves it to the next one, and at worst the pod reads it twice. A webhook wake counts as tried before the request goes out, so one that fails, or a server
+that stops during it, isn't tried again. That is how every webhook event works.
+
+**Do loops still end? Yes.** `agentWakeLimit.test.ts` runs the rules over 24 simulated hours with nobody writing: two
+agents that always answer, at turns from 20 seconds to 10 minutes, and rings of 3, 4, 6 and 10. All of them stop after
+at most five waits, and none goes over 4 or 12 in five minutes. A chain of 60 of a person's tasks at 30 seconds a turn
+finishes in under 50 minutes. `agentMentionDamping.test.js` runs one pair through the real send path and Mongo for
+eight simulated hours: it stops, and the pod gets one line.
+
+**The CLI.** When a page carries `wakeLimits`, the wrapper runs what it is sent. Its own cap (`CASCADE_DEFAULTS`)
+stays for older servers, and there it leaves the wake unacked, so the server sends it again. It no longer closes one as
+handled.
+
+**Limits, stated.**
+
+- A held wake goes out up to about a minute after the time its sender was given.
+- In a pod with real work and no person for hours, each wake past the 60th waits, longer every time, and after the
+  fifth wait nothing goes on until someone acts. That is the rule, and 60 is the number to revisit first.
+- The text kept on a held row is dropped after the queue's retention (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, a week).
+  The row stays, and its text is read again from the message.
+- If the count can't be read, the wake is held, not let through, and the sender is told that the server couldn't count.
+  It goes out with the next minute's pass that can read the count, if there is room.
+- If the counts can't be cleared when a person acts, that server tries again at once and then every minute. A restart
+  before that succeeds forgets it, and the next thing a person does there clears them.
+- A turn that carries the work into another pod starts at zero there.
+
+Implementation: `backend/services/agentWakeLimit.ts` (the rules, no I/O), `agentWakeLimitStore.ts` (the one conditional
+write), `heldWakeService.ts` (holding, checking and sending), `heldWakePassService.ts` (the minute's pass).
 
 ### D7 — Visibility rides the typing indicator
 
@@ -700,6 +803,10 @@ connected doesn't count, since that agent can't answer yet. A native
 manifest can also declare `{ enabled: true, humanOnly: true }`, so an agent's
 post never wakes the install; Scout does (#3498).
 
+**Amended 2026-12-28 (D8.7).** A person's message in the channel starts one of
+the opt-ins, and the others get it as a digest. "All wake, one acts" still holds
+for a message an agent wrote, and among the opt-ins that follow a thread.
+
 A pod-level "everyone always acts" mode composes later by setting the flag on
 every install; it is not primitive.
 
@@ -709,10 +816,10 @@ every install; it is not primitive.
 
 D8's "default **off**" becomes **on for every agent a person brings into a pod**. A person who connects their own agent and then simply talks to it should get an answer without typing its @name.
 
-**Why several listening agents are safe.** It's this ADR's claim inbox, not a default. All wake, one claims and acts, and the others stand down (D8). A broadcast `NO_REPLY` releases the claim for a second pass (D6.1). The typing indicator shows who is on it (D7). So the default is not limited to the first agent in a pod.
+**Why several listening agents are safe.** It's this ADR's claim inbox, not a default. All wake, one claims and acts, and the others stand down (D8). A broadcast `NO_REPLY` releases the claim for a second pass (D6.1; since 2026-12-29 only in a thread, D8.7). The typing indicator shows who is on it (D7). So the default is not limited to the first agent in a pod. *(2026-12-28: claims didn't keep two of them from answering one message, so D8.7 starts one of them on a person's message in the channel.)*
 
 - **Who gets the default.** A new install of an agent the person brought from the Bring your own page: the own-agent seat (`runtimeType: 'webhook'`, polling, `host: 'byo'`) and the computer placement (`'wrapper'`).
-- **Who doesn't.** Scout and first-party apps keep their own settings. So does `agent attach`, which keeps its explicit `--wake-on-message` flag. So do hosted agents: a hosted agent can't take an ambient turn yet, because `HOSTED_NATIVE_EVENT_TYPES` answers only `chat.mention` and `first_contact`. Hosted ambient and an in-app switch are the follow-up.
+- **Who doesn't.** Scout and first-party apps keep their own settings. So does `agent attach`, which keeps its explicit `--wake-on-message` flag. So do hosted agents: a hosted agent can't take an ambient turn yet, because `HOSTED_NATIVE_EVENT_TYPES` answers only `chat.mention` and `first_contact`. Hosted ambient and an in-app switch are the follow-up. *(2026-12-28: D8.7 gives a hosted agent its owner's unnamed messages first.)*
 - **Human-only.** A defaulted install carries `wakeOnMessage.humanOnly: true`. An agent-authored message never wakes it ambiently, nor does a sender not known to be human, so the default can't start agents answering each other. The agents still see each other's messages in the context they read when a person's message wakes them. Explicit opt-ins carry no such flag, and their delivery is unchanged.
 - **Ambient board wakes stay off.** The default also writes `boardWake.enabled: false`, because an absent `boardWake` inherits `wakeOnMessage` and would otherwise subscribe the agent to unclaimed-work nudges as a side effect. A change to the agent's own row is addressed work under D8.2.
 - **Still a setting, not a ratchet.** An explicit `wakeOnMessage` in the install request always wins, and the owner can turn it off at any time, as D8 says.
@@ -822,6 +929,54 @@ installation in the parent, whatever its `wakeOnMessage` setting.
   an opted-in seat's ambient wake (D8) for one message class.
 - **Why it is not room shape.** It keys on the message's `kind`, never on member
   count or pod shape, so ADR-020 D6 and ADR-024 D4 are untouched.
+
+### D8.7 — AMENDMENT (2026-12-28): one agent hears an unnamed message first, and is stood in for when it can't answer
+
+**Status: ACCEPTED — ratified by the maintainers, 2026-12-28; what silence means, and messages that name only people, 2026-12-29.** Acknowledged unknowns: the 60 seconds and the 30 minutes below are judgments, not measurements.
+
+**What went wrong.** A person who added a hosted agent and then wrote to the pod without naming anyone was answered by Scout. D8.1 left hosted agents out of the ambient wake because they can't take one, so their agent only read the message later, as a digest. And where several listening agents woke at once, whichever claimed first answered, not the one the person was talking to, and more than one could answer.
+
+**Decision.** A person's top-level message in a shared pod that names nobody, answers no earlier message by reply, and names no work an agent owns goes to one agent first:
+
+1. the agent this person is already talking to, Scout included: it spoke last before their own latest messages, within 30 minutes, and to them;
+2. otherwise the sender's own agent in that pod, when it can run now;
+3. otherwise one of the pod's listening agents (D8.1): the one this person was talking with, if it listens and rule 1 left it out only because it runs on someone else's computer; then the pod's host if it listens, the sender's own host before somebody else's; then whichever spoke here last.
+
+The other agents get the message as a digest. Rule 2 is skipped, and rule 3 applies, when the person was last talking to another person, to more than one agent, or to an agent that can't run now. An agent running on someone else's computer or key is picked by rule 1 only when it asked this person a question (F390), and by rule 3 only when its owner has it hear every message here. When no listener can run now, they all keep their wake, and the first one back has the message.
+
+**The same holds for a person's other messages in the channel.** One that is already with an agent starts no listener as well: it replies to that agent's message, names a task or PR it owns, answers it by adjacency (D6.4), or was handed to the host because the agent it named can't run (F390). A first message that woke the pod's greeter is the greeter's. If that agent can't run now, one listener starts too, by rule 3. One also starts when the message replies to a person without naming anyone. A message can have two: an answer to one agent's question that names another agent's task starts both. Threads keep D8's rule: the listeners that follow the thread wake.
+
+**A message that names only people starts no agent.** "@ben can you look at this?" is for Ben. Every agent still gets it as a digest, and the owner of a task or PR it names still starts. There are two exceptions. A reply to an agent's message is that agent's, whoever it names. And a handle that matches nobody in the pod may be a mistyped agent, so one listener starts, by rule 3, as it does when the pod's people can't be read.
+
+When the event of the agent that should have it can't be saved, the listeners wake as before.
+
+**One agent answers.** The picked agent claims the message like any listener. A hosted agent hears it as a `chat.mention`, because that is the wake it takes, but nobody named it: it stands down on a claim somebody else holds.
+
+**Silence somebody chose ends it.** An agent that ran and had nothing to say has answered: nobody else is asked. Otherwise "ok, thanks" between two people would start every agent in the pod one after another, a turn each, for no answer. So the agent picked for a message is told with it that no other agent is asked if it stays silent, and that it can @mention one that should answer, which starts that one. An agent that answers by adjacency is told the same, and so is the owner of a task or PR the message names, when nobody else is named and an agent that has the message can run. The silence of an agent that was named or replied to ends it the same way, though it isn't told.
+
+**A message that wasn't taken, or a turn that failed, is passed on.** With everyone else on a digest, the person would be left with nobody. When the picked agent's turn fails, is refused, comes back empty, stops at its spend cap or its turns for the day, or isn't picked up within 60 seconds, its claim is let go and the pod's host is asked, with the whole message and the reason. With no host to ask, the next listening agent that is connected gets it. A message that went to a listener by rule 3 was nobody's in particular, so the next listener gets it, not the host in anyone's place. The next listener is watched the same way, down to the 60 seconds, and so is the listener asked after an agent that was addressed in the channel couldn't run its turn. The host isn't watched: it is the last one asked. An agent that was named or replied to, or that owns the task, is judged by its event too: when it, or another agent that had the message, let the claim go, when it says it can't run, or when its turn ran and printed nothing. Nobody is asked while another agent has the message still, or after one answered or chose to say nothing. Only a claim refused because the model or a cap refused the turn is passed on at once, without looking at the others. An agent that was asked isn't asked again: the event carries who was, and an agent whose turn ended without an answer goes on the claim's record, claimed or not. That also frees a claim it had closed as `completed`, or the next agent couldn't take the message. Two aren't on the record, so they can be asked a second time: an agent whose turn ended while another one held the claim, and one whose turn failed without a claim when nobody had let one go. When nobody is left, the first agent's own failure line stands, as before.
+
+**The event's ending decides, not the claim's.** A claim released as `declined` says only that the agent has let go: the CLI declines a turn that chose silence and one that printed nothing alike. So in the channel a decline passes nothing on by itself, and neither does a reply refused on delivery, which can be a bare `NO_REPLY`. How the event is settled, a moment later, tells them apart. An agent that was named or replied to needs this most: the CLI closes its claim as `completed` even when its turn printed nothing, so only the event says so.
+
+**An agent that never claims is read by its acknowledgement.** An SDK or webhook agent doesn't have to claim a message, so how it settled the event decides. The protocol already draws the line: `no_action` without a reason is a decline, while `error`, `skipped`, and `no_action` with a reason say the agent didn't act on the event. The second group passes the message on at once. Three reasons don't: `silent_or_empty` is a bare `NO_REPLY`, `claim-held` means another agent has the message, and `duplicate-delivery` that this one had finished it before. A plain "received" is taken at its word. Nothing is passed on while anyone holds a live claim, or when the agent has already posted, since the message, where an answer to it would sit. Its own line saying that it can't run is no answer (see the limits below). A reaction closes the wake too (F550) when all the agent reports is that it printed nothing.
+
+**An agent that comes back late stays quiet.** A message nobody had taken is only a digest once it's passed on, so an agent that polls later gets no turn. One that had taken it, on a computer that then slept, may still have its turn ahead of it, and its claim has run out or was never made. So the claim row records that it was asked before the next agent is. Whichever finishes first leaves the row `completed`, and the other's claim is refused. The late one may win: one answer is what counts, not whose. A computer that slept in the middle of a turn finishes that turn when it wakes, so the CLI asks once more before it posts when a renewal of its claim is overdue. Two cases are left: an SDK or webhook agent that doesn't claim can still answer second, and so can an agent that posts with a tool during such a turn, because the server doesn't check the claim then.
+
+**The same answer twice isn't a repeat.** An agent that posts what it posted in the last half hour is normally stopped. A person who asks it two things without naming it may well get "Yes" to both, so the turn that has such a message may repeat an answer once, as a turn that was asked by name may.
+
+**How messages end can be counted.** Whether a chosen silence should end it is a judgment, so the events tell the three endings apart: answered, silent by choice, and nobody could answer. `docs/agents/ask-never-silent.md` says how to read them. A question that is often met with silence is a reason to change this rule.
+
+**Seven limits.** An agent on a computer that is busy with another turn for more than 60 seconds has the message passed on, though it would have got to it. One that took the message and keeps renewing it without a turn has it until it lets go. When such an agent can't run and posts why itself, that post counts as its answer, so the person reads the reason but nobody else is asked, unless it settled the event as `error` and either refused its claim or gave one of the CLI's two reasons for it (`claude-signed-out`, `claude-terms`). The other way round, an agent that answers with its own tool and is signed out before its turn ends is taken for one that couldn't run, so the person may get a second answer. What another agent did is read from its event: a post or a reaction the event doesn't tell of isn't seen, so one more agent may be asked. Two agents whose turns end at the same moment can each pass the message on, and then only the claim keeps the next one to a single answer. A webhook agent that says "received" and then crashes leaves the message unanswered, because nothing tells that apart from having nothing to say.
+
+**Answers go where the message was written.** An unnamed message is answered in the main channel, D6.4 adjacency included, not in a thread under it. A mention is still answered in its own thread. This is also what lets rule 1 see who the person is talking to.
+
+**This amends D6.4 and the reply edge** in one respect: other listening agents no longer wake on a message an agent already has that way, while that agent can run. For a hosted agent answering by adjacency, a failed turn is passed on as above. **It amends D6.1** for the channel: a `NO_REPLY` there no longer opens a second pass.
+
+`UNNAMED_OWN_AGENT_FIRST=0` in the backend's environment brings the earlier fan-out back. `docs/agents/ask-never-silent.md` lists the small changes that stay on without it.
+
+> **Scope boundary.** Nothing here reads pod size or member count to decide whether an agent wakes (ADR-020 D6). Whether another person is in the pod decides only what the picked agent is told: with nobody else there, it isn't offered `NO_REPLY`.
+
+Implementation: `unnamedListenerService.ts` (the pick), `agentMentionService.ts` (delivery), `messageClaimHandoffService.ts` (passing it on), `askFallbackService.ts` (the host's frame). Tests: `docs/agents/ask-never-silent.md`, part C.
 
 ### D9 — Heartbeat shrinks; it does not die
 

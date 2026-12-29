@@ -434,6 +434,10 @@ export const createClaimHandicap = ({
  * mark lost so the run loop suppresses the wrapper post. Transient renewal
  * errors are ignored — the current lease may still be live, and the next
  * tick retries.
+ *
+ * The timer doesn't run while the computer sleeps, so a turn can end long after
+ * the lease did, with the message passed on and no tick yet to say so. A caller
+ * about to post asks `lostNow`, which renews first when a renewal is overdue.
  */
 export const createClaimKeeper = (client, {
   messageId,
@@ -442,12 +446,15 @@ export const createClaimKeeper = (client, {
   log = () => {},
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
+  now = () => Date.now(),
 }) => {
   const path = `/api/agents/runtime/messages/${encodeURIComponent(messageId)}/claim`;
+  const renewEveryMs = Math.max(5000, (leaseSeconds * 1000) / 2);
   let acquired = false;
   let lost = false;
   let holder = null;
   let timer = null;
+  let heldAt = 0;
 
   const holderLabel = (res) => {
     if (!res?.claimedBy) return 'another agent';
@@ -462,12 +469,30 @@ export const createClaimKeeper = (client, {
     }
   };
 
+  const renew = async () => {
+    try {
+      const res = await client.post(path, { podId, leaseSeconds });
+      if (res?.claimed) {
+        heldAt = now();
+      } else if (!lost) {
+        lost = true;
+        holder = holderLabel(res);
+        stopRenewal();
+        log(`claim on message ${messageId} lost mid-turn to ${holder} — standing down at post time`);
+      }
+    } catch {
+      // Transient renewal failure — the held lease may still be live;
+      // retry on the next tick rather than standing down on a blip.
+    }
+  };
+
   return {
     async acquire() {
       try {
         const res = await client.post(path, { podId, leaseSeconds });
         if (res?.claimed) {
           acquired = true;
+          heldAt = now();
           return { claimed: true, expiresAt: res.expiresAt };
         }
         holder = holderLabel(res);
@@ -479,20 +504,7 @@ export const createClaimKeeper = (client, {
 
     startRenewal() {
       if (!acquired || timer) return;
-      timer = setIntervalImpl(async () => {
-        try {
-          const res = await client.post(path, { podId, leaseSeconds });
-          if (!res?.claimed) {
-            lost = true;
-            holder = holderLabel(res);
-            stopRenewal();
-            log(`claim on message ${messageId} lost mid-turn to ${holder} — standing down at post time`);
-          }
-        } catch {
-          // Transient renewal failure — the held lease may still be live;
-          // retry on the next tick rather than standing down on a blip.
-        }
-      }, Math.max(5000, (leaseSeconds * 1000) / 2));
+      timer = setIntervalImpl(renew, renewEveryMs);
       if (timer && typeof timer.unref === 'function') timer.unref();
     },
 
@@ -539,6 +551,11 @@ export const createClaimKeeper = (client, {
     },
 
     isLost: () => lost,
+    /** Whether somebody else has the message, asked again when a renewal is overdue. */
+    async lostNow() {
+      if (acquired && !lost && now() - heldAt > renewEveryMs) await renew();
+      return lost;
+    },
     getHolder: () => holder,
   };
 };

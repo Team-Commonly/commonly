@@ -40,6 +40,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'agent-paused': 'agentPaused',
   'agent-not-connected': 'agentNotConnected',
   'mention-unanswered': 'mentionUnanswered',
+  'agents-waiting': 'agentsWaiting',
   'run-request-refused': 'runRequestRefused',
   'run-request-declined': 'runRequestDeclined',
   'run-request-ended': 'runRequestEnded',
@@ -735,6 +736,14 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
     // no way to, and new people left on it.
     const ownerConnectLink = noticeKey === 'agentNotConnected' && typeof message.payload?.agentKey === 'string'
       ? ownerConnectLinks?.get(normalizeAgentKey(message.payload.agentKey)) : undefined;
+    // F844: a computer starts a placed agent by itself, so nobody is told to connect it.
+    const notConnectedKey = noticeKey !== 'agentNotConnected' ? ''
+      : (message.payload?.placed && 'podChat.podAgentLiveness.notConnected')
+        || (message.payload?.mcpOnly && 'podChat.systemActions.agentMcpOnly') || '';
+    // F849: about two agents, every agent here, or two agents in their own private chat.
+    const waitingKey = noticeKey !== 'agentsWaiting' ? ''
+      : (message.payload?.scope === 'pod' && 'podChat.systemActions.agentsWaitingPod')
+        || (message.payload?.scope === 'private-chat' && 'podChat.systemActions.agentsWaitingPrivate') || '';
     return (
       <div id={`message-${message.id}`} className={`v2-system-action-line v2-system-action-line--notice${enterClass}`}>
         <V2Avatar
@@ -753,9 +762,9 @@ const V2MessageRow: React.FC<V2MessageRowProps> = ({ message, introConnectedNow 
               {' '}
               <Link className="v2-system-action-line__link" to={ownerConnectLink}>{t('agentConnection.connect')}</Link>
             </>
-          ) : t(noticeKey === 'agentNotConnected' && message.payload?.mcpOnly
-            ? 'podChat.systemActions.agentMcpOnly' : `podChat.systemActions.${noticeKey}`, {
+          ) : t(notConnectedKey || waitingKey || `podChat.systemActions.${noticeKey}`, {
             name: actorLabel,
+            agentName: actorLabel,
             // F449: the decline line names who asked and the agent too.
             requester: message.payload?.requesterName || '',
             agent: message.payload?.agentLabel || '',

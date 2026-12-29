@@ -315,6 +315,8 @@ export async function pruneStaleInstallations(
         await require('./roomGrantService').endMemberPodGrants({
           podId: String(inst.podId), userId: String(agentUser._id),
         });
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        await require('./heldWakeService').dropHeldOnLeaving(inst.podId, agentUser._id);
         // F183: best-effort PG mirror write; never fails the prune.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         await require('./pgMirrorWrite').mirrorMemberRemoved(String(inst.podId), String(agentUser._id));

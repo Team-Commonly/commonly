@@ -385,15 +385,15 @@ describe('telling the person who asked that it was not held', () => {
 
   test('leaves one line beside their request, as the agent', async () => {
     mockUserFindOne.mockReturnValue(lean({ _id: 'bot-n', username: 'nova', profilePicture: null }));
-    await runRequests.noteRunRequestRefused({ install, event });
+    await expect(runRequests.noteRunRequestRefused({ install, event })).resolves.toBe(true);
     expect(emitRunRequestRefusedLine).toHaveBeenCalledWith(expect.objectContaining({
       podId: 'pod-1', actorUserId: 'bot-n', actorIsBot: true, agentLabel: 'Nova', messageId: '900', threadRootId: '812',
     }));
   });
 
-  test('is never fatal', async () => {
+  test('is never fatal, and says when there is no line', async () => {
     mockUserFindOne.mockReturnValue(lean(null));
     emitRunRequestRefusedLine.mockRejectedValueOnce(new Error('pg down'));
-    await expect(runRequests.noteRunRequestRefused({ install, event })).resolves.toBeUndefined();
+    await expect(runRequests.noteRunRequestRefused({ install, event })).resolves.toBe(false);
   });
 });

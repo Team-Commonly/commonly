@@ -4,7 +4,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 const User = require('../../../models/User');
 const { triggerTextIsHumanWritten } = require('../../../services/nativeRuntimeService');
 const {
-  carriesOtherAuthors, coalescedEntry, isCoalescibleMention, midTurnFrame, withCoalesced,
+  carriesOtherAuthors, coalescedEntry, heldEntry, isCoalescibleMention, midTurnFrame, samePlaceFilter, withCoalesced,
 } = require('../../../services/mentionCoalesce');
 
 const HUMAN = '507f1f77bcf86cd7994390aa';
@@ -35,6 +35,50 @@ describe('withCoalesced', () => {
     const payload = row([joined(AGENT, 'second')]);
     withCoalesced(payload);
     expect(payload.content).toBe('[frames]\nfirst');
+  });
+});
+
+describe('what was held goes out as one (F849)', () => {
+  const heldSince = '2026-12-29T08:05:00.000Z';
+  const by = { userId: AGENT, username: 'bolt', createdAt: heldSince };
+
+  test('says since when it waited, before the message itself', () => {
+    const out = withCoalesced({ ...row(), heldSince });
+    expect(out.content).toMatch(/^\[This has waited since 2026-12-29 08:05 UTC, [^\]]*\]\n\n\[frames\]\nfirst$/);
+    // Programs read this one, and it stays what was written.
+    expect(out.rawContent).toBe('first');
+  });
+
+  test('a joined message says where it was written only when that is another place', () => {
+    const at = (place) => withCoalesced({ ...row([{ ...joined(AGENT, 'second'), ...place }]), heldSince }).content;
+    expect(at({})).toContain('[From @other, message 2]\nsecond');
+    expect(at({ threadRootId: 901 })).toContain('[From @other, message 2, in the thread under message 901]\nsecond');
+    expect(at({ threadRootId: null })).toContain('[From @other, message 2, in the pod and not in a thread]\nsecond');
+  });
+
+  test('a task and a private question are not messages, and the question names how to answer it', () => {
+    const out = withCoalesced({
+      ...row([
+        heldEntry('task', { ...by, rawContent: '"Ship it" was given to you.', taskId: 'TASK-1' }),
+        heldEntry('question', { ...by, rawContent: 'is it ready?', requestId: 'ask-1' }),
+      ]),
+      heldSince,
+    });
+    expect(out.content).toContain('2 more things were waiting for you here');
+    expect(out.content).toContain('[On the task board] "Ship it" was given to you.');
+    expect(out.content).toMatch(/\[@bolt asks you privately\. [^\]]*requestId "ask-1"[^\]]*\]\nis it ready\?/);
+    expect(out.content).not.toContain('message undefined');
+  });
+
+  test('an agent\'s task or question joined to a person\'s message takes that turn\'s authority away', () => {
+    expect(carriesOtherAuthors(row([heldEntry('task', { ...by, rawContent: 'x', taskId: 'TASK-1' })]))).toBe(true);
+  });
+
+  test('a private question reads it all from the question', () => {
+    const out = withCoalesced({
+      question: 'is it ready?', heldSince, coalesced: [heldEntry('question', { ...by, rawContent: 'and this?', requestId: 'ask-2' })],
+    });
+    expect(out.question).toMatch(/^\[This has waited since [\s\S]*is it ready\?[\s\S]*One more thing was[\s\S]*and this\?$/);
   });
 });
 
@@ -92,6 +136,19 @@ describe('isCoalescibleMention', () => {
     ['coalesced', { coalesced: [] }],
   ])('a payload carrying %s never coalesces', (_field, extra) => {
     expect(isCoalescibleMention('chat.mention', mention(extra))).toBe(false);
+  });
+});
+
+// F842: the two are answered in different places, and only the unnamed one is
+// passed on when nobody answers it.
+describe('an unnamed message and a mention keep separate rows', () => {
+  test('a row joins only rows of its own kind', () => {
+    // Why the agent heard them first can change from one message to the next.
+    const heardFirst = { $in: ['own', 'talking-to', 'adjacent', 'listener'] };
+    expect(samePlaceFilter({ unnamed: 'own' })).toMatchObject({ 'payload.unnamed': heardFirst });
+    expect(samePlaceFilter({ unnamed: 'adjacent' })).toMatchObject({ 'payload.unnamed': heardFirst });
+    expect(samePlaceFilter({})).toMatchObject({ 'payload.unnamed': null });
+    expect(samePlaceFilter({ unnamed: { $ne: null } })).toMatchObject({ 'payload.unnamed': null });
   });
 });
 

@@ -59,8 +59,13 @@ async function askerNeverConnectedAgents(podId: string, askerId: string): Promis
     .limit(INSTALLS_READ)
     .lean() as InstallRow[];
   // Only a Bring your own agent can be never-connected. Scout's own install is
-  // native, so most turns stop here, before the bot read.
-  const byo = installs.filter((i) => classifyRuntime(i).isByo);
+  // native, so most turns stop here, before the bot read. One placed on a
+  // computer can be too, but that computer starts it, so there is no command
+  // to name (F844).
+  const byo = installs.filter((i) => {
+    const { isByo, isComputerPlaced } = classifyRuntime(i);
+    return isByo && !isComputerPlaced;
+  });
   if (byo.length === 0) return [];
 
   // The bot row by its username (indexed), resolved the way the identity

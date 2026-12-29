@@ -125,6 +125,10 @@ interface AgentStateRow {
   listenReason?: { reason: string; harness: string | null };
   /** Never connected, but its key was used over MCP: it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** Placed on a computer, which starts it, so nobody has to connect it. Absent from an older backend. */
+  placed?: boolean;
+  /** Placed on a computer: the server refuses it a daily schedule. Absent from an older backend. */
+  noSchedule?: boolean;
   /** ADR-038 (F657): where it's working, when its owner shares that with this pod; read by the inspector. */
   work?: unknown;
   /** F781: whose turns this viewer's ask spends; only on an agent someone else installed. */
@@ -586,7 +590,7 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   // The daily schedule is for an agent the owner runs themselves (agentScheduleService.takesSchedule),
   // so only their own connected, non-hosted agent here can take Scout's recurring workflow.
   const scheduleTarget = useMemo<ScheduleTarget | null>(() => {
-    const row = agentStates.find((agent) => agent.isOwner && !agent.hosted
+    const row = agentStates.find((agent) => agent.isOwner && !agent.hosted && !agent.noSchedule
       && (agent.state === 'listening' || agent.state === 'gone-dark'));
     return row ? { agentName: row.agentName, instanceId: row.instanceId || 'default', displayName: row.displayName } : null;
   }, [agentStates]);
@@ -2493,6 +2497,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
         if (
           delivery
           && delivery.enqueued === 0
+          // "@ben can you look at this?" is for Ben: starting no agent is what
+          // the sender asked for (F842).
+          && !delivery.forPeople
           // A wake-on-message agent (the Guide in every fresh workspace) WAS
           // notified — "No agent was notified" would be false on screen while
           // it's already typing (#914).

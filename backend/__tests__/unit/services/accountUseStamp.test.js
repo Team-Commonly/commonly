@@ -301,6 +301,19 @@ describe('isByoSeat', () => {
     expect(isByoSeat([{ config: { runtime: { runtimeType: 'webhook' } } }])).toBe(true);
   });
 
+  // F844: an unstamped event makes the computer's guard work the sender out
+  // itself, and refuse when it can't. A stamp can say "a teammate" where that
+  // refuses, so an agent placed on a computer keeps going without one.
+  it('gives an agent placed on a computer no stamp, so its own guard still decides', () => {
+    expect(isByoSeat([{ config: { runtime: { runtimeType: 'wrapper' } } }])).toBe(false);
+  });
+
+  it('still stamps an identity that has a BYO install beside a placed one, or was stamped before', () => {
+    const placed = { config: { runtime: { runtimeType: 'wrapper' } } };
+    expect(isByoSeat([placed, { config: { runtime: { runtimeType: 'local-cli' } } }])).toBe(true);
+    expect(isByoSeat([{ config: { runtime: { runtimeType: 'wrapper', host: 'byo' } } }])).toBe(true);
+  });
+
   it('does not read hosted, native, push-webhook or empty seats as BYO', () => {
     expect(isByoSeat([{ config: { runtime: { runtimeType: 'native' } } }])).toBe(false);
     expect(isByoSeat([{ config: { runtime: { runtimeType: 'moltbot', host: 'cloud' } } }])).toBe(false);

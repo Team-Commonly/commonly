@@ -35,6 +35,10 @@ jest.mock('../../../services/chatSummarizerService', () => ({
 
 jest.mock('../../../models/AgentEvent', () => ({
   countDocuments: jest.fn(),
+  find: jest.fn(),
+  findOneAndUpdate: jest.fn(),
+  exists: jest.fn(),
+  create: jest.fn(),
 }));
 
 jest.mock('../../../services/welcomeWakeService', () => ({
@@ -62,6 +66,17 @@ describe('AgentMentionService', () => {
     });
     // #508 dampener default — no prior mentions, so nothing is dampened.
     AgentEvent.countDocuments.mockResolvedValue(0);
+    // F821: no turn that follows from a released mention, and nothing parked or
+    // on its way. The real rows are service/agentMentionDamping.test.js's.
+    const none = (value) => {
+      const query = { lean: async () => value };
+      ['select', 'sort', 'limit'].forEach((step) => { query[step] = () => query; });
+      return query;
+    };
+    AgentEvent.find.mockImplementation(() => none([]));
+    AgentEvent.findOneAndUpdate.mockImplementation(() => none(null));
+    AgentEvent.exists.mockResolvedValue(null);
+    AgentEvent.create.mockReset().mockResolvedValue({ _id: 'parked-1' });
   });
 
   test('extractMentions finds supported agent aliases', () => {
@@ -731,8 +746,7 @@ describe('AgentMentionService', () => {
         // Bot → agent in agent-dm: dmKind tells the agent prompt to
         // judge whether the reply materially advances the work and
         // return NO_REPLY when the conversation has reached a
-        // natural conclusion. This pairs with the bot-loop guard
-        // (8 consecutive turns within 30 min) as the backstop.
+        // natural conclusion. The private chat's wake limit is the backstop.
         payload: expect.objectContaining({ dmKind: 'agent-agent' }),
       }),
     );
@@ -1530,12 +1544,12 @@ describe('AgentMentionService', () => {
   });
 
   // ------------------------------------------------------------------
-  // #508 mutual bot<->bot @mention loop dampener. Suppresses a bot->bot
-  // mention once the target has received > MENTION_LOOP_MAX (3) chat.mention
-  // events in this pod within the recent window. Genuine handoffs (under
-  // threshold) and ALL human->agent mentions are never dampened.
+  // The wake limit (#508, ADR-018 D6.6). A mention names the agent that wrote
+  // it, and AgentEventService.enqueue counts and holds by that name. The limits
+  // themselves are in agentWakeLimit.test.ts, and the whole path over real rows
+  // in service/agentMentionDamping.test.js.
   // ------------------------------------------------------------------
-  describe('bot<->bot loop dampener (#508)', () => {
+  describe('the wake limit on mentions (#508, F849)', () => {
     const setupTargetAgent = () => {
       AgentInstallation.find.mockReturnValue({
         lean: jest.fn().mockResolvedValue([
@@ -1557,11 +1571,9 @@ describe('AgentMentionService', () => {
       });
     };
 
-    test('bot -> bot UNDER threshold still enqueues (genuine collaboration)', async () => {
+    test("an agent's mention names the agent that wrote it, so it counts", async () => {
       setupTargetAgent();
       asBotSender();
-      // 3 prior mentions == MENTION_LOOP_MAX; not strictly greater, so allowed.
-      AgentEvent.countDocuments.mockResolvedValue(3);
 
       const res = await AgentMentionService.enqueueMentions({
         podId: 'pod-loop-1',
@@ -1570,27 +1582,20 @@ describe('AgentMentionService', () => {
         username: 'theo',
       });
 
-      expect(AgentEvent.countDocuments).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentName: 'openclaw',
-          instanceId: 'cody',
-          podId: 'pod-loop-1',
-          // Was `type: 'chat.mention'` — this assertion pinned #976 rather
-          // than catching it, because it described the query the code made
-          // instead of the population the gate covers.
-          type: { $in: ['chat.mention', 'thread.mention'] },
-        }),
-      );
       expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+      expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        agentName: 'openclaw', instanceId: 'cody', wokenBy: { agentName: 'openclaw', instanceId: 'theo' },
+      }));
       expect(res.enqueued).toEqual(['openclaw']);
       expect(res.skipped).toEqual([]);
+      expect(res.held).toBeUndefined();
     });
 
-    test('bot -> bot OVER threshold does not wake, but remains received as digest', async () => {
+    test('a held mention is reported as held, not as delivered', async () => {
       setupTargetAgent();
       asBotSender();
-      // 4 prior mentions > MENTION_LOOP_MAX (3) → treat as a loop.
-      AgentEvent.countDocuments.mockResolvedValue(4);
+      const until = new Date('2026-12-29T09:05:00.000Z');
+      AgentEventService.enqueue.mockResolvedValueOnce({ status: 'held', held: { limit: 'pair', until } });
 
       const res = await AgentMentionService.enqueueMentions({
         podId: 'pod-loop-2',
@@ -1599,19 +1604,16 @@ describe('AgentMentionService', () => {
         username: 'theo',
       });
 
-      expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
-      expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
-        deliveryMode: 'digest', type: 'message.posted',
-      }));
       expect(res.enqueued).toEqual([]);
-      expect(res.skipped).toEqual(['openclaw:loop-dampened']);
+      expect(res.held).toEqual([{
+        handle: 'cody', agentName: 'openclaw', instanceId: 'cody', limit: 'pair', until: until.toISOString(),
+      }]);
     });
 
     test('a digest keeps 500 characters of whitespace-collapsed text, the frame a person\'s mention reads', async () => {
       setupTargetAgent();
       asBotSender();
-      AgentEvent.countDocuments.mockResolvedValue(4);
-      const text = `@cody  two\n\nspaces ${'x'.repeat(600)}`;
+      const text = `hello  two\n\nspaces ${'x'.repeat(600)}`;
 
       await AgentMentionService.enqueueMentions({
         podId: 'pod-loop-clip',
@@ -1622,14 +1624,12 @@ describe('AgentMentionService', () => {
 
       const { payload } = AgentEventService.enqueue.mock.calls[0][0];
       expect(payload.content).toHaveLength(500);
-      expect(payload.content.startsWith('@cody two spaces xxx')).toBe(true);
+      expect(payload.content.startsWith('hello two spaces xxx')).toBe(true);
     });
 
-    test('human -> bot is NEVER suppressed even over threshold', async () => {
+    test("a person's mention names no agent, so it is never counted or held", async () => {
       setupTargetAgent();
       // Default sender is a human (User.findById from beforeEach).
-      AgentEvent.countDocuments.mockResolvedValue(999);
-
       const res = await AgentMentionService.enqueueMentions({
         podId: 'pod-loop-3',
         message: { content: '@cody please help', id: 'msg-loop-3' },
@@ -1637,9 +1637,8 @@ describe('AgentMentionService', () => {
         username: 'alice',
       });
 
-      // Human sender short-circuits before any count check.
-      expect(AgentEvent.countDocuments).not.toHaveBeenCalled();
       expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+      expect(AgentEventService.enqueue.mock.calls[0][0].wokenBy).toBeUndefined();
       expect(res.enqueued).toEqual(['openclaw']);
       expect(res.skipped).toEqual([]);
     });
@@ -2099,11 +2098,9 @@ describe('AgentMentionService', () => {
   });
 
   // ------------------------------------------------------------------
-  // #976 — the #508 dampener gates BOTH mention types but used to count
-  // only chat.mention, so a bot<->bot thread-mention loop was measured
-  // against a counter it could never move.
+  // #976: the wake limit covers BOTH mention types, so both name their sender.
   // ------------------------------------------------------------------
-  describe('#508 mention dampener — event-type coverage (#976)', () => {
+  describe('the wake limit — event-type coverage (#976)', () => {
     const setup = () => {
       AgentInstallation.find.mockReturnValue({
         lean: jest.fn().mockResolvedValue([
@@ -2111,8 +2108,8 @@ describe('AgentMentionService', () => {
         ]),
       });
       AgentProfile.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
-      // A DIFFERENT bot: the dampener only runs for bot senders, and the
-      // self-mention guard must not pre-empt it.
+      // A DIFFERENT bot: only an agent's mention counts, and the self-mention
+      // guard must not pre-empt it.
       User.findById.mockReturnValue({
         select: jest.fn().mockReturnThis(),
         lean: jest.fn().mockResolvedValue({
@@ -2130,59 +2127,15 @@ describe('AgentMentionService', () => {
       username: 'other-agent',
     });
 
-    test('the count selects both mention types, not just chat.mention', async () => {
+    test.each([
+      ['chat.mention', {}],
+      ['thread.mention', { source: 'thread', thread: { postId: 'thread-1', postContent: 'parent' } }],
+    ])('%s names its sender', async (type, extra) => {
       setup();
-      await mention();
-      const query = AgentEvent.countDocuments.mock.calls[0][0];
-      // The assertion is on the SELECTOR rather than on a suppression,
-      // because the defect was invisible in behaviour: with the old query a
-      // thread-mention loop simply counted zero forever, and "not dampened"
-      // is indistinguishable from "under the threshold".
-      expect(query.type).toEqual({ $in: ['chat.mention', 'thread.mention'] });
-    });
-
-    // A blanket countDocuments mock cannot express this defect: it returns the
-    // same number whatever the query asks for, so the old selector looks
-    // healthy. These drive a tiny selector-aware store instead — which is the
-    // production failure exactly, a counter reading rows it never selects.
-    const withStore = (rows) => {
-      AgentEvent.countDocuments.mockImplementation(async (query) => {
-        const wanted = query?.type?.$in ?? [query?.type];
-        return rows.filter((r) => wanted.includes(r.type)).length;
-      });
-    };
-
-    test('a thread-mention loop is dampened, where the chat-only counter read zero', async () => {
-      setup();
-      withStore(Array.from({ length: 4 }, () => ({ type: 'thread.mention' })));
-
-      const res = await mention({
-        source: 'thread',
-        thread: { postId: 'thread-1', postContent: 'parent' },
-      });
-
-      expect(res.enqueued).toEqual([]);
-      expect(AgentEventService.enqueue.mock.calls.map(([args]) => args)
-        .filter((args) => args.deliveryMode !== 'digest')).toHaveLength(0);
-    });
-
-    test('the budget is shared, so alternating surfaces cannot each sit at half of it', async () => {
-      // 2 + 2 is over the threshold of 3 together and under it apart. A
-      // per-type budget would let this loop run forever with both counters
-      // permanently below the line.
-      setup();
-      withStore([
-        { type: 'chat.mention' }, { type: 'chat.mention' },
-        { type: 'thread.mention' }, { type: 'thread.mention' },
-      ]);
-
-      const chat = await mention();
-      const thread = await mention({
-        source: 'thread', thread: { postId: 't-2', postContent: 'p' },
-      });
-
-      expect(chat.enqueued).toEqual([]);
-      expect(thread.enqueued).toEqual([]);
+      await mention(extra);
+      expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        type, wokenBy: { agentName: 'other-agent', instanceId: 'default' },
+      }));
     });
   });
 });

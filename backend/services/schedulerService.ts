@@ -698,6 +698,42 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // F842: a message that named nobody, still waiting for the one agent picked to
+    // hear it first. Each row is taken in one conditional write, so two replicas
+    // never pass the same one on twice.
+    const unheardMessageJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { passOnUnheard } = require('./messageClaimHandoffService');
+          const result = await passOnUnheard();
+          if (result.due) console.log('[unnamed-message] unheard wakes', result);
+        } catch (error) {
+          logOutboundFailure('[unnamed-message] pass failed:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
+    // F849: sends on each held agent wake whose wait is over, and posts the one
+    // line of a pod where only a person can let them go on. Lease-free: each
+    // step takes its rows in one conditional write.
+    const heldWakeJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { runHeldWakePass } = require('./heldWakePassService');
+          const result = await runHeldWakePass();
+          if (Object.values(result).some(Boolean)) console.log('[wake-limit] pass', result);
+        } catch (error) {
+          logOutboundFailure('[wake-limit] pass failed:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     // Installable cleanup is deliberately lease-free. A rollout can run this
     // on two replicas, but every sweep mutation is a status+claimId CAS and
     // revoke/delete is idempotent. A duplicate pass is wasted work, never a
@@ -990,6 +1026,8 @@ class SchedulerService {
       missedAgentMentionJob,
       kernelWorkSweepJob,
       assignedTaskWakeJob,
+      unheardMessageJob,
+      heldWakeJob,
       installableReconcileJob,
       registryDriftJob,
       decisionCardReconcileJob,

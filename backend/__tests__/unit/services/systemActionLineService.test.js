@@ -12,7 +12,7 @@ jest.mock('../../../config/socket', () => ({
 const {
   emitNotConnectedLine, emitOfflineLine, emitPausedLine, emitRemovedLine, emitStoppedLine, emitSystemActionLine,
   hasOfflineLineSince, hasPausedLineSince, hasRemovedLineSince, hasStoppedLineSince,
-  emitUnsandboxedPodLine, hasUnsandboxedLineSince,
+  emitUnsandboxedPodLine, hasUnsandboxedLineSince, emitAgentsWaitingLine,
 } = require('../../../services/systemActionLineService');
 
 beforeEach(() => {
@@ -116,6 +116,16 @@ describe('the stopped line', () => {
     expect(JSON.parse(mockQuery.mock.calls[0][1][3]).mcpOnly).toBeUndefined();
   });
 
+  // F844: a computer starts it by itself, so there is nothing for its owner to connect.
+  it('tells the room a placed agent isn\'t connected yet without sending its owner to connect it', async () => {
+    await emitNotConnectedLine({ ...line, placed: true });
+    const [, params] = mockQuery.mock.calls[0];
+    expect(params[2]).toBe("Nova isn't connected yet, so it won't answer here until it's running.");
+    expect(JSON.parse(params[3])).toMatchObject({
+      kind: 'system-action', action: 'agent-not-connected', agentKey: 'nova:default', placed: true,
+    });
+  });
+
   it('says an agent looks offline, promising nothing, and looks for its own action', async () => {
     await emitOfflineLine(line);
     const [, params] = mockQuery.mock.calls[0];
@@ -159,6 +169,19 @@ describe('the stopped line', () => {
     mockQuery.mockResolvedValueOnce({ rows: [] });
     await hasRemovedLineSince('pod-1', 'nova:default', since);
     expect(mockQuery.mock.calls[1][1]).toEqual(['pod-1', since, 'nova:default', 'agent-removed']);
+  });
+
+  it.each([
+    ['pair', 'Nova and Bolt kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.'],
+    ['pod', 'The agents here kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.'],
+    ['private-chat', 'Nova and Bolt kept going back and forth here, so their messages are on hold. If one of them is yours, write to it in any pod to let them continue.'],
+  ])('says whose messages are on hold, and that a person can let them go on (%s)', async (scope, text) => {
+    await emitAgentsWaitingLine({ ...line, otherLabel: 'Bolt', scope });
+    const [, params] = mockQuery.mock.calls[0];
+    expect(params[2]).toBe(text);
+    expect(JSON.parse(params[3])).toEqual({
+      kind: 'system-action', action: 'agents-waiting', actorName: 'Nova', agentLabel: 'Bolt', scope,
+    });
   });
 
   it("says a paused agent won't answer this message, and looks for its own action", async () => {

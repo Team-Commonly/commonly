@@ -2337,9 +2337,8 @@ describe('performRun', () => {
       });
       expect(spawn).toHaveBeenCalledTimes(turns);
       expect(comments).toHaveLength(1);
-      const broadcastAck = callsTo(mockPost, 'evt-broadcast/ack')[0][1].result;
-      if (turns === 1) expect(broadcastAck).toMatchObject({ reason: 'cascade-cap' });
-      else expect(broadcastAck).not.toMatchObject({ reason: 'cascade-cap' });
+      // Over the cap it stays unacked, so the server sends it again.
+      expect(callsTo(mockPost, 'evt-broadcast/ack')).toHaveLength(turns - 1);
     });
   });
 
@@ -5273,7 +5272,7 @@ describe('performRun — ADR-018 enforcement', () => {
     const post = jest.fn(async (route) => {
       if (route.endsWith('/claim')) {
         if (claimResult instanceof Error) throw claimResult;
-        return typeof claimResult === 'function' ? claimResult() : claimResult;
+        return typeof claimResult === 'function' ? claimResult(route) : claimResult;
       }
       if (route === '/api/agents/runtime/spawn-credentials') {
         // The mint, driven through the real `openSpawnCredential` — so what the
@@ -5739,6 +5738,80 @@ describe('performRun — ADR-018 enforcement', () => {
       '/api/agents/runtime/events/evt-1/ack',
       { result: { outcome: 'no_action' } },
     );
+  });
+
+  // The timer that renews a claim stops while the computer sleeps, so nothing has
+  // told this turn that its message was passed on.
+  test.each([
+    ['somebody else has the message by then: the reply is not posted', { claimed: false, claimedBy: 'nova' }, false],
+    ['nobody took it: the reply is posted', { claimed: true, expiresAt: 'later' }, true],
+  ])('a computer slept in the middle of the turn, and %s', async (_what, second, posts) => {
+    let claimCalls = 0;
+    const { post } = makeClient({
+      events: [makeClaimEvent()],
+      claimResult: () => {
+        claimCalls += 1;
+        return claimCalls === 1 ? { claimed: true, expiresAt: 'later' } : second;
+      },
+    });
+    const clock = Date.now;
+    const slept = jest.spyOn(Date, 'now');
+    const spawn = jest.fn(async () => {
+      slept.mockImplementation(() => clock.call(Date) + 10 * 60_000);
+      return { text: 'a late reply' };
+    });
+    try {
+      const { stop } = run(
+        { name: 'stub', detect: stubAdapter.detect, spawn },
+        { setIntervalImpl: () => 7, clearIntervalImpl: () => {} },
+      );
+      await drainMicrotasks();
+      stop();
+    } finally {
+      slept.mockRestore();
+    }
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(claimCalls).toBe(2);
+    expect(post.mock.calls.filter(([route]) => route.endsWith('/messages'))).toHaveLength(posts ? 1 : 0);
+  });
+
+  // One reply answers everything a turn holds, so losing one message can't cost the others their answer.
+  const secondMessage = makeClaimEvent({ _id: 'evt-2', payload: { content: 'and this', messageId: 'msg-2' } });
+  test.each([
+    ['one of two messages is lost: the other still gets its answer', secondMessage, ['msg-1'], true],
+    ['both are lost: nothing is posted', secondMessage, ['msg-1', 'msg-2'], false],
+    ['a task has no claim to lose: its answer is posted', makeEvent({ _id: 'evt-2', payload: { content: 'TASK-1 is yours', taskId: 'TASK-1' } }), ['msg-1'], true],
+    ['a scheduled run waits for no answer: nothing is posted', makeEvent({ _id: 'evt-2', type: 'heartbeat', payload: {} }), ['msg-1'], false],
+  ])('a computer slept in the middle of a turn with two things in it. %s', async (_what, second, lost, posts) => {
+    let asleep = false;
+    const { post } = makeClient({
+      events: [makeClaimEvent(), second],
+      messages: ['msg-1', 'msg-2'].map((_id) => ({ _id, isBot: false, self: false })),
+      claimResult: (route) => (asleep && lost.some((id) => route.includes(`/${id}/`))
+        ? { claimed: false, claimedBy: 'nova' } : { claimed: true, expiresAt: 'later' }),
+    });
+    const clock = Date.now;
+    const slept = jest.spyOn(Date, 'now');
+    const spawn = jest.fn(async () => {
+      asleep = true;
+      slept.mockImplementation(() => clock.call(Date) + 10 * 60_000);
+      return { text: 'a late reply' };
+    });
+    try {
+      const { stop } = run(
+        { name: 'stub', detect: stubAdapter.detect, spawn },
+        { inboxBatchLimit: 5, setIntervalImpl: () => 7, clearIntervalImpl: () => {} },
+      );
+      await drainMicrotasks();
+      stop();
+    } finally {
+      slept.mockRestore();
+    }
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0][0]).toContain('[Inbox batch: 2 new events');
+    expect(post.mock.calls.filter(([route]) => route.endsWith('/messages'))).toHaveLength(posts ? 1 : 0);
   });
 
   test('events without a messageId are never claimed', async () => {
@@ -6474,7 +6547,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
   const fromAgent = (id, overrides = {}) => inbox(id, { type: 'message.posted', ...overrides });
   const digestRow = (id) => inbox(id, { type: 'message.posted', deliveryMode: 'digest' });
 
-  const fakeServer = ({ pages, agentRows = [], lostClaims = [], renewed, snapshot = true, offSnapshot = [] } = {}) => {
+  const fakeServer = ({ pages, agentRows = [], lostClaims = [], renewed, snapshot = true, offSnapshot = [], wakeLimits } = {}) => {
     const queue = [...pages];
     const acks = [];
     const renewals = [];
@@ -6488,7 +6561,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       if (route === '/api/agents/runtime/events') {
         limits.push(params?.limit);
         polls.push(params);
-        return { events: queue.length ? queue.shift() : [] };
+        return { events: queue.length ? queue.shift() : [], ...(wakeLimits ? { wakeLimits } : {}) };
       }
       if (route.endsWith('/messages')) return { messages: snapshot ? messages : [] };
       if (route.endsWith('/memory')) return { sections: {} };
@@ -7052,7 +7125,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.at(-1)).toMatchObject({ id: 'b', reason: 'cascade-cap' });
+    expect(server.ackedIds()).toEqual(['a']);
     expect(server.renewals).toEqual([['b']]);
     run.handle.stop();
   });
@@ -7135,7 +7208,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.at(-1)).toMatchObject({ id: 'a2', reason: 'cascade-cap' });
+    expect(server.ackedIds()).not.toContain('a2');
     expect(server.ackedIds()).not.toContain('person');
     await run.nextTick();
     expect(promptOf(spawn, 1)).toContain('body-of-person');
@@ -7161,8 +7234,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       await run.nextTick();
     }
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.filter(({ id }) => offSnapshot.includes(id)).map(({ reason }) => reason))
-      .toEqual(['cascade-cap', 'cascade-cap', 'cascade-cap', 'cascade-cap']);
+    expect(server.ackedIds()).toEqual(['first']);
     expect(server.renewals).toEqual([]);
     run.handle.stop();
   });
@@ -7178,11 +7250,11 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(promptOf(spawn, 1)).toContain('body-of-person');
-    expect(server.acks.find(({ id }) => id === 'person')?.reason).not.toBe('cascade-cap');
+    expect(server.ackedIds()).toContain('person');
     run.handle.stop();
   });
 
-  test('a refused turn still refuses a row with no stamp that names no message', async () => {
+  test('a refused turn leaves a row with no stamp that names no message waiting too', async () => {
     const beat = inbox('beat', { type: 'heartbeat', payload: { messageId: undefined } });
     const server = fakeServer({
       pages: [[fromAgent('a1')], [fromAgent('a2'), beat]], agentRows: ['a1', 'a2'],
@@ -7190,7 +7262,54 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     const run = startRun({ spawn: answered(), limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0 });
     await drainMicrotasks();
     await run.nextTick();
-    expect(server.acks.find(({ id }) => id === 'beat')).toMatchObject({ reason: 'cascade-cap' });
+    expect(server.ackedIds()).toEqual(['a1']);
+    run.handle.stop();
+  });
+
+  describe('F849: over the cap, on a server that sets no limit of its own', () => {
+    // A message runs in the batch. The second case runs alone, and says an agent sent it.
+    test.each([
+      ['a message', (id) => fromAgent(id)],
+      ['an event that runs alone', (id) => inbox(id, {
+        type: 'agent.ask',
+        payload: {
+          requestId: id, question: 'ready?', fromAgent: 'peer', messageId: undefined, senderIsHuman: false,
+        },
+      })],
+    ])('%s is left unacked, said so in the log, and runs when the server sends it again', async (_name, wake) => {
+      const again = wake('late');
+      const server = fakeServer({ pages: [[fromAgent('first')], [again], [again]], agentRows: ['first', 'late'] });
+      const spawn = answered();
+      const start = Date.now();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+      const run = startRun({ spawn, limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0, cascadeResetMs: 60000 });
+      try {
+        await drainMicrotasks();
+        await run.nextTick();
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(server.ackedIds()).toEqual(['first']);
+        expect(run.logs.join('\n')).toMatch(/cascade cap: 1 consecutive agent-triggered turns in pod/);
+        now.mockReturnValue(start + 60001);
+        await run.nextTick();
+        expect(spawn).toHaveBeenCalledTimes(2);
+        expect(server.ackedIds()).toEqual(['first', 'late']);
+      } finally {
+        now.mockRestore();
+        run.handle.stop();
+      }
+    });
+  });
+
+  test('F849: a server that sets the limits is not second-guessed: everything it sends runs', async () => {
+    const pages = ['a1', 'a2', 'a3'].map((id) => [fromAgent(id)]);
+    const server = fakeServer({ pages, agentRows: ['a1', 'a2', 'a3'], wakeLimits: { perPair: 4 } });
+    const spawn = answered();
+    const run = startRun({ spawn, limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0 });
+    await drainMicrotasks();
+    await run.nextTick();
+    await run.nextTick();
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(server.ackedIds()).toEqual(['a1', 'a2', 'a3']);
     run.handle.stop();
   });
 

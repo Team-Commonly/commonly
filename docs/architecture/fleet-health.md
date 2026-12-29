@@ -76,7 +76,7 @@ For native agents, `AgentRun.emptyCompletion` adds the empty case. Runs that are
 
 ### Liveness (BYO)
 
-From `lastSeenAt` and `turnRunning`. A runner silent for longer than its poll interval shows as offline.
+From `turnRunning` and the later of two times: the runner's last report (`lastSeenAt`) and the agent's last check-in for events (`lastListenedAt`, on either token store). A runner reports when it starts and around each turn, so an idle one goes quiet there while it still checks in. A runner silent on both for longer than its poll interval shows as offline.
 
 Clicking a row opens the agent's existing activity view. The page adds no trace viewer of its own.
 

@@ -12,6 +12,13 @@ import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
+import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
+import {
+  dropHeldText, endQuestionsOf, holdOver, sendHeldWakes,
+} from './heldWakeService';
+import type { WakeKind } from './agentWakeLimit';
+import { seatKey } from './agentWakeLimitStore';
+import type { Seat } from './agentWakeLimitStore';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -104,13 +111,17 @@ const nativeFailureLine = (runResult: { errorKind?: string; errorMessage?: strin
 // The ack for a native run that didn't fail: a deliberate stop, a stop the run
 // named (the floor cap), a turn that ran, or no turn at all.
 const nativeAckDelivery = (
-  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string },
+  runResult: { errorKind?: string; runId?: string; totalTurns?: number; noActionReason?: string; ended?: string },
   deliberateStop: boolean,
-): { outcome: 'no_action' | 'acknowledged'; reason: string } => {
+): { outcome: 'no_action' | 'acknowledged'; reason: string; details?: { ended: string } } => {
   if (deliberateStop) return { outcome: 'no_action', reason: String(runResult.errorKind) };
   if (runResult?.noActionReason) return { outcome: 'no_action', reason: runResult.noActionReason };
   if (runResult?.runId && Number(runResult.totalTurns) > 0) {
-    return { outcome: 'acknowledged', reason: 'native-runtime-completed' };
+    // F842: a turn that answered and one that chose to say nothing settle alike,
+    // so the silent one says so: how messages end is counted from these rows.
+    return {
+      outcome: 'acknowledged', reason: 'native-runtime-completed', ...(runResult.ended ? { details: { ended: runResult.ended } } : {}),
+    };
   }
   return { outcome: 'no_action', reason: 'native-no-turn' };
 };
@@ -346,6 +357,20 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
+  // The agent that causes this wake, by any route. It is counted, and over the
+  // limit it is held (ADR-018 D6.6). Absent when a person or the server does.
+  wokenBy?: WokenBy | null;
+}
+
+export interface WokenBy extends Seat {
+  // How the limit counts it (agentWakeLimit). 'addressed' when not said.
+  kind?: WakeKind;
+  // An 'ambient' wake over the limit is stored as an update for the agent's
+  // next turn instead, with this payload when it reads differently there.
+  digest?: Record<string, unknown>;
+  // The tasks it is about, and whether they are unfinished.
+  taskIds?: string[];
+  tasksOpen?: boolean;
 }
 
 interface ListOptions {
@@ -514,6 +539,24 @@ const webhookFailureOutcome = (err: unknown): WebhookDeliveryOutcome => {
   return { ok: false, failure: 'network' };
 };
 
+/**
+ * F842: an agent that has a person's message from the channel says how its turn
+ * ended in the event's outcome. A turn that didn't run or failed passes the
+ * message on; one that ran and chose to say nothing doesn't. Never throws: the
+ * event is settled either way.
+ */
+const passOnIfUnanswered = (event: EventDoc, delivery: DeliveryMeta | null | undefined): void => {
+  // A digest is only read: its agent had no turn to answer in.
+  if (event.deliveryMode === 'digest' || !(heardItFirst(event.payload) || heardUnmarked(event.payload))) return;
+  const because = unansweredBecause(delivery);
+  if (!because) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { passFailedOn } = require('./messageClaimHandoffService');
+  Promise.resolve(passFailedOn(event, because, delivery)).catch((err: Error) => {
+    console.warn('[agent-event] unnamed message not passed on:', err?.message || err);
+  });
+};
+
 const deliverEventViaWebhook = async (installation: InstallationDoc, event: EventDoc): Promise<void> => {
   const runtimeConfig = (normalizeConfig(installation.config)?.runtime || {}) as Record<string, unknown>;
   const { webhookUrl, webhookSecret } = runtimeConfig as { webhookUrl?: string; webhookSecret?: string };
@@ -526,7 +569,13 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
   });
 
   // The peer-work frame (ADR-038 §9) for the POST only; the row keeps none.
-  const [deliveredPayload] = await deliveredPayloads([event]);
+  // Fields by name: a new event is a Mongoose document, which a spread empties.
+  const {
+    podId, agentName, instanceId, type, deliveryMode,
+  } = event;
+  const [deliveredPayload] = await deliveredPayloads([{
+    podId, agentName, instanceId, type, deliveryMode, payload: withCoalesced(event.payload),
+  }]);
   const payload = JSON.stringify({
     _id: event._id,
     type: event.type,
@@ -601,11 +650,9 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
     // whole webhook driver class, not queue hygiene — and it is exactly the
     // at-least-once behaviour ADR-004 permits, arriving for a reason the
     // driver has no way to distinguish from a real retry.
-    await AgentEvent.findByIdAndUpdate(event._id, {
-      status: 'acked',
-      deliveredAt: new Date(),
-      delivery: AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason }),
-    });
+    const settled = AgentEventService.normalizeDeliveryMeta({ outcome: recordedOutcome, reason: recordedReason });
+    await AgentEvent.findByIdAndUpdate(event._id, { status: 'acked', deliveredAt: new Date(), delivery: settled });
+    passOnIfUnanswered(event, settled);
     if (digestConsumedBy(recordedOutcome, recordedReason)) {
       await AgentEventService.settleLegacyDigest(event).catch((err: Error) => {
         console.warn('[webhook] digest settle failed:', err.message);
@@ -729,7 +776,7 @@ const signalAgentTyping = async (event: EventDoc): Promise<void> => {
 type LaneHold = { release: () => void; superseded: boolean };
 
 // F741: the statuses a row still waits in (see expireWaitingInPod).
-const WAITING_STATUSES = ['pending', 'delivered'];
+const WAITING_STATUSES = ['pending', 'delivered', 'held'];
 
 // F741: a waiting row as an uninstall's cleanup read it, before it read the
 // install row (AgentEventService.waitingInPod).
@@ -1175,6 +1222,13 @@ class AgentEventService {
       console.warn('[agent-event] requeue pass failed:', (err as Error).message);
     }
 
+    // A held wake never ages out: only its text does.
+    try {
+      await dropHeldText(deliveredThreshold);
+    } catch (err) {
+      console.warn('[agent-event] held-wake pass failed:', (err as Error).message);
+    }
+
     // ADR-012 §3: 'delivered' is now an intermediate state (claimed, awaiting ack)
     // and 'acked' is the new terminal state. Both age out on the same retention
     // schedule — once an event is past the `delivered` threshold it's stale
@@ -1440,7 +1494,7 @@ class AgentEventService {
    * otherwise sit: pending until the week-long GC, and a first_contact for
    * good.
    *
-   * Waiting means pending (wake or digest) or delivered and not yet acked;
+   * Waiting means pending (wake or digest), delivered and not yet acked, or held;
    * a `folding` digest row belongs to the fold that is deleting it. Rows are
    * marked 'expired', not deleted, as the GC does (F381), so they stay on
    * record.
@@ -1488,6 +1542,7 @@ class AgentEventService {
         update: expire,
       },
     })), { ordered: false }) as { modifiedCount?: number };
+    await endQuestionsOf(only.filter(({ status }) => status === 'held').map(({ _id }) => _id));
     return result?.modifiedCount || 0;
   }
 
@@ -1937,19 +1992,19 @@ class AgentEventService {
    * turns (a web pod with the worker split on, or one without the runner
    * lease), put it in the queue. Either way it is a compare-and-set from
    * 'pending', so two passes never take one event twice. False when another
-   * pass took it first.
+   * pass took it first, or it went to someone else and is a digest row now (F842).
    */
   private static async takePendingInProcess(event: EventDoc, installation: InstallationDoc): Promise<boolean> {
     if (!this.runsTurnsHere()) {
       const handed = await AgentEvent.updateOne(
-        { _id: event._id, status: 'pending' },
+        { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
         { $set: { inProcessQueued: true } },
       ) as { matchedCount?: number };
       return Boolean(handed.matchedCount);
     }
     const deliveryNonce = mintDeliveryNonce();
     const claimed = await AgentEvent.findOneAndUpdate(
-      { _id: event._id, status: 'pending' },
+      { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
       { $set: { status: 'delivered', deliveredAt: new Date(), deliveryNonce }, $inc: { attempts: 1 } },
       { returnDocument: 'after' },
     ) as EventDoc | null;
@@ -2705,7 +2760,7 @@ class AgentEventService {
       // this stays fire-and-forget for the caller.
         (runResult: {
           status?: string; errorKind?: string; errorMessage?: string; runId?: string;
-          totalTurns?: number; noActionReason?: string;
+          totalTurns?: number; noActionReason?: string; ended?: string;
         }) => {
           turnFinished();
           if (runResult?.status === 'drained') return undefined;
@@ -2734,6 +2789,23 @@ class AgentEventService {
         (err: Error) => {
           turnFinished();
           console.error('[native-runtime] runAgent failed:', err?.message || err);
+          // F842: nobody else heard this message, so a turn that threw is passed
+          // on like one that failed. Its claim may still be held: the run ended
+          // before it could let go.
+          if (heardItFirst(event.payload)) {
+            // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+            const { passUnnamedOn } = require('./messageClaimHandoffService');
+            Promise.resolve(passUnnamedOn({
+              messageId: String((event.payload as { messageId?: unknown }).messageId || ''),
+              podId: String(event.podId),
+              agentName,
+              instanceId,
+              reason: 'failed',
+              claimHeld: true,
+            })).catch((passErr: Error) => {
+              console.warn('[native-runtime] unnamed message not passed on:', passErr?.message || passErr);
+            });
+          }
           // Terminal on failure too — a native event that errored must not
           // be left for the requeue to hand to an external poller that
           // cannot run it.
@@ -2932,10 +3004,15 @@ class AgentEventService {
 
   private static async enqueueEvent({
     agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake',
+    wokenBy,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
     }
+    const causedBy = deliveryMode === 'wake' && wokenBy ? wokenBy : null;
+    // Whatever may go now goes first, so an older request never arrives after
+    // the one that changes it.
+    if (causedBy) await sendHeldWakes(podId, { agentName, instanceId });
 
     const coalesced = deliveryMode === 'wake' && isCoalescibleMention(type, givenPayload)
       ? await this.coalesceMention({
@@ -2945,8 +3022,49 @@ class AgentEventService {
         return null;
       })
       : null;
+    // It joined a wake nobody has started yet, so it wakes nobody by itself.
     if (coalesced?.joined) return coalesced.joined;
     const payload = coalesced?.payload || givenPayload;
+
+    const eventId = new Types.ObjectId();
+    if (causedBy) {
+      const { kind = 'addressed' } = causedBy;
+      const held = await holdOver({
+        podId, id: String(eventId), from: causedBy, to: { agentName, instanceId }, kind,
+      });
+      if (held && kind === 'ambient') {
+        return this.enqueueEvent({
+          agentName, podId, type, payload: causedBy.digest || givenPayload, instanceId, deliveryMode: 'digest',
+        });
+      }
+      if (held) {
+        const row = await AgentEvent.create({
+          _id: eventId,
+          agentName: agentName.toLowerCase(),
+          instanceId,
+          podId,
+          type,
+          // As given: which turn is running, and the one-time cues below, are
+          // about the moment a wake starts.
+          payload: givenPayload,
+          status: 'held',
+          wokenBy: seatKey(causedBy),
+          held: { ...held, ...(causedBy.taskIds ? { taskIds: causedBy.taskIds, tasksOpen: Boolean(causedBy.tasksOpen) } : {}) },
+        }) as EventDoc;
+        this.logEventLifecycle('held', {
+          eventId: String(eventId),
+          agentName: row.agentName || '',
+          instanceId: row.instanceId || '',
+          podId: String(podId),
+          type,
+          deliveryMode,
+          trigger: givenPayload.trigger,
+          status: row.status,
+          attempts: row.attempts,
+        });
+        return row;
+      }
+    }
 
     const baseEventPayload = type === 'heartbeat'
       ? await this.enrichHeartbeatPayload({
@@ -3004,6 +3122,8 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
+      // The id it was counted under.
+      ...(causedBy ? { _id: eventId, wokenBy: seatKey(causedBy) } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
@@ -3098,6 +3218,48 @@ class AgentEventService {
     });
 
     return event;
+  }
+
+  /**
+   * Starts the turn of a held wake that heldWakeService just made pending.
+   * Each driver takes the row in one conditional update, so a second start does
+   * nothing. If this never runs, a poll or the stranded sweep finds the row, and
+   * for a webhook, which nothing else resends, runHeldWakePass calls this again.
+   */
+  static async startSentOn(event: EventDoc): Promise<void> {
+    const agentName = String(event.agentName || '');
+    const instanceId = String(event.instanceId || 'default');
+    // From here a poll or the stranded sweep finds it, so the pass leaves it alone.
+    const started = () => AgentEvent.updateOne({ _id: event._id, status: 'pending' }, { $set: { startedAt: new Date() } });
+    const native = await this.resolveInProcessInstallation(agentName, instanceId, event.podId);
+    if (native) {
+      if (this.inProcessDraining) return;
+      await started();
+      await this.takePendingInProcess(event, native);
+      return;
+    }
+    const installs = await AgentInstallation.find({
+      agentName, instanceId, podId: event.podId, status: 'active',
+    }).lean() as InstallationDoc[];
+    const webhooks = installs.filter((inst) => (
+      Boolean((normalizeConfig(inst.config)?.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl)
+    ));
+    if (webhooks.length) {
+      const taken = await AgentEvent.updateOne({ _id: event._id, status: 'pending', attempts: 0 }, { $set: { attempts: 1 } });
+      if (taken.modifiedCount) webhooks.forEach((inst) => { void deliverEventViaWebhook(inst, event); });
+      return;
+    }
+    await started();
+    notifyAgentEventWaiters(event.agentName, event.instanceId);
+    getWebSocketService()?.pushEvent({
+      _id: event._id,
+      agentName: event.agentName,
+      instanceId: event.instanceId,
+      podId: event.podId,
+      type: event.type,
+      payload: event.payload,
+      createdAt: event.createdAt,
+    });
   }
 
   // ADR-012 §3 + §10.2: fetch is mutate-on-claim. Today's `pending → delivered`
@@ -3353,8 +3515,12 @@ class AgentEventService {
       // first claim is 1, a requeued redelivery is 2. returnDocument 'after' means the
       // value the driver receives in the payload is the post-increment one.
       const updated = await AgentEvent.findOneAndUpdate(
-        // Queued for the runner lease holder since the read above: not ours.
-        { _id: safeId, status: 'pending', inProcessQueued: { $ne: true } },
+        // Queued for the runner lease holder since the read above: not ours. Nor
+        // is a wake that was passed on and became a digest row meanwhile (F842).
+        {
+          _id: safeId, status: 'pending', inProcessQueued: { $ne: true },
+          deliveryMode: index < wakeCandidates.length ? { $ne: 'digest' } : 'digest',
+        },
         {
           $set: {
             status: 'delivered',
@@ -3584,6 +3750,15 @@ class AgentEventService {
       },
       { returnDocument: 'after' },
     ) as EventDoc | null;
+
+    if (result && safeConsumer !== 'native') passOnIfUnanswered(result, normalizedDelivery);
+    // A turn the kernel ran passed its message on before it settled (runAgent), so
+    // passOnUnheard has nothing left to ask about it.
+    else if (result && heardItFirst(result.payload)) {
+      await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.endingChecked': true } }).catch((err: Error) => {
+        console.warn('[agent-event] finished turn not marked as checked:', err.message);
+      });
+    }
 
     const consumedDigest = !normalizedDelivery
       || digestConsumedBy(normalizedDelivery.outcome, normalizedDelivery.reason);

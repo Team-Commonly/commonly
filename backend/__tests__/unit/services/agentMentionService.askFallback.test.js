@@ -123,7 +123,9 @@ const setup = ({ state = 'listening', withScout = true, scoutRow = scoutInstall 
   agentReach.mockImplementation(async ({ agentName }) => {
     const install = installs.find((i) => i.agentName === agentName);
     const agent = members.find((m) => m.botMetadata?.agentName === agentName) || { username: agentName };
-    return install ? { agent, state: deriveAgentState(install).state } : null;
+    if (!install) return null;
+    const { state: verdict, placed } = deriveAgentState(install);
+    return { agent, state: verdict, ...(placed ? { placed } : {}) };
   });
 };
 
@@ -164,6 +166,27 @@ describe('an ask to an agent that can\'t run goes to the host (F390 A)', () => {
     expect(toScout[0].payload.content).toContain('@nova can you check my deck?');
     // The mention to the agent still queues, for when it can run.
     expect(events('nova').filter((e) => e.type === 'chat.mention')).toHaveLength(1);
+  });
+
+  // F844: that computer starts it, so "what to do next" is never a command.
+  it.each([
+    ['never connected', 'never-connected', /it has never connected/],
+    ['offline', 'gone-dark', /its computer has stopped checking in/],
+  ])('%s, placed on a computer: Scout is told there is nothing to run or connect', async (_label, state, reason) => {
+    setup({ state });
+    deriveAgentState.mockReturnValue({ state, placed: true });
+    await mention();
+    const { content } = events('scout')[0].payload;
+    expect(content).toMatch(reason);
+    expect(content).toContain('check that the computer is turned on and online');
+    expect(content).toContain('no command to run and nothing to connect');
+    expect(content).toContain('@nova can you check my deck?');
+  });
+
+  it.each(['never-connected', 'gone-dark'])('%s, run by hand: Scout gets no line about a computer', async (state) => {
+    setup({ state });
+    await mention();
+    expect(events('scout')[0].payload.content).not.toContain('nothing to connect');
   });
 
   it('stopped by its owner: Scout gets the ask with that reason', async () => {

@@ -24,6 +24,8 @@ const { AgentInstallation } = require('../models/AgentRegistry');
 const AgentProfile = require('../models/AgentProfile');
 const DecisionRequest = require('../models/DecisionRequest');
 const AttentionItem = require('../models/AttentionItem');
+const AgentAsk = require('../models/AgentAsk');
+const AgentWakeLimit = require('../models/AgentWakeLimit');
 const handBackRepository = require('../repositories/handBackRepository');
 const onboardingSilenceEpisodeRepository = require('../repositories/onboardingSilenceEpisodeRepository');
 const { retireHostedRoomRows } = require('./hostedRuntimeService');
@@ -560,6 +562,10 @@ const CASCADE_PARTS: Part[] = [
   keyedToPod('AttentionItem', AttentionItem, (podId) => ({
     podId, 'source.type': { $nin: ['spend_cap', 'ownership_transfer'] },
   })),
+  // F849: the questions agents asked each other in it, which have no end of
+  // their own while one is held, and how often its agents woke one another.
+  keyedToPod('AgentAsk', AgentAsk),
+  keyedToPod('AgentWakeLimit', AgentWakeLimit, (podId) => ({ _id: podId })),
   // With a copy, Postgres's hand-backs go in drainPostgres's transaction.
   {
     part: 'hand_backs',

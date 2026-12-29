@@ -47,9 +47,7 @@ jest.mock('../../../services/chatSummarizerService', () => ({
   summarizePodMessages: jest.fn(),
 }));
 
-jest.mock('../../../models/AgentEvent', () => ({
-  countDocuments: jest.fn(),
-}));
+jest.mock('../../../models/AgentEvent', () => ({}));
 
 jest.mock('../../../models/pg/Message', () => ({
   findById: jest.fn(),
@@ -74,7 +72,6 @@ const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
-const AgentEvent = require('../../../models/AgentEvent');
 const messageDeliveryModeService = require('../../../services/messageDeliveryModeService');
 const neverConnectedMentionService = require('../../../services/neverConnectedMentionService');
 
@@ -134,7 +131,6 @@ describe('wake-on-message (ADR-018 D8)', () => {
     jest.clearAllMocks();
     mockHumanSender();
     mockPod('chat');
-    AgentEvent.countDocuments.mockResolvedValue(0);
   });
 
   test('an unrouted message wakes the opted-in install as message.posted with the inline frame', async () => {
@@ -447,10 +443,11 @@ describe('wake-on-message (ADR-018 D8)', () => {
     expect(wakeCalls()[0].payload).not.toHaveProperty('senderIsHuman');
   });
 
-  test('bot-authored wake storms are dampened on the message.posted count', async () => {
+  test('an agent\'s post counts as ambient, and over the wake limit is only an update', async () => {
     mockBotSender('seat-a');
     mockInstallations([install('seat-b', { optIn: true })]);
-    AgentEvent.countDocuments.mockResolvedValue(5); // > MENTION_LOOP_MAX
+    // What AgentEventService answers for an ambient wake over the limit.
+    AgentEventService.enqueue.mockResolvedValueOnce({ _id: 'event-1', deliveryMode: 'digest' });
 
     const res = await AgentMentionService.enqueueMentions({
       podId: 'pod-1',
@@ -460,16 +457,16 @@ describe('wake-on-message (ADR-018 D8)', () => {
     });
 
     expect(res.woken).toEqual([]);
-    expect(wakeCalls()).toEqual([expect.objectContaining({ agentName: 'seat-b', deliveryMode: 'digest' })]);
-    // The dampener counted the WAKE event type, not mentions.
-    expect(AgentEvent.countDocuments).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'message.posted', agentName: 'seat-b', deliveryMode: { $ne: 'digest' } }),
-    );
+    expect(wakeCalls()).toEqual([expect.objectContaining({
+      agentName: 'seat-b',
+      wokenBy: expect.objectContaining({
+        agentName: 'seat-a', kind: 'ambient', digest: expect.objectContaining({ content: 'yet another bot post' }),
+      }),
+    })]);
   });
 
-  test('human-authored messages are never dampened, whatever the count says', async () => {
+  test('a person\'s message is never counted', async () => {
     mockInstallations([install('seat-b', { optIn: true })]);
-    AgentEvent.countDocuments.mockResolvedValue(50);
 
     const res = await AgentMentionService.enqueueMentions({
       podId: 'pod-1',
@@ -638,7 +635,6 @@ describe('wake-on-message (ADR-018 D8)', () => {
       jest.clearAllMocks();
       mockHumanSender();
       mockPod('chat', ['user-1', 'codex']);
-      AgentEvent.countDocuments.mockResolvedValue(0);
 
       const specialist = await wakeContent([install('codex', { optIn: true })]);
       expect(specialist).not.toContain('Collaboration: for code-heavy work');
@@ -667,7 +663,6 @@ describe('wake-on-message reply evidence (repliesToYourMessage)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPod('chat');
-    AgentEvent.countDocuments.mockResolvedValue(0);
     // Bot sender: anvil replies to sage's message.
     mockBotSender('anvil', 'anvil-seo-engineer');
     PGMessage.findById.mockResolvedValue({ user_id: 'sage-bot-user-id' });

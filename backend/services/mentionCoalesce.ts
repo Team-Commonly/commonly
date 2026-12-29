@@ -9,6 +9,7 @@
  */
 
 import { Types } from 'mongoose';
+import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
 
 type Payload = Record<string, unknown>;
 
@@ -37,7 +38,7 @@ const asText = (value: unknown): string => (typeof value === 'string' ? value : 
  * stranger's chosen text would otherwise sit inside a frame on someone else's
  * message. Same rule as refusedItemRef in cli/src/lib/content-refusal.js.
  */
-const asHandle = (value: unknown): string => (
+export const asHandle = (value: unknown): string => (
   asText(value).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) || 'unknown'
 );
 
@@ -90,6 +91,10 @@ export const samePlaceFilter = (payload: Payload): Record<string, unknown> => {
     'payload.boardWake': null,
     'payload.handoffFrom': null,
     'payload.threadRootId': typeof root === 'string' || typeof root === 'number' ? root : null,
+    // An unnamed message is answered in the main channel and a mention in its own
+    // thread, and only the first is passed on when nobody answers it (F842). Why
+    // the agent heard an unnamed one first can differ between two messages.
+    'payload.unnamed': heardItFirst(payload) ? { $in: HEARD_FIRST } : null,
   };
 };
 
@@ -137,28 +142,72 @@ export const carriesMessage = (payload: Payload | undefined, messageId: unknown)
 );
 
 /**
- * The payload a turn reads. Joined messages render at delivery, so a row
- * holds structured entries and every delivery path shows the same text.
- * `rawContent` grows too: programs read it instead of `content` (F109), and a
- * message they cannot see would be a lost mention.
+ * What a row can carry besides messages, once held wakes go out as one
+ * (heldWakeService). It sits in the same list so that everything that reads who
+ * wrote a turn's text sees its author too.
  */
-export const withCoalesced = (payload: Payload | undefined): Payload | undefined => {
-  const entries = entriesOf(payload);
-  if (!payload || entries.length === 0) return payload;
-  const lead = entries.length === 1
+export const heldEntry = (kind: 'task' | 'question', fields: {
+  userId: unknown; username: unknown; createdAt: unknown; rawContent: string; taskId?: unknown; requestId?: unknown;
+}): Payload => ({ kind, ...fields, userId: String(fields.userId), notAnAsk: true });
+
+const entryText = (entry: Payload): string => {
+  if (entry.kind === 'task') return `[On the task board] ${asText(entry.rawContent)}`;
+  if (entry.kind === 'question') {
+    return [
+      `[@${asHandle(entry.username)} asks you privately. Answer by calling commonly_respond_to_ask with requestId `
+        + `${JSON.stringify(String(entry.requestId))}. Don't answer it in the pod or in your final response.]`,
+      asText(entry.rawContent),
+    ].join('\n');
+  }
+  // Absent when it is where the row's own message is.
+  const thread = entry.threadRootId ? `, in the thread under message ${asHandle(String(entry.threadRootId))}` : '';
+  const place = entry.threadRootId === null ? ', in the pod and not in a thread' : thread;
+  return [
+    `[From @${asHandle(entry.username)}, message ${asText(entry.messageId)}${place}]`,
+    ...(entry.handoffCue ? [asText(entry.handoffCue)] : []),
+    asText(entry.rawContent),
+  ].join('\n');
+};
+
+const joinedLead = (entries: Payload[]): string => {
+  if (entries.some((entry) => entry.kind)) {
+    return `[${entries.length === 1 ? 'One more thing was' : `${entries.length} more things were`} waiting for you here, `
+      + `so ${entries.length === 1 ? 'it is' : 'they are'} part of this turn. Look at each one on its own.]`;
+  }
+  return entries.length === 1
     ? '[One more message for you here arrived before this turn started, so it is part of this turn. '
       + 'Read it with the message above and answer both. It may ask something different.]'
     : `[${entries.length} more messages for you here arrived before this turn started, so they are part of `
       + 'this turn. Read them with the message above and answer all of them. They may ask different things.]';
-  const blocks = entries.map((entry) => [
-    `[From @${asHandle(entry.username)}, message ${asText(entry.messageId)}]`,
-    ...(entry.handoffCue ? [asText(entry.handoffCue)] : []),
-    asText(entry.rawContent),
-  ].join('\n'));
+};
+
+/** A held wake goes out late, and the agent can't tell from its text. */
+const heldFrame = (since: unknown): string => (
+  `[This has waited since ${asText(since).slice(0, 16).replace('T', ' ')} UTC, because agents had woken each other too `
+  + 'often here. Things may have changed since. Look at where it stands now before you act on it.]'
+);
+
+/**
+ * The payload a turn reads. Joined messages render at delivery, so a row
+ * holds structured entries and every delivery path shows the same text.
+ * `rawContent` grows too: programs read it instead of `content` (F109), and a
+ * message they cannot see would be a lost mention. A private question is read
+ * from `question`.
+ */
+export const withCoalesced = (payload: Payload | undefined): Payload | undefined => {
+  const entries = entriesOf(payload);
+  if (!payload || (entries.length === 0 && !payload.heldSince)) return payload;
+  const joined = entries.length ? [joinedLead(entries), ...entries.map(entryText)] : [];
+  const frame = payload.heldSince ? [heldFrame(payload.heldSince)] : [];
+  const shown = (text: unknown) => [...frame, asText(text), ...joined].join('\n\n');
   return {
     ...payload,
-    content: [`${asText(payload.content)}`, lead, ...blocks].join('\n\n'),
-    rawContent: [asText(payload.rawContent), ...entries.map((entry) => asText(entry.rawContent))].join('\n\n'),
+    content: shown(payload.content ?? payload.question),
+    ...(typeof payload.question === 'string' ? { question: shown(payload.question) } : {}),
+    ...(entries.length ? {
+      rawContent: [asText(payload.rawContent ?? payload.question ?? payload.content), ...entries.map((entry) => asText(entry.rawContent))]
+        .join('\n\n'),
+    } : {}),
   };
 };
 

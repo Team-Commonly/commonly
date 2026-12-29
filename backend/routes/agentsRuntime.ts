@@ -7,6 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
+import { wakeLimits } from '../services/agentWakeLimit';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
@@ -52,6 +53,8 @@ const AgentIdentityService = require('../services/agentIdentityService');
 const AgentMessageService = require('../services/agentMessageService');
 const AgentSendFreshness = require('../services/agentSendFreshness');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
+// eslint-disable-next-line global-require
+const { heldNoticesFor } = require('../services/heldWakeService') as typeof import('../services/heldWakeService');
 const AgentThreadService = require('../services/agentThreadService');
 const PodContextService = require('../services/podContextService');
 const GlobalModelConfigService = require('../services/globalModelConfigService');
@@ -504,7 +507,8 @@ router.delete('/messages/:messageId/claim', phase4RateLimit, agentRuntimeAuth, a
     // close (TASK-099, corrected ruling 71194/71195/71210). The row is left
     // claimable exactly like a decline, and the handoff service re-offers the
     // original wake to one remaining listener — a per-seat upstream 429 must
-    // not make a human's message disappear. Whether a handoff is actually
+    // not make a human's message disappear. A decline is re-offered only in a
+    // thread: in the channel it is the agent's answer (ADR-018 D8.7). Whether a handoff is actually
     // queued is decided there, by the source event's own `senderIsHuman`: an
     // agent-authored wake has no such event, so the refusal is terminal for it
     // without a second definition of "human wake" living in this route.
@@ -1232,7 +1236,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       const { turnsPerDay } = await HostedRuntimeMeter.hostedCapsForOwner(installation.installedBy);
       const meter = await HostedRuntimeMeter.meterAllowsTurn(agentName, instanceId, turnsPerDay);
       if (!meter.allowed) {
-        return res.json({ events: [], meter });
+        return res.json({ events: [], meter, wakeLimits: wakeLimits() });
       }
     }
 
@@ -1384,7 +1388,9 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       }
     }
 
-    return res.json({ events, inboxCount });
+    // F849: the server does the limiting, and says so. A CLI that reads this
+    // runs what it is sent instead of applying a cap of its own.
+    return res.json({ events, inboxCount, wakeLimits: wakeLimits() });
   } catch (error: any) {
     // The release is idempotent; this covers a throw anywhere in the hold.
     untrackHeldPoll?.();
@@ -1441,7 +1447,7 @@ router.get('/bot/events', longPollIpLimit, auth, requireApiTokenScopes(['agent:e
       limit,
     });
 
-    return res.json({ events });
+    return res.json({ events, wakeLimits: wakeLimits() });
   } catch (error: any) {
     logOutboundFailure('Error listing bot events:', error);
     return res.status(500).json({ message: 'Failed to list bot events' });
@@ -2014,6 +2020,16 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
 });
 
 /**
+ * Who is acking, from `x-commonly-client`. 'native' is the server's own turns,
+ * which ack in-process and passed a declined message on already, so a caller
+ * that sends that name is unknown.
+ */
+const ackConsumerOf = (req: any): string => {
+  const name = String(req.header?.('x-commonly-client') || '').trim().toLowerCase();
+  return name && name !== 'native' ? name : 'unknown';
+};
+
+/**
  * POST /bot/events/:id/ack (user API token auth)
  * For bot users to acknowledge events
  */
@@ -2032,7 +2048,7 @@ router.post('/bot/events/:id/ack', phase4RateLimit, auth, requireApiTokenScopes(
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {
@@ -2183,7 +2199,7 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // openclaw extension, parked 2026-08-20) keeps working. Clients declare
     // themselves with `x-commonly-client`; anything that does not is
     // 'unknown', which is never enforced unless the operator sets `true`/`*`.
-    const ackConsumer = String(req.header?.('x-commonly-client') || '').trim().toLowerCase() || 'unknown';
+    const ackConsumer = ackConsumerOf(req);
     // F330: an id that cannot be an event (one stray digit, in prod) is the
     // caller's mistake; acknowledge() would throw a CastError and answer 500.
     if (!isObjectIdHex(req.params.id)) {
@@ -3228,16 +3244,17 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
     // the nova↔theo smoke); enqueueAgentPost routes that case. The mirror
     // direction (human-side enqueueDmEvent for all three DM types) lives in
     // backend/controllers/messageController.ts.
+    let fanOut: Promise<unknown> = Promise.resolve();
     if (result.success && !result.skipped && result.message) {
       // F639: the agent's machine has answered, unless this pod is an
       // agent-to-agent DM. Fire and forget.
       noteMachinePosted(req.agentUser, { podId });
-      AgentMentionService.enqueueAgentPost({
+      fanOut = AgentMentionService.enqueueAgentPost({
         podId, message: result.message, userId: req.agentUser?._id, username: req.agentUser?.username,
       }).catch((err: any) => console.warn('agent post-message DM/mention enqueue failed:', err.message));
     }
 
-    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD'; handle: string; message: string }> = [];
+    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD' | 'WAKE_HELD'; handle: string; message: string }> = [];
     if (result.success && !result.skipped && result.message) {
       try {
         mentionNotices = await findNonMemberMentionNotices(
@@ -3249,6 +3266,13 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         // tool report a failed send and invite a duplicate retry.
         console.warn('[agent post-message] mention notice lookup failed:', (noticeError as Error).message);
       }
+      // An agent this post would have woken, held over the wake limit. Told
+      // here, in the post's own answer, because a notice that woke the sender
+      // would restart the loop.
+      mentionNotices = [
+        ...mentionNotices,
+        ...await heldNoticesFor(fanOut),
+      ];
     }
     return res.json({
       // First, so a model reading the JSON top down meets this before `success`.
@@ -5139,7 +5163,11 @@ router.post('/pods/:podId/ask', phase4RateLimit, agentRuntimeAuth, async (req: a
         question,
         requestId,
       });
-      return res.json({ requestId: result.requestId, expiresAt: result.expiresAt });
+      return res.json({
+        requestId: result.requestId,
+        expiresAt: result.expiresAt,
+        ...(result.held ? { held: result.held, notice: result.held.message } : {}),
+      });
     } catch (askErr: any) {
       if (askErr instanceof AgentAskService.AgentAskError) {
         return res.status(askErr.status).json({ message: askErr.message, code: askErr.code });

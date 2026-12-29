@@ -529,7 +529,66 @@ class MessageClaimService {
       : { released: false };
   }
 
-  /** Who holds a message right now? Expired leases read as unheld. */
+  /**
+   * F842: a message is being passed on from an agent that took it and stopped
+   * reporting. That agent may never have claimed it, or its lease ran out, so
+   * nothing here says it had its turn. The next agent's finished claim would be
+   * deleted, and the first one, back late, could claim the message and answer it
+   * a second time. Written down like this, whichever of the two finishes first
+   * leaves a `completed` row (release), and the other stands down on it.
+   *
+   * A live claim and a finished one are left alone. Until somebody claims, the
+   * late agent still can: one answer is what counts, not whose.
+   *
+   * `turnEnded`: its event is settled and it didn't answer, so its own finished
+   * claim is taken back too. The CLI finishes a mention's claim even when the turn
+   * printed nothing, and nobody asked next could claim the message.
+   *
+   * Returns everybody on record as having had the message, or nobody when the
+   * claim was left alone.
+   */
+  static async recordPassedOn(options: {
+    messageId: string; podId: string; agentName: string; instanceId?: string; turnEnded?: boolean;
+  }): Promise<string[]> {
+    const {
+      messageId, podId, instanceId = 'default', turnEnded = false,
+    } = options;
+    const agentName = options.agentName.toLowerCase();
+    const res = await pool.query(
+      `INSERT INTO message_claims (message_id, pod_id, claimed_by, instance_id, expires_at, state, declined_by)
+       VALUES ($1, $2, $3, $4, NOW() + make_interval(secs => $5), 'refused', ARRAY[$6::text])
+       ON CONFLICT (message_id) DO UPDATE
+         SET state = 'refused',
+             expires_at = EXCLUDED.expires_at,
+             declined_by = CASE
+               WHEN NOT ($6::text = ANY(message_claims.declined_by))
+                 THEN array_append(message_claims.declined_by, $6::text)
+               ELSE message_claims.declined_by
+             END
+         WHERE message_claims.state IN ('declined', 'refused')
+            OR (message_claims.state = 'claimed' AND message_claims.expires_at < NOW())
+            OR ($7::boolean AND message_claims.state = 'completed'
+                AND message_claims.claimed_by = EXCLUDED.claimed_by
+                AND message_claims.instance_id = EXCLUDED.instance_id)
+       RETURNING declined_by`,
+      [
+        String(messageId), String(podId), agentName, instanceId, HANDOFF_HISTORY_RETENTION_SECONDS,
+        `${agentName}:${instanceId}`, turnEnded,
+      ],
+    );
+    return res.rows[0]?.declined_by || [];
+  }
+
+  /** The agents that let this message go without answering it, while nobody holds it. */
+  static async letGoBy(messageId: string): Promise<string[]> {
+    const res = await pool.query(
+      `SELECT declined_by FROM message_claims
+       WHERE message_id = $1 AND state IN ('declined', 'refused')`,
+      [String(messageId)],
+    );
+    return res.rows[0]?.declined_by || [];
+  }
+
   /**
    * Message ids this agent holds a LIVE claim on in the pod. Attention reads
    * it to tell an answer from a ping (attentionItemService): an agent posting
@@ -569,6 +628,7 @@ class MessageClaimService {
     )));
   }
 
+  /** Who holds a message right now? Expired leases read as unheld. */
   static async holder(messageId: string): Promise<ClaimResult> {
     const res = await pool.query(
       `SELECT claimed_by, instance_id, expires_at, state, declined_by FROM message_claims

@@ -62,11 +62,18 @@ Known gaps in v1:
 
 ## Which seats are stamped
 
-Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`):
+Seats where `classifyRuntime(installation).isByo` is true (`services/agentStateService.ts`),
+except an agent placed on a computer (below):
 `runtime.host: 'byo'`, a legacy `local-cli`, or the older unstamped polling
 webhook (`runtimeType: 'webhook'` with no host and no `webhookUrl`). A token
 answers for one agent identity, so one BYO installation makes the poller a BYO
 seat. Hosted and native seats are never stamped.
+
+An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too, but
+it is stamped only when its install also says `host: 'byo'`. Without a stamp its
+CLI works the asker out from `/installations` and refuses a direct message from
+anyone it can't place. A stamp can name that sender a teammate, so adding one
+would let the agent answer more people than it does today.
 
 ## Query budget
 

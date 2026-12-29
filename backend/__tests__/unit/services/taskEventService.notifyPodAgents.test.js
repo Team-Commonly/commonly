@@ -18,8 +18,10 @@ jest.mock('../../../services/agentEventService', () => ({
   enqueue: jest.fn(),
 }));
 
+// No wake is held here (heldWakeService.tasksHeldFor).
 jest.mock('../../../models/AgentEvent', () => ({
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
+  find: () => ({ select: () => ({ lean: async () => [] }) }),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
 }));
@@ -503,7 +505,7 @@ describe('notifyPodAgents', () => {
     await expect(
       notifyPodAgents(POD_ID, task({ assignee: 'sprint-impl' }), 'updated',
         { userId: HUMAN_ID, isAgent: false }, { assignee: 'scout' }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({});
 
     expect(AgentEventService.enqueue).toHaveBeenCalledTimes(2);
   });
@@ -513,7 +515,7 @@ describe('notifyPodAgents', () => {
 
     await expect(
       notifyPodAgents(POD_ID, task(), 'created', { userId: HUMAN_ID, isAgent: false }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({});
   });
 });
 

@@ -5,7 +5,7 @@
 //
 // Trigger taxonomy (this module is the single source of truth for v1):
 //   - agent-dm-conclusion : NO_REPLY post in an agent-dm pod
-//   - agent-dm-loop-trip  : bot-loop guard tripped in an agent-dm pod
+//   - agent-dm-loop-trip  : a message was held in an agent-dm pod
 //   - task-completed      : task transitioned to `completed`
 //
 // Cross-pod-mention is reserved for v1.x (see ADR-012 §4 + §Open questions).
@@ -270,10 +270,9 @@ interface RecordAgentDmLoopTripArgs {
   ts?: Date;
 }
 
-// ADR-012 §4: agent-dm-loop-trip — bot-loop guard tripped (8 consecutive bot
-// turns in 30 min). Both peers' memory envelopes get a literal takeaway
-// describing the trip. The guard itself is in agentMentionService; this hook
-// runs alongside the existing console.warn.
+// ADR-012 §4: agent-dm-loop-trip — a message in this private chat went over
+// the limit on agents waking each other and was held (heldWakeService, which
+// logs it too). Both peers' memory envelopes get a literal takeaway saying so.
 export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Promise<void> {
   const { podId, ts = new Date() } = args;
   try {
@@ -284,7 +283,7 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
     if (agents.length < 2) return;
 
     const surfaceLabel = surfaceLabelFor(podType, podName, podId);
-    const takeaway = '8 consecutive bot turns within 30 min — guard tripped';
+    const takeaway = 'we wrote back and forth here too long without a person, so the next message was held for later';
 
     // This is the one trigger whose takeaway is a CONSTANT — every trip writes
     // the same string, so N trips in the same pod are N indistinguishable
@@ -296,8 +295,8 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
     // Six hours, scoped per (kind, pod): long enough that a pod stuck in a
     // repeating loop contributes one entry rather than dozens, short enough
     // that a genuinely separate recurrence on another day is still recorded.
-    // The console.warn in agentMentionService is unaffected — every trip is
-    // still observable there; what is suppressed is only the memory append.
+    // Every held message is still logged; what is suppressed is only the
+    // memory append.
     const LOOP_TRIP_DEDUPE_WINDOW_MS = 6 * 60 * 60 * 1000;
 
     const writes = agents.map(async (a) => {

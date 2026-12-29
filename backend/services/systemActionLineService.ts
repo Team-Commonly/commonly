@@ -154,20 +154,29 @@ interface NotConnectedLine extends SystemLineActor {
   threadRootId?: string | number | null;
   /** Used only over MCP (Claude desktop, ChatGPT): it reads when opened in its app, never on a mention. */
   mcpOnly?: boolean;
+  /** Placed on a computer, which starts it by itself: its owner has nothing to connect. */
+  placed?: boolean;
 }
 
-export async function emitNotConnectedLine(line: NotConnectedLine): Promise<void> {
-  const content = line.mcpOnly
+const notConnectedText = (line: NotConnectedLine): string => {
+  // The words the pod's status row already uses for it (podAgentLiveness.notConnected).
+  if (line.placed) return `${line.agentLabel} isn't connected yet, so it won't answer here until it's running.`;
+  return line.mcpOnly
     ? `${line.agentLabel} won't hear this mention. It only reads the pod when someone opens it in its app, `
       + 'or once its owner connects it with the computer setup command.'
     : `${line.agentLabel} isn't connected yet, so it won't see this until it runs. `
       + 'Its owner can connect it.';
+};
+
+export async function emitNotConnectedLine(line: NotConnectedLine): Promise<void> {
+  const content = notConnectedText(line);
   await insertSystemLine(line, content, {
     kind: 'system-action',
     action: 'agent-not-connected',
     actorName: line.agentLabel,
     agentKey: line.agentKey,
     ...(line.mcpOnly ? { mcpOnly: true } : {}),
+    ...(line.placed ? { placed: true } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
@@ -336,6 +345,36 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
     actorName: line.agentLabel,
     agentLabel: line.agentLabel,
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
+/**
+ * F849. Agents that kept waking one another reached the limit's last wait, so
+ * what they send each other stays until a person acts. One line for the pod,
+ * and none for each wake. Nobody writes in a private chat between two agents,
+ * so there it says what else sends the messages on.
+ */
+interface AgentsWaitingLine extends SystemLineActor {
+  agentLabel: string;
+  otherLabel: string;
+  scope: 'pair' | 'pod' | 'private-chat';
+}
+
+export async function emitAgentsWaitingLine(line: AgentsWaitingLine): Promise<void> {
+  const content = {
+    pair: `${line.agentLabel} and ${line.otherLabel} kept going back and forth, so their messages to each other are on hold. `
+      + 'Write anything here to let them continue.',
+    pod: 'The agents here kept going back and forth, so their messages to each other are on hold. '
+      + 'Write anything here to let them continue.',
+    'private-chat': `${line.agentLabel} and ${line.otherLabel} kept going back and forth here, so their messages are on hold. `
+      + 'If one of them is yours, write to it in any pod to let them continue.',
+  }[line.scope];
+  await insertSystemLine(line, content, {
+    kind: 'system-action',
+    action: 'agents-waiting',
+    actorName: line.agentLabel,
+    agentLabel: line.otherLabel,
+    scope: line.scope,
+  });
 }
 
 const hasAgentLineSince = async (action: string, podId: string, agentKey: string, since: Date): Promise<boolean> => {

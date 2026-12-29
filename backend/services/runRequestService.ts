@@ -28,6 +28,7 @@ type InstallRow = {
   agentName?: unknown; instanceId?: unknown; displayName?: unknown;
   installedBy?: unknown; config?: unknown; scopes?: unknown; githubIssueWrite?: unknown;
 };
+type HeldCopy = { type: string; payload: Record<string, unknown> };
 type SenderRow = { isBot?: boolean; botMetadata?: unknown } | null;
 type HeldEvent = {
   agentName: string; instanceId: string; podId: string; type: string; payload: Record<string, unknown>;
@@ -124,6 +125,72 @@ const postOf = (payload: Record<string, unknown>): string => (
   String((payload.thread as { postContent?: unknown } | null | undefined)?.postContent || '')
 );
 
+const KEPT_PARAMS = ['requesterUserId', 'requesterName', 'podName', 'reach'];
+
+/**
+ * What a held request's row keeps once it is over: who asked, where, and which
+ * message or comment it was. The words themselves (the request, the held event, the owner's
+ * narrower version) go. Named by what stays, so a new field holding someone's
+ * words goes too unless it is added here.
+ */
+export const withoutHeldWords = (
+  row: { params?: Record<string, unknown>; heldEvent?: HeldCopy },
+): { params: Record<string, unknown>; heldEvent?: HeldCopy } => {
+  const params = Object.fromEntries(Object.entries(row.params || {}).filter(([key]) => KEPT_PARAMS.includes(key)));
+  const { messageId = null, threadRootId = null, thread } = row.heldEvent?.payload || {};
+  // A request made in a comment has no message id: its post and comment say which it was.
+  const { postId, commentId } = (thread || {}) as { postId?: unknown; commentId?: unknown };
+  const payload = { messageId, threadRootId, ...(postId ? { thread: { postId, commentId } } : {}) };
+  return {
+    params,
+    ...(row.heldEvent ? { heldEvent: { type: row.heldEvent.type, payload } } : {}),
+  };
+};
+
+/** Whether this request's card is in the pod, for a row that never got to save the card's id. */
+const cardPosted = async (approvalId: unknown, podId: unknown): Promise<boolean> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as {
+    pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } | null;
+  };
+  if (!pool) return false; // Cards live in Postgres. Better a second one than a request nobody sees.
+  const { rows } = await pool.query(
+    `SELECT 1 FROM messages WHERE pod_id = $1 AND message_type = 'card' AND payload->>'approvalId' = $2 LIMIT 1`,
+    [String(podId), String(approvalId)],
+  );
+  return rows.length > 0;
+};
+
+/**
+ * Whether the owner was already given this very request, by a server that
+ * stopped before it could say so. A row it left with no card can't be answered
+ * and would keep every later request from this sender waiting, so it closes.
+ */
+export const alreadyPutToOwner = async (event: HeldEvent): Promise<boolean> => {
+  const { messageId } = event.payload;
+  const { commentId } = (event.payload.thread || {}) as { commentId?: unknown };
+  const rows = await ApprovalAction.find({
+    podId: event.podId,
+    agentName: event.agentName.toLowerCase(),
+    instanceId: event.instanceId || 'default',
+    actionType: 'run_request',
+    status: { $ne: 'moot' },
+    ...(commentId ? { 'heldEvent.payload.thread.commentId': commentId } : { 'heldEvent.payload.messageId': messageId }),
+  });
+  let given = false;
+  for (const row of rows) {
+    // eslint-disable-next-line no-await-in-loop -- one row, or two after a crash
+    if (row.status !== 'flagged' || row.messageId || await cardPosted(row._id, row.podId)) {
+      given = true;
+    } else {
+      Object.assign(row, withoutHeldWords(row), { status: 'moot' });
+      // eslint-disable-next-line no-await-in-loop
+      await row.save();
+    }
+  }
+  return given;
+};
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -198,7 +265,8 @@ export const holdRunRequest = async ({
     console.warn('[run-request] card post failed:', (error as Error).message);
   }
   if (!posted?.success || !posted?.message) {
-    row.status = 'moot';
+    // Nobody can answer it and it won't run, so its copy goes in the same write.
+    Object.assign(row, withoutHeldWords(row), { status: 'moot' });
     await row.save();
     return false;
   }
@@ -219,9 +287,9 @@ export const holdRunRequest = async ({
 /**
  * A request that asks first but couldn't be put to the owner (no owner, an
  * owner who can't see the pod, a failure) doesn't run. This tells the person
- * who asked, beside their request. Never fatal.
+ * who asked, beside their request. Never fatal: false when the line isn't there.
  */
-export const noteRunRequestRefused = async ({ install, event }: { install: InstallRow; event: HeldEvent }): Promise<void> => {
+export const noteRunRequestRefused = async ({ install, event }: { install: InstallRow; event: HeldEvent }): Promise<boolean> => {
   try {
     const agentName = String(install.agentName || event.agentName).toLowerCase();
     const instanceId = String(install.instanceId || event.instanceId || 'default');
@@ -238,12 +306,19 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
       messageId: (event.payload.messageId as string | undefined) ?? null,
       threadRootId: (event.payload.threadRootId as string | undefined) ?? null,
     });
+    return true;
   } catch (error) {
     console.warn('[run-request] refusal note failed:', (error as Error).message);
+    return false;
   }
 };
 
-/** The approve executor: deliver the held wake, with the owner's rewrite in place of the asker's words when narrowed. */
+/**
+ * The approve executor: deliver the held wake, with the owner's rewrite in place
+ * of the asker's words when narrowed. Once this returns, the words to act on are in
+ * the event queue, on their own event or on the waiting one they joined, and every
+ * retry reads them from there, so the row's copy isn't needed again.
+ */
 export const releaseRunRequest = async (
   row: {
     _id: unknown; agentName: string; instanceId?: string; podId: unknown;
@@ -352,7 +427,7 @@ export const noteRunRequestEnded = async (
 
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused,
+  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

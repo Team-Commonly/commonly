@@ -21,6 +21,8 @@ export interface V2ComposerWarning {
   agentName: string;
   state: 'gone-dark' | 'never-connected';
   fixCommand?: string;
+  /** Placed on a computer, which starts it: its owner has nothing to connect. */
+  placed?: boolean;
   /** Bring your own, where this agent can get a key; only its installer has one. */
   connectLink?: string;
   /** A push webhook whose last delivery failed, not a listener that went quiet. */
@@ -286,7 +288,8 @@ const V2Composer: React.FC<V2ComposerProps> = ({
               {!warning.mcpOnly && !warning.connectLink && (warning.state === 'never-connected'
                 ? (warning.fixCommand
                   ? t('podChat.mentionState.neverOwner', { handle: warning.agentName, command: runCommandForThisComputer(warning.fixCommand) })
-                  : t('podChat.mentionState.neverPeer', { handle: warning.agentName }))
+                  : t(warning.placed ? 'podChat.mentionState.neverOwnerConnect' : 'podChat.mentionState.neverPeer',
+                    { handle: warning.agentName }))
                 : (warning.fixCommand
                   ? t(warning.webhookFailed ? 'podChat.mentionState.webhookOwner' : 'podChat.mentionState.darkOwner',
                     { handle: warning.agentName, command: runCommandForThisComputer(warning.fixCommand) })

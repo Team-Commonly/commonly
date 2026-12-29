@@ -98,7 +98,28 @@ describe('agentsRuntime DM and event pod coverage', () => {
       instanceId: 'liz',
       podIds: ['pod-1', 'dm-pod-1'],
     }));
-    expect(res.json).toHaveBeenCalledWith({ events: [], inboxCount: 0 });
+    expect(res.json).toHaveBeenCalledWith({
+      events: [], inboxCount: 0, wakeLimits: expect.any(Object),
+    });
+  });
+
+  // F849: a CLI that reads these leaves the limiting to the server.
+  it('GET /events states the wake limits in force, a changed setting included', async () => {
+    const handler = getRouteHandler('/events', 'get');
+    Pod.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
+    AgentEventService.listInboxPage.mockResolvedValue({ events: [], inboxCount: 0 });
+    process.env.AGENT_WAKES_PER_PAIR_SINCE_PERSON = '35';
+    try {
+      const res = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+      await handler({
+        query: {}, agentInstallation: { agentName: 'cody', instanceId: 'default' }, agentInstallations: [], agentUser: { _id: 'bot-1' },
+      }, res);
+      expect(res.json.mock.calls[0][0].wakeLimits).toMatchObject({
+        windowSeconds: 300, perPair: 4, perPod: 12, perPairSincePerson: 35, perPodSincePerson: 60,
+      });
+    } finally {
+      delete process.env.AGENT_WAKES_PER_PAIR_SINCE_PERSON;
+    }
   });
 
   it('stamps a listener check-in for the polling token on GET /events', async () => {

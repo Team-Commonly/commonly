@@ -52,7 +52,7 @@ export async function agentReach({
   podId, agentName, instanceId, now = new Date(),
 }: {
   podId: string; agentName: string; instanceId: string; now?: Date;
-}): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true } | null> {
+}): Promise<{ agent: NeverConnectedAgent; state: AgentReachState; mcpOnly?: true; placed?: true } | null> {
   const name = String(agentName).toLowerCase();
   const id = String(instanceId || 'default');
   const install = (await AgentInstallation.findOne({
@@ -74,16 +74,19 @@ export async function agentReach({
   const row = install as Parameters<typeof deriveAgentState>[0];
   const { isNative, isPushWebhook } = classifyRuntime(row);
   if (install.instanceId == null && (isNative || isPushWebhook)) return { agent, state: 'unknown' };
-  const { state, mcpOnly } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
+  const { state, mcpOnly, placed } = deriveAgentState(row, agent.agentRuntimeTokens || [], '', now.getTime());
   if (isPushWebhook && state === 'gone-dark') return { agent, state: 'unknown' };
-  return { agent, state, ...(mcpOnly ? { mcpOnly } : {}) };
+  return {
+    agent, state, ...(mcpOnly ? { mcpOnly } : {}), ...(placed ? { placed } : {}),
+  };
 }
 
 const neverConnectedAgent = async (
   args: Parameters<typeof agentReach>[0],
-): Promise<{ agent: NeverConnectedAgent; mcpOnly: boolean } | null> => {
+): Promise<{ agent: NeverConnectedAgent; mcpOnly: boolean; placed: boolean } | null> => {
   const reach = await agentReach(args);
-  return reach?.state === 'never-connected' ? { agent: reach.agent, mcpOnly: Boolean(reach.mcpOnly) } : null;
+  return reach?.state === 'never-connected'
+    ? { agent: reach.agent, mcpOnly: Boolean(reach.mcpOnly), placed: Boolean(reach.placed) } : null;
 };
 
 /** Has this agent's install in this pod never connected? */
@@ -132,7 +135,7 @@ export async function noteNeverConnectedMention({
 
   const found = await neverConnectedAgent({ podId, agentName, instanceId, now });
   if (!found) return false;
-  const { agent, mcpOnly } = found;
+  const { agent, mcpOnly, placed } = found;
 
   const agentKey = `${agentName}:${instanceId}`;
   // The day check is read-then-insert, so two mentions racing in one process
@@ -142,7 +145,7 @@ export async function noteNeverConnectedMention({
   if (inFlight.has(flightKey)) return false;
   inFlight.add(flightKey);
   try {
-    return await postOnce(podId, agentKey, agent, agentName, messageId, threadRootId, now, mcpOnly);
+    return await postOnce(podId, agentKey, agent, agentName, messageId, threadRootId, now, { mcpOnly, placed });
   } finally {
     inFlight.delete(flightKey);
   }
@@ -158,7 +161,7 @@ async function postOnce(
   messageId: string | number | null,
   threadRootId: string | number | null | undefined,
   now: Date,
-  mcpOnly: boolean,
+  { mcpOnly, placed }: { mcpOnly: boolean; placed: boolean },
 ): Promise<boolean> {
   if (await hasNotConnectedLineToday(podId, agentKey, now)) return false;
 
@@ -173,6 +176,7 @@ async function postOnce(
     messageId,
     threadRootId: threadRootId ?? null,
     ...(mcpOnly ? { mcpOnly: true } : {}),
+    ...(placed ? { placed: true } : {}),
   });
   return true;
 }
@@ -210,7 +214,7 @@ export async function noteOfflineMention({
   Promise.resolve()
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     .then(() => require('./agentDownNoticeService').noteAgentDark({
-      podId, agent: { ...agent, isBot: true }, senderId, now,
+      podId, agent: { ...agent, isBot: true }, senderId, now, placed: Boolean(reach.placed),
     }))
     .catch((error: Error) => console.warn('[agent-down] owner notice failed:', error.message));
 

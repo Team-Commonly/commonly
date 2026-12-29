@@ -544,7 +544,7 @@ describe('a polled target', () => {
 
   test('a failed lookup falls through to an ordinary row: a lost mention is worse than a double answer', async () => {
     await mention();
-    const find = jest.spyOn(AgentEvent, 'find').mockImplementationOnce(() => { throw new Error('mongo blip'); });
+    const find = jest.spyOn(AgentEvent, 'find').mockImplementation(() => { throw new Error('mongo blip'); });
     try {
       await fromOwnAgent('@codex still arrives');
     } finally {

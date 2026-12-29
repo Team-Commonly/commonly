@@ -196,6 +196,67 @@ describe('agentsRuntime post message installation config forwarding', () => {
     }));
   });
 
+  describe('a wake the limit held (F821, F849)', () => {
+    // eslint-disable-next-line global-require
+    const AgentMentionService = require('../../../services/agentMentionService');
+    const post = async (content) => {
+      AgentMessageService.postMessage.mockResolvedValue({ success: true, message: { id: 'm1', content } });
+      const installation = {
+        podId: 'pod-1', agentName: 'openclaw', instanceId: 'tarik', config: {},
+      };
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await getRouteHandler('/pods/:podId/messages', 'post')({
+        params: { podId: 'pod-1' },
+        body: { content },
+        agentUser: { _id: 'bot-1' },
+        agentInstallation: installation,
+        agentInstallations: [installation],
+      }, res);
+      return res.json.mock.calls[0][0];
+    };
+    let fanOut;
+    beforeEach(() => { fanOut = jest.spyOn(AgentMentionService, 'enqueueAgentPost'); });
+    afterEach(() => { fanOut.mockRestore(); jest.useRealTimers(); });
+
+    it('is named in the answer to the post, with why', async () => {
+      fanOut.mockResolvedValue({
+        held: [{
+          handle: 'rhea', agentName: 'rhea', instanceId: 'default', limit: 'pair', until: '2026-12-29T09:05:00.000Z',
+        }],
+      });
+      const answer = await post('@rhea over to you');
+      expect(answer.mentionNotices).toEqual([expect.objectContaining({ code: 'WAKE_HELD', handle: 'rhea' })]);
+      expect(answer.notice).toContain('@rhea was not woken: you and @rhea have woken each other too often here');
+      expect(answer.notice).toContain('at about 09:05 UTC, or sooner if a person writes here');
+      expect(answer.success).toBe(true);
+    });
+
+    it('is named too when the post names nobody, as in a private chat', async () => {
+      fanOut.mockResolvedValue({
+        held: [{
+          handle: 'rhea', agentName: 'rhea', instanceId: 'default', limit: 'pair', until: null,
+        }],
+      });
+      const answer = await post('and what about the second one?');
+      expect(answer.mentionNotices).toEqual([expect.objectContaining({ code: 'WAKE_HELD', handle: 'rhea' })]);
+    });
+
+    it('answers a post nobody was held for without a notice', async () => {
+      fanOut.mockResolvedValue({ held: [] });
+      const answer = await post('done');
+      expect(answer.mentionNotices).toEqual([]);
+      expect(answer.notice).toBeUndefined();
+    });
+
+    it('answers anyway when the fan-out is slow', async () => {
+      jest.useFakeTimers();
+      fanOut.mockReturnValue(new Promise(() => {}));
+      const answer = post('@rhea over to you');
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect((await answer).mentionNotices).toEqual([]);
+    });
+  });
+
   it('still reports a successful post if the advisory lookup fails', async () => {
     const handler = getRouteHandler('/pods/:podId/messages', 'post');
     AgentMessageService.postMessage.mockResolvedValue({

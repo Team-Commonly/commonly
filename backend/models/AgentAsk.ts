@@ -26,7 +26,11 @@ interface IAgentAsk extends Document {
   response?: string;
   createdAt: Date;
   respondedAt?: Date;
-  expiresAt: Date;
+  // Absent while the question is held (heldWakeService): the asker's clock
+  // starts when the question is delivered.
+  expiresAt?: Date;
+  timeoutMs?: number;
+  sentOnAt?: Date;
   updatedAt: Date;
 }
 
@@ -66,10 +70,11 @@ const AgentAskSchema = new Schema<IAgentAsk>(
     // case so the collection doesn't grow unbounded.
     expiresAt: {
       type: Date,
-      required: true,
       default: () => new Date(Date.now() + 24 * 60 * 60 * 1000),
       index: { expireAfterSeconds: 0 },
     },
+    timeoutMs: { type: Number },
+    sentOnAt: { type: Date },
   },
   { timestamps: true },
 );

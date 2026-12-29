@@ -54,8 +54,11 @@ import { HEARTBEAT_SEAT_LINES, isSchedulerHeartbeatPodLine } from './heartbeatCu
 import { MESSAGE_KINDS } from './messageContract';
 import { askerStartCommandCue } from './askerStartCommandCue';
 import { asksThisAgent, carriesOtherAuthors } from './mentionCoalesce';
+import { heldAnswer } from './heldWakeService';
 import { answerRootOfWake, threadOfMessage, NON_ANSWER_KINDS } from './agentAnswerService';
 import { isPersonalPodType } from './podTypePolicyService';
+import { heardItFirst, singleAnswerWake } from './unnamedMessage';
+import type { UnansweredReason } from './askFallbackService';
 import { agentComputerBroker, agentComputerEnabled } from './agentComputerBroker';
 import { parseAssignee, toSingleLineTitle } from '../utils/taskFieldNormalization';
 import { canonicalAssignee } from './taskAssigneeService';
@@ -105,6 +108,8 @@ export interface NativeRunResult {
   errorMessage?: string;
   /** Why a succeeded run did nothing, when the kernel stopped it. */
   noActionReason?: string;
+  /** A succeeded run that said nothing: by its own choice, or because it had nothing to give. */
+  ended?: 'silent' | 'unanswered';
 }
 
 // --- tuning constants ------------------------------------------------------
@@ -763,7 +768,9 @@ export const TOOLS = [
         + 'never-connected (a local/BYO seat whose runtime has never '
         + 'authenticated — the user still needs to link it from the connect '
         + 'page), or ready (a native agent; it runs when addressed and has no '
-        + 'connection to make). Use this to answer "is my agent connected?".',
+        + 'connection to make). startedByComputer: true means the computer it was '
+        + 'placed on starts it: there is no command to run and nothing to connect, '
+        + 'so its owner checks that the computer is turned on and online. Use this to answer "is my agent connected?".',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1253,18 +1260,19 @@ interface DispatchResult {
  * route does for an external agent's post. postMessage stores the row and
  * wakes no one, so without this a hosted lead's @handoff reached nobody (F62).
  * The username is the account name the post was stored under, derived the way
- * the posting path derives it. Fire and forget: the post already stands.
+ * the posting path derives it. Never rejects: the post already stands. Only
+ * commonly_post_message waits on it, to tell the model which mentions were held.
  */
 const fanOutAgentPost = (
   { podId, agentName, instanceId }: { podId: unknown; agentName: string; instanceId?: string },
   result: { success?: boolean; skipped?: boolean; message?: { userId?: { _id?: unknown } } } | null | undefined,
-): void => {
+): Promise<unknown> => {
   const authorId = result?.message?.userId?._id;
-  if (!result?.success || result.skipped || !authorId) return;
+  if (!result?.success || result.skipped || !authorId) return Promise.resolve();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const AgentIdentityService = require('./agentIdentityService');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  require('./agentMentionService').enqueueAgentPost({
+  return require('./agentMentionService').enqueueAgentPost({
     podId: String(podId),
     message: result.message,
     userId: String(authorId),
@@ -1274,6 +1282,10 @@ const fanOutAgentPost = (
     ),
   }).catch((error: Error) => console.warn('[native-runtime] post fan-out failed:', error.message));
 };
+
+/** A post's result, with the agents it would have woken that the wake limit held (ADR-018 D6.6). */
+const withHeld = async (posted: DispatchResult, fanOut: Promise<unknown>): Promise<DispatchResult> => (
+  { ...posted, content: { ...(posted.content as object), ...await heldAnswer(fanOut) } });
 
 const noteOwnPost = (ctx: DispatchContext, id: unknown): void => {
   if (ctx.freshness && id !== undefined && id !== null && String(id)) ctx.freshness.seenIds.push(String(id));
@@ -1594,8 +1606,8 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_hosted_agent': {
@@ -1644,8 +1656,8 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_own_agent': {
@@ -1725,11 +1737,11 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
         const posted = postToolResult(ctx, result);
         // A skip returns no error and writes no row, so the reply isn't out yet.
         if (!posted.error && result?.success && !result.skipped) ctx.ownAgentOfferPosted = true;
-        return posted;
+        return withHeld(posted, fanOut);
       }
 
       case 'commonly_offer_local_agent': {
@@ -2068,7 +2080,9 @@ export async function dispatchTool(
         }
         const claimed = result.task as { taskId?: unknown; status?: unknown; claimExpiresAt?: unknown };
         return {
-          content: { ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt },
+          content: {
+            ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt, ...await heldAnswer(result.wakes),
+          },
         };
       }
 
@@ -2076,7 +2090,7 @@ export async function dispatchTool(
         // One derivation, shared with the pod-agents roster route — the
         // Raft-comparison P4 rule: never fork status vocabulary per surface.
         const { AgentInstallation } = require('../models/AgentRegistry');
-        const { collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
+        const { classifyRuntime, collectPodAgentActivity, deriveActivityBucket } = require('./agentStateService');
         const mongoose = require('mongoose');
         // This pod's agents, plus the ones the person asking installed in
         // other pods: someone who connected an agent from another pod still
@@ -2123,6 +2137,7 @@ export async function dispatchTool(
             state: deriveActivityBucket(lastActiveAt, hostedRunsNative(i) ? 'native' : runtimeType),
             lastActiveAt: lastActiveAt ? new Date(lastActiveAt).toISOString() : null,
             inThisPod: String(i.podId) === String(ctx.podId),
+            ...(classifyRuntime(i).isComputerPlaced ? { startedByComputer: true } : {}),
           };
         });
         return { content: { agents } };
@@ -2765,14 +2780,6 @@ export async function runAgent(
       `runtimeType is '${runtimeType || 'unset'}', expected 'native'`,
     );
   }
-  // A native agent runs on Commonly's model account, so it runs only while
-  // the account that installed it may (cloudRuntimeOwnership). A hosted agent
-  // is metered per owner instead, and never gated here.
-  if (!hostedNative && !(await cloudRuntimeMayRun(installation.agentName, installation.instanceId || 'default'))) {
-    return {
-      runId: '', status: 'succeeded', totalTurns: 0, totalTokens: 0, noActionReason: CLOUD_RUN_REFUSED_REASON,
-    };
-  }
   const cfg = hostedNative
     ? normalizeConfig(hostedNativeRunConfig(installation, hostedTurnsPerDay, {
       searches: MAX_WEB_SEARCHES_PER_TURN, pages: MAX_WEB_FETCHES_PER_TURN,
@@ -2786,6 +2793,36 @@ export async function runAgent(
     installation.displayName || agentName,
   );
 
+  // The message this turn claimed, held until emitStop or passOn lets it go.
+  let claimHeld = false;
+
+  // F842: this agent heard an unnamed message before anyone else, so its failure
+  // would leave the person with nobody. True when another agent has the message
+  // now; its answer says why, so no line is posted here.
+  const passOn = async (reason: UnansweredReason): Promise<boolean> => {
+    if (!heardItFirst(trigger.payload)) return false;
+    const held = claimHeld;
+    claimHeld = false;
+    try {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { passUnnamedOn } = require('./messageClaimHandoffService') as {
+        passUnnamedOn: (options: Record<string, unknown>) => Promise<boolean>;
+      };
+      return await passUnnamedOn({
+        messageId: String((trigger.payload as { messageId?: unknown }).messageId || ''),
+        podId,
+        agentName,
+        instanceId,
+        label: displayName,
+        reason,
+        claimHeld: held,
+      });
+    } catch (err) {
+      console.warn('[native-runtime] unnamed message not passed on:', (err as Error).message);
+      return false;
+    }
+  };
+
   // F234: a turn stopped before it ran still owes a waiting person a word.
   // Kernel wakes arrive as chat.mention too, and nobody is waiting on those; the
   // sweep would repeat the line all day. An agent's @ gets nothing, as it did
@@ -2798,7 +2835,8 @@ export async function runAgent(
     // partial answer (F695); otherwise the trigger's own thread.
     opts: { lasting?: boolean; threadRootId?: number | null } = {},
   ): Promise<void> => {
-    if (!await personAddressedThisTurn(trigger)) return;
+    // Nobody else heard an unnamed message this agent heard first (F842).
+    if (!heardItFirst(trigger.payload) && !await personAddressedThisTurn(trigger)) return;
     const threadRootId = opts.threadRootId !== undefined ? opts.threadRootId : (threadRootOfTrigger(trigger.payload) ?? null);
     const asker = String((trigger.payload as { userId?: unknown } | null)?.userId || '');
     const saidKey = [agentName, instanceId, podId, threadRootId ?? 'root', asker, content].join(':');
@@ -2831,12 +2869,24 @@ export async function runAgent(
     }
   };
 
+  // A native agent runs on Commonly's model account, so it runs only while
+  // the account that installed it may (cloudRuntimeOwnership). A hosted agent
+  // is metered per owner instead, and never gated here. A refusal is said in the
+  // pod only for a message nobody was named in, because no other agent has it.
+  if (!hostedNative && !(await cloudRuntimeMayRun(installation.agentName, instanceId))) {
+    if (singleAnswerWake(trigger.payload) && !await passOn('failed')) {
+      await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    }
+    return {
+      runId: '', status: 'succeeded', totalTurns: 0, totalTokens: 0, noActionReason: CLOUD_RUN_REFUSED_REASON,
+    };
+  }
   if (hostedNative) {
     const triggerType = String(trigger?.type || '');
     if (hostedNativeDecline(triggerType, hostedTurnsPerDay)) {
       // An event type hosted agents never take gets no line: it isn't an ask
       // this agent could answer later. Only the switched-off case is a stop.
-      if (HOSTED_NATIVE_EVENT_TYPES.has(triggerType)) {
+      if (HOSTED_NATIVE_EVENT_TYPES.has(triggerType) && !await passOn('failed')) {
         await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
       }
       // Acked by the caller, with no AgentRun: nothing ran.
@@ -2846,7 +2896,7 @@ export async function runAgent(
     }
   }
   if (!isNativeRuntimeAvailable()) {
-    await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    if (!await passOn('failed')) await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
     return failedResult(
       '',
       'config',
@@ -2904,10 +2954,14 @@ export async function runAgent(
           `[native-runtime] ${agentName}:${instanceId} daily run cap (${dailyRunCap}) reached `
           + `in pod ${podId} — declining until UTC midnight`,
         );
-        await tellAddressedPerson(hostedNative ? HOSTED_TURNS_USED_LINE : ROOM_TURNS_USED_LINE, { lasting: true });
+        const passedOn = await passOn('turns-used');
+        if (!passedOn) {
+          await tellAddressedPerson(hostedNative ? HOSTED_TURNS_USED_LINE : ROOM_TURNS_USED_LINE, { lasting: true });
+        }
         // F390: the person still gets an answer, from the pod's host. Not on
         // the per-user ceiling below: it is the owner's, and stops the host too.
-        if (await personAddressedThisTurn(trigger)) {
+        // An unnamed message was passed on above instead.
+        if (!heardItFirst(trigger.payload) && await personAddressedThisTurn(trigger)) {
           try {
             // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
             const { handOffToHost } = require('./askFallbackService') as typeof import('./askFallbackService');
@@ -2973,11 +3027,12 @@ export async function runAgent(
             `[native-runtime] user ${installedBy} hit the per-user daily ceiling `
             + `(${userCeiling}) — declining ${agentName}:${instanceId} until UTC midnight`,
           );
-          await tellAddressedPerson(HOSTED_TURNS_USED_LINE, { lasting: true });
+          // The host may be someone else's, or have its own line to say.
+          if (!await passOn('turns-used')) await tellAddressedPerson(HOSTED_TURNS_USED_LINE, { lasting: true });
           return failedResult('', 'user_ceiling', `per-user daily ceiling (${userCeiling}) reached`);
         }
       } catch (err) {
-        await tellAddressedPerson(HOSTED_RUN_FAILED_LINE);
+        if (!await passOn('failed')) await tellAddressedPerson(HOSTED_RUN_FAILED_LINE);
         return failedResult(
           '',
           'user_ceiling_check_failed',
@@ -3057,7 +3112,9 @@ export async function runAgent(
       };
       spentToday = await agentSpendForDay(spendScope);
     } catch (err) {
-      await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      if (!await passOn('failed')) {
+        await tellAddressedPerson(hostedNative ? HOSTED_RUN_FAILED_LINE : NATIVE_RUN_FAILED_LINE);
+      }
       return failedResult('', 'spend_cap_check_failed', `spend cap count failed (failing closed): ${(err as Error).message}`);
     }
     if (spentToday >= spendCap) {
@@ -3067,6 +3124,7 @@ export async function runAgent(
         + `in pod ${podId} — declining until UTC midnight`,
       );
       await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true });
+      await passOn('spend-cap');
       await tellOwnerOfSpendCap(hitAt);
       return failedResult('', 'spend_cap', `daily spend cap ($${spendCap}) reached`);
     }
@@ -3088,7 +3146,6 @@ export async function runAgent(
   const claimMessageId = CLAIMABLE_RAW_TYPES.has(String(trigger.type))
     ? String((trigger.payload as { messageId?: unknown } | null)?.messageId || '')
     : '';
-  let claimHeld = false;
   // Set when this turn lost the claim but was directly addressed and the
   // holder was addressed too: the wrapper's peer-aware notice.
   let peerClaimFrame = '';
@@ -3101,7 +3158,7 @@ export async function runAgent(
       });
       if (claim?.claimed) {
         claimHeld = true;
-      } else if (claim && !wasDirectlyAddressed(trigger)) {
+      } else if (claim && (!wasDirectlyAddressed(trigger) || singleAnswerWake(trigger.payload))) {
         console.log(
           `[native-runtime] ${agentName}:${instanceId} stood down — message ${claimMessageId} `
           + `claimed by ${claim.claimedBy || 'another agent'}`,
@@ -3187,7 +3244,7 @@ export async function runAgent(
   // The claim releases in the same cleanup: typing-stops and lease-release
   // are one moment (D7 — "someone's on it" ends when the turn ends), and
   // emitStop is already called on every terminal path of this function.
-  const emitStop = (claimOutcome?: 'declined' | 'completed') => {
+  const emitStop = (claimOutcome?: 'declined' | 'completed' | 'refused') => {
     try {
       const typing = require('./agentTypingService');
       typing.emitAgentTypingStop({ podId, agentName, instanceId });
@@ -3200,10 +3257,10 @@ export async function runAgent(
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const MessageClaimService = require('./messageClaimService');
         // A native runtime shares the kernel handoff contract with the CLI:
-        // only a normal, silent human broadcast advances to another original
-        // wake target. Failure keeps legacy release semantics so event
-        // redelivery remains possible.
-        const ClaimReleaseService = claimOutcome === 'declined'
+        // only a human broadcast that ended without an answer can advance to
+        // another original wake target. A failed run keeps legacy release
+        // semantics so event redelivery remains possible.
+        const ClaimReleaseService = claimOutcome === 'declined' || claimOutcome === 'refused'
           ? require('./messageClaimHandoffService')
           : MessageClaimService;
         // Fire-and-forget: a miss just means the lease already lapsed.
@@ -3258,7 +3315,9 @@ export async function runAgent(
   // F56: read once. Neither the reply nor the failed-turn line is an answer to an
   // agent, a sweep or a wake that only quotes a person.
   const personAsked = await personAddressedThisTurn(trigger);
-  dispatchCtx.personWaiting = personAsked;
+  // F842: a message this agent was picked for named nobody, but it is a person's,
+  // so an answer in the same words as an earlier one isn't dropped as a repeat.
+  dispatchCtx.personWaiting = personAsked || heardItFirst(trigger.payload);
   // Who wrote what matters only to commonly_fetch_url, so a turn that cannot
   // fetch makes neither lookup (its own user, the trigger's sender).
   const mayFetch = toolsForConfig(cfg).some((tool) => tool.function.name === 'commonly_fetch_url');
@@ -3298,8 +3357,10 @@ export async function runAgent(
     if (hostedNative) run.metered = false;
     run.completedAt = new Date();
     await run.save();
+    // Before emitStop, which lets the claim go without a word.
+    const passedOn = await passOn('failed');
     emitStop();
-    await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
+    if (!passedOn) await tellAddressedPerson(TURN_UNAVAILABLE_LINE, { lasting: true });
     return failedResult(runId, 'config', run.errorMessage);
   }
 
@@ -4386,6 +4447,7 @@ export async function runAgent(
     if (hostedNative && !postedViaTool && !finalMessage) run.metered = false;
     // Beside the partial answer: in the thread the turn answered in.
     await tellAddressedPerson(SPEND_CAP_LINE, { lasting: true, threadRootId: dispatchCtx.answeringThreadRootId ?? null });
+    if (!postedViaTool && !finalMessage) await passOn('spend-cap');
     await tellOwnerOfSpendCap(spendCapHitAt || new Date());
   }
   // A count that failed after part of the answer went out: say it stopped
@@ -4400,14 +4462,51 @@ export async function runAgent(
   // on native turns; a hosted run past its budget says so (F479); other hosted
   // failures keep the fixed line. A turn that declined (NO_REPLY, a silent
   // group-pod turn) ended succeeded and never reaches this. The per-user spend ceiling still counts the run.
-  if ((hostedNative || modelFailureReason || personAsked) && run.status === 'failed' && !postedViaTool && !finalMessage
-    && run.errorKind !== 'spend_cap') {
+  const failedUnanswered = run.status === 'failed' && !postedViaTool && !finalMessage && run.errorKind !== 'spend_cap';
+  // F842: a person wrote to the pod and this agent took the message, so the ones
+  // that stood down on its claim won't answer it. One line per pod in ten
+  // minutes: this agent hears every message, and people may be talking to each other.
+  const heardAPerson = !personAsked && claimHeld && trigger.type === 'message.posted'
+    && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true;
+  const passedOn = failedUnanswered && await passOn('failed');
+  if (failedUnanswered && heardAPerson && !passedOn) {
+    const saidKey = [agentName, instanceId, podId, 'ambient-failed'].join(':');
+    if (!stopLineAlreadySaid(saidKey)) {
+      const line = kernelLine(NATIVE_RUN_FAILED_LINE);
+      try {
+        const AgentMessageService = require('./agentMessageService');
+        await AgentMessageService.postMessage({
+          agentName,
+          instanceId,
+          podId,
+          content: line.content,
+          ...(line.payload ? { payload: line.payload } : {}),
+          messageType: 'text',
+          displayName,
+          installationConfig: cfg,
+          metadata: { source: 'native-runtime', runFailed: true },
+          authorKind: 'kernel',
+          failureNotice: true,
+          personWaiting: true,
+          kind: 'error',
+          noOutboundRelay: Boolean(dispatchCtx.webTainted || dispatchCtx.brokerCallSeen),
+          threadRootId: dispatchCtx.answeringThreadRootId ?? null,
+          runId,
+          runPodId: String(podId),
+        });
+      } catch (postErr) {
+        stopLinesSaid.delete(saidKey);
+        console.warn('[native-runtime] failed-run line not posted:', (postErr as Error).message);
+      }
+    }
+  }
+  if ((hostedNative || modelFailureReason || personAsked) && failedUnanswered) {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
     // tainted turn can't post it in a bridged pod. Every other line is our own
     // fixed text, and noOutboundRelay keeps it in Commonly (F56).
     const providerLine = !hostedNative && Boolean(modelFailureReason);
-    if (personAsked
+    if (personAsked && !passedOn
       && !(providerLine && (dispatchCtx.webTainted || dispatchCtx.brokerCallSeen) && await podBridgedNow())) {
       try {
         const AgentMessageService = require('./agentMessageService');
@@ -4515,6 +4614,16 @@ export async function runAgent(
     }
   }
 
+  const completedSilently = run.status === 'succeeded'
+    && !finalMessage
+    && !postedViaTool;
+  // F842: silence somebody chose is an answer. An empty completion, or a reply the
+  // run cap refused, isn't one, so the message is passed on. Before the run is
+  // saved as finished: a finished run is never run again, so a server that stopped
+  // in between would leave the message with nobody.
+  const leftUnanswered = completedSilently && Boolean(dispatchCtx.floorHeld || run.emptyCompletion);
+  if (leftUnanswered) await passOn('failed');
+
   run.completedAt = new Date();
   try {
     await run.save();
@@ -4566,14 +4675,11 @@ export async function runAgent(
     }
   }
 
-  const completedSilently = run.status === 'succeeded'
-    && !finalMessage
-    && !postedViaTool;
   const claimOutcome = run.status === 'succeeded'
     ? (trigger.type === 'message.posted'
       && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true
       && completedSilently
-        ? 'declined'
+        ? (leftUnanswered ? 'refused' : 'declined')
         : 'completed')
     : undefined;
   emitStop(claimOutcome);
@@ -4588,6 +4694,7 @@ export async function runAgent(
     errorMessage: run.errorMessage,
     ...(dispatchCtx.floorHeld && !postedViaTool && run.status !== 'failed'
       ? { noActionReason: 'consecutive_run_cap' } : {}),
+    ...(completedSilently ? { ended: leftUnanswered ? 'unanswered' as const : 'silent' as const } : {}),
   };
 }
 
