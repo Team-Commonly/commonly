@@ -93,6 +93,9 @@
   padding: 0 10px 8px;
   color: #b91c1c;
   font: 400 12px/16px var(--v2-font);
+  /* One sentence per line when a delete has several files to report on. */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .v2-composer__warnings {

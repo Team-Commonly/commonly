@@ -14,6 +14,8 @@ interface V2MessageActionsProps {
   author: string;
   onReply?: (message: V2Message) => void;
   onThread?: (message: V2Message) => void;
+  /** Only passed for the viewer's own message. */
+  onDelete?: (message: V2Message) => void;
   canInteract: boolean;
   pickerOpen: boolean;
   reactions: V2RenderedReaction[];
@@ -42,6 +44,7 @@ const V2MessageActions: React.FC<V2MessageActionsProps> = ({
   author,
   onReply,
   onThread,
+  onDelete,
   canInteract,
   pickerOpen,
   reactions,
@@ -51,13 +54,14 @@ const V2MessageActions: React.FC<V2MessageActionsProps> = ({
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLSpanElement | null>(null);
+  const moreKeyRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!moreOpen) return undefined;
     const close = (event: MouseEvent) => { if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false); };
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, [moreOpen]);
-  if (!onReply && !onThread && !canInteract) return null;
+  if (!onReply && !onThread && !onDelete && !canInteract) return null;
 
   const copy = async (text: string) => {
     try { await navigator.clipboard.writeText(text); } catch { /* clipboard unavailable: nothing to show */ }
@@ -132,6 +136,7 @@ const V2MessageActions: React.FC<V2MessageActionsProps> = ({
       )}
       <span className="v2-msg__action-wrap" ref={moreRef}>
         <button
+          ref={moreKeyRef}
           type="button"
           className="v2-msg__action"
           aria-label={t('podChat.strip.more')}
@@ -146,6 +151,21 @@ const V2MessageActions: React.FC<V2MessageActionsProps> = ({
           <span className="v2-msg__more-menu" role="menu">
             <button type="button" role="menuitem" onClick={() => copy(link)}>{t('podChat.strip.copyLink')}</button>
             <button type="button" role="menuitem" onClick={() => copy(String(message.content || ''))}>{t('podChat.strip.copyText')}</button>
+            {onDelete && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  // The item goes with the menu, so focus moves to the key that
+                  // opened it first: that is where the dialog gives it back.
+                  moreKeyRef.current?.focus();
+                  setMoreOpen(false);
+                  onDelete(message);
+                }}
+              >
+                {t('podChat.strip.delete')}
+              </button>
+            )}
           </span>
         )}
       </span>

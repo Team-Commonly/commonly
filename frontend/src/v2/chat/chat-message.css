@@ -1102,6 +1102,22 @@
 
 .v2-thread .v2-msg--grouped:hover .v2-msg__gutter-time { visibility: visible; }
 
+/* What stands where a message with replies was deleted: one muted line in the
+   text column, nothing in the avatar's. */
+.v2-msg--deleted .v2-msg__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.v2-msg__deleted {
+  color: var(--v2-text-muted);
+  font: 400 14px/22px var(--v2-font);
+}
+
+.v2-thread .v2-thread-replies .v2-msg__deleted { font-size: 13.5px; line-height: 20px; }
+
 /* Quote: 2px rule, two lines, jumps to the source. */
 .v2-thread .v2-msg__quote {
   display: grid;
