@@ -8,8 +8,8 @@
  * buttons, not agents. Unset is a no, and turning the main switch off ends it.
  *
  * The owner is the person on the agent's record, else the person who installed
- * it in this pod. A failed read throws, so the route stores nothing and the
- * CLI, which stops only on a clear "off", tries again next turn.
+ * it in this pod. A failed read throws, so the route stores nothing and says
+ * neither yes nor no, and the CLI asks again next turn.
  */
 import { resolveAgentOwnersOrThrow } from './agentOwnerService';
 

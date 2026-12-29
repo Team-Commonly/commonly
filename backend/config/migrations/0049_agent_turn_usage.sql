@@ -11,8 +11,9 @@
 -- request the turn made itself. A null count is one the harness didn't give:
 -- unknown, never zero, so an average must skip it, not count it. `subagents`
 -- true means the turn also started subagents, whose tokens are not in the row.
--- `compacted` true means the harness compacted the session during the turn; on
--- Claude Code that request's tokens are not in the row either.
+-- `compacted` true means the harness compacted the session during the turn, or
+-- started to and stopped; on Claude Code and pi that request's tokens are not
+-- in the row either.
 --
 -- outcome: posted | worked (used a tool, posted nothing) | nothing | failed |
 -- unknown.

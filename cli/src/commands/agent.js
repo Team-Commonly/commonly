@@ -3830,7 +3830,7 @@ export const performRun = ({
       const spawnStartedAt = Date.now();
       turn.resumedSession = Boolean(spawnCtx.sessionId);
       turn.usage = usageReporter?.begin({
-        event, podId: eventPodId, model: seatEnvironment?.model, resumed: turn.resumedSession,
+        event, podId: eventPodId, model: seatEnvironment?.model, sessionId: spawnCtx.sessionId || null,
       });
       try {
         spawnStarted = true;

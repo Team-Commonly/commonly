@@ -120,16 +120,16 @@ describe('syntheticAccountPurgeService', () => {
       .resolves.toMatchObject({ examined: 0 });
   });
 
-  it('stops before any write when record_openings is missing, so the lock is released', async () => {
+  it.each(['record_openings', 'agent_turn_usage'])('stops before any write when %s is missing, so the lock is released', async (table) => {
     const { human } = await syntheticAccount();
     const Lock = require('../../../models/AdminUserMutationLock');
     const pool = fakePool();
     const query = pool.query;
     pool.query = async (sql, params) => {
-      if (/record_openings/.test(sql)) throw new Error('relation "record_openings" does not exist');
+      if (sql.includes(table)) throw new Error(`relation "${table}" does not exist`);
       return query(sql, params);
     };
-    await expect(purgeSyntheticAccounts({ apply: true, now: NOW, pool })).rejects.toThrow('record_openings');
+    await expect(purgeSyntheticAccounts({ apply: true, now: NOW, pool })).rejects.toThrow(table);
     expect(await Lock.countDocuments()).toBe(0);
     expect(pool.statements.filter((statement) => /^DELETE/.test(statement.sql))).toEqual([]);
     expect(await User.exists({ _id: human._id })).toBeTruthy();

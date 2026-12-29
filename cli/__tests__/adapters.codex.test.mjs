@@ -209,7 +209,14 @@ describe('codex adapter — spawn()', () => {
         type: 'event_msg',
         payload: { type: 'token_count', info: { last_token_usage: { input_tokens: input, cached_input_tokens: input - 500 } } },
       });
-      await writeFile(join(day, `rollout-2026-11-11T02-00-00-${threadId}.jsonl`), `${usage(32465)}\n${usage(33997)}\n`);
+      // What the turn itself used: dated records, one from before it.
+      const record = (ageMs, id, input, cached) => JSON.stringify({
+        timestamp: new Date(Date.now() - ageMs).toISOString(),
+        type: 'token_usage_record',
+        payload: { response_id: id, usage: { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: 100, output_tokens: 7 } },
+      });
+      const records = [record(3_600_000, 'before', 9000, 0), record(-60_000, 'a', 1000, 600), record(-60_000, 'b', 1200, 1000)];
+      await writeFile(join(day, `rollout-2026-11-11T02-00-00-${threadId}.jsonl`), `${records.join('\n')}\n${usage(32465)}\n${usage(33997)}\n`);
       const { impl } = makeSpawnImpl({
         stdoutChunks: [`{"type":"thread.started","thread_id":"${threadId}"}\n`, '{"type":"turn.completed"}\n'],
         outputContents: 'ok',
@@ -218,7 +225,9 @@ describe('codex adapter — spawn()', () => {
         environment: { model: 'test-model' }, sessionId: null, _spawnImpl: impl, env: { ...process.env, CODEX_HOME: codexHome },
       });
       expect(res.contextTokens).toBe(33997);
-      expect(res.turnUsage).toEqual(expect.objectContaining({ toolCalls: 0 }));
+      expect(res.turnUsage).toEqual(expect.objectContaining({
+        requests: 2, input: 400, cacheRead: 1600, cacheWrite: 200, output: 14, toolCalls: 0,
+      }));
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }

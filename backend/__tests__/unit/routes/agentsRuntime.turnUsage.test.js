@@ -125,6 +125,33 @@ describe('POST /api/agents/runtime/turn-usage', () => {
     expect(User.findById).toHaveBeenCalledWith('owner');
   });
 
+  const ask = (query = `?podId=${POD}`) => request(app).get(`/api/agents/runtime/turn-usage${query}`);
+  test.each([
+    ['yes to both', { usageEvents: true, agentTurnUsage: true }, true],
+    ['switch on only', { usageEvents: true }, false],
+    ['switch off', { usageEvents: false, agentTurnUsage: true }, false],
+    ['never chosen', {}, false],
+  ])('answers whether it may record, storing nothing: %s', async (_name, preferences, recording) => {
+    mockOwner = { preferences };
+    const response = await ask();
+    expect([response.status, response.body]).toEqual([200, { recording }]);
+    expect(mockExists).toHaveBeenCalledWith({ _id: { $eq: POD }, members: 'seat-1' });
+    expect(await rows()).toEqual([]);
+  });
+
+  test('the question is refused for no pod, a pod the agent is not in and no identity, and a failed read is no answer', async () => {
+    expect((await ask('')).status).toBe(400);
+    expect((await ask('?podId[$ne]=x')).status).toBe(400);
+    mockExists.mockResolvedValueOnce(null);
+    expect((await ask()).status).toBe(403);
+    mockOwners.mockRejectedValueOnce(new Error('mongo down'));
+    const failed = await ask();
+    expect(failed.status).toBe(503);
+    expect(failed.body).not.toHaveProperty('recording');
+    mockAgentUser = null;
+    expect((await ask()).status).toBe(401);
+  });
+
   test('with no owner on record, the person who installed it here decides', async () => {
     mockOwners.mockResolvedValue({ ownerUserId: null, installedBy: 'installer' });
     expect((await post(TURN)).body).toEqual({ recorded: true });

@@ -272,8 +272,10 @@ test('the last step\'s usage is the turn\'s context size', async () => {
     binary: 'dsh', args: [], cwd: '/tmp', env: {}, timeoutMs: 5000, credentials: [], spawnImpl: () => fakeChild({ stdout }),
   });
   expect(result.contextTokens).toBe(9405);
-  expect(result.turnUsage.requests).toBeGreaterThan(1);
-  expect(result.turnUsage.input + result.turnUsage.cacheRead).toBeGreaterThan(9405);
+  // The first step gave no cache write, so the turn's is unknown.
+  expect(result.turnUsage).toEqual({
+    requests: 2, input: 1200, cacheRead: 17100, cacheWrite: null, output: 60, toolCalls: 0,
+  });
 });
 
 test('a step with no usage leaves the size unknown', async () => {

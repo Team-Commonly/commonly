@@ -617,6 +617,8 @@ const V2UsageSection: React.FC = () => {
   const { t } = useTranslation();
   const [setting, setSetting] = useState<UsageSetting | null>(null);
   const [error, setError] = useState(false);
+  // One save at a time here, so an earlier yes can't land after a later no.
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
     let live = true;
     axios.get<UsageSetting>('/api/users/me/usage-events')
@@ -627,13 +629,15 @@ const V2UsageSection: React.FC = () => {
   const choose = (value: 'on' | 'off') => {
     const next = value === 'on';
     setError(false);
+    setSaving(true);
     // `agentTurnUsage` is the yes to the agents text shown under the switch.
     axios.put<UsageSetting>('/api/users/me/usage-events', { usageEvents: next, agentTurnUsage: next })
       .then(({ data }) => {
         setSetting(data);
         setUsageEventsEnabled(data.usageEvents && !data.browserSignal);
       })
-      .catch(() => setError(true));
+      .catch(() => setError(true))
+      .finally(() => setSaving(false));
   };
   return (
     <>
@@ -645,6 +649,7 @@ const V2UsageSection: React.FC = () => {
           ariaLabel={t('settings.usage.label')}
           value={setting.usageEvents ? 'on' : 'off'}
           onChange={choose}
+          disabled={saving}
           options={[{ value: 'on', label: t('settings.usage.on') }, { value: 'off', label: t('settings.usage.off') }]}
         />}</span>
       </div>
@@ -654,7 +659,7 @@ const V2UsageSection: React.FC = () => {
         {/* On by the regional default, or from before this text named agents: they haven't said yes to that. */}
         {setting?.usageEvents && !setting.agentTurnUsage && <>
           <p className="v2-settings__message">{t('settings.usage.agentsNotYet')}</p>
-          <button type="button" className="v2p-b v2p-b-s v2p-b-sm" onClick={() => choose('on')}>
+          <button type="button" className="v2p-b v2p-b-s v2p-b-sm" disabled={saving} onClick={() => choose('on')}>
             {t('settings.usage.agentsTurnOn')}
           </button>
         </>}

@@ -248,11 +248,13 @@ describe('performRun', () => {
   // What a turn cost goes out once it has settled, from any seat asked for it.
   describe('the turn usage report', () => {
     const turnUsage = { input: 3, cacheRead: 40, cacheWrite: 5, output: 6, requests: 1, toolCalls: 2, subagents: false, compacted: false };
-    const run = async ({ spawn, post = async () => ({}), messages = [[], []], events = [makeEvent()], ...options }) => {
+    const run = async ({ spawn, post = async () => ({}), messages = [[], []], events = [makeEvent()], answer = async () => ({ recording: true }), ...options }) => {
       const mockPost = jest.fn(post);
       const reads = [...messages];
-      const get = jest.fn(async (url) => (String(url).includes('/messages')
-        ? { messages: reads.shift() || [] } : { events }));
+      const get = jest.fn(async (url) => {
+        if (String(url).includes('/turn-usage')) return answer();
+        return String(url).includes('/messages') ? { messages: reads.shift() || [] } : { events };
+      });
       createClient.mockReturnValue(withPrivatePods({ get, post: mockPost }));
       const { stop } = performRun({ instanceUrl: 'http://localhost:5000', token: 'cm_agent_test',
         agentName: 'my-stub', instanceId: 'default', reportUsage: true,
@@ -312,6 +314,16 @@ describe('performRun', () => {
         return Promise.resolve({});
       } });
       expect(mockAck).toHaveLength(1);
+    });
+
+    test.each([
+      ['a no', async () => ({ recording: false })],
+      ['no answer yet', () => new Promise(() => {})],
+      ['a failed question', async () => { throw new Error('unreachable'); }],
+    ])('after %s the turn is answered and no numbers are sent', async (_name, answer) => {
+      const spawn = jest.fn(async () => ({ text: 'hi', turnUsage }));
+      expect(await run({ spawn, answer })).toEqual([]);
+      expect(spawn).toHaveBeenCalledTimes(1);
     });
 
     test('a run not asked for it sends none', async () => {

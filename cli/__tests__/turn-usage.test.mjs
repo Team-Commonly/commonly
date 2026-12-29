@@ -173,13 +173,64 @@ test.each([
 });
 
 describe('the reporter', () => {
-  const begin = (post) => createTurnUsageReporter({ client: { post }, adapter: 'claude' });
+  const yes = async () => ({ recording: true });
+  const reporterFor = (post, get = yes) => createTurnUsageReporter({ client: { post, get }, adapter: 'claude' });
   const event = { type: 'chat.mention' };
+  // The answer to the question asked as a turn starts.
+  const answered = () => new Promise((resolve) => { setImmediate(resolve); });
+  const oneTurn = async (reporter, podId = 'p') => {
+    const turn = reporter.begin({ event, podId });
+    await answered();
+    return turn.settled();
+  };
+
+  test('asks with the pod alone, and sends no numbers before the yes', async () => {
+    let answer;
+    const get = jest.fn(() => new Promise((resolve) => { answer = resolve; }));
+    const post = jest.fn().mockResolvedValue({ recorded: true });
+    const reporter = reporterFor(post, get);
+    await oneTurn(reporter);
+    await oneTurn(reporter);
+    expect(post).not.toHaveBeenCalled();
+    expect(get.mock.calls).toEqual([['/api/agents/runtime/turn-usage', { podId: 'p' }]]);
+    answer({ recording: true });
+    await answered();
+    await oneTurn(reporter);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  test('a yes for one pod is not a yes for another', async () => {
+    const get = jest.fn(async (_path, { podId }) => {
+      if (podId === 'p') return { recording: true };
+      throw Object.assign(new Error('x'), { status: 403 });
+    });
+    const post = jest.fn().mockResolvedValue({ recorded: true });
+    const reporter = reporterFor(post, get);
+    await oneTurn(reporter, 'p');
+    await oneTurn(reporter, 'q');
+    expect(post.mock.calls.map(([, body]) => body.podId)).toEqual(['p']);
+  });
+
+  test.each([
+    ['a no', async () => ({ recording: false }), 1],
+    ['a server without the route', async () => { throw Object.assign(new Error('x'), { status: 404 }); }, 1],
+    ['a failed question', async () => { throw Object.assign(new Error('x'), { status: 503 }); }, 3],
+    ['an answer that says neither', async () => ({}), 3],
+  ])('sends nothing after %s', async (_name, answer, asked) => {
+    const get = jest.fn(answer);
+    const post = jest.fn();
+    const reporter = reporterFor(post, get);
+    for (let i = 0; i < 3; i += 1) await oneTurn(reporter);
+    expect(post).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(asked);
+  });
 
   test('sends one turn once, with its unknown counts as null', async () => {
     const post = jest.fn().mockResolvedValue({});
-    const turn = begin(post).begin({ event, podId: 'p', model: 'm', resumed: true });
-    turn.ran({ text: 'the reply', turnUsage: { input: 0, cacheRead: 5, toolCalls: 0 } });
+    const turn = reporterFor(post).begin({ event, podId: 'p', model: 'm', sessionId: 's-1' });
+    await answered();
+    turn.ran({ text: 'the reply', newSessionId: 's-1', turnUsage: { input: 0, cacheRead: 5, toolCalls: 0 } });
     await turn.settled({ posted: false });
     await turn.settled({ failed: true });
     expect(post.mock.calls).toEqual([['/api/agents/runtime/turn-usage', {
@@ -190,20 +241,35 @@ describe('the reporter', () => {
     }]]);
   });
 
+  test.each([
+    ['no session was asked for', null, { newSessionId: 's-2' }, false],
+    ['the session was resumed', 's-1', { newSessionId: 's-1' }, true],
+    ['the harness started a fresh one instead', 's-1', { newSessionId: 's-2' }, false],
+    ['the harness keeps no session', 's-1', { newSessionId: null }, false],
+    ['the turn failed before it said which', 's-1', null, true],
+  ])('resumed, when %s', async (_name, sessionId, result, resumed) => {
+    const post = jest.fn().mockResolvedValue({});
+    const turn = reporterFor(post).begin({ event, podId: 'p', sessionId });
+    await answered();
+    if (result) turn.ran(result);
+    await turn.settled({ failed: !result });
+    expect(post.mock.calls[0][1].resumed).toBe(resumed);
+  });
+
   test('a failed send never throws; only a 404 stops the sends', async () => {
     const post = jest.fn().mockRejectedValueOnce(Object.assign(new Error('x'), { status: 503 }))
       .mockRejectedValueOnce(Object.assign(new Error('x'), { status: 404 }));
-    const reporter = begin(post);
-    const send = () => reporter.begin({ event, podId: 'p' }).settled({ failed: true });
+    const reporter = reporterFor(post);
+    const send = () => oneTurn(reporter);
     expect([await send(), await send(), await send()]).toEqual([false, false, false]);
     expect(post).toHaveBeenCalledTimes(2);
   });
 
-  test('stops once the server says the owner has product usage off', async () => {
+  test('stops once the server says the owner turned it off since', async () => {
     const post = jest.fn().mockResolvedValueOnce({ recorded: true })
       .mockResolvedValue({ recorded: false, code: 'turn_usage_off' });
-    const reporter = begin(post);
-    const send = () => reporter.begin({ event, podId: 'p' }).settled();
+    const reporter = reporterFor(post);
+    const send = () => oneTurn(reporter);
     expect([await send(), await send(), await send()]).toEqual([true, false, false]);
     expect(post).toHaveBeenCalledTimes(2);
   });

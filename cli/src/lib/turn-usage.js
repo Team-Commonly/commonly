@@ -182,7 +182,7 @@ export const codexRolloutTurnUsage = ({
 /** Items on Codex's own stream that are a tool at work. */
 export const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
 
-/** One pi assistant message's usage. Its input leaves the cache out already. */
+/** One pi assistant message's usage. Its input leaves the cache out already, and pi starts each count at 0. */
 export const piRequest = (usage) => ({
   input: usage?.input, cacheRead: usage?.cacheRead, cacheWrite: usage?.cacheWrite, output: usage?.output,
 });
@@ -246,18 +246,38 @@ export const turnOutcomeOf = ({ failed = false, posted = null, toolCalls = null 
 
 /**
  * Sends each turn's numbers once (POST /api/agents/runtime/turn-usage), one at
- * a time and never awaited by the turn. A send that fails is dropped: a missing
- * row reads as missing, and a turn is never held or failed for its count. An
- * instance with no such route (404) gets no more sends.
+ * a time and never awaited by the turn, and only once the server has said the
+ * agent's owner agreed to it. The question names the pod and nothing else. A
+ * turn that ends before the yes isn't counted, and a question that failed is
+ * asked again at the next turn. A send that fails is dropped: a missing row
+ * reads as missing, and a turn is never held or failed for its count. After a
+ * no, or from an instance with no such route (404), nothing more is asked or
+ * sent.
  */
 export const createTurnUsageReporter = ({ client, adapter }) => {
+  const path = '/api/agents/runtime/turn-usage';
   let stopped = false;
   let queue = Promise.resolve();
+  const agreed = new Set(); // Pods the server said yes for: who decides can differ by pod.
+  const asking = new Set();
+  const ask = async (podId) => {
+    if (stopped || agreed.has(podId) || asking.has(podId)) return;
+    asking.add(podId);
+    try {
+      const answer = await client.get(path, { podId });
+      if (answer?.recording === true) agreed.add(podId);
+      else if (answer?.recording === false) stopped = true;
+    } catch (error) {
+      if (error?.status === 404) stopped = true;
+    } finally {
+      asking.delete(podId);
+    }
+  };
   const send = async (body) => {
     if (stopped) return false;
     try {
-      const answer = await client.post('/api/agents/runtime/turn-usage', body);
-      // The agent's owner has product usage turned off, so send no more.
+      const answer = await client.post(path, body);
+      // The agent's owner has turned it off, so send no more.
       if (answer?.recorded === false) stopped = true;
       return !stopped;
     } catch (error) {
@@ -266,8 +286,9 @@ export const createTurnUsageReporter = ({ client, adapter }) => {
     }
   };
   return {
-    /** One turn. Only the first `settled` sends. */
-    begin({ event, podId, model = null, resumed = false }) {
+    /** One turn: asks first if it has to. Only the first `settled` sends. */
+    begin({ event, podId, model = null, sessionId = null }) {
+      ask(String(podId));
       let result = null;
       let done = false;
       return {
@@ -275,7 +296,10 @@ export const createTurnUsageReporter = ({ client, adapter }) => {
         settled({ failed = false, posted = null } = {}) {
           if (done) return queue;
           done = true;
+          if (stopped || !agreed.has(String(podId))) return queue;
           const usage = result?.turnUsage || {};
+          // An adapter that starts fresh returns another id, or none.
+          const ranIn = result ? result.newSessionId : sessionId;
           const toolCalls = count(usage.toolCalls);
           const body = {
             podId: String(podId),
@@ -283,7 +307,7 @@ export const createTurnUsageReporter = ({ client, adapter }) => {
             model: reportableModel(result?.stats?.model) || reportableModel(model),
             wake: wakeReason(event),
             events: Math.max(1, event?.turnEvents?.length || 1),
-            resumed: Boolean(resumed),
+            resumed: Boolean(sessionId) && ranIn === sessionId,
             input: count(usage.input),
             cacheRead: count(usage.cacheRead),
             cacheWrite: count(usage.cacheWrite),

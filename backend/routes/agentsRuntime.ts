@@ -780,11 +780,30 @@ const TURN_USAGE_MAX_COUNT = 2_000_000_000;
 const TURN_USAGE_ADAPTER = /^[a-z][a-z0-9-]{0,31}$/;
 const TURN_USAGE_WAKE = /^[a-z][a-z0-9._-]{0,39}$/;
 const TURN_USAGE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,99}$/;
+const TURN_USAGE_POD = /^[a-f0-9]{24}$/i;
 const matches = (value: unknown, pattern: RegExp) => typeof value === 'string' && pattern.test(value);
+
+// May this agent's turns in this pod be recorded? The CLI asks before it sends
+// any numbers, and names only the pod. A failure is never a yes.
+router.get('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const { podId } = req.query;
+  if (!matches(podId, TURN_USAGE_POD)) return res.status(400).json({ code: 'invalid_turn_usage' });
+  if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
+  try {
+    if (!(await Pod.exists({ _id: { $eq: podId }, members: req.agentUser._id }))) {
+      return res.status(403).json({ code: 'not_a_pod_member' });
+    }
+    return res.json({ recording: Boolean(await turnUsageOwner(req.agentUser, podId)) });
+  } catch (error) {
+    console.error('Turn usage setting read failed:', (error as Error).message);
+    return res.status(503).json({ code: 'turn_usage_unavailable' });
+  }
+});
+
 router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
   const body = req.body || {};
   const valid = Object.keys(body).sort().join(',') === TURN_USAGE_KEYS
-    && matches(body.podId, /^[a-f0-9]{24}$/i)
+    && matches(body.podId, TURN_USAGE_POD)
     && matches(body.adapter, TURN_USAGE_ADAPTER)
     && (body.model === null || matches(body.model, TURN_USAGE_MODEL))
     && matches(body.wake, TURN_USAGE_WAKE)
@@ -802,7 +821,7 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
     if (!(await Pod.exists({ _id: { $eq: body.podId }, members: req.agentUser._id }))) {
       return res.status(403).json({ code: 'not_a_pod_member' });
     }
-    // Only for an owner who said yes to recording their agents. `recorded: false` tells
+    // Asked again here: the owner may have turned it off since. `recorded: false` tells
     // the CLI to stop sending until it restarts.
     const ownerUserId = await turnUsageOwner(req.agentUser, body.podId);
     if (!ownerUserId) return res.json({ recorded: false, code: 'turn_usage_off' });

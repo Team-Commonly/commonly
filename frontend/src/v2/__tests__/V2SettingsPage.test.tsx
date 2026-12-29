@@ -139,6 +139,29 @@ describe('V2SettingsPage', () => {
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Record my agents too' })).toBeNull());
     });
 
+    test('one save at a time: a failed yes says so, keeps the offer, and can be tried again', async () => {
+      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, agentTurnUsage: false, browserSignal: false }));
+      let fail: (reason: Error) => void = () => {};
+      (axios.put as jest.Mock).mockReset()
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+        .mockResolvedValue({ data: { usageEvents: true, agentTurnUsage: true, browserSignal: false } });
+      renderSettings();
+      const offer = await screen.findByRole('button', { name: 'Record my agents too' });
+      const off = screen.getByRole('radio', { name: 'Off' });
+      fireEvent.click(offer);
+      expect(offer).toBeDisabled();
+      expect(off).toBeDisabled();
+      fireEvent.click(off);
+      expect(axios.put).toHaveBeenCalledTimes(1);
+      await act(async () => { fail(new Error('offline')); });
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'On' })).toHaveAttribute('aria-checked', 'true');
+      expect(offer).toBeEnabled();
+      fireEvent.click(offer);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Record my agents too' })).toBeNull());
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
     test('says when the browser asks not to be tracked', async () => {
       (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, agentTurnUsage: true, browserSignal: true }));
       renderSettings();
