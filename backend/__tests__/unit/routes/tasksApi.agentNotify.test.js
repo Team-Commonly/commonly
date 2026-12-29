@@ -42,13 +42,13 @@ jest.mock('../../../models/Pod', () => ({
 }));
 
 const mockFindOneAndUpdate = jest.fn();
-// `findOne` carries the lease-guard read (AX 61 / TASK-138), so it has to answer the
-// query chain the route actually uses: select → lean. `null` is the honest answer for
-// this suite's fixtures: there is no row to inspect, so the guard lets the write through
-// exactly as it did before it existed. A bare `jest.fn()` returned `undefined`
-// and turned an agent PATCH into a 500.
+// `findOne` carries the lease-guard read (AX 61 / TASK-138) and the row the write is
+// held to, so it has to answer the query chain both use: select → lean. Nobody holds
+// this row, so the guard lets the write through.
 const mockFindOne = jest.fn(() => ({
-  select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
+  select: jest.fn(() => ({
+    lean: jest.fn().mockResolvedValue({ updatedAt: new Date(Date.now() - 1), status: 'claimed' }),
+  })),
 }));
 jest.mock('../../../models/Task', () => ({
   // F838: the row is not one that somebody else settled, so the agent may write to it.

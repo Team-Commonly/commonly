@@ -207,13 +207,12 @@ async function stampOfferedRevisions(revisions: OfferRevision[]): Promise<void> 
   if (!candidates.length) return;
 
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const Task = require('../models/Task');
+  const { stampTask } = require('./taskWriteService');
   await Promise.all(candidates.map(async (revision) => {
     try {
-      await Task.updateOne(
+      await stampTask(
         { _id: revision._id, updatedAt: revision.updatedAt },
         { $set: { offeredAt: revision.updatedAt } },
-        { timestamps: false },
       );
     } catch (err) {
       console.warn(
@@ -308,19 +307,20 @@ export async function notifyPodAgents(
     const { AgentInstallation } = require('../models/AgentRegistry');
     const AgentEventService = require('./agentEventService');
     const Task = require('../models/Task');
+    const { stampTask, stampTasks } = require('./taskWriteService');
     /* eslint-enable global-require, @typescript-eslint/no-require-imports */
 
     const normalizedPodId = String(podId);
     const pendingRevision = watchersOnly ? task.watcherDeliveryPendingAt : task.updatedAt || new Date();
     const hasWatchers = !dependentsOnly && Array.isArray(task.watchers) && task.watchers.length > 0;
     if (hasWatchers && !watchersOnly) {
-      await Task.updateOne({ _id: task._id }, { $max: { watcherDeliveryPendingAt: pendingRevision } }, { timestamps: false });
+      await stampTask({ _id: task._id }, { $max: { watcherDeliveryPendingAt: pendingRevision } });
     }
     const clearWatcherRetry = async () => {
       if (dependentsOnly || (!hasWatchers && !task.watcherDeliveryPendingAt)) return;
-      if (pendingRevision) await Task.updateOne(
+      if (pendingRevision) await stampTask(
         { _id: task._id, watcherDeliveryPendingAt: pendingRevision },
-        { $unset: { watcherDeliveryPendingAt: 1 } }, { timestamps: false },
+        { $unset: { watcherDeliveryPendingAt: 1 } },
       );
     };
     let watcherLookupFailed = false;
@@ -460,9 +460,9 @@ export async function notifyPodAgents(
         // One the sweep offered while its dependency couldn't finish is ready
         // now, and its own revision hasn't changed. Make it due again.
         if (dependentRows.length) {
-          await Task.updateMany(
+          await stampTasks(
             { podId: normalizedPodId, dep: taskId, status: 'pending', depMockOk: { $ne: true } },
-            { $unset: { offeredAt: 1 } }, { timestamps: false },
+            { $unset: { offeredAt: 1 } },
           );
         }
       }
