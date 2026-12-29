@@ -109,7 +109,7 @@ async function hearsItCanStart(task: Row, owed: OwedWake, install: Row): Promise
  */
 async function hasBoardNews(owed: OwedWake, { agentName, instanceId }: Row, podId: string): Promise<boolean> {
   return Boolean(await AgentEvent.exists({
-    owedKeys: { $type: 'string', $in: [owed.id, new RegExp(`^${owed.id}:owner`)] }, agentName, instanceId, podId: podId as never,
+    owedKeys: { $type: 'string', $in: [owed.id] }, agentName, instanceId, podId: podId as never,
   } as never));
 }
 
