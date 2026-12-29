@@ -1046,29 +1046,48 @@ test('H2: held news that a turn had read comes again only if that turn failed', 
 });
 
 /**
- * A scheduled turn reads held news. While it runs, `acts` happens, and the news comes in a
- * second event. That one ends well, and then the first turn fails. `turn` is what the
- * first turn does instead: it 'ends' or 'keeps' the news when it comes again, or it had
- * ended 'before' anybody acted. `timer`: whether a timer started it, or an 'older' turn.
+ * A turn in e1 reads held news. While it runs, `acts` happens, and the news comes in e2,
+ * which ends well. `timer` is what started the first turn: a schedule 'now', an 'older'
+ * one, a 'reminder' of open work, or nothing. `turn` is what becomes of it:
+ *   ends       it ends well after `acts`          before     it ended well before `acts`
+ *   fails      e1 comes again without the news    keeps      e1 comes again with the news
+ *   oneLook    e1 comes again with the news, in the same look as e2
+ *   elsewhere  e1 comes again without the news, which e3 has, in the same look as e2
+ *   failed     like keeps, but it had failed before `acts`
+ *   twice      like keeps, but e3 had the news before it failed
  */
-const sentAtOnce = (news, acts, first, { timer = 'now', turn = 'fails' } = {}) => rules(write((w) => {
-  const ends = (at) => w.add(at, 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK);
+const sentAtOnce = (news, acts, first, { timer = 'now', turn = 'fails', names = timer === 'reminder' } = {}) => rules(write((w) => {
+  const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
+  const ends = (at, id, delivery) => w.add(at, 'ack', 'a1', { event: id, delivery }, OK);
+  const fails = (at) => w.add(at, 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+  const bare = news.newTasks && { newTasks: [] };
   first(w);
-  if (timer) w.add([3, 3], 'schedule', 'server', { to: 'a1' }, OK);
+  if (names) w.add([3, 2], 'createTask', 'person', { after: null, to: 'a1' }, { ok: true, task: 't0', held: [] });
+  if (timer) w.add([3, 3], ...(timer === 'reminder' ? ['tick', 'server', {}] : ['schedule', 'server', { to: 'a1' }]), OK);
   if (timer === 'older') {
-    w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e0', 'd0')] });
-    w.add([3, 3], 'ack', 'a1', { event: 'e0', delivery: 'd0' }, OK);
+    poll([3, 3], event('e0', 'd0'));
+    ends([3, 3], 'e0', 'd0');
   }
-  w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', news)] });
-  if (turn === 'before') ends([3, 3]);
+  poll([3, 3], event('e1', 'd1', names ? { ...news, tasks: ['t0', ...(news.tasks || [])], newTasks: news.newTasks || [] } : news));
+  if (turn === 'before') ends([3, 3], 'e1', 'd1');
+  if (turn === 'failed') fails([3, 3]);
   acts?.(w);
-  if (turn === 'ends') ends([4, 4]);
-  w.add([4, 4], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd2', news)] });
-  w.add([5, 5], 'ack', 'a1', { event: 'e2', delivery: 'd2' }, OK);
-  if (['fails', 'keeps'].includes(turn)) {
-    w.add([5, 5], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
-    w.add([6, 6], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd3', turn === 'keeps' ? news : news.newTasks && { newTasks: [] })] });
-    w.add([6, 6], 'ack', 'a1', { event: 'e1', delivery: 'd3' }, OK);
+  if (turn === 'ends') ends([4, 4], 'e1', 'd1');
+  if (['oneLook', 'elsewhere'].includes(turn)) {
+    fails([4, 4]);
+    poll([4, 4], ...(turn === 'oneLook' ? [event('e1', 'd3', news)] : [event('e1', 'd3', bare), event('e3', 'd4', news)]), event('e2', 'd2', news));
+    if (turn === 'elsewhere') ends([4, 4], 'e3', 'd4');
+    ends([4, 4], 'e1', 'd3');
+  } else poll([4, 4], event('e2', 'd2', news));
+  ends([5, 5], 'e2', 'd2');
+  if (turn === 'twice') {
+    poll([5, 5], event('e3', 'd4', news));
+    ends([5, 5], 'e3', 'd4');
+  }
+  if (['fails', 'keeps', 'failed', 'twice'].includes(turn)) {
+    if (turn !== 'failed') fails([5, 5]);
+    poll([6, 6], event('e1', 'd3', turn === 'fails' ? bare : news));
+    ends([6, 6], 'e1', 'd3');
   }
   w.end([7, 7]);
 }));
@@ -1094,13 +1113,17 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
   }];
   for (const [rule, [news, first]] of [['H2', message], ['H2', task], ['D3', done]]) {
     for (const acts of [writes, makes]) {
-      for (const turn of ['fails', 'ends', 'keeps']) assert.equal(sentAtOnce(news, acts, first, { turn }).includes(rule), false, `${rule} ${acts.name}, and the first turn ${turn}`);
-      // It had read the news and ended well, so nothing was held any more.
-      assert.ok(sentAtOnce(news, acts, first, { turn: 'before' }).includes(rule), `${rule} ${acts.name}, after the first turn`);
+      for (const timer of ['now', 'reminder']) {
+        const says = (turn) => sentAtOnce(news, acts, first, { timer, turn }).includes(rule);
+        for (const turn of ['fails', 'ends', 'keeps', 'oneLook', 'elsewhere']) assert.equal(says(turn), false, `${rule} ${acts.name} ${timer} ${turn}`);
+        for (const turn of ['before', 'failed', 'twice']) assert.ok(says(turn), `${rule} ${acts.name} ${timer} ${turn}`);
+      }
     }
     assert.ok(sentAtOnce(news, null, first).includes(rule), `${rule}, and nobody acted`);
     // Only a scheduled turn may read news that is still held.
     for (const timer of [null, 'older']) assert.ok(sentAtOnce(news, writes, first, { timer }).includes(rule), `${rule}, and the scheduled turn: ${timer}`);
+    // A wake for a new task may name older ones too. No timer ran, so it reminds of nothing.
+    if (news.newTasks) assert.ok(sentAtOnce(news, writes, first, { timer: null, names: true }).includes(rule));
   }
 });
 
@@ -1147,11 +1170,14 @@ test('H2: the reference server may send held news out while the scheduled turn t
 
 test('H2: a look that was cut off may have taken what a timer started, so it comes later', () => {
   const news = { handoffs: [{ message: 'm1', from: 'a0' }] };
-  const late = (cut) => rules(write((w) => {
+  const late = (cut, back) => rules(write((w) => {
     w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
     w.add([1, 1], 'schedule', 'server', { to: 'a1' }, OK);
     if (cut) w.add([1, 1], 'poll', 'a1', {}, CUT);
     w.add([2, 2], 'poll', 'a1', {}, { ok: true, events: [] });
+    // By then the server has taken back whatever the look that was cut off had taken.
+    if (back) w.add([3, 12], 'tick', 'server', {}, OK);
+    if (back) w.add([3, 12], 'poll', 'a1', {}, { ok: true, events: [] });
     w.add([3, 13], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd2', news)] });
     w.add([4, 14], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm2', reached: ['a1'], held: [], refused: [] });
     w.add([4, 14], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd3', { handoffs: [...news.handoffs, { message: 'm2', from: 'person' }] })] });
@@ -1162,6 +1188,7 @@ test('H2: a look that was cut off may have taken what a timer started, so it com
   }));
   assert.deepEqual(late(true), []);
   assert.deepEqual(late(false), ['H2']);
+  assert.deepEqual(late(true, true), ['H2']);
 });
 
 test('D3: news of a task that a failed turn had read still arrives', () => {

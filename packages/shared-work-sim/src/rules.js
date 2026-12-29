@@ -274,42 +274,63 @@ function check(history, limits) {
   const mayHaveRead = (event, has) => (acks.get(event.id) || []).some((ack) => carrying(event, has).some((one) => one.id === ack.args.delivery));
   /**
    * Whether a look surely had what a timer started for `who`, so that `call` found
-   * something else. A look that was cut off may have taken it, and then it comes later.
+   * something else. A look that was cut off may have taken it, and then it comes again
+   * once the server has taken that event back.
    */
   const looked = (who, timer, call) => of('poll').some((one) => one.who === who && one.answer.ok && one.start > timer.end && one.end < call.start
-    && !cutPolls.some((cut) => cut.who === who && cut.end > timer.start && cut.start < one.end));
-  /**
-   * Whether two events never said it at the same time: whenever it went from one of
-   * them to the other, the turn that had it had failed. News that was held back may
-   * also go out while a scheduled turn that read it still runs, once a person writes to
-   * any agent or makes a task. Not decided: whether that turn's event still has it when
-   * it comes again.
-   */
+    && !cutPolls.some((cut) => cut.who === who && cut.end > timer.start && cut.start < one.end
+      && !of('tick').some((tick) => tick.answer.ok && tick.time - cut.time > limits.redeliverMs && tick.end < one.start)));
   const byPerson = calls.filter((call) => call.who === 'person' && ['post', 'createTask'].includes(call.op));
   /** Whether a delivery may have started a scheduled turn, or one that reminds of open work. */
   const timed = (delivery) => {
-    const { to, reminds, deliveries: [{ call }] } = events.get(delivery.event);
-    return reminds || of('schedule').some((one) => one.args.to === to && one.start < call.end && !looked(to, one, call));
+    const { to, reminds, deliveries: [{ call, item }] } = events.get(delivery.event);
+    const isNews = (id) => !item.newTasks || item.newTasks.includes(id) || (item.settled || []).some((one) => one.task === id);
+    const namesOld = (item.tasks || []).some((id) => !isNews(id));
+    return reminds || calls.some((one) => (one.op === 'tick' ? namesOld : one.op === 'schedule' && one.args.to === to)
+      && one.start < call.end && !looked(to, one, call));
   };
+  const workedOn = (turn) => (acks.get(turn.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === turn.id && !failedBefore(turn, ack));
+  const failedThen = (turn, next) => turn.call.end < next.call.start && failedBefore(turn, next.call) && !workedOn(turn).length;
+  /** Whether a person wrote to any agent or made a task while a turn ran, and before `call` was over. */
+  const wroteDuring = (turn, call) => {
+    const over = [...workedOn(turn), ...of('handBack').filter((one) => one.answer.returned?.includes(turn.event)
+      && one.args.deliveries.some((given) => given.event === turn.event && given.delivery === turn.id))];
+    return byPerson.some((write) => write.end > turn.call.start && write.start < call.end && !over.some((one) => one.end < write.start));
+  };
+  /**
+   * How two events may both say it. 'turns': whenever it went from one of them to the
+   * other, the turn that had it had failed. Or the id of one of them: it had news that was
+   * held back, and its scheduled turn still ran when a person wrote and the news went
+   * out in the other. Otherwise null.
+   */
   const takeTurns = (one, other, has, wasHeld) => {
     const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
-    let both = false; // it went out while the turn that read it was running
-    return all.every((next, n) => {
+    for (const [n, next] of all.entries()) {
       const last = all[n - 1];
-      if (!last || last.event === next.event || both) return true;
-      const worked = (acks.get(last.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
-      both = wasHeld && timed(last) && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end
-        && !worked.some((ack) => ack.end < call.start));
-      if (both) return true;
-      return last.call.end < next.call.start && failedBefore(last, next.call) && !worked.length;
-    });
+      if (!last || last.event === next.event) continue;
+      if (wasHeld && all.slice(0, n).some((turn) => turn.event === last.event && timed(turn) && wroteDuring(turn, next.call))) return last.event;
+      if (!failedThen(last, next)) return null;
+    }
+    return 'turns';
   };
   /** The events that say something, without those that another one took over from. */
   const saying = (to, has, wasHeld = false) => {
     const all = [...events.values()].filter((event) => event.to === to && carrying(event, has).length);
+    const ranOn = [];
+    for (const event of wasHeld ? all : []) {
+      if (all.some((other) => other !== event && !ranOn.includes(other) && takeTurns(event, other, has, true) === event.id)) ranOn.push(event);
+    }
+    const rest = all.filter((event) => !ranOn.includes(event));
     const last = (event) => carrying(event, has).at(-1).call.start;
-    return all.filter((event) => !all.some((later) => later !== event && last(later) >= last(event)
-      && (last(later) > last(event) || all.indexOf(later) > all.indexOf(event)) && takeTurns(event, later, has, wasHeld)));
+    const left = rest.filter((event) => !rest.some((later) => later !== event && last(later) >= last(event)
+      && (last(later) > last(event) || rest.indexOf(later) > rest.indexOf(event)) && takeTurns(event, later, has, wasHeld)));
+    // Not decided: whether the news also comes again when the turn that ran on fails. It
+    // may do so in the same event, which isn't counted here, or in one other.
+    for (const event of ranOn) {
+      const again = left.findIndex((one) => failedThen(carrying(event, has).at(-1), carrying(one, has)[0]));
+      if (left.length > 1 && again >= 0) left.splice(again, 1);
+    }
+    return left;
   };
   /**
    * Whether it is lost for certain: the event came again without it, no turn that had it
