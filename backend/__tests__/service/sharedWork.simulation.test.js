@@ -9,8 +9,8 @@
  *
  * A failure prints its seed. To look into one: SHARED_WORK_SEED=<n>.
  * SHARED_WORK_FROM and SHARED_WORK_SEEDS choose a batch, SHARED_WORK_RESTARTS=1
- * lets servers die, and SHARED_WORK_OUT=<folder> keeps every run's history and
- * plan. SHARED_WORK_PLAN=<such a file> runs that plan instead, and with
+ * lets servers die, =half does so only in the second ten of every twenty seeds, and
+ * SHARED_WORK_OUT=<folder> keeps every run's history and plan. SHARED_WORK_PLAN=<such a file> runs that plan instead, and with
  * SHARED_WORK_SHRINK='<rule and words of its report, a regular expression>' cuts it
  * down for SHARED_WORK_MINUTES to a short plan that still gives such a report.
  * SHARED_WORK_RESULTS=<file> collects results for ci-report.js. A broken rule is then
@@ -36,9 +36,9 @@ const {
 
 const only = Number(process.env.SHARED_WORK_SEED) || null;
 const from = Number(process.env.SHARED_WORK_FROM) || 1;
-const count = Number(process.env.SHARED_WORK_SEEDS) || 10;
+const count = Number(process.env.SHARED_WORK_SEEDS) || 20;
 const steps = Number(process.env.SHARED_WORK_STEPS) || 200;
-const restarts = process.env.SHARED_WORK_RESTARTS === '1';
+const restartsIn = (seed) => ({ 1: true, half: (seed - 1) % 20 >= 10 }[process.env.SHARED_WORK_RESTARTS] || false);
 const agentTasks = process.env.SHARED_WORK_PEOPLE_ONLY !== '1';
 const out = process.env.SHARED_WORK_OUT;
 
@@ -81,7 +81,7 @@ describe('shared work under faults', () => {
     const { broken, history } = await simulate(plan, commonly.createAdapter);
     const { rest, apart } = sortOut(broken);
     const seconds = ((performance.now() - began) / 1000).toFixed(1);
-    process.stdout.write(`seed ${plan.seed}: ${plan.agents} agents, ${plan.steps.length} rounds, `
+    process.stdout.write(`seed ${plan.seed}: ${plan.agents} agents, ${plan.steps.length} rounds${plan.restarts ? ' with server restarts' : ''}, `
       + `${history.length} calls, ${seconds}s, ${rest.length} broken; counted apart: ${apart}\n${cut(history)}`
       + `${broken.map((one) => `  ${one.kind in COUNTED_APART ? '(counted apart) ' : ''}${one.rule} round ${one.step}: ${shown(one)}\n`).join('')}`);
     const worked = history.filter((call) => ['claim', 'complete', 'poll'].includes(call.op) && call.answer.ok).length;
@@ -89,12 +89,13 @@ describe('shared work under faults', () => {
       type: 'run',
       seed: plan.seed,
       loop: plan.taskLoop || null,
+      restarts: Boolean(plan.restarts),
       calls: history.length,
       ok: worked > 20,
       broken: broken.map((one) => ({ rule: one.rule, step: one.step, text: shown(one), apart: one.kind in COUNTED_APART })),
     });
     if (out) {
-      const name = `seed-${plan.seed}-${plan.taskLoop ? `loop-${plan.taskLoop}-` : ''}${plan.steps.length}${restarts ? '-restarts' : ''}`;
+      const name = `seed-${plan.seed}-${plan.taskLoop ? `loop-${plan.taskLoop}-` : ''}${plan.steps.length}${plan.restarts ? '-restarts' : ''}`;
       fs.writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ plan, broken, history }));
       fs.writeFileSync(path.join(out, `${name}.said.txt`), said.splice(0).join('\n'));
     }
@@ -107,7 +108,7 @@ describe('shared work under faults', () => {
 
   test.each(seeds)('seed %i', async (seed) => {
     const plan = makePlan({
-      seed, agents: 2 + (seed % 4), steps, restarts, agentTasks,
+      seed, agents: 2 + (seed % 4), steps, restarts: restartsIn(seed), agentTasks,
     });
     expect(await run(plan)).toEqual([]);
   });

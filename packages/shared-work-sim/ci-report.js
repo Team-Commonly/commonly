@@ -35,8 +35,10 @@ function report(results) {
 
   page.push('## The code as it is', '', 'A promise that no line names was not seen broken here. That is no proof that it is kept.', '',
     '| Seed | Calls | Rule | Round | What happened |', '|---|---|---|---|---|');
-  for (const { seed, loop, calls, broken } of runs) {
-    const name = loop ? `${seed}, loop "${loop}"` : seed;
+  for (const {
+    seed, loop, restarts, calls, broken,
+  } of runs) {
+    const name = `${seed}${loop ? `, loop "${loop}"` : ''}${restarts ? ', restarts' : ''}`;
     // One line for each rule: a loop breaks the same one again and again.
     const rules = [...new Set(broken.map((one) => `${one.rule}${one.apart ? ' (counted apart)' : ''}`))];
     if (!rules.length) page.push(`| ${name} | ${calls} | | | nothing broken |`);

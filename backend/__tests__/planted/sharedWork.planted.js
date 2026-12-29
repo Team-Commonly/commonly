@@ -28,7 +28,7 @@ const {
 const { PLANTS, absent } = require('../utils/sharedWorkPlants');
 
 const first = Number(process.env.SHARED_WORK_FROM) || 1;
-const count = Number(process.env.SHARED_WORK_SEEDS) || 10;
+const count = Number(process.env.SHARED_WORK_SEEDS) || 20;
 const steps = Number(process.env.SHARED_WORK_STEPS) || 100;
 const all = process.env.SHARED_WORK_PLANTS ? process.env.SHARED_WORK_PLANTS.split(',') : Object.keys(PLANTS);
 const [shard, shards] = (process.env.SHARED_WORK_SHARD || '1/1').split('/').map(Number);

@@ -102,10 +102,17 @@ function check(history, limits) {
       && call.args.deliveries.some((one) => one.delivery === delivery.id))
     .reduce((latest, call) => Math.max(latest, call.time), delivery.time);
 
+  // Its agent looked in the inbox after the task was made, and it wasn't there. So
+  // making it didn't wake the agent, and the event that names it now has another cause.
+  const passedOver = (id, call) => {
+    const made = tasks.get(id)?.made;
+    return Boolean(made) && of('poll').some((one) => one.who === call.who && one.answer.ok && one.step > made.step && one.end < call.start
+      && !one.answer.events.some((event) => event.tasks?.includes(id)));
+  };
   for (const call of of('poll')) {
     for (const item of call.answer.events || []) {
       const event = events.get(item.event) || {
-        id: item.event, to: call.who, handoffs: [], finished: [], settled: [], tasks: [], deliveries: [],
+        id: item.event, to: call.who, handoffs: [], finished: [], settled: [], tasks: [], newTasks: [], deliveries: [],
       };
       events.set(item.event, event);
       event.heard = event.heard || call.heard !== false;
@@ -124,6 +131,7 @@ function check(history, limits) {
       event.settled.push(...(item.settled || [])
         .filter((one) => !event.settled.some((old) => old.task === one.task && old.state === one.state))
         .map((one) => ({ ...one, call })));
+      event.newTasks.push(...(item.newTasks || (item.tasks || []).filter((id) => !passedOver(id, call))).filter((id) => !event.newTasks.includes(id)));
       event.tasks.push(...(item.tasks || []).filter((id) => !event.tasks.includes(id)));
     }
   }
@@ -293,7 +301,7 @@ function check(history, limits) {
           && ['claim', 'complete', 'release', 'block'].includes(one.op) && one.request !== call.request);
         const wasHeld = held && mine && held.call.end < call.start && held.until > call.time
           && !task.ends.some((one) => one !== call && one.end > held.call.start && one.end < call.end);
-        if (call.op === 'complete' ? done === call : !done && alone && wasHeld) task.changes.push(call);
+        if (call.op === 'complete' ? done === call : !(done && done.start < call.end) && alone && wasHeld) task.changes.push(call);
       }
       const itsMaker = task && call.who === task.maker && (call.op === 'complete' || limits.makerMayOverride);
       if (['complete', 'release', 'block', 'setNotes'].includes(call.op) && ok && held && !itsMaker) {
@@ -452,9 +460,10 @@ function check(history, limits) {
     }
     // The same limits with new tasks, and the news of finished ones, counted too.
     // One event is one wake, and belongs to the first thing in it.
+    // An event that only reminds of a task, or tells of its claim, wasn't caused by making it.
     const causes = [...events.values()].flatMap((event) => {
       const byPost = wakes.get(event.id);
-      const byTask = event.tasks.map((id) => tasks.get(id)).filter((task) => task && task.to === event.to && task.maker !== 'person'
+      const byTask = event.newTasks.map((id) => tasks.get(id)).filter((task) => task && task.to === event.to && task.maker !== 'person'
         && task.maker !== event.to && !task.made.answer.held?.includes(event.to)
         && ![...events.values()].some((one) => one !== event && one.to === event.to && one.tasks.includes(task.id)
           && one.deliveries[0].call.end < event.deliveries[0].call.end)).map((task) => task.made);

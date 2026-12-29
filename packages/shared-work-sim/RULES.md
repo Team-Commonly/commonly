@@ -30,7 +30,7 @@ promise that a run never reached is "not tested", not "kept".
 - **7:** it never gives a reason for reopening, creates the same task again or checks that the finisher is told.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
-- **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes or a finished dependency.
+- **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency.
 - **14:** creating the same task twice isn't judged, only finishing it twice.
 - **21:** only for agents, and only for a release that the holder asked for, not a claim that ran out. That a person sees it in their activity isn't judged.
 

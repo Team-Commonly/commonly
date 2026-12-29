@@ -16,6 +16,7 @@ const run = {
 
 test('a broken promise is a result, and no problem', () => {
   const { page, problems } = report([plants, one, fix, runs, run]);
+  assert.match(report([plants, one, fix, runs, { ...run, restarts: true }]).page, /\| 1, restarts \| 300 \|/);
   assert.deepEqual(problems, []);
   assert.match(page, /\| 1 \| 300 \| D3 \| 9 \| never told \|/);
   assert.match(page, /\| one \| a \\\| b \| C1, alone \| 2 \| 5 \|/);

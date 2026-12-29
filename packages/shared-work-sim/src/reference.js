@@ -1,6 +1,8 @@
 /**
  * The smallest correct server: everything in memory, each change made in one go.
  * `broken` names one thing to do wrong, so a test can show the rules notice.
+ * `reminds` is another correct server: it doesn't say that it kept the wake for a
+ * new task back, and its timer names the task to its agent 6 minutes later.
  */
 const { createRandom } = require('./random');
 
@@ -10,13 +12,14 @@ const LIMITS = {
   maxAnswers: 6, burst: { pair: 4, all: 12, ms: 5 * MINUTE }, handoffsKept: true, makerMayOverride: true,
 };
 
-function createReference({ broken = null } = {}) {
+function createReference({ broken = null, reminds = false } = {}) {
   let now = 0;
   let random;
   const tasks = new Map();
   const events = [];
   const messages = new Map();
   const kept = new Map(); // agent -> { handoffs, settled, tasks } waiting for its next turn
+  const quietly = []; // { id, to, at }: tasks whose agent will be reminded
   const woke = []; // { from, to, at }: the times one agent woke another
   let ids = 0;
   const newId = (kind) => `${kind}${ids += 1}`;
@@ -44,8 +47,9 @@ function createReference({ broken = null } = {}) {
     const same = recent.filter((one) => one.from === from && one.to === to);
     const flood = broken === 'flood' || (broken === 'taskFlood' && news.tasks);
     if (from !== 'person' && !flood && (same.length >= LIMITS.burst.pair || recent.length >= LIMITS.burst.all)) {
-      keep(to, news);
-      return false;
+      if (reminds && news.tasks) quietly.push({ id: news.tasks[0], to, at: now });
+      else keep(to, news);
+      return Boolean(reminds && news.tasks);
     }
     if (from !== 'person') woke.push({ from, to, at: now });
     wake(to, news);
@@ -53,13 +57,13 @@ function createReference({ broken = null } = {}) {
   };
   /** Tells the agent that made a task what another agent did with it. */
   const tellMaker = (who, task, state) => {
-    if (task.by === 'person' || task.by === who || broken === 'makerNotTold') return [];
+    if (task.by === 'person' || task.by === who || broken === 'makerNotTold' || (broken === 'makerToldDone' && state !== 'done')) return [];
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
   const live = (task) => task.state === 'claimed' && task.until > now;
-  const mine = (who, one) => events.find((event) => event.id === one.event && event.to === who
-    && event.state === 'delivered' && (event.delivery === one.delivery || broken === 'staleAck'));
+  const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
+    && event.state === 'delivered' && (event.delivery === one.delivery || broken === fault));
   const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
   const finishedTask = (id) => !id || tasks.get(id).state === 'done';
 
@@ -169,7 +173,7 @@ function createReference({ broken = null } = {}) {
       return { ok: true };
     },
     handBack: (who, { deliveries }) => {
-      const held = deliveries.map((one) => mine(who, one)).filter(Boolean);
+      const held = deliveries.map((one) => mine(who, one, 'staleHandBack')).filter(Boolean);
       for (const event of held) event.state = 'waiting';
       return { ok: true, returned: held.map((event) => event.id) };
     },
@@ -194,6 +198,10 @@ function createReference({ broken = null } = {}) {
       return { ok: true };
     },
     tick: () => {
+      while (quietly.length && now - quietly[0].at >= 6 * MINUTE) {
+        const { id, to } = quietly.shift();
+        if (tasks.get(id).state !== 'done') wake(to, { tasks: [id] });
+      }
       for (const task of tasks.values()) {
         if (task.state === 'claimed' && !live(task) && broken !== 'stuck') Object.assign(task, { state: 'open', holder: null });
       }

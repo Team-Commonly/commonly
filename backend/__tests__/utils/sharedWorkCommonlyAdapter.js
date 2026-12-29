@@ -280,6 +280,15 @@ async function createCommonly() {
       .flatMap((line) => [...line.matchAll(/TASK-\d+/g)].flatMap(([task]) => (
         titles.has(task) && line.includes(titles.get(task))
           ? Object.keys(STATES).filter((state) => STATES[state].test(line)).map((state) => ({ task, state })) : [])));
+    // A change to the board says what it was about. The rows listed under it, the
+    // timer's reminder and a task that was only claimed or changed are not new.
+    // Several changes in one text name just the last, so nothing is said here.
+    const newTasksIn = (content) => {
+      const text = String(content || '');
+      if (text.startsWith('[Your assigned work is still open]')) return [];
+      const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
+      return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
+    };
     const tasksIn = (content) => [...new Set(String(content || '').match(/TASK-\d+/g) || [])];
 
     const ops = {
@@ -346,6 +355,7 @@ async function createCommonly() {
             finished: finishedIn(payload.content),
             settled: settledIn(payload.content),
             tasks: tasksIn(payload.content),
+            newTasks: newTasksIn(payload.content),
           })),
         };
       },

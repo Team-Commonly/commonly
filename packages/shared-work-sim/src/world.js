@@ -24,7 +24,7 @@
  *   complete   { task }
  *   board      {}                        { tasks: [{ task, state, holder, until, notesBy }] }
  *   poll       {}                        { events: [{ event, delivery, handoffs, finished,
- *                                                     settled, tasks }] }
+ *                                                     settled, tasks, newTasks }] }
  *   renew      { deliveries }            { renewed: [event] }
  *   ack        { event, delivery, checkpoint }
  *   handBack   { deliveries }            { returned: [event] }
@@ -38,7 +38,8 @@
  * it hands to this agent; `finished` is [{ task, after }], "your task `task` can
  * start, because `after` is done". `settled` is [{ task, state }], "the task you
  * made is now `state`": done, blocked or open. `tasks` are the ids of all tasks
- * its text names. `held`, in the answer to createTask, complete, release or
+ * its text names, and `newTasks` those it says were just made; it is left out
+ * when the text can't tell. `held`, in the answer to createTask, complete, release or
  * block, lists the agents that this change should wake but doesn't wake yet.
  * A server that fails instead of refusing answers { ok: false, reason: 'error',
  * detail }, and one that asks the agent to send the same request again answers
@@ -98,6 +99,7 @@ function makePlan({
 }) {
   const random = createRandom(seed);
   const meetings = createRandom(seed + 7919);
+  const scenes = createRandom(seed + 104729);
   const agentOps = agentTasks ? { ...AGENT_OPS, ...TASK_OPS } : AGENT_OPS;
   // Fewer open tasks make the agents compete for the same one.
   const maxOpen = 1 + random.int(8);
@@ -163,9 +165,32 @@ function makePlan({
         ...Array.from({ length: 5 }, () => ({ wait: 29 * MINUTE, acts: [act('renew')] })),
       );
     }
+    const scene = (who, op, more) => ({ server: scenes.int(2), delay: 0, who, op, pick: scenes.int(1000), net: 'ok', ...more });
+    // A replaced process hands back what its successor has since been given.
+    if (posts && n % 40 === 5) {
+      const who = scenes.int(agents);
+      list.push(
+        { wait: 60000, acts: [scene('person', 'post', { to: who })] },
+        { wait: 0, acts: [scene(who, 'poll')] },
+        { wait: 0, acts: [scene(who, 'restart')] },
+        { wait: 11 * MINUTE, acts: [scene('server', 'tick')] },
+        { wait: 60000, acts: [scene(who, 'poll')] },
+        { wait: 60000, acts: [scene(who, 'late', { what: 'handBack' })] },
+      );
+    }
+    // An agent gives up another's task, and the maker looks before anyone takes it.
+    if (agentTasks && n % 20 === 12) {
+      const maker = scenes.int(agents);
+      const who = (maker + 1 + scenes.int(agents - 1)) % agents;
+      list.push(
+        { wait: 60000, acts: [scene(maker, 'createTask', { pick: 0, to: 0, anyway: true })] },
+        { wait: 60000, acts: [scene(who, 'giveUp', { from: maker, what: scenes.chance(0.5) ? 'release' : 'block' })] },
+        { wait: 60000, acts: [scene(maker, 'poll')] },
+      );
+    }
   }
   return {
-    seed, agents, alwaysAnswer, posts, maxOpen, ...(taskLoop ? { taskLoop } : {}), steps: list,
+    seed, agents, alwaysAnswer, posts, maxOpen, ...(restarts ? { restarts } : {}), ...(taskLoop ? { taskLoop } : {}), steps: list,
   };
 }
 
@@ -242,7 +267,7 @@ async function runPlan(plan, server) {
 
   const agentOps = {
     async createTask(agent, act) {
-      if (tooManyOpen()) return;
+      if (tooManyOpen() && !act.anyway) return;
       const others = agents.filter((one) => one !== agent);
       const to = act.to % 6 ? pickFrom(others, { pick: act.to }).id : null;
       await send(act, 'createTask', agent, agent, { after: waitsOn(act), to }, () => {});
@@ -306,6 +331,14 @@ async function runPlan(plan, server) {
       if (!memory.tasks.size) return;
       const task = pickFrom([...memory.tasks], act);
       await send(act, 'block', agent, memory, { task }, () => { memory.tasks.delete(task); });
+    },
+    /** Claims the last task that `from` made, and releases or blocks it at once. */
+    async giveUp(agent, act) {
+      const task = tasks.filter((one) => one.by === agents[act.from % agents.length].id && !one.known).at(-1);
+      if (!task || task.by === agent.id) return;
+      await agentOps.claim(agent, act, agent, task.id);
+      const pick = [...agent.tasks].indexOf(task.id);
+      if (pick >= 0) await agentOps[act.what](agent, { ...act, pick });
     },
     async setNotes(agent, act, memory = agent) {
       if (!memory.tasks.size) return;
@@ -372,7 +405,7 @@ async function runPlan(plan, server) {
     },
     /** The replaced process, or a turn that ran far too long, finishes its last act. */
     async late(agent, act) {
-      const op = ['complete', 'ack', 'renew', 'note', 'release', 'reclaim', 'block', 'setNotes'][act.pick % 8];
+      const op = act.what || ['complete', 'ack', 'renew', 'note', 'release', 'reclaim', 'block', 'setNotes'][act.pick % 8];
       await agentOps[op](agent, act, agent.old);
     },
     /**

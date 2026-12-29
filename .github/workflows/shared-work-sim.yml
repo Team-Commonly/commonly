@@ -17,13 +17,13 @@ on:
     inputs:
       seeds:
         description: 'How many seeds to run on the code as it is'
-        default: '6'
+        default: '20'
       from:
         description: 'The first seed'
         default: '1'
       steps:
         description: 'Rounds per seed'
-        default: '100'
+        default: '200'
       plants:
         description: 'Only these planted bugs, with commas between them'
         default: ''
@@ -51,7 +51,7 @@ jobs:
     name: ${{ matrix.part }}
     needs: unit
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       # The runners are shared with everyone's pull requests.
@@ -61,8 +61,8 @@ jobs:
     env:
       PART: ${{ matrix.part }}
       SHARED_WORK_FROM: ${{ inputs.from || '1' }}
-      SHARED_WORK_STEPS: ${{ inputs.steps || '100' }}
-      SEEDS: ${{ inputs.seeds || '6' }}
+      SHARED_WORK_STEPS: ${{ inputs.steps || '200' }}
+      SEEDS: ${{ inputs.seeds || '20' }}
       PLANTS: ${{ inputs.plants || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -78,10 +78,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/results"
           export SHARED_WORK_RESULTS="$RUNNER_TEMP/results/$PART.ndjson"
           if [ "$PART" = seeds ]; then
-            SHARED_WORK_SEEDS="$SEEDS" npx jest -c jest.shared-work-sim.config.js --forceExit
+            # Seeds 11 to 20 (31 to 40, ...) also have servers that restart.
+            SHARED_WORK_RESTARTS=half SHARED_WORK_SEEDS="$SEEDS" npx jest -c jest.shared-work-sim.config.js --forceExit
           else
-            # Up to ten seeds for each, until one shows the bug alone.
-            SHARED_WORK_FROM=1 SHARED_WORK_STEPS=100 SHARED_WORK_PLANTS="$PLANTS" SHARED_WORK_SHARD="${PART#plants-}/4" \
+            # Up to twenty seeds for each, until one shows the bug alone.
+            SHARED_WORK_FROM=1 SHARED_WORK_SEEDS=20 SHARED_WORK_STEPS=100 SHARED_WORK_PLANTS="$PLANTS" SHARED_WORK_SHARD="${PART#plants-}/4" \
               npx jest -c jest.shared-work-plants.config.js --forceExit --passWithNoTests
           fi
       - name: Keep the results

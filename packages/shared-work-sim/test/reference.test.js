@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { simulate, makePlan, createReference } = require('../src');
+const {
+  simulate, makePlan, createReference, check,
+} = require('../src');
 const saved = require('../seeds/reference.json');
 
 const planFor = (seed) => makePlan({
@@ -33,6 +35,40 @@ for (const [agents, taskLoop] of [[2, 'back'], [5, 'on']]) {
     assert.deepEqual(right.broken, []);
     // It did go round before it stopped.
     assert.ok(right.history.filter((call) => call.op === 'createTask').length > 5);
+  });
+}
+
+test('E2 blames no agent for a reminder of a task whose own wake was kept back', async () => {
+  const plan = makePlan({ seed: 1, agents: 2, steps: 0, taskLoop: 'back' });
+  const { history, broken } = await simulate(plan, () => createReference({ reminds: true }));
+  assert.deepEqual(broken, []);
+  // The reminder did come, once the loop had stopped.
+  const end = history.find((call) => call.op === 'loopEnd');
+  assert.ok(end.args.quiet);
+  assert.ok(history.some((call) => call.op === 'poll' && call.time > end.time && call.answer.events.some((event) => event.tasks.length)));
+});
+
+test('E2 counts an event for a new task unless its text says that no task in it is new', async () => {
+  const plan = makePlan({ seed: 1, agents: 2, steps: 0, taskLoop: 'back' });
+  const { limits } = createReference();
+  const { history } = await simulate(plan, () => createReference({ broken: 'taskFlood' }));
+  const e2With = (newTasks) => check(history.map((call) => (call.op !== 'poll' ? call : {
+    ...call, answer: { ...call.answer, events: call.answer.events.map((event) => ({ ...event, newTasks: newTasks(event) })) },
+  })), limits).filter((one) => one.rule === 'E2').length;
+  assert.ok(e2With((event) => event.tasks) > 0);
+  assert.equal(e2With(() => []), 0);
+});
+
+// Chance alone rarely gets there, so every plan has arranged rounds for these two.
+for (const [fault, rule, agentTasks] of [['staleHandBack', 'H4', false], ['makerToldDone', 'D3', true]]) {
+  test(`${rule} notices the fault "${fault}" on every seed`, async () => {
+    for (let seed = 1; seed <= 10; seed += 1) {
+      const plan = makePlan({
+        seed, agents: 2 + (seed % 4), steps: 100, agentTasks,
+      });
+      const { broken } = await simulate(plan, () => createReference({ broken: fault }));
+      assert.ok(broken.some((one) => one.rule === rule), `seed ${seed}`);
+    }
   });
 }
 
