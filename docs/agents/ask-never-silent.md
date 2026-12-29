@@ -83,7 +83,7 @@ Rules:
 - **One voice.** The first agent's failure line is posted only when nobody else took the message. The spend-cap line is always posted, because its next step is someone's.
 - **A post is an answer.** If the agent has posted since the message arrived, where an answer to it would sit, its silence isn't passed on: it was told to stay quiet when its earlier reply covers the message. This includes a line saying why it can't answer.
 - **So is a reaction, when that is all the agent has to say.** It reacted to the message and then settled without an answer (F550). A reaction doesn't stop a failed turn or a held reply from being passed on, nor an event that was only acknowledged: 👀 promises an answer.
-- **A turn the server ran is judged once,** when it ends. The per-minute job leaves it out.
+- **A turn the server ran is judged when it ends.** The per-minute job leaves it out, unless nobody could be asked then: it tries once more, five minutes later.
 - **A live claim is respected.** Nothing is passed on while an agent holds the message, and `claim-held` as the reason for `no_action` means another agent has it.
 - **The next agent reads the whole message,** not the 500-character preview its digest row holds.
 - **An agent that isn't connected is skipped,** and so is one that already had the message.

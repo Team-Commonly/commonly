@@ -3616,8 +3616,9 @@ class AgentEventService {
     if (result && safeConsumer !== 'native') passOnIfDeclined(result, normalizedDelivery);
     // A turn the kernel ran passed its message on before it settled (runAgent), so
     // passOnUnheard has nothing left to ask about it, unless nobody took it.
-    else if (result && heardItFirst(result.payload) && !delivery?.notPassedOn) {
-      await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.silenceChecked': true } }).catch((err: Error) => {
+    else if (result && heardItFirst(result.payload)) {
+      const silenceChecked = !delivery?.notPassedOn;
+      await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.silenceChecked': silenceChecked } }).catch((err: Error) => {
         console.warn('[agent-event] finished turn not marked as checked:', err.message);
       });
     }
