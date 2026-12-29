@@ -11,17 +11,26 @@ import { browserSignal } from './usageEvents';
  * rule as backend/utils/signupRef.ts. Storage can be missing (a private window,
  * blocked site data), so every read and write is guarded, and a missing value
  * just means "no ref". With Do Not Track or Global Privacy Control on, or in a
- * European time zone, nothing is kept, counted or sent. A signed-in browser
+ * European time zone, nothing is kept, counted or sent, and an earlier touch is
+ * dropped, as /signup-source.js does on page load. A signed-in browser
  * keeps no new ref and counts no visit.
  */
 const KEY = 'commonly.firstTouchRef';
-const keepsNoSource = (): boolean => browserSignal() || inEurope();
+const SOURCE_KEY = 'commonly.signupSource.v1';
+const keepsNoSource = (): boolean => {
+  if (!browserSignal() && !inEurope()) return false;
+  try {
+    window.localStorage.removeItem(KEY);
+    window.localStorage.removeItem(SOURCE_KEY);
+  } catch { /* Blocked storage keeps nothing anyway. */ }
+  return true;
+};
 
 /** Captured by /signup-source.js on the first public page, including static guides. */
 export const readFirstTouchSource = (): Record<string, unknown> | undefined => {
   if (keepsNoSource()) return undefined;
   try {
-    const raw = window.localStorage.getItem('commonly.signupSource.v1');
+    const raw = window.localStorage.getItem(SOURCE_KEY);
     if (!raw || raw.length > 4096) return undefined;
     const value = JSON.parse(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;

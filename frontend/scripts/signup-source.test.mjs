@@ -93,9 +93,12 @@ test('a direct first visit stays direct; old browsers retain their existing clea
 });
 
 test('blocked storage cannot block a public page', () => {
+  let reads = 0;
   assert.doesNotThrow(() => vm.runInNewContext(script, {
-    window: { localStorage: { getItem() { throw Error('blocked'); } } },
+    window: { localStorage: { getItem() { reads += 1; throw Error('blocked'); } } },
+    navigator: {}, Intl: inZone('America/New_York'),
   }));
+  assert.equal(reads, 1);
 });
 
 test('static SEO pages preserve the capture script after removing the React entry', async () => {

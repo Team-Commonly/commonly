@@ -115,7 +115,8 @@ export const sendNeedsYouEmail = async (item: EmailItem): Promise<void> => {
 /**
  * The page a "needs you" email's link opens. The click itself is usage data, so
  * it is noted only where the recipient's usage setting and this browser's
- * signal allow it. The link works either way.
+ * signal allow it. The link works either way, also when that check or the note
+ * itself fails.
  */
 export const recordNeedsYouClick = async (
   token: string, req: Parameters<typeof usageAllowed>[0], returnTag?: unknown,
@@ -123,8 +124,12 @@ export const recordNeedsYouClick = async (
   if (!/^[a-f0-9]{48}$/.test(token)) return null;
   const row = await findNeedsYouClick(token);
   if (!row) return null;
-  const recipient = await User.findById(row.recipientUserId).select('preferences').lean();
-  if (recipient && usageAllowed(req, recipient.preferences?.usageEvents)) await markNeedsYouClicked(row._id);
+  try {
+    const recipient = await User.findById(row.recipientUserId).select('preferences').lean();
+    if (recipient && usageAllowed(req, recipient.preferences?.usageEvents)) await markNeedsYouClicked(row._id);
+  } catch (error) {
+    console.warn('[needs-you-email] click not noted:', (error as Error).message);
+  }
   const frontendUrl = primaryUrl(process.env.FRONTEND_URL, 'http://localhost:3000');
   const url = `${frontendUrl}/v2/activity?item=${encodeURIComponent(String(row.attentionItemId))}`;
   const tag = emailReturns.parseTag(returnTag);

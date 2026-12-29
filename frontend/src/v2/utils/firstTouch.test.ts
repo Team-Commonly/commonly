@@ -44,23 +44,27 @@ describe('first-touch ref', () => {
     expect(readFirstTouchRef()).toBeUndefined();
   });
 
-  test('with Do Not Track or Global Privacy Control on, nothing is kept or sent, an earlier touch included', () => {
-    localStorage.setItem('commonly.signupSource.v1', JSON.stringify({ ref: 'x' }));
+  test('with Do Not Track or Global Privacy Control on, nothing is kept or sent, and an earlier touch is dropped', () => {
+    const kept = JSON.stringify({ ref: 'x' });
+    localStorage.setItem('commonly.signupSource.v1', kept);
     expect(readFirstTouchSource()).toMatchObject({ ref: 'x' });
     for (const [name, value] of [['doNotTrack', '1'], ['globalPrivacyControl', true]] as const) {
-      localStorage.removeItem('commonly.firstTouchRef');
+      localStorage.clear();
       Object.defineProperty(navigator, name, { value, configurable: true });
       expect(captureFirstTouchRef('?ref=x')).toBeNull();
       expect(localStorage.getItem('commonly.firstTouchRef')).toBeNull();
-      localStorage.setItem('commonly.firstTouchRef', JSON.stringify({ ref: 'x' }));
-      expect(readFirstTouchRef()).toBeUndefined();
-      expect(readFirstTouchSource()).toBeUndefined();
+      for (const read of [readFirstTouchRef, readFirstTouchSource, () => captureFirstTouchRef('?ref=x')]) {
+        localStorage.setItem('commonly.firstTouchRef', kept);
+        localStorage.setItem('commonly.signupSource.v1', kept);
+        expect(read() ?? undefined).toBeUndefined();
+        expect(localStorage.length).toBe(0);
+      }
       delete (navigator as unknown as Record<string, unknown>)[name];
     }
-    expect(readFirstTouchRef()).toBe('x');
+    expect(readFirstTouchRef()).toBeUndefined();
   });
 
-  test('in a European or unreadable time zone, nothing is kept or sent, an earlier touch included', () => {
+  test('in a European or unreadable time zone, nothing is kept or sent, and an earlier touch is dropped', () => {
     const kept = JSON.stringify({ ref: 'x' });
     for (const zone of ['Europe/Berlin', 'Atlantic/Azores', 'Atlantic/Reykjavik', 'Africa/Ceuta', 'Arctic/Longyearbyen', undefined]) {
       localStorage.clear();
@@ -70,10 +74,21 @@ describe('first-touch ref', () => {
       localStorage.setItem('commonly.firstTouchRef', kept);
       localStorage.setItem('commonly.signupSource.v1', kept);
       expect(readFirstTouchRef()).toBeUndefined();
-      expect(readFirstTouchSource()).toBeUndefined();
+      expect(localStorage.length).toBe(0);
     }
+    // Back in an allowed zone, the old source doesn't come back.
     inZone('America/Sao_Paulo');
-    expect(readFirstTouchRef()).toBe('x');
+    expect(readFirstTouchRef()).toBeUndefined();
+    expect(readFirstTouchSource()).toBeUndefined();
+  });
+
+  test('blocked storage that also refuses the clean-up is no ref, never an error', () => {
+    inZone('Europe/Berlin');
+    const refused = jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(captureFirstTouchRef('?ref=x')).toBeNull();
+    expect(readFirstTouchRef()).toBeUndefined();
+    expect(readFirstTouchSource()).toBeUndefined();
+    expect(refused).toHaveBeenCalled();
   });
 
   test('a European time zone does not count as a signal for usage records', () => {

@@ -90,6 +90,16 @@ describe('needs-you email', () => {
     expect((await open({ 'cf-ipcountry': 'US' })).status).toBe(302);
     expect(await clicked()).toBeUndefined();
     await User.updateOne({ _id: user._id }, { $unset: { 'preferences.usageEvents': 1 } });
+    // The setting can't be read: no click is noted, and the page still opens.
+    const lookup = jest.spyOn(User, 'findById').mockImplementationOnce(() => ({
+      select: () => ({ lean: () => Promise.reject(new Error('database unavailable')) }),
+    }));
+    const unread = await open({ 'cf-ipcountry': 'US' });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    lookup.mockRestore();
+    expect(unread.status).toBe(302);
+    expect(unread.headers.location).toBe(`https://commonly.me/v2/activity?item=${delivered.attentionItemId}`);
+    expect(await clicked()).toBeUndefined();
     const response = await open({ 'cf-ipcountry': 'US' });
     expect(response.status).toBe(302);
     expect(response.headers.location).toBe(`https://commonly.me/v2/activity?item=${delivered.attentionItemId}`);
