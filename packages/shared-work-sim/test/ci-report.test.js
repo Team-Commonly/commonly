@@ -4,7 +4,7 @@ const { report } = require('../ci-report');
 
 const plants = { type: 'plants', names: ['one', 'fix'], rules: ['C1', 'D3'], unproven: ['D3'], every: true };
 const one = {
-  type: 'plant', name: 'one', says: 'a | b', rules: ['C1'], ok: true, alone: true, rule: 'C1', seed: 2, step: 5,
+  type: 'plant', name: 'one', says: 'a | b \\| c', rules: ['C1'], ok: true, alone: true, rule: 'C1', seed: 2, step: 5,
 };
 const fix = {
   type: 'standIn', name: 'fix', says: 'told', rules: ['D3'], ok: true, before: 3, after: 0,
@@ -19,7 +19,7 @@ test('a broken promise is a result, and no problem', () => {
   assert.match(report([plants, one, fix, runs, { ...run, restarts: true }]).page, /\| 1, restarts \| 300 \|/);
   assert.deepEqual(problems, []);
   assert.match(page, /\| 1 \| 300 \| D3 \| 9 \| never told \|/);
-  assert.match(page, /\| one \| a \\\| b \| C1, alone \| 2 \| 5 \|/);
+  assert.match(page, /\| one \| a \\\| b \\\\\\\| c \| C1, alone \| 2 \| 5 \|/);
   assert.match(page, /\| D3 \| none/);
 });
 

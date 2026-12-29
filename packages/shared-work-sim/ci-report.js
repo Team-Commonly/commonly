@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const cell = (text) => String(text).replace(/\|/g, '\\|').replace(/\s+/g, ' ');
+const cell = (text) => String(text).replace(/[\\|]/g, '\\$&').replace(/\s+/g, ' ');
 
 function report(results) {
   const of = (type) => results.filter((one) => one.type === type);
