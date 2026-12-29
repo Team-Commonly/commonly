@@ -157,22 +157,41 @@ describe('the wake limit, saved', () => {
     expect(await first.unfinishedReleases()).toEqual([]);
   });
 
+  const stopped = () => AgentWakeLimit.create({
+    _id: podId, lineDue: true, pairs: [{ key: 'a:default>b:default', stopped: true }],
+  });
+  const minuteLater = () => AgentWakeLimit.updateOne({ _id: podId }, { $set: { lineAt: new Date(Date.now() - 61_000) } });
+
   it('owes the line again when it could not be posted, unless a person acted since', async () => {
-    await AgentWakeLimit.create({ _id: podId, lineDue: true, pairs: [{ key: 'a:default>b:default', stopped: true }] });
-    await first.takeLinesDue();
-    await first.oweLine(podId);
-    expect(await second.takeLinesDue()).toHaveLength(1);
+    await stopped();
+    await first.endLine(await first.takeLineDue(), false);
+    const line = await second.takeLineDue();
+    expect(line).toMatchObject({ podId });
     await second.clearWakeLimit(podId);
-    await second.oweLine(podId);
-    expect(await first.takeLinesDue()).toEqual([]);
+    await second.endLine(line, false);
+    expect(await first.takeLineDue()).toBeNull();
   });
 
-  it("gives a pod's one line to one of two servers", async () => {
-    await AgentWakeLimit.create({ _id: podId, lineDue: true, pairs: [{ key: 'a:default>b:default', stopped: true }] });
-    const lines = (await Promise.all([first.takeLinesDue(), second.takeLinesDue()])).flat();
+  it('does not count a line as told when a person acted while it was being posted', async () => {
+    await stopped();
+    const line = await first.takeLineDue();
+    await second.clearWakeLimit(podId);
+    await first.endLine(line, true);
+    expect((await AgentWakeLimit.findById(podId).lean()).told).toBe(false);
+  });
+
+  it("gives a pod's one line to one of two servers, and to the other when the first stops before posting it", async () => {
+    await stopped();
+    const lines = (await Promise.all([first.takeLineDue(), second.takeLineDue()])).filter(Boolean);
     expect(lines).toEqual([{
-      podId, agents: ['a:default', 'b:default'], scope: 'pair',
+      podId, agents: ['a:default', 'b:default'], scope: 'pair', at: expect.any(Date),
     }]);
-    expect(await first.takeLinesDue()).toEqual([]);
+    expect(await second.takeLineDue()).toBeNull();
+    await minuteLater();
+    const again = await second.takeLineDue();
+    expect(again).toMatchObject({ podId });
+    await second.endLine(again, true);
+    await minuteLater();
+    expect(await first.takeLineDue()).toBeNull();
   });
 });

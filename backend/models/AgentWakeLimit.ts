@@ -44,6 +44,7 @@ const AgentWakeLimitSchema = new Schema<IAgentWakeLimit>(
       default: [],
     },
     lineDue: { type: Boolean, default: false },
+    lineAt: { type: Date, default: null },
     told: { type: Boolean, default: false },
     privateAgents: { type: [String], default: undefined },
   },

@@ -14,7 +14,7 @@ import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
 import {
-  dropHeldText, holdOver, sendHeldWakes,
+  dropHeldText, endQuestionsOf, holdOver, sendHeldWakes,
 } from './heldWakeService';
 import type { WakeKind } from './agentWakeLimit';
 import { seatKey } from './agentWakeLimitStore';
@@ -1542,6 +1542,7 @@ class AgentEventService {
         update: expire,
       },
     })), { ordered: false }) as { modifiedCount?: number };
+    await endQuestionsOf(only.filter(({ status }) => status === 'held').map(({ _id }) => _id));
     return result?.modifiedCount || 0;
   }
 

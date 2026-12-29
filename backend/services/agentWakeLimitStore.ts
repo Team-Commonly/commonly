@@ -34,6 +34,9 @@ export const agentSeat = (account: {
   return seat?.agentName ? seat : null;
 };
 
+/** How long one server has to post a pod's line before another may. */
+const LINE_LEASE_MS = 60 * 1000;
+
 /** Tries before giving up. Each miss means another server's decision was saved, so this is never a spin. */
 const TRIES = 40;
 type Row = PodWakes & { rev: number; privateAgents?: string[] };
@@ -52,6 +55,7 @@ const stateOf = (row: PodWakes): PodWakes => ({
   pairs: row.pairs || [],
   releases: row.releases || [],
   lineDue: Boolean(row.lineDue),
+  lineAt: row.lineAt || null,
   told: Boolean(row.told),
 });
 
@@ -189,19 +193,16 @@ export const privateChatsOf = async (keys: string[]): Promise<Array<{ podId: str
   return rows.map((row) => ({ podId: String(row._id), agents: row.privateAgents || [] }));
 };
 
-/** The line could not be posted: it is owed again. */
-export const oweLine = async (podId: string): Promise<void> => {
-  await AgentWakeLimit.updateOne({ _id: podId, told: true }, { $set: { lineDue: true }, $inc: { rev: 1 } });
-};
-
 export interface LineDue {
   podId: string;
+  /** When this server took it. */
+  at: Date;
   /** The agents it is about, as keys: the pair that stopped, or every agent counted in a pod that did. */
   agents: string[];
   scope: 'pair' | 'pod' | 'private-chat';
 }
 
-const lineOf = (row: Row & { _id: unknown }): LineDue => {
+const lineOf = (row: Row & { _id: unknown }): Omit<LineDue, 'at'> => {
   const podId = String(row._id);
   if (row.privateAgents?.length) return { podId, agents: row.privateAgents, scope: 'private-chat' };
   const pair = row.pairs.find(({ stopped }) => stopped);
@@ -209,15 +210,29 @@ const lineOf = (row: Row & { _id: unknown }): LineDue => {
   return { podId, agents: [...new Set(row.pairs.flatMap(({ key }) => key.split('>')))], scope: 'pod' };
 };
 
-/** The pods owed their one line, each taken by one server. */
-export const takeLinesDue = async (): Promise<LineDue[]> => {
-  const taken: LineDue[] = [];
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop -- one row at a time, each taken once
-    const row = await AgentWakeLimit.findOneAndUpdate(
-      { lineDue: true }, { $set: { lineDue: false, told: true }, $inc: { rev: 1 } }, { returnDocument: 'after' },
-    ).lean();
-    if (!row) return taken;
-    taken.push(lineOf(row as unknown as Row & { _id: unknown }));
-  }
+/**
+ * The next pod owed its one line, without those in `tried`. One server has it
+ * for a minute. It stays owed until endLine, so a server that stops here
+ * leaves it for the next.
+ */
+export const takeLineDue = async (tried: string[] = []): Promise<LineDue | null> => {
+  const at = new Date();
+  const row = await AgentWakeLimit.findOneAndUpdate(
+    {
+      lineDue: true,
+      _id: { $nin: tried.map((podId) => new Types.ObjectId(podId)) },
+      $or: [{ lineAt: null }, { lineAt: { $lt: new Date(at.getTime() - LINE_LEASE_MS) } }],
+    },
+    { $set: { lineAt: at }, $inc: { rev: 1 } },
+    { returnDocument: 'after' },
+  ).lean();
+  return row && { ...lineOf(row as unknown as Row & { _id: unknown }), at };
+};
+
+/** It is settled, or it could not be posted and is owed still. Neither if a person acted since. */
+export const endLine = async ({ podId, at }: LineDue, settled: boolean): Promise<void> => {
+  await AgentWakeLimit.updateOne(
+    { _id: podId, lineDue: true, lineAt: at },
+    { $set: { lineAt: null, ...(settled ? { lineDue: false, told: true } : {}) }, $inc: { rev: 1 } },
+  );
 };

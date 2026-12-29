@@ -1,7 +1,9 @@
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
-import { oweLine, seatOfKey, takeLinesDue } from './agentWakeLimitStore';
+import { endLine, seatOfKey, takeLineDue } from './agentWakeLimitStore';
 import type { LineDue } from './agentWakeLimitStore';
-import { accountOf, sendDueWakes, unsentWakes } from './heldWakeService';
+import {
+  accountOf, clearOwed, sendDueWakes, unsentWakes,
+} from './heldWakeService';
 import { emitAgentsWaitingLine } from './systemActionLineService';
 
 /** False when an agent it names is gone: then nothing is waiting between them. */
@@ -34,25 +36,31 @@ const postLinesDue = async (): Promise<number> => {
   const { pool } = require('../config/db-pg') as { pool: unknown };
   if (!pool) return 0; // Lines live in Postgres, so they stay owed until there is one.
   let posted = 0;
-  for (const line of await takeLinesDue()) {
+  const tried: string[] = [];
+  // One at a time, so a server that stops leaves at most one line waiting its minute.
+  /* eslint-disable no-await-in-loop -- rare, one per pod at most */
+  for (let line = await takeLineDue(); line; line = await takeLineDue(tried)) {
+    tried.push(line.podId);
+    let settled = false;
     try {
-      // eslint-disable-next-line no-await-in-loop -- rare, one per pod at most
       if (await postLine(line)) posted += 1;
+      settled = true;
     } catch (err) {
       console.warn(`[wake-limit] line for pod=${line.podId} not posted; next minute:`, (err as Error).message);
-      // eslint-disable-next-line no-await-in-loop
-      await oweLine(line.podId);
     }
+    await endLine(line, settled);
   }
+  /* eslint-enable no-await-in-loop */
   return posted;
 };
 
 /**
- * Every minute, on every server: sends on each wake whose wait is over, starts
- * what a server that stopped had sent on but not started, and posts the lines
- * that are owed. Each step takes its rows with a conditional write, so two
- * servers never do one twice. A wake therefore goes out at most about a minute
- * after the time its sender was told.
+ * Every minute, on every server: clears what a person's act should have
+ * cleared, sends on each wake whose wait is over, starts what a server that
+ * stopped had sent on but not started, and posts the lines that are owed. Each
+ * of the last three takes its rows with a conditional write, so two servers
+ * never do one twice. A wake therefore goes out at most about a minute after
+ * the time its sender was told.
  */
 export const runHeldWakePass = async (): Promise<{ sent: number; restarted: number; lines: number }> => {
   const result = { sent: 0, restarted: 0, lines: 0 };
@@ -63,6 +71,7 @@ export const runHeldWakePass = async (): Promise<{ sent: number; restarted: numb
       console.warn(`[wake-limit] ${name} failed; the next minute tries again:`, (err as Error).message);
     }
   };
+  await step('clearing for a person', clearOwed);
   await step('sending on', async () => { result.sent = await sendDueWakes(); });
   await step('restarting', async () => {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports

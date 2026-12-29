@@ -749,7 +749,8 @@ and the count are one conditional write, so two servers can't both let the last 
 `AgentEvent` with status `held`, which no driver can claim. Every minute one pass sends what is due. The document
 records a release before it starts, so a server that finds one unfinished after a minute finishes the same one. The
 target's row turns `pending` in one conditional write, so it is delivered once. The same pass starts a webhook wake
-that a server left unsent. A webhook wake counts as tried before the request goes out, so one that fails, or a server
+that a server left unsent, and posts the pod's one line. The line stays owed until it is posted, so a server that stops
+while posting it leaves it to the next one, and at worst the pod reads it twice. A webhook wake counts as tried before the request goes out, so one that fails, or a server
 that stops during it, isn't tried again. That is how every webhook event works.
 
 **Do loops still end? Yes.** `agentWakeLimit.test.ts` runs the rules over 24 simulated hours with nobody writing: two
@@ -771,6 +772,8 @@ handled.
   The row stays, and its text is read again from the message.
 - If the count can't be read, the wake is held, not let through. The sender is told five minutes. It goes out with the
   next minute's pass that can read the count, if there is room.
+- If the counts can't be cleared when a person acts, that server tries again at once and then every minute. A restart
+  before that succeeds forgets it, and the next thing a person does there clears them.
 - A turn that carries the work into another pod starts at zero there.
 
 Implementation: `backend/services/agentWakeLimit.ts` (the rules, no I/O), `agentWakeLimitStore.ts` (the one conditional

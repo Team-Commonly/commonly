@@ -77,6 +77,8 @@ export interface PodWakes {
   releases: WakeRelease[];
   /** A pair or the pod has stopped, and the pod's one line about it is still to be posted. */
   lineDue: boolean;
+  /** When a server began to post that line. A minute later another may. */
+  lineAt?: Date | null;
   /** That line has been posted since a person last acted. */
   told: boolean;
 }
@@ -99,7 +101,7 @@ export interface HeldAnswer {
 
 const emptyScope = (): WakeScope => ({ recent: [], total: 0, waits: 0 });
 export const emptyPodWakes = (): PodWakes => ({
-  pod: emptyScope(), pairs: [], releases: [], lineDue: false, told: false,
+  pod: emptyScope(), pairs: [], releases: [], lineDue: false, lineAt: null, told: false,
 });
 
 /**

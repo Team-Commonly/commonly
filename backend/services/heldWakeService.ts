@@ -267,14 +267,29 @@ const verdictOn = async (row: Row): Promise<Verdict> => {
   return { ownerUserId: isQuestion || approver === UNOWNED ? null : approver, install, sender };
 };
 
-const drop = async (row: Row): Promise<void> => {
-  const dropped = await AgentEvent.updateOne({ _id: row._id, status: 'held' }, { $set: { status: 'expired', expiredAt: new Date() } });
-  if (!dropped.modifiedCount || row.type !== 'agent.ask') return;
-  // A held question has no end of its own (agentAskService), so it gets one here.
-  await AgentAsk.updateOne(
-    { requestId: String(row.payload.requestId), status: 'open' },
+/** A held question has no end of its own (agentAskService), so one that won't be delivered gets it here. */
+const endQuestions = async (rows: Array<Pick<Row, 'payload'>>): Promise<void> => {
+  if (!rows.length) return;
+  await AgentAsk.updateMany(
+    { requestId: { $in: rows.map(({ payload }) => String(payload.requestId)) }, status: 'open' },
     { $set: { status: 'expired', expiresAt: new Date(Date.now() + DROPPED_ASK_KEPT_MS) } },
   );
+};
+
+const drop = async (row: Row): Promise<void> => {
+  const dropped = await AgentEvent.updateOne({ _id: row._id, status: 'held' }, { $set: { status: 'expired', expiredAt: new Date() } });
+  if (dropped.modifiedCount && row.type === 'agent.ask') await endQuestions([row]);
+};
+
+/** The same for held rows an uninstall ended itself (AgentEventService.expireWaitingInPod). */
+export const endQuestionsOf = async (rowIds: unknown[]): Promise<void> => {
+  if (!rowIds.length) return;
+  try {
+    await endQuestions(await AgentEvent.find({ _id: { $in: rowIds }, type: 'agent.ask', status: 'expired' })
+      .select('payload.requestId').lean() as unknown as Row[]);
+  } catch (err) {
+    console.warn('[wake-limit] closing the held questions of an uninstalled agent failed:', (err as Error).message);
+  }
 };
 
 /**
@@ -554,8 +569,30 @@ const waitingSeats = async (podId?: unknown): Promise<Array<Seat & { podId: stri
   return rows.map(({ _id }) => ({ podId: String(_id.podId), agentName: _id.agentName, instanceId: _id.instanceId }));
 };
 
+/**
+ * What a person's act has still to clear, because a read or write failed. It is
+ * tried again at once when the held wakes are sent on, and then every minute,
+ * so that nobody has to act twice.
+ */
+const owed = new Map<string, () => Promise<void>>();
+const clearNow = async (key: string, clear: () => Promise<void>): Promise<void> => {
+  owed.delete(key);
+  try {
+    await clear();
+  } catch (err) {
+    owed.set(key, clear);
+    console.warn('[wake-limit] clearing for a person failed; the next minute tries again:', (err as Error).message);
+  }
+};
+export const clearOwed = async (): Promise<void> => {
+  // eslint-disable-next-line no-await-in-loop -- almost always empty
+  for (const [key, clear] of [...owed]) await clearNow(key, clear);
+};
+
 /** Sends on everything held in this pod that may go. For when a person has acted there. */
 export const sendAllHeldIn = async (podId: unknown): Promise<void> => {
+  const clear = owed.get(String(podId));
+  if (clear) await clearNow(String(podId), clear);
   try {
     const seats = await waitingSeats(podId);
     await Promise.all(seats.map((seat) => sendHeldWakes(podId, seat)));
@@ -565,13 +602,7 @@ export const sendAllHeldIn = async (podId: unknown): Promise<void> => {
 };
 
 /** A person acts in this pod, so nothing here is counted or waits any more. Call it before what they did wakes anyone. */
-export const personActed = async (podId: unknown): Promise<void> => {
-  try {
-    await clearWakeLimit(podId);
-  } catch (err) {
-    console.warn('[wake-limit] clearing for a person failed:', (err as Error).message);
-  }
-};
+export const personActed = (podId: unknown): Promise<void> => clearNow(String(podId), () => clearWakeLimit(podId));
 
 /** What a person did, with the limit cleared before it and everything held sent on after it. */
 export const whilePersonActs = async <T>(podId: unknown, act: () => Promise<T>): Promise<T> => {
@@ -588,21 +619,17 @@ export const whilePersonActs = async <T>(podId: unknown, act: () => Promise<T>):
  * two agents, so there it counts when someone writes to an agent they
  * installed, in any pod, and that agent is one of the two.
  */
-export const ownerWrote = async (userId: unknown, seat: Seat): Promise<void> => {
-  try {
-    const chats = await privateChatsOf([seatKey(seat)]);
-    if (!chats.length) return;
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const { ownsRuntimeIdentity } = require('./runtimeIdentityOwnership') as typeof import('./runtimeIdentityOwnership');
-    const ownership = await ownsRuntimeIdentity(userId, seat.agentName.toLowerCase(), String(seat.instanceId || 'default'));
-    // Anyone who installed it counts: an agent several people share has no sole
-    // owner, and its private chats would otherwise wait for good.
-    if (!ownership.owned && ownership.failure === 'owner_installation_missing') return;
-    await Promise.all(chats.map(({ podId }) => whilePersonActs(podId, async () => undefined)));
-  } catch (err) {
-    console.warn('[wake-limit] clearing a private chat for its owner failed:', (err as Error).message);
-  }
-};
+export const ownerWrote = (userId: unknown, seat: Seat): Promise<void> => clearNow(`${String(userId)} ${seatKey(seat)}`, async () => {
+  const chats = await privateChatsOf([seatKey(seat)]);
+  if (!chats.length) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { ownsRuntimeIdentity } = require('./runtimeIdentityOwnership') as typeof import('./runtimeIdentityOwnership');
+  const ownership = await ownsRuntimeIdentity(userId, seat.agentName.toLowerCase(), String(seat.instanceId || 'default'));
+  // Anyone who installed it counts: an agent several people share has no sole
+  // owner, and its private chats would otherwise wait for good.
+  if (!ownership.owned && ownership.failure === 'owner_installation_missing') return;
+  await Promise.all(chats.map(({ podId }) => whilePersonActs(podId, async () => undefined)));
+});
 
 /** The minute's pass: finish what another server began, then send on every wake whose wait is over. */
 export const sendDueWakes = async (): Promise<number> => {

@@ -463,6 +463,16 @@ describe('when the wait is over', () => {
       expect((await runHeldWakePass()).lines).toBe(0);
     });
 
+    test('that a server stopped while posting is posted by another, a minute later', async () => {
+      await stop('pair');
+      emitAgentsWaitingLine.mockReturnValueOnce(new Promise(() => {}));
+      runHeldWakePass(); // Never comes back.
+      await until(() => emitAgentsWaitingLine.mock.calls.length === 1);
+      pass(2 * MINUTE);
+      expect((await runHeldWakePass()).lines).toBe(1);
+      expect((await runHeldWakePass()).lines).toBe(0);
+    });
+
     test('is not posted for an agent that no longer exists, now or later', async () => {
       await stop('pair');
       await User.deleteOne({ _id: ids.cody });
@@ -524,6 +534,18 @@ describe('a person acting', () => {
     expect(carried(await turns('cody'))).toEqual([id]);
     expect(await turns('dune')).toHaveLength(1);
     expect(await heldFor('cody')).toHaveLength(0);
+    await mentionTimes('aria', 'cody', 3);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('sends it on and clears the counts although clearing them failed at first', async () => {
+    const { id } = await overLimit();
+    const down = jest.spyOn(AgentWakeLimit, 'findById').mockImplementation(() => { throw new Error('down'); });
+    await post('alice', 'go on');
+    down.mockRestore();
+    expect(await heldFor('cody')).toHaveLength(1);
+    expect(await after(0)).toBe(1);
+    expect(carried(await turns('cody'))).toEqual([id]);
     await mentionTimes('aria', 'cody', 3);
     expect(await heldFor('cody')).toHaveLength(0);
   });
@@ -841,6 +863,16 @@ describe('someone who has left', () => {
     expect(JSON.stringify(events)).not.toContain('release is yours');
   });
 
+  test('a question held for an agent that is uninstalled is closed, and does not stay open for good', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    const { requestId, held } = await ask('aria', 'cody');
+    expect(held).toBeDefined();
+    await AgentEventService.expireWaitingInPod(POD, { only: await AgentEventService.waitingInPod(POD, { agentName: 'cody' }) });
+    const closed = await AgentAsk.findOne({ requestId }).lean();
+    expect(closed.status).toBe('expired');
+    expect(closed.expiresAt).toBeInstanceOf(Date);
+  });
+
   test('uninstalling the agent and deleting the pod settle what is held', async () => {
     await overLimit();
     await AgentEventService.expireWaitingInPod(POD, { only: await AgentEventService.waitingInPod(POD, { agentName: 'cody' }) });
@@ -1102,6 +1134,22 @@ describe('a server that stops halfway', () => {
     const events = await turns('cody');
     expect(events).toHaveLength(1);
     expect(carried(events)).toEqual([id, second]);
+    expect((await AgentWakeLimit.findById(POD).lean()).releases).toEqual([]);
+  });
+
+  test('after it was sent, with the parts still there: nothing arrives a second time', async () => {
+    const { id } = await overLimit();
+    const { id: second } = await post('aria', '@cody and the notes');
+    pass(6 * MINUTE);
+    const died = jest.spyOn(AgentEvent, 'deleteMany').mockRejectedValueOnce(new Error('died'));
+    await runHeldWakePass();
+    died.mockRestore();
+    expect(await heldFor('cody')).toHaveLength(1);
+    const events = await turns('cody');
+    await after(6 * MINUTE);
+    events.push(...await turns('cody'));
+    expect(carried(events)).toEqual([id, second]);
+    expect(await heldFor('cody')).toHaveLength(0);
     expect((await AgentWakeLimit.findById(POD).lean()).releases).toEqual([]);
   });
 
