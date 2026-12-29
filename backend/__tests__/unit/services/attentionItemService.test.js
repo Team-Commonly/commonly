@@ -21,9 +21,11 @@ const mockMongoMessageExists = jest.fn();
 jest.mock('../../../models/Message', () => ({ findById: mockMongoMessageFindById, exists: mockMongoMessageExists }));
 const mockPgMessageFindById = jest.fn();
 const mockPgMessageHasReplyByUserAfter = jest.fn();
+const mockPgMessageFindAuthor = jest.fn();
 jest.mock('../../../models/pg/Message', () => ({
   findById: mockPgMessageFindById,
   hasReplyByUserAfter: mockPgMessageHasReplyByUserAfter,
+  findAuthor: mockPgMessageFindAuthor,
 }));
 
 const mockDecisionFindById = jest.fn();
@@ -553,6 +555,11 @@ describe('attentionItemService', () => {
   });
 
   it('resolves only this recipient\'s older mentions in this pod when they post a reply', async () => {
+    mockFind.mockReturnValueOnce(chain([
+      { _id: 'card-1', messageId: '42', actorUserId: 'hopper' },
+      { _id: 'card-2', messageId: '43', actorUserId: 'turing' },
+    ]));
+    mockPgMessageFindAuthor.mockResolvedValueOnce({ userId: 'hopper', podId: 'pod-1' });
     const result = await AttentionItemService.resolveMentionAttentionForReply({
       recipientUserId: 'sam',
       podId: 'pod-1',
@@ -569,6 +576,7 @@ describe('attentionItemService', () => {
         kind: { $in: ['mention', 'blocked'] },
         status: 'open',
         $and: [{ $or: [{ threadRootId: '40' }, { messageId: '42' }] }],
+        _id: { $in: ['card-1'] },
         $or: [
           { sourceCreatedAt: { $lt: new Date('2026-09-06T08:00:00.000Z') } },
           { sourceCreatedAt: { $exists: false }, createdAt: { $lt: new Date('2026-09-06T08:00:00.000Z') } },
