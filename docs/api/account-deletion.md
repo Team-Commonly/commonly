@@ -37,7 +37,7 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   uploads remain, except those in a pod the deletion removes, which go with the
   pod (below).
 - Authorized device-login and OAuth-login state rows for the human are removed.
-- Requests they made of someone else's agent, or were asked to make of their own (`owner_asks`), are removed, with the Activity rows that quote them.
+- Requests they made of someone else's agent, or were asked to make of their own (`owner_asks`), are removed, with their Activity rows.
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
 - Active runtime installations made by the human are paused. Their records,

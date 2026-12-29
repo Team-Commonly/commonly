@@ -1261,26 +1261,30 @@ describe('editing a task', () => {
   test("the owner sees what to do on a task their agent refused", async () => {
     const owner = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
     expect(owner.getByText("Nova hasn't started this. Edit the task, or ask Nova yourself.")).toBeInTheDocument();
+    // Nobody else's request to open, so there is nothing to press.
+    expect(owner.queryByRole('button', { name: /ask .*yourself/i })).not.toBeInTheDocument();
   });
 
   test('the owner can ask for a refused task themselves', async () => {
-    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
+    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true }, canAskAgent: true });
+    // Said once, with the asking in the sentence itself.
+    expect(dialog.getByText(/hasn't started this/)).toHaveTextContent(/^Nova hasn't started this\. Edit the task, or ask Nova yourself\.$/);
     axios.post.mockResolvedValueOnce({ data: { id: 'ask-1' } });
-    fireEvent.click(dialog.getByRole('button', { name: 'Ask it yourself' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'ask Nova yourself' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/owner-asks/task', { podId: 'pod-1', taskId: 'TASK-8' }, expect.anything()));
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/v2/pods/pod-1?ask=ask-1'));
   });
 
   test('a request that could not be opened says so on the task', async () => {
-    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
+    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true }, canAskAgent: true });
     axios.post.mockRejectedValueOnce(new Error('offline'));
-    fireEvent.click(dialog.getByRole('button', { name: 'Ask it yourself' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'ask Nova yourself' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent("Couldn't open this request.");
   });
 
   test('a teammate has no button on a task the agent refused', async () => {
     const dialog = await open({ ...base, ownerOnlyAgent: refused });
-    expect(dialog.queryByRole('button', { name: 'Ask it yourself' })).not.toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: /ask .*yourself/i })).not.toBeInTheDocument();
   });
 
   test.each([

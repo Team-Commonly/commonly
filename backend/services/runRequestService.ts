@@ -12,8 +12,6 @@
  * Fails closed: once the owner asked, a request that can't be held is not run.
  */
 import { deleteById as deleteOwnerAsk } from '../repositories/ownerAskRepository';
-import { askForRunRequest } from './ownerAskService';
-import { runsOnLogin } from './reportedAccount';
 import { emitRunRequestDeclinedLine, emitRunRequestEndedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -198,6 +196,11 @@ export const holdRunRequest = async ({
     heldEvent: { type: event.type, payload: event.payload },
     summary: `${requesterName} asked ${displayName} to run a request`.slice(0, 500),
   });
+  // Loaded here: both reach the message store, which the held-copies script never opens.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { runsOnLogin } = require('./reportedAccount') as typeof import('./reportedAccount');
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { askForRunRequest } = require('./ownerAskService') as typeof import('./ownerAskService');
   // A login refuses everyone but its owner, so approving couldn't run this.
   const ask = runsOnLogin({ config: configOf(install) }) ? await askForRunRequest({
     approvalId: row._id, podId: event.podId, agentName, instanceId, ownerUserId, requesterUserId, threadRootId,

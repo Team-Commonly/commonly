@@ -59,8 +59,8 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   on an open page gets a 409 with the ended card.
 - **The copy goes with the request.** To deliver the request later, its row
   stores the message and its event (`params`, `heldEvent`). When the request is
-  declined, ends with its card, or never gets a card, the write that closes it
-  removes them. When it's approved, they go once the run is in the event queue,
+  declined, ends with its card, ends because the owner asked for it themselves, or
+  never gets a card, the write that closes it removes them. When it's approved, they go once the run is in the event queue,
   which stores the words itself and is the only thing a retry reads. An approval
   keeps them if its run couldn't be queued, or if the save that records the run
   failed. What stays on the row: who asked, which message and thread (or post and
@@ -69,7 +69,9 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   (`runRequestService.withoutHeldWords`).
 - **Where the words can still be.** The card in chat is a message like any other
   and keeps its text for as long as it lasts. The owner's inbox item keeps the
-  first 180 characters after it closes, as a mention's does. A queued event that
+  first 180 characters after it closes, as a mention's does. One for a request the
+  owner must ask for themselves stores none
+  ([byo-account-use.md](./byo-account-use.md#the-owner-can-ask-it-themselves)). A queued event that
   no agent ever collects keeps its text.
 - **Requests that finished with a copy still on the row.** A late answer and the
   clean-up both skip them. In `backend`,

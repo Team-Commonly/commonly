@@ -1521,8 +1521,14 @@ const V2PodBoard: React.FC = () => {
                   {drawerTask.canAskAgent ? (
                     <Trans
                       i18nKey="board.agent.editOrAskLink"
-                      values={{ agent: ownerOnlyFor(drawerTask)?.agent }}
-                      components={{ ask: <button type="button" className="v2-board__ask" onClick={() => { void askForTask(drawerTask); }} /> }}
+                      components={{
+                        agent: <span>{ownerOnlyFor(drawerTask)?.agent}</span>,
+                        ask: (
+                          <button type="button" className="v2-board__ask" onClick={() => { void askForTask(drawerTask); }}>
+                            {t('board.agent.askYourself', { agent: ownerOnlyFor(drawerTask)?.agent })}
+                          </button>
+                        ),
+                      }}
                     />
                   ) : refusedLine(drawerTask)}
                 </p>
