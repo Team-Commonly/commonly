@@ -92,8 +92,11 @@ running that does it:
   or after a check that worked, its row and its waits may start over. For the notice of an
   outage that lasts, a check starts nothing over.
 - A notice goes out within the stated time, also if the state has changed by then. When an
-  outage is back within that time, the server may tell both or neither, and count how long
-  it lasts from the first start or from the second.
+  outage is back within that time, the server may tell both or neither.
+- When an outage was over for a while and is back, the time after which the owners hear of
+  it counts from the first start or from the second. But an agent may not have had one run
+  that worked since the first start. Then its owner hears of it at the next failed run
+  after that time, or before, once it has failed the stated number of times in a row.
 - After an outage it waits for the next failure before it tells an owner about an agent
   that had failed often enough before.
 - It skips a scheduled run when nothing has changed since the last run that worked.

@@ -16,7 +16,8 @@
  *   strictly          failures exactly an hour apart aren't one outage
  *   calm              that an outage is over it says a little later. When it is back by then, it is
  *                     the same outage still, and says nothing
- *   waitsForNext      after an outage it tells an owner only if the agent fails again
+ *   waitsForNext      after an outage, or in a pause of one, it tells an owner only if the agent
+ *                     fails again
  *   slow              it looks whom to tell only now and then
  *   patient           in a long outage it tells the owner of an agent that failed a few times only
  *                     once that agent keeps failing
@@ -59,12 +60,13 @@ function createFailingReference({
   const failedOnce = (agent, cause) => {
     const one = outageOf(cause, agent.service);
     one.recent.set(agent.id, now);
-    const near = [...one.recent.values()].filter((at) => now - at < LIMITS.outage.ms + (strictly ? 0 : 1) || broken === 'oldTimeouts').length;
+    const near = [...one.recent].filter(([, at]) => now - at < LIMITS.outage.ms + (strictly ? 0 : 1) || broken === 'oldTimeouts').map(([id]) => agents.get(id));
     const theirs = cause.startsWith('own') && broken !== 'mendableToAdmins';
-    if (!theirs && broken !== 'neverOutage' && near >= (broken === 'outageOfTwo' ? 2 : LIMITS.outage.agents) && one.since === null) {
+    if (!theirs && broken !== 'neverOutage' && near.length >= (broken === 'outageOfTwo' ? 2 : LIMITS.outage.agents) && one.since === null) {
       Object.assign(one, { since: one.unsaid === null ? now : one.first, told: one.unsaid !== null, unsaid: null });
+      for (const each of near) each.down ??= one.since;
     }
-    if (one.since !== null) agent.within += 1;
+    if (one.since !== null) Object.assign(agent, { within: agent.within + 1, down: agent.down ?? one.since });
     one.paused = pauses && one.since !== null;
     if (one.since === null || broken === 'adminsNever' || (one.told && broken !== 'adminsEachTime')) return;
     one.told = true;
@@ -108,10 +110,14 @@ function createFailingReference({
       one.back = false;
     }
     const due = [...agents.values()].map((one) => {
+      if (!one.all || (one.told && broken !== 'ownerEachTime') || broken === 'ownerNever') return null;
+      if (!one.owner && broken === 'nobodyOwns') return null;
       const { since } = outageOf(one.cause, one.service);
       // After a check that worked it keeps failing all the same.
-      if (!(since === null ? one.row : one.steady) || (one.told && broken !== 'ownerEachTime') || broken === 'ownerNever') return null;
-      if (!one.owner && broken === 'nobodyOwns') return null;
+      if (!(since === null ? one.row : one.steady)) return null;
+      // For a day none of its runs has worked, however often the outage was over for others.
+      const day = (at) => one.owner && one.down !== null && at - one.down >= LIMITS.outageLastsMs && one.all >= LIMITS.failures;
+      if (day(waitsForNext && since === null ? one.failedAt : now) && !['neverAfterADay', 'dayStartsOver'].includes(broken)) return { one, lasting: true };
       // The admins know of the outage already.
       if (!one.owner && since !== null && broken !== 'adminsHearBoth') return null;
       if (since !== null && broken !== 'outageToOwners') return broken !== 'neverAfterADay' && now - since >= LIMITS.outageLastsMs && !(patient && one.steady < LIMITS.failures) && { one, lasting: true };
@@ -154,12 +160,12 @@ function createFailingReference({
     if (result.ok) {
       itWorks(agent.service);
       if (broken !== 'onlyScheduleMends' || scheduled) {
-        Object.assign(agent, { row: 0, steady: 0, further: 0, within: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
+        Object.assign(agent, { row: 0, steady: 0, all: 0, down: null, further: 0, within: 0, cause: null, back: agent.back || agent.told, told: false, until: 0 });
       }
       agent.news = false;
       wrote.forEach(drop);
     } else {
-      Object.assign(agent, { row: agent.row + 1, steady: agent.steady + 1, cause: result.cause, after: false });
+      Object.assign(agent, { row: agent.row + 1, steady: agent.steady + 1, all: agent.all + 1, cause: result.cause, after: false });
       Object.assign(agent, { earlier: false, failedAt: now });
       failedOnce(agent, result.cause);
       if (broken === 'skipsAfterFailure') agent.news = false;
@@ -212,7 +218,7 @@ function createFailingReference({
       ({ run, check } = setup);
       for (const one of setup.agents) {
         agents.set(one.id, {
-          ...one, row: 0, steady: 0, further: 0, within: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
+          ...one, row: 0, steady: 0, all: 0, down: null, further: 0, within: 0, cause: null, told: false, until: 0, next: one.everyMs, news: true, queue: [], failed: [], lastScheduled: null,
         });
       }
     },
@@ -227,7 +233,7 @@ function createFailingReference({
         if (!agent.everyMs || now < agent.next || now < agent.until || paused(agent)) continue;
         agent.next = now + agent.everyMs;
         if (!quiet(agent)) await start(agent, true, []);
-        else if (broken === 'skipFails') Object.assign(agent, { skipped: (agent.skipped || 0) + 1, ...(agent.skipped > 4 ? { row: 5, cause: 'skipped' } : {}) });
+        else if (broken === 'skipFails') Object.assign(agent, { skipped: (agent.skipped || 0) + 1, ...(agent.skipped > 4 ? { row: 5, all: 5, cause: 'skipped' } : {}) });
       }
       tellOwners();
     },
