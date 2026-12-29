@@ -83,6 +83,8 @@ jest.mock('../../../models/User', () => ({
   findOne: (...args) => mockUserFindOne(...args),
   findById: (...args) => mockUserFindById(...args),
 }));
+// Whether anyone else has the agent is tested in service/oneOwnerPerAgent.test.js.
+jest.mock('../../../services/agentHolder', () => ({ agentIsSomeoneElses: async () => false }));
 const mockCredentialUpdateMany = jest.fn();
 jest.mock('../../../models/AgentCredential', () => ({ updateMany: (...args) => mockCredentialUpdateMany(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({

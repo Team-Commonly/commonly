@@ -23,6 +23,9 @@
  * nothing else, and then the person on record as its owner still stands on
  * their own DM (ownershipInstallations).
  *
+ * An agent on record as someone else's (`botMetadata.ownerUserId`) is theirs
+ * even when no row of theirs is left, until their account is gone.
+ *
  * The negative clause stops a shared identity (two humans each installed it)
  * from being bound to, or minted by, one person. Once #609 gives per-owner
  * identities it becomes redundant rather than wrong, so it stays.
@@ -56,14 +59,8 @@ type RuntimeInstallation = {
   _id?: unknown; installedBy?: unknown; podId?: unknown; config?: { autoJoinSource?: unknown } | null;
 };
 
-/** The registry's publisher, or the owner on the bot's record. Neither is a guest. */
-const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { AgentRegistry } = require('../models/AgentRegistry');
-  // The entry of the agent itself: one published under an older name says nothing about it.
-  const entry = await AgentRegistry.findOne({ agentName: resolveAgentType(agentName) })
-    .select('publisher.userId').lean();
-  if (entry?.publisher?.userId && String(entry.publisher.userId) === String(userId)) return true;
+/** The owner on the bot's own record. */
+const recordedOwner = async (agentName: string, instanceId: string): Promise<string | null> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const User = require('../models/User');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
@@ -72,7 +69,20 @@ const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, insta
     username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
     isBot: true,
   }).select('botMetadata.ownerUserId').lean();
-  return Boolean(bot?.botMetadata?.ownerUserId) && String(bot.botMetadata.ownerUserId) === String(userId);
+  return bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
+};
+
+/** The owner on the bot's record, else the registry's publisher. Neither is a guest. */
+const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+  const owner = await recordedOwner(agentName, instanceId);
+  // One a publisher's reader installed, or was handed, is that person's.
+  if (owner) return owner === String(userId);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const { AgentRegistry } = require('../models/AgentRegistry');
+  // The entry of the agent itself: one published under an older name says nothing about it.
+  const entry = await AgentRegistry.findOne({ agentName: resolveAgentType(agentName) })
+    .select('publisher.userId').lean();
+  return Boolean(entry?.publisher?.userId) && String(entry.publisher.userId) === String(userId);
 };
 
 const ACTIVE_ROWS = { status: 'active' };
@@ -161,6 +171,12 @@ export const goneInstallers = async (installerIds: unknown[]): Promise<Set<strin
   const exists = new Set(present.map((user: { _id: unknown }) => String(user._id)));
   ids.filter((id) => !exists.has(id)).forEach((id) => gone.add(id));
   return gone;
+};
+
+/** Whether the agent is on record as someone else's who is still here. Their rows can go with a pod; the record stays. */
+const recordedToAnother = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
+  const owner = await recordedOwner(agentName, instanceId);
+  return Boolean(owner) && owner !== String(userId) && !(await goneInstallers([owner])).has(String(owner));
 };
 
 const pausedPodRowsOfOthers = async (
@@ -469,6 +485,7 @@ const otherInstallerFailure = async (
   const others = (await ownershipInstallations(ownerUserId, agentName, instanceId))
     .find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
+  if (!others && await recordedToAnother(ownerUserId, agentName, instanceId)) return 'another_installer';
   if (!others) return isPlatformAgent(agentName) ? 'platform_agent' : null;
   // MongoDB $ne also matches a missing field. Keep that legacy state safely
   // non-adoptable, but report it separately so an owner can repair it.
@@ -488,6 +505,7 @@ export const ownsRuntimeIdentity = async (
   const other = installations.find((installation) => String(installation.installedBy) !== String(ownerUserId))
     || (await pausedPodRowsOfOthers(ownerUserId, agentName, instanceId))[0];
   if (other) return { owned: false, failure: other.installedBy ? 'another_installer' : 'unknown_installer' };
+  if (await recordedToAnother(ownerUserId, agentName, instanceId)) return { owned: false, failure: 'another_installer' };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 
@@ -527,6 +545,7 @@ export const ownsIdentityCountingPaused = async (
     return { owned: false, failure: 'another_installer' };
   }
   if (!installations.length) return { owned: false, failure: 'owner_installation_missing' };
+  if (await recordedToAnother(ownerUserId, agentName, instanceId)) return { owned: false, failure: 'another_installer' };
   return isPlatformAgent(agentName) ? { owned: false, failure: 'platform_agent' } : { owned: true };
 };
 

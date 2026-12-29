@@ -695,6 +695,16 @@ class AgentIdentityService {
       throw new AgentIdentityConflictError(username);
     }
 
+    // An agent has one owner on record, so of two people asking at once only
+    // the first is written.
+    if (agentUser?.isBot && options.ownerUserId && !storedIdentity?.ownerUserId) {
+      const claimed = await User.updateOne(
+        { _id: agentUser._id, 'botMetadata.ownerUserId': { $in: [null, '', String(options.ownerUserId)] } },
+        { $set: { 'botMetadata.ownerUserId': String(options.ownerUserId) } },
+      );
+      if (!claimed.matchedCount) throw new AgentIdentityConflictError(username);
+    }
+
     // Determine if this is an official (default instance) agent
     const isOfficial = instanceId === 'default' && !!typeConfig;
 
@@ -736,7 +746,14 @@ class AgentIdentityService {
         botMetadata,
       });
 
-      await agentUser.save();
+      try {
+        await agentUser.save();
+      } catch (error) {
+        // Someone made it between the read above and this write. Theirs stands,
+        // and is asked the same questions as one that was there all along.
+        if ((error as { code?: number })?.code !== 11000 || !(await User.exists({ username }))) throw error;
+        return AgentIdentityService.getOrCreateAgentUser(agentType, options);
+      }
       console.log(`Created bot user: ${username} (${botMetadata.displayName})`);
       // F183: mirror the new agent into PG `users` now, not on its first post.
       // Best-effort; never fails the install.
