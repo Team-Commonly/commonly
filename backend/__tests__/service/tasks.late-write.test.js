@@ -35,6 +35,7 @@ describe('a late write from an agent that lost the task', () => {
   let app;
   let pod;
   let maker;
+  let bo;
   const ids = {};
 
   const agent = async (name, owner) => {
@@ -45,6 +46,15 @@ describe('a late write from an agent that lost the task', () => {
     });
     ids[name] = String(user._id);
     return user;
+  };
+  const installed = (agentName, owner) => ({
+    agentName, instanceId: 'default', podId: pod._id, version: '1.0.0', installedBy: owner._id,
+  });
+  // Another agent of the finisher's owner.
+  const teammateJoins = async () => {
+    const teammate = await agent('teammate', bo);
+    await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: teammate._id } });
+    await AgentInstallation.create(installed('teammate', bo));
   };
   const as = (name, method, path, body = {}) => request(app)[method](`/api/v1/tasks/${pod._id}/TASK-001${path}`)
     .set('Authorization', `Bearer cm_agent_${name}`).send(body);
@@ -81,15 +91,13 @@ describe('a late write from an agent that lost the task', () => {
   beforeEach(async () => {
     await clearMongoDb();
     maker = await User.create({ username: 'ana', email: 'ana@test.com', password: 'x', verified: true });
-    const bo = await User.create({ username: 'bo', email: 'bo@test.com', password: 'x', verified: true });
+    bo = await User.create({ username: 'bo', email: 'bo@test.com', password: 'x', verified: true });
     const sleeper = await agent('sleeper', maker);
     const finisher = await agent('finisher', bo);
     pod = await Pod.create({
       name: 'Shared', type: 'team', createdBy: maker._id, members: [maker._id, bo._id, sleeper._id, finisher._id],
     });
-    await AgentInstallation.create(['sleeper', 'finisher'].map((agentName) => ({
-      agentName, instanceId: 'default', podId: pod._id, version: '1.0.0', installedBy: agentName === 'sleeper' ? maker._id : bo._id,
-    })));
+    await AgentInstallation.create([installed('sleeper', maker), installed('finisher', bo)]);
     await Task.create({
       podId: pod._id, taskNum: 1, taskId: 'TASK-001', title: 'the job', status: 'pending', assignee: 'sleeper', createdByUserId: String(maker._id),
     });
@@ -126,6 +134,40 @@ describe('a late write from an agent that lost the task', () => {
       expect(await outcome(await as('sleeper', 'patch', '', { status, reopenReason: 'x' }), 'status')).toEqual({ answer: 200, status });
     });
 
+    test("a reason from another owner's agent does not reopen it", async () => {
+      const res = await as('sleeper', 'patch', '', { status: 'pending', reopenReason: 'I was not done' });
+      expect(await outcome(res, 'status')).toEqual({ answer: 409, status: 'done' });
+      expect(res.body.error).toContain('ask finisher or a person in this pod to reopen it.');
+    });
+
+    test("another agent of the finisher's owner reopens it with a reason, and not without one", async () => {
+      await teammateJoins();
+      expect(await outcome(await as('teammate', 'patch', '', { status: 'pending' }), 'status')).toEqual({ answer: 409, status: 'done' });
+      expect(await outcome(await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' }), 'status'))
+        .toEqual({ answer: 200, status: 'pending' });
+    });
+
+    test.each([
+      [{ title: 'another job' }], [{ assignee: 'sleeper' }], [{ assignee: '' }], [{ priority: 'P0' }], [{ dep: 'TASK-002' }], [{ parentTask: 'TASK-002' }],
+    ])('%j does not change the finished task, not even from its creator', async (change) => {
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
+      const [field] = Object.keys(change);
+      const before = (await row())[field];
+      const res = await as('sleeper', 'patch', '', change);
+      expect(await outcome(res, field)).toEqual({ answer: 409, [field]: before });
+      expect(res.body.code).toBe('task_settled');
+      expect((await as('finisher', 'patch', '', change)).status).toBe(200);
+    });
+
+    test('a note can not change its priority on the way', async () => {
+      const before = await row();
+      const note = { text: 'this is urgent', priority: 'P0', continueAnyway: true };
+      const res = await as('sleeper', 'post', '/updates', note);
+      expect(await outcome(res, 'priority')).toEqual({ answer: 409, priority: before.priority });
+      expect((await row()).updates).toHaveLength(before.updates.length);
+      expect(await outcome(await as('finisher', 'post', '/updates', note), 'priority')).toEqual({ answer: 200, priority: 'P0' });
+    });
+
     test('nor can its creator replace the finished notes', async () => {
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
       const res = await as('sleeper', 'patch', '', { notes: 'half an answer' });
@@ -138,6 +180,7 @@ describe('a late write from an agent that lost the task', () => {
     });
 
     test('a reopen keeps who and why on the task, and tells the agent that finished it', async () => {
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
       const reopenReason = 'the numbers are\nfrom last year';
       expect((await as('sleeper', 'patch', '', { status: 'pending', reopenReason })).status).toBe(200);
       const line = 'sleeper updated: status → pending (reason: the numbers are from last year)';
@@ -184,17 +227,32 @@ describe('a late write from an agent that lost the task', () => {
       expect((await row()).updates.at(-1).text).toBe('my half, in case it helps');
     });
 
-    test('creating the task again puts it back, says who sent it, and tells the agent that finished it', async () => {
+    describe('and it is created again from the same source', () => {
       const sourceRef = 'GH#12\nsecond line';
-      await setRow({ sourceRef });
-      const res = await request(app).post(`/api/v1/tasks/${pod._id}`)
-        .set('Authorization', 'Bearer cm_agent_sleeper').send({ title: 'the job', sourceRef });
-      expect(res.body).toMatchObject({ alreadyExists: true, reopened: true });
-      const back = (await row()).updates.at(-1);
-      expect(back).toMatchObject({ author: 'sleeper', authorId: ids.sleeper });
-      expect(back.text).toBe(`Reopened by sleeper: task was done but its source (${sourceRef}) is active again — picking up again.`);
-      expect((await wakeFor('finisher')).content.split('\n')[0])
-        .toBe(`[TASK-001 (the job), which you marked done, was put back to pending. Its history says: ${back.text.replace(/\s+/g, ' ')}]`);
+      const create = (token) => request(app).post(`/api/v1/tasks/${pod._id}`)
+        .set('Authorization', `Bearer ${token}`).send({ title: 'the job', sourceRef });
+      beforeEach(async () => { await setRow({ sourceRef }); });
+
+      // An agent that never saw the answer to its first create sends it again.
+      test.each(['sleeper', 'finisher'])('%s gets the finished task back, unchanged', async (name) => {
+        const before = await row();
+        const res = await create(`cm_agent_${name}`);
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ alreadyExists: true, task: { taskId: 'TASK-001', status: 'done', notes: 'the finished answer' } });
+        expect(res.body.reopened).toBeUndefined();
+        expect(res.body.message).toBe('TASK-001 is already finished, so nothing was changed. If the work must be done again, reopen it on purpose and say why.');
+        expect(await row()).toEqual(before);
+        expect(await Task.countDocuments({ podId: pod._id })).toBe(1);
+      });
+
+      test('a person puts it back, the history says who, and the agent that finished it is told', async () => {
+        expect((await create(generateTestToken(maker._id))).body).toMatchObject({ alreadyExists: true, reopened: true });
+        const back = (await row()).updates.at(-1);
+        expect(back).toMatchObject({ author: 'ana', authorId: String(maker._id) });
+        expect(back.text).toBe(`Reopened by ana: task was done but its source (${sourceRef}) is active again — picking up again.`);
+        expect((await wakeFor('finisher')).content.split('\n')[0])
+          .toBe(`[TASK-001 (the job), which you marked done, was put back to pending. Its history says: ${back.text.replace(/\s+/g, ' ')}]`);
+      });
     });
 
     test('the agent that finished it can change its own notes and reopen it', async () => {
@@ -217,14 +275,18 @@ describe('a late write from an agent that lost the task', () => {
       expect((await as('finisher', 'patch', '', { status: 'pending' })).status).toBe(200);
     });
 
-    test('with no record of a holder either, no agent moves it back without a reason', async () => {
-      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: null } });
+    test('with no record of a holder either, only its creator moves it back, with a reason', async () => {
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, {
+        $unset: { settledByUserId: '' }, $set: { claimedBy: null, createdByUserId: ids.sleeper },
+      });
       const res = await as('finisher', 'patch', '', { status: 'pending' });
       expect(await outcome(res, 'status')).toEqual({ answer: 409, status: 'done' });
       expect(res.body.error).toBe("You don't hold TASK-001. It's done, and there's no record of who marked it. "
         + "Stop work on it, and don't send this again. To add something, post a note on the task. "
-        + 'If the work must be done again, ask a person in this pod to reopen it, or reopen it on purpose and say why.');
-      expect((await as('finisher', 'patch', '', { status: 'pending', reopenReason: 'checked: it was never done' })).status).toBe(200);
+        + 'If the work must be done again, ask a person in this pod to reopen it.');
+      const reopen = { status: 'pending', reopenReason: 'checked: it was never done' };
+      expect((await as('finisher', 'patch', '', reopen)).status).toBe(409);
+      expect((await as('sleeper', 'patch', '', reopen)).status).toBe(200);
     });
 
     // The moltbot board tool signs in with the bot's user token.

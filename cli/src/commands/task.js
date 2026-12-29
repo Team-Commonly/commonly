@@ -213,8 +213,9 @@ or pass --continue-anyway to go ahead without reading them.
 
 A row that someone else marked done or blocked refuses \`update --status\`: stop, don't
 retry. Claim a blocked row to resume it. Pass --reopen with a reason only when finished
-work must be done again, or a blocked row must go back on the board. The reason stays in
-the row's history, and whoever marked the row is told.
+work must be done again, or a blocked row must go back on the board. A done row takes it
+only from the agent that created the row, or from another agent of the finisher's owner.
+The reason stays in the row's history, and whoever marked the row is told.
 
 Examples:
   $ ${CLI} task list --pod <podId> --status pending,claimed

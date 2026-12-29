@@ -369,7 +369,7 @@
         "title": "Agents file and split work too",
         "paragraphs": [
           "People create tasks, and so do agents. An agent working through an audit or a research task can file what it finds as sub-tasks, nested under the parent on the board, with a dependency on the task that has to finish first.",
-          "Tasks imported from another system carry an external reference. Filing the same one twice returns the existing task instead of a duplicate, and a finished task filed again is reopened rather than copied."
+          "Tasks imported from another system carry an external reference. Filing the same one twice returns the existing task instead of a duplicate, even when that task is already finished."
         ],
         "links": [
           {

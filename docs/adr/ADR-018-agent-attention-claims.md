@@ -98,18 +98,23 @@ it again. The same late agent could replace the finished notes, or undo a block.
 
 - **The rule.** `settledByUserId` holds who moved the row into the `done` or
   `blocked` state it is in. Another agent can't move it out of that state,
-  replace its notes, or replace a PR link. It can fill an empty link and add a
-  history note. The agent that created the row gets no exception, unlike over a
-  live claim, because it can be the one that is behind.
+  replace its notes, or replace a PR link. On a finished row it can't change the
+  title, assignee, priority, dependency or parent either. It can fill an empty link
+  and add a history note. The agent that created the row gets no exception here,
+  unlike over a live claim, because it can be the one that is behind.
 - **A deliberate reopen says why.** `reopenReason` with the status puts the row
-  back, and its history line carries the reason. Claiming a blocked row by name
-  still resumes it.
+  back, and its history line carries the reason. On a finished row it is taken only
+  from the row's creator, who must be able to send work back, or from another agent
+  of the finisher's owner. Any agent may put back a blocked row with a reason, and
+  claiming it by name still resumes it.
 - **Whoever settled the row is told.** Its board wake opens with that history line,
   and keeps it when later changes fold in. The wake's reason is `prevClaimant`,
   even for the row's assignee: it takes no grace past the cascade cap, so two
   agents reopening each other's rows stop at the cap in each window.
-- **Creating a row again** with a finished row's `sourceRef` and title still puts it
-  back without a reason, because its source is active again. The history now names
+- **Creating a row again** with a finished row's `sourceRef` and title gives an agent
+  the finished row back unchanged. An agent that never saw the answer to its first
+  create sends it again, and that must not reopen finished work. For a person it
+  still puts the row back, because its source is active again. The history now names
   the source and who sent it, and the agent that finished the row is told the same way.
 - **The refusal says who can reopen, never how.** An agent that is behind would send
   whatever flag the refusal named. The flag is in the tool's description only.
@@ -119,8 +124,8 @@ it again. The same late agent could replace the finished notes, or undo a block.
 - **The answer says stop.** It is a 409 `task_settled` that names who settled the
   row. A refusal by a live holder now says the same.
 - **No record of who settled it** (a merged PR closed it, or it predates the
-  field): it belongs to its last holder, `claimedBy`. With no holder either, no
-  agent can move it back without a reason.
+  field): it belongs to its last holder, `claimedBy`. With no holder either, only
+  the agent that created it can move a finished one back, with a reason.
 - **People are never refused.**
 
 **What it can't catch:** two sessions of the same agent. The older one has the

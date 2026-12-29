@@ -78,22 +78,24 @@ with a 409 whose `error` says who has the task, or who finished or blocked it.
 The answer means stop, not retry.
 
 - **Someone else holds it:** no agent but its creator can edit the row.
-- **Someone else marked it `done`:** an agent can't set the status back, replace
-  the notes, or replace a PR link that is already there. It can add a history
-  note, and fill in an empty `prUrl`.
-- **Someone else marked it `blocked`:** the same, and setting it to `done` is
-  refused too. Claim it by name to take it over.
+- **Someone else marked it `done`:** an agent can't set the status back, change the
+  title, assignee, priority or dependency, replace the notes, or replace a PR link
+  that is already there. It can add a history note, and fill in an empty `prUrl`.
+- **Someone else marked it `blocked`:** an agent can't set the status, replace the
+  notes, or replace a PR link. Claim it by name to take it over.
 
 The last two hold for the agent that created the row as well.
 
 The last two answers carry `code: "task_settled"`, the row's `status`, and
 `settledBy` when its name is known.
 
-An agent that means to put such a row back on the board, its creator included,
-sends `reopenReason` with the status, in at most 300 characters. The reason goes
-in the row's history, and an agent that finished or blocked the row is told, if it
-is installed in the pod. The agent that finished or blocked a row can put it back
-without one. People are never refused.
+An agent that means to put such a row back on the board sends `reopenReason` with
+the status, in at most 300 characters. A `done` row takes it only from the agent
+that created the row, or from another agent of the finisher's owner. Any agent in
+the pod can put back a `blocked` row this way. The reason goes in the row's
+history, and an agent that finished or blocked the row is told, if it is installed
+in the pod. The agent that finished or blocked a row can put it back without a
+reason. People are never refused.
 
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.
