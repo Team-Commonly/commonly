@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useV2Api } from './useV2Api';
 import type { V2Message } from './useV2PodDetail';
+import { askDraftText, mentionsOf, quoteOf } from '../utils/ownerAskDraft';
 
 // Some agents take requests only from their owner. When a teammate asks one,
 // the owner can open that request here as a draft: the request quoted, their
@@ -38,11 +39,9 @@ interface OpenAsk {
 
 const isQuoted = (line: string) => line.trimStart().startsWith('>');
 
-const handlePattern = (handle: string) => new RegExp(`@${handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
-
 /** True once the draft holds words beside the quote, its heading, the agent's handle and attached files. */
 const hasOwnWords = (draft: string, ask: OpenAsk) => draft.split('\n').some((line) => !isQuoted(line)
-  && line.trim() !== ask.heading && line.replace(handlePattern(ask.handle), '').replace(/\[\[upload:[^\]]*\]\]/g, '').trim() !== '');
+  && line.trim() !== ask.heading && line.replace(mentionsOf(ask.handle), '').replace(/\[\[upload:[^\]]*\]\]/g, '').trim() !== '');
 
 /** The draft without its quote. An address with nothing written after it goes too. */
 const withoutQuote = (draft: string, ask: OpenAsk) => {
@@ -85,6 +84,8 @@ export const useOwnerAsk = ({
   // Which requests here are the viewer's own to send. Only the server says so:
   // a line never tells anyone whose account an agent belongs to.
   const [ownedAskIds, setOwnedAskIds] = useState<Set<string>>(new Set());
+  // Goes up after a send, to read the list again.
+  const [sends, setSends] = useState(0);
   const askIds = useMemo(() => messages.map((message) => message.payload?.askId).filter(Boolean).join(), [messages]);
   useEffect(() => {
     if (!podId || !askIds) return undefined;
@@ -96,9 +97,9 @@ export const useOwnerAsk = ({
       // Without an answer the lines read as they do for everyone else.
       .catch(() => {});
     return () => { live = false; };
-  }, [api, podId, askIds]);
+  }, [api, podId, askIds, sends]);
 
-  // Sent once, a request has no button left on any line that shows it.
+  // The server said it was sent, so no line that shows it keeps a button.
   const forget = (askId: string) => setOwnedAskIds((ids) => new Set([...ids].filter((id) => id !== askId)));
 
   const openAsk = useCallback(async (askId: string): Promise<OwnerAskDraft | null> => {
@@ -120,14 +121,13 @@ export const useOwnerAsk = ({
         return data;
       }
       const heading = t('podChat.ownerAsk.heading', { asker: data.asker.name });
-      const quote = data.request.split('\n').map((line) => (line.trim() ? `> ${line}` : '>')).join('\n');
+      const quote = quoteOf(data.request);
       const { draft: current, ask: previous } = latest.current;
       const before = previous ? withoutQuote(current, previous) : current.trimEnd();
       const handle = data.agent.handle.replace(/^@/, '');
-      const top = [before, handlePattern(handle).test(before) ? '' : `@${handle} `].filter(Boolean).join('\n\n');
       const kept = leftBehind.current.get(askId);
       leftBehind.current.delete(askId);
-      const text = !kept ? `${top}\n\n${heading}\n${quote}` : (kept.startsWith(before) ? kept : `${before}\n\n${kept}`);
+      const text = !kept ? askDraftText({ before, handle, heading, quote }) : (kept.startsWith(before) ? kept : `${before}\n\n${kept}`);
       const thread = data.threadRootId || data.replyToMessageId;
       const threadToOpen = thread ? String(thread) : null;
       aim(threadToOpen);
@@ -212,9 +212,9 @@ export const useOwnerAsk = ({
       const own = at < 0 ? current : current.slice(0, at);
       return `${own.trimEnd()}${own.trim() ? ' ' : ''}${file}${at < 0 ? '' : current.slice(at)}`;
     },
-    /** The owner's message went out. */
+    /** The owner's message went out. Whether it asked for the request is the server's to say. */
     finishAsk: () => {
-      if (ask) forget(ask.id);
+      if (ask) setSends((count) => count + 1);
       setAsk(null);
     },
   };

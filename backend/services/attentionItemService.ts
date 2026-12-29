@@ -863,7 +863,8 @@ export const recordActionApproval = async (row: any, displayName?: string | null
       },
       actorName: label || undefined,
       actorUserId: row?.agentUserId ? String(row.agentUserId) : undefined,
-      detail: compact(runRequest ? row?.params?.request : row?.summary, 180),
+      // One the owner must ask for themselves is read when Activity is served, like recordOwnerAsk's.
+      detail: row?.ownerAsk ? undefined : compact(runRequest ? row?.params?.request : row?.summary, 180),
       podName: pod?.name || 'Pod',
       // The row is one cut line, so a request is approved on its card, which shows all of it.
       ...(row?.actionType === 'tool_call' || runRequest
@@ -877,8 +878,9 @@ export const recordActionApproval = async (row: any, displayName?: string | null
 
 /**
  * Someone's request that the owner's agent refused because it takes requests
- * only from them (ownerAskService, which has checked they can read it). The
- * email carries fixed words only. Throws; the caller logs.
+ * only from them (ownerAskService, which has checked they can read it). The item
+ * keeps none of the request: getOpenQueue reads it from the message or task, so
+ * it goes when that does. The email carries fixed words only. Throws; the caller logs.
  */
 export const recordOwnerAsk = async (input: {
   askId: unknown;
@@ -888,7 +890,6 @@ export const recordOwnerAsk = async (input: {
   askerUserId: unknown;
   askerName: string;
   agentName: string;
-  request: string;
 }): Promise<void> => {
   const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
     kind: 'handoff' as Kind,
@@ -897,7 +898,6 @@ export const recordOwnerAsk = async (input: {
     podId: input.podId,
     podName: input.podName || 'Pod',
     title: compact(`${input.askerName || 'Someone'} asked ${input.agentName || 'your agent'}`, 200),
-    detail: compact(input.request, 1000),
     i18n: { title: runRequestTitleKey(input.askerName, input.agentName) },
     actorName: input.askerName || undefined,
     actorUserId: input.askerUserId,
@@ -1543,6 +1543,32 @@ const settledDecisionSources = async (rows: any[]): Promise<Set<string>> => {
   }
 };
 
+// The request behind each `owner_ask` row, and behind a held request the owner
+// must ask for themselves, as it is now (ownerAskService). Nothing stored holds
+// it, so a deleted or expired message leaves no copy in the row.
+const withOwnerAskRequests = async (recipientUserId: unknown, rows: any[]): Promise<any[]> => {
+  const idsOf = (type: string): string[] => rows
+    .filter((row: any) => row.source?.type === type).map((row: any) => String(row.source.id));
+  const askIds = idsOf('owner_ask');
+  const approvalIds = idsOf('approval_action');
+  if (!askIds.length && !approvalIds.length) return rows;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const requests = await require('./ownerAskService')
+    .requestsForActivity(String(recipientUserId), { askIds, approvalIds }) as Map<string, { text: string } | 'gone' | 'not-waiting'>;
+  const requestOf = (row: any) => (['owner_ask', 'approval_action'].includes(row.source?.type)
+    ? requests.get(String(row.source.id)) : undefined);
+  const gone = (type: string) => idsOf(type).filter((id) => requests.get(id) === 'gone');
+  await Promise.all((['owner_ask', 'approval_action'] as SourceType[]).map((type) => (
+    gone(type).length ? resolveMany(type, gone(type)) : undefined
+  )));
+  return rows.flatMap((row: any) => {
+    const request = requestOf(row);
+    if (request === undefined) return [row];
+    if (typeof request === 'string') return [];
+    return [{ ...row, detail: compact(request.text, row.source.type === 'owner_ask' ? 1000 : 180) }];
+  });
+};
+
 interface OpenQueueOptions {
   podId?: unknown;
   messageIds?: unknown;
@@ -1638,12 +1664,13 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
     ...(hasMessageFilter ? { messageId: { $in: messageIds } } : {}),
   }).sort({ createdAt: -1 }).lean();
   const settledDecisions = await settledDecisionSources(fetched);
-  const rows = settledDecisions.size
+  const unsettled = settledDecisions.size
     ? fetched.filter((row: any) => !(row.source?.type === 'decision_request'
         && settledDecisions.has(String(row.source.id))))
     : fetched;
   // Close them in the store too, so the counts and emails that read it agree.
   if (settledDecisions.size) await resolveMany('decision_request', [...settledDecisions]);
+  const rows = await withOwnerAskRequests(recipientUserId, unsettled);
   // Suppressed before anything is counted, so every number the caller reads —
   // per-pod, per-kind, total, remaining — counts rows the person can actually
   // see, in every scope. Keyed on a decision row existing in any state: hiding

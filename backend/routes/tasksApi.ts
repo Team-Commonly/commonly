@@ -1,5 +1,6 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
+import { canAskForTask } from '../services/ownerAskService';
 import {
   dependencyName, quotedTitle, rowKey, stuckDependencies, unfinishedDependencies,
   type UnfinishedDependency, type WaitingRow,
@@ -525,12 +526,14 @@ type PodRow = { createdBy?: unknown; publicRead?: boolean; communityListed?: boo
 // Why a waiting task didn't start, for this reader: whose agent it is by name,
 // and whether it is theirs. Nobody gets an agent owner's id, and a pod strangers
 // can read never names the owner, even when it was opened after the line was written.
+// `canAskAgent`: the reader can open the task as their own request to that agent.
 const ownerOnlyView = (row: Record<string, unknown>, pod: PodRow, userId: unknown): Record<string, unknown> => {
   const said = row.ownerOnlyAgent as ITask['ownerOnlyAgent'];
   if (!said?.name) return { ownerOnlyAgent: undefined };
   const open = pod?.publicRead === true || pod?.communityListed === true;
   return {
     ownerOnlyAgent: { name: said.name, ownerName: open ? null : said.ownerName ?? null, isYou: said.ownerUserId === String(userId) },
+    ...(canAskForTask(row, pod, userId) ? { canAskAgent: true } : {}),
   };
 };
 
@@ -563,7 +566,7 @@ const writeRow = async (req: AuthReq, access: ReadAccess, task: any): Promise<un
   const said = whole.ownerOnlyAgent && { ...whole.ownerOnlyAgent, ownerUserId: kept?.ownerOnlyAgent?.ownerUserId };
   const row = {
     ...trimTaskHistory(whole) as Record<string, any>,
-    ...ownerOnlyView({ ownerOnlyAgent: said }, access?.pod as PodRow, actorOf(req).userId),
+    ...ownerOnlyView({ ...whole, ownerOnlyAgent: said }, access?.pod as PodRow, actorOf(req).userId),
   };
   return reader ? withReplacedWords(row, kept?.replacedWords, reader) : row;
 };

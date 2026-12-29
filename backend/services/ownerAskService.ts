@@ -37,6 +37,7 @@ const OBJECT_ID = /^[a-f0-9]{24}$/i;
 const PERSON_FIELDS = 'username displayName profilePicture isBot botMetadata';
 const NOT_FOUND: Answer = { status: 404, body: { error: 'not_found', message: 'Not found' } };
 const REQUEST_GONE: Answer = { status: 410, body: { code: 'request_gone', message: 'The request was deleted' } };
+const NOT_WAITING: Answer = { status: 409, body: { code: 'not_waiting', message: "The agent hasn't refused this task as it is now" } };
 
 const isId = (value: unknown): value is string => typeof value === 'string' && OBJECT_ID.test(value);
 const nameOf = (user: Row | null | undefined): string => {
@@ -132,8 +133,8 @@ const postLine = async (
   }
 };
 
-const notify = async (ask: Ask, { agent, asker, pod, request }: {
-  agent: Row; asker: Row; pod: Row; request: string;
+const notify = async (ask: Ask, { agent, asker, pod }: {
+  agent: Row; asker: Row; pod: Row;
 }): Promise<void> => {
   try {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -145,7 +146,6 @@ const notify = async (ask: Ask, { agent, asker, pod, request }: {
       askerUserId: asker._id,
       askerName: nameOf(asker),
       agentName: nameOf(agent),
-      request,
     });
   } catch (error) {
     warn('owner not notified', error);
@@ -176,9 +176,26 @@ export async function askOwnerAboutMessage({ podId, agent, owner, asker, message
   }, { notice: true });
   if (!ask) return null;
   if (!asker.isBot) await postLine({ ask, agent, asker, owner, replyTo: String(messageId) });
-  await notify(ask, { agent, asker, pod, request: message.content });
+  await notify(ask, { agent, asker, pod });
   return ask;
 }
+
+/**
+ * Whether `agentUserId` refused this task as it is now. The board's line, its
+ * draft, the button in the pod and the Activity item all go by this. A change to
+ * the task's words, assignee or status clears it (routes/tasksApi.ts).
+ */
+const refusedBy = (task: Row, agentUserId: unknown): boolean => (
+  task.status === 'pending' && String(task.ownerOnlyAgent?.agentUserId || '') === String(agentUserId)
+);
+
+/** Whether the board can offer the task's draft to `userId`, whose agent refused it (`draftForTask`). */
+export const canAskForTask = (task: Row, pod: Row | null | undefined, userId: unknown): boolean => {
+  const by = String(task.createdByUserId || '');
+  const agentUserId = String(task.ownerOnlyAgent?.agentUserId || '');
+  return refusedBy(task, agentUserId) && task.ownerOnlyAgent.ownerUserId === String(userId)
+    && isId(by) && by !== String(userId) && by !== agentUserId && mayAskIn(pod || null, userId);
+};
 
 const taskRequest = (task: Row): string => (
   [`${task.taskId}: ${task.title}`, String(task.notes || '').trim()].filter(Boolean).join('\n')
@@ -211,7 +228,7 @@ export async function askOwnerAboutTasks({ podId, agent, ownerUserId, tasks }: {
       // eslint-disable-next-line no-await-in-loop
       await postLine({ ask, agent, asker, owner, task: task.taskId });
       // eslint-disable-next-line no-await-in-loop
-      await notify(ask, { agent, asker, pod, request: taskRequest(task) });
+      await notify(ask, { agent, asker, pod });
     }
   }
 }
@@ -286,31 +303,59 @@ const handlesIn = async (pod: Row, senderId: string): Promise<{ map: Map<string,
 
 const numericId = (value: unknown): string | null => (/^\d+$/.test(String(value ?? '')) ? String(value) : null);
 
-/** The request as it is now, or null when it was deleted. */
-const readRequest = async (ask: Ask): Promise<{ text: string; messageId: string | null } | null> => {
+/** The request as it is now, or null when it was deleted. `waiting`: false for a task the agent isn't refusing now. */
+const readRequest = async (ask: Ask): Promise<{ text: string; messageId: string | null; waiting: boolean } | null> => {
   if (ask.source.type === 'task') {
     const task = await Task.findOne({ podId: ask.podId, taskId: ask.source.id } as never)
-      .select('taskId title notes').lean() as unknown as Row | null;
-    return task && { text: taskRequest(task), messageId: null };
+      .select('taskId title notes status ownerOnlyAgent').lean() as unknown as Row | null;
+    return task && { text: taskRequest(task), messageId: null, waiting: refusedBy(task, ask.agentUserId) };
   }
   if (ask.source.type === 'run_request') {
     const held = await ApprovalAction.findById(ask.source.id).select('params heldEvent').lean() as Row | null;
     if (!held) return null;
     const messageId = numericId(held.heldEvent?.payload?.messageId);
     const there = messageId ? await readMessage(messageId) : null;
-    return {
-      text: String(held.params?.request || ''),
-      messageId: there?.podId === String(ask.podId) ? messageId : null,
-    };
+    // The card keeps its own copy. Once the message is gone, that copy isn't handed out here.
+    if (messageId && there?.podId !== String(ask.podId)) return null;
+    return { text: String(held.params?.request || ''), messageId, waiting: true };
   }
   const message = await readMessage(ask.source.id);
   if (!message || message.podId !== String(ask.podId) || message.userId !== String(ask.askerUserId)) return null;
-  return { text: message.content, messageId: numericId(ask.source.id) };
+  return { text: message.content, messageId: numericId(ask.source.id), waiting: true };
 };
+
+/**
+ * What the owner's Activity shows for these open asks, read now because the
+ * items keep none of the words. By ask id, and for a held request by approval
+ * id: the text, `gone` when the request was deleted, or `not-waiting` for a task
+ * the agent isn't refusing as it is now. An ask that can't be read is left out.
+ */
+export async function requestsForActivity(ownerUserId: string, { askIds, approvalIds }: {
+  askIds: string[]; approvalIds: string[];
+}): Promise<Map<string, { text: string } | 'gone' | 'not-waiting'>> {
+  const found = new Map<string, { text: string } | 'gone' | 'not-waiting'>();
+  if (!askIds.length && !approvalIds.length) return found;
+  try {
+    const asks = await ownerAsks.listByIds(ownerUserId, askIds, approvalIds);
+    await Promise.all(asks.map(async (ask) => {
+      try {
+        const request = await readRequest(ask);
+        const shown = request && (request.waiting ? { text: request.text } : 'not-waiting' as const);
+        found.set(ask.source.type === 'run_request' ? ask.source.id : ask.id, shown || 'gone');
+      } catch (error) {
+        warn('request not read for Activity', error);
+      }
+    }));
+  } catch (error) {
+    warn('requests not read for Activity', error);
+  }
+  return found;
+}
 
 const draftBody = async (ask: Ask, pod: Row): Promise<Answer> => {
   const request = await readRequest(ask);
   if (!request) return REQUEST_GONE;
+  if (ask.status === 'open' && !request.waiting) return NOT_WAITING;
   const users = await User.find({ _id: { $in: [ask.agentUserId, ask.askerUserId] } })
     .select(PERSON_FIELDS).lean() as unknown as Row[];
   const agent = users.find((user) => String(user._id) === String(ask.agentUserId));
@@ -337,11 +382,16 @@ const draftBody = async (ask: Ask, pod: Row): Promise<Answer> => {
   };
 };
 
-/** The caller's own asks in a pod they are in. */
+/** The caller's own asks in a pod they are in, without open ones for a task the agent isn't refusing now. */
 export async function listAsks(callerId: string, podId: unknown): Promise<Row[]> {
   if (!isId(podId) || !isListedPodMember(await readPod(podId), callerId)) return [];
   const asks = await ownerAsks.listOwned(podId, callerId);
-  return asks.map(({ id, status, source, lineMessageId }) => ({ id, status, source, lineMessageId }));
+  const taskIds = asks.filter((ask) => ask.status === 'open' && ask.source.type === 'task').map((ask) => ask.source.id);
+  const tasks = taskIds.length ? await Task.find({ podId, taskId: { $in: taskIds } } as never)
+    .select('taskId status ownerOnlyAgent').lean() as unknown as Row[] : [];
+  const waits = (ask: Ask) => ask.status !== 'open' || ask.source.type !== 'task'
+    || tasks.some((task) => task.taskId === ask.source.id && refusedBy(task, ask.agentUserId));
+  return asks.filter(waits).map(({ id, status, source, lineMessageId }) => ({ id, status, source, lineMessageId }));
 }
 
 export async function draftFor(callerId: string, id: unknown): Promise<Answer> {
@@ -358,11 +408,12 @@ export async function draftForTask(callerId: string, podId: unknown, taskId: unk
   if (!isId(podId) || typeof taskId !== 'string') return NOT_FOUND;
   const pod = await readPod(podId);
   if (!pod || !mayAskIn(pod, callerId)) return NOT_FOUND;
-  const task = await Task.findOne({ podId, taskId } as never).select('taskId assignee createdByUserId').lean() as unknown as Row | null;
+  const task = await Task.findOne({ podId, taskId } as never).select('taskId assignee createdByUserId status ownerOnlyAgent').lean() as unknown as Row | null;
   const assigned = task && await resolveAssigneeAgent(podId, task.assignee);
   if (!task || !assigned) return NOT_FOUND;
   const agent = await User.findOne({ isBot: true, username: assigned.username }).select(PERSON_FIELDS).lean() as unknown as Row | null;
   if (!agent || await loginOwnerOf(agent) !== callerId) return NOT_FOUND;
+  if (!refusedBy(task, agent._id)) return NOT_WAITING;
   const source = { type: 'task' as const, id: String(task.taskId) };
   const existing = async () => {
     const found = await ownerAsks.findBySource(String(agent._id), podId, source);
@@ -398,7 +449,7 @@ const markLineSent = async (ask: Ask): Promise<void> => {
  * The owner's message was stored with this ask on it. The ask is sent only when
  * that message is really theirs, in the same pod, and mentions the agent in
  * their own words: a handle in the quoted lines is the asker's.
- * Never throws, and the message never waits for it.
+ * Never throws. The message is stored by then, and its answer waits only a moment for this.
  */
 export async function noteAskSent({ askId, authorUserId, podId, message }: {
   askId: unknown; authorUserId: unknown; podId: unknown; message: Row;

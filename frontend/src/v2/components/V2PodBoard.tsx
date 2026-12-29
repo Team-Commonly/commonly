@@ -15,7 +15,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useV2Api } from '../hooks/useV2Api';
 import { useV2Confirm } from '../hooks/useV2Confirm';
 import { useSocket } from '../../context/SocketContext';
@@ -68,6 +68,8 @@ interface BoardTask {
   // owner wrote or assigned the task. The owner's name is null in a pod
   // strangers can read, and only a list row says whether it is the viewer.
   ownerOnlyAgent?: { name: string; ownerName?: string | null; isYou?: boolean };
+  /** The viewer can open this task as their own request to that agent. */
+  canAskAgent?: boolean;
 }
 
 type TaskUpdate = {
@@ -1500,11 +1502,16 @@ const V2PodBoard: React.FC = () => {
                 <dd>{drawerTask.dep ? <span className="v2-board__dep">{drawerTask.dep}</span> : <span className="v2-board__empty-owner">{t('board.detail.noDeps')}</span>}</dd>
               </dl>
               {detailError && !editing && <p className="v2-modal__error" role="alert">{detailError}</p>}
-              {!editing && refusedLine(drawerTask) && <p className="v2-board__agent-line">{refusedLine(drawerTask)}</p>}
-              {!editing && refusedLine(drawerTask) && ownerOnlyFor(drawerTask)?.isYou && (
-                <button type="button" className="v2-board__key v2-board__key--soft v2-board__key--sm v2-board__ask" onClick={() => { void askForTask(drawerTask); }}>
-                  {t('podChat.ownerAsk.button')}
-                </button>
+              {!editing && refusedLine(drawerTask) && (
+                <p className="v2-board__agent-line">
+                  {drawerTask.canAskAgent ? (
+                    <Trans
+                      i18nKey="board.agent.editOrAskLink"
+                      values={{ agent: ownerOnlyFor(drawerTask)?.agent }}
+                      components={{ ask: <button type="button" className="v2-board__ask" onClick={() => { void askForTask(drawerTask); }} /> }}
+                    />
+                  ) : refusedLine(drawerTask)}
+                </p>
               )}
               {drawerTask.notes && !editing && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
               {drawerUpdateTotal > 0 && (

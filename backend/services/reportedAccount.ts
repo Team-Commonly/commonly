@@ -14,13 +14,14 @@ import { readRuntimeConfig } from './hostedRuntimeService';
 
 type Installation = { config?: { runtime?: Record<string, any> | null } | null } | null | undefined;
 
-/** Whether approving someone else's request can't run it, as far as we were told. */
-export const runsOnLogin = (installation: Installation): boolean => {
-  const runtime = installation?.config?.runtime || {};
-  const kind = runtime.reportedAccount?.kind;
-  // A CLI too old to report has still told us, once it refused a teammate's task.
-  return kind ? kind === 'login' : Boolean(runtime.tasksOnlyFrom);
-};
+/**
+ * Whether the agent's CLI said it runs on a login, so approving someone else's
+ * request can't run it. Only that report counts. A refusal doesn't: a
+ * person's own session and a bridge refuse too, whatever they run on.
+ */
+export const runsOnLogin = (installation: Installation): boolean => (
+  installation?.config?.runtime?.reportedAccount?.kind === 'login'
+);
 
 const REFRESH_MS = 10 * 60 * 1000;
 const COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;

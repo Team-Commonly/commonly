@@ -29,6 +29,14 @@ const {
   getCallerId, callerHasPodWriteAccess, agentHoldsActiveInstallationInPod,
 } = require('../services/podWriteAccessService');
 
+// How long the answer to a post waits for its ask to be marked sent.
+const ASK_NOTED_WITHIN_MS = 1000;
+const settledWithin = async (work: Promise<void>, ms: number): Promise<void> => {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+  clearTimeout(timer);
+};
+
 interface AuthRequest extends Request {
   userId?: string;
   user?: { id: string; username?: string };
@@ -462,8 +470,11 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     // First-session start picked: write-once, fire-and-forget
     // (services/onboardingMarks.ts).
     markStartPicked(userId, pod, messageContent);
-    // Not awaited, and it never throws: the message is sent whatever the ask says.
-    if (ownerAskId) void noteAskSent({ askId: ownerAskId, authorUserId: userId, podId, message });
+    // It never throws, and the message is sent whatever the ask says. The answer
+    // waits a moment, so a page that reads its asks again next sees this one sent.
+    if (ownerAskId) {
+      await settledWithin(noteAskSent({ askId: ownerAskId, authorUserId: userId, podId, message }), ASK_NOTED_WITHIN_MS);
+    }
 
     res.json(responseMessage);
   } catch (err) {

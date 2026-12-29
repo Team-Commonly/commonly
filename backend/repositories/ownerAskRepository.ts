@@ -1,5 +1,5 @@
 /**
- * The "ask it yourself" record store (0049_owner_asks.sql). Domain operations
+ * The "ask it yourself" record store (0051_owner_asks.sql). Domain operations
  * only, returning plain records; callers never see SQL. Without a pool (no
  * PG_HOST) there is no store: nothing is created and reads find nothing.
  */
@@ -105,6 +105,20 @@ export const listOwned = (podId: string, ownerUserId: string): Promise<OwnerAskR
   'SELECT * FROM owner_asks WHERE pod_id = $1 AND owner_user_id = $2 ORDER BY created_at DESC LIMIT $3',
   [podId, ownerUserId, LISTED_AT_MOST],
 );
+
+/** An owner's open asks by their own ids, or by the held requests they are for. */
+export const listByIds = async (
+  ownerUserId: string, ids: string[], approvalIds: string[],
+): Promise<OwnerAskRecord[]> => {
+  // An IN list, not ANY: pg-mem finds nothing for ANY on the primary key.
+  const open = (column: string, wanted: string[]) => (wanted.length ? read(
+    `SELECT * FROM owner_asks WHERE owner_user_id = $1 AND status = 'open'
+       AND ${column} IN (${wanted.map((_id, i) => `$${i + 2}`).join(', ')})`,
+    [ownerUserId, ...wanted],
+  ) : []);
+  const [own, held] = await Promise.all([open('id', ids), open('source_id', approvalIds)]);
+  return [...own, ...held.filter((ask) => ask.source.type === 'run_request')];
+};
 
 /** Which line in the pod shows the ask. */
 export const setLine = (id: string, lineMessageId: string): Promise<number> => write(
