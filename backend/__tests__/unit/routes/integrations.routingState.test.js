@@ -263,6 +263,31 @@ describe('integration routing state', () => {
       expect((await mine()).config.connectCode).toBeUndefined();
     });
 
+    it('keeps no code when someone else is linked while it is being made', async () => {
+      // Lands after the route has read and checked the row, before its write.
+      const race = (method, change) => {
+        const real = Integration[method].bind(Integration);
+        return jest.spyOn(Integration, method).mockImplementationOnce(async (...args) => {
+          await change();
+          return real(...args);
+        });
+      };
+      const row = await personal({ scope: 'pod', config: { linkedUserId: String(creator._id), liveRelay: true } });
+      const set = (config) => Integration.collection.updateOne({ _id: row._id }, { $set: config });
+      const codeOf = async () => (await Integration.findById(row._id).lean()).config.connectCode;
+
+      let spy = race('findOneAndUpdate', () => set({ 'config.linkedUserId': String(member._id) }));
+      expect((await as(creator, 'post', `${row._id}/connect-code`)).status).toBe(409);
+      spy.mockRestore();
+      expect(await codeOf()).toBeUndefined();
+
+      await set({ 'config.linkedUserId': String(creator._id) });
+      spy = race('findByIdAndUpdate', () => set({ 'config.connectCode': 'just-made' }));
+      expect((await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      spy.mockRestore();
+      expect(await codeOf()).toBeUndefined();
+    });
+
     it('keeps a linked chat with its person: nobody else can relay it as themselves', async () => {
       const chat = { chatId: '42', chatType: 'private' };
       const linked = await personal({ scope: 'pod', status: 'connected', config: { ...chat, linkedUserId: String(creator._id), liveRelay: true } });

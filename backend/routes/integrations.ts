@@ -1111,15 +1111,22 @@ router.get('/user/all', listIntegrationsRateLimit, auth, async (req: AuthReq, re
 router.post('/:id/connect-code', writeIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { id } = req.params || {};
-    const integration = await Integration.findById(id) as { type?: string; createdBy?: { toString: () => string }; podId?: unknown; scope?: string; config?: { chatId?: string; linkedUserId?: unknown } } | null;
+    const integration = await Integration.findById(id) as { _id: unknown; type?: string; createdBy?: { toString: () => string }; podId?: unknown; scope?: string; config?: { chatId?: string; linkedUserId?: unknown } } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
     if (integration.type !== 'telegram') return res.status(400).json({ message: 'Connect codes are telegram-only' });
     if (!(await canMintConnectCode(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
     if (integration.config?.chatId) return res.status(409).json({ message: 'Already linked to a chat' });
     const minted = mintConnectCode();
-    const updated = await Integration.findByIdAndUpdate(id, {
+    // Only while it is linked as it was when checked: a code stored after someone
+    // else was linked would bind this caller's chat to them.
+    const linkedTo = integration.config?.linkedUserId;
+    const updated = await Integration.findOneAndUpdate({
+      _id: integration._id,
+      'config.linkedUserId': linkedTo ? { $eq: linkedTo } : { $in: [null, ''] },
+    }, {
       $set: { 'config.connectCode': minted.connectCode, 'config.connectCodeExpiresAt': minted.connectCodeExpiresAt },
     }, { returnDocument: 'after' });
+    if (!updated) return res.status(409).json({ message: 'This connector just changed. Reload and try again.' });
     // A pod connector linked to nobody admits the pod's creator: project the echo too (the
     // code itself is not routing state and is what the caller came for).
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
@@ -1403,8 +1410,9 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
       });
       if (incoming.liveRelay === true) {
         update['config.linkedUserId'] = req.user?.id;
-        // A code made for the last person would bind their chat to this one.
-        if (String(currentConfig.linkedUserId || '') !== requesterId && currentConfig.connectCode) {
+        // A code made for the last person would bind their chat to this one. It
+        // goes whether or not the read above saw one: it may be newer.
+        if (String(currentConfig.linkedUserId || '') !== requesterId) {
           update.$unset = { 'config.connectCode': '', 'config.connectCodeExpiresAt': '' };
         }
       }
