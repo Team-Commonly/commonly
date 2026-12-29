@@ -43,4 +43,18 @@ Everything is owed once. Cases marked `held` in `lib/actions.mjs` are listed as
 The same event delivered again is allowed. The server's own reminder about open work is
 counted apart: it's no duplicate, and it doesn't make up for a wake that was lost.
 
+"Never came" is what the test saw in 110 s with both servers running again. The server's
+own times (a delivery taken back, the reminder) are shortened by its settings to fit in that.
+
 Results are read only through the API and through polls, never from the database.
+
+## The modes
+- **gaps**: every action, killed once or more in every gap.
+- **faults**: does the test notice? `preload/faults.cjs` breaks one rule at a time from
+  outside, in the test's own servers. Each fault must be caught by its own rule, in every
+  case that had kept it, and by no other rule. A missed fault fails the job.
+- **random**: kills at random moments of random actions. Only kills that land between a
+  request's first and last write count, and it goes on until enough of them have. The
+  seed is in the report, so a run can be repeated.
+
+Each mode runs in four parts, and the last job puts them into one table per mode.

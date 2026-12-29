@@ -16,6 +16,20 @@ async function inPool(items, size, work) {
   return results;
 }
 
+/** The same numbers for the same seed, so a random run can be repeated. */
+export function seeded(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const casesOf = (actions) => actions.flatMap((action) => (action.variants || ['new agents']).map((variant) => ({ action, variant, gap: null })));
+const owesOf = (found) => [...new Map(found.map((f) => [`${f.rule}/${f.part}`, [f.rule, f.part]])).values()];
+
 export class Runner {
   constructor({ stack, waitMs, say }) {
     Object.assign(this, { stack, waitMs, say });
@@ -54,12 +68,14 @@ export class Runner {
     });
     if (run.gap) await Promise.race([server.child.exited, answering]);
     run.answer = await answering;
-    if (run.answer.ok) run.action.onAnswer?.(run.world, run.context, run.answer);
     if (run.gap) {
       // The kill may be in work that goes on after the answer.
       if (server.alive) await Promise.race([server.child.exited, server.quiet(id)]);
       run.writes = server.linesOf(id);
-      run.landed = run.writes.some((l) => l.t === 'kill') && await server.died(3000);
+      const cut = run.writes.find((l) => l.t === 'kill');
+      run.landed = Boolean(cut) && await server.died(3000);
+      // A random kill counts only between the request's first and last write.
+      if (run.between) run.landed = run.landed && cut.done >= 1 && cut.done < run.between;
       if (!server.alive) { this.kills += 1; await server.start(); }
     } else {
       run.writes = await server.quiet(id);
@@ -94,7 +110,7 @@ export class Runner {
     const owed = await run.action.after(this.up, run.world, run.context, run);
     const killed = Boolean(run.gap);
     const add = (rule, thing, result) => found.push({
-      rule, part: thing, action: run.action.name, variant: run.variant, gap: run.gap, required: run.required,
+      rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required,
       server: run.server.name, landed: run.landed, saved: Boolean(owed), writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
       ...(run.action.request ? {} : { nothingToCut: true }),
       ...result,
@@ -121,11 +137,11 @@ export class Runner {
       for (const run of runs) { await this.ready(run); await this.act(run); }
       this.say(`${runs.length} runs done, ${runs.filter((r) => r.landed).length} kills landed; waiting ${this.waitMs / 1000} s`);
       const counted = runs.filter((run) => !run.gap || run.landed);
-      await this.observe(counted);
+      if (counted.length) await this.observe(counted);
       for (const run of runs) {
         run.found = counted.includes(run) ? await this.judge(run)
           : run.owes.map(([rule, part]) => ({
-            rule, part, action: run.action.name, variant: run.variant, gap: run.gap, required: run.required, landed: false, verdict: null,
+            rule, part, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required, landed: false, verdict: null,
           }));
         results.push(...run.found);
         delete run.world;
@@ -136,7 +152,7 @@ export class Runner {
   }
 
   async gaps(actions, { repeats }) {
-    const cases = actions.flatMap((action) => (action.variants || ['new agents']).map((variant) => ({ action, variant, gap: null })));
+    const cases = casesOf(actions);
     const { jobs, web } = this.stack;
     // Two runs without a kill, one on each server: they show the writes and must show what's owed.
     const controls = cases.flatMap((c) => [{ ...c, server: jobs }, { ...c, server: web }]);
@@ -144,7 +160,7 @@ export class Runner {
     let plans = [];
     cases.forEach((c, i) => {
       const [one, two] = [controls[2 * i], controls[2 * i + 1]];
-      const owes = [...new Map(one.found.map((f) => [`${f.rule}/${f.part}`, [f.rule, f.part]])).values()];
+      const owes = owesOf(one.found);
       const gaps = worthKilling([...one.found, ...two.found]) ? gapsOf(one.writes, two.writes) : [];
       for (const gap of gaps) {
         for (let n = 0; n < repeats; n += 1) plans.push({ ...c, gap: gap.at, required: gap.required, owes, server: n % 2 ? web : jobs });
@@ -159,5 +175,40 @@ export class Runner {
       plans = attempt === TRIES ? [] : missed.map(({ action, variant, gap, required, owes, server }) => ({ action, variant, gap, required, owes, server }));
     }
     return results;
+  }
+
+  /** Every case once, without a kill. */
+  async plain(actions) {
+    return this.batch(casesOf(actions).map((c) => ({ ...c, server: this.stack.web })));
+  }
+
+  /** Kills at random moments of random cases, until `wanted` of them have landed between two writes. */
+  async random(actions, { wanted, seed }) {
+    const next = seeded(seed);
+    const pick = (list) => list[Math.floor(next() * list.length)];
+    const { jobs, web } = this.stack;
+    const controls = casesOf(actions.filter((a) => a.request)).flatMap((c) => [{ ...c, server: jobs }, { ...c, server: web }]);
+    const results = await this.batch(controls);
+    const usable = [];
+    for (let i = 0; i < controls.length; i += 2) {
+      const pair = [controls[i], controls[i + 1]];
+      const writes = Math.min(...pair.map((run) => run.writes.filter((l) => l.t === 'done' && l.ok).length));
+      const { action, variant } = pair[0];
+      if (writes > 1 && worthKilling(pair.flatMap((run) => run.found))) usable.push({ action, variant, writes, owes: owesOf(pair[0].found) });
+    }
+    let landed = 0;
+    let sent = 0;
+    while (usable.length && landed < wanted && sent < wanted * 4) {
+      const plans = Array.from({ length: Math.min(BATCH, wanted - landed) }, () => {
+        const { writes, ...one } = pick(usable);
+        const gap = `done:${1 + Math.floor(next() * (writes - 1))}+${Math.floor(next() * 6)}`;
+        return { ...one, gap, label: 'random', required: true, between: writes, server: pick([jobs, web]) };
+      });
+      const found = await this.batch(plans);
+      sent += plans.length;
+      landed += plans.filter((run) => run.landed).length;
+      results.push(...found);
+    }
+    return { results, sent, landed };
   }
 }

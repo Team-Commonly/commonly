@@ -23,10 +23,10 @@ const armBackground = () => {
   try { return fs.readFileSync(process.env.KILL_TEST_CONTROL || '', 'utf8').trim() || null; } catch { return null; }
 };
 
-const tracker = createTracker({ log, kill, armBackground });
 const fault = process.env.KILL_TEST_FAULT
   ? require('./faults.cjs').createFault(process.env.KILL_TEST_FAULT, log)
   : {};
+const tracker = createTracker({ log, kill: fault.noKill ? () => {} : kill, armBackground });
 const fromServer = createRequire(path.resolve(process.argv[1]));
 const pg = fromServer('pg');
 const mongoRoot = path.dirname(fromServer.resolve('mongodb/package.json'));

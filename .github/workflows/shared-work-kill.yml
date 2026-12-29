@@ -15,7 +15,7 @@ on:
       mode:
         description: 'What to run'
         type: choice
-        options: [gaps]
+        options: [gaps, faults, random]
         default: gaps
       repeats:
         description: 'Kills per gap'
@@ -23,6 +23,12 @@ on:
       only:
         description: 'Only actions whose name contains this'
         default: ''
+      kills:
+        description: 'Random mode: how many kills must land'
+        default: '300'
+      seed:
+        description: 'Random mode: the same seed draws the same kills'
+        default: '1'
 
 permissions:
   contents: read
@@ -44,13 +50,17 @@ jobs:
       - run: node --test scripts/shared-work-kill/test/*.test.mjs
 
   kill:
-    name: kill test (${{ matrix.shard }} of 4)
+    name: ${{ matrix.mode }} (${{ matrix.shard }} of 4)
     needs: unit
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # The runners are shared with everyone's pull requests.
+      max-parallel: 4
       matrix:
+        # A change to the test runs every mode, the random one with few kills.
+        mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","faults","random"]') }}
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
@@ -72,9 +82,11 @@ jobs:
           if [ -d external ]; then cp -r external dist/external; fi
       - name: Run
         env:
-          MODE: ${{ inputs.mode || 'gaps' }}
+          MODE: ${{ matrix.mode }}
           REPEATS: ${{ inputs.repeats || '1' }}
           ONLY: ${{ inputs.only || '' }}
+          KILLS: ${{ inputs.kills || '40' }}
+          SEED: ${{ inputs.seed || '1' }}
           MONGO_URI: mongodb://127.0.0.1:27017/commonly?replicaSet=rs0
           PG_HOST: 127.0.0.1
           PG_USER: kill_test
@@ -82,12 +94,12 @@ jobs:
           PG_DATABASE: kill_test
           SHARD: ${{ matrix.shard }}/4
         run: |
-          node scripts/shared-work-kill/run.mjs --shard "$SHARD" --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --out "$RUNNER_TEMP/kill-test"
+          node scripts/shared-work-kill/run.mjs --shard "$SHARD" --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --kills "$KILLS" --seed "$SEED" --out "$RUNNER_TEMP/kill-test"
       - name: Keep the report and the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kill-test-${{ matrix.shard }}
+          name: kill-test-${{ matrix.mode }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/kill-test
           if-no-files-found: ignore
           retention-days: 14

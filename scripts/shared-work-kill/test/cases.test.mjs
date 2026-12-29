@@ -38,7 +38,30 @@ for (const [breaks, rule, cases] of [
   });
 }
 
+test('an event that was handed over once and never again has not come back', async () => {
+  const { found } = await brokenRules(['comes back'], actions.filter((a) => a.name === 'an agent asks for its events'));
+  const back = found.filter((f) => f.rule === 'an unanswered delivery comes back');
+  assert.deepEqual(back.map((f) => f.verdict), ['broken', 'broken']);
+});
+
 test('held cases are listed and never run', () => {
   assert.deepEqual(heldActions.map((a) => a.name), ['remove a person', 'uninstall an agent']);
   assert.ok(actions.every((a) => !a.held));
+});
+
+test('random kills go on until enough have landed, the same for the same seed', async () => {
+  const cases = actions.filter((a) => a.name.includes('names an agent'));
+  const runs = [];
+  for (let i = 0; i < 2; i += 1) {
+    const stack = await standIn({ killable: true });
+    try {
+      const { results, sent, landed } = await new Runner({ stack, waitMs: 400, say() {} }).random(cases, { wanted: 5, seed: 7 });
+      assert.equal(landed, 5);
+      assert.ok(sent > landed);
+      const kills = results.filter((r) => r.gap);
+      assert.ok(kills.every((r) => r.gap === 'random' && /^done:[12]\+[0-5]$/.test(r.at)));
+      runs.push(kills.map((r) => `${r.action} ${r.at}`));
+    } finally { stack.stop(); }
+  }
+  assert.deepEqual(runs[0], runs[1]);
 });

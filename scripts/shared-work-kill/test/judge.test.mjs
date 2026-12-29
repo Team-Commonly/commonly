@@ -99,3 +99,8 @@ test('parts are put together, and a failed or missing part is said', async () =>
   assert.match(one, /rule 1\/3/);
   assert.doesNotMatch(one, /rule 2\/3/);
 });
+test('a table cell cannot be broken out of', async () => {
+  const { toMarkdown } = await import('../lib/report.mjs');
+  const table = toMarkdown({ mode: 'gaps', rows: [{ rule: 'a\\|b\nc', verdict: 'kept' }] });
+  assert.ok(table.includes('| a\\\\\\|b c |'), table);
+});

@@ -233,7 +233,7 @@ const deliveryActions = [
     keepsEvents: true,
     setup: waitingWake({ taken: false }),
     request: (w) => ({ who: w.b1, method: 'GET', path: '/api/agents/runtime/events?limit=20' }),
-    onAnswer: (w, c, answer) => record(w.b1, answer.json?.events),
+    // The answer is thrown away, whether it arrives or not: the event has to come again.
     after: async (base, w, c) => [wake('an unanswered delivery comes back', 'the wake that was being handed over', w.b1, c.matches)],
   },
   {

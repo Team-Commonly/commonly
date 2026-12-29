@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The kill test. See README.md.
-//   node run.mjs --mode gaps|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4]
+//   node run.mjs --mode gaps|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { startStack } from './lib/stack.mjs';
 import { actions, heldActions } from './lib/actions.mjs';
 import { Runner } from './lib/runner.mjs';
+import { faults, judgeFault, judgeNoKill } from './lib/faults.mjs';
 import { summarize } from './lib/judge.mjs';
 import { toMarkdown } from './lib/report.mjs';
 
@@ -20,6 +21,8 @@ const { values: args } = parseArgs({
     repeats: { type: 'string', default: '3' },
     only: { type: 'string', default: '' },
     shard: { type: 'string', default: '1/1' },
+    kills: { type: 'string', default: '300' },
+    seed: { type: 'string', default: '1' },
   },
 });
 const out = path.resolve(args.out);
@@ -50,35 +53,71 @@ const env = {
   ...TIMES,
 };
 
-const chosen = actions.filter((a) => a.name.includes(args.only)).filter((_, i) => i % shards === shard - 1);
-let stack;
-let faulty = null;
-const results = [];
-try {
-  stack = await startStack({
-    backendDir: path.resolve(here, '../../backend'), dir: path.join(out, 'servers'), preload: path.join(here, 'preload/index.cjs'), env,
+const named = actions.filter((a) => a.name.includes(args.only));
+const mine = (list) => list.filter((_, i) => i % shards === shard - 1);
+const report = { mode: args.mode, shard: args.shard, repeats, waitMs: WAIT_MS, faulty: null, serverStartMs: [], rows: [], results: [] };
+
+/** Starts two servers, with a planted fault or none, and stops them whatever happens. */
+async function withServers(name, fault, work) {
+  const stack = await startStack({
+    backendDir: path.resolve(here, '../../backend'), dir: path.join(out, 'servers', name), preload: path.join(here, 'preload/index.cjs'), env, fault,
   });
-  say(`both servers are up (${stack.servers.map((s) => `${s.name} ${s.startMs[0]} ms`).join(', ')})`);
-  const runner = new Runner({ stack, waitMs: WAIT_MS, say });
-  if (args.mode === 'gaps') results.push(...await runner.gaps(chosen, { repeats }));
-  else throw new Error(`unknown mode: ${args.mode}`);
-} catch (error) {
-  faulty = error.stack || String(error);
-  say(`the test itself failed: ${faulty}`);
-} finally {
-  await stack?.stop();
+  say(`both servers are up${fault ? `, with the planted fault "${fault}"` : ''}`);
+  try {
+    return await work(new Runner({ stack, waitMs: WAIT_MS, say }), stack);
+  } finally {
+    report.serverStartMs.push(...stack.servers.flatMap((s) => s.startMs));
+    await stack.stop();
+  }
 }
-const rows = summarize(results, { repeats });
-if (shard === 1) {
-  for (const { name, held } of heldActions) rows.push({ rule: name, part: '', action: name, variant: '', verdict: 'not tested', missing: held, reminders: 0 });
-}
-const report = {
-  mode: args.mode, shard: args.shard, repeats, faulty,
-  serverStartMs: stack?.servers.flatMap((s) => s.startMs) || [], rows, results,
+
+const modes = {
+  async gaps() {
+    report.results = await withServers('main', null, (runner) => runner.gaps(mine(named), { repeats }));
+    report.rows = summarize(report.results, { repeats });
+    if (shard === 1) {
+      for (const { name, held } of heldActions) report.rows.push({ rule: name, part: '', action: name, variant: '', verdict: 'not tested', missing: held, reminders: 0 });
+    }
+  },
+  async random() {
+    const wanted = Math.ceil(Number(args.kills) / shards);
+    const seed = Number(args.seed) * 1000 + shard;
+    const done = await withServers('main', null, (runner) => runner.random(named, { wanted, seed }));
+    report.results = done.results;
+    report.rows = summarize(done.results, { repeats: 1 });
+    report.random = { seed, wanted, sent: done.sent, landed: done.landed };
+    if (done.landed < wanted) report.faulty = `only ${done.landed} of ${wanted} kills landed between two writes, of ${done.sent} sent`;
+  },
+  async faults() {
+    const before = await withServers('no fault', null, (runner) => runner.plain(named));
+    report.results = before;
+    report.faults = [];
+    for (const fault of mine(faults)) {
+      const cases = named.filter(fault.cases || (() => true));
+      const verdict = await withServers(fault.name.replaceAll(' ', '-'), fault.name, async (runner, stack) => {
+        const lines = (kind) => stack.servers.reduce((sum, s) => sum + s.log().filter((l) => l.t === kind).length, 0);
+        if (fault.kills) return judgeNoKill(fault, summarize(await runner.gaps(cases, { repeats: 1 }), { repeats: 1 }), lines('kill'));
+        const now = await runner.plain(cases);
+        return judgeFault(fault, before, now, lines('fault'));
+      });
+      say(`${verdict.caught ? 'caught' : 'MISSED'}: ${fault.what}${verdict.problems.length ? ` (${verdict.problems.join('. ')})` : ''}`);
+      report.faults.push(verdict);
+    }
+    const missed = report.faults.filter((f) => !f.caught);
+    if (missed.length) report.faulty = `planted faults not caught as they should be: ${missed.map((f) => f.what).join('; ')}`;
+  },
 };
+
+try {
+  if (!modes[args.mode]) throw new Error(`unknown mode: ${args.mode}`);
+  await modes[args.mode]();
+} catch (error) {
+  report.faulty = error.stack || String(error);
+}
+if (report.faulty) say(`the test itself failed: ${report.faulty}`);
 fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 1));
 const markdown = toMarkdown(report);
 fs.writeFileSync(path.join(out, 'report.md'), markdown);
 console.log(markdown);
 // A rule broken in the server is a result, not a failure of this test.
-process.exit(faulty ? 1 : 0);
+process.exit(report.faulty ? 1 : 0);
