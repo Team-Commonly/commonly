@@ -231,7 +231,8 @@ const timestampOf = (event) => {
  *   `assignee` (taskEventService). It rides `message.posted`, or `chat.mention`
  *   on hosted seats, so it is checked first.
  * - commonly.mention: a `chat.mention` or `thread.mention` that a message
- *   wrote, not one the kernel wrote (`triggerAuthor`, the assigned-work nudge).
+ *   wrote, not one the kernel wrote (`triggerAuthor`, the assigned-work nudge,
+ *   news of a task the agent created).
  * Digest rows are never offered.
  */
 export const occurrenceFor = (event) => {
@@ -254,7 +255,7 @@ export const occurrenceFor = (event) => {
     };
   }
   if (type !== 'chat.mention' && type !== 'thread.mention') return null;
-  if (payload.triggerAuthor || payload.assignedTaskWake) return null;
+  if (payload.triggerAuthor || payload.assignedTaskWake || payload.createdTaskOutcomes) return null;
   const root = Number(payload.threadRootId);
   return {
     name: MENTION_EVENT,

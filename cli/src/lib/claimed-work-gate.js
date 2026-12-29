@@ -25,6 +25,8 @@ export const isDeferrableWhileClaimed = (event, trigger, claimedTaskIds) => {
   // taskId names the first row), or an agent assigned it a new row. Only the
   // reasonless found-work nudge may wait.
   if (payload.boardWake === true && payload.wakeReason) return false;
+  // What became of a task this seat created is sent once, so it can't wait.
+  if (payload.createdTaskOutcomes) return false;
   if (trigger !== 'agent' && trigger !== 'kernel') return false;
   if (payload.taskId && claimedTaskIds?.has(String(payload.taskId))) return false;
   return true;
