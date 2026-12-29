@@ -190,7 +190,7 @@ const PLANTS = {
   pollRace: {
     says: 'two polls at once can both take an event',
     rules: ['H3'],
-    edits: [[EVENTS, "{ _id: safeId, status: 'pending', inProcessQueued: { $ne: true } },", `{ _id: safeId, ...(${on('pollRace')} ? {} : { status: 'pending' }), inProcessQueued: { $ne: true } },`]],
+    edits: [[EVENTS, "_id: safeId, status: 'pending', inProcessQueued: { $ne: true }", `_id: safeId, ...(${on('pollRace')} ? {} : { status: 'pending' }), inProcessQueued: { $ne: true }`]],
   },
   joinLost: {
     says: 'a message that joins a waiting one is dropped',
