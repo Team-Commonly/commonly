@@ -328,6 +328,17 @@ def apply_ops(path, ops):
             os.rename(p, os.path.join(path, arg))
 
 
+def watch_machine():
+    """Memory, load and the biggest processes every 10 s in the job log, so a machine that stops says why."""
+    while True:
+        with open("/proc/meminfo") as h:
+            m = {l.split(":")[0]: int(l.split()[1]) // 1024 for l in h}
+        top = run(["ps", "-eo", "rss,comm", "--sort=-rss"], ok=None).stdout.splitlines()[1:4]
+        print(f'machine: free {m["MemAvailable"]} MB, swap free {m["SwapFree"]} MB, tmpfs {m["Shmem"]} MB, load {os.getloadavg()[0]:.1f}, top',
+              "; ".join(" ".join(x.split()) for x in top), flush=True)
+        time.sleep(10)
+
+
 # Four suites at once, one worker each, on every arm: the runner has four CPUs, and eight suites
 # with their default workers stopped the first trial machine. One workspace keeps the default workers.
 SUITES = threading.Semaphore(4)
@@ -750,6 +761,7 @@ def integrity_mode(arms):
 
 
 def main():
+    threading.Thread(target=watch_machine, daemon=True).start()
     arms = [ARMS[n]() for n in A.arms.split(",")]
     for arm in arms:
         arm.setup()
