@@ -1094,7 +1094,12 @@ router.get('/admin/all', listIntegrationsRateLimit, auth, adminAuth, async (_req
 router.get('/user/all', listIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const integrations = await Integration.find({ createdBy: req.user?.id, isActive: true }).populate('podId', 'name type').sort({ createdAt: -1 });
-    res.json(integrations);
+    // The code belongs to the linked person, who need not be the connector's creator.
+    res.json(integrations.map((integration: { toJSON: () => Record<string, unknown> }) => {
+      const row = integration.toJSON();
+      const linked = (row.config as { linkedUserId?: unknown } | undefined)?.linkedUserId;
+      return linked && String(linked) !== String(req.user?.id) ? withoutConnectCode(row) : row;
+    }));
   } catch (error) {
     console.error('Error fetching user integrations:', error); // safe-log: no outbound call
     res.status(500).json({ message: 'Server error' });
@@ -1115,7 +1120,7 @@ router.post('/:id/connect-code', writeIntegrationsRateLimit, auth, async (req: A
     const updated = await Integration.findByIdAndUpdate(id, {
       $set: { 'config.connectCode': minted.connectCode, 'config.connectCodeExpiresAt': minted.connectCodeExpiresAt },
     }, { returnDocument: 'after' });
-    // Same gate as above admits the pod's creator: project the echo too (the
+    // A pod connector linked to nobody admits the pod's creator: project the echo too (the
     // code itself is not routing state and is what the caller came for).
     return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
   } catch (error) {
@@ -1363,6 +1368,16 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
         requesterId,
       );
       if (refusal) return res.status(400).json({ message: refusal });
+      // A bound private chat is one person's. Relaying it as somebody else would
+      // put its messages under the wrong name, so a new person links their own.
+      // Discord is judged by its proven installer above.
+      const chatOwner = String(currentConfig.linkedUserId || integration.createdBy || '');
+      if (integration.type !== 'discord' && (currentConfig.chatId || currentConfig.channelId) && chatOwner !== requesterId) {
+        return res.status(403).json({
+          code: 'chat_linked_by_someone_else',
+          message: 'This connector is linked to someone else\'s chat. Remove it and connect your own to relay your messages.',
+        });
+      }
       nextConfig.linkedUserId = req.user?.id;
     }
     const missingRequired = getMissingRequiredFields(integration.type || '', nextConfig);
@@ -1386,7 +1401,13 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
       Object.keys(written).forEach((key) => {
         update[`config.${key}`] = key in incoming ? nextConfig[key] : written[key];
       });
-      if (incoming.liveRelay === true) update['config.linkedUserId'] = req.user?.id;
+      if (incoming.liveRelay === true) {
+        update['config.linkedUserId'] = req.user?.id;
+        // A code made for the last person would bind their chat to this one.
+        if (String(currentConfig.linkedUserId || '') !== requesterId && currentConfig.connectCode) {
+          update.$unset = { 'config.connectCode': '', 'config.connectCodeExpiresAt': '' };
+        }
+      }
     }
     if (podId !== undefined) update.podId = podId;
     if (typeof status === 'string') update.status = status;
@@ -1400,8 +1421,9 @@ router.patch('/:id', writeIntegrationsRateLimit, auth, async (req: AuthReq, res:
     const updated = await Integration.findByIdAndUpdate(integrationId, update, { returnDocument: 'after' });
     // The write gate is not the read gate: canDeleteIntegration admits the pod
     // creator, so an unprojected echo here would return the routing state the
-    // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer).
-    return res.json(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id)));
+    // pod read withholds (chatId, linkedUserId, relayMap, messageBuffer). An
+    // edit never needs the connect code, so that is left out for everyone.
+    return res.json(withoutConnectCode(projectIntegrationForViewer(updated, await resolveConnectorViewer(req.user?.id))));
   } catch (error) {
     if (error instanceof SurfaceBindRefusedError) return res.status(403).json(error.body);
     logOutboundFailure('Error updating integration:', error);

@@ -233,6 +233,49 @@ describe('integration routing state', () => {
       expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
     });
 
+    it('leaves a live connect code out of the echo of an edit', async () => {
+      const row = await personal({
+        scope: 'pod',
+        config: { linkedUserId: String(creator._id), liveRelay: true, connectCode: 'live-code', connectCodeExpiresAt: new Date(Date.now() + 60000) },
+      });
+      for (const user of [member, admin, creator]) {
+        const res = await as(user, 'patch', String(row._id)).send({});
+        expect(res.status).toBe(200);
+        expect(JSON.stringify(res.body)).not.toContain('live-code');
+      }
+      expect((await Integration.findById(row._id).lean()).config.connectCode).toBe('live-code');
+    });
+
+    it('ends the last person\'s code when someone else is linked, and shows theirs to them alone', async () => {
+      const row = await personal({
+        scope: 'pod',
+        config: { linkedUserId: String(creator._id), liveRelay: true, connectCode: 'old-code', connectCodeExpiresAt: new Date(Date.now() + 60000) },
+      });
+      const mine = async () => (await as(creator, 'get', 'user/all')).body.find((entry) => entry._id === String(row._id));
+      expect((await mine()).config.connectCode).toBe('old-code');
+
+      expect((await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      const saved = (await Integration.findById(row._id).lean()).config;
+      expect(saved.linkedUserId).toBe(String(member._id));
+      expect(saved.connectCode).toBeUndefined();
+
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
+      expect((await mine()).config.connectCode).toBeUndefined();
+    });
+
+    it('keeps a linked chat with its person: nobody else can relay it as themselves', async () => {
+      const chat = { chatId: '42', chatType: 'private' };
+      const linked = await personal({ scope: 'pod', status: 'connected', config: { ...chat, linkedUserId: String(creator._id), liveRelay: true } });
+      const unlinked = await personal({ scope: 'pod', status: 'connected', config: chat });
+      for (const row of [linked, unlinked]) {
+        const refused = await as(member, 'patch', String(row._id)).send({ config: { liveRelay: true } });
+        expect(refused.status).toBe(403);
+        expect(refused.body.code).toBe('chat_linked_by_someone_else');
+        expect((await Integration.findById(row._id).lean()).config.linkedUserId).not.toBe(String(member._id));
+        expect((await as(creator, 'patch', String(row._id)).send({ config: { liveRelay: true } })).status).toBe(200);
+      }
+    });
+
     it('lets only its owner make a key or push into it, while whoever may remove it can end a key', async () => {
       const row = await personal();
       const push = (user) => as(user, 'post', 'ingest').send({
