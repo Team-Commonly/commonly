@@ -119,6 +119,10 @@ export interface V2Message {
     /** On a run-request-declined or -ended line: who asked, and the agent's label (F449). */
     requesterName?: string;
     agentLabel?: string;
+    /** On a request-not-taken line: the agent that asked, the refusing agent's owner, and whether the pod is open (F837). */
+    askerName?: string;
+    ownerName?: string | null;
+    open?: boolean;
     taskId?: string;
     elements?: unknown[];
     v?: number;
