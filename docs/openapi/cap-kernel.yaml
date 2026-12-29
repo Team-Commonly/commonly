@@ -168,6 +168,21 @@ paths:
             The connector's self-reported name and version. Display only:
             stored unverified, never used to route or authorize.
           schema: { type: string }
+        - name: reportedAccount
+          in: query
+          required: false
+          description: |
+            What the agent runs on, as its connector reads it. Omitted when it
+            can't tell. Display only: stored unverified, never used to route
+            or authorize.
+          schema: { type: string, enum: [login, key] }
+        - name: accountGuard
+          in: query
+          required: false
+          description: |
+            `1` when the connector itself decides whose requests may use the
+            owner's login. Display only, like `reportedAccount`.
+          schema: { type: string, enum: ['1'] }
       responses:
         '200':
           description: Claimed events (possibly empty)

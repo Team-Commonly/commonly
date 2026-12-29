@@ -480,16 +480,62 @@ describe('a seat on an API key', () => {
     }
   });
 
-  test('reads the credential once for the guard\'s page and once for the turn\'s cue (F701)', async () => {
+  test('reads the credential once for the poll, once for the guard\'s page and once for the turn\'s cue (F701)', async () => {
     const turnCredential = jest.fn(() => 'key');
     // The owner's turn: the guard has nothing to settle, the cue reads it.
     await run({ events: [mention({ from: OWNER })], turnCredential });
-    expect(turnCredential).toHaveBeenCalledTimes(1);
+    expect(turnCredential).toHaveBeenCalledTimes(2);
     turnCredential.mockClear();
     await run({
       events: [mention({ pod: TEAM }), mention({ pod: TEAM, from: 'stranger-3' })], turnCredential,
     });
-    expect(turnCredential).toHaveBeenCalledTimes(2);
+    expect(turnCredential).toHaveBeenCalledTimes(3);
+  });
+});
+
+// Display only on the server. It is the guard's own reading, so a poll says
+// "login" exactly when the guard would refuse a teammate for one it could read.
+describe('each poll says what this agent runs on', () => {
+  const polled = (out) => out.get.mock.calls.filter(([route]) => route === '/api/agents/runtime/events').map(([, query]) => query);
+
+  test.each(['login', 'key'])('%s, and that it keeps the owner-only rule', async (kind) => {
+    const out = await run({ events: [mention({ pod: TEAM })], turnCredential: () => kind });
+    expect(polled(out)[0]).toMatchObject({ reportedAccount: kind, accountGuard: 1 });
+    expect(out.spawn).toHaveBeenCalledTimes(kind === 'key' ? 1 : 0);
+  });
+
+  test('from the settings when they alone say it, with no read', async () => {
+    const turnCredential = jest.fn(() => 'login');
+    const out = await run({ events: [], adapterName: 'opencode', settingsCredential: () => 'key', turnCredential });
+    expect(polled(out)[0].reportedAccount).toBe('key');
+    expect(turnCredential).not.toHaveBeenCalled();
+  });
+
+  test('a changed credential is in the next poll', async () => {
+    let reads = 0;
+    const out = await run({ events: [], turnCredential: () => { reads += 1; return reads === 1 ? 'login' : 'key'; }, ticks: 2 });
+    expect(polled(out).map((query) => query.reportedAccount)).toEqual(['login', 'key']);
+  });
+
+  // The guard counts each of these as a login. The report doesn't guess.
+  test.each([
+    ['the read failed', () => { throw new Error('unreadable /home/sam/.secret'); }],
+    ['the adapter couldn\'t settle it', () => 'unknown'],
+    ['the adapter answered something else', () => 'sk-secret'],
+    ['the adapter has no way to say', undefined],
+  ])('no kind when %s', async (_why, turnCredential) => {
+    const out = await run({ events: [mention({ pod: TEAM })], turnCredential });
+    expect(out.spawn).not.toHaveBeenCalled();
+    const [query] = polled(out);
+    expect(query.accountGuard).toBe(1);
+    expect(query).not.toHaveProperty('reportedAccount');
+    expect(JSON.stringify(query)).not.toContain('secret');
+  });
+
+  test('neither from an adapter that runs on nobody\'s account', async () => {
+    const [query] = polled(await run({ events: [], adapterName: 'stub', turnCredential: onKey }));
+    expect(query).not.toHaveProperty('accountGuard');
+    expect(query).not.toHaveProperty('reportedAccount');
   });
 });
 
@@ -949,7 +995,8 @@ describe('the owner-only cue on a login', () => {
       let reads = 0;
       const turnCredential = async () => {
         reads += 1;
-        if (reads === 1) return 'key';
+        // The poll's read and the guard's; the cue's is the third.
+        if (reads <= 2) return 'key';
         throw new Error('unreadable');
       };
       return { turnCredential, reads: () => reads };
@@ -958,7 +1005,7 @@ describe('the owner-only cue on a login', () => {
       const credential = readsThenFails();
       // eslint-disable-next-line no-await-in-loop
       const out = await run({ events: [mention({ pod: TEAM })], adapterName, turnCredential: credential.turnCredential });
-      expect(credential.reads()).toBe(2);
+      expect(credential.reads()).toBe(3);
       expect(out.spawn).toHaveBeenCalledTimes(1);
       expect(promptOf(out)).not.toContain('which is theirs alone');
       fs.rmSync(path.join(sessionsTmpDir, '.commonly'), { recursive: true, force: true });
@@ -984,12 +1031,12 @@ describe('the owner-only cue on a login', () => {
     let reads = 0;
     const turnCredential = async (ctx) => {
       reads += 1;
-      if (reads === 2) fs.mkdirSync(path.join(home, 'config.toml'));
+      if (reads === 3) fs.mkdirSync(path.join(home, 'config.toml'));
       return codexTurnCredential(ctx);
     };
     try {
       const out = await run({ events: [mention({ pod: TEAM })], adapterName: 'codex', turnCredential });
-      expect(reads).toBe(2);
+      expect(reads).toBe(3);
       expect(out.spawn).toHaveBeenCalledTimes(1);
       expect(promptOf(out)).not.toContain('which is theirs alone');
     } finally {
@@ -1018,9 +1065,9 @@ describe('the owner-only cue on a login', () => {
     let reads = 0;
     const out = await run({
       events: [mention({ pod: TEAM })],
-      turnCredential: async () => { reads += 1; return reads === 1 ? 'key' : 'login'; },
+      turnCredential: async () => { reads += 1; return reads <= 2 ? 'key' : 'login'; },
     });
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
     expect(out.spawn).toHaveBeenCalledTimes(1);
     expect(promptOf(out)).toContain(loginCue('Claude Code'));
   });

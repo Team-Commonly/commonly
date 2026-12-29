@@ -20,7 +20,10 @@
  * and one stderr line: this is a person's session, not a seat's whole inbox.
  * This mode is the only consumer of its identity, so a claimed row is spent on
  * no other listener. These acks carry a `channel mode:` reason, which the
- * kernel doesn't count as reading the digest (digestConsumedBy). The docs
+ * kernel doesn't count as reading the digest (digestConsumedBy). One refusal is
+ * told instead: a request from someone who isn't the owner is acked
+ * `account-not-owner`, as `commonly agent run` acks it, and the server says so
+ * in the pod (refusedForOwnerOnly). The docs
  * call an ungated channel a prompt-injection vector, so with no allowlist and
  * no owner to default to, nothing is claimed or pushed at all.
  *
@@ -216,6 +219,35 @@ export const decide = (event, { allowed, explicit }, { questions = false } = {})
   return { push: true };
 };
 
+/** The ack reason the server tells people about. An older server just stores it. */
+const ACCOUNT_NOT_OWNER = 'account-not-owner';
+const ASK_TYPES = new Set(['chat.mention', 'thread.mention', 'dm.message']);
+
+/**
+ * Whether an event that wasn't pushed is a request from someone who isn't the
+ * owner, at a session that listens only to its owner. What counts as asking
+ * mirrors the kernel's `asksThisAgent` (backend/services/mentionCoalesce.ts),
+ * without importing backend code.
+ *
+ * The server's line says the agent takes requests only from its owner. A list
+ * set by hand can let others in, so there it is said only when the server's own
+ * stamp names the one person on the list as the owner.
+ */
+const refusedForOwnerOnly = (event, { allowed, explicit }) => {
+  if (!ASK_TYPES.has(String(event?.type ?? '')) || event.deliveryMode === 'digest') return false;
+  const payload = event.payload || {};
+  if (payload.triggerAuthor || payload.welcomeWake || payload.assignedTaskWake || payload.boardWake
+    || payload.leaseWarningTaskId) return false;
+  if (explicit.size > 0 && !(explicit.size === 1 && explicit.has(String(payload.accountUse?.ownerUserId ?? '')))) return false;
+  const askedSomeoneElse = payload.implicitReply && Array.isArray(payload.mentions) && payload.mentions.length > 0;
+  const joined = Array.isArray(payload.coalesced) ? payload.coalesced : [];
+  const asks = [
+    ...(payload.adjacentReply || askedSomeoneElse ? [] : [payload]),
+    ...joined.filter((entry) => entry && !entry.notAnAsk),
+  ];
+  return asks.some((ask) => ask.userId && !allowed.has(String(ask.userId)));
+};
+
 const stderrLine = (line) => { process.stderr.write(`${line}\n`); };
 
 /**
@@ -223,7 +255,7 @@ const stderrLine = (line) => { process.stderr.write(`${line}\n`); };
  * has ended, for any reason. `notify(params)` sends one channel notification,
  * where `params` is `formatEvent(event)` (channelEventFor unless a caller, the
  * Codex bridge, delivers somewhere else). `label` names the mode in its stderr
- * lines and `ackPrefix` starts every no-push ack reason.
+ * lines and `ackPrefix` starts every no-push ack reason but `account-not-owner`.
  */
 export const startChannel = ({
   config,
@@ -335,7 +367,10 @@ export const startChannel = ({
     }
     if (!verdict.push) {
       say(`acked ${event.type} ${event._id} without a push (${verdict.reason})`);
-      await ack(event, { outcome: 'no_action', reason: `${ackPrefix}: ${verdict.reason}` });
+      await ack(event, {
+        outcome: 'no_action',
+        reason: refusedForOwnerOnly(event, gate) ? ACCOUNT_NOT_OWNER : `${ackPrefix}: ${verdict.reason}`,
+      });
       return;
     }
     try {
