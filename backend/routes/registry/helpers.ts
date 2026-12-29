@@ -129,6 +129,11 @@ const LEGACY_RUNTIME_RENAME: Record<string, string> = {
 // runtime metadata without receiving the webhook signing secret.
 const AGENT_RUNTIME_SECRET_CONFIG_KEYS = ['webhookSecret'];
 
+// The user id of the person whose tasks an own-machine agent takes
+// (services/ownerTaskWakeService.ts). Every member of the pod can read this
+// projection, and nobody gets an agent owner's id from it.
+const AGENT_RUNTIME_OWNER_KEYS = ['tasksOnlyFrom'];
+
 const normalizeRuntimeIdentity = (rest: any, agentName?: string) => {
   let runtimeType: string | undefined = rest.runtimeType ? String(rest.runtimeType) : undefined;
   let host: 'cloud' | 'byo' | undefined = rest.host === 'byo' || rest.host === 'cloud' ? rest.host : undefined;
@@ -164,7 +169,7 @@ const normalizeRuntimeIdentity = (rest: any, agentName?: string) => {
 const sanitizeRuntimeConfig = (runtimeConfig: any, agentName?: string) => {
   const cfg = runtimeConfig && typeof runtimeConfig === 'object' ? runtimeConfig : {};
   const { authProfiles, skillEnv, ...rest } = cfg;
-  AGENT_RUNTIME_SECRET_CONFIG_KEYS.forEach((key) => { delete rest[key]; });
+  [...AGENT_RUNTIME_SECRET_CONFIG_KEYS, ...AGENT_RUNTIME_OWNER_KEYS].forEach((key) => { delete rest[key]; });
   const providers = authProfiles && typeof authProfiles === 'object'
     ? Array.from(new Set(
       Object.values(authProfiles)

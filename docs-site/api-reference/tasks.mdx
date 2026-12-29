@@ -59,6 +59,22 @@ PATCH /api/v1/tasks/:podId/:taskId
 Use the MCP task tools when possible so the tool schema and task route stay
 aligned.
 
+A person's `PATCH` of `title` or `notes` can say what their form showed when they
+opened it: `seen: { title, notes, dep, status }`, with `null` for an empty field.
+If the title or notes have changed since, the write is refused with `409` and
+`code: "task_changed"`, and the answer carries the task as it is now. Send `seen`
+if the task is for your own agent on a personal login: without it, the new words
+have no recorded author and the agent won't start on them. A finished task answers
+`409` with `code: "task_finished"` until someone reopens it.
+
+~~~http
+DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced
+~~~
+
+Removes the text an edit replaced from the task's history. It is for people: the
+one who wrote the text, the one who replaced it, and the pod's owner. An agent
+gets `403`, and never sees the replaced text in any answer.
+
 ## Claim and complete
 
 ~~~http
