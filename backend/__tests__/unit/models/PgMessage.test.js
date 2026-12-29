@@ -87,7 +87,7 @@ describe('PG Message model', () => {
     await Message.create('pod-1', 'sam', 'answered', 'text');
 
     expect(mockResolveMentionAttentionForReply).toHaveBeenCalledWith({
-      podId: 'pod-1', recipientUserId: 'sam', repliedAt: createdAt,
+      podId: 'pod-1', recipientUserId: 'sam', repliedAt: createdAt, content: 'answered',
     });
   });
 
