@@ -1,7 +1,8 @@
 name: Benchmark tasks
 
-# Proves the tasks that never count. Calls no model, holds no key. What a proof
-# is, is in bench/lib/verify.mjs. bench-counted.yml does the same for the others.
+# Proves the tasks that never count. Calls no model, holds no key. The findings
+# name hidden tests, so they leave sealed. What a proof is, is in
+# bench/lib/verify.mjs. bench-counted.yml does the same for the others.
 #   pilot     each of the tasks
 #   clashes   the rule for Go tests that have the same name as a hidden one
 
@@ -53,10 +54,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verify-${{ matrix.sheet }}
-          path: |
-            ${{ runner.temp }}/verify/verify.json
-            ${{ runner.temp }}/verify/grade-*/log.txt
-            ${{ runner.temp }}/verify/grade-*.json
+          path: ${{ runner.temp }}/verify/*.sealed
           if-no-files-found: ignore
 
   clashes:
@@ -74,5 +72,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clashes
-          path: ${{ runner.temp }}/clashes/grade-*/log.txt
+          path: ${{ runner.temp }}/clashes/*.sealed
           if-no-files-found: ignore

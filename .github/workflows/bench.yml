@@ -94,11 +94,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.how }} ${{ matrix.run }}
-          path: |
-            ${{ runner.temp }}/run/record.json
-            ${{ runner.temp }}/run/change.patch
-            ${{ runner.temp }}/run/commonly-backend.log
-            ${{ runner.temp }}/run/*.jsonl
-            ${{ runner.temp }}/run/owner-*/*
+          path: ${{ runner.temp }}/run/*.sealed
           retention-days: 7
           if-no-files-found: ignore

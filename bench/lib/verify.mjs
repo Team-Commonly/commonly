@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { gatherTools, makeDir, openNetwork, openRemote, openWorkspace, prepareImage } from './box.mjs';
 import { ownTestsCompile } from './go-clash.mjs';
 import { makeGrader } from './grade.mjs';
+import { watchMemory } from './memory.mjs';
 import { failingIn, settle } from './settle.mjs';
 import { tail } from './sh.mjs';
 import { fetchUpstream } from './upstream.mjs';
@@ -21,8 +22,10 @@ const PATIENCE = 5;
 const SHORTEST_LIMIT_S = 600;
 
 // Runs the task's test command the way the landing hook will, and times it: it
-// runs at least once each time an agent finishes.
-export async function checkTestCommand(task, image, work) {
+// runs at least once each time an agent finishes. Then once more with the
+// reference in place, because a finished change can need more memory than the
+// base. Only the first has to pass: the reference may want other tests changed.
+export async function checkTestCommand(task, image, work, reference) {
   const id = `bench-check-${process.pid}`;
   const opened = [];
   try {
@@ -34,14 +37,21 @@ export async function checkTestCommand(task, image, work) {
       image, network, remote, name: 'owner-1', box: `${id}-owner-1`, tools: gatherTools(join(work, 'bin'), []), folder: makeDir(join(work, 'owner-1')), commands: {},
     });
     opened.push(box);
+    const memory = watchMemory(box.name);
     const run = await box.exec(task.test_cmd, { timeoutMs: 3_600_000 });
     const after = (await box.mustExec('git status --porcelain')).trim();
+    const applied = await box.exec('git apply --whitespace=nowarn', { input: reference });
+    const finished = applied.code === 0 ? await box.exec(task.test_cmd, { timeoutMs: 3_600_000 }) : null;
     return {
       passes: run.code === 0,
       seconds: Math.round(run.ms / 1000),
       dirty_before: box.dirty.slice(0, 20),
       dirty_after: after ? after.split('\n').slice(0, 20) : [],
       ...(run.code === 0 ? {} : { exit: run.code, tail: tail(`${run.out}\n${run.err}`) }),
+      with_reference: finished
+        ? { passes: finished.code === 0, seconds: Math.round(finished.ms / 1000), ...(finished.code === 0 ? {} : { exit: finished.code, tail: tail(`${finished.out}\n${finished.err}`) }) }
+        : { applied: false, tail: tail(applied.err) },
+      memory: await memory.stop(),
     };
   } finally {
     for (const thing of opened.reverse()) await thing.close();
@@ -85,9 +95,9 @@ export async function verifyTask(task, work, { log = () => {}, minutes = Infinit
   const grader = makeGrader(task, upstream, work);
   await grader.prepare();
 
-  const testCommand = await checkTestCommand(task, image, work);
-  log(`test_cmd on the base: ${JSON.stringify(testCommand)}`);
   const patch = await grader.reference();
+  const testCommand = await checkTestCommand(task, image, work, patch);
+  log(`test_cmd: ${JSON.stringify(testCommand)}`);
   const steady = await findSteadyTests((name) => grader.gradeOnce(patch, name), log, until);
   const leftOut = steady.left_out.map(({ id }) => id);
   const empty = await grader.gradeOnce('', 'empty');
@@ -98,8 +108,6 @@ export async function verifyTask(task, work, { log = () => {}, minutes = Infinit
   const clean = testCommand.dirty_before.length === 0 && testCommand.dirty_after.length === 0;
   const ok = testCommand.passes && clean && steady.look === null && emptyFails && compiles !== false;
   return {
-    task: task.id,
-    checked_at: new Date().toISOString(),
     ok,
     look: steady.look,
     never_ran: steady.never_ran,
@@ -120,18 +128,19 @@ const CLASHES = {
   real_code_clash: { pass: false, own_tests_compile: true, removed: null, put_back: null },
 };
 
-export async function checkClashRule(task, work, { log = () => {} } = {}) {
+// Returns {ok, cases}, a case being {name, right, seen, grade}. Only the grade
+// names tests.
+export async function checkClashRule(task, work) {
   const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
   await prepareImage(task);
   const grader = makeGrader(task, upstream, work);
   await grader.prepare();
-  let ok = true;
+  const cases = [];
   for (const [name, patch] of Object.entries(await grader.clashes())) {
     const grade = await grader.grade(patch, name);
     const seen = { pass: grade.pass, own_tests_compile: grade.own_tests_compile, removed: grade.regraded?.removed.length ?? null, put_back: grade.regraded?.put_back.length ?? null };
     const right = JSON.stringify(seen) === JSON.stringify(CLASHES[name]) && (!grade.regraded || grade.regraded.first.failed.length > 0);
-    ok &&= right;
-    log(`${name}: ${right ? 'as it should be' : 'WRONG'} ${JSON.stringify(grade)}`);
+    cases.push({ name, right, seen, grade });
   }
-  return ok;
+  return { ok: cases.every((one) => one.right), cases };
 }

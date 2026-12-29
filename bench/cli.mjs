@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // node bench/cli.mjs <command> <arguments>. Without a model:
 //   sheet    <task.json>                                print the task's verify sheet
-//   verify   <sheet.json> <folder>                      prove the task; needs Docker
+//   verify   <sheet.json> <folder>                      prove the task, sealed; needs Docker
 //   clashes  <sheet.json> <folder>                      try the rule for Go tests with the same name; needs Docker
 //   scripted <sheet.json> <arm> <setting> <n> <folder>  one run with agents that type in the reference
 //   rehearse <sheet.json> <arm> <setting> <n> <folder>  the same with the real tools, and a stand-in for the models
@@ -20,13 +20,13 @@
 //   stuck    <private key> <folder>                     pilot runs that took all their time, and what each was waiting for
 //   results  <private key> <packed tasks> <folder> <out.csv>  one line per run, for the analysis
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { liveAgents } from './agents/live.mjs';
 import { scriptedAgents } from './agents/scripted.mjs';
 import { openStandIn, withHalves } from './agents/stand-in.mjs';
-import { openSealed, proveCounted, readGradings, readResults, readStuck, runLive, takeSecret } from './lib/batch.mjs';
+import { openSealed, proveCounted, proveTask, readGradings, readResults, readStuck, runLive, sealedJob, takeSecret } from './lib/batch.mjs';
 import { makeDir } from './lib/box.mjs';
 import { packTasks, unpackTasks } from './lib/bundle.mjs';
 import { packKit, unpackKit } from './lib/kit.mjs';
@@ -35,10 +35,8 @@ import { pickRuns } from './lib/plan.mjs';
 import { toCsv } from './lib/rows.mjs';
 import { makeKeys } from './lib/seal.mjs';
 import { loadSheet, loadTask, verifySheet } from './lib/task.mjs';
-import { checkClashRule, verifyTask } from './lib/verify.mjs';
+import { checkClashRule } from './lib/verify.mjs';
 
-const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_STEP_SUMMARY } = process.env;
-const RUN_URL = GITHUB_RUN_ID ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` : null;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const REPO = 'Team-Commonly/commonly';
 
@@ -47,18 +45,23 @@ const log = (line) => process.stdout.write(`${line}\n`);
 // A sheet doesn't say who owns what, and agents without a model don't read it.
 const NO_OWNERS = { added_sentences: [], requests: { owner_1: 'You own the new files.', owner_2: 'You own the changes to existing files.' } };
 
-// One run without a model.
+// One run without a model. Its files hold the reference solution, so they leave
+// sealed as well.
 async function withoutModel([file, arm, setting, n, folder], makeAgents) {
   const task = { ...loadSheet(file), ...NO_OWNERS };
-  // Nobody is thinking here, so the owner's five minutes would only be a wait.
-  const record = await oneRun({ task, run: { arm, setting, n: Number(n) }, work: resolve(folder), makeAgents, limitMin: 60, askAfterMs: 2000, log });
-  log(`RECORD ${JSON.stringify(record)}`);
-  if (record.result?.pass !== true) process.exitCode = 1;
+  const { ok, record, error } = await sealedJob(makeDir(resolve(folder)), `${arm}-${setting}`, 'rehearsal.json', async (work, note) => {
+    // Nobody is thinking here, so the owner's five minutes would only be a wait.
+    const run = await oneRun({ task, run: { arm, setting, n: Number(n) }, work, makeAgents, limitMin: 60, askAfterMs: 2000, log: note });
+    return { ok: run.result?.pass === true, record: run };
+  });
+  const how = error || record.error ? 'broke in the runner' : record.lost ?? (ok ? 'passed' : `failed${record.result.why ? `, ${record.result.why}` : ''}`);
+  log(`${arm}, ${setting}: ${how}${record?.minutes === undefined ? '' : `, ${record.minutes} minutes, ${record.restarts} restarts`}`);
+  if (!ok) process.exitCode = 1;
   return record;
 }
 
 async function openRehearsal(folder) {
-  const { services, close } = await openStandIn({ logFile: join(makeDir(resolve(folder)), 'stand-in.jsonl') });
+  const { services, close } = await openStandIn({ logFile: join(makeDir(join(resolve(folder), 'work')), 'stand-in.jsonl') });
   const agents = async (reference) => withHalves(liveAgents({
     keys: { anthropic: 'none', openai: 'none' }, services, capUsd: 5,
     label: 'NO MODEL. The real tools ran, and a stand-in with fixed replies answered them. This shows that the runner works. It says nothing about success, time or cost.',
@@ -73,17 +76,14 @@ const commands = {
 
   async verify(file, folder) {
     const sheet = loadSheet(file);
-    const work = makeDir(resolve(folder));
-    const result = await verifyTask(sheet, work, { log });
-    const report = { ...result, task_sha256: sheet.task_sha256, run_url: RUN_URL };
-    writeFileSync(join(work, 'verify.json'), JSON.stringify(report, null, 2));
-    log(`VERIFY ${JSON.stringify(report)}`);
-    if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `### ${sheet.id}: ${result.ok ? 'verified' : 'NOT verified'}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`);
-    if (!result.ok) process.exitCode = 1;
+    if (!await proveTask(sheet, sheet.id, makeDir(resolve(folder)), { log })) process.exitCode = 1;
   },
 
   async clashes(file, folder) {
-    if (!await checkClashRule(loadSheet(file), makeDir(resolve(folder)), { log })) process.exitCode = 1;
+    const { ok, cases = [], error } = await sealedJob(makeDir(resolve(folder)), 'clashes', 'clashes.json', (work) => checkClashRule(loadSheet(file), work));
+    for (const { name, right, seen } of cases) log(`${name}: ${right ? 'as it should be' : 'WRONG'} ${JSON.stringify(seen)}`);
+    if (error) log('it broke before the end');
+    if (!ok) process.exitCode = 1;
   },
 
   async scripted(...args) {
@@ -95,8 +95,11 @@ const commands = {
     try {
       const record = await withoutModel([file, arm, setting, n, folder], standIn.agents);
       // The real tools ran, so their transcripts must be there and readable.
-      const unread = record.at_the_end?.agents.filter((agent) => !agent.last_tool_call?.returned_at || !agent.last_model_call).map((agent) => agent.name);
-      if (unread?.length !== 0) throw new Error(`no tool call or model call was found for ${unread ?? 'any agent'}`);
+      const unread = record?.at_the_end?.agents.filter((agent) => !agent.last_tool_call?.returned_at || !agent.last_model_call).map((agent) => agent.name);
+      if (unread?.length !== 0) {
+        log(`no tool call or model call was found for ${unread ?? 'any agent'}`);
+        process.exitCode = 1;
+      }
     } finally {
       standIn.close();
     }
@@ -179,10 +182,10 @@ if (!command || args.length !== wanted) {
   process.exit(2);
 }
 
-// These hold the packed tasks, and their log is public. An error can name a
-// task, a hidden test or an arm, or quote the secret itself, so only what kind
-// of error it was gets out.
-if (['plan', 'live', 'prove'].includes(name)) {
+// The log of a CI job is public. An error of one of these can name a task, a
+// hidden test or an arm, or quote the packed tasks, so only what kind of error
+// it was gets out.
+if (['plan', 'live', 'prove', 'verify', 'clashes', 'scripted', 'rehearse'].includes(name)) {
   const quiet = (error) => { log(`${name} stopped: ${error.constructor.name}`); process.exit(1); };
   process.on('uncaughtException', quiet);
   process.on('unhandledRejection', quiet);

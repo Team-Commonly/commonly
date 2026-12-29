@@ -19,7 +19,7 @@ import { verifyTask } from './verify.mjs';
 
 const PUBLIC_KEY = new URL('./seal-public-key.txt', import.meta.url);
 const SEALED = '.sealed';
-const DECIDING = ['record.json', 'verify.json', 'runner.jsonl', 'model-calls.jsonl'];
+const DECIDING = ['record.json', 'verify.json', 'clashes.json', 'rehearsal.json', 'runner.jsonl', 'model-calls.jsonl'];
 // GitHub ends a job after six hours, and ours after 350 minutes. What has been
 // found by then would be gone, so a proof stops before that.
 const PROOF_MIN = 310;
@@ -64,6 +64,9 @@ export function sealFolder(folder, name, publicKey = readFileSync(PUBLIC_KEY, 'u
   }
 }
 
+// The files that hold a result, without those that hold the rest of its files.
+const sealedResults = (folder) => readdirSync(folder, { recursive: true }).filter((name) => name.endsWith(SEALED) && !name.endsWith(`.rest${SEALED}`));
+
 export function openSealed(privateKey, file, folder) {
   const packed = join(mkdtempSync(join(tmpdir(), 'bench-open-')), 'work.tgz');
   writeFileSync(packed, unseal(privateKey, readFileSync(file)), { mode: 0o600 });
@@ -98,42 +101,51 @@ export async function runLive(id, folder, { log, standIn = null }) {
   return !record.error;
 }
 
-// Proves a counted task without saying which one it is. The spares come after
+// Does a job that finds out things about hidden tests, or that ends with a
+// solution. Upstream asks that neither lies around in the open, so what the job
+// finds leaves sealed. An error is a finding too, because its text can quote a
+// test. job(work, note) returns an object with ok in it.
+export async function sealedJob(folder, name, file, job) {
+  const work = makeDir(join(folder, 'work'));
+  const notes = [];
+  let found;
+  try {
+    found = await job(work, (line) => notes.push(line));
+  } catch (error) {
+    found = { ok: false, error: error.stack };
+  }
+  writeFileSync(join(work, file), JSON.stringify({ ...found, checked_at: new Date().toISOString(), notes }, null, 2));
+  return { ...found, sealed_whole: sealFolder(folder, name) };
+}
+
+// Proves one task. label is what the public log may call it.
+export async function proveTask(task, label, folder, { log }) {
+  const found = await sealedJob(folder, `task-${label}`, 'verify.json', async (work, note) => ({ task: task.id, left_out: [], ...await verifyTask(task, work, { log: note, minutes: PROOF_MIN }) }));
+  // More would tell which task it is: how many tests it has, or how long they take.
+  log(`task ${label}: ${found.ok ? 'proved' : 'NOT proved'}, ${found.left_out?.length ?? 0} tests left out${found.sealed_whole ? '' : ', and some of its files could not be sealed'}`);
+  return found.ok;
+}
+
+// A counted task has a number in public, never a name. The spares come after
 // the last counted task.
-export async function proveCounted(number, folder, { log }) {
+export function proveCounted(number, folder, { log }) {
   const { counted, spare, tasks } = unpackTasks(takeSecret('BENCH_TASKS'));
   const task = tasks[[...counted, ...spare][number - 1]];
   if (!task) throw new Error(`there is no counted task ${number}`);
-  const work = makeDir(join(folder, 'work'));
-  const notes = [];
-  let result;
-  try {
-    result = await verifyTask(task, work, { log: (line) => notes.push(line), minutes: PROOF_MIN });
-  } catch (error) {
-    result = { task: task.id, checked_at: new Date().toISOString(), ok: false, error: error.stack, left_out: [] };
-  }
-  writeFileSync(join(work, 'verify.json'), JSON.stringify({ ...result, notes }, null, 2));
-  const whole = sealFolder(folder, `task-${number}`);
-  // More would tell which task it is: how many tests it has, or how long they take.
-  log(`task ${number}: ${result.ok ? 'proved' : 'NOT proved'}, ${result.left_out.length} tests left out${whole ? '' : ', and some of its files could not be sealed'}`);
-  return result.ok;
+  return proveTask(task, number, folder, { log });
 }
 
 // What the checks of all tasks found, the last check of each task.
 export function readGradings(folder, privateKey) {
-  const names = readdirSync(folder, { recursive: true });
-  const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
-  const sealed = names.filter((name) => /(^|\/)task-\d+\.sealed$/.test(name)).map((name) => {
+  const checks = sealedResults(folder).filter((name) => basename(name).startsWith('task-')).map((name) => {
     const opened = mkdtempSync(join(tmpdir(), 'bench-task-'));
     openSealed(privateKey, join(folder, name), opened);
-    return read(join(opened, 'verify.json'));
-  });
-  const open = names.filter((name) => name.endsWith('verify.json')).map((name) => read(join(folder, name)));
-  const checks = [...sealed, ...open].sort((a, b) => (a.checked_at < b.checked_at ? -1 : 1));
+    return JSON.parse(readFileSync(join(opened, 'verify.json'), 'utf8'));
+  }).sort((a, b) => (a.checked_at < b.checked_at ? -1 : 1));
   return [...new Map(checks.map((check) => [check.task, check])).values()];
 }
 
-const readRecords = (folder, privateKey, wanted = () => true) => readdirSync(folder, { recursive: true }).filter((name) => name.endsWith(SEALED) && !name.endsWith(`.rest${SEALED}`) && wanted(basename(name))).map((name) => {
+const readRecords = (folder, privateKey, wanted = () => true) => sealedResults(folder).filter((name) => wanted(basename(name))).map((name) => {
   const opened = mkdtempSync(join(tmpdir(), 'bench-run-'));
   openSealed(privateKey, join(folder, name), opened);
   return JSON.parse(readFileSync(join(opened, 'record.json'), 'utf8'));

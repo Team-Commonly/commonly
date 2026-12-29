@@ -39,7 +39,7 @@ export async function openNetwork(name) {
 export const openDisk = (name) => ({ name, close: () => sh('docker', ['volume', 'rm', '-f', name]) });
 
 // processesOf names a box whose processes this one shares.
-export async function openBox({ name, image, network, mounts = [], env = {}, processesOf = null, cpus = 2, memoryMb = 6144 }) {
+export async function openBox({ name, image, network, mounts = [], env = {}, processesOf = null, cpus = 2, memoryMb = 5120 }) {
   const flags = [
     ...(processesOf ? ['--pid', `container:${processesOf}`] : []),
     ...mounts.flatMap((m) => ['-v', m]),

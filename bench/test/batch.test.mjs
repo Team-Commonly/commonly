@@ -58,20 +58,20 @@ test('sealed runs and machines that went away become rows, and other failed jobs
   assert.deepEqual(rows.map((row) => [row.run, row.lost, row.minutes, row.cap_usd]), [['1-001', 'host_crash', '', 25], ['1-002', '', 180, 25]]);
 });
 
-test('the last check of a task counts, whether it was sealed or not', () => {
+test('the last check of a task counts', () => {
   const { publicKey, privateKey } = makeKeys();
   const results = temp();
-  const check = (name, at, ok, sealed) => {
+  const check = (task, label, at, ok) => {
     const folder = temp();
     mkdirSync(join(folder, 'work'));
-    writeFileSync(join(folder, 'work', 'verify.json'), JSON.stringify({ task: name, checked_at: at, ok }));
-    if (sealed) sealFolder(folder, 'task-7', publicKey);
+    writeFileSync(join(folder, 'work', 'verify.json'), JSON.stringify({ task, checked_at: at, ok }));
+    sealFolder(folder, label, publicKey);
     mkdirSync(join(results, at));
-    writeFileSync(join(results, at, sealed ? 'task-7.sealed' : 'verify.json'), readFileSync(join(folder, sealed ? 'task-7.sealed' : join('work', 'verify.json'))));
+    writeFileSync(join(results, at, `${label}.sealed`), readFileSync(join(folder, `${label}.sealed`)));
   };
-  check('one', '2026-12-29T02', false, true);
-  check('one', '2026-12-29T01', true, true);
-  check('warm-up', '2026-12-28T09', true, false);
+  check('one', 'task-7', '2026-12-29T02', false);
+  check('one', 'task-7', '2026-12-29T01', true);
+  check('warm-up', 'task-warm-up', '2026-12-28T09', true);
   assert.deepEqual(readGradings(results, privateKey).map((found) => [found.task, found.ok]), [['warm-up', true], ['one', false]]);
 });
 
