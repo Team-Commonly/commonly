@@ -44,7 +44,7 @@ const codeOnly = (value: unknown): string | null => {
 const HEARTBEAT_TRIGGERS = new Set(['scheduled-interval', 'startup', 'schedule', 'unread-digest', 'admin-manual']);
 const knownTrigger = (value: unknown): string | null => {
   if (value == null || value === '') return null;
-  return HEARTBEAT_TRIGGERS.has(String(value)) ? String(value) : 'text_not_shown';
+  return typeof value === 'string' && HEARTBEAT_TRIGGERS.has(value) ? value : 'text_not_shown';
 };
 const triggerOf = (event: any): string | null => (event.type === 'heartbeat' ? knownTrigger(event.payload?.trigger) : null);
 // The agent names the message when it acks, so only an id's own shape is

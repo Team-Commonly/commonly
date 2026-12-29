@@ -242,6 +242,10 @@ describe('what the admin role opens', () => {
       {
         ...base, instanceId: 'other', type: 'heartbeat', payload: { trigger: SECRET }, status: 'delivered', delivery: { outcome: 'posted', messageId: SECRET },
       },
+      // Not text, and it can't be turned into text either.
+      {
+        ...base, instanceId: 'odd', type: 'heartbeat', payload: { trigger: { toString: SECRET } }, status: 'delivered',
+      },
     ]);
     await AgentInstallation.create({
       agentName: 'nova', instanceId: 'other', podId: room._id, version: '1.0.0', installedBy: owner._id, status: 'active',
@@ -258,6 +262,7 @@ describe('what the admin role opens', () => {
     const beat = (instanceId) => res.body.recentDeliveredHeartbeats.find((event) => event.instanceId === instanceId);
     expect(beat('default')).toMatchObject({ trigger: 'admin-manual', delivery: { messageId: '4821' } });
     expect(beat('other')).toMatchObject({ trigger: 'text_not_shown', delivery: { messageId: null } });
+    expect(beat('odd').trigger).toBe('text_not_shown');
     expect(res.body.heartbeatInstallations[0].lastHeartbeatTrigger).toBe('text_not_shown');
   });
 
