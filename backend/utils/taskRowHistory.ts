@@ -12,6 +12,8 @@
  *   - `claimAuthor`: the author on the newest update the claimant wrote, which
  *     the board shows for a claimant no longer in the pod. The claim route
  *     writes that update, but later notes can push it out of the newest two.
+ * It leaves out `ownerOnlyAgent`, which names a person: routes/tasksApi.ts writes
+ * that line for each reader.
  *
  * Two forms of one rule: LIST_ROW_HISTORY trims in Mongo for the list, so the
  * history never reaches this process; trimTaskHistory trims a row a write
@@ -61,6 +63,7 @@ export function trimTaskHistory(task: unknown): unknown {
     ? (task as { toObject: () => Row }).toObject()
     : task) as Row | null;
   if (!row || typeof row !== 'object' || Array.isArray(row)) return task;
+  const { ownerOnlyAgent: _forEachReader, ...shown } = row;
   const all = (Array.isArray(row.updates) ? row.updates : []) as Row[];
   const holders = [row.claimedByUserId ?? null, row.claimedBy ?? null];
   // `$$own.author` skips an update with no author field, and keeps a null one.
@@ -70,7 +73,7 @@ export function trimTaskHistory(task: unknown): unknown {
     .filter((update) => update.author !== undefined)
     .map((update) => update.author);
   return {
-    ...row,
+    ...shown,
     updateCount: all.length,
     claimAuthor: authors.length ? (authors[authors.length - 1] ?? null) : null,
     updates: all.slice(-LIST_RECENT_UPDATES),

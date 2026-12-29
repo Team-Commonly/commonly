@@ -468,13 +468,16 @@ const withAgentLabels = (plain: any) => ({
 // official agent names nobody: whoever made the pod installed it. A gone owner
 // is left out. `ownedByViewer` tells the reader which agents are theirs, as a
 // flag: either owner counts (the installer here, or the identity's owner), and
-// nobody gets an owner's id.
+// nobody gets an owner's id. `tasksOnlyFrom` names the person whose tasks the
+// agent starts, for one that refuses anyone else's, so the board can say it
+// before a teammate edits one.
 const agentOwnersOf = async (podId: unknown, members: any[]): Promise<Map<string, AgentOwners>> => {
   const candidates = members.filter((member: any) => member?.isBot && !member.botMetadata?.officialAgent);
   return ownersForPod(podId, candidates);
 };
 const agentOwnerNames = async (ownerOf: Map<string, AgentOwners>): Promise<Map<string, string>> => {
-  const ownerIds = [...new Set([...ownerOf.values()].map(displayOwnerId).filter((id): id is string => Boolean(id)))];
+  const ownerIds = [...new Set([...ownerOf.values()].flatMap((owners) => [displayOwnerId(owners), owners.tasksOnlyFrom?.userId])
+    .filter((id): id is string => Boolean(id)))];
   if (!ownerIds.length) return new Map();
   const owners = await User.find({ _id: { $in: ownerIds } }).select('username displayName').lean() as Array<{
     _id: unknown; username?: string; displayName?: string;
@@ -491,7 +494,14 @@ const withAgentOwners = (
     const owners = ownerOf.get(String(member?._id));
     const ownerName = owners ? names.get(displayOwnerId(owners) || '') : undefined;
     if (!owners || !ownerName) return member;
-    return { ...member, ownerName, ...(isOwner(owners, viewerId) ? { ownedByViewer: true } : {}) };
+    const only = owners.tasksOnlyFrom;
+    const onlyName = only && names.get(only.userId);
+    return {
+      ...member,
+      ownerName,
+      ...(isOwner(owners, viewerId) ? { ownedByViewer: true } : {}),
+      ...(onlyName ? { tasksOnlyFrom: { name: onlyName, isYou: only.userId === viewerId, assignee: only.assignee } } : {}),
+    };
   }),
 });
 

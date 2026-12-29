@@ -979,3 +979,142 @@ test('the drawer heads with the id and badge, titles in the body, and lists what
   expect(within(dialog).getByText('TASK-2')).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveAttribute('title', 'Close');
 });
+
+describe('editing a task', () => {
+  const nova = {
+    _id: 'nova-id', username: 'nova', isBot: true, displayLabel: 'Nova', ownerName: 'Ana',
+    tasksOnlyFrom: { name: 'Ana', isYou: false, assignee: 'nova' },
+  };
+  const novaOf = (isYou) => ({ ...nova, tasksOnlyFrom: { ...nova.tasksOnlyFrom, isYou } });
+  const refused = { name: 'Nova', ownerName: 'Ana', isYou: false };
+  const base = {
+    taskId: 'TASK-8', title: 'Fix the login page', notes: 'Use the red button.', status: 'pending', assignee: 'nova', watchers: [], updates: [],
+  };
+  const open = async (task, { members = [nova], canWrite = true } = {}) => {
+    axios.get.mockImplementation((url) => {
+      if (url.startsWith('/api/v1/tasks/')) return Promise.resolve({ data: { tasks: [task], permissions: { canWrite } } });
+      if (url.startsWith('/api/pods/')) return Promise.resolve({ data: { name: 'My Workspace', members } });
+      return Promise.resolve({ data: {} });
+    });
+    axios.patch.mockImplementation((_url, change) => Promise.resolve({ data: { task: { ...task, ...change } } }));
+    renderBoard();
+    fireEvent.click(await screen.findByTitle(task.taskId));
+    return within(screen.getByRole('dialog'));
+  };
+  const edit = async (dialog) => {
+    fireEvent.click(await dialog.findByRole('button', { name: 'Edit' }));
+    return { title: dialog.getByLabelText('Title'), notes: dialog.getByLabelText('Notes'), save: dialog.getByRole('button', { name: 'Save' }) };
+  };
+  const type = (input, value) => fireEvent.change(input, { target: { value } });
+  const sent = () => axios.patch.mock.calls.map(([url, change]) => [url, change]);
+
+  test('sends only what changed, and shows the new words', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    expect(form.save).toBeDisabled();
+    type(form.title, '  Fix the signup page ');
+    fireEvent.click(form.save);
+    expect(await dialog.findByRole('heading', { name: 'Fix the signup page' })).toBeInTheDocument();
+    expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { title: 'Fix the signup page' }]]);
+    expect(dialog.getByRole('button', { name: 'Edit' })).toHaveFocus();
+  });
+
+  test('clears the notes, but never the title', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, ' ');
+    expect(form.save).toBeDisabled();
+    type(form.title, base.title);
+    type(form.notes, '');
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()).toEqual([['/api/v1/tasks/pod-1/TASK-8', { notes: '' }]]));
+  });
+
+  test("tells a teammate before they save that the agent will wait for its owner", async () => {
+    const dialog = await open(base);
+    await edit(dialog);
+    expect(await dialog.findByText('Nova will wait for Ana after this change.')).toBeInTheDocument();
+  });
+
+  test('says who is working on it', async () => {
+    const claimed = { ...base, status: 'claimed', claimedBy: 'nova', claimedByUserId: 'nova-id' };
+    const live = await open({ ...claimed, claimExpiresAt: new Date(Date.now() + 600000).toISOString() }, { members: [novaOf(true)] });
+    await edit(live);
+    expect(await live.findByText('Nova is working on this.')).toBeInTheDocument();
+    expect(live.queryByText(/will wait/)).not.toBeInTheDocument();
+  });
+
+  test('says nobody is working on it once the claim ran out', async () => {
+    const dialog = await open({
+      ...base, status: 'claimed', claimedBy: 'nova', claimedByUserId: 'nova-id', claimExpiresAt: new Date(Date.now() - 600000).toISOString(),
+    });
+    await edit(dialog);
+    expect(dialog.queryByText(/is working on this/)).not.toBeInTheDocument();
+  });
+
+  test("the owner's save carries all the words and the agent they picked", async () => {
+    const dialog = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } }, { members: [novaOf(true)] });
+    const form = await edit(dialog);
+    expect(dialog.getByText('Nova starts only on words you wrote. Rewrite or clear what others wrote.')).toBeInTheDocument();
+    fireEvent.click(form.save);
+    await waitFor(() => expect(sent()).toEqual([
+      ['/api/v1/tasks/pod-1/TASK-8', { title: base.title, notes: base.notes, assignee: 'nova' }],
+    ]));
+  });
+
+  test("the owner sees what to do on a task their agent refused", async () => {
+    const owner = await open({ ...base, ownerOnlyAgent: { ...refused, isYou: true } });
+    expect(owner.getByText('Edit this task or ask Nova yourself to start it.')).toBeInTheDocument();
+  });
+
+  test.each([
+    ['its owner by name', { ownerOnlyAgent: refused }, 'Nova takes tasks only from its owner, Ana.'],
+    ['its owner without a name where strangers read', { ownerOnlyAgent: { ...refused, ownerName: null } }, 'Nova takes tasks only from its owner.'],
+  ])('a teammate sees %s', async (_what, extra, line) => {
+    const dialog = await open({ ...base, ...extra }, { members: [] });
+    expect(dialog.getByText(line)).toBeInTheDocument();
+  });
+
+  test('the refusal goes away once the task is no longer waiting', async () => {
+    const dialog = await open({ ...base, status: 'claimed', claimedBy: 'u1', ownerOnlyAgent: refused });
+    expect(dialog.queryByText(/takes tasks only from/)).not.toBeInTheDocument();
+  });
+
+  test.each([['a finished task', { status: 'done' }, true], ['a reader', {}, false]])('%s has no Edit', async (_what, extra, canWrite) => {
+    const dialog = await open({ ...base, ...extra }, { canWrite });
+    expect(dialog.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+  });
+
+  test('a task finished while they typed says so and keeps the words', async () => {
+    const dialog = await open(base, { members: [] });
+    const form = await edit(dialog);
+    type(form.title, 'Fix the signup page');
+    axios.patch.mockRejectedValueOnce({ response: { status: 409, data: { code: 'task_finished' } } });
+    fireEvent.click(form.save);
+    expect(await dialog.findByText('This task is finished. Reopen it to edit it.')).toBeInTheDocument();
+    expect(dialog.getByLabelText('Title')).toHaveValue('Fix the signup page');
+  });
+
+  test('Escape and a click outside keep unsaved words, and Cancel drops them', async () => {
+    const dialog = await open(base, { members: [] });
+    type((await edit(dialog)).title, 'Fix the signup page');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('dialog').parentElement);
+    expect(dialog.getByLabelText('Title')).toHaveValue('Fix the signup page');
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(dialog.getByRole('heading', { name: base.title })).toBeInTheDocument();
+    await edit(dialog);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(dialog.getByRole('button', { name: 'Edit' })).toHaveFocus();
+  });
+
+  test('the history keeps the old words', async () => {
+    const dialog = await open({
+      ...base,
+      updates: [{ text: 'Ben updated: title updated', author: 'Ben', createdAt: '2026-12-28T10:00:00Z', replaced: { title: 'Fix the footer', notes: 'Old notes.' } }],
+    });
+    fireEvent.click(dialog.getByText('Show old text'));
+    expect(dialog.getByText('Fix the footer')).toBeVisible();
+    expect(dialog.getByText('Old notes.')).toBeVisible();
+  });
+});
