@@ -331,7 +331,27 @@ describe('V2AgentBYO listening verification', () => {
 
       await act(async () => { fireEvent.click(screen.getByTestId('byo-tools-only-start')); });
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringMatching(/agent run sam-claude/));
-      expect(note()).toBeNull();
+      expect(note()).toHaveTextContent('Start command copied. Paste it into a terminal');
+      expect(screen.getByTestId('byo-tools-only-start')).toBeInTheDocument();
+    });
+
+    test('a refused clipboard takes them to the start command and claims no copy', async () => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { writeText: jest.fn().mockRejectedValue(new Error('Denied')) },
+      });
+      await issueToken();
+      copyBlock(/claude mcp add/);
+      const scrolled = jest.fn();
+      screen.getByTestId('byo-listen').scrollIntoView = scrolled;
+      await act(async () => { fireEvent.click(screen.getByTestId('byo-tools-only-start')); });
+      expect(scrolled).toHaveBeenCalled();
+      expect(note()).toHaveTextContent('You copied the tools only');
+    });
+
+    test('Add to Cursor counts as taking the tools only', async () => {
+      await issueToken();
+      fireEvent.click(screen.getByRole('link', { name: 'Add to Cursor', hidden: true }));
+      expect(note()).toHaveTextContent('You copied the tools only');
     });
 
     test('the start command copied too: no note', async () => {

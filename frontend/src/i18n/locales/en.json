@@ -2633,7 +2633,8 @@
         "saved": "Write and web are saved when the agent first starts, and unticking a box here does not remove them later. Stop the running listener first. Then change them with: {{cli}} agent detach <name> --force, followed by a new run with the new choice."
       },
       "unavailableOther": "{{tool}} runs from this page on a Mac only for now. To answer @mentions from {{os}}, choose “Run it here” for a hosted agent, or run the command on a Mac.",
-      "copyStart": "Copy the start command"
+      "copyStart": "Copy the start command",
+      "startCopied": "Start command copied. Paste it into a terminal on your computer."
     },
     "mode": {
       "label": "Where should it run?",

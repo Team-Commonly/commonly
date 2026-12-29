@@ -631,6 +631,10 @@ const V2AgentBYO: React.FC = () => {
   // Which command the person copied for THIS issue. A stranger copied the MCP
   // snippet three times and never the start command (walk 2026-10-31,
   // TASK-721): the page then offers the one they missed.
+  // The issue whose start command was copied from the tools-only note, which
+  // then says so in place: the start block is scrolled out of view above it.
+  const [startFromTools, setStartFromTools] = useState<number | null>(null);
+  const listenBlockRef = useRef<HTMLDivElement>(null);
   const [copiedKinds, setCopiedKinds] = useState({ claude: false, cursor: false, listen: false });
   // F847: a phone has no terminal, so it is told so in place of the setup
   // steps, until the person asks for the command anyway.
@@ -2245,7 +2249,7 @@ const V2AgentBYO: React.FC = () => {
     setCopiedKinds((prev) => (prev[kind] ? prev : { ...prev, [kind]: true }));
   };
 
-  const copy = async (key: string, value: string) => {
+  const copy = async (key: string, value: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
       offerHosted();
@@ -2262,8 +2266,10 @@ const V2AgentBYO: React.FC = () => {
         startSetupWatch();
       }
       else if (key === 'tok') byoStep('token-copied', 'token');
+      return true;
     } catch {
       // Clipboard may be unavailable (non-HTTPS, sandbox); user can select manually.
+      return false;
     }
   };
 
@@ -2813,10 +2819,17 @@ const V2AgentBYO: React.FC = () => {
   ) : null;
   const startLineOver = listenerAvailable && lineOver;
   // F847: beside the tools command that was copied, where the person is looking.
-  const toolsOnlyNote = issued && toolsOnlyCopied && listenerAvailable && !lineOver && listenState !== 'listening' ? (
+  const startCopiedHere = Boolean(issued) && startFromTools === issued?.issuedAt;
+  const copyStartFromTools = async () => {
+    if (!issued) return;
+    if (await copy('listen', listenCopyText)) setStartFromTools(issued.issuedAt);
+    // No clipboard: take them to the command, which they can select by hand.
+    else listenBlockRef.current?.scrollIntoView?.({ block: 'start' });
+  };
+  const toolsOnlyNote = issued && (toolsOnlyCopied || startCopiedHere) && listenerAvailable && !lineOver && listenState !== 'listening' ? (
     <p className="v2-byo__needs" role="status" data-testid="byo-tools-only">
-      {t('agentByo.listen.missedCommand', { name: issued.agentName })}{' '}
-      <button type="button" className="v2-byo__link" data-testid="byo-tools-only-start" onClick={() => { void copy('listen', listenCopyText); }}>
+      {t(startCopiedHere ? 'agentByo.listen.startCopied' : 'agentByo.listen.missedCommand', { name: issued.agentName })}{' '}
+      <button type="button" className="v2-byo__link" data-testid="byo-tools-only-start" onClick={() => { void copyStartFromTools(); }}>
         {t('agentByo.listen.copyStart')}
       </button>
     </p>
@@ -3559,7 +3572,7 @@ const V2AgentBYO: React.FC = () => {
             in 10 days went unanswered (#887), and the listener still sat below the
             editor snippets until 2026-10-14 (Growth's walk from Scout's card).
           */}
-          <div className="v2-byo__snippet v2-byo__snippet--listen" data-testid="byo-listen">
+          <div ref={listenBlockRef} className="v2-byo__snippet v2-byo__snippet--listen" data-testid="byo-listen">
             {!startLineOver && (
               <div className="v2-byo__snippet-head">
                 <span>{t(setupOs === 'windows' ? 'agentByo.listen.titleWindows' : 'agentByo.listen.title')}</span>
@@ -3609,7 +3622,7 @@ const V2AgentBYO: React.FC = () => {
                   tool: listenToolLabel,
                 })}${setupOs === 'linux' ? ` ${t('agentByo.listen.needsLinuxBwrap')}` : ''}`
                 : t(listenAdapter === 'codex' && setupOs === 'windows' ? 'agentByo.listen.unavailableCodexWindows'
-                    : listenAdapter === 'dsh' ? 'agentByo.listen.unavailableDsh' : 'agentByo.listen.unavailableOther', {
+                    : 'agentByo.listen.unavailableOther', {
                   os: t(SETUP_OS_OPTIONS.find((o) => o.os === setupOs)?.labelKey || 'agentByo.listen.osMac'),
                   tool: listenTool,
                 })}{' '}
@@ -3975,7 +3988,11 @@ const V2AgentBYO: React.FC = () => {
               <div className="v2-byo__snippet-head">
                 <span>{t('agentByo.snippets.cursor')}</span>
               </div>
-              <a className="v2-byo__cursor-link" href={cursorInstallHref}>{t('agentByo.snippets.cursorInstall')}</a>
+              <a
+                className="v2-byo__cursor-link"
+                href={cursorInstallHref}
+                onClick={() => { offerHosted(); markCopiedKind('cursor'); }}
+              >{t('agentByo.snippets.cursorInstall')}</a>
               <p className="v2-byo__hint">{t('agentByo.snippets.cursorInstallHint')}</p>
               <div className="v2-byo__command" onCopy={() => { offerHosted(); markCopiedKind('cursor'); }}>
                 <pre className="v2-byo__pre">{cursorSnippet}</pre>
@@ -4101,7 +4118,7 @@ const V2AgentBYO: React.FC = () => {
           {hostedOfferShown && (
             <section role="status" className="v2-byo__hosted-offer" aria-label={t('agentByo.hosted.offerAction')}>
               <p>{t('agentByo.hosted.offerBody')}</p>
-              <button type="button" className="v2-byo__submit v2-byo__hosted-offer-action" disabled={submitting} onClick={startHostedInstead}>
+              <button type="button" className={`${startLineOver ? 'v2-byo__secondary v2-byo__secondary--waiting' : 'v2-byo__submit'} v2-byo__hosted-offer-action`} disabled={submitting} onClick={startHostedInstead}>
                 {submitting ? t('agentByo.hosted.starting', { name: t('agentByo.preview.title') }) : t('agentByo.hosted.offerAction')}
               </button>
               {error && <p className="v2-byo__error" role="alert">{error}</p>}
