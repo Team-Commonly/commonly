@@ -35,7 +35,7 @@ const { emitSystemActionLine } = require('../services/systemActionLineService');
 // eslint-disable-next-line global-require
 const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
 // eslint-disable-next-line global-require
-const { recordTaskAttention, resolveTaskAttention } = require('../services/attentionItemService');
+const { recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim } = require('../services/attentionItemService');
 // eslint-disable-next-line global-require
 const { parseAssignee, toSingleLineTitle } = require('../utils/taskFieldNormalization');
 // eslint-disable-next-line global-require
@@ -1356,7 +1356,7 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
     }
     const { task, previous: preClaim } = result;
     // Someone resumed the work, so nobody is needed to unblock it.
-    if (preClaim?.status === 'blocked') await resolveTaskAttention(task, { kind: 'blocked' });
+    if (preClaim?.status === 'blocked') await resolveBlockedAttentionOnClaim(task);
     emitTaskUpdated(podId, task, 'updated');
     recordTaskTransition({
       podId,
@@ -1911,7 +1911,9 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       $set: writeTime ? { ...fieldUpdates, updatedAt: writeTime } : fieldUpdates,
     };
     if (fieldUpdates.status === 'done') update.$inc = { grantEpoch: 1 };
-    if (changeParts.length > 0) update.$push = { updates: { text: `${author} updated: ${changeParts.join(', ')}`, author, authorId: userId?.toString() || null, createdAt: new Date() } };
+    // The id is set here because the response and the card are built from a copy of
+    // the row, which would otherwise mint its own id and not match the stored update.
+    if (changeParts.length > 0) update.$push = { updates: { _id: new mongoose.Types.ObjectId(), text: `${author} updated: ${changeParts.join(', ')}`, author, authorId: userId?.toString() || null, createdAt: new Date() } };
     const taskFilter = {
       podId: mongoose.Types.ObjectId.createFromHexString(podId || ''),
       taskId,

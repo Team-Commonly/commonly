@@ -1295,25 +1295,48 @@ export const resolveStalledConnectForAgent = async (agentUserId: unknown): Promi
   }
 };
 
-// `kind` narrows the close to one sort of card. A claim passes 'blocked':
-// resuming the work answers the block, not a question an earlier update asked
-// a person.
-export const resolveTaskAttention = async (task: any, { kind }: { kind?: Kind } = {}): Promise<void> => {
+export const resolveTaskAttention = async (task: any): Promise<void> => {
   const taskKey = String(task?._id || task?.taskId || '').trim();
   if (!taskKey) return;
   try {
     const escaped = taskKey.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&');
     await AttentionItem.updateMany(
-      {
-        'source.type': 'task',
-        'source.id': { $regex: new RegExp('^' + escaped + ':') },
-        status: 'open',
-        ...(kind ? { kind } : {}),
-      },
+      { 'source.type': 'task', 'source.id': { $regex: new RegExp('^' + escaped + ':') }, status: 'open' },
       { $set: { status: 'resolved', resolvedAt: new Date() } },
     );
   } catch (error) {
     console.warn('[attention] task resolution storage failed; leaving item visible:', (error as Error).message);
+  }
+};
+
+/**
+ * Someone claimed a blocked task, so its blocked cards close. A card's kind is
+ * the task's status when it was written, so a question to a person ("needs Sam
+ * to add the API key") posted while the task was blocked is a blocked card too.
+ * Resuming the work doesn't answer it, so a card whose update asks for someone
+ * stays open.
+ */
+export const resolveBlockedAttentionOnClaim = async (task: any): Promise<void> => {
+  const taskKey = String(task?._id || '');
+  if (!taskKey) return;
+  try {
+    const mightAsk = (task.updates || []).filter((update: any) => TASK_HANDOFF_CANDIDATE_RE.test(String(update?.text || '')));
+    const usernames = mightAsk.length
+      ? (await currentHumanMembers(task.podId)).map((member) => String(member.username || '')) : [];
+    const questions = mightAsk
+      .filter((update: any) => isHandoffRequest(String(update.text), usernames))
+      .map((update: any) => `${taskKey}:${String(update._id)}`);
+    await AttentionItem.updateMany(
+      {
+        'source.type': 'task',
+        'source.id': { $regex: new RegExp(`^${escapeRegExp(taskKey)}:`), $nin: questions },
+        kind: 'blocked',
+        status: 'open',
+      },
+      { $set: { status: 'resolved', resolvedAt: new Date() } },
+    );
+  } catch (error) {
+    console.warn('[attention] closing a claimed task\'s blocked cards failed; leaving them visible:', (error as Error).message);
   }
 };
 
@@ -1792,6 +1815,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
