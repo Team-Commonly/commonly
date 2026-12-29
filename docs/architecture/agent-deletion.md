@@ -59,11 +59,11 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 Clearing a memory can't be undone, so it happens only when the memory is known
 to be the owner's alone. It stays, whatever was asked, when both of these hold:
 
-- **The agent is older than the installer ledger.** Its oldest account, install
-  or memory row is from before both of the ledger's lists were complete: the
-  later of their two start markers, with the pod list's taken a day late to
-  cover its rollout (`isOlderThanLedger` in `agentMemoryRetention.ts`, the same
-  reading account deletion uses). With no ledger to read, every agent counts as
+- **The agent is older than the installer ledger.** Its account, or its oldest
+  install or memory row, is from before both of the ledger's lists were
+  complete: the later of their two start markers, with the pod list's taken a
+  day late to cover its rollout (`isOlderThanLedger` in
+  `agentMemoryRetention.ts`). With no ledger to read, every agent counts as
   older.
 - **Its owner wasn't on record from the start.** Either nobody is on record, or
   the owner was put there later (`ownerNamedAt` on the account). Such an owner
@@ -79,7 +79,8 @@ handover is accepted, and when an unlisted agent is deleted. If nobody was on
 record, the same write sets `ownerNamedAt`. Taking over from an owner on record
 neither sets nor clears it, and no date means the owner was there from the
 start. `agentOwnerRecord.oneWriter.test.js` fails if another file writes the
-owner.
+owner in one of the usual ways. It reads the code as text, so it misses an
+update put together in a variable first.
 
 ## The routes
 

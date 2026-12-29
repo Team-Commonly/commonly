@@ -827,6 +827,29 @@ describe('an owner deletes their agent (F818)', () => {
       }
     });
 
+    // The delete finds the account by its username, so it takes one like these too.
+    test('is known by its own account when that stores no agent name', async () => {
+      const { ana, seat } = await older();
+      await User.collection.updateOne(
+        { _id: seat.bot._id }, { $unset: { 'botMetadata.agentName': '', 'botMetadata.instanceId': '' } },
+      );
+      expect((await look(ana, seat)).body.memoryStays).toBe(true);
+      expect((await remove(ana, seat, { clearMemory: true })).body).toMatchObject({ memoryCleared: false, memoryStays: true });
+      await kept(seat);
+    });
+
+    test('is known by its account\'s id when that stores no date', async () => {
+      const { ana, seat } = await scene({ recorded: false });
+      await register(ana, LISTED);
+      const { _id, createdAt, ...account } = await User.collection.findOne({ _id: seat.bot._id });
+      expect(createdAt).toBeInstanceOf(Date);
+      await User.collection.deleteOne({ _id });
+      await User.collection.insertOne({
+        ...account, _id: mongoose.Types.ObjectId.createFromTime(Math.floor(daysAgo(60).getTime() / 1000)),
+      });
+      expect((await look(ana, seat)).body.memoryStays).toBe(true);
+    });
+
     test('is what any agent counts as when the ledger can\'t be asked, and a failed read deletes nothing', async () => {
       const { ana, seat } = await scene({ recorded: false });
       await register(ana);

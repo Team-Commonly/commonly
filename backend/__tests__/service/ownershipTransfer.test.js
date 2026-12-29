@@ -3610,7 +3610,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       // lands, its fence still standing; then the second run goes on.
       const spy = jest.spyOn(User, 'updateOne').mockImplementation(async function interleave(...args) {
         const set = args[1]?.$set || {};
-        if (!firstAtMove && set['botMetadata.ownerUserId']) {
+        if (!firstAtMove && ownerWritten(args[1])) {
           firstAtMove = true;
           await leaseRunsOut(offered.id);
           await Pod.updateOne({ _id: podA._id }, { $pull: { members: ben._id } });

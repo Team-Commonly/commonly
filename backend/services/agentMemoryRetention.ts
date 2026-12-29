@@ -16,6 +16,7 @@
 // Account deletion acts on it (deleteMemoryThatGoes); the backfill of earlier
 // deletions only counts it. Deleting one agent (agentDeletionService) asks only
 // whether the ledger covers its whole life (isOlderThanLedger).
+import { Types } from 'mongoose';
 import User from '../models/User';
 import { IDENTITY_COLLATION } from './agentInstallationIdentity';
 import { installersOf, identitiesInstalledBy } from '../repositories/agentInstallerRepository';
@@ -174,8 +175,11 @@ const judge = async (
  * True when the ledger can't say who has had this identity its whole life: it
  * is older than the ledger, or there is no ledger to read. Somebody else may
  * have installed it then, with no record left that they did.
+ *
+ * `accountId` is the agent's own account, read by its id: an old one can store
+ * no agent name to find it by, or no date, which its id then gives.
  */
-export const isOlderThanLedger = async (identity: AgentIdentity): Promise<boolean> => {
+export const isOlderThanLedger = async (identity: AgentIdentity, accountId: unknown): Promise<boolean> => {
   const instanceId = identity.instanceId || 'default';
   const names = namesOf(identity.agentName);
   const ledger = await installersOf(names, instanceId);
@@ -186,8 +190,12 @@ export const isOlderThanLedger = async (identity: AgentIdentity): Promise<boolea
     AgentInstallation.find(ofIdentity).collation(IDENTITY_COLLATION).select('createdAt').lean(),
     User.find({ isBot: true, 'botMetadata.agentName': { $in: names }, ...botInstanceFilter(instanceId) })
       .collation(IDENTITY_COLLATION).select('createdAt').lean(),
+    User.find({ _id: String(accountId) }).select('createdAt').lean(),
   ]) as { createdAt?: unknown }[][];
-  return bornBefore(ledger.since, found.flat().map((row) => row.createdAt));
+  return bornBefore(ledger.since, [
+    ...found.flat().map((row) => row.createdAt),
+    new Types.ObjectId(String(accountId)).getTimestamp(),
+  ]);
 };
 
 /** Whether this identity's memory goes with `personId`'s account. Read-only. */

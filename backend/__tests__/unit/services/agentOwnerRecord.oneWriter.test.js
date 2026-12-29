@@ -4,6 +4,9 @@
  * on record before. A second writer that leaves that out would let its owner
  * clear a memory somebody else may share. An account made with its owner
  * (`ownerUserId` in the object it is created from) is not such a write.
+ *
+ * It reads the code as text, so it catches the usual ways to write it (WRITES),
+ * not an update put together in a variable first.
  */
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +17,8 @@ const THE_WRITER = 'services/agentOwnerRecord.ts';
 const WRITES = [
   /\$set(?:OnInsert)?\s*:\s*\{[^{}]*['"]botMetadata\.ownerUserId['"]\s*:/,
   /botMetadata[?!]?\.ownerUserId\s*=(?![=>])/,
+  /\.set\(\s*['"]botMetadata\.ownerUserId['"]/,
+  /Object\.assign\([^(){}]*botMetadata\s*,\s*\{[^{}]*\bownerUserId\b/,
 ];
 
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -37,6 +42,8 @@ describe('the owner on an agent\'s record has one writer', () => {
     ["User.updateOne(filter, { $set: { 'botMetadata.ownerUserId': to, ...RELEASED } })", true],
     ["User.updateOne(filter, {\n  $set: {\n    'botMetadata.ownerUserId': to,\n  },\n})", true],
     ['agentUser.botMetadata.ownerUserId = userId;', true],
+    ["agentUser.set('botMetadata.ownerUserId', userId);", true],
+    ['Object.assign(agentUser.botMetadata, { displayName, ownerUserId: userId });', true],
     ["User.find({ 'botMetadata.ownerUserId': userId })", false],
     ["User.updateOne({ 'botMetadata.ownerUserId': from }, { $set: { lastTurn: null } })", false],
     ['if (bot.botMetadata.ownerUserId === userId) return;', false],

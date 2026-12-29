@@ -100,7 +100,7 @@ const load = async (actorId: string, agentName: string, instanceId?: string) => 
  */
 const memoryStays = async ({ name, instance, bot }: Agent, from: SoleOwner['from']): Promise<boolean> => (
   (from !== 'record' || await ownerWasNamedLater(bot._id))
-  && isOlderThanLedger({ agentName: name, instanceId: instance })
+  && isOlderThanLedger({ agentName: name, instanceId: instance }, bot._id)
 );
 
 const openOffer = async ({ name, instance }: Agent) => (
