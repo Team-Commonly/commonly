@@ -262,7 +262,10 @@ export const createTurnRunner = ({
 
   const runSupervised = async (adapter, prompt, ctx, eventType, hold) => {
     const startMs = now();
-    const policy = supervisedRunPolicy(turnTimeoutMs, { adapterName: adapter?.name, env });
+    // A run can be given less time than a whole turn, and its backstop follows.
+    const policy = supervisedRunPolicy(Math.min(turnTimeoutMs, ctx?.timeoutMs ?? turnTimeoutMs), {
+      adapterName: adapter?.name, env,
+    });
     const store = createMetadataStore({ now });
     let child = null;
     let exit = null;
