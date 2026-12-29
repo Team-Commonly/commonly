@@ -54,6 +54,7 @@ const shown = (view) => JSON.stringify(view.result.current.messages);
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockApi.post.mockReset().mockResolvedValue({ deleted: [] });
   mockConnected = true;
   mockApi.get.mockImplementation((url) => {
     if (url.includes('/agents')) return Promise.resolve({ agents: [] });
@@ -186,31 +187,108 @@ describe('nothing brings a deleted message back', () => {
 });
 
 describe('a deletion missed while disconnected', () => {
-  it('drops a held row the catch-up page no longer has', async () => {
-    serve([message('1', 1), message('2', 2), message('3', 3)]);
+  const ASK = '/api/messages/pod-1/deleted';
+  const asked = () => mockApi.post.mock.calls.filter(([url]) => url === ASK).map(([, body]) => body.ids);
+  const answerWith = (...deleted) => mockApi.post.mockResolvedValue({ deleted });
+  const many = (count, from = 0, name = 'n') => Array.from({ length: count }, (_, i) => message(`${name}${i}`, from + i));
+  const failed = (status) => Object.assign(new Error('failed'), { response: { status } });
+
+  it('drops one of the 10 oldest rows when 10 newer ones arrived', async () => {
+    const held = many(50);
+    serve(held);
     const view = await open();
-    pages[LIST] = [[message('1', 1), message('3', 3)]];
+    pages[LIST] = [[...held.slice(10), ...many(10, 50, 'new')]];
+    answerWith({ messageId: 'n3', message: null });
     await reconnect(view);
-    await waitFor(() => expect(ids(view)).toEqual(['1', '3']));
-    expect(view.result.current.deletionOf('2')).toBe('removed');
+    await waitFor(() => expect(ids(view)).toContain('new9'));
+    expect(asked()).toEqual([held.map((entry) => entry.id)]);
+    expect(ids(view)).not.toContain('n3');
+    expect(ids(view)).toHaveLength(59);
+    expect(view.result.current.deletionOf('n3')).toBe('removed');
   });
 
-  it('keeps rows older than a full page, and a row that arrived while it was asked for', async () => {
-    const recent = Array.from({ length: 50 }, (_, i) => message(`n${i}`, 5 + i));
-    serve(recent, { [`${LIST}&before=`]: [[message('old', 1)]] });
+  it('drops a row when the page holds none of the held ones', async () => {
+    serve(many(5));
     const view = await open();
-    await act(async () => { await view.result.current.loadOlder(); });
-    const catchUp = deferred();
-    pages[LIST] = [catchUp.promise];
+    pages[LIST] = [many(50, 15, 'new')];
+    answerWith({ messageId: 'n4', message: null });
     await reconnect(view);
-    emit('newMessage', message('live', 58));
-    // n10 was deleted; the page reaches one row further back to fill up.
-    await act(async () => {
-      catchUp.resolve([message('n-1', 4), ...recent.filter((entry) => entry.id !== 'n10')]);
-      await catchUp.promise;
-    });
-    expect(ids(view)).not.toContain('n10');
-    expect(ids(view)).toEqual(expect.arrayContaining(['old', 'n0', 'live']));
+    await waitFor(() => expect(ids(view)).toContain('new49'));
+    expect(ids(view).slice(0, 4)).toEqual(['n0', 'n1', 'n2', 'n3']);
+    expect(ids(view)).not.toContain('n4');
+  });
+
+  it("puts the server's row where a message with replies was", async () => {
+    serve([message('1', 1), message('2', 2, { replyTo: { id: '1', content: 'words of 1', username: 'ana' } })]);
+    const view = await open();
+    answerWith({ messageId: '1', message: placeholder('1', 1, { user_id: 'from-the-server' }) });
+    await reconnect(view);
+    await waitFor(() => expect(isPlaceholder(row(view, '1'))).toBe(true));
+    expect(row(view, '1').user_id).toBe('from-the-server');
+    expect(shown(view)).not.toContain('words of 1');
+  });
+
+  it('removes nothing and shows no error on a server without the route', async () => {
+    serve([message('1', 1), message('2', 2)]);
+    const view = await open();
+    mockApi.post.mockRejectedValue(failed(404));
+    pages[LIST] = [[message('2', 2), message('3', 3)]];
+    await reconnect(view);
+    await waitFor(() => expect(ids(view)).toEqual(['1', '2', '3']));
+    expect(view.result.current.error).toBeNull();
+  });
+
+  it('says so when the question fails, and the next reconnect clears it', async () => {
+    serve([message('1', 1), message('2', 2)]);
+    const view = await open();
+    mockApi.post.mockRejectedValue(failed(503));
+    pages[LIST] = [[message('1', 1), message('2', 2), message('3', 3)]];
+    await reconnect(view);
+    await waitFor(() => expect(view.result.current.error).toBeTruthy());
+    expect(ids(view)).toEqual(['1', '2', '3']);
+    answerWith({ messageId: '1', message: null });
+    await reconnect(view);
+    await waitFor(() => expect(view.result.current.error).toBeNull());
+    expect(ids(view)).toEqual(['2', '3']);
+  });
+
+  it('asks about 501 held rows in two calls, and hears both answers', async () => {
+    const held = many(501);
+    serve(held);
+    const view = await open();
+    mockApi.post.mockImplementation((_url, { ids: some }) => Promise.resolve({
+      deleted: some.filter((id) => ['n0', 'n500'].includes(id)).map((messageId) => ({ messageId, message: null })),
+    }));
+    await reconnect(view);
+    await waitFor(() => expect(ids(view)).toHaveLength(499));
+    expect(asked().map((some) => some.length)).toEqual([500, 1]);
+    expect(ids(view)).not.toEqual(expect.arrayContaining(['n0']));
+    expect(ids(view)).not.toEqual(expect.arrayContaining(['n500']));
+  });
+
+  it('changes nothing when the answer comes after switching pods', async () => {
+    serve([message('1', 1)], { '/api/messages/pod-2': [[message('1', 1, { pod_id: 'pod-2' })]] });
+    const view = await open();
+    const late = deferred();
+    mockApi.post.mockReturnValue(late.promise);
+    await reconnect(view);
+    await act(async () => { view.rerender({ podId: 'pod-2' }); });
+    await waitFor(() => expect(ids(view)).toEqual(['1']));
+    await act(async () => { late.resolve({ deleted: [{ messageId: '1', message: null }] }); await late.promise; });
+    expect(ids(view)).toEqual(['1']);
+    expect(view.result.current.deletionOf('1')).toBeUndefined();
+  });
+
+  it('changes nothing when the answer is from an older catch-up', async () => {
+    serve([message('1', 1), message('2', 2)]);
+    const view = await open();
+    const late = deferred();
+    mockApi.post.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ deleted: [] });
+    await reconnect(view);
+    await reconnect(view);
+    await act(async () => { late.resolve({ deleted: [{ messageId: '1', message: null }] }); await late.promise; });
+    expect(asked()).toHaveLength(2);
+    expect(ids(view)).toEqual(['1', '2']);
   });
 
   it('keeps everything when the answer is not a list', async () => {
@@ -243,6 +321,31 @@ describe('a deletion missed while disconnected', () => {
     await reconnect(view);
     await waitFor(() => expect(isPlaceholder(row(view, 'old'))).toBe(true));
     expect(shown(view)).not.toContain('words of old');
+  });
+});
+
+describe('checking one message', () => {
+  const check = (view, id) => act(async () => { view.outcome = await view.result.current.checkDeleted(id).catch(() => 'failed'); });
+
+  it("puts the server's row in the place of one already deleted", async () => {
+    serve([message('1', 1), message('2', 2)]);
+    const view = await open();
+    mockApi.post.mockResolvedValue({ deleted: [{ messageId: '1', message: placeholder('1', 1) }] });
+    await check(view, '1');
+    expect(mockApi.post).toHaveBeenCalledWith('/api/messages/pod-1/deleted', { ids: ['1'] }, expect.anything());
+    expect(view.outcome).toBe(true);
+    expect(isPlaceholder(row(view, '1'))).toBe(true);
+  });
+
+  it('leaves it alone when it is not listed, or the question fails', async () => {
+    serve([message('1', 1)]);
+    const view = await open();
+    await check(view, '1');
+    expect(view.outcome).toBe(false);
+    mockApi.post.mockRejectedValue(new Error('failed'));
+    await check(view, '1');
+    expect(view.outcome).toBe('failed');
+    expect(ids(view)).toEqual(['1']);
   });
 });
 
