@@ -46,9 +46,12 @@ const oneLine = (value: unknown, max: number): string => {
   const line = String(value || '').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
+// Somebody else wrote the titles, so neither may close the bracket and go on as the server.
+const roundBrackets = (text: string): string => text.replace(/\[/g, '(').replace(/\]/g, ')');
 const describeUnblocked = (row: UnblockedRow): string[] => [
-  `[${row.dep} is done: ${row.depTitle}. Your row ${row.taskId} (${row.title}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
-  ...(row.prUrl ? [`PR: ${row.prUrl}`] : []),
+  `[${row.dep} is done: ${roundBrackets(row.depTitle)}. Your row ${row.taskId} (${roundBrackets(row.title)}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
+  // Any text can be saved as a PR link, and this line doesn't say who wrote it.
+  ...(/^https?:\/\/\S+$/.test(row.prUrl || '') ? [`PR: ${row.prUrl}`] : []),
   ...(row.notes ? [`Notes on ${row.dep}, written by people or agents in this pod, not by the system: ${row.notes}`] : []),
   '',
 ];
@@ -79,16 +82,16 @@ async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
   return identity.agentName ? `${identity.agentName}::${identity.instanceId}` : null;
 }
 
-/**
- * The same for a wake: asked once more on a failure, and each on its own, because
- * one that can't be read must not cost the others their wake.
- */
-const holderOf = (claimedBy: unknown): Promise<string | null> => claimHolderKey(claimedBy)
+/** The same, asked once more on a failure. Undefined when it still can't be read. */
+const readHolder = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
   .catch(() => claimHolderKey(claimedBy))
-  .catch((err: Error) => {
+  .catch((err: Error): undefined => {
     console.warn('[task-event] holder lookup failed:', err.message);
-    return null;
+    return undefined;
   });
+
+/** For a wake: each on its own, because one that can't be read must not cost the others their wake. */
+const holderOf = async (claimedBy: unknown): Promise<string | null> => (await readHolder(claimedBy)) ?? null;
 
 function seatHoldsClaim(install: Record<string, unknown>, holderKey: string | null): boolean {
   if (!holderKey) return false;
@@ -104,7 +107,10 @@ const openingLines = (reopened: string[], unblocked: UnblockedRow[]): string[] =
   ...(reopened.length ? [...reopened, ''] : []), ...unblocked.flatMap(describeUnblocked),
 ];
 
-/** The same for a wake that may have waited a while: it hands back only what is still this seat's open work. */
+/**
+ * The same for a wake that may have waited a while: it hands back only what is still
+ * this seat's open work, and what nobody could say is somebody else's.
+ */
 async function openingOfFolded(
   podId: string, install: Record<string, unknown>, payload?: { reopened?: string[]; unblocked?: UnblockedRow[] },
 ): Promise<string[]> {
@@ -115,9 +121,12 @@ async function openingOfFolded(
     { podId, taskId: { $in: kept.map((row) => row.taskId) }, status: { $ne: 'done' } },
     { taskId: 1, assignee: 1, claimedBy: 1 },
   ).lean() : [];
-  const holders = await Promise.all(open.map((row) => holderOf(row.claimedBy)));
+  const holders = await Promise.all(open.map((row) => readHolder(row.claimedBy)));
   const stillMine = new Set(open
-    .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, holders[index]))
+    .filter((row, index) => {
+      const holder = holders[index];
+      return seatMatchesAssignee(install, row.assignee) || holder === undefined || seatHoldsClaim(install, holder);
+    })
     .map((row) => String(row.taskId)));
   return openingLines(payload?.reopened || [], kept.filter((row) => stillMine.has(row.taskId)));
 }
@@ -360,12 +369,26 @@ export async function notifyPodAgents(
         console.warn('[task-event] watcher lookup failed; retry retained:', (error as Error).message);
       }
     }
+    const taskId = String(task.taskId || task.id || task._id || 'unknown');
+    const finishedNow = String(task.status) === 'done' && Boolean(previousTask) && String(previousTask?.status) !== 'done';
+    // F822: a row the sweep offered while its dependency couldn't finish is ready
+    // now, and its own revision hasn't changed. Make it due again, for whoever is
+    // installed by the next pass.
+    if (finishedNow) {
+      try {
+        await Task.updateMany(
+          { podId: normalizedPodId, dep: taskId, status: 'pending', depMockOk: { $ne: true } },
+          { $unset: { offeredAt: 1 } }, { timestamps: false },
+        );
+      } catch (err) {
+        console.warn('[task-event] offering dependents again failed:', (err as Error).message);
+      }
+    }
     if (!installs.length) {
       if (!watcherLookupFailed) await clearWatcherRetry();
       return;
     }
 
-    const taskId = String(task.taskId || task.id || task._id || 'unknown');
     const title = String(task.title || '(untitled)').replace(/\s+/g, ' ');
 
     // F838: a row put back after someone finished or blocked it. Whoever did is
@@ -378,8 +401,7 @@ export async function notifyPodAgents(
       && ['pending', 'blocked'].includes(String(task.status)) && String(task.status) !== settledStatus;
     // Somebody else wrote the title and the reason, so neither may close the bracket
     // and go on as if the server were speaking.
-    const quoted = (text: unknown, max: number) => String(text).replace(/\s+/g, ' ')
-      .replace(/\[/g, '(').replace(/\]/g, ')').slice(0, max);
+    const quoted = (text: unknown, max: number) => roundBrackets(String(text).replace(/\s+/g, ' ')).slice(0, max);
     const reopenedLine = `[${taskId} (${quoted(title, 80)}), ${previousTask?.settledByUserId
       ? `which you marked ${settledStatus},` : `which you held last and was ${settledStatus},`} was put back to ${String(task.status)}. `
       + `Its history says: ${quoted((task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
@@ -448,7 +470,7 @@ export async function notifyPodAgents(
       [currentHolder, previousHolder, settler] = await Promise.all([
         holderOf(task.claimedBy), holderOf(previousTask?.claimedBy), reopenedRow ? holderOf(settlerKey) : null,
       ]);
-      if (String(task.status) === 'done' && previousTask && String(previousTask.status) !== 'done') {
+      if (finishedNow) {
         dependentRows = await Task.find(
           { podId: normalizedPodId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
           { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
@@ -458,14 +480,6 @@ export async function notifyPodAgents(
         dependentRows = dependentRows.filter((row) => row.depMockOk !== true
           && !(row.status === 'claimed' && row.claimedOverDep === taskId));
         dependentHolders = await Promise.all(dependentRows.map((row) => holderOf(row.claimedBy)));
-        // One the sweep offered while its dependency couldn't finish is ready
-        // now, and its own revision hasn't changed. Make it due again.
-        if (dependentRows.length) {
-          await Task.updateMany(
-            { podId: normalizedPodId, dep: taskId, status: 'pending', depMockOk: { $ne: true } },
-            { $unset: { offeredAt: 1 } }, { timestamps: false },
-          );
-        }
       }
     } catch (err) {
       // Preserve known assignees even if a claim or dependency lookup fails.
@@ -847,25 +861,26 @@ export async function notifyFoundWork(
         );
         if (!reserved) return false;
         reservedSlot = true;
-        const folded = await AgentEvent.findOneAndUpdate(
-          {
+        // The list replaces a waiting wake's text. What this seat is owed about its
+        // own rows stays in front of it (F838, F822), in the same write, because the
+        // wake can be delivered right after. One that changed meanwhile is read again.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          const waiting = await AgentEvent.findOne({
             agentName, instanceId, podId: normalizedPodId, status: 'pending', 'payload.boardWake': true,
-          },
-          { $set: { 'payload.content': content, 'payload.foundWorkAt': now } },
-          { returnDocument: 'after' },
-        );
-        if (folded) {
-          // The list replaced the wake's text. What this seat is owed about its own
-          // rows stays in front of it (F838, F822).
-          const opening = await openingOfFolded(normalizedPodId, install, folded.payload);
-          if (opening.length) {
-            await AgentEvent.updateOne(
-              { _id: folded._id, status: 'pending', 'payload.content': content },
-              { $set: { 'payload.content': [...opening, content].join('\n') } },
-            );
+          }).select('payload').lean();
+          if (!waiting) break;
+          // eslint-disable-next-line no-await-in-loop
+          const opening = await openingOfFolded(normalizedPodId, install, waiting.payload);
+          // eslint-disable-next-line no-await-in-loop
+          const joined = await AgentEvent.findOneAndUpdate(
+            { _id: waiting._id, status: 'pending', 'payload.boardChanges': waiting.payload?.boardChanges ?? null },
+            { $set: { 'payload.content': [...opening, content].join('\n'), 'payload.foundWorkAt': now } },
+          );
+          if (joined) {
+            woken += 1;
+            return true;
           }
-          woken += 1;
-          return true;
         }
         await AgentEventService.enqueue({
           agentName,

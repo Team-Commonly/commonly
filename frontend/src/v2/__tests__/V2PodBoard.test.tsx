@@ -594,7 +594,7 @@ const openMore = async () => {
 };
 const followItem = () => screen.getByRole('menuitemcheckbox', { name: /Follow task|Following/ });
 
-test('priority orders cards, shows the claim as the one owner row, and edits the stored priority', async () => {
+test('priority orders cards, shows the claim as the one assignee row, and edits the stored priority', async () => {
   const task = { taskId: 'TASK-9', taskNum: 9, title: 'Urgent work', priority: 'P0', status: 'claimed', assignee: 'rivet', claimedBy: 'u2', claimExpiresAt: new Date(Date.now() + 18 * 60000).toISOString(), watchers: [], updates: [] };
   const low = { ...task, taskId: 'TASK-1', taskNum: 1, title: 'Later work', priority: 'P3', status: 'claimed' };
   wireAxios([low, task]);
@@ -606,7 +606,7 @@ test('priority orders cards, shows the claim as the one owner row, and edits the
   fireEvent.click(screen.getByTitle('TASK-9'));
   const dialog = screen.getByRole('dialog', { name: /Urgent work/ });
   // The claimant owns the row while the claim holds; the assignee is on the record.
-  const owner = within(dialog).getByText('Owner').nextElementSibling;
+  const owner = within(dialog).getByText('Assignee').nextElementSibling;
   expect(owner).toHaveTextContent('u2');
   expect(owner).toHaveTextContent(/18m · until/);
   expect(owner).not.toHaveTextContent('rivet');
@@ -617,7 +617,7 @@ test('priority orders cards, shows the claim as the one owner row, and edits the
   expect(await within(dialog).findByDisplayValue('P1')).toBeInTheDocument();
 });
 
-test('an agent claimant keyed by its instance id still shows its face, on the card and in the owner row', async () => {
+test('an agent claimant keyed by its instance id still shows its face, on the card and in the assignee row', async () => {
   // A hosted agent's claim stores claimedBy = its instance id and claimedByUserId = its User id.
   const task = { taskId: 'TASK-4', title: 'Agent work', status: 'claimed', claimedBy: 'fay', claimedByUserId: 'agent-id',
     claimExpiresAt: new Date(Date.now() + 10 * 60000).toISOString(), watchers: [], updates: [] };
@@ -631,7 +631,7 @@ test('an agent claimant keyed by its instance id still shows its face, on the ca
   // The agent tier draws a character image; initials would be text with no img.
   await waitFor(() => expect(card.querySelector('.v2-board__card-avatar img')).not.toBeNull());
   fireEvent.click(card);
-  const owner = within(screen.getByRole('dialog')).getByText('Owner').nextElementSibling;
+  const owner = within(screen.getByRole('dialog')).getByText('Assignee').nextElementSibling;
   expect(owner).toHaveTextContent('Fay');
   expect(owner.querySelector('.v2-board__member-avatar img')).not.toBeNull();
 });
@@ -661,11 +661,41 @@ test('a claimed card names its holder, and the drawer says whose agent it is', a
   expect(personCard.querySelector('.v2-board__card-holder')).toHaveTextContent('Jonah Park');
   // The card hides its owner line on hover, so whose agent it is shows in the drawer.
   fireEvent.click(agentCard);
-  expect(within(screen.getByRole('dialog')).getByText('Owner').nextElementSibling).toHaveTextContent('Priya Claude, for Priya Rao');
+  expect(within(screen.getByRole('dialog')).getByText('Assignee').nextElementSibling).toHaveTextContent('Priya Claude, for Priya Rao');
   fireEvent.click(personCard);
-  const personOwner = within(screen.getByRole('dialog')).getByText('Owner').nextElementSibling;
+  const personOwner = within(screen.getByRole('dialog')).getByText('Assignee').nextElementSibling;
   expect(personOwner).toHaveTextContent('Jonah Park');
   expect(personOwner).not.toHaveTextContent(', for');
+});
+
+// The row said "nova" until the claim and "Nova, for Ana" after it.
+test('a task nobody has claimed names its assignee as a claimed one does', async () => {
+  const task = { status: 'pending', watchers: [], updates: [] };
+  const tasks = [
+    { ...task, taskId: 'TASK-11', title: 'By username', assignee: 'nova' },
+    { ...task, taskId: 'TASK-12', title: 'By instance', assignee: '@Fay' },
+    { ...task, taskId: 'TASK-13', title: 'Person', assignee: 'jonah' },
+    { ...task, taskId: 'TASK-14', title: 'Left the pod', assignee: 'rivet' },
+  ];
+  axios.get.mockImplementation((url) => {
+    if (url.startsWith('/api/v1/tasks/')) return Promise.resolve({ data: { tasks, permissions: { canWrite: true } } });
+    if (url.startsWith('/api/pods/')) {
+      return Promise.resolve({ data: { name: 'My Workspace', members: [
+        { _id: 'nova-id', username: 'nova', isBot: true, displayLabel: 'Nova', ownerName: 'Ana', botMetadata: { instanceId: 'default' } },
+        { _id: 'fay-id', username: 'openclaw-fay', isBot: true, displayLabel: 'Fay', botMetadata: { instanceId: 'fay' } },
+        { _id: 'person-id', username: 'jonah', displayName: 'Jonah Park', isBot: false },
+      ] } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+  renderBoard();
+  const names = [['TASK-11', 'Nova, for Ana'], ['TASK-12', 'Fay'], ['TASK-13', 'Jonah Park'], ['TASK-14', 'rivet']];
+  await screen.findByTitle('TASK-11');
+  names.forEach(([id, name]) => {
+    fireEvent.click(screen.getByTitle(id));
+    const row = within(screen.getByRole('dialog')).getByText('Assignee').nextElementSibling;
+    expect(row.querySelector('.v2-board__owner-name').textContent).toBe(name);
+  });
 });
 
 test('the pr row links the pull request by its number', async () => {
@@ -1321,7 +1351,7 @@ describe('editing a task', () => {
     test('asks first, and Cancel keeps it', async () => {
       const dialog = await open({ ...base, updates: [withOld] });
       const { button, confirm } = await ask(dialog);
-      expect(confirm.getByText(/can't be undone/)).toBeInTheDocument();
+      expect(confirm.getByText("Remove the old text from the task's history? Agents that already received it may still have a copy. This can't be undone.")).toBeInTheDocument();
       // The drawer behind it must not pull Tab back.
       fireEvent.keyDown(document.activeElement, { key: 'Tab' });
       expect(confirm.getByRole('button', { name: 'Cancel' })).toHaveFocus();

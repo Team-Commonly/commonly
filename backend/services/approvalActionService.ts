@@ -25,7 +25,9 @@ import { nextFreeByoName } from './byoNameAllocator';
 import { prWriteApprovalSummary } from './prWriteScope';
 import { APPROVAL_OUTCOME_UNKNOWN } from './brokerWriteOutcome';
 import { PLACEHOLDER_AGENT_DESCRIPTION } from './agentInstallationIdentity';
-import { releaseRunRequest, noteRunRequestDeclined } from './runRequestService';
+import {
+  releaseRunRequest, noteRunRequestDeclined, noteRunRequestEnded, withoutHeldWords,
+} from './runRequestService';
 import { mirrorRegistryRow } from './installable/registryReconciler';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1359,7 +1361,13 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
 
   if (row.status !== 'flagged') {
     // Idempotent from the client's view: the authoritative state comes back,
-    // but nothing re-executes.
+    // but nothing re-executes. A request that ended closes its inbox item too, in
+    // case that write was lost, so the item doesn't come back on a reload.
+    if (row.actionType === 'run_request' && row.status === 'expired') {
+      // eslint-disable-next-line global-require
+      const { resolve: resolveAttention } = require('./attentionItemService');
+      await resolveAttention('approval_action', row._id);
+    }
     return {
       status: 409,
       body: { error: `Already ${row.status}`, approval: buildCardPayload(row) },
@@ -1424,6 +1432,11 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
   // — caught by pod-architect in the 2026-08-13 fleet review.)
   const decidedAfterExpiry = !!(row.expiresAt && row.expiresAt.getTime() < Date.now());
 
+  // The card is a message of its own and keeps its words, so what it shows is
+  // read here, before the row lets go of them.
+  const runRequest = row.actionType === 'run_request';
+  const shownParams = row.params || {};
+
   // Atomic transition — the status filter makes a concurrent double-resolve
   // lose cleanly instead of double-executing.
   const resolvedAt = new Date();
@@ -1449,6 +1462,8 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
           }),
         } : {}),
         ...(decidedAfterExpiry ? { decidedAfterExpiry: true } : {}),
+        // An approved request keeps its copy until its run is queued, below.
+        ...(runRequest && decision === 'declined' ? withoutHeldWords(row) : {}),
       },
       ...(parkedCall ? { $unset: { 'toolCall.canonicalArgs': 1 } } : {}),
     },
@@ -1480,14 +1495,13 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
           agentName: row.agentName ? String(row.agentName) : undefined,
           instanceId: row.instanceId ? String(row.instanceId) : undefined,
         })
-        : transitioned.actionType === 'run_request'
+        : runRequest
           ? await releaseRunRequest(transitioned, { name: approverName || 'The owner', narrowedTo })
           : await executeAction(transitioned);
       transitioned.executedAt = new Date();
-      if (transitioned.actionType === 'run_request' && narrowedTo) {
-        transitioned.params = { ...(transitioned.params || {}), narrowedTo };
-        transitioned.markModified?.('params');
-      }
+      // The run is queued, so the copy goes in the save below that records it.
+      // One that could not be queued keeps it.
+      if (runRequest) Object.assign(transitioned, withoutHeldWords(transitioned));
       if (parkedCall) {
         const call = result as Awaited<ReturnType<typeof executeApprovedToolCall>>;
         transitioned.toolCallEnding = call.outcome === 'ok' ? 'ran' : 'failed';
@@ -1567,8 +1581,12 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     return { status: 200, body: { ok: true, approval: buildCardPayload(transitioned) } };
   }
 
+  if (runRequest) {
+    // For the card and the answer only: nothing saves this row again.
+    transitioned.params = { ...shownParams, ...(narrowedTo && transitioned.executedAt ? { narrowedTo } : {}) };
+  }
   await updateCardEverywhere(transitioned);
-  if (transitioned.actionType === 'run_request') {
+  if (runRequest) {
     // The held wake is the agent's turn, so there is no proposer to tell.
     if (decision === 'declined') {
       await noteRunRequestDeclined(transitioned, {
@@ -1584,6 +1602,105 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     });
   }
   return { status: 200, body: { ok: true, approval: buildCardPayload(transitioned) } };
+};
+
+/**
+ * F371: close a run request nobody answered, as `expired` with no decision, since
+ * nobody made one, then re-render its card and tell the person who asked. Its copy
+ * of the message goes in the write that closes it. The status filter lets an
+ * answer that lands first win.
+ */
+const endRunRequest = async (match: Record<string, unknown>, set: Record<string, unknown> = {}): Promise<boolean> => {
+  const open: Record<string, unknown> = { ...match, actionType: 'run_request', status: 'flagged' };
+  const waiting = await ApprovalAction.findOne(open);
+  if (!waiting) return false;
+  const ended = await ApprovalAction.findOneAndUpdate(
+    open,
+    { $set: { ...set, ...withoutHeldWords(waiting), status: 'expired', resolvedAt: new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (!ended) return false;
+  // The card keeps its words, so it is rendered with what the row just let go of.
+  ended.params = waiting.params;
+  await updateCardEverywhere(ended);
+  await noteRunRequestEnded(ended, await agentLabelFor(ended));
+  return true;
+};
+
+/**
+ * F371: a held request ends with its card. The retention delete passes the cards
+ * it is about to take. Returns the ones whose request or inbox item couldn't be
+ * closed, for the delete to leave, so the next run finishes them.
+ */
+export const endRunRequestsWithCards = async (
+  cards: Array<{ id: number | string; approval_id: string }>,
+): Promise<string[]> => {
+  // eslint-disable-next-line global-require
+  const { resolve: resolveAttention } = require('./attentionItemService');
+  const unclosed: string[] = [];
+  for (const card of cards) {
+    const messageId = String(card.id);
+    // Only the request's own card ends it. One whose `messageId` was never
+    // saved is known by the card alone; that id is set here for its update.
+    const own = { _id: card.approval_id, messageId: { $in: [messageId, null] } };
+    try {
+      // A row already `expired` is one an earlier run closed but didn't finish.
+      // eslint-disable-next-line no-await-in-loop
+      if (await endRunRequest(own, { messageId })
+        // eslint-disable-next-line no-await-in-loop
+        || await ApprovalAction.exists({ ...own, actionType: 'run_request', status: 'expired' })) {
+        // eslint-disable-next-line no-await-in-loop
+        await resolveAttention('approval_action', card.approval_id, { strict: true });
+      }
+    } catch (error) {
+      console.warn(`[run-request] could not end approval=${card.approval_id}; its card stays:`,
+        (error as Error).message);
+      unclosed.push(messageId);
+    }
+  }
+  return unclosed;
+};
+
+/**
+ * F371: end the waiting requests older than the cutoff whose card is already
+ * gone, however it went. Cards are matched by the request they name, so one
+ * stored under another id than the row's still counts. Never throws: if the
+ * cards can't be read, nothing ends.
+ */
+export const endRunRequestsWithoutCards = async (cutoff: Date): Promise<void> => {
+  try {
+    const rows = await ApprovalAction.find({
+      actionType: 'run_request', status: 'flagged', createdAt: { $lt: cutoff },
+    }).select('_id').lean() as Array<{ _id: unknown }>;
+    if (rows.length === 0) return;
+    const waiting = rows.map((row) => String(row._id));
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { pool } = require('../config/db-pg') as {
+      pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: Array<{ approval_id: string }> }> };
+    };
+    const { rows: cards } = await pool.query(
+      `SELECT payload->>'approvalId' AS approval_id FROM messages
+        WHERE message_type = 'card' AND payload->>'approvalId' IN (${waiting.map((_, i) => `$${i + 1}`).join(', ')})`,
+      waiting,
+    );
+    const carded = new Set(cards.map((card) => card.approval_id));
+    // eslint-disable-next-line global-require
+    const { resolve: resolveAttention } = require('./attentionItemService');
+    for (const id of waiting.filter((one) => !carded.has(one))) {
+      try {
+        // Inbox first: with no card to keep, only a row still `flagged` brings
+        // the next run back to one that failed here.
+        // eslint-disable-next-line no-await-in-loop
+        await resolveAttention('approval_action', id, { strict: true });
+        // eslint-disable-next-line no-await-in-loop
+        await endRunRequest({ _id: id });
+      } catch (error) {
+        console.warn(`[run-request] could not end approval=${id}, which has no card:`, (error as Error).message);
+      }
+    }
+  } catch (error) {
+    console.warn('[run-request] could not look for requests with no card:', (error as Error).message);
+  }
 };
 
 const executeApprovedToolCall = async (

@@ -14,7 +14,7 @@
 import { deleteById as deleteOwnerAsk } from '../repositories/ownerAskRepository';
 import { askForRunRequest } from './ownerAskService';
 import { runsOnLogin } from './reportedAccount';
-import { emitRunRequestDeclinedLine, emitRunRequestRefusedLine } from './systemActionLineService';
+import { emitRunRequestDeclinedLine, emitRunRequestEndedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ApprovalAction = require('../models/ApprovalAction');
@@ -31,6 +31,7 @@ type InstallRow = {
   agentName?: unknown; instanceId?: unknown; displayName?: unknown;
   installedBy?: unknown; config?: unknown; scopes?: unknown; githubIssueWrite?: unknown;
 };
+type HeldCopy = { type: string; payload: Record<string, unknown> };
 type SenderRow = { isBot?: boolean; botMetadata?: unknown } | null;
 type HeldEvent = {
   agentName: string; instanceId: string; podId: string; type: string; payload: Record<string, unknown>;
@@ -127,6 +128,28 @@ const postOf = (payload: Record<string, unknown>): string => (
   String((payload.thread as { postContent?: unknown } | null | undefined)?.postContent || '')
 );
 
+const KEPT_PARAMS = ['requesterUserId', 'requesterName', 'podName', 'reach'];
+
+/**
+ * What a held request's row keeps once it is over: who asked, where, and which
+ * message or comment it was. The words themselves (the request, the held event, the owner's
+ * narrower version) go. Named by what stays, so a new field holding someone's
+ * words goes too unless it is added here.
+ */
+export const withoutHeldWords = (
+  row: { params?: Record<string, unknown>; heldEvent?: HeldCopy },
+): { params: Record<string, unknown>; heldEvent?: HeldCopy } => {
+  const params = Object.fromEntries(Object.entries(row.params || {}).filter(([key]) => KEPT_PARAMS.includes(key)));
+  const { messageId = null, threadRootId = null, thread } = row.heldEvent?.payload || {};
+  // A request made in a comment has no message id: its post and comment say which it was.
+  const { postId, commentId } = (thread || {}) as { postId?: unknown; commentId?: unknown };
+  const payload = { messageId, threadRootId, ...(postId ? { thread: { postId, commentId } } : {}) };
+  return {
+    params,
+    ...(row.heldEvent ? { heldEvent: { type: row.heldEvent.type, payload } } : {}),
+  };
+};
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -206,7 +229,8 @@ export const holdRunRequest = async ({
     console.warn('[run-request] card post failed:', (error as Error).message);
   }
   if (!posted?.success || !posted?.message) {
-    row.status = 'moot';
+    // Nobody can answer it and it won't run, so its copy goes in the same write.
+    Object.assign(row, withoutHeldWords(row), { status: 'moot' });
     await row.save();
     if (ask) await deleteOwnerAsk(ask.id);
     return false;
@@ -252,7 +276,12 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
   }
 };
 
-/** The approve executor: deliver the held wake, with the owner's rewrite in place of the asker's words when narrowed. */
+/**
+ * The approve executor: deliver the held wake, with the owner's rewrite in place
+ * of the asker's words when narrowed. Once this returns, the words to act on are in
+ * the event queue, on their own event or on the waiting one they joined, and every
+ * retry reads them from there, so the row's copy isn't needed again.
+ */
 export const releaseRunRequest = async (
   row: {
     _id: unknown; agentName: string; instanceId?: string; podId: unknown;
@@ -328,9 +357,40 @@ export const noteRunRequestDeclined = async (
   }
 };
 
+/**
+ * Tells the person who asked that their request ended with its card, unanswered.
+ * Nobody decided, so it is the agent's line, as the refusal is. Never fatal: the
+ * request is already closed.
+ */
+export const noteRunRequestEnded = async (
+  row: { podId: unknown; agentName: string; instanceId?: string; params?: Record<string, unknown>;
+    heldEvent?: { payload?: Record<string, unknown> } },
+  agentLabel: string,
+): Promise<void> => {
+  try {
+    const agent = await User.findOne({
+      isBot: true, 'botMetadata.agentName': row.agentName, 'botMetadata.instanceId': row.instanceId || 'default',
+    }).select('_id username profilePicture').lean() as { _id?: unknown; username?: string; profilePicture?: string } | null;
+    const held = row.heldEvent?.payload || {};
+    await emitRunRequestEndedLine({
+      podId: String(row.podId),
+      actorUserId: String(agent?._id || ''),
+      actorUsername: agent?.username || row.agentName,
+      actorAvatarUrl: agent?.profilePicture || null,
+      actorIsBot: true,
+      requesterName: String(row.params?.requesterName || 'Someone'),
+      agentLabel,
+      messageId: (held.messageId as string | undefined) ?? null,
+      threadRootId: (held.threadRootId as string | undefined) ?? null,
+    });
+  } catch (error) {
+    console.warn('[run-request] ended note failed:', (error as Error).message);
+  }
+};
+
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestRefused,
+  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

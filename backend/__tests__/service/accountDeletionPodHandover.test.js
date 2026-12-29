@@ -27,6 +27,11 @@ jest.mock('../../repositories/agentReviewRepository', () => ({
   ...jest.requireActual('../../repositories/agentReviewRepository'),
   clearSetBy: jest.fn().mockResolvedValue(0),
 }));
+// The turn usage delete needs agent_turn_usage, which isn't there either.
+jest.mock('../../repositories/agentTurnUsageRepository', () => ({
+  ...jest.requireActual('../../repositories/agentTurnUsageRepository'),
+  deleteTurnUsageFor: jest.fn().mockResolvedValue(undefined),
+}));
 // Nor owner_asks, which the cleanup of asks reads.
 jest.mock('../../repositories/ownerAskRepository', () => ({
   ...jest.requireActual('../../repositories/ownerAskRepository'),

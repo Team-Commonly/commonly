@@ -160,12 +160,12 @@ test('structured error at exit zero is a failed turn; incomplete output is not p
   const ctx = baseCtx();
   const error = `${JSON.stringify({ type: 'error', message: 'route refused' })}\n${JSON.stringify({ type: 'complete' })}\n`;
   await expect(goose.spawn('hello', { environment: { model: 'test-model' }, ...ctx, _spawnImpl: () => childWith(error) }))
-    .rejects.toThrow(/route refused/);
+    .rejects.toThrow(/^goose exited with code 0: the turn did not finish$/);
   await expect(goose.spawn('hello', { environment: { model: 'test-model' }, ...ctx, _spawnImpl: () => childWith(reply('partial').replace(/\{"type":"complete".*\}\n/, '')) }))
-    .rejects.toThrow(/incomplete stream/);
+    .rejects.toThrow(/the turn did not finish/);
   await expect(goose.spawn('hello', { environment: { model: 'test-model' }, ...ctx, _spawnImpl: () => childWith(
     reply('I cannot see the pod'), 0, "Failed to start extension 'commonly' (process quit before initialization)\n",
-  ) })).rejects.toThrow(/Failed to start extension/);
+  ) })).rejects.toThrow(/one of its tools did not start/);
 });
 
 test('parser keeps final visible assistant text, not tool data or Goose banner', () => {
@@ -513,8 +513,8 @@ describe('F113d: a public Goose turn reads no skill and loads none', () => {
     expect(seen.recipe.prompt).toContain('/goose-doc-guide show me everything');
   });
 
-  test('1.59.0 is admitted for public seats beside 1.54.0', () => {
-    expect(TESTED_GOOSE_VERSIONS).toEqual(['1.54.0', '1.59.0']);
+  test('1.59.0 is the only version admitted for public seats', () => {
+    expect(TESTED_GOOSE_VERSIONS).toEqual(['1.59.0']);
   });
 });
 
@@ -708,6 +708,6 @@ describe('F175d: the grant broker reaches a public Goose seat through the stdio 
       keyFile,
       servers: [commonlyMcpServer(), broker()],
       stderr: "Failed to start extension 'commonly': nope\n",
-    })).rejects.toThrow(/Failed to start extension 'commonly'/);
+    })).rejects.toThrow(/one of its tools did not start/);
   }));
 });

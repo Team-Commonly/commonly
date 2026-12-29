@@ -22,6 +22,7 @@ import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
 import { classifySpawnFailure, GATEWAY_BUDGET_RE, SPAWN_FAILURE_CLASS } from './spawn-retry.js';
 import { modelUnavailableFailure } from './model-unavailable.js';
+import { failureMessage } from './provider-text.js';
 
 /** How long one cause stays posted in a pod before the seat may post it again. */
 export const CANT_ANSWER_NOTICE_WINDOW_MS = 60 * 60 * 1000;
@@ -217,10 +218,11 @@ export const TOOLS_UNAVAILABLE_NOTICE = 'I can’t answer right now: the tools I
 // A failure no wording matches. After this many in a row, with a person
 // waiting, the seat says its tries failed, at most once an hour in a pod. It
 // names no cause and quotes nothing of the failure, whose text can carry a
-// path, an account or a tool's output; the seat's own log has all of it.
+// path, an account or a tool's output. The seat's own log has the exit and the
+// status, and for some tools their cleaned text.
 export const UNRECOGNISED_FAILURES_BEFORE_NOTICE = 3;
 export const UNRECOGNISED_FAILURE_NOTICE = 'I can’t answer right now: my last few tries to answer failed. '
-  + 'Whoever runs me can see why in my log. If I still haven’t answered later, send your message again.';
+  + 'Whoever runs me can look in my log. If I still haven’t answered later, send your message again.';
 
 export const codexVersionNotice = (required) => 'I can’t answer right now: the computer I run on needs '
   + `Codex ${required} or newer. Whoever runs me needs to upgrade it and start me again. ${AGAIN}`;
@@ -252,7 +254,7 @@ export const cantAnswerNotice = (error) => {
   }
   // claudeFailureTail drops tool and assistant JSON. This cut is for what can
   // still arrive: a torn stream line, or an error event after stderr.
-  const text = String(error?.message ?? '').split(/(?:^|: | \| |\n)\{"type":/)[0];
+  const text = String(failureMessage(error) ?? '').split(/(?:^|: | \| |\n)\{"type":/)[0];
   // Before the general login line: this one names its own fix.
   if (matches(CLAUDE_SIGNED_OUT_WORDINGS, text)) {
     return {
@@ -262,7 +264,8 @@ export const cantAnswerNotice = (error) => {
   }
   if (matches(CLAUDE_TERMS_WORDINGS, text)) return { cause: 'claude-terms', text: CLAUDE_TERMS_NOTICE };
   // Before the allowance check: a 401 is settled, whatever else its body says.
-  if (matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
+  // `signInRefused` is the goose adapter's, set from Goose's own error alone.
+  if (error?.signInRefused === true || matches(LOGIN_FAILED_WORDINGS, text)) return { cause: 'login', text: LOGIN_NOTICE };
   if (matches(WONT_START_WORDINGS, text)) return { cause: 'wont-start', text: WONT_START_NOTICE };
   if (classifySpawnFailure(error) === SPAWN_FAILURE_CLASS.QUOTA && matches(OUT_OF_ALLOWANCE_WORDINGS, text)) {
     return { cause: 'out-of-allowance', text: OUT_OF_ALLOWANCE_NOTICE };
@@ -287,7 +290,7 @@ export const spawnFailureReason = (error) => {
   if (modelUnavailableFailure(error)) return 'model-unavailable';
   const cause = cantAnswerNotice(error)?.cause;
   if (SPAWN_FAILURE_REASONS.includes(cause)) return cause;
-  return NOT_EXECUTABLE_EXIT.test(String(error.message ?? '')) ? 'wont-start' : null;
+  return NOT_EXECUTABLE_EXIT.test(String(failureMessage(error) ?? '')) ? 'wont-start' : null;
 };
 
 /**

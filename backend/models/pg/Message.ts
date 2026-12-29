@@ -299,6 +299,7 @@ class Message {
           repliedAt: row.created_at,
           threadRootId: row.thread_root_id,
           replyToMessageId: row.reply_to_message_id,
+          content,
         });
       } catch (attentionErr) {
         console.warn('[Message.create] attention bookkeeping failed after insert:', (attentionErr as Error).message);
@@ -719,6 +720,13 @@ class Message {
       .filter(Boolean);
   }
 
+  /**
+   * Delete what is older than `days`. An open run request ends with its card
+   * (F371), so those are closed first; a card whose request couldn't be closed
+   * stays for the next run. Requests that old whose card is already gone end
+   * after the delete. Every step reads one cutoff, taken once, so a card can't
+   * age into the delete after the close looked.
+   */
   static async deleteOlderThan(
     days: number,
     expiringAuthorIds: string[] = [],
@@ -727,7 +735,10 @@ class Message {
       return { deleted: 0, reRooted: 0 };
     }
     const exempt = [...new Set(Message.retentionExemptPodIds())];
-    const params: unknown[] = [`${Math.trunc(days)} days`];
+    const { rows: [{ cutoff }] } = await (pool as PgPool).query(
+      'SELECT NOW() - $1::interval AS cutoff', [`${Math.trunc(days)} days`],
+    );
+    const params: unknown[] = [cutoff];
     let keep = '';
     if (exempt.length > 0) {
       params.push(exempt);
@@ -739,8 +750,20 @@ class Message {
         keep = ' AND (lower(pod_id) != ALL($2) OR user_id = ANY($3))';
       }
     }
-    const query = `DELETE FROM messages WHERE created_at < NOW() - $1::interval${keep} RETURNING id, pod_id, created_at`;
-    const result = await (pool as PgPool).query(query, params);
+    const expiring = `created_at < $1::timestamptz${keep}`;
+    const { rows: cards } = await (pool as PgPool).query(
+      `SELECT id, payload->>'approvalId' AS approval_id FROM messages
+        WHERE ${expiring} AND message_type = 'card' AND payload->>'actionType' = 'run_request'`,
+      params,
+    );
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { endRunRequestsWithCards, endRunRequestsWithoutCards } = require('../../services/approvalActionService');
+    const unclosed: string[] = cards.length > 0 ? await endRunRequestsWithCards(cards) : [];
+    const spare = unclosed.length > 0
+      ? ` AND id NOT IN (${unclosed.map((_, i) => `$${params.length + i + 1}::int`).join(', ')})` : '';
+    const query = `DELETE FROM messages WHERE ${expiring}${spare} RETURNING id, pod_id, created_at`;
+    const result = await (pool as PgPool).query(query, [...params, ...unclosed]);
+    await endRunRequestsWithoutCards(cutoff);
     const deleted = typeof result.rowCount === 'number'
       ? result.rowCount
       : (Array.isArray(result.rows) ? result.rows.length : 0);

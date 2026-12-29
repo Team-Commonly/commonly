@@ -364,4 +364,12 @@ describe('registration', () => {
       expect(sub.options.some((o) => o.long === '--pod' && o.mandatory)).toBe(true);
     }
   });
+
+  test('claim takes --ignore-dependency (F822)', () => {
+    const program = new Command();
+    registerTask(program);
+    const claim = program.commands.find((c) => c.name() === 'task').commands.find((c) => c.name() === 'claim');
+    claim.parseOptions(['--ignore-dependency']);
+    expect(claim.opts().ignoreDependency).toBe(true);
+  });
 });

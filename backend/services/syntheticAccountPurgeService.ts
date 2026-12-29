@@ -166,7 +166,10 @@ const purgeSyntheticAccountsUnlocked = async (
   report.examined = candidates.length;
   // The scheduler doesn't wait for migrations, and a failed write keeps the
   // admin lock for recovery, so a missing table has to stop the purge here.
-  if (pool && candidates.length > 0) await pool.query('SELECT 1 FROM record_openings LIMIT 0');
+  if (pool && candidates.length > 0) {
+    await pool.query('SELECT 1 FROM record_openings LIMIT 0');
+    await pool.query('SELECT 1 FROM agent_turn_usage LIMIT 0');
+  }
 
   for (const human of candidates) {
     if (!isSyntheticAccount(human)) continue; // the query and the predicate must both agree
@@ -271,6 +274,7 @@ const purgeSyntheticAccountsUnlocked = async (
       await remove('podmemberfirstmessages', PodMemberFirstMessage, { podId });
       await remove('onboardingsilenceepisodes', silenceEpisodes, { podId });
       await pgRemove('pg.message_claims', 'DELETE FROM message_claims WHERE pod_id = $1', [podId]);
+      await pgRemove('pg.agent_turn_usage', 'DELETE FROM agent_turn_usage WHERE pod_id = $1', [podId]);
       if (apply) {
         beginWrite();
         await deletePodCascade(podId);

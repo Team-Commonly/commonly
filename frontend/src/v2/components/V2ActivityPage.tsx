@@ -437,9 +437,10 @@ const V2ActivityPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [actingApprovalId, setActingApprovalId] = useState<string | null>(null);
-  // F659: handovers the server refused for good (it ended them). Their line
-  // stays until the next read drops the row, with Accept and Decline off.
-  const [endedOfferIds, setEndedOfferIds] = useState<ReadonlySet<string>>(() => new Set());
+  // F659, F371: handovers and run requests the server says are over, by item id,
+  // with the line each shows. A line stays for as long as its row does, whatever
+  // happens on other rows, with both answers off. The next read drops the row.
+  const [endedLines, setEndedLines] = useState<Readonly<Record<string, string>>>({});
   const [acknowledgingAttentionId, setAcknowledgingAttentionId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionErrorItemId, setActionErrorItemId] = useState<string | null>(null);
@@ -1224,7 +1225,12 @@ const V2ActivityPage: React.FC = () => {
       notifyAttentionChanged();
       setReloadKey((value) => value + 1);
     } catch (err) {
-      const failure = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
+      const failure = (err as {
+        response?: {
+          status?: number;
+          data?: { error?: string; approval?: { actionType?: string; status?: string; params?: { requesterName?: string } } };
+        };
+      })?.response;
       const refused = failure?.data?.error;
       setActionErrorItemId(item.id);
       if (item.sourceType === 'ownership_transfer') {
@@ -1233,13 +1239,19 @@ const V2ActivityPage: React.FC = () => {
         // refusal ended the offer on the server.
         const serverFailed = typeof failure?.status === 'number' && failure.status >= 500;
         const retryable = !refused || serverFailed || HANDOVER_RETRYABLE_REFUSALS.has(refused);
-        setActionError(t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
+        const line = t(refused === 'recipient_not_in_every_pod' ? 'activity.ownership.notInEveryPod'
           : refused === 'accept_in_progress' ? 'activity.ownership.inProgress'
           : retryable ? 'activity.ownership.failed'
-            : 'activity.ownership.ended'));
+            : 'activity.ownership.ended');
         // The row stays with its line until the next read, which drops an
         // offer that ended (the server resolved it). Its keys go off now.
-        if (!retryable) setEndedOfferIds((current) => new Set(current).add(item.id));
+        if (retryable) setActionError(line);
+        else setEndedLines((current) => ({ ...current, [item.id]: line }));
+      } else if (failure?.data?.approval?.actionType === 'run_request' && failure.data.approval.status === 'expired') {
+        const line = t('approvalCard.runRequest.ended', {
+          requester: failure.data.approval.params?.requesterName || t('approvalCard.runRequest.someone'),
+        });
+        setEndedLines((current) => ({ ...current, [item.id]: line }));
       } else {
         setActionError(t(refused === 'approval_needs_review' ? 'activity.approval.needsReview' : 'activity.approval.actionFailed'));
       }
@@ -1431,12 +1443,12 @@ const V2ActivityPage: React.FC = () => {
       // Open only for a pod the queue says this person can still open: an
       // agent's handover outlives the pod it was shown in.
       return [{
-        key: 'deny', label: t('activity.ownership.decline'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id || endedOfferIds.has(item.id),
+        key: 'deny', label: t('activity.ownership.decline'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id || Boolean(endedLines[item.id]),
       }, ...(item.podUnavailable ? [] : [openAct(item)])];
     }
     if (item.kind === 'approval') {
       return [{
-        key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id,
+        key: 'deny', label: t('activity.approval.deny'), glyph: <ActGlyph name="deny" />, onSelect: () => { void actOnApproval(item, 'reject'); }, disabled: actingApprovalId === item.id || Boolean(endedLines[item.id]),
       }, ...(item.reviewOnCard ? [] : [openAct(item)])];
     }
     if (item.kind === 'mention') {
@@ -1472,7 +1484,7 @@ const V2ActivityPage: React.FC = () => {
     if (item.kind === 'approval') {
       const handover = item.sourceType === 'ownership_transfer';
       return (
-        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id || (handover && endedOfferIds.has(item.id))}>
+        <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-activity__key" onClick={() => actOnApproval(item, 'approve')} disabled={actingApprovalId === item.id || Boolean(endedLines[item.id])}>
           {actingApprovalId === item.id ? t('activity.approval.working') : t(handover ? 'activity.ownership.accept' : 'activity.approval.approve')}
         </button>
       );
@@ -1818,8 +1830,8 @@ const V2ActivityPage: React.FC = () => {
                                 <button type="button" className="v2p-b v2p-b-p v2p-b-sm" onClick={() => sendReply(item)} disabled={replyingId === item.id || !(replyDrafts[item.id] || '').trim()}>{replyingId === item.id ? t('activity.reply.working') : repliedIds.has(item.id) ? t('activity.reply.sent') : t('activity.reply.send')}</button>
                               </div>
                             )}
-                            {actionErrorItemId === item.id && actionError && (
-                              <div className="v2-activity__row-action-error v2-activity__action-error" role="alert">{actionError}</div>
+                            {(endedLines[item.id] || (actionErrorItemId === item.id && actionError)) && (
+                              <div className="v2-activity__row-action-error v2-activity__action-error" role="alert">{endedLines[item.id] || actionError}</div>
                             )}
                           </div>
                           <div className="v2-activity__acts">

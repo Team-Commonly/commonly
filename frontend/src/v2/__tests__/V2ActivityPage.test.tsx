@@ -752,6 +752,75 @@ describe('V2ActivityPage', () => {
     });
   });
 
+  test.each(['Approve', 'Deny'])('a late %s on a request that ended says so and turns its answers off (F371)', async (name) => {
+    const queue = {
+      items: [{
+        id: 'appr-3', kind: 'approval', sourceType: 'approval_action', title: 'Nova requests approval',
+        detail: 'Ben asked Nova to run a request', podId: 'pod-1', podName: 'Launch pod',
+        createdAt: '2026-11-20T11:00:00.000Z', messageId: 78,
+      }],
+      count: 1,
+      composePodId: 'pod-1',
+    };
+    mockGet.mockImplementation((url: string) => (
+      url === '/api/activity/decision-queue'
+        ? Promise.resolve({ data: queue })
+        : Promise.resolve({ data: { ...recap, needsYou: [] } })
+    ));
+    mockPost.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { error: 'Already expired', approval: { actionType: 'run_request', status: 'expired', params: { requesterName: 'Ben' } } },
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name }));
+    expect(await screen.findByText('This request has ended without an answer. Ben can ask again.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
+  });
+
+  test.each([
+    ['held request', {
+      sourceType: 'approval_action', yes: 'Approve', no: 'Deny', line: 'This request has ended without an answer. Ben can ask again.',
+      failed: 'That approval could not be updated. Try again.',
+      over: { error: 'Already expired', approval: { actionType: 'run_request', status: 'expired', params: { requesterName: 'Ben' } } },
+    }],
+    ['handover', {
+      sourceType: 'ownership_transfer', yes: 'Accept', no: 'Decline', line: 'This offer has ended.',
+      failed: 'That didn\'t go through. Try again.', over: { error: 'transfer_closed' },
+    }],
+  ])('a %s that ended keeps its line and its keys off while an answer on another row fails', async (_what, kind) => {
+    const item = (id: string) => ({
+      id, kind: 'approval', sourceType: kind.sourceType, title: `Ask ${id}`, podId: 'pod-1', podName: 'Launch pod',
+      createdAt: '2026-11-20T11:00:00.000Z',
+    });
+    mockGet.mockImplementation((url: string) => (
+      url === '/api/activity/decision-queue'
+        ? Promise.resolve({ data: { items: [item('ended-1'), item('open-1')], count: 2, composePodId: 'pod-1' } })
+        : Promise.resolve({ data: { ...recap, needsYou: [] } })
+    ));
+    renderPage();
+    const row = (id: string) => within(screen.getByText(`Ask ${id}`).closest('[data-activity-item-id]') as HTMLElement);
+    await screen.findByText('Ask ended-1');
+    mockPost.mockRejectedValueOnce({ response: { status: 409, data: kind.over } });
+    fireEvent.click(row('ended-1').getByRole('button', { name: kind.yes }));
+    const line = await row('ended-1').findByRole('alert');
+    expect(line).toHaveTextContent(kind.line);
+    await waitFor(() => expect(row('open-1').getByRole('button', { name: kind.yes })).toBeEnabled());
+
+    mockPost.mockRejectedValueOnce(new Error('Network Error'));
+    fireEvent.click(row('open-1').getByRole('button', { name: kind.yes }));
+    expect(await row('open-1').findByRole('alert')).toHaveTextContent(kind.failed);
+    // The same element, so a screen reader doesn't read it out again.
+    expect(row('ended-1').getAllByRole('alert')).toEqual([line]);
+    expect(line).toHaveTextContent(kind.line);
+    [kind.yes, kind.no].forEach((name) => {
+      expect(row('ended-1').getByRole('button', { name })).toBeDisabled();
+      expect(row('open-1').getByRole('button', { name })).toBeEnabled();
+    });
+  });
+
   test('hides Get started after any historical attention item, even with unfinished steps', async () => {
     const handledAskRecap = { ...recap, hasEverHadAttention: true, needsYou: [], agents: [], board: [] };
     let releaseRegistry: ((value: { data: { agents: unknown[] } }) => void) | null = null;

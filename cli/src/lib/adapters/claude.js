@@ -54,6 +54,7 @@ import { describeTurnReap, markTurn, turnReapEnabled } from '@commonlyai/seats/t
 
 import { requireSeatModel, seatModelRequired } from './seat-model.js';
 import { buildReplyReceipt, claudeRunStats, REPLY_RECEIPT_ENV } from '../reply-receipt.js';
+import { claudeTurnUsage } from '../turn-usage.js';
 import { spawn as childSpawn, spawnSync } from 'child_process';
 import {
   createHash, randomBytes, randomUUID, timingSafeEqual,
@@ -2492,6 +2493,7 @@ export default {
         contextTokens,
         // What the run said about itself, for the reply receipt.
         stats: claudeRunStats(stdout),
+        turnUsage: claudeTurnUsage(stdout),
       };
     } catch (err) {
       // F460: a credential that could not be deleted ends the turn; no retry.
@@ -2587,6 +2589,7 @@ export default {
           newSessionId: freshId,
           contextTokens,
           stats: claudeRunStats(stdout),
+          turnUsage: claudeTurnUsage(stdout),
         };
       }
       // F153: a Seatbelt seat with no key signs in only through the keychain.

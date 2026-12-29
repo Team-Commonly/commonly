@@ -495,7 +495,10 @@ const drainPostgres = async (
       ['hand_backs', 'DELETE FROM hand_backs WHERE pod_id = $1 RETURNING *', [podId]],
       ['owner_asks', 'DELETE FROM owner_asks WHERE pod_id = $1 RETURNING *', [podId]],
       ...(withLeftovers
-        ? [['message_claims', 'DELETE FROM message_claims WHERE pod_id = $1 RETURNING *', [podId]] as Step]
+        ? [
+          ['message_claims', 'DELETE FROM message_claims WHERE pod_id = $1 RETURNING *', [podId]],
+          ['agent_turn_usage', 'DELETE FROM agent_turn_usage WHERE pod_id = $1 RETURNING *', [podId]],
+        ] as Step[]
         : []),
       ...(withPodRow ? [
         ['pod_members', 'DELETE FROM pod_members WHERE pod_id = $1 RETURNING *', [podId]],
@@ -579,7 +582,7 @@ const CASCADE_PARTS: Part[] = [
 // `withLeftovers` (account deletion's solo pods): the rows keyed to a pod that a
 // plain pod delete leaves. Its tasks, announcements, agent events (a mention's
 // payload holds the message text), agent runs, approvals, first-message and
-// silence marks, and Postgres message claims. The synthetic-account purge
+// silence marks, Postgres message claims, and self-run agents' turn counts. The synthetic-account purge
 // (syntheticAccountPurgeService) removes the same list beside the cascade,
 // less announcements; keep the two in step.
 const LEFTOVER_PARTS: Part[] = [
@@ -598,6 +601,17 @@ const LEFTOVER_PARTS: Part[] = [
       const { pool } = require('../config/db-pg');
       if (!pool) return 0;
       return (await pool.query('DELETE FROM message_claims WHERE pod_id = $1', [podId]))?.rowCount ?? 0;
+    },
+  },
+  // What a self-run agent's turns there cost, beside the hosted agents' runs.
+  {
+    part: 'agent_turn_usage',
+    run: async (podId, copy) => {
+      if (copy) return 0; // in drainPostgres's transaction
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+      const { pool } = require('../config/db-pg');
+      if (!pool) return 0;
+      return (await pool.query('DELETE FROM agent_turn_usage WHERE pod_id = $1', [podId]))?.rowCount ?? 0;
     },
   },
 ];

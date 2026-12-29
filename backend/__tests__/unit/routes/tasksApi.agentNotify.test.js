@@ -55,6 +55,8 @@ jest.mock('../../../models/Task', () => ({
   exists: jest.fn().mockResolvedValue({ _id: 'row' }),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: (...args) => mockFindOne(...args),
+  // The answer to a person's write reads the words an edit replaced.
+  findById: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   find: jest.fn(),
 }));
 

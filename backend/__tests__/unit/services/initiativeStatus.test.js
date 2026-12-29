@@ -13,6 +13,7 @@ jest.mock('../../../models/Task', () => ({ findOneAndUpdate: (...args) => mockTa
 jest.mock('../../../services/agentIdentityService', () => ({ getOrCreateAgentUser: jest.fn() }));
 jest.mock('../../../services/agentMessageService', () => ({ _postToTarget: jest.fn() }));
 jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), wakeDependents: jest.fn() }));
+jest.mock('../../../services/attentionItemService', () => ({ resolveTaskAttention: jest.fn() }));
 
 const {
   deriveInitiativeStatus, mergeEvidenceDates, MERGE_EVIDENCE_TEXT,

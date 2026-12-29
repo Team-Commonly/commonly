@@ -44,6 +44,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'run-request-declined': 'runRequestDeclined',
   'request-not-taken': 'requestNotTaken',
   'owner-asked': 'ownerAsked',
+  'run-request-ended': 'runRequestEnded',
 };
 
 export const MessageMarkdownImage = ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {

@@ -93,6 +93,7 @@ test('one patch selects proxy pi-ai, disables native routes and upload, and moun
     } });
     expect(result).toEqual({
       text: 'reply', newSessionId: 'session-11111111-1111-1111-1111-111111111111', contextTokens: null,
+      turnUsage: { toolCalls: 0 },
     });
     const call = calls[0];
     const rows = JSON.parse(call.patchText);
@@ -271,6 +272,10 @@ test('the last step\'s usage is the turn\'s context size', async () => {
     binary: 'dsh', args: [], cwd: '/tmp', env: {}, timeoutMs: 5000, credentials: [], spawnImpl: () => fakeChild({ stdout }),
   });
   expect(result.contextTokens).toBe(9405);
+  // The first step gave no cache write, so the turn's is unknown.
+  expect(result.turnUsage).toEqual({
+    requests: 2, input: 1200, cacheRead: 17100, cacheWrite: null, output: 60, toolCalls: 0,
+  });
 });
 
 test('a step with no usage leaves the size unknown', async () => {

@@ -109,7 +109,16 @@ export async function ownerTasksAmong(seat: OwnerSeat, taskIds: unknown[]): Prom
 export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatRef, taskIds: unknown[]): Promise<Row> {
   const tasks = taskIds.map(idOf);
   const waiting = await AgentEvent.findOneAndUpdate(
-    { agentName, instanceId, podId: podId as never, status: 'pending', 'payload.ownerTaskIds': { $exists: true } },
+    {
+      agentName,
+      instanceId,
+      podId: podId as never,
+      status: 'pending',
+      // Never handed out. A CLI that has already handled one, and gets it again
+      // because its answer was lost, answers it without a run. These would go unread.
+      attempts: 0,
+      'payload.ownerTaskIds': { $exists: true },
+    },
     { $addToSet: { 'payload.ownerTaskIds': { $each: tasks } } },
     { returnDocument: 'after' },
   );

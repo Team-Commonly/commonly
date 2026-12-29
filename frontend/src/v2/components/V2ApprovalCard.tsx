@@ -108,7 +108,9 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
   const [error, setError] = useState<string | null>(null);
 
   const payload = message.payload || {};
-  const status = payload.status || 'flagged';
+  // F371: the server said this request already ended, so an old open page stops offering answers.
+  const [ended, setEnded] = useState(false);
+  const status = ended ? 'expired' : payload.status || 'flagged';
   const isOwner = !!currentUser?._id && String(currentUser._id) === String(payload.ownerUserId || '');
   const isToolCall = payload.actionType === 'tool_call';
   // F371: someone else's request to this agent, held for its owner.
@@ -257,8 +259,12 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
         && path?.startsWith('/v2/agents/byo?')
       ) navigate(path);
     } catch (err) {
-      const response = (err as { response?: { status?: number; data?: { error?: string } } })?.response;
-      if (response?.data?.error === 'approval_needs_review') setError(t('approvalCard.errors.needsReview'));
+      const response = (err as { response?: { status?: number; data?: { error?: string; approval?: { status?: string } } } })?.response;
+      if (isRunRequest && response?.data?.approval?.status === 'expired') {
+        setEnded(true);
+        setNarrowing(false);
+        notifyAttentionChanged();
+      } else if (response?.data?.error === 'approval_needs_review') setError(t('approvalCard.errors.needsReview'));
       else setError(response?.status === 410 ? t('approvalCard.errors.expired') : t('approvalCard.errors.failed'));
     } finally {
       setDeciding(false);
@@ -522,7 +528,9 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
 
         {status === 'expired' && (
           <div className="v2-approval__state v2-approval__state--expired">
-            {t('approvalCard.expired')}
+            {isRunRequest
+              ? t('approvalCard.runRequest.ended', { requester: runParams.requesterName || t('approvalCard.runRequest.someone') })
+              : t('approvalCard.expired')}
           </div>
         )}
         {/* 'moot' shows only once the owner has asked the agent themselves. Its

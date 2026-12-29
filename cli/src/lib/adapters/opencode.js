@@ -69,6 +69,7 @@ import { MCP_READY_FILE_ENV, commonlyMcpReadyFile } from '../mcp-ready.js';
 import { isAnswerableToolError, PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from '../public-tool-error.js';
 import { startInstanceProxy } from '../instance-proxy.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
+import { opencodeRequest, sumRequests } from '../turn-usage.js';
 
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const ISOLATED_PROXY_PORT = 8765;
@@ -1010,6 +1011,8 @@ const makeEventParser = () => {
   let sessionId = null;
   let text = '';
   let usage = null;
+  const requests = [];
+  let toolCalls = 0;
   let errorMessage = null;
   // Any text, tool call or step result means the model acted this run.
   let turnOutput = false;
@@ -1031,6 +1034,8 @@ const makeEventParser = () => {
       } else if (event.type === 'step_finish' && event.part?.tokens) {
         usage = event.part.tokens;
       }
+      if (event.type === 'step_finish') requests.push(opencodeRequest(event.part?.tokens));
+      if (event.type === 'tool_use') toolCalls += 1;
       if (event.type === 'tool_use' && event.part?.state?.status === 'error') {
         const { error } = event.part.state;
         toolErrors.push({
@@ -1064,6 +1069,7 @@ const makeEventParser = () => {
     get sessionId() { return sessionId; },
     get text() { return text; },
     get usage() { return usage; },
+    get turnUsage() { return { ...sumRequests(requests), toolCalls }; },
     get errorMessage() { return errorMessage; },
     get toolErrors() { return toolErrors; },
   };
@@ -1222,7 +1228,8 @@ const runOpenCode = ({
       return reject(err);
     }
     resolve({
-      sessionId: events.sessionId, text: events.text, usage: events.usage, toolErrors: events.toolErrors,
+      sessionId: events.sessionId, text: events.text, usage: events.usage, turnUsage: events.turnUsage,
+      toolErrors: events.toolErrors,
     });
   });
 });
@@ -1797,6 +1804,7 @@ export default {
         text: result.text.trim(),
         newSessionId: result.sessionId || ctx.sessionId || null,
         ...(result.usage ? { usage: result.usage } : {}),
+        turnUsage: result.turnUsage,
       };
     } finally {
       credentialRelease?.stop();

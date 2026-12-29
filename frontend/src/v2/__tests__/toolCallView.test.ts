@@ -339,6 +339,9 @@ describe('what the owner reads is what runs (F215)', () => {
     ['an emoji with a skin tone', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB} ship it'],
     ['a Persian word', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645'],
     ['a Hindi half letter', '\u0915\u094D\u200D\u0937'],
+    ['an older Malayalam final letter', '\u0D05\u0D35\u0D28\u0D4D\u200D.'],
+    ['a rainbow flag', '\u{1F3F3}\uFE0F\u200D\u{1F308} ship it'],
+    ['a heart on fire', '\u2764\uFE0F\u200D\u{1F525} ship it'],
   ])('the narrow box keeps the joiner in %s', (_name, text) => {
     expect(withoutInvisibles(text)).toBe(text);
   });
@@ -359,6 +362,25 @@ describe('what the owner reads is what runs (F215)', () => {
     ['a letter and an emoji', 'x\u200D\u{1F469}', 'x\u{1F469}'],
   ])('the narrow box drops a joiner between %s', (_name, text, drawn) => {
     expect(withoutInvisibles(text)).toBe(drawn);
+  });
+
+  test('a keycap keeps its selector', () => {
+    expect(withoutInvisibles('step 1\uFE0F\u20E3')).toBe('step 1\uFE0F\u20E3');
+  });
+
+  // Each neighbour here is invisible itself, so it can't make a joiner count.
+  test.each([
+    ['Khmer marks that draw nothing', 'r\u17B4\u200D\u17B4\u200C\u17B4\u200Dun'],
+    ['Mongolian selectors', 'r\u180B\u200C\u180Bun'],
+    ['emoji selectors on their own', 'r\uFE0F\u200C\uFE0F\u200D\uFE0Fun'],
+    ['a selector on a letter', 'ru\uFE0Fn'],
+  ])('the narrow box drops joiners held up by %s', (_name, text) => {
+    expect(withoutInvisibles(text)).toBe('run');
+  });
+
+  test('a digit keeps no selector unless it is a keycap', () => {
+    expect(withoutInvisibles('\u8FD01\uFE0F2\uFE0F')).toBe('\u8FD012');
+    expect(withoutInvisibles('\u2764\uFE0F\uFE0F')).toBe('\u2764\uFE0F');
   });
 
   test('a value too long for its box says how long it is, on one line or many', () => {

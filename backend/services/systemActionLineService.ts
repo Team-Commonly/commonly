@@ -286,6 +286,39 @@ export async function emitRunRequestDeclinedLine(line: RunRequestDeclinedLine): 
 }
 
 /**
+ * F371. A request nobody answered before its card aged out. The message it is
+ * about is older than the card, so it or its thread may already be gone, and a
+ * reference to a deleted row is refused: the line points only at what is left.
+ */
+interface RunRequestEndedLine extends SystemLineActor {
+  requesterName: string;
+  agentLabel: string;
+  messageId: string | number | null;
+  threadRootId?: string | number | null;
+}
+
+export async function emitRunRequestEndedLine(line: RunRequestEndedLine): Promise<void> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { pool } = require('../config/db-pg') as {
+    pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: PgMessageRow[] }> };
+  };
+  const { rows } = await pool.query(
+    'SELECT id FROM messages WHERE id = $1::int OR id = $2::int',
+    [pgMessageId(line.threadRootId), pgMessageId(line.messageId)],
+  );
+  const left = (id: unknown) => (rows.some((row) => String(row.id) === String(id)) ? String(id) : null);
+  const content = `${line.requesterName}'s request to ${line.agentLabel} ended without an answer. `
+    + `${line.requesterName} can ask again.`;
+  await insertSystemLine(line, content, {
+    kind: 'system-action',
+    action: 'run-request-ended',
+    actorName: line.agentLabel,
+    requesterName: line.requesterName,
+    agentLabel: line.agentLabel,
+  }, { threadRootId: left(line.threadRootId), replyToMessageId: left(line.messageId) });
+}
+
+/**
  * F371. A request to an agent that asks its owner first, which couldn't be put
  * to the owner, so it won't run. Beside the request, so the asker isn't left
  * waiting on a card that doesn't exist.

@@ -298,9 +298,37 @@ const validDate = (value: unknown): Date | null => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// The agents this text @names in this pod, as User ids, read through the pod's
+// mention map. A handle the map can't resolve names nobody.
+const agentsNamedIn = async (content: string, podId: unknown): Promise<string[]> => {
+  if (!content.includes('@')) return [];
+  // Loaded here because agentMentionService's own imports lead back to this file.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { extractMentions, loadPodMentionMap } = require('./agentMentionService');
+  const handles: string[] = extractMentions(content);
+  if (!handles.length) return [];
+  const map = await loadPodMentionMap(String(podId));
+  const targets = handles.map((handle) => map.get(handle)).filter(Boolean);
+  if (!targets.length) return [];
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { buildAgentUsername } = require('./agentIdentityService');
+  const usernames = targets.map((target: any) => buildAgentUsername(target.agentName, target.instanceId || 'default'));
+  const users = await User.find({ username: { $in: usernames }, isBot: true }).select('_id').lean();
+  return users.map((user: any) => String(user._id));
+};
+
 /**
  * Ruling (2026-09-06): only a later post in the mention's thread or an
  * explicit reply to its message is a reply. An unrelated pod post is not.
+ *
+ * A reply that names who it answers, by replying to a message or @mentioning
+ * agents, closes only that message's card and those authors' cards: telling one
+ * agent to go ahead says nothing to another one blocked in the same thread.
+ * That holds when someone it names has, or had, a card for this person here, so
+ * a second reply to the same agent still leaves the other one's card open.
+ * "Both go ahead" sent as a reply to the thread's first message, or "ask @nova
+ * if it fails", names nobody who asked, so like a plain thread post it answers
+ * them all.
  */
 export const resolveMentionAttentionForReply = async ({
   recipientUserId,
@@ -308,12 +336,14 @@ export const resolveMentionAttentionForReply = async ({
   repliedAt,
   threadRootId,
   replyToMessageId,
+  content,
 }: {
   recipientUserId: unknown;
   podId: unknown;
   repliedAt: unknown;
   threadRootId?: unknown;
   replyToMessageId?: unknown;
+  content?: unknown;
 }): Promise<number> => {
   const at = validDate(repliedAt);
   if (!recipientUserId || !podId || !at) return 0;
@@ -323,27 +353,45 @@ export const resolveMentionAttentionForReply = async ({
   // Also avoids a Mongo round-trip on ordinary, unthreaded chat writes.
   if (!targets.length) return 0;
   try {
+    const inThread = {
+      recipientUserId,
+      podId,
+      // F648: an agent's [BLOCKED] post is answered the way a mention is, so
+      // the person's reply in its thread clears it too. Task and hosted-MCP
+      // rows carry no thread or message id, so they can't match. An overdue
+      // hand-back row does carry its card's ids, but a reply doesn't rule the
+      // card: only a ruling or a withdraw closes it (ADR-037 §3).
+      kind: { $in: ['mention', 'blocked'] },
+      'source.type': { $ne: 'hand_back' },
+      $and: [{ $or: targets }],
+      // sourceCreatedAt is written on all new rows. The createdAt fallback
+      // gives the one-shot sweep's legacy population an honest temporary
+      // path until it is examined against its source message.
+      $or: [
+        { sourceCreatedAt: { $lt: at } },
+        { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
+      ],
+    };
+    const waiting: Record<string, unknown> = { ...inThread, status: 'open' };
+    const text = String(content || '');
+    if (replyToMessageId || text.includes('@')) {
+      // Most threaded posts have no card waiting on them, agents' above all.
+      // Stop before the reads that work out who the reply names.
+      if (!await AttentionItem.exists(waiting)) return 0;
+      const cards = await AttentionItem.find(inThread).select('messageId actorUserId').lean();
+      const named = new Set(await agentsNamedIn(text, podId));
+      if (replyToMessageId) {
+        const author = await PGMessage.findAuthor(String(replyToMessageId));
+        if (author?.userId) named.add(String(author.userId));
+      }
+      const answered = cards.filter((card: any) => (
+        (replyToMessageId && String(card.messageId) === String(replyToMessageId))
+        || (card.actorUserId && named.has(String(card.actorUserId)))
+      ));
+      if (answered.length) waiting._id = { $in: answered.map((card: any) => card._id) };
+    }
     const result = await AttentionItem.updateMany(
-      {
-        recipientUserId,
-        podId,
-        // F648: an agent's [BLOCKED] post is answered the way a mention is, so
-        // the person's reply in its thread clears it too. Task and hosted-MCP
-        // rows carry no thread or message id, so they can't match. An overdue
-        // hand-back row does carry its card's ids, but a reply doesn't rule the
-        // card: only a ruling or a withdraw closes it (ADR-037 §3).
-        kind: { $in: ['mention', 'blocked'] },
-        'source.type': { $ne: 'hand_back' },
-        status: 'open',
-        $and: [{ $or: targets }],
-        // sourceCreatedAt is written on all new rows. The createdAt fallback
-        // gives the one-shot sweep's legacy population an honest temporary
-        // path until it is examined against its source message.
-        $or: [
-          { sourceCreatedAt: { $lt: at } },
-          { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
-        ],
-      },
+      waiting,
       { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'replied' } },
     );
     return Number(result.modifiedCount || 0);
@@ -1349,6 +1397,37 @@ export const resolveTaskAttention = async (task: any): Promise<void> => {
 };
 
 /**
+ * Someone claimed a blocked task, so its blocked cards close. A card's kind is
+ * the task's status when it was written, so a question to a person ("needs Sam
+ * to add the API key") posted while the task was blocked is a blocked card too.
+ * Resuming the work doesn't answer it, so a card whose update asks for someone
+ * stays open.
+ */
+export const resolveBlockedAttentionOnClaim = async (task: any): Promise<void> => {
+  const taskKey = String(task?._id || '');
+  if (!taskKey) return;
+  try {
+    const mightAsk = (task.updates || []).filter((update: any) => TASK_HANDOFF_CANDIDATE_RE.test(String(update?.text || '')));
+    const usernames = mightAsk.length
+      ? (await currentHumanMembers(task.podId)).map((member) => String(member.username || '')) : [];
+    const questions = mightAsk
+      .filter((update: any) => isHandoffRequest(String(update.text), usernames))
+      .map((update: any) => `${taskKey}:${String(update._id)}`);
+    await AttentionItem.updateMany(
+      {
+        'source.type': 'task',
+        'source.id': { $regex: new RegExp(`^${escapeRegExp(taskKey)}:`), $nin: questions },
+        kind: 'blocked',
+        status: 'open',
+      },
+      { $set: { status: 'resolved', resolvedAt: new Date() } },
+    );
+  } catch (error) {
+    console.warn('[attention] closing a claimed task\'s blocked cards failed; leaving them visible:', (error as Error).message);
+  }
+};
+
+/**
  * One-shot repair for handoff cards whose task finished without telling the
  * attention store (the complete route never called resolveTaskAttention until
  * 2026-09-19). Reads each open handoff's task by the id prefix of its source
@@ -1569,6 +1648,46 @@ const withOwnerAskRequests = async (recipientUserId: unknown, rows: any[]): Prom
   });
 };
 
+// The same backstop for tasks: closing a finished task's cards is best-effort
+// too, and a merged pull request's retry finds the task already done and never
+// tries again. One read covers every card in the queue. A card written after
+// the task finished stays: a note on a done task can still ask a person for
+// something ("needs Sam to deploy"), and finishing earlier did not answer it.
+const withoutFinishedTaskCards = async (rows: any[]): Promise<any[]> => {
+  const taskIdOf = (row: any): string => (
+    row.source?.type === 'task' ? String(row.source.id || '').split(':')[0] : ''
+  );
+  const ids = [...new Set(rows.map(taskIdOf).filter((id: string) => /^[a-f\d]{24}$/i.test(id)))];
+  if (!ids.length) return rows;
+  let leftover: any[] = [];
+  try {
+    const done = await Task.find({ _id: { $in: ids }, status: 'done', completedAt: { $ne: null } })
+      .select('completedAt').lean();
+    const finishedAt = new Map<string, number>(
+      done.map((task: any) => [String(task._id), new Date(task.completedAt).getTime()]),
+    );
+    leftover = rows.filter((row: any) => {
+      const at = finishedAt.get(taskIdOf(row));
+      return at !== undefined && new Date(row.createdAt).getTime() <= at;
+    });
+  } catch (error) {
+    // Showing a possibly finished card beats hiding an open one.
+    console.warn('[attention] task state check failed; keeping rows:', (error as Error).message);
+  }
+  if (!leftover.length) return rows;
+  try {
+    await AttentionItem.updateMany(
+      { _id: { $in: leftover.map((row: any) => row._id) }, status: 'open' },
+      { $set: { status: 'resolved', resolvedAt: new Date() } },
+    );
+  } catch (error) {
+    // Hidden from this read either way; the next read tries the close again.
+    console.warn('[attention] closing finished task cards failed:', (error as Error).message);
+  }
+  const dropped = new Set(leftover);
+  return rows.filter((row: any) => !dropped.has(row));
+};
+
 interface OpenQueueOptions {
   podId?: unknown;
   messageIds?: unknown;
@@ -1664,13 +1783,13 @@ export const getOpenQueue = async (recipientUserId: unknown, options: OpenQueueO
     ...(hasMessageFilter ? { messageId: { $in: messageIds } } : {}),
   }).sort({ createdAt: -1 }).lean();
   const settledDecisions = await settledDecisionSources(fetched);
-  const unsettled = settledDecisions.size
+  const undecided = settledDecisions.size
     ? fetched.filter((row: any) => !(row.source?.type === 'decision_request'
         && settledDecisions.has(String(row.source.id))))
     : fetched;
   // Close them in the store too, so the counts and emails that read it agree.
   if (settledDecisions.size) await resolveMany('decision_request', [...settledDecisions]);
-  const rows = await withOwnerAskRequests(recipientUserId, unsettled);
+  const rows = await withOwnerAskRequests(recipientUserId, await withoutFinishedTaskCards(undecided));
   // Suppressed before anything is counted, so every number the caller reads —
   // per-pod, per-kind, total, remaining — counts rows the person can actually
   // see, in every scope. Keyed on a decision row existing in any state: hiding
@@ -1809,6 +1928,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

@@ -2,7 +2,7 @@ import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
 import { canAskForTask } from '../services/ownerAskService';
 import {
-  dependencyName, quotedTitle, rowKey, stuckDependencies, unfinishedDependencies,
+  dependencyName, quotedTitle, rowKey, shownName, stuckDependencies, unfinishedDependencies,
   type UnfinishedDependency, type WaitingRow,
 } from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
@@ -49,7 +49,7 @@ const { emitSystemActionLine } = require('../services/systemActionLineService');
 // eslint-disable-next-line global-require
 const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
 // eslint-disable-next-line global-require
-const { recordTaskAttention, resolveTaskAttention } = require('../services/attentionItemService');
+const { recordTaskAttention, resolveTaskAttention, resolveBlockedAttentionOnClaim } = require('../services/attentionItemService');
 // eslint-disable-next-line global-require
 const { parseAssignee, toSingleLineTitle } = require('../utils/taskFieldNormalization');
 // eslint-disable-next-line global-require
@@ -219,7 +219,8 @@ const updateTaskWithRevision = async (
 // (services/taskAuthorship.ts), read against the row as it is now. A write that
 // lands in between can't make the record name the wrong person: it then no longer
 // matches the stored text. `history` puts those words beside the update that
-// replaced them, under its id.
+// replaced them, under its id. The response and the task's card are built from a
+// copy of the row, so the id is set here or theirs wouldn't match the stored one.
 const recordAuthorship = async (
   req: AuthReq, podId: string, taskId: string, changes: Record<string, unknown>, seen?: SeenTask,
 ): Promise<{
@@ -1371,10 +1372,11 @@ type TaskClaimResult = { status: 200; task: unknown } | { status: number; body: 
  * `message`, the CLI shows `error`, so both carry the sentence). An outside
  * assignee can't read the board, so it learns only the id its own row carries.
  */
+const IGNORE_DEPENDENCY_HINT = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
 const dependencyRefusal = async (
   podId: string, taskId: string, dependency: UnfinishedDependency, outside: boolean, now: Date,
 ): Promise<Record<string, unknown>> => {
-  const retry = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
+  const retry = IGNORE_DEPENDENCY_HINT;
   const depName = dependencyName(dependency);
   const answer = (sentence: string, detail: Record<string, unknown>) => ({
     error: sentence, message: sentence, code: 'dependency_unfinished', dependency: { taskId: depName, ...detail },
@@ -1394,8 +1396,8 @@ const dependencyRefusal = async (
   const holder = live ? await claimHolder(String(row.claimedBy)) : null;
   const until = live && row.claimExpiresAt ? ` until ${new Date(row.claimExpiresAt).toISOString()}` : '';
   const state = holder
-    ? `claimed by ${holder.displayName}${until}`
-    : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${row.assignee})` : ''}`;
+    ? `claimed by ${shownName(holder.displayName)}${until}`
+    : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${shownName(row.assignee)})` : ''}`;
   const key = rowKey(podId, taskId);
   const stuck = (await stuckDependencies(new Map([[key, dependency]]))).get(key);
   const cycle = stuck?.cycle;
@@ -1571,6 +1573,8 @@ const claimTaskAs = async (
       return cannotClaim(existing);
     }
     const { task, previous: preClaim } = result;
+    // Someone resumed the work, so nobody is needed to unblock it.
+    if (preClaim?.status === 'blocked') await resolveBlockedAttentionOnClaim(task);
     emitTaskUpdated(podId, task, 'updated');
     recordTaskTransition({
       podId,
@@ -2000,7 +2004,18 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // indistinguishable from one that did — that silence is the whole bug.
     // F822: nor may a claim that didn't come back look like one that did. In
     // words, and first, because agents read past `leaseRenewed`.
-    const refusal = waitsFor ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now) : null;
+    // The note is saved by now, so a failed read here costs only the details. And a
+    // claim can have landed since the row was read.
+    const refusal = waitsFor && String(task.status) === 'pending'
+      ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now).catch((err: Error) => {
+        console.warn('POST /tasks/updates dependency details failed:', err.message);
+        const depName = dependencyName(waitsFor);
+        return {
+          message: `${taskId} waits on ${depName}, which isn't finished. ${IGNORE_DEPENDENCY_HINT}`,
+          dependency: { taskId: depName },
+        };
+      })
+      : null;
     return res.json({
       ...(refusal ? {
         message: `Your note was saved, but you don't hold ${taskId}: its lease lapsed and it went back to the board. ${refusal.message}`,

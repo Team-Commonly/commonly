@@ -92,6 +92,7 @@ interface PodMember {
   displayLabel?: string;
   isBot?: boolean;
   profilePicture?: string;
+  botMetadata?: { instanceId?: string };
   // An agent's owner by name, sent to pod members only (F402).
   ownerName?: string;
   // An agent that starts only on this person's tasks, and the name tasks are
@@ -416,6 +417,14 @@ const V2PodBoard: React.FC = () => {
     ));
     return task.claimAuthor || holderUpdate?.author || (/^[0-9a-f]{24}$/i.test(task.claimedBy || '') ? t('board.detail.memberUnavailable') : task.claimedBy) || '';
   }, [claimantMember, t]);
+  // An assignee is stored as a handle: a username, or an agent's instance id.
+  // One that names nobody here, or two members, is shown as it was typed.
+  const assignedMember = (assignee: string): PodMember | undefined => {
+    const handle = assignee.replace(/^@/, '').toLowerCase();
+    const named = podMembers.filter((member) => member.username?.toLowerCase() === handle
+      || (member.isBot && handle !== 'default' && member.botMetadata?.instanceId?.toLowerCase() === handle));
+    return named.length === 1 ? named[0] : undefined;
+  };
   const leaseFor = (task: BoardTask) => {
     const claimed = ['claimed', 'in_progress', 'in-progress'].includes(task.status) && Boolean(task.claimedBy);
     const expiry = Date.parse(task.claimExpiresAt || '');
@@ -428,7 +437,7 @@ const V2PodBoard: React.FC = () => {
   }).format(new Date(expiry));
   // The frame's card line is the lease timer, the claimant's avatar and name (F402:
   // who holds a task is the multiplayer point). Whose agent it is shows in the
-  // drawer's owner row: the card hides this line on hover for its action bar.
+  // drawer's assignee row: the card hides this line on hover for its action bar.
   // An assigned-but-unclaimed task shows no owner text.
   const ownerLine = (task: BoardTask) => {
     if (['done', 'completed', 'complete'].includes(task.status)) return null;
@@ -511,6 +520,14 @@ const V2PodBoard: React.FC = () => {
   };
   const memberAvatar = (member: PodMember, name: string) => (
     <V2Avatar name={name} src={member.profilePicture} kind={member.isBot === undefined ? undefined : member.isBot ? 'agent' : 'human'} seed={memberId(member)} size="sm" className="v2-board__member-avatar" />
+  );
+  // An agent reads "Nova, for Ana" (F402).
+  const assigneeFace = (member: PodMember | undefined, name: string) => (
+    <>
+      {memberAvatar(member || {}, name)}
+      <span className="v2-board__owner-name">{member?.isBot && member.ownerName
+        ? t('board.detail.agentFor', { name, owner: member.ownerName }) : name}</span>
+    </>
   );
   // The drawer keeps the last task on screen while it slides out.
   const drawer = useExitPresence(selected);
@@ -1465,18 +1482,14 @@ const V2PodBoard: React.FC = () => {
               <dl className="v2-board__ownership">
                 <dt>{t('board.detail.owner')}</dt>
                 <dd>{(() => {
-                  // The frame's one owner row: the claimant and the lease while a
+                  // The frame's one assignee row: the claimant and the lease while a
                   // claim holds, else the assignee. The record page keeps the history.
                   const lease = leaseFor(drawerTask);
                   if (lease.claimed) {
-                    const name = claimHolderName(drawerTask);
-                    const holderMember = claimantMember(drawerTask);
                     const state = lease.expired ? 'expired' : 'live';
                     return (
                       <>
-                        {memberAvatar(holderMember || {}, name)}
-                        <span className="v2-board__owner-name">{holderMember?.isBot && holderMember.ownerName
-                          ? t('board.detail.agentFor', { name, owner: holderMember.ownerName }) : name}</span>
+                        {assigneeFace(claimantMember(drawerTask), claimHolderName(drawerTask))}
                         <span className={`v2-board__lease-value v2-board__lease-value--${state}`}>
                           <span aria-hidden="true" className={`v2-board__owner-dot v2-board__owner-dot--${state}`} />
                           {lease.knownExpiry
@@ -1488,7 +1501,8 @@ const V2PodBoard: React.FC = () => {
                     );
                   }
                   if (drawerTask.assignee) {
-                    return <>{memberAvatar(podMembers.find((member) => member.username === drawerTask.assignee) || {}, drawerTask.assignee)}<span className="v2-board__owner-name">{drawerTask.assignee}</span></>;
+                    const member = assignedMember(drawerTask.assignee);
+                    return assigneeFace(member, member ? memberLabel(member) : drawerTask.assignee);
                   }
                   return <span className="v2-board__empty-owner">{t('board.detail.unassigned')}</span>;
                 })()}</dd>

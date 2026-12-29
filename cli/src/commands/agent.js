@@ -159,7 +159,7 @@ import { createSeatStop } from '../lib/seat-stop.js';
 import { armForegroundHandoff } from '../lib/seat-handoff.js';
 import { claimDaemonParent, watchDaemonParent } from '../lib/daemon-parent.js';
 import { detectSeatbelt } from '../lib/sandbox/seatbelt.js';
-import { describeUpstreamRefusal } from '../lib/upstream-refusal.js';
+import { refusedRoute } from '../lib/provider-text.js';
 import { createTurnRunner, supervisedRunPolicy } from '../lib/supervised-turn.js';
 import { describeFirstOutputWatch } from '../lib/first-output-watchdog.js';
 import {
@@ -173,6 +173,7 @@ import {
   EXTERNAL_SIGNAL_GRACE,
   HOST_DEFERRAL_MAX_MS,
   SPAWN_RETRY_MAX_MS,
+  classifySpawnFailure,
   formatRetryDelay,
   isExternalSignal,
   isHostDeferral,
@@ -202,6 +203,7 @@ import {
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
 import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
+import { createTurnUsageReporter } from '../lib/turn-usage.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -2373,6 +2375,12 @@ export const superviseRunsByDefault = (adapterName, env = process.env) => {
   return env.COMMONLY_SUPERVISE_RUNS === '1';
 };
 
+// A refused model route, for the seat log: `upstream refused 429 (quota)`.
+const refusedRouteLine = (upstream) => {
+  const refusal = refusedRoute(upstream);
+  return `${refusal.message} (${classifySpawnFailure(refusal)})`;
+};
+
 /**
  * Start the run loop. Polls /events, spawns the adapter per event, posts the
  * result into the pod, acks.
@@ -2461,6 +2469,8 @@ export const performRun = ({
   // A seat with no machine row (`agent attach`, a quick try) reports each turn's
   // end on its own token instead, by code only (lib/turn-report.js).
   reportTurns = false,
+  // Each turn's token counts (lib/turn-usage.js). Off by default, as above.
+  reportUsage = false,
   // A listener seat (no daemon) reads the model and effort its owner
   // saved on the server before each turn. Off for daemon seats, whose daemon
   // projects the same values into `environment`.
@@ -2584,6 +2594,8 @@ export const performRun = ({
   const turnReporter = !reportRuntime && reportTurns && adapter?.name
     ? createTurnReporter({ client, harness: adapter.name, detect: () => adapter.detect?.() })
     : null;
+  // Every seat, a daemon's too: the runner report carries no token counts.
+  const usageReporter = reportUsage && adapter?.name ? createTurnUsageReporter({ client, adapter: adapter.name }) : null;
   const missingModelNotices = new Set();
   const handoffAgent = sanitizeHandoffAgent(refusalHandoff);
   if (refusalHandoff && !handoffAgent) {
@@ -3236,6 +3248,9 @@ export const performRun = ({
       // post left it.
       settleRefusedRoute?.();
       turn.finish('reply_lost');
+      // A spawn that threw, or a reply that reached nobody. It names no post of
+      // its own: the pod wasn't read after it.
+      turn.usage?.settled({ failed: true });
       failedTurn = args;
       // codex and claude both keep a refused prompt in the thread, and send it
       // again on every resume (measured 2026-11-05 on codex 0.162.1 and claude
@@ -3823,9 +3838,13 @@ export const performRun = ({
       // would be, so the run loop's classification and retry apply unchanged.
       const spawnStartedAt = Date.now();
       turn.resumedSession = Boolean(spawnCtx.sessionId);
+      turn.usage = usageReporter?.begin({
+        event, podId: eventPodId, model: seatEnvironment?.model, sessionId: spawnCtx.sessionId || null,
+      });
       try {
         spawnStarted = true;
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
+        turn.usage?.ran(result);
       } catch (spawnError) {
         spawnFailure = spawnError;
         spawnFailedAfterMs = Date.now() - spawnStartedAt;
@@ -3905,9 +3924,11 @@ export const performRun = ({
     const replyText = (result.text || '').trim();
     let agentPostedItself = false;
     let suppressedBy = null;
+    let podWasRead = false;
     if (preSpawnIds) {
       const postSpawn = await snapshotMessages();
       if (postSpawn) {
+        podWasRead = true;
         suppressedBy = findOwnPost(postSpawn, preSpawnIds);
         agentPostedItself = Boolean(suppressedBy);
       }
@@ -3942,7 +3963,7 @@ export const performRun = ({
           ? { outcome: 'completed' }
           : {
             outcome: 'failed',
-            reason: spawnFailureReason(new Error(describeUpstreamRefusal(upstream))),
+            reason: spawnFailureReason(refusedRoute(upstream)),
             // The status only: the refusal's detail is text.
             failure: turnFailureFacts({ upstreamStatus: upstream.status }, { ms: spawnDurationMs }),
           });
@@ -3960,7 +3981,7 @@ export const performRun = ({
         // The same naming rule as the chat path below: an ask that went
         // unanswered because the route refused must not read as the agent
         // having nothing to say.
-        if (upstream) log(`[${event.type}] ${describeUpstreamRefusal(upstream)} — no private response`);
+        if (upstream) log(`[${event.type}] ${refusedRouteLine(upstream)} — no private response`);
         else log(`[${event.type}] no private response (${reason})`);
         turnOutcome = upstream ? 'upstream_refused' : 'silent';
       } else {
@@ -4018,10 +4039,10 @@ export const performRun = ({
           + `via ${suppressedBy.basis})`,
         );
       } else if (upstream) {
-        // The status is always named; the body only when the keep-list kept one.
+        // The status and our own word for the cause, never the provider's text.
         // No retry is added: the adapter's own ladder has already run, and a
         // refused route is refused on the next attempt too.
-        log(`[${event.type}] ${describeUpstreamRefusal(upstream)} — nothing posted this turn`);
+        log(`[${event.type}] ${refusedRouteLine(upstream)} — nothing posted this turn`);
       } else {
         log(`[${event.type}] no wrapper-post (${reason}) — nothing posted this turn`);
       }
@@ -4139,6 +4160,15 @@ export const performRun = ({
       }
     }
     turn.finish(turnOutcome);
+    // Fired, not awaited. A split reply the server cut short still posted. With
+    // no read of the pod (an ask, or a read that failed), or for a comment, which
+    // the pod's messages don't hold, a post the agent made itself can't be ruled
+    // out, so `posted` stays unknown.
+    const postedAny = delivered || agentPostedItself || deliveryRefusal?.messages > 0;
+    turn.usage?.settled({
+      failed: turnOutcome === 'upstream_refused',
+      posted: postedAny || (podWasRead && !event.commentTarget ? false : null),
+    });
     // A batch answers someone only through the items it acted on: a handled
     // mention redelivered beside a heartbeat is no one waiting on this turn.
     const answeredSomeone = event.type === 'inbox.batch'
@@ -4191,11 +4221,11 @@ export const performRun = ({
     // it was (TASK-099). The kernel routes from there: on a human wake the
     // message is handed to one remaining listener exactly as a decline is
     // (this seat's upstream route being down says nothing about theirs), and on
-    // any other wake it is terminal. The free-text detail stays in the seat
-    // log and the event ack; the kernel records the class.
+    // any other wake it is terminal. The provider's own words go nowhere: the
+    // seat log and the event ack carry the status, and the kernel the class.
     if (!delivered && upstream) {
       // pi exits 0 on a refused route, so no failure reaches the retry path.
-      const refusal = new Error(describeUpstreamRefusal(upstream));
+      const refusal = refusedRoute(upstream);
       // Nor countSpawnFailure, and a batch turn that ended this way doesn't
       // count as spawned, so the unmatched count is kept here. A refusal with
       // a line of its own starts it again. Any other refused route counts, so
@@ -4213,10 +4243,7 @@ export const performRun = ({
           ...(Number.isInteger(upstream.status) ? { status: upstream.status } : {}),
         },
         reason: `upstream-refused-${upstream.status}`,
-        details: {
-          status: upstream.status,
-          ...(upstream.detail ? { detail: upstream.detail } : {}),
-        },
+        details: { status: upstream.status },
       };
     }
     // Empty output is not the sentinel. A seat that answered `NO_REPLY` read
@@ -7289,6 +7316,7 @@ Docs:
         // Only a daemon-managed seat: the daemon writes the list beside the record.
         ...(process.env.COMMONLY_MANAGED_RUNNER === '1' ? { readWorkSharing: () => loadWorkSharing(name) } : {}),
         reportTurns: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
+        reportUsage: true,
         readSavedControls: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         standaloneMachineRun: Boolean(record.machineId) && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readGrantBrokers: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',

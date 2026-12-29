@@ -15,7 +15,9 @@ import type { CallerConfinement } from './ToolCall';
  *     and execution happens at most once (executedAt set exactly when the
  *     approved action ran)
  *   - expiresAt is advisory AGE for legacy actions; tool_call actions close
- *     as `expired` and scrub their envelope when the deadline passes.
+ *     as `expired` and scrub their envelope when the deadline passes. A
+ *     run_request ignores it and closes as `expired`, with no decision, when
+ *     retention takes its card or finds it gone.
  *   - a closed tool_call's side effects are retried by the sweep, which never
  *     runs the call: a retry has neither the path nor the scrubbed arguments.
  *
@@ -90,7 +92,10 @@ export interface IApprovalAction extends Document {
   toolCall?: ApprovalToolCall;
   /**
    * run_request only (F371): the wake the mention path would have queued.
-   * Server-only, like a tool call's arguments: the card shows `params`.
+   * Server-only, like a tool call's arguments: the card shows `params`. When the
+   * request ends only the type and message ids stay, and `params` keeps no words
+   * either: an ending clears both in its own write, an approval in the save that
+   * records its run as queued. Without that save they stay.
    */
   heldEvent?: { type: string; payload: Record<string, unknown> };
   /**
