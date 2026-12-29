@@ -9,8 +9,11 @@ browser-reported attribution, not verified identity or authorization facts.
 `frontend/public/signup-source.js` runs from the real `frontend/index.html`
 before React or redirects. Static public pages keep the script when the SEO
 generator removes the React bundle. The first stored touch wins even when it
-has no ref. A browser that sends Do Not Track or Global Privacy Control stores
-nothing, and loses what an earlier visit stored. Previously saved `commonly.firstTouchRef` codes remain usable for
+has no ref. A browser that sends Do Not Track or Global Privacy Control, or
+whose time zone is European or can't be read, stores nothing and loses what an
+earlier visit stored. A signed-in browser stores no new touch. The time zone is
+checked only here (`inEurope` in `firstTouch.ts`, repeated in the script), not for
+usage records, which someone in Europe can switch on. Previously saved `commonly.firstTouchRef` codes remain usable for
 older browsers. The old `onboarding.signupRef` is retained for Growth's readers.
 
 Only a short ref code, an HTTP(S) referrer **origin**, an optional app-relative

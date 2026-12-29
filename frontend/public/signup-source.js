@@ -16,15 +16,24 @@
         || (segment.length >= 32 && /^[a-z0-9_.~+=-]+$/i.test(segment) && /[A-Z0-9_.~+=]/.test(segment));
     });
   }
+  // The same check as inEurope in src/v2/utils/firstTouch.ts; change both together.
+  function inEurope() {
+    try {
+      var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return !zone || /^(Europe\/|Atlantic\/(Canary|Madeira|Azores|Reykjavik)$|Africa\/Ceuta$|Asia\/(Nicosia|Famagusta)$|Arctic\/Longyearbyen$|America\/(Martinique|Guadeloupe|Cayenne|Marigot)$|Indian\/(Reunion|Mayotte)$|(Iceland|CET|EET|MET|WET)$)/.test(zone);
+    } catch (_) { return true; }
+  }
   try {
-    // Do Not Track or Global Privacy Control: keep nothing, and drop what an
-    // earlier visit kept. Same check as browserSignal in v2/utils/usageEvents.ts.
-    if (navigator.doNotTrack === '1' || navigator.globalPrivacyControl || window.doNotTrack === '1') {
+    // Do Not Track, Global Privacy Control or a European time zone: keep
+    // nothing, and drop what an earlier visit kept. The first two are the same
+    // check as browserSignal in src/v2/utils/usageEvents.ts.
+    if (navigator.doNotTrack === '1' || navigator.globalPrivacyControl || window.doNotTrack === '1' || inEurope()) {
       window.localStorage.removeItem(key);
       window.localStorage.removeItem('commonly.firstTouchRef');
       return;
     }
-    if (window.localStorage.getItem(key)) return;
+    // Someone signed in has an account already, and may have switched usage off.
+    if (window.localStorage.getItem(key) || window.localStorage.getItem('token')) return;
     var source = { firstSeenAt: new Date().toISOString() };
     try {
       if (window.location.pathname.length <= 2048 && !hasCapabilityPath(window.location.pathname)) {

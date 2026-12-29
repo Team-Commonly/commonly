@@ -7,13 +7,15 @@ import { renderStaticPage, buildPageDefinitions } from './generate-seo-pages.mjs
 const script = await readFile(new URL('../public/signup-source.js', import.meta.url), 'utf8');
 const key = 'commonly.signupSource.v1';
 
-function visit(storage, url, referrer = '', navigator = {}) {
+const inZone = (timeZone) => ({ DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone }) }) });
+
+function visit(storage, url, referrer = '', navigator = {}, intl = inZone('America/New_York')) {
   const location = new URL(url);
   vm.runInNewContext(script, {
     window: { location, localStorage: {
       getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
       removeItem: (k) => storage.delete(k),
-    } }, navigator, document: { referrer }, URL, URLSearchParams, Date,
+    } }, navigator, document: { referrer }, URL, URLSearchParams, Date, Intl: intl,
   });
   return JSON.parse(storage.get(key) || 'null');
 }
@@ -38,6 +40,31 @@ test('Do Not Track or Global Privacy Control keeps nothing and drops an earlier 
     assert.deepEqual([...storage.keys()], ['token']);
   }
   assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', { doNotTrack: '0' }).ref, 'x');
+});
+
+test('a European or unreadable time zone keeps nothing and drops an earlier touch', () => {
+  const unreadable = { DateTimeFormat() { throw Error('blocked'); } };
+  for (const intl of [inZone('Europe/Paris'), inZone('Atlantic/Canary'), inZone('Asia/Nicosia'),
+    inZone('Indian/Reunion'), inZone(undefined), unreadable]) {
+    const storage = new Map([['commonly.firstTouchRef', '{"ref":"x"}'], ['theme', 'dark']]);
+    visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/');
+    assert.equal(visit(storage, 'https://commonly.me/?ref=x', 'https://news.example/', {}, intl), null);
+    assert.deepEqual([...storage.keys()], ['theme']);
+  }
+  assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', {}, inZone('Asia/Tokyo')).ref, 'x');
+});
+
+test('the app uses the same time-zone list', async () => {
+  const app = await readFile(new URL('../src/v2/utils/firstTouch.ts', import.meta.url), 'utf8');
+  const list = (text) => text.match(/!zone \|\| (\/.*\/)\.test\(zone\)/)?.[1];
+  assert.ok(list(script));
+  assert.equal(list(app), list(script));
+});
+
+test('a signed-in browser keeps no new touch', () => {
+  const storage = new Map([['token', 't']]);
+  assert.equal(visit(storage, 'https://commonly.me/?ref=x'), null);
+  assert.deepEqual([...storage.keys()], ['token']);
 });
 
 test('never captures invite capabilities in landing or referrer paths', () => {
