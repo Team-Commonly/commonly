@@ -96,7 +96,11 @@ export interface ITask extends Document {
   lastHolderUserId?: string | null;
   completedAt?: Date | null;
   prUrl?: string | null;
+  // What was asked, beyond the title.
   notes?: string | null;
+  // F843: what its finisher said. Only a done row has one; it moves to `updates`
+  // when the row goes back. Rows finished before the field existed have it in `notes`.
+  result?: string | null;
   source: string;
   sourceRef?: string;
   updates: ITaskUpdate[];
@@ -171,6 +175,7 @@ const TaskSchema = new Schema<ITask>(
     completedAt: { type: Date, default: null },
     prUrl: { type: String, default: null },
     notes: { type: String, default: null },
+    result: { type: String, default: null },
     source: { type: String, default: 'human' },
     sourceRef: { type: String },
     updates: [

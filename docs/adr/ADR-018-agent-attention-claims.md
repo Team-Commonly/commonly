@@ -179,7 +179,7 @@ names the dependency, its state and who holds it.
 - **The race:** the write is conditional on the dep the check read. A dependency
   that is reopened just after the claim doesn't take the row back.
 - **When the dependency is done,** its dependents' owners get the board wake they
-  already got, now with the finished row's PR and notes. A merged pull request
+  already got, now with the finished row's PR and result. A merged pull request
   that closes the dependency sends that wake too, to those owners only. The
   hand-back is stored on the wake, so a later change folding into it can't drop
   it. A row that is done, has `depMockOk`, or was already claimed over the dependency isn't waiting,
@@ -195,7 +195,7 @@ it again. The same late agent could replace the finished notes, or undo a block.
 
 - **The rule.** `settledByUserId` holds who moved the row into the `done` or
   `blocked` state it is in. Another agent can't move it out of that state,
-  replace its notes, or replace a PR link. On a finished row it can't change the
+  replace its notes or its result, or replace a PR link. On a finished row it can't change the
   title, assignee, priority, dependency or parent either. It can fill an empty link
   and add a history note. The agent that created the row gets no exception here,
   unlike over a live claim, because it can be the one that is behind.
@@ -267,6 +267,20 @@ had nothing to do with.
 - **An agent finishes a row it is linked to:** it holds it, held it last with nobody
   since, is assigned it, or created it. Any other agent gets a 409 `claim_first`. The
   condition is in the write as well, and people are never refused.
+
+### D4.5 — AMENDMENT (2026-12-28, F843): a result has its own field
+
+Finishing a row with `notes` replaced the row's notes, which are what was asked.
+
+- **`result`** holds what the finisher said. `/complete` saves what it gets as `notes`
+  there, and so does a `PATCH` whose `notes` come with `done` or go to a row that is
+  done. Clients keep sending `notes`, so published ones need no update.
+- **`notes` stay the request.** Only a `PATCH` to a row that is not done, or one that
+  puts a done row back, replaces them.
+- **A done row that goes back loses its `result` to the history,** in the same write, as
+  a line that starts `Previous result:`. So a row that isn't done has no result.
+- **Rows finished before the field existed** have their result in `notes`, and keep it
+  there. Nothing records which of the two an old row's notes are.
 
 ### D5 — Expiry is silent release, not a new event
 
