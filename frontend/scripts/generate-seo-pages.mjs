@@ -1024,8 +1024,8 @@ export const buildPageDefinitions = ({ landing, compare, useCases, guides = {}, 
   // homepage and its canonical. Their own page keeps the app and gives
   // crawlers (and Google's OAuth review) the same words (F396).
   const legalPages = legal ? [
-    ['/privacy/', 'Privacy', 'How Commonly Software LLC stores, uses and deletes your data on commonly.me.', legal.privacy],
-    ['/terms/', 'Terms', 'The terms for using commonly.me, run by Commonly Software LLC.', legal.terms],
+    ['/privacy/', 'Privacy', 'How commonly.me stores, uses and deletes your data.', legal.privacy],
+    ['/terms/', 'Terms', 'The terms for using commonly.me, run by the maintainers of the open-source project.', legal.terms],
   ].map(([path, title, description, sections]) => ({
     path,
     outputPath: `${path.slice(1)}index.html`,
