@@ -118,6 +118,7 @@ export const providerAccepted = (response: any): boolean => {
 
 const buildEmailBodies = (
   summary: DigestSummary, unsubscribeToken: string, heldAsks: string[] = [], sendId: string | null = null,
+  dailyJob: { prompt: string } | null = null,
 ) => {
   const title = summary.title || 'Your Commonly daily digest';
   const items = extractTopItems(summary.content);
@@ -142,15 +143,22 @@ const buildEmailBodies = (
   const heldHtml = heldAsks.length
     ? `<h2 style="font-size:16px">Waiting on you</h2><ul>${heldAsks.map((ask) => `<li>${escapeHtml(ask)}</li>`).join('')}</ul>`
     : '';
+  // F779: a hosted agent's daily job, named and stoppable from here in one click.
+  const job = dailyJob ? dailyJob.prompt.replace(/\s+/g, ' ').trim().slice(0, 150) : '';
+  const jobStopUrl = `${backendUrl}/api/email/daily-job/stop/${encodeURIComponent(unsubscribeToken)}`;
+  const jobText = job ? `\n\nYour agent does one job for you each day: "${job}". Stop it: ${jobStopUrl}` : '';
+  const jobHtml = job
+    ? `<p style="margin:16px 0 0;color:#4b5563;line-height:1.55;">Your agent does one job for you each day: &ldquo;${escapeHtml(job)}&rdquo;. <a href="${escapeHtml(jobStopUrl)}" style="color:#2456c8;">Stop it</a></p>`
+    : '';
 
   return {
     items,
     subject: title,
-    textBody: `${title}\n\n${textItems}${heldText}\n\nOpen Commonly: ${appUrl}\n\nUnsubscribe from daily digests: ${unsubscribeUrl}`,
+    textBody: `${title}\n\n${textItems}${heldText}${jobText}\n\nOpen Commonly: ${appUrl}\n\nUnsubscribe from daily digests: ${unsubscribeUrl}`,
     // Email clients cannot reliably consume the app's CSS variables, so these
     // inline values mirror the canonical Commonly tokens: accent, text,
     // border, and system-font stack. Digest content is escaped above.
-    htmlBody: `<!doctype html><html><body style="margin:0;background:#f8f8fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111827;"><main style="max-width:600px;margin:0 auto;padding:32px 20px;"><section style="background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;"><h1 style="margin:0 0 16px;font-size:24px;line-height:1.25;letter-spacing:-0.03em;">${escapeHtml(title)}</h1>${htmlItems}${heldHtml}<p style="margin:24px 0 0;"><a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#2f6feb;color:#ffffff;text-decoration:none;font-weight:600;border-radius:8px;padding:10px 16px;">Open Commonly</a></p></section><p style="margin:16px 0 0;text-align:center;color:#7b8494;font-size:12px;line-height:1.45;">You receive this because daily digests are enabled for your Commonly account. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#2456c8;">Unsubscribe</a></p></main></body></html>`,
+    htmlBody: `<!doctype html><html><body style="margin:0;background:#f8f8fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#111827;"><main style="max-width:600px;margin:0 auto;padding:32px 20px;"><section style="background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;"><h1 style="margin:0 0 16px;font-size:24px;line-height:1.25;letter-spacing:-0.03em;">${escapeHtml(title)}</h1>${htmlItems}${heldHtml}${jobHtml}<p style="margin:24px 0 0;"><a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#2f6feb;color:#ffffff;text-decoration:none;font-weight:600;border-radius:8px;padding:10px 16px;">Open Commonly</a></p></section><p style="margin:16px 0 0;text-align:center;color:#7b8494;font-size:12px;line-height:1.45;">You receive this because daily digests are enabled for your Commonly account. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#2456c8;">Unsubscribe</a></p></main></body></html>`,
   };
 };
 
@@ -275,7 +283,10 @@ class DigestEmailService {
         if (summary.metadata) summary.metadata.emailedAt = emailedAt;
 
         const sendId = emailReturns.newSendId();
-        const bodies = buildEmailBodies(summary, unsubscribeToken, heldAsks, sendId);
+        // A failed read leaves the line out; it never holds the digest.
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        const dailyJob = await require('./agentScheduleService').activeDailyJobFor(user._id).catch(() => null);
+        const bodies = buildEmailBodies(summary, unsubscribeToken, heldAsks, sendId, dailyJob);
         const sent = await sendEmail({
           to: user.email,
           subject: bodies.subject,

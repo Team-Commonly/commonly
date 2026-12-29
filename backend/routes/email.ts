@@ -69,6 +69,26 @@ router.get('/unsubscribe/needs-you/:token', unsubscribeRateLimit, async (req: an
   }
 });
 
+// F779: the digest's "Stop it" for a hosted agent's daily job. The same
+// capability token as unsubscribing, and the digests themselves stay on.
+router.get('/daily-job/stop/:token', unsubscribeRateLimit, async (req: any, res: any) => {
+  try {
+    const token = req.params?.token;
+    if (typeof token !== 'string' || !/^[a-f0-9]{48}$/.test(token)) return res.status(404).send('Email link not found');
+    const user = await User.findOne({ digestUnsubscribeToken: token }).select('_id').lean();
+    if (!user) return res.status(404).send('Email link not found');
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    await require('../services/agentScheduleService').stopDailyJobsFor(user._id);
+    return res.status(200).type('html').send(confirmationPage
+      .replace('Digest emails disabled', 'Daily job stopped')
+      .replace('Daily digests are off', 'Your agent\'s daily job is off')
+      .replace('You will no longer receive Commonly daily digest emails.', 'It won\'t run again. Your daily digest emails stay on.'));
+  } catch (error) {
+    console.error('Daily job stop failed:', (error as Error)?.message || error);
+    return res.status(500).send('Unable to stop the daily job');
+  }
+});
+
 router.get('/needs-you/open/:token', unsubscribeRateLimit, async (req: any, res: any) => {
   try {
     const url = await recordNeedsYouClick(req.params?.token, req.query?.em);
