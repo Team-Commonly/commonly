@@ -215,7 +215,9 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * a row (a DM or a mention, or they'd be counted above), every pod the ledger
  * lists has one, and no pod's row ever came back from uninstalled, since that
  * can have written over who put it there first. That refuses some agents only
- * one person installed. It can't see installs from before the ledger.
+ * one person installed. It can't see installs from before the ledger, nor one
+ * whose row was deleted and whose pod the owner then installed it in, while the
+ * person who had it there keeps a DM with it.
  *
  * A failed read throws, so an error is never taken for "nobody".
  */

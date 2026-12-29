@@ -88,7 +88,8 @@ again finishes the rest.
 
 - A mention doesn't bring it back. Mention auto-join refuses an agent that has
   installs on record and none standing (`AgentInstallation.endedEverywhere`).
-  That includes an agent whose last pod removed it or was deleted.
+  Deleting a pod deletes its install rows, so an agent whose only rows went with
+  their pods has nothing on record, and a mention can still add it.
 - A DM with another agent that ends later doesn't start its memory again
   (`systemExchangeTriggers`).
 - A hosted turn that was already running can't write its memory again: the
@@ -105,7 +106,13 @@ again finishes the rest.
   an install of it is gone from the database (its pod was deleted, or the
   nightly cleanup removed it), any such person makes the answer 403 and the row
   doesn't show. The same goes once an install of it was taken out of a pod and
-  came back. They can still remove it from pods they created or installed it in.
+  came back, so deleting it, adding it to the same pod and deleting it again can
+  be refused. They can still remove it from pods they created or installed it in.
+- One case still passes for a listed agent with nobody on record. Somebody else
+  installs it, the nightly cleanup deletes that row, and its publisher then
+  installs it in the same pod. While the other person still has a DM with it,
+  nothing shows that they had installed it. The publisher can then delete the
+  agent and clear memory the other person's install once used.
 - An install from before the installer ledger began (2026-12-08) isn't in it. If
   that install is gone too, nothing says somebody else had the agent.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
