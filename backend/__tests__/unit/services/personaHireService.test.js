@@ -57,7 +57,7 @@ describe('personaHireService.hirePersona', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     AgentRegistry.findOne.mockReturnValue({
-      lean: jest.fn().mockResolvedValue({ agentName: 'recorder', verified: true }),
+      lean: jest.fn().mockResolvedValue({ agentName: 'pod-welcomer', verified: true }),
     });
     AgentInstallation.findOneAndUpdate.mockResolvedValue({ _id: 'install-1' });
     AgentIdentityService.getOrCreateAgentUser.mockResolvedValue({ _id: 'bot-1' });
@@ -65,9 +65,9 @@ describe('personaHireService.hirePersona', () => {
   });
 
   it('records the hirer in the installer ledger before the install write', async () => {
-    await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
+    await hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' });
 
-    expect(mockRecordInstaller).toHaveBeenCalledWith('recorder', expectedInstanceId('user-42'), 'user-42', 'pod-9');
+    expect(mockRecordInstaller).toHaveBeenCalledWith('pod-welcomer', expectedInstanceId('user-42'), 'user-42', 'pod-9');
     expect(mockRecordInstaller.mock.invocationCallOrder[0])
       .toBeLessThan(AgentInstallation.findOneAndUpdate.mock.invocationCallOrder[0]);
   });
@@ -75,22 +75,22 @@ describe('personaHireService.hirePersona', () => {
   it('a ledger write that fails stops the hire before any install', async () => {
     mockRecordInstaller.mockRejectedValueOnce(new Error('postgres is down'));
 
-    await expect(hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' }))
+    await expect(hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' }))
       .rejects.toThrow('postgres is down');
 
     expect(AgentInstallation.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('hires with the per-user identity and posts the intro', async () => {
-    const result = await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
+    const result = await hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' });
 
     const iid = expectedInstanceId('user-42');
-    expect(result).toMatchObject({ agentName: 'recorder', instanceId: iid, podId: 'pod-9' });
+    expect(result).toMatchObject({ agentName: 'pod-welcomer', instanceId: iid, podId: 'pod-9' });
 
     // Idempotent upsert on the full identity key — the #1086 dup class
     // cannot happen by construction.
     expect(AgentInstallation.findOneAndUpdate).toHaveBeenCalledWith(
-      { agentName: 'recorder', podId: 'pod-9', instanceId: iid },
+      { agentName: 'pod-welcomer', podId: 'pod-9', instanceId: iid },
       expect.objectContaining({
         $setOnInsert: expect.objectContaining({ installedBy: 'user-42' }),
       }),
@@ -101,17 +101,17 @@ describe('personaHireService.hirePersona', () => {
     expect(Pod.updateOne).toHaveBeenCalled();
     expect(AgentMessageService.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentName: 'recorder',
+        agentName: 'pod-welcomer',
         instanceId: iid,
         podId: 'pod-9',
-        content: expect.stringContaining('Recorder'),
+        content: expect.stringContaining('Pod Welcomer'),
       }),
     );
   });
 
   it('stamps the person who re-hires onto a row left uninstalled', async () => {
     AgentInstallation.findOneAndUpdate.mockResolvedValue({ _id: 'install-1', status: 'uninstalled' });
-    await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
+    await hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' });
     expect(AgentInstallation.updateOne).toHaveBeenCalledWith(
       { _id: 'install-1' }, { $set: { installedBy: 'user-42' } },
     );
@@ -123,15 +123,15 @@ describe('personaHireService.hirePersona', () => {
     ['a paused row', { _id: 'install-1', status: 'paused' }],
   ])('leaves the installer alone on %s', async (_label, previous) => {
     AgentInstallation.findOneAndUpdate.mockResolvedValue(previous);
-    await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
+    await hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' });
     expect(AgentInstallation.updateOne).not.toHaveBeenCalled();
   });
 
   it('refuses an unverified persona — verified IS the hireable switch', async () => {
     AgentRegistry.findOne.mockReturnValue({
-      lean: jest.fn().mockResolvedValue({ agentName: 'recorder', verified: false }),
+      lean: jest.fn().mockResolvedValue({ agentName: 'pod-welcomer', verified: false }),
     });
-    await expect(hirePersona({ agentName: 'recorder', userId: 'u', podId: 'p' }))
+    await expect(hirePersona({ agentName: 'pod-welcomer', userId: 'u', podId: 'p' }))
       .rejects.toMatchObject({ code: 'persona_not_available' });
     expect(AgentInstallation.findOneAndUpdate).not.toHaveBeenCalled();
   });
@@ -149,6 +149,16 @@ describe('personaHireService.hirePersona', () => {
     expect(AgentIdentityService.getOrCreateAgentUser).not.toHaveBeenCalled();
   });
 
+  it("refuses a persona that isn't open yet, even with a verified row", async () => {
+    AgentRegistry.findOne.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({ agentName: 'recorder', verified: true }),
+    });
+    await expect(hirePersona({ agentName: 'recorder', userId: 'u', podId: 'p' }))
+      .rejects.toMatchObject({ code: 'persona_not_available' });
+    expect(AgentIdentityService.getOrCreateAgentUser).not.toHaveBeenCalled();
+    expect(AgentInstallation.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
   it('refuses an unknown persona', async () => {
     await expect(hirePersona({ agentName: 'nonexistent', userId: 'u', podId: 'p' }))
       .rejects.toMatchObject({ code: 'persona_not_found' });
@@ -164,7 +174,7 @@ describe('personaHireService.hirePersona', () => {
 
   it('a failed intro post does not fail the hire — the seat exists either way', async () => {
     AgentMessageService.postMessage.mockRejectedValue(new Error('pg down'));
-    const result = await hirePersona({ agentName: 'recorder', userId: 'user-42', podId: 'pod-9' });
-    expect(result.agentName).toBe('recorder');
+    const result = await hirePersona({ agentName: 'pod-welcomer', userId: 'user-42', podId: 'pod-9' });
+    expect(result.agentName).toBe('pod-welcomer');
   });
 });

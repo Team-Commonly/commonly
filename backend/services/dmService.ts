@@ -9,7 +9,8 @@ import { AgentInstallation } from '../models/AgentRegistry';
 import {
   AGENT_ROOM_AUTO_JOIN_SOURCE, findHeldHostedInstallation, isHostedInstallation, resolveHostedOwner, resumeCapRefusal,
 } from './hostedRuntimeService';
-import { HostedRoomRefusedError } from './hostedRoomRefusal';
+import { isNotOpenYet } from '../config/native-agents/apps';
+import { AgentNotOpenYetError, HostedRoomRefusedError } from './hostedRoomRefusal';
 import { DmProvisioningIncompleteError } from './dmProvisioning';
 import { newDmStartsPaused } from './quietInstallationService';
 import { moltbotRuntimeRetired } from './retiredRuntime';
@@ -385,19 +386,29 @@ class DMService {
    *   into it, because it carries errors from every pod the agent is in.
    *
    * Idempotent. The shared channel merges in admins added since it was made.
+   *
+   * `askedByPerson`: somebody is opening it, rather than the server routing an
+   * error there. An agent that isn't open yet then gets no new one.
    */
-  static async getOrCreateAdminDMPod(agentUserId: unknown, installerUserId: unknown, { agentName, instanceId }: DMOptions = {}): Promise<InstanceType<typeof Pod>> {
+  static async getOrCreateAdminDMPod(
+    agentUserId: unknown,
+    installerUserId: unknown,
+    { agentName, instanceId, askedByPerson = false }: DMOptions & { askedByPerson?: boolean } = {},
+  ): Promise<InstanceType<typeof Pod>> {
     const agentId = String(agentUserId);
     const label = agentName || 'agent';
     const instanceSuffix = instanceId && instanceId !== 'default' ? `:${instanceId}` : '';
     const podName = `Admin: ${label}${instanceSuffix}`;
+    const refuseNew = askedByPerson && Boolean(agentName) && isNotOpenYet(agentName as string);
 
     const installerId = installerUserId ? String(installerUserId) : null;
     const installer = installerId && isValidObjectId(installerId)
       ? await User.findById(installerId).select('role isBot').lean<{ role?: string; isBot?: boolean } | null>()
       : null;
     if (installer && !installer.isBot && installer.role !== 'admin') {
-      return DMService.getOrCreatePersonalAdminPod(agentId, installerId as string, { podName, label, instanceSuffix });
+      return DMService.getOrCreatePersonalAdminPod(agentId, installerId as string, {
+        podName, label, instanceSuffix, refuseNew,
+      });
     }
 
     const admins = await User.find({ role: 'admin' }).select('_id').lean();
@@ -436,6 +447,8 @@ class DMService {
       }
       return existing;
     }
+
+    if (refuseNew) throw new AgentNotOpenYetError();
 
     // Create the shared DM pod.
     const creatorId = (installer?.role === 'admin' ? installerId : null) || adminIds[0] || agentId;
@@ -481,7 +494,7 @@ class DMService {
   static async getOrCreatePersonalAdminPod(
     agentId: string,
     personId: string,
-    { podName, label, instanceSuffix }: { podName: string; label: string; instanceSuffix: string },
+    { podName, label, instanceSuffix, refuseNew }: { podName: string; label: string; instanceSuffix: string; refuseNew: boolean },
   ): Promise<InstanceType<typeof Pod>> {
     const existing = await Pod.findOne({
       type: 'agent-admin',
@@ -490,6 +503,7 @@ class DMService {
       members: { $all: [agentId, personId] },
     }).sort({ _id: 1 });
     if (existing) return existing;
+    if (refuseNew) throw new AgentNotOpenYetError();
 
     const members = [agentId, personId];
     const dmPod = new Pod({
@@ -550,6 +564,9 @@ class DMService {
       }
       return existing;
     }
+
+    // A room installs the agent in it. One that already exists stays theirs to read.
+    if (agentName && isNotOpenYet(agentName)) throw new AgentNotOpenYetError();
 
     // Resolve the agent's curated display label (botMetadata.displayName,
     // then instanceId if identity-bearing, then username). Avoids the
@@ -666,6 +683,7 @@ class DMService {
     room: { _id: unknown; name?: string }, agentName: string, instanceId: string, requestingUserId: unknown,
   ): Promise<void> {
     if (await AgentInstallation.rowInPod(agentName.toLowerCase(), room._id as Types.ObjectId, instanceId)) return;
+    if (isNotOpenYet(agentName)) return;
     try {
       const plan = await planRoomRow(agentName, instanceId, requestingUserId);
       // A refusal on create left no room; one here leaves the room without a row.
@@ -912,6 +930,10 @@ class DMService {
       if (winner) return finished(winner);
     }
 
+    // A DM installs its agents in it. One that already exists stays theirs to read.
+    if ([memberA, memberB].some((member) => member.isBot && member.agentName && isNotOpenYet(member.agentName))
+      && !await Pod.exists({ type: 'agent-dm', agentDmPairKey: pairKey })) throw new AgentNotOpenYetError();
+
     // Defense-in-depth: if a caller forgot to populate `displayName` we
     // fall through to the instanceId (identity-bearing) before agentName
     // (runtime-leaning). Avoids "openclaw ↔ openclaw" when callerMeta /
@@ -1020,7 +1042,7 @@ class DMService {
   ): Promise<void> {
     let incomplete = false;
     for (const member of members) {
-      if (!member.isBot || !member.agentName) continue;
+      if (!member.isBot || !member.agentName || isNotOpenYet(member.agentName)) continue;
       try {
         const name = member.agentName.toLowerCase();
         const instanceId = member.instanceId || 'default';

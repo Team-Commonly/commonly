@@ -1,4 +1,5 @@
 import { escapeRegExp } from '../utils/escape';
+import { isNotOpenYet } from '../config/native-agents/apps';
 import { workCueMarkerFor } from './agentWorkState';
 // eslint-disable-next-line global-require
 const AgentEventService = require('./agentEventService');
@@ -723,6 +724,10 @@ const autoJoinAgentToPod = async (
     // The row declares its runtime, so this asks about that one.
     await assertInstalledAgentMayJoinPod(podId, agentName, instanceId);
   } else {
+    if (isNotOpenYet(agentName)) {
+      console.warn(`[mention-autojoin] refused — ${agentName} isn't open yet`);
+      return false;
+    }
     // F818: an agent with installs on record and none standing was deleted, or
     // taken out of every pod, by its owner. Naming it here doesn't undo that;
     // its owner brings it back by installing it. One that was never installed
@@ -3415,9 +3420,7 @@ const enqueueDmEvent = async ({
     //
     // NOTE: this cue is delivered ONLY through the chat.mention enqueue path
     // here. The PG-persisted message body is the un-framed `content` (correct
-    // — humans see the un-framed text in the chat UI; downstream takeaway
-    // derivation in systemExchangeTriggers.findPreviousNonSilentMessage reads
-    // the un-framed copy too). If a future driver consumes DMs via a
+    // — humans see the un-framed text in the chat UI). If a future driver consumes DMs via a
     // different surface (poll endpoint, webhook re-delivery, replay), it
     // will see un-framed content and only have `dmKind` to fall back on —
     // which §9 of ADR-012 demonstrated is not sufficient. Either re-apply the

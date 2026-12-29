@@ -196,6 +196,18 @@ describe('seedNativeAgents and the one-runtime check', () => {
       .toEqual(seeded.map(() => ['active', 'native']));
   });
 
+  it('an app that isn\'t open yet is saved unverified, a row saved before too, and keeps running in the demo pod', async () => {
+    const verified = async (agentName) => (await AgentRegistry.findOne({ agentName }).lean())?.verified;
+    await seedNativeAgents();
+    expect(await verified('recorder')).toBe(false);
+    expect(await verified(CONFLICT)).toBe(true);
+
+    await AgentRegistry.updateOne({ agentName: 'recorder' }, { $set: { verified: true } });
+    await seedNativeAgents();
+    expect(await verified('recorder')).toBe(false);
+    expect((await demoRow('recorder')).status).toBe('active');
+  });
+
   it('adds no in-process row to a bring-your-own identity with a first-party name that holds a token', async () => {
     const seat = await row(CONFLICT);
     const user = await giveToken(CONFLICT);

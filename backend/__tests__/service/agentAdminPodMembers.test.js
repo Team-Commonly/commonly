@@ -29,11 +29,11 @@ const uniq = () => { n += 1; return `${n}-${new mongoose.Types.ObjectId().toStri
 const person = (role = 'user') => User.create({
   username: `p-${uniq()}`, email: `${uniq()}@example.test`, password: 'Password123!', verified: true, role,
 });
-const agent = async () => {
-  const agentName = `seat-${uniq()}`;
+const agent = async (agentName = `seat-${uniq()}`) => {
+  const username = agentName.startsWith('seat-') ? agentName : `${agentName}-${uniq()}`;
   return User.create({
-    username: agentName,
-    email: `${agentName}@agents.commonly.local`,
+    username,
+    email: `${username}@agents.commonly.local`,
     password: 'Password123!',
     isBot: true,
     botType: 'agent',
@@ -92,6 +92,25 @@ describe('who is in an agent\'s admin channel', () => {
     const again = await DMService.getOrCreateAdminDMPod(bot._id, ana._id, { agentName: nameOf(bot) });
     expect(String(again._id)).toBe(String(channel._id));
     expect(ids(await Pod.findById(channel._id))).toEqual(sorted(bot, ana));
+  });
+
+  test('a built-in agent that isn\'t open yet gets no new channel when somebody asks, and an existing one still opens', async () => {
+    const admin = await person('admin');
+    const ana = await person();
+    const bot = await agent('recorder');
+    const ask = (user) => DMService.getOrCreateAdminDMPod(bot._id, user._id, { agentName: 'recorder', askedByPerson: true });
+
+    await expect(ask(ana)).rejects.toMatchObject({ status: 403, code: 'agent_not_open_yet' });
+    await expect(ask(admin)).rejects.toMatchObject({ status: 403, code: 'agent_not_open_yet' });
+    expect(await adminPodsOf(bot)).toEqual([]);
+
+    // The server still makes one for the agent's own errors, and then it opens for the person too.
+    const [anas, shared] = [
+      await DMService.getOrCreateAdminDMPod(bot._id, ana._id, { agentName: 'recorder' }),
+      await DMService.getOrCreateAdminDMPod(bot._id, admin._id, { agentName: 'recorder' }),
+    ];
+    expect(String((await ask(ana))._id)).toBe(String(anas._id));
+    expect(String((await ask(admin))._id)).toBe(String(shared._id));
   });
 
   test('two people who each installed the agent get a channel each, and neither joins the other\'s', async () => {

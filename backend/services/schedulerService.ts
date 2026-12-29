@@ -133,8 +133,9 @@ interface DueHeartbeat {
   /** This install skips a scheduled run when its pod has nothing new. */
   onlyWhenNew: boolean;
   /**
-   * Its last run or check. Unset when there is none on record, or when the last
-   * run didn't work: that run saw nothing, so this one goes out either way.
+   * Its last run in this pod, or a minute before its last quiet check. Unset
+   * when there is neither on record, or when the last run didn't work:
+   * that run saw nothing, so this one goes out either way.
    */
   newsSince?: Date;
 }

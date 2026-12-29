@@ -46,6 +46,15 @@ export interface NativeAgentDefinition {
   /** Cadence in minutes (only meaningful for `heartbeat` trigger). */
   heartbeatIntervalMinutes?: number;
 
+  /** Skip a scheduled run when nothing happened in the pod since the last one. */
+  heartbeatOnlyWhenNew?: boolean;
+
+  /**
+   * Give a heartbeat turn this pod's messages from people since the agent's own
+   * last post here, and when that was, so it needs no memory of where it stopped.
+   */
+  messagesSinceLastPost?: boolean;
+
   /** Whitelist of CAP tools this agent can call. */
   tools: CommonlyTool[];
 

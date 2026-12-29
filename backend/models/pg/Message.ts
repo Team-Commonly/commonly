@@ -915,6 +915,46 @@ class Message {
     return (result.rows as Array<{ user_id: string }>).map((r) => String(r.user_id));
   }
 
+  // What people wrote in the pod since this user's own last post there: when
+  // that was (null if never), how many messages, and the newest `limit` of them,
+  // oldest first. An agent's posts, system lines and empty rows aren't counted.
+  // One statement, so the three agree, and the start is compared as stored: a
+  // JS Date would cut its microseconds. Throws.
+  static async findFromPeopleSinceOwnPost(
+    podId: unknown,
+    ownUserId: unknown,
+    limit: number,
+  ): Promise<{ since: Date | null; total: number; messages: FormattedMessage[] }> {
+    const result = await (pool as PgPool).query(
+      `SELECT own.last_at, found.*
+         FROM (SELECT MAX(created_at) AS last_at
+                 FROM messages
+                WHERE pod_id = $1 AND user_id = $2 AND message_type != 'system') own
+         LEFT JOIN LATERAL (
+           SELECT m.id, m.legacy_mongo_id, m.pod_id, m.user_id, m.content, m.message_type, m.payload,
+                  m.created_at, u.username, u.is_bot, COUNT(*) OVER () AS total
+             FROM messages m
+             JOIN users u ON m.user_id = u._id
+            WHERE m.pod_id = $1 AND (own.last_at IS NULL OR m.created_at > own.last_at)
+              AND m.message_type != 'system' AND u.is_bot IS NOT TRUE AND m.content <> ''
+            ORDER BY m.created_at DESC, m.id DESC
+            LIMIT $3
+         ) found ON TRUE
+        ORDER BY found.created_at DESC, found.id DESC`,
+      [String(podId), String(ownUserId), limit],
+    );
+    type Row = MessageRow & { last_at: Date | string | null; total: string | number | null };
+    const rows = result.rows as unknown as Row[];
+    const since = rows[0]?.last_at;
+    // With nothing found there is still one row, holding only the start.
+    const found = rows.filter((row) => row.id !== null);
+    return {
+      since: since ? new Date(since) : null,
+      total: Number(found[0]?.total || 0),
+      messages: found.reverse().map(formatMessage),
+    };
+  }
+
   static async findMostRecentPodActivity(
     podIds: unknown[],
     since: unknown,

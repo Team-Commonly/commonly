@@ -297,6 +297,16 @@ describe('payload.rawContent is the author\'s text without frames (F109)', () =>
     expect(event.payload.content.endsWith(`\n\n${typed}`)).toBe(true);
   });
 
+  test('a contact mention does not pull in a built-in agent that is not open yet', async () => {
+    process.env.ENABLE_MENTION_AUTOJOIN = 'true';
+    setup({ contacts: { helper: { agentName: 'recorder', instanceId: 'default' } } });
+    jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser').mockResolvedValue({ _id: '64ccccccccccccccccccccc1' });
+    await send(`@helper ${TEXT}`);
+    expect(AgentInstallation.upsert).not.toHaveBeenCalled();
+    expect(Pod.updateOne).not.toHaveBeenCalled();
+    expect(calls('chat.mention').find((e) => e.agentName === 'recorder')).toBeUndefined();
+  });
+
   test('a contact mention in a DM does not pull a third agent in', async () => {
     process.env.ENABLE_MENTION_AUTOJOIN = 'true';
     setup({ podType: 'agent-room', contacts: { helper: { agentName: 'helper-bot', instanceId: 'default' } } });

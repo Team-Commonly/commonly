@@ -13,8 +13,6 @@ const {
   emitOfflineLine, emitRemovedLine, emitStoppedLine, hasOfflineLineSince, hasRemovedLineSince, hasStoppedLineSince,
 } = require('../../services/systemActionLineService');
 
-const { findPreviousNonSilentMessage } = require('../../services/systemExchangeTriggers');
-
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
 const POD = 'aaaaaaaaaaaaaaaaaaaaaa01';
 const OTHER_POD = 'aaaaaaaaaaaaaaaaaaaaaa02';
@@ -104,10 +102,6 @@ real('the stopped line on real PostgreSQL (F297)', () => {
   it("doesn't let one agent's line silence another's, or reach another pod", async () => {
     expect(await hasStoppedLineSince(POD, 'milo:default', anHourAgo())).toBe(false);
     expect(await hasStoppedLineSince(OTHER_POD, 'nova:default', anHourAgo())).toBe(false);
-  });
-
-  it("is never read as the agent's own last turn, though it's stored under the agent", async () => {
-    expect(await findPreviousNonSilentMessage(POD, USER)).toBe('@nova hello');
   });
 
   it('keeps a removed line apart from a stopped one', async () => {
