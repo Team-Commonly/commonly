@@ -241,7 +241,7 @@ function check(history, limits) {
       if (item.newTasks) event.made = [...new Set([...(event.made || []), ...item.newTasks])];
       // Its text says that it is about old tasks: a reminder, or news of a claim.
       if (!previous) event.reminds = item.newTasks?.length === 0 && item.tasks.some((id) => !(item.settled || []).some((one) => one.task === id));
-      event.deliveries.push({ event: item.event, id: item.delivery, time: call.time, call });
+      event.deliveries.push({ event: item.event, id: item.delivery, time: call.time, call, item });
       event.handoffs = [...new Set([...event.handoffs, ...item.handoffs.map((one) => one.message)])];
       // It can gather more news while it waits to come again, or lose what is no longer true.
       const known = (one) => event.finished.some((old) => old.task === one.task && old.after === one.after);
@@ -256,11 +256,44 @@ function check(history, limits) {
       event.tasks.push(...(item.tasks || []).filter((id) => !event.tasks.includes(id)));
     }
   }
+  // ---- News that a turn read before it failed. It comes again in the same event, or
+  // the server puts it back and hands it over in another one. `has` finds it in a delivery.
+  const failedBefore = (delivery, call) => handedBack(delivery.event, delivery.id, call)
+    || call.time - lastSign(delivery, call) >= limits.redeliverMs;
+  const carrying = (event, has) => event.deliveries.filter((one) => has(one.item));
+  const mayHaveRead = (event, has) => (acks.get(event.id) || []).some((ack) => carrying(event, has).some((one) => one.id === ack.args.delivery));
+  /** Whether `later` carries what the turns that got `event` failed to read. */
+  const movedOn = (event, later, has) => {
+    const last = carrying(event, has).at(-1);
+    const next = carrying(later, has)[0].call;
+    return last.call.end < next.start && failedBefore(last, next)
+      && !(acks.get(event.id) || []).some((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
+  };
+  /** The events that say something, without those whose news another event took over. */
+  const saying = (to, has) => {
+    const all = [...events.values()].filter((event) => event.to === to && carrying(event, has).length);
+    return all.filter((event) => !all.some((later) => later !== event && movedOn(event, later, has)));
+  };
+  /**
+   * Whether it is lost for certain: the event came again without it, no turn that had it
+   * may have worked, and a person has written to the agent since, so nothing is kept back.
+   */
+  const lostByFailure = (to, has) => {
+    const all = [...events.values()].filter((event) => event.to === to && carrying(event, has).length);
+    if (!all.length || all.some((event) => mayHaveRead(event, has))) return null;
+    const without = all.map((event) => event.deliveries[event.deliveries.indexOf(carrying(event, has).at(-1)) + 1]);
+    if (without.some((one) => !one)) return null;
+    const last = without.reduce((a, b) => (a.call.end > b.call.end ? a : b)).call;
+    return of('post').some((call) => call.who === 'person' && call.answer.ok && call.args.to === to && call.start > last.end) ? last : null;
+  };
+
   // One new task is one event's news. A reminder of it says that the task isn't new.
   for (const id of tasks.keys()) {
-    const saying = [...events.values()].filter((event) => event.made?.includes(id));
-    const again = saying.find((event, n) => saying.slice(0, n).some((one) => one.to === event.to));
-    if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${saying.filter((one) => one.to === again.to).length} events`);
+    const isNew = (item) => item.newTasks?.includes(id);
+    const agentsTold = new Set([...events.values()].filter((event) => event.made?.includes(id)).map((event) => event.to));
+    const telling = [...agentsTold].flatMap((to) => saying(to, isNew));
+    const again = telling.find((event, n) => telling.slice(0, n).some((one) => one.to === event.to));
+    if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${telling.filter((one) => one.to === again.to).length} events`);
   }
   // The server may answer "fine" for an event it has given up on: nothing is left to end or to keep.
   const givenUp = (event, ack) => {
@@ -602,6 +635,7 @@ function check(history, limits) {
   }
 
   // ---- The agent that made a task hears once what another did with it (D3).
+  const says = (id, state) => (item) => (item.settled || []).some((one) => one.task === id && one.state === state);
   for (const task of tasks.values()) {
     if (task.maker === 'person' || task.undone) continue;
     const itsEvents = [...events.values()].filter((event) => event.to === task.maker);
@@ -613,9 +647,10 @@ function check(history, limits) {
       // News of a claim that ran out isn't owed, and isn't wrong either.
       const ranOut = (one) => (state === 'open' ? task.holders.filter((held) => held.until <= one.call.time) : []);
       const early = news.find((one) => !ranOut(one).length && !made.some((call) => call.start < one.call.end));
-      if (early || (news.length && news.length > made.length + ranOut(news.at(-1)).length)) {
+      const times = saying(task.maker, says(task.id, state)).length;
+      if (early || (times && times > made.length + ranOut(news.at(-1)).length)) {
         fail('D3', (early || news.at(-1)).call, early ? `${task.maker} was told that its task ${task.id} is ${state} before it was`
-          : `${task.maker} was told ${news.length} times that its task ${task.id} is ${state}`);
+          : `${task.maker} was told ${times} times that its task ${task.id} is ${state}`);
       }
     }
     for (const call of task.changes) {
@@ -633,6 +668,12 @@ function check(history, limits) {
         // "Your next task can start, because this one is done" says it too.
         || (state === 'done' && [...events.values()].some((event) => event.to === task.maker && event.finished.some((one) => one.after === task.id)));
       if (hadTurn && !heard) fail('D3', call, `${task.maker} made ${task.id} and was never told that ${call.who} left it ${state}`);
+      else if (hadTurn && !next) {
+        // The turn that was told may have failed, and the news not have come again.
+        const lost = lostByFailure(task.maker, says(task.id, state));
+        const alsoSaid = state === 'done' && [...events.values()].some((event) => event.to === task.maker && event.finished.some((one) => one.after === task.id));
+        if (lost && !alsoSaid) fail('D3', lost, `the news for ${task.maker} that its task ${task.id} is ${state} was lost with a turn that failed`);
+      }
     }
   }
 
@@ -643,12 +684,15 @@ function check(history, limits) {
     const { to } = call.args;
     if (![...reached, ...held, ...refused].includes(to)) fail('H1', call, `${call.who} was not told what became of its hand-off to ${to}`);
     if (refused.includes(to) && limits.handoffsKept) fail('H1', call, `the hand-off ${message} to ${to} was refused, not kept`);
-    const carrying = [...events.values()].filter((event) => event.handoffs.includes(message));
-    if (carrying.length > 1) fail('H2', call, `${message} reached ${carrying.map((event) => event.to)} in ${carrying.length} events`);
-    if (carrying.some((event) => event.to !== to)) fail('H1', call, `${message} for ${to} went to ${carrying.map((event) => event.to)}`);
+    const holds = (item) => item.handoffs.some((one) => one.message === message);
+    const reachedBy = [...events.values()].filter((event) => event.handoffs.includes(message));
+    const inEvents = [...new Set(reachedBy.map((event) => event.to))].flatMap((one) => saying(one, holds));
+    if (inEvents.length > 1) fail('H2', call, `${message} reached ${inEvents.map((event) => event.to)} in ${inEvents.length} events`);
+    if (reachedBy.some((event) => event.to !== to)) fail('H1', call, `${message} for ${to} went to ${reachedBy.map((event) => event.to)}`);
+    if (lostByFailure(to, holds)) fail('H1', lostByFailure(to, holds), `the hand-off ${message} from ${call.who} to ${to} was lost with a turn that failed`);
     // A server may hold one back until somebody writes to the agent, and no longer.
     const written = posts.some((one) => one.who === 'person' && one.args.to === to && one.start > call.end);
-    if (!carrying.length && (reached.includes(to) || (held.includes(to) && written))) {
+    if (!reachedBy.length && (reached.includes(to) || (held.includes(to) && written))) {
       fail('H1', call, `the hand-off ${message} from ${call.who} to ${to} was ${held.includes(to) ? 'held and never sent on' : 'lost'}`);
     }
   }

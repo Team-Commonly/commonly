@@ -893,3 +893,70 @@ test('C4: two finish at once, and the one that counted says it again before it p
   assert.deepEqual(again('a0'), []);
   assert.ok(again('a2').includes('C4'));
 });
+
+/**
+ * a0 writes m1 to a1 and it is held. A scheduled turn reads it and fails: it hands its
+ * event back at minute 2, or stays silent. `then` is what a1 finds in the same event
+ * and, after a person wrote, in a new one.
+ */
+const readAndFailed = ({
+  silent = false, worked = false, same = [], later = [], writes = true, soon = false,
+}) => rules(write((w) => {
+  const m1 = [{ message: 'm1', from: 'a0' }];
+  w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
+  w.add([1, 1], 'schedule', 'server', { to: 'a1' }, OK);
+  w.add([1, 1], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', { handoffs: m1 })] });
+  if (worked) w.add([2, 2], 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK);
+  else if (!silent) w.add([2, 2], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+  if (soon) w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e3', 'd3', { handoffs: m1 })] });
+  if (soon) w.add([3, 3], 'ack', 'a1', { event: 'e3', delivery: 'd3' }, OK);
+  if (!worked) {
+    w.add([4, 13], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd2', { handoffs: same.map((n) => m1[n]) })] });
+    w.add([4, 13], 'ack', 'a1', { event: 'e1', delivery: 'd2' }, OK);
+  }
+  if (writes) {
+    w.add([5, 14], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm2', reached: ['a1'], held: [], refused: [] });
+    w.add([5, 14], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd4', { handoffs: [...later.map((n) => m1[n]), { message: 'm2', from: 'person' }] })] });
+    w.add([5, 14], 'ack', 'a1', { event: 'e2', delivery: 'd4' }, OK);
+  }
+  w.board([6, 15], []);
+  w.end([6, 15]);
+}));
+test('H1: held news that a failed turn had read still arrives, in the same event or in another', () => {
+  for (const silent of [false, true]) {
+    assert.deepEqual(readAndFailed({ silent, same: [0] }), []);
+    assert.deepEqual(readAndFailed({ silent, later: [0] }), []);
+    assert.deepEqual(readAndFailed({ silent }), ['H1']);
+    // Nobody has written since, so it may still be held.
+    assert.deepEqual(readAndFailed({ silent, writes: false }), []);
+  }
+});
+test('H2: held news that a turn had read comes again only if that turn failed', () => {
+  assert.deepEqual(readAndFailed({ worked: true }), []);
+  assert.deepEqual(readAndFailed({ worked: true, later: [0] }), ['H2']);
+  // Both events carry it, or the first turn may still be running.
+  assert.deepEqual(readAndFailed({ same: [0], later: [0] }), ['H2']);
+  assert.deepEqual(readAndFailed({ silent: true, soon: true }), ['H2']);
+  assert.deepEqual(readAndFailed({ soon: true }), []);
+});
+
+test('D3: news of a task that a failed turn had read still arrives', () => {
+  const settled = [{ task: 't1', state: 'done' }];
+  const told = (same, later) => rules(write((w) => {
+    claimed(w, 'a1');
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, { ok: true, held: ['a1'] });
+    w.board([2, 1], [row('done', null, 0, 'a0')]);
+    w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', { settled })] });
+    w.add([3, 3], 'handBack', 'a1', { deliveries: [{ event: 'e1', delivery: 'd1' }] }, { ok: true, returned: ['e1'] });
+    w.add([4, 4], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd2', { settled: same ? settled : [] })] });
+    w.add([4, 4], 'ack', 'a1', { event: 'e1', delivery: 'd2' }, OK);
+    w.add([5, 5], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm2', reached: ['a1'], held: [], refused: [] });
+    w.add([5, 5], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd3', { handoffs: [{ message: 'm2', from: 'person' }], settled: later ? settled : [] })] });
+    w.add([5, 5], 'ack', 'a1', { event: 'e2', delivery: 'd3' }, OK);
+    w.end([6, 6]);
+  }));
+  assert.deepEqual(told(true, false), []);
+  assert.deepEqual(told(false, true), []);
+  assert.deepEqual(told(false, false), ['D3']);
+  assert.deepEqual(told(true, true), ['D3']);
+});

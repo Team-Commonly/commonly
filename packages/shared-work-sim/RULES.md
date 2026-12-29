@@ -13,7 +13,7 @@ promise that a run never reached is "not tested", not "kept".
 | D1 | 9 | An agent can't claim a task that waits on an unfinished one, unless it says it means to. |
 | D2 | 9 | When the first task is finished, the agent that waits is told once, and not before. |
 | D3 | 21 | When another agent finishes, blocks or gives up a task, the agent that made it is told once. |
-| H1 | 11, 12 | Every message to an agent reaches it, or the server says it was held or refused. |
+| H1 | 11, 12, 13 | Every message to an agent reaches it, or the server says it was held or refused. A turn that failed doesn't count: what it had read comes again. |
 | H2 | 11 | One message travels in one event, and so does the news of one new task. A reminder that says the task is still open isn't that news. |
 | H3 | 11 | An event comes again only after its delivery went silent or was handed back, and never after an ack. |
 | H4 | 11 | Only the latest delivery of an event can close it, renew it or hand it back. The latest is the last one that was handed out. |
@@ -50,6 +50,8 @@ clean.
   pod, source and title. Two titles from one source make two tasks, and so do two creates
   without a source.
 - **News may join an event** that was never handed out.
+- **Held news in a turn that fails** may stay with that event and come again with it, or go
+  back to being held and come in another one. A scheduled turn need not be given any.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -110,6 +112,7 @@ Some plants are reported by other promises too, and that is right:
 - **S1:** a yes that changed nothing is seen only when nothing else happened to the task between two looks at the board. If the same request was carried out before, its yes is taken as that first answer.
 - **9:** an agent that claimed a waiting task because it meant to go ahead, and lost that claim, has to say so again. That is judged only when its first claim got no answer and the board has shown the task open since.
 - **11:** news joining an event is judged for messages, new tasks, settled tasks, tasks that can start and any other news the adapter names. Commonly's adapter names the line that says what moved on the board.
+- **11, 13:** news that a failed turn had read is followed for messages and for tasks that the agent made. It is called lost only when a person has written to the agent since, because until then it may still be held. When the server took a late ack from that turn, sending the news again isn't reported. New tasks that get lost this way aren't seen.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
 - **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.

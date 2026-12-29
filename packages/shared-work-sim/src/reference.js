@@ -20,6 +20,8 @@
  *   personClears  a person who writes clears the count of the agents' wakes
  *   byDelivery    a claim is kept by renewing the very delivery it was made under, and not
  *                 by the turn that gets the same event after it went back
+ *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
+ *                 again when that turn fails; 'never': a scheduled turn isn't given any
  *
  * A call takes a moment to arrive and to be answered. A restart cuts off the open
  * calls of its server, each before it took effect or after.
@@ -34,7 +36,7 @@ const LIMITS = {
 
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
-  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false,
+  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
 } = {}) {
   let now = 0;
   let random;
@@ -104,6 +106,14 @@ function createReference({
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
+  /** Its turn failed. What it had kept back and read along may not stay with the event. */
+  const goesBack = (event) => {
+    event.state = 'waiting';
+    if (!event.along || !(broken === 'heldLost' || (timerReads === 'returns' && event.timer))) return;
+    for (const [key, list] of Object.entries(event.along)) event[key] = event[key].filter((one) => !list.includes(one));
+    if (broken !== 'heldLost') keep(event.to, event.along);
+    event.along = null;
+  };
   const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
   /** A careless server only looks whether somebody else holds the task now. */
   const lostBefore = (who, task) => broken === 'lateWrites' && !live(task) && task.state !== 'done'
@@ -192,8 +202,11 @@ function createReference({
     poll: async (who) => {
       const page = events.filter((event) => event.to === who && event.state === 'waiting');
       if (broken === 'pollRace') await gap();
-      const fresh = page.find((event) => !event.count);
+      // Somebody's event before the timer's own, when that may not keep what it reads.
+      const fresh = page.find((event) => !event.count && !(timerReads && event.timer))
+        || (timerReads !== 'never' && page.find((event) => !event.count));
       if (fresh && broken !== 'keepsHeld') {
+        fresh.along = kept.get(who);
         for (const [key, list] of Object.entries(kept.get(who) || {})) fresh[key].push(...list);
         kept.delete(who);
       }
@@ -234,7 +247,7 @@ function createReference({
     },
     handBack: (who, { deliveries }) => {
       const held = deliveries.map((one) => mine(who, one, 'staleHandBack')).filter(Boolean);
-      for (const event of held) event.state = 'waiting';
+      held.forEach(goesBack);
       return { ok: true, returned: held.map((event) => event.id) };
     },
     post: (who, { to, replyTo }) => {
@@ -257,6 +270,7 @@ function createReference({
     schedule: (who, { to }) => {
       if (broken === 'timerIsPerson') woke.length = 0;
       wake(to, {});
+      events.at(-1).timer = true;
       return { ok: true };
     },
     tick: () => {
@@ -269,7 +283,7 @@ function createReference({
       }
       for (const event of events) {
         if (event.state !== 'delivered' || now - event.at < LIMITS.redeliverMs || givenUp(event)) continue;
-        if (broken !== 'noRedelivery') event.state = 'waiting';
+        if (broken !== 'noRedelivery') goesBack(event);
       }
       return { ok: true };
     },
