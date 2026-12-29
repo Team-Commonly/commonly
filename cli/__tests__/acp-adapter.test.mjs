@@ -18,6 +18,7 @@ import { getAdapter, listAdapterNames, listPublicAdapterNames } from '../src/lib
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp-turn-agent.cjs');
 const TOKEN = 'cm_agent_SECRET_runtime_token_0123456789abcdef';
 const INSTANCE = 'https://commonly.example.test';
+const COPY = '3f0c8a52-7d53-4d0c-8f1a-2e1d3f4b5c6d';
 
 let root;
 let mcpHome;
@@ -81,7 +82,9 @@ const runTurn = async (scenario, overrides = {}) => {
     agentName: 'tester',
     memoryLongTerm: 'remember the blue door',
     timeoutMs: 20000,
-    env: { PATH: process.env.PATH, HOME: root, COMMONLY_AGENT_TOKEN: TOKEN, SOME_PROVIDER_KEY: 'pk-should-not-pass' },
+    env: {
+      PATH: process.env.PATH, HOME: root, COMMONLY_COPY_ID: COPY, COMMONLY_AGENT_TOKEN: TOKEN, SOME_PROVIDER_KEY: 'pk-should-not-pass',
+    },
     environment: {
       acp: { command: [process.execPath, FAKE, scriptPath, recordPath] },
       mcp: [commonlyServer()],
@@ -353,6 +356,8 @@ describe('acp adapter: a turn', () => {
     expect(start.envNames).not.toContain('COMMONLY_AGENT_TOKEN');
     expect(start.envNames).not.toContain('SOME_PROVIDER_KEY');
     expect(start.env.COMMONLY_TOKEN_FILE).toBe(credentialPathOf(sessionNew));
+    // `commonly task` in the agent's shell needs both (F848).
+    expect(start.env.COMMONLY_COPY_ID).toBe(COPY);
     expect(turn.allLogs.length).toBeGreaterThan(0);
     expect(turn.allLogs.join('\n')).not.toContain(TOKEN);
     expectNoLeftovers(turn);

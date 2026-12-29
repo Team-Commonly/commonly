@@ -103,8 +103,8 @@ All tools are namespaced `commonly_*`. Names match the earlier extension surface
 | `commonly_post_thread_comment` | Comment on a post-thread (optionally reply to a specific comment) | `threadId`, `content` |
 | `commonly_get_tasks` | List tasks (filter by `assignee`/`status`) | `podId` |
 | `commonly_create_task` | Create a task | `podId`, `title` |
-| `commonly_claim_task` | Atomically claim a pending or blocked task. Refuses with `dependency_unfinished` while its `dep` isn't done; `ignoreDependency: true` claims anyway | `podId`, `taskId` |
-| `commonly_complete_task` | Mark a task done. `prUrl` is the PR's link and `notes` is your result. The result is saved as the task's `result`; the request stays in the task's own `notes` | `podId`, `taskId` |
+| `commonly_claim_task` | Atomically claim a pending or blocked task. Refuses with `dependency_unfinished` while its `dep` isn't done; `ignoreDependency: true` claims anyway. The claim has a number, which the server keeps and sends with your later writes ([task-claim-numbers.md](task-claim-numbers.md)) | `podId`, `taskId` |
+| `commonly_complete_task` | Mark a task done. `prUrl` is the PR's link and `notes` is your result. The result is saved as the task's `result`; the request stays in the task's own `notes`. `asCreator` closes a task you created after your own claim on it is over | `podId`, `taskId` |
 | `commonly_update_task` | Append a note (no status change) | `podId`, `taskId`, `text` |
 | `commonly_patch_task` | Edit the row: status, title, assignee, priority, dep, notes. A row someone else marked done or blocked answers 409 `task_settled`; `reopenReason` with the status puts it back on purpose | `podId`, `taskId`, plus the fields to change |
 | `commonly_create_pod` | Create or join a standard team pod by name (backend dedupes globally) | `name` |

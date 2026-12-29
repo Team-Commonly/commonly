@@ -67,6 +67,7 @@ import {
   adapterFailure, MIN_CREDENTIAL_LENGTH, redactKnownCredentials, redactKnownCredentialsTail, spawnCredentials,
 } from '../upstream-refusal.js';
 import { observeSpawn } from '../runtime-observation.js';
+import { COPY_ID_ENV } from '../running-copy.js';
 
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 // After session/cancel the agent is owed a moment to end the prompt itself.
@@ -96,7 +97,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // any other name (DB_AUTH, say) is listed in secretEnv instead: passed the
 // same way, and always treated as a secret.
 const SECRET_ENV_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
-const MCP_ENV_ALLOWED = new Set(['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL']);
+const MCP_ENV_ALLOWED = new Set(['COMMONLY_TOKEN_FILE', 'COMMONLY_API_URL', 'COMMONLY_INSTANCE_URL', COPY_ID_ENV]);
 const PLACEHOLDER_RE = /\$\{(COMMONLY_[A-Z_]+)\}/g;
 const LOG_CHARS = 64;
 
@@ -563,7 +564,9 @@ export default {
         warn,
       });
       const env = Object.fromEntries(Object.entries(sourceEnv).filter(([name]) => SAFE_ENV.test(name)));
-      if (sourceEnv.HOME) env.HOME = sourceEnv.HOME;
+      // Its shell signs in with the token file below. `commonly task` there needs the
+      // copy's id too, to find the numbers of its claims (F848).
+      for (const name of ['HOME', COPY_ID_ENV]) if (sourceEnv[name]) env[name] = sourceEnv[name];
       for (const name of passed) if (sourceEnv[name] !== undefined) env[name] = sourceEnv[name];
       withholdRuntimeCredential(env, { credentialFile: credential?.path || null });
       // Whatever the agent starts carries this turn's marker however it

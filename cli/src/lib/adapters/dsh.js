@@ -40,6 +40,7 @@ import { promptTokens } from '../session-recycle.js';
 import { dshRequest, sumRequests } from '../turn-usage.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { PUBLIC_SEAT_MCP_ENV } from '../public-seat-mcp-flag.js';
+import { COPY_ID_ENV } from '../running-copy.js';
 
 /**
  * F115: what a public seat's turn turns off. These are every headless-profile
@@ -241,7 +242,7 @@ export const resolveCommonlyMcp = (declared, ctx) => {
     env[PUBLIC_SEAT_MCP_ENV] = '1';
     env[WITHHELD_TOOLS_MCP_ENV] = [...(ctx.withheldTools || [])].join(',');
   }
-  const allowed = ['COMMONLY_API_URL', 'COMMONLY_TOKEN_FILE',
+  const allowed = ['COMMONLY_API_URL', 'COMMONLY_TOKEN_FILE', COPY_ID_ENV,
     ...(ctx.publicSeat ? [PUBLIC_SEAT_MCP_ENV, WITHHELD_TOOLS_MCP_ENV] : [])];
   if (Object.keys(env).some((name) => !allowed.includes(name))
     || env.COMMONLY_TOKEN_FILE !== ctx.credentialFile || env.COMMONLY_API_URL !== ctx.instanceUrl) {

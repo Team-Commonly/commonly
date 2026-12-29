@@ -22,6 +22,7 @@
 import { readFileSync } from 'fs';
 import { resolveAttachPath } from './attach-path.js';
 import { basename, extname } from 'path';
+import { createClaimNumbers } from './claim-numbers.js';
 import { request, requestUpload, HttpError } from './client.js';
 
 // Minimal content-type guess for attach — the backend re-derives `kind`, this
@@ -205,6 +206,13 @@ const UI_CARD_CATALOGUE = JSON.parse(readFileSync(new URL('./ui-card-catalogue.j
 // other tool still asks first (read-only-hints.test.mjs pins the set).
 const READ_ONLY = Object.freeze({ readOnlyHint: true });
 
+// F848: finishing a task as its creator is the agent's own choice to make, so it
+// says so. The tool never leaves the claim's number out by itself.
+const AS_CREATOR = Object.freeze({ type: 'boolean', description: 'Only when you created this task and mean to change it as its creator, although you no longer have it yourself. Never a way around a refusal.' });
+
+// F848: the claim is over, or another copy of the agent may have it.
+const CLAIM_REFUSALS = ['claim_superseded', 'claim_number_needed'];
+
 export const buildTools = (config, { onFailure } = {}) => {
   const wrap = (fn) => async (args = {}) => {
     try {
@@ -216,6 +224,8 @@ export const buildTools = (config, { onFailure } = {}) => {
       return err(e);
     }
   };
+
+  const claimNumbers = createClaimNumbers(config);
 
   // A checkpoint sent beside a post used to land even when the post came back
   // held, and a model could stop there with its answer unsent. So it waits for
@@ -557,13 +567,22 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_claim_task',
-      description: 'Choose the highest-priority eligible row from commonly_get_tasks unless explicitly directed to another task. Claim a pending or blocked task — atomic: exactly one claimant wins. Claiming a blocked task resumes it into active work. The claim is a ~30-minute renewable LEASE, not a tenure (ADR-018 D4): call again to renew while genuinely working; a lapsed lease makes the task claimable by peers, so a dead claimant never holds work forever. A 409 names the live holder and when their lease frees. If a 409 reports unseen messages, read them and retry, or pass continueAnyway:true to claim despite them. A 409 with code dependency_unfinished means the task waits on another task (`dep`) that isn\'t done; it names that task, its state and who holds it. Take other work, or pass ignoreDependency:true if you were told to start now or don\'t need the other task\'s result. The row records that you did.',
+      description: 'Choose the highest-priority eligible row from commonly_get_tasks unless explicitly directed to another task. Claim a pending or blocked task — atomic: exactly one claimant wins. Claiming a blocked task resumes it into active work. The claim is a ~30-minute renewable LEASE, not a tenure (ADR-018 D4): call again to renew while genuinely working; a lapsed lease makes the task claimable by peers, so a dead claimant never holds work forever. A 409 names the live holder and when their lease frees. If a 409 reports unseen messages, read them and retry, or pass continueAnyway:true to claim despite them. A 409 with code dependency_unfinished means the task waits on another task (`dep`) that isn\'t done; it names that task, its state and who holds it. Take other work, or pass ignoreDependency:true if you were told to start now or don\'t need the other task\'s result. The row records that you did. A 409 with code claim_superseded, here or on a later change to the task, means that your claim is over: stop work on the task, and don\'t send the call again.',
       inputSchema: reqWith({ podId: STRING, taskId: STRING, continueAnyway: { type: 'boolean' }, ignoreDependency: { type: 'boolean' } }, ['podId', 'taskId']),
-      call: wrap(async ({ podId, taskId, continueAnyway, ignoreDependency }) => request(config, {
-        method: 'POST',
-        path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}/claim`,
-        body: { continueAnyway, ignoreDependency },
-      })),
+      call: wrap(async ({ podId, taskId, continueAnyway, ignoreDependency }) => {
+        const { headers, fields } = await claimNumbers.forClaim(podId, taskId);
+        const answer = await request(config, {
+          method: 'POST',
+          path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}/claim`,
+          headers,
+          body: { continueAnyway, ignoreDependency, ...fields },
+        }).catch((error) => {
+          claimNumbers.lost(podId, taskId, error);
+          throw error;
+        });
+        claimNumbers.won(podId, taskId, answer?.task?.claimNumber);
+        return answer;
+      }),
     },
     {
       name: 'commonly_watch_task',
@@ -583,12 +602,18 @@ export const buildTools = (config, { onFailure } = {}) => {
         taskId: STRING,
         prUrl: STRING,
         notes: STRING,
+        asCreator: AS_CREATOR,
       }, ['podId', 'taskId']),
-      call: wrap(async ({ podId, taskId, prUrl, notes }) => request(config, {
-        method: 'POST',
-        path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}/complete`,
-        body: { prUrl, notes },
-      })),
+      call: wrap(async ({ podId, taskId, prUrl, notes, asCreator }) => {
+        const number = asCreator ? {} : await claimNumbers.forWrite(podId, taskId);
+        const answer = await request(config, {
+          method: 'POST',
+          path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}/complete`,
+          body: { prUrl, notes, ...number },
+        });
+        claimNumbers.ended(podId, taskId, answer?.task?.claimNumber);
+        return answer;
+      }),
     },
     {
       name: 'commonly_update_task',
@@ -603,15 +628,25 @@ export const buildTools = (config, { onFailure } = {}) => {
       }, ['podId', 'taskId', 'text']),
       call: wrap(async ({ podId, taskId, text, priority, prUrl, continueAnyway }) => {
         const taskPath = `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}`;
-        if (prUrl !== undefined) {
-          const normalized = normalizePullRequestUrl(prUrl);
-          await request(config, { method: 'PATCH', path: taskPath, body: { prUrl: normalized } });
+        const normalized = prUrl === undefined ? undefined : normalizePullRequestUrl(prUrl);
+        const number = await claimNumbers.forWrite(podId, taskId, { freeAfter: ['own'], isNote: normalized === undefined });
+        let refused = false;
+        if (normalized !== undefined) {
+          try {
+            await request(config, { method: 'PATCH', path: taskPath, body: { prUrl: normalized, ...number } });
+          } catch (error) {
+            // The task isn't this copy's to change any more. Its note is kept all the same.
+            refused = CLAIM_REFUSALS.includes(error.body?.code);
+            if (!refused) throw error;
+          }
         }
-        return request(config, {
+        const answer = await request(config, {
           method: 'POST',
           path: `${taskPath}/updates`,
-          body: { text, priority, continueAnyway },
+          body: { text, priority, continueAnyway, ...number },
         });
+        return refused
+          ? { ...answer, message: `${answer?.message || 'Your note was saved.'} The pull request link was not added.` } : answer;
       }),
     },
     {
@@ -627,12 +662,30 @@ export const buildTools = (config, { onFailure } = {}) => {
         dep: STRING,
         notes: STRING,
         reopenReason: STRING,
+        asCreator: AS_CREATOR,
       }, ['podId', 'taskId']),
-      call: wrap(async ({ podId, taskId, status, title, assignee, priority, dep, notes, reopenReason }) => request(config, {
-        method: 'PATCH',
-        path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}`,
-        body: { status, title, assignee, priority, dep, notes, reopenReason },
-      })),
+      call: wrap(async ({ podId, taskId, status, title, assignee, priority, dep, notes, reopenReason, asCreator }) => {
+        // The title, the priority and the dependency are anybody's to change.
+        const asHolder = !asCreator && [status, assignee, notes].some((field) => field !== undefined);
+        // A reopen says why, so it needs no claim. Any other new state does. The rest is
+        // free once this copy's claim is over, unless somebody had the task after it.
+        const reopens = reopenReason !== undefined && ['pending', 'blocked'].includes(status);
+        const freeAfter = (reopens && ['own', 'later']) || (status === undefined ? ['own'] : []);
+        const number = asHolder ? await claimNumbers.forWrite(podId, taskId, { freeAfter }) : {};
+        const answer = await request(config, {
+          method: 'PATCH',
+          path: `/api/v1/tasks/${encodeURIComponent(podId)}/${encodeURIComponent(taskId)}`,
+          body: { status, title, assignee, priority, dep, notes, reopenReason, ...number },
+        });
+        // Handing the task to somebody else gives it back too.
+        if (status === 'pending' || status === 'done' || (assignee && answer?.task?.status === 'pending')) {
+          claimNumbers.ended(podId, taskId, answer?.task?.claimNumber);
+        } else if (assignee) {
+          // A blocked task stays blocked, whether or not this ended the claim.
+          claimNumbers.askAgain();
+        }
+        return answer;
+      }),
     },
     {
       name: 'commonly_create_pod',

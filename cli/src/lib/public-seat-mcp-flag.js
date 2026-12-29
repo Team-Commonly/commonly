@@ -23,14 +23,19 @@ export const PUBLIC_SEAT_MCP_ENV = 'COMMONLY_MCP_PUBLIC_SEAT';
 const isCommonlyServer = (server, describe) => isShippedCommonlyMcpCommand(server?.command)
   || Boolean(describe(server?.command)?.isCommonly);
 
-export const withPublicSeatMcpFlag = (environment, { describe = describeMcpCommand } = {}) => {
+/** `environment` with `env` added to the shipped Commonly MCP server's own settings. */
+export const withCommonlyMcpEnv = (environment, env, { describe = describeMcpCommand } = {}) => {
   const servers = Array.isArray(environment?.mcp) ? environment.mcp : null;
   const flagged = servers ? servers.map((server) => isCommonlyServer(server, describe)) : [];
   if (!flagged.some(Boolean)) return environment;
   return {
     ...environment,
     mcp: servers.map((server, i) => (flagged[i]
-      ? { ...server, env: { ...(server.env || {}), [PUBLIC_SEAT_MCP_ENV]: '1' } }
+      ? { ...server, env: { ...(server.env || {}), ...env } }
       : server)),
   };
 };
+
+export const withPublicSeatMcpFlag = (environment, options) => (
+  withCommonlyMcpEnv(environment, { [PUBLIC_SEAT_MCP_ENV]: '1' }, options)
+);

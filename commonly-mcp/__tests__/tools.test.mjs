@@ -730,7 +730,7 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
   it('patch_task declares the row fields, and only the row address is required', () => {
     const { inputSchema } = byName.commonly_patch_task;
     expect(Object.keys(inputSchema.properties).sort())
-      .toEqual(['assignee', 'dep', 'notes', 'podId', 'priority', 'reopenReason', 'status', 'taskId', 'title']);
+      .toEqual(['asCreator', 'assignee', 'dep', 'notes', 'podId', 'priority', 'reopenReason', 'status', 'taskId', 'title']);
     expect(inputSchema.required).toEqual(['podId', 'taskId']);
   });
 
