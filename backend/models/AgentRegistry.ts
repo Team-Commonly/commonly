@@ -642,6 +642,9 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     // change to the document, and a resume can stamp it before this save.
     existing.resumeOp = undefined;
     existing.markModified('resumeOp');
+    // Likewise: marked as left after this read, the mark would outlive the return.
+    existing.hostedChatsLeftAt = undefined;
+    existing.markModified('hostedChatsLeftAt');
     let saved;
     try {
       // eslint-disable-next-line no-await-in-loop

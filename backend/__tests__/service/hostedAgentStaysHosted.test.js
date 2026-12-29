@@ -17,6 +17,7 @@ const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry
 const AgentEventService = require('../../services/agentEventService');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { leaveChatsBeforeSelfRun } = require('../../services/hostedAgentChats');
+const { deletePodCascade } = require('../../services/podDeletionService');
 const { postToPublicAddress } = require('../../services/outboundUrlGuard');
 
 // An agent Commonly runs has no key and no address of its own, and leaves the
@@ -177,15 +178,35 @@ describe('an agent Commonly runs', () => {
     expect(await holds(later)).toBe(true);
   });
 
-  it('keeps them after a rename, a deleted pod, or its old pod removed again', async () => {
+  // The two writes that reach an ended row in ordinary use, through their own routes.
+  it.each([
+    ['its owner renames it', async (own) => {
+      const res = await send('patch', `/pods/${own._id}/agents/${NAME}`, { displayName: 'Maya two' });
+      expect(res.status).toBe(200);
+      expect((await User.findById(bot._id).lean()).botMetadata.displayName).toBe('Maya two');
+    }],
+    ['the pod Commonly ran it in is deleted', async () => {
+      await deletePodCascade(home._id);
+      expect(await Pod.exists({ _id: home._id })).toBeNull();
+    }],
+  ])('keeps the chats people open with its owner\'s own agent after %s', async (_what, change) => {
     await endHosting();
-    expect((await mint(mine)).status).toBe(200);
+    const own = await pod([owner]);
+    expect((await install(own, OWN)).status).toBe(200);
+    expect((await mint(own)).status).toBe(200);
     const later = await pod([friend, bot], { type: 'agent-room' });
     await row(later, friend, { config: { autoJoinSource: 'agent-room-create' } });
-    await AgentInstallation.updateMany({ podId: home._id }, { $set: { displayName: 'Renamed' } });
-    await AgentInstallation.updateMany({ podId: home._id }, { $set: { status: 'uninstalled' } });
-    expect((await mint(mine, { label: 'x', force: true })).status).toBe(200);
+    await change(own);
+    expect((await mint(own, { label: 'x', force: true })).status).toBe(200);
     expect(await holds(later)).toBe(true);
+    expect((await AgentInstallation.findOne({ podId: later._id }).lean()).status).toBe('active');
+  });
+
+  it('comes back to a pod it was removed from only by an install', async () => {
+    await endHosting();
+    const res = await send('patch', `/pods/${home._id}/agents/${NAME}`, { status: 'active' });
+    expect(res.status).toBe(404);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('uninstalled');
   });
 
   it('leaves them though a row with an address was written since', async () => {

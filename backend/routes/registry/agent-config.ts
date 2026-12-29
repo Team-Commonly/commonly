@@ -224,7 +224,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       instanceId: normalizedInstanceId,
     });
 
-    if (!installation) {
+    // An ended row comes back only through an install, which asks what else
+    // stands (its keys, its address, who runs it) and starts it clean.
+    if (!installation || installation.status === 'uninstalled') {
       return res.status(404).json({ error: 'Agent not installed in this pod' });
     }
 
