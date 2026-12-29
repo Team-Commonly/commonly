@@ -230,7 +230,12 @@ class PodAssetService {
     return PodAssetService.normalizeTags(metadataTags, keywordTags, topUsers);
   }
 
-  static async createChatSummaryAsset({ podId, summary }: { podId: unknown; summary: ChatSummaryInput }): Promise<unknown> {
+  // `read` is the first and last message the recap was written from, null when the
+  // server doesn't know them. recapCopies drops this copy by it, and leaves a copy
+  // that has no `read` at all.
+  static async createChatSummaryAsset({ podId, summary, read = null }: {
+    podId: unknown; summary: ChatSummaryInput; read?: { from: Date | null; to: Date | null } | null;
+  }): Promise<unknown> {
     const tags = PodAssetService.buildSummaryTags(summary);
     const title = summary?.title || 'Chat Summary';
 
@@ -250,6 +255,7 @@ class PodAssetService {
         totalItems: summary?.metadata?.totalItems || 0,
         topUsers: summary?.metadata?.topUsers || [],
         podName: summary?.metadata?.podName || null,
+        read: read && { from: read.from, to: read.to },
       },
       createdByType: 'system',
       status: 'active',
