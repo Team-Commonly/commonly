@@ -587,6 +587,21 @@ test('C1, C2, C3: the first claim may be let go by the maker, and the other fini
   assert.ok(both({ by: 'a3' }).includes('C1'));
 });
 
+test('C3: after both let go, the first may claim it again and finish it at once', () => {
+  const round = (again) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'release', 'a0', { task: 't1' }, OK, { start: 8.1, end: 8.3 });
+    w.add([2, 1], 'claim', 'a1', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.2, end: 8.4 });
+    if (again) w.add([2, 1], 'claim', 'a0', { task: 't1' }, { ok: true, until: 31 * M, claimedAt: M }, { start: 8.25, end: 8.7 });
+    w.add([2, 1], 'release', 'a1', { task: 't1' }, OK, { start: 8.5, end: 8.6 });
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK, { start: 8.8, end: 8.9 });
+    w.board([2, 1], [row('done', null, 0, 'a0')]);
+    w.end([3, 2]);
+  }));
+  assert.deepEqual(round(true), []);
+  assert.deepEqual(round(false), ['C3']);
+});
+
 test('C4: a finish that got no answer counts only if it can have landed when the board showed it', () => {
   const rounds = (first) => rules(write((w) => {
     claimed(w);
@@ -604,7 +619,7 @@ test('C4: a finish that got no answer counts only if it can have landed when the
 });
 
 test('D3: the news of a finish that got no answer is owed once the board has shown it', () => {
-  const heard = (news, more = () => {}) => rules(write((w) => {
+  const heard = (news, more = () => {}, after = () => {}) => rules(write((w) => {
     claimed(w, 'a1');
     more(w);
     for (let n = 0; n < 2; n += 1) w.add([2, 1], 'complete', 'a0', { task: 't1' }, CUT, { request: 50 });
@@ -613,10 +628,13 @@ test('D3: the news of a finish that got no answer is owed once the board has sho
     w.board([3, 2], [row('done', null, 0, 'a0')]);
     w.add([4, 8], 'poll', 'a1', {}, { ok: true, events: news ? [event('e1', 'd1', { settled: [{ task: 't1', state: 'done' }] })] : [] });
     if (news) w.add([4, 8], 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK);
+    after(w);
     w.end([5, 9]);
   }));
   assert.deepEqual(heard(true), []);
   assert.deepEqual(heard(false), ['D3']);
+  // Its news may have been held back, which a finish with no answer can't say, until its maker knew.
+  assert.deepEqual(heard(false, () => {}, (w) => w.add([4, 8], 'complete', 'a1', { task: 't1' }, OK)), []);
   // Its maker may have finished it itself, and a0 have written the notes.
   assert.deepEqual(heard(false, (w) => w.add([2, 1], 'complete', 'a1', { task: 't1' }, CUT)), []);
 });

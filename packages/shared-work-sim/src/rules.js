@@ -312,11 +312,13 @@ function check(history, limits) {
   /**
    * Whether the hold that `held` gave can have come after this claim, though the claim
    * was answered last: the two were under way together, and its agent, or the one that
-   * made the task, let go in between. When `held` may be over too, the board tells.
+   * made the task, let go in between. When `held` may be over too, the board tells,
+   * unless this agent finished the task: then it had claimed it last.
    */
   const cameFirst = (task, claim, held, live) => overlapping(claim, held.call)
     && task.mayEnd.some((call) => [claim.who, task.maker].includes(call.who) && call.end > claim.start && call.start < held.call.end)
-    && (live || boards.find((board) => board.start > claim.end)?.answer.tasks.find((one) => one.task === task.id)?.holder !== claim.who);
+    && (live || (finishing(task)?.who !== claim.who
+      && boards.find((board) => board.start > claim.end)?.answer.tasks.find((one) => one.task === task.id)?.holder !== claim.who));
   const inHand = (agent, claim) => new Set([...events.values()].flatMap((event) => {
     const latest = event.deliveries.filter((one) => one.call.end < claim.start).at(-1);
     if (!latest || event.to !== agent || handedBack(event.id, latest.id, claim)) return [];
@@ -583,9 +585,11 @@ function check(history, limits) {
       const next = calls.find((one) => one.args.task === task.id && outcome.get(one) !== 'no' && one.start > call.end
         && ['claim', 'complete', 'release', 'block'].includes(one.op)
         && !(state === 'done' && one.op === 'complete' && one.who !== task.maker));
-      // It had a turn while this was still the news. One that is held may come later.
+      // It had a turn while this was still the news. One that is held may come later,
+      // and a finish that got no answer can't say whether it was.
+      const mayBeHeld = call.answer.unknown || call.answer.held?.includes(task.maker);
       const hadTurn = of('poll').some((one) => one.who === task.maker && one.answer.ok && one.step > call.step
-        && one.time >= call.time + 60000 && (!next || (one.end < next.start && !call.answer.held?.includes(task.maker))));
+        && one.time >= call.time + 60000 && (!next || (one.end < next.start && !mayBeHeld)));
       const heard = heardOf.some((one) => one.state === state && one.call.end > call.start)
         // "Your next task can start, because this one is done" says it too.
         || (state === 'done' && [...events.values()].some((event) => event.to === task.maker && event.finished.some((one) => one.after === task.id)));
