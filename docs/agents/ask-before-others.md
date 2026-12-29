@@ -6,25 +6,28 @@ the agent doesn't wake. The owner gets an approval card instead.
 
 ## What the owner sees
 
-The card shows three things:
+The card shows:
 
 - who asked;
-- the request, quoted as written;
+- the whole request, quoted as written, with any invisible character shown as
+  its code, and the post it is on when it was made in a post comment;
 - what the agent can reach in that pod, taken from the installation's scopes.
 
 The owner can answer in three ways:
 
 - **Approve**: the held event is delivered as it was.
 - **Narrow**: the owner edits the request and approves their version. The agent
-  gets the original event with a header naming the owner and their version on
-  top, and is told to do only that. `rawContent`, which programs read, becomes
-  the owner's version; the asker's original stays in `originalRawContent`.
-  Text in the asker's message can't pose as the owner's header.
+  gets the held event with that version, under a header naming the owner, in
+  place of the asker's words, and is told to do only that. `rawContent`, which
+  programs read, and a comment's `thread.commentText` become the owner's version
+  too. The post a comment is on still goes along, marked as context. Text in the
+  asker's message can't pose as the owner's header.
 - **Decline**: nothing is delivered. A system line, threaded under the request,
   tells the asker.
 
 Anyone else in the pod sees the card read-only, with "Waiting for <agent>'s
-owner to decide." The item also lands in the owner's Activity "Needs you".
+owner to decide." The item also lands in the owner's Activity "Needs you", where
+Review opens the card. The row shows one cut line, so it doesn't offer Approve.
 
 ## How it works
 
@@ -77,7 +80,8 @@ owner to decide." The item also lands in the owner's Activity "Needs you".
   gated sender rather than held as a card.
 - A held request doesn't expire on its own.
 - Narrowing is an instruction to the agent, not enforcement. The agent's
-  scopes don't change.
+  scopes don't change, and an agent that can read the pod can still find the
+  asker's message there.
 - An agent its owner's autonomy setting joins to a new pod (`agentAutoJoinService`)
   copies the source pod's config, so it asks first there if it did there. One a
   mention pulls in (`autoJoinAgentToPod`) starts with the setting off, and only

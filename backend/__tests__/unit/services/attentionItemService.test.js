@@ -678,15 +678,16 @@ describe('attentionItemService', () => {
     mockUserFind.mockReturnValue(chain([{ _id: 'sam', username: 'Sam', isBot: false }]));
 
     await AttentionItemService.recordActionApproval({
-      _id: 'appr-5', podId: 'pod-1', ownerUserId: 'sam', agentName: 'nova', actionType: 'run_request',
+      _id: 'appr-5', podId: 'pod-1', ownerUserId: 'sam', agentName: 'nova', actionType: 'run_request', messageId: 78,
       summary: 'Ben asked Nova to run a request',
       params: { requesterName: 'Ben', request: '@nova summarize the launch notes' },
     }, 'Nova');
 
     expect(mockUpdateOne.mock.calls[0][1].$setOnInsert).toEqual(expect.objectContaining({
       kind: 'approval', title: 'Ben asked Nova', detail: '@nova summarize the launch notes',
+      // The row is one cut line, so only the card, which shows all of it, can approve.
+      reviewOnCard: true, messageId: '78',
     }));
-    expect(mockUpdateOne.mock.calls[0][1].$setOnInsert.reviewOnCard).toBeUndefined();
   });
 
   it('any other proposal stays decidable from the row', async () => {
