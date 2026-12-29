@@ -39,6 +39,8 @@ interface AgentDelivery {
   woken: number;
   // Who was woken, so the client can name an agent that was not.
   wokenAgents: string[];
+  // F842: it names only people here, so no agent starting is what was asked for.
+  forPeople?: true;
 }
 
 type DeliveredMessage<T> = T | (T & { mentionNotices?: unknown[]; agentDelivery?: AgentDelivery });
@@ -135,6 +137,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
       agentsInPod,
       woken: mentionResult.woken?.length ?? 0,
       wokenAgents: mentionResult.woken || [],
+      ...(mentionResult.forPeople ? { forPeople: true as const } : {}),
     },
   };
 };

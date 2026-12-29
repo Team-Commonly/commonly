@@ -74,6 +74,8 @@ export interface V2Message {
     woken?: number;
     // Who was woken; older backends omit it.
     wokenAgents?: string[];
+    // The message names only people here, so no agent was meant to start.
+    forPeople?: boolean;
   };
   // Sender-only feedback from the POST response. Socket broadcasts and
   // history omit it, so other pod members never see the notice.

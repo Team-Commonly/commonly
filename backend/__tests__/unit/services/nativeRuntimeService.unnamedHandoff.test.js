@@ -1,7 +1,8 @@
 /**
- * F842: a hosted agent that hears an unnamed message first. When its turn ends
- * without an answer, somebody else has to have the message, and the pod gets one
- * voice: the next agent's answer, or this one's own line when nobody took it.
+ * F842: a hosted agent that hears an unnamed message first. When its turn fails,
+ * somebody else has to have the message, and the pod gets one voice: the next
+ * agent's answer, or this one's own line when nobody took it. When it chooses to
+ * say nothing, that ends it.
  *
  * And the pod's guide: a turn of its own that fails on a person's message leaves
  * one line, where it used to leave nothing.
@@ -134,46 +135,23 @@ describe('the agent that heard it first', () => {
     expect(posted()[0].threadRootId).toBe(901);
   });
 
-  test('stays silent: the message is passed on, with its claim', async () => {
+  test('stays silent: that ends it, and nobody else is asked', async () => {
     says('NO_REPLY');
+    await runAgent(hosted(), heard());
+    expect(passUnnamedOn).not.toHaveBeenCalled();
+    expect(MessageClaimService.release).toHaveBeenCalledWith(expect.objectContaining({ messageId: '901', outcome: 'completed' }));
+  });
+
+  // A model that returns nothing didn't choose to stay silent.
+  test('its model returns nothing: the message is passed on, with its claim', async () => {
+    says('');
     await runAgent(hosted(), heard());
     expect(passUnnamedOn).toHaveBeenCalledTimes(1);
     expect(passUnnamedOn).toHaveBeenCalledWith({
-      messageId: '901', podId: POD, agentName: 'maya-agent', instanceId: 'default', label: 'Maya', reason: 'silent', claimHeld: true,
+      messageId: '901', podId: POD, agentName: 'maya-agent', instanceId: 'default', label: 'Maya', reason: 'failed', claimHeld: true,
     });
     // passUnnamedOn lets the claim go; closing it here would end the message.
     expect(MessageClaimService.release).not.toHaveBeenCalled();
-  });
-
-  // A run saved as succeeded is never run again, so a server that stops between
-  // the two would leave the message with nobody.
-  test('stays silent: the message is passed on before the run is saved as finished', async () => {
-    says('NO_REPLY');
-    const order = [];
-    passUnnamedOn.mockImplementation(async () => { order.push('passed on'); return true; });
-    AgentRun.create.mockImplementation(async (doc) => {
-      savedRun = { _id: 'run-1', ...doc };
-      savedRun.save = jest.fn(async () => { if (savedRun.status === 'succeeded') order.push('saved'); });
-      return savedRun;
-    });
-    await runAgent(hosted(), heard());
-    expect(order).toEqual(['passed on', 'saved']);
-  });
-
-  test.each([
-    ['somebody has the message', async () => true, undefined],
-    ['nobody could be asked', async () => false, true],
-    ['the pass-on threw', async () => { throw new Error('db down'); }, true],
-  ])('stays silent and %s: its result says whether to ask again', async (_why, passOn, notPassedOn) => {
-    says('NO_REPLY');
-    passUnnamedOn.mockImplementation(passOn);
-    expect((await runAgent(hosted(), heard())).notPassedOn).toBe(notPassedOn);
-  });
-
-  test('answers, or was named: there is nothing to ask again', async () => {
-    expect((await runAgent(hosted(), heard())).notPassedOn).toBeUndefined();
-    says('NO_REPLY');
-    expect((await runAgent(hosted(), heard(null))).notPassedOn).toBeUndefined();
   });
 
   test('fails and somebody takes it: that agent answers, so no line is posted and the turn costs nothing', async () => {
@@ -282,7 +260,7 @@ describe('the agent that heard it first', () => {
   });
 
   test('a mention that names it is never passed on', async () => {
-    says('NO_REPLY');
+    says('');
     await runAgent(hosted(), heard(null));
     expect(passUnnamedOn).not.toHaveBeenCalled();
   });
@@ -292,6 +270,41 @@ describe('the agent that heard it first', () => {
     await runAgent(scout, heard('handoff'));
     expect(passUnnamedOn).not.toHaveBeenCalled();
     expect(MessageClaimService.release).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'completed' }));
+  });
+});
+
+// The guide hears it as an ambient wake, where an empty turn isn't a failed run.
+describe('the guide, the only one that heard the message', () => {
+  const turn = (extra) => runAgent(scout, ambient({ unnamed: 'talking-to', ...extra }));
+
+  test('stays silent: its claim says it chose to, and nobody else is asked', async () => {
+    says('NO_REPLY');
+    expect(await turn()).toMatchObject({ status: 'succeeded', ended: 'silent' });
+    expect(passUnnamedOn).not.toHaveBeenCalled();
+    expect(MessageClaimHandoffService.release).toHaveBeenCalledWith(expect.objectContaining({ messageId: '902', outcome: 'declined' }));
+  });
+
+  // A run saved as succeeded is never run again, so a server that stops between
+  // the two would leave the message with nobody.
+  test('its model returns nothing: the message is passed on before the run is saved as finished', async () => {
+    says('');
+    const order = [];
+    passUnnamedOn.mockImplementation(async () => { order.push('passed on'); return true; });
+    AgentRun.create.mockImplementation(async (doc) => {
+      savedRun = { _id: 'run-1', ...doc };
+      savedRun.save = jest.fn(async () => { if (savedRun.status === 'succeeded') order.push('saved'); });
+      return savedRun;
+    });
+    expect(await turn()).toMatchObject({ status: 'succeeded', ended: 'unanswered' });
+    expect(order).toEqual(['passed on', 'saved']);
+    expect(passUnnamedOn).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'scout', reason: 'failed', claimHeld: true }));
+  });
+
+  test('every listener woke on it, and its model returns nothing: its claim says it couldn\'t answer', async () => {
+    says('');
+    await runAgent(scout, ambient());
+    expect(passUnnamedOn).not.toHaveBeenCalled();
+    expect(MessageClaimHandoffService.release).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'refused' }));
   });
 });
 
@@ -312,7 +325,7 @@ describe('the guide, stopped before its turn on a message only it heard', () => 
     expect(posted().map((message) => message.content)).toEqual([SPEND_CAP_LINE]);
   });
 
-  test('asked by another agent\'s silence, and its account may not run it: it says so', async () => {
+  test('asked after another agent\'s turn failed, and its account may not run it: it says so', async () => {
     mockMayRun.mockResolvedValue(false);
     await runAgent(scout, heard('handoff'));
     expect(posted().map((message) => message.content)).toEqual([TURN_UNAVAILABLE_LINE]);

@@ -13,17 +13,22 @@
  * every later handoff, including across a CLI wrapper and the native runtime.
  *
  * F842: a message that named nobody goes to one agent first, and the others get
- * it as a digest. When that agent doesn't answer, the pod's host is asked first,
- * then the same chain of listeners as before. A message that was nobody's in
- * particular went to one listener, so it skips the host and goes to the next.
- * The next listener is watched like the first one, and its event carries who was
- * asked already, because an agent needn't claim a message to leave it unanswered.
+ * it as a digest. When that agent doesn't take it or its turn fails, the pod's
+ * host is asked first, then the same chain of listeners as before. A message that
+ * was nobody's in particular went to one listener, so it skips the host and goes
+ * to the next. The next listener is watched like the first one, and its event
+ * carries who was asked already, because an agent needn't claim a message.
+ *
+ * An agent that ran and chose to say nothing ends it there: in the channel its
+ * silence is the answer, or "ok, thanks" would start every agent in the pod one
+ * after another. It can @mention the one that should answer. Only a thread, where
+ * every listener that follows it woke, keeps the second pass of ADR-018 D6.1.
  */
 import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
 import {
-  CLAIM_HELD_REASON, declinedReason, HEARD_FIRST, heardAsListener, type UnnamedVia,
+  HEARD_FIRST, heardAsListener, unansweredBecause, type UnnamedVia,
 } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
@@ -46,7 +51,7 @@ type HandoffResult = {
   queued: boolean;
   agentName?: string;
   instanceId?: string;
-  reason?: 'no_remaining_wake_target' | 'enqueue_failed' | 'already_answered';
+  reason?: 'no_remaining_wake_target' | 'enqueue_failed' | 'stayed_silent' | 'left_to_ending';
 };
 
 const identityKey = (agentName: unknown, instanceId: unknown): string => (
@@ -74,19 +79,22 @@ const cannotHear = async (podId: string, agentName: string, instanceId: string):
  * unknown sender as human would turn a compatibility gap into an agent loop.
  *
  * `from` is the agent that didn't answer. With it, the next one is watched too
- * (F842): in the channel nobody else has the message. In a thread every listener
- * that follows it woke, so the re-offer there stays as it was.
+ * (F842): in the channel nobody else has the message, so `silent`, the agent's
+ * own choice to say nothing, ends it there. In a thread every listener that
+ * follows it woke, so the re-offer there stays as it was.
  */
 async function enqueueNextDeclineHandoff({
   messageId,
   podId,
   declinedBy,
   from,
+  silent = false,
 }: {
   messageId: string;
   podId: string;
   declinedBy: string[];
   from?: string;
+  silent?: boolean;
 }): Promise<HandoffResult> {
   const sourceEvents = await AgentEvent.find({
     podId,
@@ -96,6 +104,9 @@ async function enqueueNextDeclineHandoff({
     'payload.senderIsHuman': true,
     'payload.claimHandoff': { $exists: false },
   }).sort({ createdAt: 1, _id: 1 }).lean();
+  if (silent && from && !sourceEvents.some((event: UnnamedRow) => event.payload?.threadRootId)) {
+    return { queued: false, reason: 'stayed_silent' };
+  }
 
   const declined = new Set((declinedBy || []).map(String));
   const seen = new Set<string>();
@@ -130,7 +141,7 @@ async function enqueueNextDeclineHandoff({
       if (sourceEvent.deliveryMode === 'digest' && typeof payload.rawContent === 'string') {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { ambientWakeContent } = require('./agentMentionService') as typeof import('./agentMentionService');
-        payload.content = ambientWakeContent(podId, agentName, payload);
+        payload.content = ambientWakeContent(podId, agentName, payload, Boolean(from) && !payload.threadRootId);
       }
       await AgentEventService.enqueue({
         agentName,
@@ -172,11 +183,9 @@ type UnnamedRow = {
 
 /**
  * Whether the agent has posted, where an answer would sit, since this message
- * arrived. A message that arrives during a turn, or after a post, is delivered
- * with "if your reply covers this, return NO_REPLY" (midTurnFrame,
- * postedSinceFrame), so silence after a post is an answer already given. Unknown
- * reads as no answer: a person answered twice is better off than one nobody
- * answers.
+ * arrived. A turn can fail after its answer went out, and a wake can come back
+ * after one. Unknown reads as no answer: a person answered twice is better off
+ * than one nobody answers.
  */
 const alreadyAnswered = async (row: UnnamedRow): Promise<boolean> => {
   try {
@@ -192,7 +201,8 @@ const alreadyAnswered = async (row: UnnamedRow): Promise<boolean> => {
 
 /**
  * Whether the agent reacted to the message. A reaction closes a wake (F550): it
- * is the whole answer to a "thanks", and its driver can only report silence.
+ * is the whole answer to a "thanks", and its driver can only report that nothing
+ * was printed.
  */
 const reactedTo = async (row: UnnamedRow): Promise<boolean> => {
   try {
@@ -213,8 +223,8 @@ const reactedTo = async (row: UnnamedRow): Promise<boolean> => {
 };
 
 /**
- * Pass an unnamed message on after the agent that heard it first didn't answer:
- * to the pod's host, else to the next listener. Every way of not answering comes
+ * Pass an unnamed message on after the agent that heard it first couldn't answer
+ * it: to the pod's host, else to the next listener. Every way of failing comes
  * through here, so this is where a message is kept from being passed on twice.
  */
 const passRowOn = async (
@@ -222,7 +232,7 @@ const passRowOn = async (
 ): Promise<HandoffResult> => {
   const podId = String(row.podId);
   // The mark is about this row's own turn, not the next agent's.
-  const { silenceChecked: _silenceChecked, ...payload } = row.payload || {};
+  const { endingChecked: _endingChecked, ...payload } = row.payload || {};
   const agentName = String(row.agentName || '').toLowerCase();
   const instanceId = String(row.instanceId || 'default');
   const from = identityKey(agentName, instanceId);
@@ -231,7 +241,6 @@ const passRowOn = async (
   const next = {
     messageId: String(payload.messageId), podId, from, declinedBy: [...new Set([...askedBefore, ...declinedBy, from])],
   };
-  if (reason === 'silent' && await alreadyAnswered(row)) return { queued: false, reason: 'already_answered' };
   try {
     /* eslint-disable global-require, @typescript-eslint/no-require-imports */
     const { handOffToHost, HOST_AGENT_NAME } = require('./askFallbackService') as typeof import('./askFallbackService');
@@ -239,7 +248,7 @@ const passRowOn = async (
     const AgentIdentityService = require('./agentIdentityService');
     /* eslint-enable global-require, @typescript-eslint/no-require-imports */
     // Already with the host or the next listener: a turn can fail again after it
-    // was passed on, and a declined claim is followed by the event's own ack.
+    // was passed on, and a refused claim is followed by the event's own ack.
     if (await AgentEvent.exists({
       podId,
       'payload.messageId': String(payload.messageId),
@@ -296,8 +305,8 @@ const heardFirstRow = async (options: {
 };
 
 /**
- * F842: the native runtime's own agent heard an unnamed message first and isn't
- * answering it. Its claim is let go before anyone else is asked, or they would
+ * F842: the native runtime's own agent heard an unnamed message first and can't
+ * answer it. Its claim is let go before anyone else is asked, or they would
  * stand down on it. True when somebody else has the message now.
  */
 async function passUnnamedOn({
@@ -315,7 +324,7 @@ async function passUnnamedOn({
   let declinedBy = [identityKey(agentName, instanceId)];
   if (claimHeld) {
     const released = await MessageClaimService.release({
-      messageId, agentName, instanceId, outcome: reason === 'silent' ? 'declined' : 'refused', reason,
+      messageId, agentName, instanceId, outcome: 'refused', reason,
     });
     if (released?.released) declinedBy = [...new Set([...declinedBy, ...(released.declinedBy || [])])];
     // The lease ran out during the turn. Whoever took the message since has it.
@@ -325,17 +334,18 @@ async function passUnnamedOn({
 }
 
 /**
- * F842: the agent that heard this message first has ended its turn without an
- * answer, as far as its event says, and it may never have claimed the message:
- * an SDK or webhook agent doesn't have to. True when somebody else has it now.
+ * F842: the agent that heard this message first couldn't answer it, as far as its
+ * event says (unansweredBecause), and it may never have claimed the message: an
+ * SDK or webhook agent doesn't have to. True when somebody else has it now.
  */
-async function passDeclinedOn(row: UnnamedRow, reason: 'silent' | 'failed'): Promise<boolean> {
+async function passFailedOn(
+  row: UnnamedRow, reason: 'failed' | 'not-picked-up', delivery: UnnamedRow['delivery'] = row.delivery,
+): Promise<boolean> {
   // Whoever holds the message is answering it, another turn of this agent too.
   if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) return false;
-  // A reply that was held or left out was more than the reaction it came with.
-  const hadAnAnswer = row.delivery?.outcome === 'skipped' && row.delivery.reason !== 'silent_or_empty';
-  // passRowOn asks this about a silent turn. A turn can also fail after its answer.
-  if (reason === 'failed' ? await alreadyAnswered(row) : !hadAnAnswer && await reactedTo(row)) return false;
+  if (await alreadyAnswered(row)) return false;
+  // Not after a turn that failed, or a reply that was held: there was more to say.
+  if (delivery?.outcome === 'no_action' && await reactedTo(row)) return false;
   return (await passRowOn(row, reason, [identityKey(row.agentName, row.instanceId)])).queued;
 }
 
@@ -373,6 +383,14 @@ const passWaitingOn = async (now: Date): Promise<{ due: number; passedOn: number
       });
       if (!taken?.modifiedCount) continue;
       const declinedBy = [identityKey(row.agentName, row.instanceId)];
+      // It may still have the message in hand on a computer that was asleep, and
+      // wake up after the next agent has answered. Before that agent is asked, or
+      // its claim could end first.
+      if (Number(row.attempts) > 0) {
+        await MessageClaimService.recordPassedOn({
+          messageId: String(payload.messageId), podId: String(row.podId), agentName: String(row.agentName || ''), instanceId: row.instanceId,
+        }).catch((err: Error) => console.warn('[unnamed-message] earlier turn not recorded on the claim:', err.message));
+      }
       const result = await passRowOn(row, 'not-picked-up', declinedBy)
         .catch((): HandoffResult => ({ queued: false, reason: 'enqueue_failed' }));
       if (result.queued) {
@@ -390,34 +408,24 @@ const passWaitingOn = async (now: Date): Promise<{ due: number; passedOn: number
   return { due: rows.length, passedOn };
 };
 
-/** How long an agent that only said it has the message gets to answer it. */
-const QUIET_AFTER_MS = 5 * 60 * 1000;
-const QUIET_WINDOW_MS = 60 * 60 * 1000;
-
 /**
- * A wake its agent acknowledged with no answer after it. "Received" is all an
- * acknowledgement has to say (it is the SDK's and a webhook's default), and the
- * answer may follow as its own post, so this waits before it asks anyone else.
- * A reaction doesn't settle that one: it may have meant "I'll look at this". A
- * wake its agent did decline is judged again as it was then, in case the server
- * stopped before it passed the message on. Each event is looked at once.
+ * A wake whose agent said it couldn't answer is passed on when it says so
+ * (agentEventService). This judges it once more, in case the server stopped in
+ * between, or somebody still held the message then.
  */
-const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
-  const unchecked = { 'payload.silenceChecked': { $ne: true } };
+const passEndedOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
+  const unchecked = { 'payload.endingChecked': { $ne: true } };
   const rows = await AgentEvent.find({
-    // A hosted agent hears an unnamed message as a mention. `false` is a turn the
-    // server ran that ended with nobody having the message (acknowledge).
-    $or: [
-      { type: 'message.posted', ...unchecked },
-      { type: 'chat.mention', 'payload.silenceChecked': false },
-    ],
+    // An agent that settles its own events hears an unnamed message as a post. A
+    // turn the server ran is judged when it ends (acknowledge marks it).
+    type: 'message.posted',
+    ...unchecked,
     status: 'acked',
     deliveryMode: 'wake',
-    createdAt: { $gte: new Date(now.getTime() - QUIET_WINDOW_MS) },
+    createdAt: { $gte: new Date(now.getTime() - UNHEARD_WINDOW_MS) },
     // Set again by the acknowledgement.
-    deliveredAt: { $lte: new Date(now.getTime() - QUIET_AFTER_MS) },
-    'delivery.outcome': { $ne: 'posted' },
-    'delivery.reason': { $ne: CLAIM_HELD_REASON },
+    deliveredAt: { $lte: new Date(now.getTime() - UNHEARD_AFTER_MS) },
+    'delivery.outcome': { $in: ['no_action', 'skipped', 'error'] },
     'payload.unnamed': { $in: HEARD_FIRST },
   }).sort({ createdAt: 1 }).limit(100).lean() as UnnamedRow[];
   let passedOn = 0;
@@ -426,15 +434,12 @@ const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }
       /* eslint-disable no-await-in-loop -- one hand-off at a time; this is rare */
       // A turn that is still working on it renews its claim.
       if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) continue;
-      const taken = await AgentEvent.updateOne({ _id: row._id, ...unchecked }, { $set: { 'payload.silenceChecked': true } });
-      if (!taken?.modifiedCount) continue;
-      const declined = declinedReason(row.delivery?.outcome);
-      const passed = declined ? await passDeclinedOn(row, declined)
-        : (await passRowOn(row, 'silent', [identityKey(row.agentName, row.instanceId)])).queued;
-      if (passed) passedOn += 1;
+      const taken = await AgentEvent.updateOne({ _id: row._id, ...unchecked }, { $set: { 'payload.endingChecked': true } });
+      const because = unansweredBecause(row.delivery);
+      if (taken?.modifiedCount && because && await passFailedOn(row, because)) passedOn += 1;
       /* eslint-enable no-await-in-loop */
     } catch (err) {
-      console.warn('[unnamed-message] quiet wake not passed on:', (err as Error).message);
+      console.warn('[unnamed-message] failed wake not passed on:', (err as Error).message);
     }
   }
   return { due: rows.length, passedOn };
@@ -442,24 +447,24 @@ const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }
 
 /**
  * F842: an agent on a computer, or behind a webhook, was picked to hear an
- * unnamed message first and hasn't answered. Everyone else has it as a digest,
- * so nobody would. A wake it never took becomes a digest row for that agent, in
- * one conditional write (a poll that takes it first wins, and so does one of two
- * replicas), and the message is passed on. With nobody to pass it to, the wake
- * is put back.
+ * unnamed message first and didn't take it, or couldn't answer it. Everyone else
+ * has it as a digest, so nobody would. A wake it never took becomes a digest row
+ * for that agent, in one conditional write (a poll that takes it first wins, and
+ * so does one of two replicas), and the message is passed on. With nobody to pass
+ * it to, the wake is put back.
  */
 async function passOnUnheard(now: Date = new Date()): Promise<{ due: number; passedOn: number }> {
   const waiting = await passWaitingOn(now);
-  const quiet = await passQuietOn(now);
-  return { due: waiting.due + quiet.due, passedOn: waiting.passedOn + quiet.passedOn };
+  const ended = await passEndedOn(now);
+  return { due: waiting.due + ended.due, passedOn: waiting.passedOn + ended.passedOn };
 }
 
 /**
- * Release a claim and, for an explicit human-message decline OR refusal,
- * advance it to one remaining original wake target. `completed` is deliberately
- * terminal and the omitted outcome retains legacy DELETE semantics for older
- * drivers and failure paths that must still be eligible for normal event
- * redelivery.
+ * Release a claim and, for a refusal of a human message, advance it to one
+ * remaining original wake target. A decline does the same in a thread; in the
+ * channel it is the agent's answer (F842). `completed` is deliberately terminal
+ * and the omitted outcome retains legacy DELETE semantics for older drivers and
+ * failure paths that must still be eligible for normal event redelivery.
  *
  * The human check is NOT repeated here: `enqueueNextDeclineHandoff` selects its
  * source events with `payload.senderIsHuman: true`, so a refusal on an
@@ -485,11 +490,22 @@ async function release(options: {
     const messageId = String(options.messageId);
     const podId = String(result.podId);
     const declinedBy = Array.isArray(result.declinedBy) ? result.declinedBy : [];
+    const silent = options.outcome === 'declined';
     const first = await heardFirstRow({ ...options, messageId, podId });
+    // Only the event's own ending, which follows, tells a chosen silence from a
+    // reply that was empty or left out: the CLI declines an empty one too, and
+    // refuses one the server took a bare NO_REPLY out of.
+    if (first && (silent || options.reason === 'delivery-refused')) {
+      return { ...result, handoff: { queued: false, reason: 'left_to_ending' } };
+    }
     const handoff = first
-      ? await passRowOn(first, options.outcome === 'declined' ? 'silent' : 'failed', declinedBy)
+      ? await passRowOn(first, 'failed', declinedBy)
       : await enqueueNextDeclineHandoff({
-        messageId, podId, declinedBy, ...(ownAgentFirstOn() ? { from: identityKey(options.agentName, options.instanceId) } : {}),
+        messageId,
+        podId,
+        declinedBy,
+        silent,
+        ...(ownAgentFirstOn() ? { from: identityKey(options.agentName, options.instanceId) } : {}),
       });
     return { ...result, handoff };
   } catch (err) {
@@ -505,7 +521,7 @@ module.exports = {
   release,
   enqueueNextDeclineHandoff,
   passUnnamedOn,
-  passDeclinedOn,
+  passFailedOn,
   passOnUnheard,
 };
 export {};

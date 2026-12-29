@@ -12,7 +12,7 @@
  *      the pod's guide before the others.
  *
  * This only picks. agentMentionService delivers, and messageClaimHandoffService
- * passes the message on when the picked agent stays silent or fails. The caller
+ * passes the message on when the picked agent doesn't take it or fails. The caller
  * treats a lookup that throws as "no pick", which is the old fan-out.
  */
 import { holdsReservedLabel } from '../constants/firstPartyDisplayNames';

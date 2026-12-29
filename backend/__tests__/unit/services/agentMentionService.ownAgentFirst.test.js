@@ -102,7 +102,11 @@ const room = (installs, { people = [maya], reach = {} } = {}) => {
   const pod = { _id: 'pod-1', type: 'chat', members: members.map((m) => m._id) };
   Pod.findById.mockReturnValue(chain(pod));
   Pod.find.mockReturnValue(chain([]));
-  User.find.mockImplementation((q) => chain(q?.isBot ? members.filter((m) => m.isBot) : members));
+  const named = (q) => people.filter((m) => !q.$or || q.$or.some(({ username }) => username.test(m.username)));
+  User.find.mockImplementation((q) => {
+    if (q?.isBot) return chain(members.filter((m) => m.isBot));
+    return chain(q?.isBot === false ? named(q) : members);
+  });
   User.findById.mockImplementation((id) => chain(members.find((m) => m._id === String(id)) || null));
   User.findOne.mockImplementation((q) => chain(
     members.find((m) => m.botMetadata?.agentName === q?.['botMetadata.agentName']) || null,
@@ -431,9 +435,9 @@ describe('a message that is nobody\'s in particular starts one listener (F842)',
     expect(heard()).toEqual(['scout']);
   });
 
-  it('when it names somebody who isn\'t an agent here', async () => {
+  it('when it names somebody who isn\'t here', async () => {
     room(crew, { people });
-    await say('ask @omar about it');
+    await say('ask @zoe about it');
     expect(heard()).toEqual(['scout']);
     expect(to('scout')[0].payload.unnamed).toBe('listener');
   });
@@ -454,6 +458,87 @@ describe('a message that is nobody\'s in particular starts one listener (F842)',
     setUp();
     await say(undefined, { sender: lena });
     expect(heard()).toEqual(['ada', 'rex', 'scout']);
+  });
+});
+
+describe('in a pod with three agents and two people (F842)', () => {
+  const ben = { _id: 'ben', username: 'ben', isBot: false };
+  const crew = [scoutInstall, onComputer('ada', 'maya'), onComputer('rex', 'ben')];
+  const everyone = ['ada', 'rex', 'scout'];
+  beforeEach(() => room(crew, { people: [maya, ben] }));
+
+  it('"ok, thanks" starts one agent, and tells it that no other is asked', async () => {
+    earlier(['ben', 'the deck is in the drive']);
+    await say('ok, thanks');
+    expect(heard()).toHaveLength(1);
+    expect(to(heard()[0])[0].payload.content).toContain('No other agent is asked if you stay silent. If another agent here should answer, @mention it.');
+  });
+
+  it.each([
+    '@Ben can you look at this?', 'thanks @ben.', '@ben (cc @maya) see above', 'does this need `@dataclass`, @ben?',
+  ])('a message that names only people starts none, and they all read it later: %s', async (content) => {
+    const result = await say(content);
+    expect(heard()).toEqual([]);
+    expect(sent().map((event) => event.agentName).sort()).toEqual(everyone);
+    // The page has nothing to warn the sender about.
+    expect(result).toMatchObject({ forPeople: true, woken: [], implicit: [], enqueued: [] });
+  });
+
+  it.each(['@Bne can you look at this?', '@ben or @bne, can you look at this?'])(
+    'a name that matches nobody may be a mistyped agent, so one starts: %s',
+    async (content) => {
+      const result = await say(content);
+      expect(heard()).toHaveLength(1);
+      expect(result.forPeople).toBeUndefined();
+    },
+  );
+
+  it('one starts when the pod\'s people can\'t be read', async () => {
+    const find = User.find.getMockImplementation();
+    User.find.mockImplementation((q) => { if (q?.isBot === false && q.$or) throw new Error('db down'); return find(q); });
+    await say('@Ben can you look at this?');
+    expect(heard()).toHaveLength(1);
+  });
+
+  it('a message that names a person and an agent starts that agent', async () => {
+    await say('@ben and @rex, can you look at this?');
+    expect(heard()).toEqual(['rex']);
+  });
+
+  const replyTo = (userId, content) => AgentMentionService.enqueueMentions({
+    podId: 'pod-1', message: { _id: '900', content, replyTo: { userId } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
+  });
+
+  it('a reply to an agent\'s message starts that agent, whoever it names', async () => {
+    const result = await replyTo('bot-rex', '@ben is that right?');
+    expect(heard()).toEqual(['rex']);
+    expect(result.forPeople).toBeUndefined();
+  });
+
+  it('a reply to a person that names them starts none', async () => {
+    await replyTo('ben', '@ben is that right?');
+    expect(heard()).toEqual([]);
+  });
+
+  it('the owner of a task it names still starts', async () => {
+    const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['rex:default']));
+    try {
+      await say('@ben how is TASK-12 going?');
+      expect(heard()).toEqual(['rex']);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it.each([
+    ['in a thread', { threadRootId: '88' }, () => {}],
+    ['with the switch off', {}, () => { process.env.UNNAMED_OWN_AGENT_FIRST = '0'; }],
+  ])('%s it is heard as before, and says nothing about the others', async (_when, extra, setUp) => {
+    setUp();
+    const result = await say('@Ben can you look at this?', extra);
+    expect(heard()).toEqual(everyone);
+    expect(to('ada')[0].payload.content).not.toContain('No other agent is asked');
+    expect(result.forPeople).toBeUndefined();
   });
 });
 
