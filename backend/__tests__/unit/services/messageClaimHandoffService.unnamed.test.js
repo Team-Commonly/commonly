@@ -253,6 +253,13 @@ describe('an agent whose acknowledgement says it couldn\'t answer', () => {
     }], { answersOnly: true });
   });
 
+  test('all it posted is that it can\'t run, and it refused the claim: Scout is asked', async () => {
+    rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
+    MessageClaimService.letGoBy.mockResolvedValue(['nova:default']);
+    expect(await passFailedOn(taken({ delivery: { outcome: 'error', reason: 'claude-signed-out' } }), 'failed')).toBe(true);
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+  });
+
   test('its earlier posts can\'t be read: that counts as no answer', async () => {
     rowsPostedSince.mockRejectedValue(new Error('db down'));
     expect(await passFailedOn(taken(), 'failed')).toBe(true);
@@ -634,9 +641,32 @@ describe('an agent that was addressed', () => {
       expect(enqueue).not.toHaveBeenCalled();
     });
 
-    test('it never had the message to itself: its failure is its own', async () => {
+    // The CLI closes a mention's claim as completed when the turn printed nothing.
+    test.each([
+      ['it was named', () => row('nova', { unnamed: undefined }, { delivery: empty })],
+      ['it ran beside another agent, without a claim', () => owner()],
+    ])('%s, and its turn printed nothing: the next listener has the message', async (_who, event) => {
       MessageClaimService.letGoBy.mockResolvedValue([]);
+      expect(await passFailedOn(event(), 'failed')).toBe(true);
+      expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
+    });
+
+    test('it was named and is signed out: its line saying so doesn\'t keep the message', async () => {
+      rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
+      const named = row('nova', { unnamed: undefined }, { delivery: { outcome: 'error', reason: 'claude-signed-out' } });
+      expect(await passFailedOn(named, 'failed')).toBe(true);
+      expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
+    });
+
+    test('it printed nothing after it had answered with its own tool: nobody else is asked', async () => {
+      rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
       expect(await passFailedOn(owner(), 'failed')).toBe(false);
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+
+    test('it failed without ever having the message to itself: its failure is its own', async () => {
+      MessageClaimService.letGoBy.mockResolvedValue([]);
+      expect(await passFailedOn({ ...owner(), delivery: { outcome: 'error' } }, 'failed')).toBe(false);
       expect(enqueue).not.toHaveBeenCalled();
     });
 

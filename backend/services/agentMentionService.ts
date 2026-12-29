@@ -2624,7 +2624,7 @@ const enqueueMentions = async ({
                 'chat.mention',
                 target.agentName,
                 isCollaborativePod(adjacent.podType, installations),
-                { ...authorFrame, ...(adjacentHears ? { heardAlone: true } : {}) },
+                { ...authorFrame, ...(ownAgentFirstOn() ? { heardAlone: true } : {}) },
               )}`,
               rawContent,
               userId,

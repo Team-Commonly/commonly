@@ -625,13 +625,17 @@ describe('a message that is already with an agent starts no listener too (F842)'
     expect(result.woken).toEqual(['greeter']);
   });
 
-  it('an agent that had just spoken to the pod\'s one person starts alone', async () => {
-    const quiet = onComputer('quiet', 'maya', { enabled: false });
+  it.each([
+    ['on a computer', onComputer('quiet', 'maya', { enabled: false })],
+    ['that is hosted', hosted('quiet', 'maya')],
+  ])('an agent %s that had just spoken to the pod\'s one person starts alone, and is told so', async (_where, quiet) => {
     room([scoutInstall, ada, quiet], { people: [maya] });
     PGMessage.findPreviousTopLevel.mockResolvedValue({ user_id: 'bot-quiet', created_at: new Date(), message_type: 'text' });
     await say('yes, do that');
     expect(heard()).toEqual(['quiet']);
-    expect(to('quiet')[0].payload).toMatchObject({ adjacentReply: true });
+    expect(to('quiet')[0].payload).toMatchObject({
+      adjacentReply: true, content: expect.stringContaining('No other agent is asked if you stay silent.'),
+    });
   });
 
   it('an ask the guide was handed starts no other listener', async () => {
