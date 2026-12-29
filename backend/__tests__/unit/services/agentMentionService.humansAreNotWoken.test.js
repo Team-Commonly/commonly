@@ -145,12 +145,13 @@ describe('the thread-follow half is guarded by threadRootId', () => {
     await send({ id: 'm-4', content: 'over to you @sam' });
 
     expect(ThreadUserState.followByParticipation).not.toHaveBeenCalled();
-    // And it declined to make the lookup at all, rather than making it and
-    // finding nobody — the guard is on the call, not on the result. (The
-    // mention map's read of the agents' own labels is a bot lookup, F740.)
-    const humanLookups = User.find.mock.calls.filter(([filter]) => filter?.isBot === false);
-    expect(humanLookups).toEqual([]);
-    expect(User.find.mock.calls.every(([filter]) => filter?.isBot === true)).toBe(true);
+    // One read of the person, to know that the message names only people and so
+    // starts no agent (F842). A second one would be the follow's own lookup: the
+    // guard is on that call, not on its result. (The mention map's read of the
+    // agents' own labels is a bot lookup, F740.)
+    const humanLookups = User.find.mock.calls.filter(([filter]) => filter?.isBot !== true);
+    expect(humanLookups).toHaveLength(1);
+    expect(humanLookups[0][0]).toMatchObject({ isBot: false });
   });
 
   test('CONTROL: the same message inside a thread DOES follow that human', async () => {

@@ -539,13 +539,22 @@ class MessageClaimService {
    *
    * A live claim and a finished one are left alone. Until somebody claims, the
    * late agent still can: one answer is what counts, not whose.
+   *
+   * `turnEnded`: its event is settled and it didn't answer, so its own finished
+   * claim is taken back too. The CLI finishes a mention's claim even when the turn
+   * printed nothing, and nobody asked next could claim the message.
+   *
+   * Returns everybody on record as having had the message, or nobody when the
+   * claim was left alone.
    */
   static async recordPassedOn(options: {
-    messageId: string; podId: string; agentName: string; instanceId?: string;
-  }): Promise<void> {
-    const { messageId, podId, instanceId = 'default' } = options;
+    messageId: string; podId: string; agentName: string; instanceId?: string; turnEnded?: boolean;
+  }): Promise<string[]> {
+    const {
+      messageId, podId, instanceId = 'default', turnEnded = false,
+    } = options;
     const agentName = options.agentName.toLowerCase();
-    await pool.query(
+    const res = await pool.query(
       `INSERT INTO message_claims (message_id, pod_id, claimed_by, instance_id, expires_at, state, declined_by)
        VALUES ($1, $2, $3, $4, NOW() + make_interval(secs => $5), 'refused', ARRAY[$6::text])
        ON CONFLICT (message_id) DO UPDATE
@@ -557,12 +566,17 @@ class MessageClaimService {
                ELSE message_claims.declined_by
              END
          WHERE message_claims.state IN ('declined', 'refused')
-            OR (message_claims.state = 'claimed' AND message_claims.expires_at < NOW())`,
+            OR (message_claims.state = 'claimed' AND message_claims.expires_at < NOW())
+            OR ($7::boolean AND message_claims.state = 'completed'
+                AND message_claims.claimed_by = EXCLUDED.claimed_by
+                AND message_claims.instance_id = EXCLUDED.instance_id)
+       RETURNING declined_by`,
       [
         String(messageId), String(podId), agentName, instanceId, HANDOFF_HISTORY_RETENTION_SECONDS,
-        `${agentName}:${instanceId}`,
+        `${agentName}:${instanceId}`, turnEnded,
       ],
     );
+    return res.rows[0]?.declined_by || [];
   }
 
   /** The agents that let this message go without answering it, while nobody holds it. */

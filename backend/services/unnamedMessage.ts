@@ -29,6 +29,13 @@ export const CLAIM_HELD_REASON = 'claim-held';
  */
 export const EMPTY_TURN_REASON = 'empty-output';
 
+/**
+ * The CLI's reasons for a turn that can't run until somebody is at that computer
+ * (claudeSetupFault, cli/src/lib/turn-failure-notice.js). It says so in the pod
+ * itself, and that line isn't an answer.
+ */
+export const CANT_RUN_REASONS: readonly string[] = ['claude-signed-out', 'claude-terms'];
+
 /** The CLI's reason for an event it can't take now, because its agent is at work on something else. */
 const BUSY_REASON = 'claimed-work';
 /**

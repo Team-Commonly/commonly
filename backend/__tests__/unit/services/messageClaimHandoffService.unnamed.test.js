@@ -6,6 +6,9 @@
  *
  * The hand-over to the host runs for real, so its frame is what is checked.
  */
+const fs = require('fs');
+const path = require('path');
+
 const mockEvent = {
   find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn(), exists: jest.fn(),
 };
@@ -42,6 +45,7 @@ const { agentReach } = require('../../../services/neverConnectedMentionService')
 const { approverFor } = require('../../../services/runRequestService');
 const { resetHandoffsForTest } = require('../../../services/askFallbackService');
 const { rowsPostedSince } = require('../../../services/unansweredMentionService');
+const { CANT_RUN_REASONS } = require('../../../services/unnamedMessage');
 const {
   release, passUnnamedOn, passFailedOn, passOnUnheard,
 } = require('../../../services/messageClaimHandoffService');
@@ -295,6 +299,14 @@ describe('an agent whose acknowledgement says it couldn\'t answer', () => {
     await passFailedOn(taken(), 'failed');
     expect(enqueue).not.toHaveBeenCalled();
   });
+});
+
+// The reasons are the CLI's, in another package: a new one here has to exist there.
+test('the reasons for an agent that can\'t run are the ones the CLI gives', () => {
+  const notice = fs.readFileSync(path.join(__dirname, '../../../../cli/src/lib/turn-failure-notice.js'), 'utf8');
+  const faults = notice.slice(notice.indexOf('const CLAUDE_SETUP_FAULTS = {'));
+  const reasons = [...faults.slice(0, faults.indexOf('};')).matchAll(/^ {2}'([a-z-]+)':/gm)].map(([, reason]) => reason);
+  expect(reasons).toEqual([...CANT_RUN_REASONS]);
 });
 
 describe('no Scout to ask', () => {
@@ -668,15 +680,66 @@ describe('an agent that was addressed', () => {
       MessageClaimService.letGoBy.mockResolvedValue([]);
       expect(await passFailedOn({ ...owner(), delivery: { outcome: 'error' } }, 'failed')).toBe(false);
       expect(enqueue).not.toHaveBeenCalled();
+      expect(MessageClaimService.recordPassedOn).not.toHaveBeenCalled();
     });
 
-    test('another agent that woke on it has it still, or answered it: nobody else is asked', async () => {
+    // Its claim was finished, or never made, so the next one couldn't take it.
+    test('its turn printed nothing: that goes on the claim first, and whoever is on it isn\'t asked', async () => {
+      MessageClaimService.letGoBy.mockResolvedValue([]);
+      MessageClaimService.recordPassedOn.mockResolvedValue(['seat-b:default', 'nova:default']);
+      expect(await passFailedOn(owner(), 'failed')).toBe(true);
+      expect(MessageClaimService.recordPassedOn).toHaveBeenCalledWith({
+        messageId: '901', podId: 'pod-1', agentName: 'nova', instanceId: 'default', turnEnded: true,
+      });
+      expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-c']);
+      expect(MessageClaimService.recordPassedOn.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]);
+    });
+
+    test('that can\'t be recorded: the next listener is asked all the same', async () => {
+      MessageClaimService.letGoBy.mockResolvedValue([]);
+      MessageClaimService.recordPassedOn.mockRejectedValue(new Error('db down'));
+      expect(await passFailedOn(owner(), 'failed')).toBe(true);
+      expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
+    });
+
+    describe('and another agent has let the message go', () => {
+      beforeEach(() => { MessageClaimService.letGoBy.mockResolvedValue(['rex:default']); });
+
+      test('its own turn fails, without a claim: the next listener has the message', async () => {
+        expect(await passFailedOn({ ...owner(), delivery: { outcome: 'error' } }, 'failed')).toBe(true);
+        expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
+      });
+
+      test('its own turn fails after it had answered: nobody else is asked', async () => {
+        rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
+        expect(await passFailedOn({ ...owner(), delivery: { outcome: 'error' } }, 'failed')).toBe(false);
+        expect(enqueue).not.toHaveBeenCalled();
+      });
+    });
+
+    // Two agents on one computer, signed out together: only one of them has the claim.
+    test.each(['claude-signed-out', 'claude-terms'])('it can\'t run (%s) and had no claim: its line saying so isn\'t an answer', async (cause) => {
+      MessageClaimService.letGoBy.mockResolvedValue([]);
+      rowsPostedSince.mockResolvedValue(new Set(['event-nova']));
+      expect(await passFailedOn({ ...owner(), delivery: { outcome: 'error', reason: cause } }, 'failed')).toBe(true);
+      expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
+    });
+
+    test('another agent has it still, or answered it: nobody else is asked, and this turn goes on the claim', async () => {
+      MessageClaimService.letGoBy.mockResolvedValue([]);
       mockEvent.exists.mockImplementation(async (query) => (query.deliveryMode ? { _id: 'event-rex' } : null));
       expect(await passFailedOn(owner(), 'failed')).toBe(false);
       expect(enqueue).not.toHaveBeenCalled();
-      expect(mockEvent.exists).toHaveBeenCalledWith(expect.objectContaining({
-        _id: { $ne: 'event-nova' }, 'payload.messageId': '901', deliveryMode: { $ne: 'digest' },
-      }));
+      expect(MessageClaimService.recordPassedOn).toHaveBeenCalledTimes(1);
+      // One it was passed to by somebody else counts. One this agent asked doesn't.
+      expect(mockEvent.exists).toHaveBeenCalledWith({
+        _id: { $ne: 'event-nova' },
+        podId: 'pod-1',
+        'payload.messageId': '901',
+        'payload.claimHandoff.from': { $ne: 'nova:default' },
+        deliveryMode: { $ne: 'digest' },
+        $or: [{ status: { $in: ['pending', 'delivered'] } }, { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } }],
+      });
     });
 
     test('its refused claim had passed the message on: nobody is asked twice', async () => {
