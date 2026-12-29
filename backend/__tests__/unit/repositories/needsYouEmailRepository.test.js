@@ -139,7 +139,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
         ['create', { ...claim, status: 'claimed' }],
       ]);
       expect(select.mock.calls.map(([projection]) => projection))
-        .toEqual(expect.arrayContaining(['+clickToken attentionItemId', '_id attentionItemId']));
+        .toEqual(expect.arrayContaining(['+clickToken attentionItemId recipientUserId', '_id attentionItemId']));
       const doc = await raw(id);
       expect(doc).toMatchObject({ status: 'sent', sentAt: at(1), clickedAt: at(2) });
       expect(doc.pgVersion).toBeUndefined();
