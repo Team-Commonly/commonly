@@ -2230,6 +2230,15 @@ const V2AgentBYO: React.FC = () => {
     try { return Boolean(sessionStorage.getItem(offerSessionKey)); } catch { return false; }
   };
 
+  // A clipboard write can wait on a permission prompt. By then the agent may have
+  // connected, or the page may show another result or be gone, so `copy` asks the
+  // page as it is now: an offer nobody saw isn't counted.
+  const offerNow = useRef<{ issued: typeof issued; offer: () => void } | null>(null);
+  useEffect(() => {
+    offerNow.current = { issued, offer: offerHosted };
+    return () => { offerNow.current = null; };
+  });
+
   // offerHosted reads this render's state; every value it reads is listed.
   useEffect(() => {
     if (!issued || !offerSessionKey || !hostedOffered || !listenerAvailable || listenState === 'listening') return undefined;
@@ -2254,7 +2263,8 @@ const V2AgentBYO: React.FC = () => {
   const copy = async (key: string, value: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
-      offerHosted();
+      const shown = offerNow.current;
+      if (shown && shown.issued === issued) shown.offer();
       if (key === 'claude' || key === 'cursor' || key === 'listen') markCopiedKind(key);
       setCopied(key);
       setTimeout(() => setCopied((c) => (c === key ? null : c)), 1500);

@@ -99,8 +99,12 @@ test('a copy brings the offer up at once, and it stays until the agent connects'
   axios.get.mockImplementation((url) => url === '/api/users/me/agent-connection' ? Promise.resolve({ data: { connected: true, connectedAgent: { agentName: 'sam-claude' }, lastUsedAt: new Date(Date.now() + 1).toISOString() } }) : get(url));
   await tick(4000); await screen.findByTestId('byo-listen-ok'); expect(offer()).not.toBeInTheDocument();
 });
-test.each([['the tools command', 'byo-mcp-claude'], ['the computer setup', 'byo-result-more-ways']])('copying %s brings the offer up too', async (_what, testId) => {
-  await issue(); fireEvent.copy(screen.getByTestId(testId).querySelector('.v2-byo__command'));
+test.each([
+  ['the tools command', 'byo-mcp-claude', '.v2-byo__command'],
+  ['the computer setup', 'byo-add-computer', '.v2-byo__add-computer-row code'],
+  ['the key', 'byo-result-more-ways', '.v2-byo__command'],
+])('copying %s brings the offer up too', async (_what, testId, selector) => {
+  await issue(); fireEvent.copy(screen.getByTestId(testId).querySelector(selector));
   expect(offer()).toBeInTheDocument();
 });
 test('hosting errors preserve the command and a retryable offer', async () => {
@@ -212,6 +216,24 @@ test('a copy counts the offer it brings up, once', async () => {
   await issue(); fireEvent.copy(screen.getByTestId('byo-listen').querySelector('.v2-byo__command'));
   await tick(60000); fireEvent.mouseLeave(document.documentElement, { clientY: 0 });
   expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }, { step: 'hosted-offer-shown' }]);
+});
+// The browser can hold a clipboard write behind a permission prompt.
+test.each(['Install another', 'connected'])('a copy that lands after the result moved on (%s) counts no offer', async (moved) => {
+  let landed;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: jest.fn(() => new Promise((resolve) => { landed = resolve; })) } });
+  await issue(); fireEvent.click(screen.getByTestId('byo-listen').querySelector('button.v2-byo__copy'));
+  if (moved === 'connected') {
+    const get = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url) => url === '/api/users/me/agent-connection' ? Promise.resolve({ data: { connected: true, connectedAgent: { agentName: 'sam-claude' }, lastUsedAt: new Date(Date.now() + 1).toISOString() } }) : get(url));
+    await tick(4000); await screen.findByTestId('byo-listen-ok');
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'Install another' }));
+    expect(screen.queryByText(/your connect command for/i)).not.toBeInTheDocument();
+  }
+  await act(async () => { landed(); });
+  // Only the first-paint exposure, and the agent isn't marked as having had its offer.
+  expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
+  expect(Object.keys(sessionStorage).filter((key) => key.startsWith('commonly:byo-hosted-offer:'))).toEqual([]);
 });
 test('"Run it here" exposure is counted on first paint, once, and a pick counts as a click', async () => {
   renderPage(); await screen.findByTestId('byo-mode-hosted');

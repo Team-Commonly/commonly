@@ -339,6 +339,20 @@ describe('V2AgentBYO listening verification', () => {
       expect(note()).toBeNull();
     });
 
+    test.each([/claude mcp add/, /mcpServers/])('%s: its Copy button counts as the tools only, once the copy lands', async (matcher) => {
+      const writeText = jest.fn().mockRejectedValueOnce(new Error('Denied')).mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      await issueToken();
+      const button = snippetBlock(matcher).querySelector('button.v2-byo__copy');
+      await act(async () => { fireEvent.click(button); });
+      expect(note()).toBeNull();
+      expect(button).toHaveTextContent('Copy');
+      await act(async () => { fireEvent.click(button); });
+      expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(matcher));
+      expect(note()).toHaveTextContent('You copied the tools only');
+      expect(button).toHaveTextContent('Copied');
+    });
+
     test('a refused clipboard takes them to the start command and claims no copy', async () => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true, value: { writeText: jest.fn().mockRejectedValue(new Error('Denied')) },
