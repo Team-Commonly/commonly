@@ -20,6 +20,7 @@ import { useV2Api } from '../hooks/useV2Api';
 import { useV2Confirm } from '../hooks/useV2Confirm';
 import { useSocket } from '../../context/SocketContext';
 import V2Avatar from './V2Avatar';
+import V2BoardTaskEdit, { type TaskWords } from './V2BoardTaskEdit';
 import { useAuth } from '../../context/AuthContext';
 import { taskRecordPath } from './V2TaskRecord';
 import { appDateLocale } from '../utils/appLocale';
@@ -60,9 +61,20 @@ interface BoardTask {
   // are, and the author on the newest one its claimant wrote.
   updateCount?: number;
   claimAuthor?: string | null;
+  // Set when the assigned agent didn't start because someone other than its
+  // owner wrote or assigned the task. The owner's name is null in a pod
+  // strangers can read, and only a list row says whether it is the viewer.
+  ownerOnlyAgent?: { name: string; ownerName?: string | null; isYou?: boolean };
 }
 
-type TaskUpdate = { text: string; author: string; authorId?: string | null; createdAt?: string };
+type TaskUpdate = {
+  text: string;
+  author: string;
+  authorId?: string | null;
+  createdAt?: string;
+  // The words an edit replaced.
+  replaced?: Partial<TaskWords>;
+};
 
 interface PodMember {
   _id?: string;
@@ -74,6 +86,9 @@ interface PodMember {
   profilePicture?: string;
   // An agent's owner by name, sent to pod members only (F402).
   ownerName?: string;
+  // An agent that starts only on this person's tasks, and the name tasks are
+  // assigned to it by. Sent to pod members only.
+  tasksOnlyFrom?: { name: string; isYou: boolean; assignee: string };
 }
 
 interface FocusTask {
@@ -231,6 +246,24 @@ const V2PodBoard: React.FC = () => {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+  // Unsaved words. Escape and a click outside don't drop them; Cancel and Close do.
+  const editDirtyRef = useRef(false);
+  const onEditDirty = useCallback((dirty: boolean) => { editDirtyRef.current = dirty; }, []);
+  const editButtonRef = useRef<HTMLButtonElement | null>(null);
+  const refocusEditRef = useRef(false);
+  const closeEdit = useCallback(() => {
+    refocusEditRef.current = true;
+    setEditing(false);
+  }, []);
+  // The button can't take focus until the save that closed the form is over.
+  useEffect(() => {
+    if (!refocusEditRef.current || editing || detailSaving) return;
+    refocusEditRef.current = false;
+    editButtonRef.current?.focus();
+  }, [editing, detailSaving]);
 
   // Re-render at the next lease boundary even if no socket event arrives.
   // A lapsed claim must stop looking held while the board stays open.
@@ -252,13 +285,14 @@ const V2PodBoard: React.FC = () => {
     setDetailError(null);
     setUpdatesExpanded(false);
     setMoreOpen(false);
+    setEditing(false);
     setSelected(task);
   }, []);
 
   useEffect(() => {
     const dialog = detailDialogRef.current;
     if (!selected || !dialog) return undefined;
-    const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), a[href], input:not(:disabled)'));
+    const controls = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), summary'));
     // Close takes focus on open, as before the priority chip became a control.
     (dialog.querySelector<HTMLElement>('.v2-board__drawer-close') || controls()[0])?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
@@ -267,6 +301,11 @@ const V2PodBoard: React.FC = () => {
         event.preventDefault();
         setMoreOpen(false);
         moreButtonRef.current?.focus();
+        return;
+      }
+      if (event.key === 'Escape' && editingRef.current) {
+        event.preventDefault();
+        if (!editDirtyRef.current) closeEdit();
         return;
       }
       if (event.key === 'Escape') { event.preventDefault(); openTask(null); }
@@ -280,7 +319,7 @@ const V2PodBoard: React.FC = () => {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => { document.removeEventListener('keydown', onKeyDown); detailReturnRef.current?.focus(); };
-  }, [selected?.taskId, openTask]);
+  }, [selected?.taskId, openTask, closeEdit]);
 
   useEffect(() => {
     if (!moreOpen) return undefined;
@@ -294,7 +333,7 @@ const V2PodBoard: React.FC = () => {
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [moreOpen]);
 
-  const updateDetail = useCallback(async (task: BoardTask, change: { priority: TaskPriority } | { following: boolean }) => {
+  const updateDetail = useCallback(async (task: BoardTask, change: { priority: TaskPriority } | { following: boolean } | (Partial<TaskWords> & { assignee?: string })) => {
     if (!podId || detailSaving) return;
     const requestId = ++taskMutationRef.current;
     setDetailSaving(true);
@@ -319,12 +358,14 @@ const V2PodBoard: React.FC = () => {
       };
       setTasks((rows) => rows.map(merge));
       setSelected((previous) => previous ? merge(previous) : null);
-    } catch {
-      if (requestId === taskMutationRef.current) setDetailError(t('board.detail.saveError'));
+      if ('title' in change || 'notes' in change) closeEdit();
+    } catch (error) {
+      const finished = (error as { response?: { data?: { code?: string } } })?.response?.data?.code === 'task_finished';
+      if (requestId === taskMutationRef.current) setDetailError(t(finished ? 'board.detail.finished' : 'board.detail.saveError'));
     } finally {
       if (requestId === taskMutationRef.current) setDetailSaving(false);
     }
-  }, [api, podId, detailSaving, t]);
+  }, [api, podId, detailSaving, t, closeEdit]);
 
   // A hosted agent's claim is keyed by its instance id, not its User id, so
   // matching claimedBy alone missed every agent and the card fell back to
@@ -386,6 +427,39 @@ const V2PodBoard: React.FC = () => {
         )}
       </span>
     );
+  };
+  // An agent that starts only on its owner's words, from what it last refused
+  // here or on this task. Null when nothing says so.
+  const ownerOnlyFor = (task: BoardTask) => {
+    const said = task.ownerOnlyAgent;
+    const assignee = (task.assignee || '').replace(/^@/, '').toLowerCase();
+    const member = assignee ? podMembers.find((item) => item.tasksOnlyFrom?.assignee.toLowerCase() === assignee) : undefined;
+    if (!said && !member) return null;
+    return {
+      agent: said?.name || memberLabel(member as PodMember),
+      owner: said?.ownerName || member?.tasksOnlyFrom?.name,
+      isYou: Boolean(said?.isYou ?? member?.tasksOnlyFrom?.isYou),
+    };
+  };
+  const ownerOnlyLine = ({ agent, owner }: { agent: string; owner?: string }) => (
+    owner ? t('board.agent.onlyFromOwner', { agent, owner }) : t('board.agent.onlyFromOwnerUnnamed', { agent })
+  );
+  // Why nothing started, on a task still waiting for its agent.
+  const refusedLine = (task: BoardTask): string | null => {
+    const only = task.status === 'pending' && task.ownerOnlyAgent ? ownerOnlyFor(task) : null;
+    if (!only) return null;
+    return only.isYou ? t('board.agent.editOrAsk', { agent: only.agent }) : ownerOnlyLine(only);
+  };
+  // What a change to this task's words means, said before it is saved.
+  const editNotices = (task: BoardTask): string[] => {
+    const lease = leaseFor(task);
+    const only = ownerOnlyFor(task);
+    return [
+      lease.claimed && !lease.expired && task.claimedByUserId !== currentUser?._id && task.claimedBy !== currentUser?._id
+        ? t('board.agent.working', { name: claimHolderName(task) }) : null,
+      only && !only.isYou ? (only.owner ? t('board.agent.willWait', { agent: only.agent, owner: only.owner }) : ownerOnlyLine(only)) : null,
+      only?.isYou && task.ownerOnlyAgent ? t('board.agent.ownWords', { agent: only.agent }) : null,
+    ].filter((line): line is string => Boolean(line));
   };
   const memberAvatar = (member: PodMember, name: string) => (
     <V2Avatar name={name} src={member.profilePicture} kind={member.isBot === undefined ? undefined : member.isBot ? 'agent' : 'human'} seed={memberId(member)} size="sm" className="v2-board__member-avatar" />
@@ -1187,7 +1261,7 @@ const V2PodBoard: React.FC = () => {
         <div
           className="v2-modal__overlay v2-board__overlay v2-board__overlay--drawer"
           role="presentation"
-          onClick={() => openTask(null)}
+          onClick={() => { if (!editDirtyRef.current) openTask(null); }}
           // While it slides out the drawer stays mounted, inert (React 18 takes
           // `inert` only as a string attribute).
           {...(drawer.leaving ? { inert: '', 'data-leaving': '' } : {})}
@@ -1265,7 +1339,38 @@ const V2PodBoard: React.FC = () => {
               </button>
             </div>
             <div className="v2-board__drawer-body">
-              <h2 className="v2-board__drawer-title">{drawerTask.title}</h2>
+              {editing ? (
+                <V2BoardTaskEdit
+                  words={{ title: drawerTask.title, notes: drawerTask.notes || '' }}
+                  savesAll={Boolean(ownerOnlyFor(drawerTask)?.isYou)}
+                  notices={editNotices(drawerTask)}
+                  saving={detailSaving}
+                  error={detailError}
+                  // Their own words and their own pick of the agent go together:
+                  // the agent starts on nothing less.
+                  onSave={(change) => updateDetail(drawerTask, {
+                    ...change,
+                    ...(ownerOnlyFor(drawerTask)?.isYou && drawerTask.assignee ? { assignee: drawerTask.assignee } : {}),
+                  })}
+                  onCancel={() => { setDetailError(null); closeEdit(); }}
+                  onDirty={onEditDirty}
+                />
+              ) : (
+                <div className="v2-board__title-row">
+                  <h2 className="v2-board__drawer-title">{drawerTask.title}</h2>
+                  {taskWriteAllowed && !DONE_STATUSES.includes(drawerTask.status) && (
+                    <button
+                      type="button"
+                      className="v2-board__edit-button v2-board__key v2-board__key--soft v2-board__key--sm"
+                      disabled={detailSaving}
+                      ref={editButtonRef}
+                      onClick={() => { setDetailError(null); setEditing(true); }}
+                    >
+                      {t('board.detail.edit')}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="v2-board__detail-meta">
                 <div className="v2-board__status-segment" role="radiogroup" aria-label={t('board.detail.statusLabel')}>
                   {COLUMNS.map((column) => {
@@ -1330,8 +1435,9 @@ const V2PodBoard: React.FC = () => {
                 <dt>{t('board.detail.depends')}</dt>
                 <dd>{drawerTask.dep ? <span className="v2-board__dep">{drawerTask.dep}</span> : <span className="v2-board__empty-owner">{t('board.detail.noDeps')}</span>}</dd>
               </dl>
-              {detailError && <p className="v2-modal__error" role="alert">{detailError}</p>}
-              {drawerTask.notes && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
+              {detailError && !editing && <p className="v2-modal__error" role="alert">{detailError}</p>}
+              {!editing && refusedLine(drawerTask) && <p className="v2-board__agent-line">{refusedLine(drawerTask)}</p>}
+              {drawerTask.notes && !editing && <p className="v2-board__detail-notes">{drawerTask.notes}</p>}
               {drawerUpdateTotal > 0 && (
                 <>
                   <div className="v2-modal__section-title">{t('board.detail.updates')}</div>
@@ -1353,6 +1459,12 @@ const V2PodBoard: React.FC = () => {
                             {update.text}
                             {Number.isFinite(Date.parse(update.createdAt || '')) && (
                               <> <span className="v2-board__update-time">{timeLabel(Date.parse(update.createdAt as string))}</span></>
+                            )}
+                            {update.replaced && (
+                              <details className="v2-board__replaced">
+                                <summary>{t('board.detail.oldText')}</summary>
+                                {[update.replaced.title, update.replaced.notes].filter(Boolean).map((words) => <p key={words}>{words}</p>)}
+                              </details>
                             )}
                           </span>
                         </li>

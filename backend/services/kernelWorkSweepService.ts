@@ -102,6 +102,7 @@ interface TaskRow {
   status?: string;
   assignee?: string | null;
   claimedBy?: string | null;
+  claimedByUserId?: string | null;
   rescueDeferrals?: number;
   lapsedFrom?: string | null;
 }
@@ -281,6 +282,9 @@ class KernelWorkSweepService {
             // room that a finished PR was being re-advertised as unclaimed.
             // This field is the record that survives the clearing.
             lapsedFrom: provenance,
+            // Which account's claim it was, for the owner's record of the task
+            // (taskAuthorship.ts). `lapsedFrom` is a label.
+            'authorship.lapsedBy': t.claimedByUserId || null,
           },
           $push: {
             updates: {
