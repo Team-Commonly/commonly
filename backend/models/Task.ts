@@ -117,6 +117,9 @@ export interface ITask extends Document {
   owedWakes?: OwedWake[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
+  // F846: the offer that marked it (services/taskOfferService.ts), so the mark can
+  // come off when no agent got that offer. Never selected by default.
+  offerId?: string;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
   // is deferred rather than rescued, at most three times. The counter lives on
   // the row so the sweep stays stateless; it resets on every claim, so a seat
@@ -220,6 +223,7 @@ const TaskSchema = new Schema<ITask>(
     owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
+    offerId: { type: String, select: false },
     rescueDeferrals: { type: Number, default: 0 },
     lapsedFrom: { type: String, default: null },
     lastHolderUserId: { type: String, default: null },

@@ -155,13 +155,16 @@ export async function queueOwnerTaskWake(
  * `changed` is the changed task when the change itself reaches this seat.
  * Returns what an ordinary board wake still has to carry.
  *
- * `owedKey` marks the wake as the one for a saved change. Rejects when it couldn't
- * tell whose these tasks are.
+ * `owedKey` marks the wake as the one for a saved change, and says whether it carries
+ * the changed task as the owner's own change: a wake it joined can name that task for
+ * an older reason. `sentBefore` tasks went in earlier wakes for the same change.
+ * Rejects when it couldn't tell whose these tasks are.
  */
 export async function wakeForOwnerChange(ref: SeatRef, {
-  changed, actor, unblocked, owedKey,
+  changed, actor, unblocked, owedKey, sentBefore = 0,
 }: {
-  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[]; owedKey?: string;
+  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[];
+  owedKey?: string; sentBefore?: number;
 }): Promise<{ changed: boolean; unblocked: Row[] }> {
   const rest = { changed: Boolean(changed), unblocked };
   const person = changed && actor?.isAgent === false ? idOf(actor.userId) : '';
@@ -184,7 +187,8 @@ export async function wakeForOwnerChange(ref: SeatRef, {
     && now.getTime() - new Date(state.lastWakeAt).getTime() < UNBLOCKED_INTERVAL_MS).map((state) => state._id));
   const fresh = ready.map((row) => idOf(row._id)).filter((id) => !told.has(keyOf(id)));
   const tasks = [...(own ? [idOf(changed?._id)] : []), ...fresh];
-  const wake = tasks.length ? await queueOwnerTaskWake(seat, tasks, owedKey) : null;
+  const wake = tasks.length
+    ? await queueOwnerTaskWake(seat, tasks, owedKey && `${owedKey}:${own ? 'changed' : sentBefore}`) : null;
   if (wake && fresh.length) {
     // Recorded where the reminder about open work keeps its own wakes
     // (assignedTaskWakeService.ts), so that doesn't repeat this one. Only once it's

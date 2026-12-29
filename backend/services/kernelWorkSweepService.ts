@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { claimHolder, type TaskAuthorship } from './taskAuthorship';
 import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
+import { returnLostOffers } from './taskOfferService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -394,6 +395,10 @@ class KernelWorkSweepService {
       logOutboundFailure('[kernel-sweep] eligible-seat read failed; each pod reads its own installs:', error);
       eligible = null;
     }
+    // Also when nobody can be offered work now: a failed wake is deleted after a week.
+    await returnLostOffers(now).catch((error: Error) => {
+      console.warn('[kernel-sweep] tasks whose offer nobody got stay marked until the next pass:', error.message);
+    });
     if (eligible && !eligible.length) return { woken: 0, skippedNoWork: 0, scannedPods: 0 };
 
     // null when the eligible-seat read failed: notifyFoundWork then gets

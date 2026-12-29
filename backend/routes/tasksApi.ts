@@ -561,7 +561,7 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
       { $set: LIST_ROW_HISTORY },
       ...(reader ? [{ $set: LIST_ROW_WORDS }] : []),
       // An aggregation reads past the schema's `select: false` (F820).
-      { $unset: ['claimDeliveries', 'owedWakes', 'authorship', ...(reader ? [] : ['replacedWords'])] },
+      { $unset: ['claimDeliveries', 'owedWakes', 'authorship', 'offerId', ...(reader ? [] : ['replacedWords'])] },
     ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.

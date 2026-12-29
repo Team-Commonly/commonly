@@ -420,6 +420,20 @@ describe('a server that stops or fails partway through the wake', () => {
     expect(next.text).not.toContain(known.taskId);
   });
 
+  it('says that somebody else finished its task, though a wake it had not read already named that task', async () => {
+    const first = await create(as(ana));
+    await create(as(ana), { title: 'Read the logs', dep: first.taskId });
+    await settled();
+    const enqueue = AgentEventService.enqueue.bind(AgentEventService);
+    jest.spyOn(AgentEventService, 'enqueue').mockImplementation((event) => (event.payload.ownerTaskIds ? enqueue(event) : failing()));
+    await request(app).post(`${board()}/${first.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    await settled();
+    jest.restoreAllMocks();
+    await sendDueWakes(later(2));
+    const texts = (await poll()).map((event) => event.text);
+    expect(texts.filter((text) => text.includes(`${first.taskId} was updated`))).toHaveLength(1);
+  });
+
   it('starts it once when two servers send at the same moment', async () => {
     jest.spyOn(taskEvents, 'notifyPodAgents').mockImplementationOnce(never);
     const task = await create(as(ana));
