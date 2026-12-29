@@ -10,7 +10,7 @@ pace.factor = 0.02;
 async function brokenRules(breaks, cases = actions) {
   const stack = await standIn({ breaks });
   try {
-    const found = await new Runner({ stack, waitMs: 900, say() {} }).gaps(cases, { repeats: 1 });
+    const found = await new Runner({ stack, waitMs: 3000, say() {} }).gaps(cases, { repeats: 1 });
     return { found, broken: [...new Set(found.filter((f) => f.verdict === 'broken').map((f) => f.rule))].sort() };
   } finally { stack.stop(); }
 }

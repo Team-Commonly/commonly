@@ -2,7 +2,7 @@
 // time; the waiting for what's owed is shared by a whole batch, with both servers up.
 import { ack, makeWorld, poll, record, settle } from './world.mjs';
 import { call, newId, sleep } from './api.mjs';
-import { gapsOf, toldAndOnce, worthKilling } from './judge.mjs';
+import { cutAfterEventOf, gapsOf, toldAndOnce, worthKilling } from './judge.mjs';
 
 const BATCH = 24;
 const TRIES = 2;
@@ -111,10 +111,17 @@ export class Runner {
     const found = [];
     const owed = await run.action.after(this.up, run.world, run.context, run);
     const killed = Boolean(run.gap);
+    const nameOf = (agent) => {
+      const role = ['a1', 'b1', 'b2'].find((key) => run.world[key].name === agent) || 'an agent outside the case';
+      const thing = owed?.find((item) => item.type === 'wake' && item.to.name === agent)?.thing;
+      return thing ? `${role}, ${thing}` : role;
+    };
+    const whose = run.landed ? cutAfterEventOf(run.writes, nameOf) : undefined;
     const add = (rule, thing, result) => found.push({
       rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required,
       server: run.server.name, run: run.number, landed: run.landed, saved: Boolean(owed), writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
       ...(run.action.request ? {} : { nothingToCut: true }),
+      ...(whose ? { whose } : {}),
       ...result,
     });
     if (!owed) {

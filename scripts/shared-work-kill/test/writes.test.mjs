@@ -32,3 +32,16 @@ test('transaction words', () => {
   assert.deepEqual(['BEGIN', 'start transaction', 'COMMIT', 'rollback', 'ROLLBACK TO SAVEPOINT a', 'select 1']
     .map(pgTransactionWord), ['begin', 'begin', 'commit', 'rollback', null, null]);
 });
+
+test('an event names its agent, and nothing else of it', () => {
+  const event = { agentName: 'kta1', payload: { content: 'secret' } };
+  assert.deepEqual(mongoWrite({ insert: 'agentevents', documents: [event] }), { store: 'mongo', table: 'agentevents', kind: 'insert', agent: 'kta1' });
+  assert.equal(mongoWrite({ findAndModify: 'agentevents', query: event, update: {} }).agent, 'kta1');
+  assert.equal(mongoWrite({ update: 'agentevents', updates: [{ q: event, u: {} }] }).agent, 'kta1');
+  for (const silent of [
+    { insert: 'tasks', documents: [event] },
+    { insert: 'agentevents', documents: [event, { agentName: 'kta2' }] },
+    { update: 'agentevents', updates: [{ q: { _id: 1 }, u: {} }] },
+    { update: 'agentevents', updates: [{ q: { agentName: { $in: ['kta1'] } }, u: {} }] },
+  ]) assert.equal('agent' in mongoWrite(silent), false);
+});

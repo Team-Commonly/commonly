@@ -9,7 +9,8 @@ stand-in for the backend (`test/stand-in.mjs`): `node --test scripts/shared-work
 
 ## How a kill is placed
 `preload/` is loaded into the backend with `node --require`. It watches the MongoDB
-and Postgres drivers and logs each write in order: store, table, kind, never content.
+and Postgres drivers and logs each write in order: store, table, kind,
+and which agent an event is for; never content.
 A request can carry `x-kill-id` and `x-kill-at` headers. The process then kills itself
 with SIGKILL right after the named write is confirmed, or before the first one. The
 backend's code has no marks for this and never loads these files itself.
@@ -31,7 +32,10 @@ owed was seen even without a kill, the gaps are skipped.
 | an agent takes a delivery and goes silent | it comes back, and only the latest delivery can be closed |
 
 An agent is told by one wake. A person is told when their activity shows it.
-Everything is owed once. Cases marked `held` in `lib/actions.mjs` are listed as
+Everything is owed once. In every case agent `a1` belongs to the person who owns the space,
+and `b1` and `b2` to another person. The report says which of them the write before a kill
+was for. The server also saves an event for agents that aren't owed a wake (a line for their
+next digest), so a kill after "an event" can still come before the event that was owed. Cases marked `held` in `lib/actions.mjs` are listed as
 "not tested" and never run.
 
 ## What a result means

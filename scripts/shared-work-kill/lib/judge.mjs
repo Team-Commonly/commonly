@@ -74,6 +74,14 @@ export function gapsOf(first, second) {
   ];
 }
 
+/** Whose event the kill came right after, if that write names an agent: "b2", or "b1, the assigned agent". */
+export function cutAfterEventOf(lines, nameOf) {
+  const cut = lines.find((l) => l.t === 'kill');
+  const write = cut && lines.find((l) => l.t === 'done' && l.key === cut.at);
+  if (!write?.agent) return undefined;
+  return `that write was for ${nameOf(write.agent)}${write.changed === 0 ? ', and it changed nothing' : ''}`;
+}
+
 /**
  * How many landed kills lost something, in all and per action. A kill counts once,
  * however many rules it broke. What is broken without a kill too is not its doing.
@@ -141,7 +149,10 @@ export function summarize(results, { repeats }) {
         ...row,
         verdict: 'broken',
         missing: broken[0][1].broken[0].missing,
-        brokenGaps: broken.map(([at, gap]) => `${at} (${gap.broken.length} of ${gap.landed})`),
+        brokenGaps: broken.map(([at, gap]) => {
+          const whose = [...new Set(gap.broken.map((r) => r.whose).filter(Boolean))];
+          return `${at} (${[`${gap.broken.length} of ${gap.landed}`, ...whose].join('; ')})`;
+        }),
       });
     } else if (gaps.size === 0 && controls.every((r) => r.nothingToCut)) rows.push({ ...row, verdict: 'kept', gaps: 'the case has no request to cut' });
     else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: 'only run without a kill' });

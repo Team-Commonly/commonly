@@ -104,3 +104,26 @@ test('a table cell cannot be broken out of', async () => {
   const table = toMarkdown({ mode: 'gaps', rows: [{ rule: 'a\\|b\nc', verdict: 'kept' }] });
   assert.ok(table.includes('| a\\\\\\|b c |'), table);
 });
+
+test('the report says whose event came before the kill', async () => {
+  const { cutAfterEventOf } = await import('../lib/judge.mjs');
+  const names = { x: 'b2', y: 'b1, the assigned agent' };
+  // The digest line of b2 is saved while b1's wake is still being prepared.
+  const lines = [
+    { t: 'done', key: 'mongo:agentevents:insert:1', agent: 'x', changed: 1 },
+    { t: 'done', key: 'mongo:agentevents:update:1', agent: 'y', changed: 0 },
+    { t: 'done', key: 'mongo:tasks:update:1', changed: 1 },
+  ];
+  const after = (key) => cutAfterEventOf([...lines, { t: 'kill', at: key }], (agent) => names[agent]);
+  assert.equal(after('mongo:agentevents:insert:1'), 'that write was for b2');
+  assert.equal(after('mongo:agentevents:update:1'), 'that write was for b1, the assigned agent, and it changed nothing');
+  assert.equal(after('mongo:tasks:update:1'), undefined);
+  assert.equal(after('before'), undefined);
+  assert.equal(cutAfterEventOf(lines, () => 'b1'), undefined);
+  const one = { rule: 'r', part: 'p', action: 'a', variant: 'v', reminders: 0 };
+  const [row] = summarize([
+    { ...one, gap: null, verdict: 'kept' },
+    { ...one, gap: 'after:e', required: true, landed: true, verdict: 'broken', missing: 'm', whose: 'that write was for b2' },
+  ], { repeats: 1 });
+  assert.deepEqual(row.brokenGaps, ['after:e (1 of 1; that write was for b2)']);
+});

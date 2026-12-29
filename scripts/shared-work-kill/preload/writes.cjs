@@ -1,15 +1,28 @@
 'use strict';
-// Reads a database command and says what it writes: store, table, kind. Never content.
+// Reads a database command and says what it writes: store, table, kind, and for an
+// agent's event the agent's name. Never content.
 
 const MONGO_WRITES = { insert: 'insert', update: 'update', delete: 'delete', findAndModify: 'update' };
 
-/** @returns {{store: string, table: string, kind: string} | null} null when it writes nothing */
+/** The one agent an event write is for, if the command itself names it. */
+function eventAgent(command) {
+  // findAndModify first: its own `update` is the change, not a table.
+  if ((command.findAndModify || command.insert || command.update) !== 'agentevents') return null;
+  const named = command.findAndModify ? [command.query]
+    : command.insert ? command.documents : (command.updates || []).map((one) => one.q);
+  const names = new Set((named || []).map((one) => one && one.agentName));
+  const [name] = names;
+  return names.size === 1 && typeof name === 'string' ? name : null;
+}
+
+/** @returns {{store: string, table: string, kind: string, agent?: string} | null} null when it writes nothing */
 function mongoWrite(command) {
   if (!command || typeof command !== 'object') return null;
   for (const name of Object.keys(MONGO_WRITES)) {
     if (typeof command[name] === 'string') {
       const kind = name === 'findAndModify' && command.remove ? 'delete' : MONGO_WRITES[name];
-      return { store: 'mongo', table: command[name], kind };
+      const agent = eventAgent(command);
+      return { store: 'mongo', table: command[name], kind, ...(agent ? { agent } : {}) };
     }
   }
   if (command.bulkWrite && Array.isArray(command.nsInfo)) {
