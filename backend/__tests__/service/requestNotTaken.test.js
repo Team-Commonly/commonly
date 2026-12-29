@@ -234,6 +234,15 @@ describe("in the two agents' own direct message, which has no people in it", () 
     expect(posted[0].content).toContain('or move it to an API key');
   });
 
+  test('however many newer pods hold everyone but the other owner', async () => {
+    const dm = await directMessage([scout._id, builder._id]);
+    await Pod.create(Array.from({ length: 11 }, (_, i) => ({
+      name: `Later ${i}`, type: 'chat', joinPolicy: 'invite-only', createdBy: bo._id, members: [bo._id, scout._id, builder._id],
+    })));
+    await refuse('builder', payload(), { podId: dm._id });
+    expect((await lines()).map((row) => row.pod_id)).toEqual([String(pod._id)]);
+  });
+
   test("whose agent asked is read from its owner on record, not from who put it in the pod", async () => {
     const dm = await directMessage([scout._id, builder._id]);
     await AgentInstallation.updateOne({ agentName: 'scout', podId: pod._id }, { $set: { installedBy: new Types.ObjectId() } });
@@ -256,10 +265,42 @@ describe("in the two agents' own direct message, which has no people in it", () 
   });
 });
 
-test('a line that cannot be written never fails the ack', async () => {
-  const query = jest.spyOn(mockPool, 'query').mockRejectedValue(new Error('no database'));
-  const event = await delivered('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
-  expect((await ack('builder', event)).status).toBe(200);
-  query.mockRestore();
-  expect((await AgentEvent.findById(event._id).lean()).status).toBe('acked');
+describe('when Postgres fails', () => {
+  // The first `times` statements that start like this fail; every other one runs.
+  const failing = (start, times = Infinity) => {
+    const real = mockPool.query.bind(mockPool);
+    const failed = [];
+    jest.spyOn(mockPool, 'query').mockImplementation((sql, params) => {
+      if (!sql.trim().startsWith(start) || failed.length >= times) return real(sql, params);
+      failed.push(sql);
+      return Promise.reject(new Error('no database'));
+    });
+    return failed;
+  };
+  afterEach(() => jest.restoreAllMocks());
+
+  test('a line that cannot be written never fails the ack', async () => {
+    const failed = failing('INSERT INTO messages');
+    const event = await delivered('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+    expect((await ack('builder', event)).status).toBe(200);
+    expect(failed).toHaveLength(1);
+    expect((await AgentEvent.findById(event._id).lean()).status).toBe('acked');
+  });
+
+  test('the line is posted when the look for an earlier one fails', async () => {
+    const failed = failing('SELECT 1 FROM messages');
+    await refuse('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+    expect(failed).toHaveLength(1);
+    expect(await lines()).toHaveLength(1);
+  });
+
+  test("one agent's line that fails doesn't cost the next one its own", async () => {
+    const helper = await install(ana, 'helper', pod);
+    const failed = failing('INSERT INTO messages', 1);
+    await refuse('builder', {
+      userId: String(scout._id), messageId: '41', content: 'x', coalesced: [{ userId: String(helper._id), messageId: '42' }],
+    });
+    expect(failed).toHaveLength(1);
+    expect(await lines()).toHaveLength(1);
+  });
 });

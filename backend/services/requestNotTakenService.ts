@@ -55,7 +55,8 @@ type Bot = {
   botMetadata?: { agentName?: string; instanceId?: string; displayName?: string; ownerUserId?: unknown };
 };
 
-// How many of the agents' shared pods are read to find one with both people in it.
+// How many of the agents' shared pods are read when the asking agent has no owner
+// on record, so each pod has to be asked who runs it there.
 const SHARED_PODS_READ = 10;
 const BOT_FIELDS = 'username profilePicture isBot botMetadata';
 const inFlight = new Set<string>();
@@ -102,14 +103,15 @@ const isOpen = (pod: Row): boolean => pod.publicRead === true || pod.communityLi
 
 /** The newest pod, closed to strangers, that the two agents and both their owners are in. */
 const podWithBothPeople = async (refusing: Bot, ownerId: unknown, asking: Bot): Promise<Row | null> => {
+  const askerOwnerId = asking.botMetadata?.ownerUserId;
   const pods = await Pod.find({
-    members: { $all: [refusing._id, asking._id, ownerId] },
+    members: { $all: [refusing._id, asking._id, ownerId, ...(askerOwnerId ? [askerOwnerId] : [])] },
     type: { $nin: DIRECT_POD_TYPES },
     publicRead: { $ne: true },
     communityListed: { $ne: true },
   }).sort({ updatedAt: -1 }).limit(SHARED_PODS_READ).select('_id members').lean() as Row[];
   for (const pod of pods) {
-    const askerOwner = asking.botMetadata?.ownerUserId
+    const askerOwner = askerOwnerId
       // eslint-disable-next-line no-await-in-loop -- bounded by SHARED_PODS_READ, first match wins
       || displayOwnerId(await resolveAgentOwners({ podId: pod._id, agentUser: { ...asking, isBot: true } }));
     if (askerOwner && isListedPodMember(pod, askerOwner)) return pod;
@@ -133,6 +135,11 @@ const placeFor = async (podId: unknown, refusing: Bot, ownerId: unknown, asking:
 const startOfUtcDay = (now: Date): Date => (
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 );
+
+const failed = (err: unknown): false => {
+  console.warn('[request-not-taken] notice failed:', describeError(err).message);
+  return false;
+};
 
 /**
  * Called with the event an agent just acked, and what its token signed in as.
@@ -160,11 +167,12 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
     if (!owner) return 0;
 
     for (const { bot, messageId } of asking) {
+      // Each on its own: one that fails doesn't cost the next asker its line.
       // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
-      if (await tell({ event, refusing, owner, bot, messageId, now })) posted += 1;
+      if (await tell({ event, refusing, owner, bot, messageId, now }).catch(failed)) posted += 1;
     }
   } catch (err) {
-    console.warn('[request-not-taken] notice failed:', describeError(err).message);
+    failed(err);
   }
   return posted;
 }
@@ -183,7 +191,8 @@ async function tell({ event, refusing, owner, bot, messageId, now }: {
   if (inFlight.has(flightKey)) return false;
   inFlight.add(flightKey);
   try {
-    if (await hasRequestNotTakenLineSince(place.podId, agentKey, askerKey, startOfUtcDay(now))) return false;
+    // Not known counts as not told: a second line is better than none.
+    if (await hasRequestNotTakenLineSince(place.podId, agentKey, askerKey, startOfUtcDay(now)).catch(failed)) return false;
     await emitRequestNotTakenLine({
       podId: place.podId,
       actorUserId: String(refusing._id),
