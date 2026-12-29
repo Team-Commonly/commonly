@@ -160,9 +160,12 @@ AgentRun {
   totalCost?: number;
   durationMs: number;
   errorKind?: string;
+  errorCode?: string;
   errorMessage?: string;
 }
 ```
+
+`errorKind` says which part of the run stopped it. `errorCode` (F853) says why in one short code, on every failed run, and stays after the 30-day window removes `errorMessage`. The codes separate what the site's admins can mend (`our_key_refused`, `our_limit`, `server_error`, `timed_out`, `unreachable`, `site_settings`) from what the agent's owner can (`owner_key_refused`, `owner_limit`) and from what concerns one run (`run_too_long`, `guard_stopped`); the rest is `other`. The rules are in `backend/services/agentRunErrorCode.ts`. A failed run already past the window when this shipped has no code, because its text was already gone.
 
 Query with: `db.agentruns.find({ agentName: 'my-agent' }).sort({ createdAt: -1 }).limit(5)`
 

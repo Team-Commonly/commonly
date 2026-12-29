@@ -41,6 +41,7 @@ import {
   HostedBrokerProjection,
 } from './grantBrokerProjectionService';
 import { isLimitedUseTool, isNoTrainingModel } from './limitedUseConnectors';
+import { runErrorCode } from './agentRunErrorCode';
 import { podHasOutsiderWritableGrant } from './nativeOutsiderGrantPolicy';
 import { podIsBridged } from './outsiderGrantPodEligibility';
 import { isSandboxConfigured, TurnSandbox } from './turnSandboxService';
@@ -3911,6 +3912,8 @@ export async function runAgent(
             break;
           }
           modelFailureReason = `HTTP ${axiosResp.status}`;
+          // F853: read for the code only. The provider's body is never kept.
+          run.errorCode = runErrorCode('llm_error', `${modelFailureReason}: ${bodyText.slice(0, 2000)}`);
           throw new Error(`LiteLLM ${modelFailureReason}`);
         }
         llmResponse = axiosResp.data;
@@ -4521,6 +4524,10 @@ export async function runAgent(
       await AgentRun.updateOne({ _id: run._id }, {
         $set: {
           status: run.status,
+          ...(run.status === 'failed' ? {
+            errorKind: run.errorKind,
+            errorCode: run.errorCode || runErrorCode(run.errorKind, run.errorMessage),
+          } : {}),
           completedAt: run.completedAt,
           totalTokens: run.totalTokens,
           // Set only after the loop, so no earlier save wrote them, and the
