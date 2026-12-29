@@ -11,6 +11,7 @@ import { PUBLIC_MCP_NOT_READY_CODE, PUBLIC_TOOL_FAILED_CODE } from './public-too
 import { PUBLIC_CODEX_VERSION_CODE } from './adapters/tested-version.js';
 import { PUBLIC_CODEX_TOOLS_CODE } from './adapters/codex-tool-probe.js';
 import { modelUnavailableFailure } from './model-unavailable.js';
+import { failureMessage } from './provider-text.js';
 
 export const SPAWN_FAILURE_CLASS = Object.freeze({
   // The provider refused the request's CONTENT. Re-sending the same content
@@ -114,6 +115,9 @@ const CONTENT_REFUSED_RE = /(?:flagged for possible cybersecurity risk|this cont
 // only the pi failure that IS that line matches. Anywhere else the wording is
 // text someone wrote, such as a seat quoting this file, and a match is terminal.
 const PI_CONTENT_STOP_RE = /^pi exited with code \d+(?: \(upstream \d+\))?: Provider (?:finish_reason: content_filter|stopped with: sensitive)$/;
+// Goose's line for the same thing (Message::from_provider_error, 1.54 and 1.59)
+// opens the message; what follows it is the provider's.
+const GOOSE_CONTENT_STOP_RE = /^goose exited with code \d+(?: \(upstream \d+\))?: The provider refused this request\.\s/;
 // The third miss is why there is now a PHRASE as well as a word list, and it is
 // a different failure from the first two. Measured across the fleet's logs on
 // 2026-08-25: 283 failures reading "You've hit your weekly limit", 55 reading
@@ -178,7 +182,7 @@ export const QUOTA_RESET_MAX_WAIT_MS = 60 * 60 * 1000;
 const CONNECTION_FAULT_RE = /(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|fetch failed)/;
 
 const errorText = (error) => [
-  error?.message,
+  failureMessage(error),
   error?.stderr,
   error?.body?.error,
   error?.body?.message,
@@ -207,7 +211,8 @@ export const classifySpawnFailure = (error) => {
   }
   // First: the refusal text carries none of the words below today, but a
   // refusal must never be read as a transient condition and retried.
-  if (CONTENT_REFUSED_RE.test(text) || PI_CONTENT_STOP_RE.test(String(error?.message || '').trim())) {
+  const said = String(failureMessage(error) || '').trim();
+  if (CONTENT_REFUSED_RE.test(text) || PI_CONTENT_STOP_RE.test(said) || GOOSE_CONTENT_STOP_RE.test(said)) {
     return SPAWN_FAILURE_CLASS.CONTENT_REFUSED;
   }
   if (error?.code === 'spawn_stalled') return SPAWN_FAILURE_CLASS.STALLED;

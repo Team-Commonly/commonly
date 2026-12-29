@@ -23,6 +23,8 @@ await jest.unstable_mockModule('child_process', () => ({ spawnSync: spawnSyncMoc
 const mod = await import('../src/lib/adapters/pi.js');
 const pi = mod.default;
 const { classifySpawnFailure } = await import('../src/lib/spawn-retry.js');
+// What pi printed: read to classify a failure, never shown in its message.
+const { failureMessage: said } = await import('../src/lib/provider-text.js');
 const { cantAnswerNotice } = await import('../src/lib/turn-failure-notice.js');
 const { extractReply, thinkingFor, resolveMcpServers, buildModelsJson, resolveProvider } = mod;
 
@@ -311,7 +313,7 @@ describe('spawn', () => {
 
   test('a non-zero exit with no assistant message surfaces pi\'s error, quota text included', async () => {
     const { impl } = makeSpawnImpl({ stdout: event({ type: 'error', message: 'Rate limit exceeded: You have hit your usage limit' }), code: 1 });
-    await expect(pi.spawn('p', baseCtx({ _spawnImpl: impl }))).rejects.toThrow(/usage limit/);
+    expect(said(await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e))).toMatch(/usage limit/);
   });
 
   // Measured on pi 0.84.1: SIGTERM exits 143, SIGHUP 129, SIGINT dies by the
@@ -352,12 +354,12 @@ describe('spawn', () => {
 
     test('a failed turn is never acked as silent, though agent_end followed the error', async () => {
       const { impl } = makeSpawnImpl({ stdout: event({ type: 'error', message: 'boom crash' }) + ended, code: 1 });
-      await expect(pi.spawn('p', baseCtx({ _spawnImpl: impl }))).rejects.toThrow(/boom crash/);
+      expect(said(await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e))).toMatch(/boom crash/);
     });
 
     test('an error event fails a turn whose last stop was stop, once pi exits non-zero', async () => {
       const { impl } = makeSpawnImpl({ stdout: final('half') + event({ type: 'error', message: 'boom crash' }) + ended, code: 1 });
-      await expect(pi.spawn('p', baseCtx({ _spawnImpl: impl }))).rejects.toThrow(/boom crash/);
+      expect(said(await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e))).toMatch(/boom crash/);
     });
 
     test('a tool-only turn that finished stays silent, though pi then exits non-zero', async () => {
@@ -369,7 +371,7 @@ describe('spawn', () => {
     test('a crash after an interim message keeps its cause, so quota still classes as quota', async () => {
       const { impl } = makeSpawnImpl({ stdout: interim, stderr: 'quota exceeded: out of credits\n', code: 1 });
       const failure = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((err) => err);
-      expect(failure.message).toMatch(/out of credits/);
+      expect(said(failure)).toMatch(/out of credits/);
       expect(classifySpawnFailure(failure)).toBe('quota');
     });
 
@@ -486,7 +488,7 @@ describe('spawn', () => {
       });
       const err = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e);
       expect(err.status).toBe(status);
-      expect(err.message).toMatch(wording);
+      expect(said(err)).toMatch(wording);
       expect(err.message).not.toMatch(/No project session/);
     });
     test('stderr cannot name the status of a refused turn', async () => {
@@ -502,7 +504,7 @@ describe('spawn', () => {
         stdout: interim + stopped('error', 'fetch failed') + ended, stderr: startupWarning, code: 0,
       });
       const err = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e);
-      expect(err.message).toMatch(/^pi exited with code 0: fetch failed$/);
+      expect(said(err)).toMatch(/^pi exited with code 0: fetch failed$/);
       expect(err.message).not.toMatch(/No project session/);
     });
     // F336: a 429 answered by a tool-call-only message (pi's retry succeeded, so the
@@ -521,7 +523,7 @@ describe('spawn', () => {
       // The 429 was recovered from, so it names nothing.
       expect(result.upstream).toBeNull();
       expect(result.failure).toBeInstanceOf(Error);
-      expect(result.failure.message).toMatch(/^pi exited with code 0: fetch failed$/);
+      expect(said(result.failure)).toMatch(/^pi exited with code 0: fetch failed$/);
       expect(result.failure.status).toBeUndefined();
     });
     test('without the recovery, the kept 429 still names the turn', async () => {
@@ -553,7 +555,7 @@ describe('spawn', () => {
         stdout: interim + stopped('error', 'Provider finish_reason: content_filter') + ended, code: 0,
       });
       const err = await pi.spawn('p', baseCtx({ _spawnImpl: impl })).catch((e) => e);
-      expect(err.message).toMatch(/content_filter/);
+      expect(said(err)).toMatch(/content_filter/);
       expect(classifySpawnFailure(err)).toBe('content_refused');
     });
     test('the cause pi gave is scrubbed of the spawn key', async () => {
@@ -564,8 +566,9 @@ describe('spawn', () => {
       const err = await pi.spawn('p', baseCtx({
         _spawnImpl: impl, env: { PATH: '/usr/bin', COMMONLY_LITELLM_KEY: key },
       })).catch((e) => e);
-      expect(err.message).toMatch(/connect failed/);
-      expect(err.message).not.toContain(key);
+      expect(said(err)).toMatch(/connect failed/);
+      expect(said(err)).not.toContain(key);
+      expect(err.message).toBe('pi exited with code 0: the turn stopped before it finished');
     });
     // F320: the kept detail is the provider's prose, and a status it mentions
     // isn't the one pi was refused with.
