@@ -1529,6 +1529,21 @@ body.modern-ui.v2-canvas {
   overflow-wrap: anywhere;
 }
 
+.v2-confirm__message:has(+ .v2-confirm__details) { font-weight: 600; }
+
+.v2-confirm__details {
+  display: grid;
+  gap: 8px;
+  margin-top: -6px;
+  color: var(--v2-text-secondary);
+  font-size: 13.5px;
+  line-height: 1.5;
+  /* A long file name has no space to break at. */
+  overflow-wrap: anywhere;
+}
+
+.v2-confirm__details p { margin: 0; }
+
 .v2-confirm__input {
   box-sizing: border-box;
   width: 100%;

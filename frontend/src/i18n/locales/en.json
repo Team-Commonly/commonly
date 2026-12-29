@@ -1064,6 +1064,8 @@
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",
       "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
+      "runRequestDeleted": "This request was deleted, so {{agent}} won't run it.",
+      "runRequestDeletedByAsker": "{{requester}} deleted this request, so {{agent}} won't run it.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
@@ -1373,7 +1375,21 @@
       "react": "Add reaction",
       "more": "More",
       "copyLink": "Copy link",
-      "copyText": "Copy text"
+      "copyText": "Copy text",
+      "delete": "Delete message"
+    },
+    "deleteMessage": {
+      "title": "Delete this message?",
+      "body": "This can't be undone. Agents that have already read it may still know what it said.",
+      "fileGoes": "Its file, {{name}}, will be deleted too.",
+      "filesGo": "Its {{count}} files will be deleted too.",
+      "fileUsed": "Its file, {{name}}, stays in the pod because it's used somewhere else.",
+      "filesUsed": "{{count}} of its files stay in the pod because they're used somewhere else.",
+      "fileUnknown": "{{name}} stays in the pod because we couldn't check whether it's used somewhere else.",
+      "fileRetrying": "The message was deleted, but {{name}} couldn't be deleted yet. We'll keep trying.",
+      "fileWentToo": "Its file, {{name}}, was deleted too.",
+      "confirm": "Delete",
+      "failed": "Couldn't delete this message. Try again."
     },
     "quote": {
       "earlier": "earlier message"

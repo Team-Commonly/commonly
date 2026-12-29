@@ -200,7 +200,7 @@ const ChangedMessage: React.FC<{ id: string; note?: string; links: V2HandBackMes
       >
         {preview ? (
           <>
-            <span className="v2-msg__quote-author">{preview.author}</span>
+            {preview.author && <span className="v2-msg__quote-author">{preview.author}</span>}
             <span className="v2-msg__quote-text">{preview.text}</span>
           </>
         ) : <span className="v2-msg__quote-author">{t('activity.decision.handBack.openMessage')}</span>}
