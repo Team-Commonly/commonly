@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR replaces its run. Other runs each have their own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # Every version in TESTED_DSH_VERSIONS (cli/src/lib/adapters/dsh.js) is proven
 # here before a public seat runs it. A public dsh seat needs Seatbelt, so this
 # runs on macOS only. The package is pinned by the integrity npm publishes.

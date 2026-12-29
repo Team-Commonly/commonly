@@ -48,7 +48,7 @@ const completeStarterTask = async (podId: string, sourceRef: string, text: strin
   const task = await Task.findOneAndUpdate(
     { podId: mongoose.Types.ObjectId.createFromHexString(podId), sourceRef, status: OPEN },
     {
-      $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: new Date() },
+      $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: new Date() },
       $push: {
         updates: {
           text, author: 'system', authorId: null, createdAt: new Date(),

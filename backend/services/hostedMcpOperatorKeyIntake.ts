@@ -24,7 +24,7 @@ interface OperatorKeyIntakeInput {
   /** The pasted key. It is used for the probe and never returned, logged or echoed. */
   key: string;
   /**
-   * The scopes Latchkey reports for this key, or null when it cannot report
+   * The scopes the vendor reports for this key, or null when it cannot report
    * them. Null means the check is a self-report, which the caller must surface
    * as such: a refused scope is then not a server guarantee (Vera §4).
    */

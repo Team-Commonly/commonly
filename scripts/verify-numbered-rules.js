@@ -63,7 +63,7 @@
  * gap renumbers every rule after it (14 errors on a 34-rule file, each one a
  * citation now pointing at different text), and marking the lead `Withdrawn`
  * reads as a second rule claiming that number (1 error). There is no bypass — deliberately, the same
- * as adr-numbering-guard.yml — so the body is where a retraction goes.
+ * as the ADR guard — so the body is where a retraction goes.
  */
 const fs = require('fs');
 const path = require('path');

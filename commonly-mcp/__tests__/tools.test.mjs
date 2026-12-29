@@ -537,8 +537,9 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
     const desc = byName.commonly_create_task.description;
     expect(desc).toMatch(/sourceRef.*title.*idempotency key/i);
     expect(desc).toMatch(/different `title` is a different ask/i);
-    expect(desc).toMatch(/reopened to pending with `reopened: true`/);
-    expect(desc).toMatch(/omitting it leaves the reopened task unassigned/);
+    // A repeat never reopens finished work (F838), and the way to do it on purpose is named.
+    expect(desc).toMatch(/returns the existing task, unchanged.*also when it is already done/);
+    expect(desc).toMatch(/commonly_patch_task with status pending and a reopenReason/);
   });
 
   it('create_task POSTs with the body fields verbatim', async () => {
@@ -685,6 +686,7 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
     ['dep', 'TASK-002'],
     ['dep', ''],
     ['notes', 'waiting on review'],
+    ['reopenReason', 'the tests never ran'],
   ])('patch_task sends %s as %j and nothing else', async (field, value) => {
     const fetchSpy = installFetch(async () => okResponse({ ok: true }));
     await byName.commonly_patch_task.call({ podId: 'POD', taskId: 'TASK-001', [field]: value });
@@ -703,10 +705,22 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
     expect(result.content[0].text).toContain('other-seat');
   });
 
+  // F838: the task went to someone else, so asking again can't help.
+  it('patch_task passes on the answer that a peer settled the row, and asks once', async () => {
+    const error = "You don't hold TASK-001. bee marked it done. Stop work on it, and don't send this again.";
+    const fetchSpy = installFetch(async () => ({
+      ok: false, status: 409, text: async () => JSON.stringify({ error, code: 'task_settled', status: 'done' }),
+    }));
+    const result = await byName.commonly_patch_task.call({ podId: 'POD', taskId: 'TASK-001', status: 'pending' });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).body.error).toBe(error);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('patch_task declares the row fields, and only the row address is required', () => {
     const { inputSchema } = byName.commonly_patch_task;
     expect(Object.keys(inputSchema.properties).sort())
-      .toEqual(['assignee', 'dep', 'notes', 'podId', 'priority', 'status', 'taskId', 'title']);
+      .toEqual(['assignee', 'dep', 'notes', 'podId', 'priority', 'reopenReason', 'status', 'taskId', 'title']);
     expect(inputSchema.required).toEqual(['podId', 'taskId']);
   });
 

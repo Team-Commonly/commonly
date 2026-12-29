@@ -29,7 +29,7 @@ its rows do not determine which SQL files the runner executes.
 1. Take the next number above every migration on main as it is now, not just
    above your branch's base: the runner matches applied history by position, so
    a lower number that merges after a higher one stops every backend that ran
-   the higher one. The `New migrations sort after main's` check in Tests
+   the higher one. The `Every added migration sorts after main's newest` step in Tests
    (`scripts/check-migration-order.mjs`) fails a PR that doesn't, and names the
    number to take. In the merge queue it compares against main plus the PRs
    ahead. Migrations merge in ascending order, so coordinate numbers across open

@@ -1,4 +1,4 @@
-/** Goose wrapper (public seats: 1.54.0, 1.59.0). Public seats expose only the Commonly MCP extension. */
+/** Goose wrapper (public seats: 1.59.0). Public seats expose only the Commonly MCP extension. */
 import { requireSeatModel } from './seat-model.js';
 import { probeVersion } from './tested-version.js';
 import { spawn as childSpawn, spawnSync } from 'node:child_process';
@@ -20,6 +20,7 @@ import { detectBwrap, wrapArgvWithBwrap } from '../sandbox/bwrap.js';
 import { wrapArgvWithSeatbelt } from '../sandbox/seatbelt.js';
 import { refuseWorkspaceHoldingTurnDirs } from '../sandbox/turn-dir.js';
 import { adapterFailure, spawnCredentials } from '../upstream-refusal.js';
+import { howItEnded, withholdProviderText } from '../provider-text.js';
 import { isOurGrantBroker } from '../grant-broker-guard.js';
 import { brokerBridgeEntry } from './broker-bridge-entry.js';
 import { BRIDGE_PATH } from './codex-broker-bridge.mjs';
@@ -32,7 +33,8 @@ import { BRIDGE_PATH } from './codex-broker-bridge.mjs';
 // plugin hooks and plugin settings from its working directory. A public turn
 // therefore runs in an empty folder of its own, and a hook the adapter owns
 // refuses every load_skill call (F113d). 1.56.0-1.58.x were never proven.
-export const TESTED_GOOSE_VERSIONS = Object.freeze(['1.54.0', '1.59.0']);
+// 1.54.0 was admitted until it was found to send provider errors as answers.
+export const TESTED_GOOSE_VERSIONS = Object.freeze(['1.59.0']);
 // Advertised by an admitted Goose but refused on every call of a public turn.
 export const SWITCHED_OFF_GOOSE_TOOLS = Object.freeze(['load_skill']);
 const PUBLIC_HOOK_PLUGIN = 'commonly-public-seat';
@@ -250,7 +252,38 @@ export const extensionArgs = (servers, ctx) => {
   return args;
 };
 
-export const readGooseStream = (stdout) => {
+// Goose 1.54 sends most provider errors as an ordinary assistant message (agent.rs
+// at v1.54.0), so its fixed wording around the error is all that tells one from
+// an answer. 1.59 sends an error block, which the CLI turns into an error event,
+// so there that wording in an answer is only ever the answer's own. The event
+// carries the same wording on every version. Goose's line about its
+// recipe `retry` is left out: we never set one, and it has no fixed ending.
+const GOOSE_ERROR_MESSAGES = [
+  ['Ran into this error: ', 'Please retry if you think this is a transient or recoverable error.'],
+  ['Ran into this error trying to compact: ', 'Please try again or create a new session'],
+  ['Network error: ', 'Please resend your message to try again.'],
+  ['The provider refused this request.', 'is likely to be refused again.'],
+];
+// The error inside Goose's wording, or null for an answer. A refusal keeps its
+// wording, which is what names it.
+const gooseErrorIn = (text) => {
+  const found = GOOSE_ERROR_MESSAGES.find(([start, end]) => text.startsWith(start) && text.endsWith(end));
+  if (!found) return null;
+  const [start, end] = found;
+  return (start.endsWith(': ') && text.slice(start.length, -end.length).trim()) || text;
+};
+// How Goose's own error says the provider refused its key. It calls a 403 an
+// authentication error too, and that one is about access, not the key.
+const SIGN_IN_REFUSED = /^(?:Request failed: )?401\b|^Authentication error: (?!Authentication failed for \S+\. Status: 403\b)/;
+// Long runs of blanks make the classifiers' patterns slow.
+const withoutLongBlanks = (text) => text.replace(/\s{2,}/g, (run) => (run.includes('\n') ? '\n' : ' '));
+// An unreadable version counts as one that does.
+const sendsErrorsAsText = (version) => {
+  const [major, minor] = String(version || '').split('.').map(Number);
+  return !(major > 1 || (major === 1 && minor >= 59));
+};
+
+export const readGooseStream = (stdout, { version = null } = {}) => {
   let text = '';
   let error = null;
   let complete = false;
@@ -258,7 +291,8 @@ export const readGooseStream = (stdout) => {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (event?.type === 'complete') complete = true;
-    if (event?.type === 'error') error = event.error?.message || event.message || 'Goose turn failed';
+    if (event?.type === 'error') error = event.error?.message || (typeof event.error === 'string' && event.error) || event.message || 'Goose turn failed';
+    if (event?.type === 'error') error = gooseErrorIn(String(error).trim()) || error;
     if (event?.type === 'message' && event.message?.role === 'assistant'
       && event.message?.metadata?.userVisible !== false) {
       const body = event.message.content?.filter((item) => item?.type === 'text' && typeof item.text === 'string')
@@ -266,11 +300,13 @@ export const readGooseStream = (stdout) => {
       if (body.trim()) text = body.trim();
     }
   }
+  const sentAsText = !error && sendsErrorsAsText(version) ? gooseErrorIn(text) : null;
+  if (sentAsText) return { text: '', error: sentAsText, complete };
   return { text, error, complete };
 };
 
 const runGoose = ({
-  binary, args, cwd, env, timeoutMs, credentials, optionalExtensions = new Set(), spawnImpl = childSpawn,
+  binary, args, cwd, env, timeoutMs, credentials, version, optionalExtensions = new Set(), spawnImpl = childSpawn,
 }) => new Promise((resolve, reject) => {
   const child = spawnImpl(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
@@ -317,16 +353,22 @@ const runGoose = ({
     stdout += stdoutDecoder.end();
     if (timedOut) return finish(new Error(`goose adapter: timed out after ${timeoutMs}ms`));
     if (streamOverflow) return finish(new Error('goose adapter: stream exceeded 2 MiB'));
-    const result = readGooseStream(stdout);
+    const result = readGooseStream(stdout, { version });
     // Goose reports an extension startup failure on stderr yet exits 0 and
     // lets the model answer without that tool. A Commonly seat cannot silently
     // lose its only path back to the pod.
     if (code !== 0 || result.error || !result.complete || extensionFailure) {
       // Only a bare cut-off: an extension or stream error keeps its own class.
       const ownCause = Boolean(extensionFailure || result.error);
-      return finish(adapterFailure('goose', extensionFailure || result.error || stderr.trim() || `exit ${code}; incomplete stream`, {
-        credentials, exitCode: code, limit: 500, ...(ownCause ? {} : { signal }),
-      }));
+      const gooseError = extensionFailure ? '' : withoutLongBlanks(String(result.error || ''));
+      const read = adapterFailure('goose', extensionFailure || gooseError || stderr.trim() || `exit ${code}; incomplete stream`, {
+        // Never shown, only classified. The cause can sit far into Goose's own
+        // error; a log's later lines are more often about something else.
+        credentials, exitCode: code, limit: gooseError ? 8192 : 500, ...(ownCause ? {} : { signal }),
+      });
+      if (SIGN_IN_REFUSED.test(gooseError)) read.signInRefused = true;
+      return finish(withholdProviderText(read, `goose ${howItEnded(code, signal)}${read.upstreamStatus ? ` (upstream ${read.upstreamStatus})` : ''}: ${
+        extensionFailure ? 'one of its tools did not start' : 'the turn did not finish'}`));
     }
     return finish(null, result.text);
   });
@@ -523,6 +565,7 @@ export default {
         if (credentialRelease.error) throw credentialRelease.error;
       }
       const text = await runGoose({
+        version,
         binary: executable, args: spawnArgs, cwd: turnWorkspace || ctx.cwd, env, timeoutMs,
         credentials: [...spawnCredentials(ctx, [DEFAULT_PROVIDER_KEY]), key, env.OPENAI_API_KEY],
         optionalExtensions: brokerExtensions,

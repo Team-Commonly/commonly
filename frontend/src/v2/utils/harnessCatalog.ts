@@ -92,10 +92,10 @@ export const orderHarnessIds = (catalog: HarnessCatalogEntry[], inventory: Harne
   return [...ids.filter(installed), ...ids.filter((id) => !installed(id))];
 };
 
-// An installed version the CLI refuses in open pods, and the one that works
-// (Goose 1.56 adds a load_skill tool a public seat can't strip; #3430).
+// Installed versions the CLI refuses in open pods, and the one that works
+// (TESTED_GOOSE_VERSIONS in cli/src/lib/adapters/goose.js).
 const UNSUPPORTED_IN_OPEN_PODS: Record<string, { version: RegExp; works: string }> = {
-  goose: { version: /^1\.56(?:\.|$)/, works: 'Goose 1.54' },
+  goose: { version: /^(?!1\.59\.0$)/, works: 'Goose 1.59.0' },
 };
 
 /**

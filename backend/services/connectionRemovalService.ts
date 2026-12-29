@@ -41,7 +41,10 @@
  * onto the row (`config.revokePage`, also server-owned) for exactly that case:
  * the removal sends nothing, finishes, and hands over the copy — because the
  * authority to revoke by hand outlives the entry that named the endpoint. A row
- * connected before this copy existed has neither, and keeps the refusal.
+ * connected before this copy existed has neither, and keeps the refusal. A
+ * pasted key never gets a copy, and finishes without one: it is never sent to a
+ * revoke endpoint, so there is no revoke to wait for. The key stays valid at the
+ * vendor until its owner deletes it there.
  */
 import type { Types } from 'mongoose';
 import Integration from '../models/Integration';
@@ -106,6 +109,7 @@ interface RemovableConnection {
   revokedAt?: Date | null;
   config?: {
     entryId?: string;
+    intake?: string;
     clientId?: string;
     credentialRef?: string;
     refreshTokenRef?: string;
@@ -178,7 +182,10 @@ type RemovalResult =
   | {
     removed: true;
     grantsRevoked: number;
-    /** The entry's page, always: where a person revokes by hand, or confirms a revoke took (§3). */
+    /**
+     * The entry's page: where a person revokes by hand, or confirms a revoke
+     * took (§3). Empty only for a pasted key whose entry is gone.
+     */
     revokeAt: string;
     /**
      * Whether the vendor revoked the authorization, in this call or an earlier
@@ -715,9 +722,12 @@ export const removeConnection = async (options: {
   // we no longer hold is finishable ONLY through that copy — nothing is known
   // about where to revoke, so nothing is sent, and this is the authority the
   // person keeps. A row with neither keeps the refusal below, which is the only
-  // case left: `entry` present with an unusable `revoke` returned above.
+  // case left: `entry` present with an unusable `revoke` returned above. A pasted
+  // key is the exception: with its entry gone there is no page to hand over and
+  // no revoke to retry, so refusing would keep the row and its key for good.
   const revokePage = target ? target.page : String(config[REVOKE_PAGE_KEY] || '');
-  if (!revokePage) {
+  const pastedKey = connection?.config?.intake === 'operator_key';
+  if (!revokePage && !pastedKey) {
     return {
       removed: false,
       code: 'provider_revoke_failed',

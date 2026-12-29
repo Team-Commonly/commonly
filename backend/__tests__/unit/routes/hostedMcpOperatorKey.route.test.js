@@ -54,15 +54,15 @@ const ROW_ID = 'eeeeeeeeeeeeeeeeeeeeee02';
 const POD = 'aaaaaaaaaaaaaaaaaaaaaa01';
 const OTHER_POD = 'aaaaaaaaaaaaaaaaaaaaaa03';
 const DM_POD = 'aaaaaaaaaaaaaaaaaaaaaa02';
-const KEY = 'lk_live_SECRET_VALUE_DO_NOT_ECHO';
+const KEY = 'kv_live_SECRET_VALUE_DO_NOT_ECHO';
 
 const KEY_ENTRY = {
-  id: 'latchkey',
-  title: 'Latchkey',
-  resource: 'https://latchkey.example/mcp',
+  id: 'keyvendor',
+  title: 'Key Vendor',
+  resource: 'https://keyvendor.example/mcp',
   credentialMode: 'operator_key',
   scopes: [],
-  revoke: 'https://latchkey.example/keys',
+  revoke: 'https://keyvendor.example/keys',
   tools: [{
     name: 'list_jobs',
     upstreamName: 'list_jobs',
@@ -77,7 +77,7 @@ app.use(express.json());
 app.use('/connect/hosted-mcp', connectRoutes);
 
 const submit = (body = {}) => request(app)
-  .post('/connect/hosted-mcp/latchkey/operator-key')
+  .post('/connect/hosted-mcp/keyvendor/operator-key')
   .set('x-test-user', OWNER)
   .send({ agentId: AGENT, key: KEY, ...body });
 
@@ -116,7 +116,7 @@ const everyWrittenValue = () => JSON.stringify([
 describe('POST /connect/hosted-mcp/:entryId/operator-key', () => {
   test('the write limiter runs, then auth, and a caller with no session stops there', async () => {
     const res = await request(app)
-      .post('/connect/hosted-mcp/latchkey/operator-key')
+      .post('/connect/hosted-mcp/keyvendor/operator-key')
       .send({ agentId: AGENT, key: KEY });
 
     expect(res.status).toBe(401);
@@ -219,7 +219,7 @@ describe('POST /connect/hosted-mcp/:entryId/operator-key', () => {
     expect(res.status).toBe(201);
     expect(Integration.findOneAndUpdate).toHaveBeenCalledWith(
       {
-        type: 'hosted-mcp', createdBy: OWNER, 'config.entryId': 'latchkey', 'config.agentId': AGENT,
+        type: 'hosted-mcp', createdBy: OWNER, 'config.entryId': 'keyvendor', 'config.agentId': AGENT,
       },
       expect.objectContaining({ $set: expect.objectContaining({ status: 'pending' }) }),
       expect.objectContaining({ upsert: true }),

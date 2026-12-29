@@ -175,9 +175,8 @@ export const opencodeSnippet = ({ agentName, podId, model }: { agentName: string
 };
 // Harnesses that can't answer from this page today, and why in plain words.
 // Every agent added here is a public one. dsh, pi and Hermes refuse a public
-// seat outright. Qwen Code 0.26.2 and Goose 1.54.0 pass as public agents on
-// CLI 0.1.242 (Growth walk 2026-11-04) but are set up from Terminal, not from
-// this page yet; Goose 1.56 stays refused in open pods (#3430).
+// seat outright. Qwen Code 0.26.2 and Goose 1.59.0 pass as public agents but
+// are set up from Terminal, not from this page yet.
 const REFUSED_HERE: Record<string, 'dsh' | 'qwen' | 'goose' | 'public'> = {
   dsh: 'dsh', qwen: 'qwen', pi: 'public', goose: 'goose', hermes: 'public',
 };

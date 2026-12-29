@@ -1559,6 +1559,12 @@ describe('one Identity & access list (d215 frame)', () => {
       // test waits for the list's own read after the remove to answer.
       let answerReread;
       const reread = new Promise((resolve) => { answerReread = resolve; });
+      // The list mounts again only if the page draws its loading state, which
+      // lasts as long as the keys take. A real answer takes longer than a draw.
+      // A mocked one can beat it when React stops between the two on a busy
+      // runner, and then the read is never sent, so this one waits for the draw.
+      let answerKeys;
+      const keysAnswer = new Promise((resolve) => { answerKeys = resolve; });
       const shared = (podId, podName) => ({ podId, podName, memberCount: 3, eligible: true, mode: 'off' });
       axios.get.mockImplementation((url, ...rest) => {
         if (url.startsWith('/api/registry/agents/maya-claude/work-sharing')) {
@@ -1572,6 +1578,7 @@ describe('one Identity & access list (d215 frame)', () => {
             installations: [...data.installations, { podId: 'pod-2', podName: 'Design', status: 'active' }],
           } }));
         }
+        if (removed && url === '/api/credentials') return keysAnswer.then(() => base(url, ...rest));
         return base(url, ...rest);
       });
       axios.delete.mockImplementation(() => {
@@ -1593,6 +1600,8 @@ describe('one Identity & access list (d215 frame)', () => {
       fireEvent.click(within(design).getByRole('button', { name: 'Remove from pod' }));
       fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove from pod' }));
       await waitFor(() => expect(axios.delete).toHaveBeenCalledWith(expect.stringContaining('/pods/pod-2')));
+      await waitFor(() => expect(document.querySelector('.v2-agent-work-sharing')).toBeNull(), { timeout: 4000 });
+      answerKeys();
       // Outside act, the way findBy and waitFor wait: inside act React holds the
       // renders the remove sets off, so the read would never be sent.
       await getConfig().asyncWrapper(() => reread);

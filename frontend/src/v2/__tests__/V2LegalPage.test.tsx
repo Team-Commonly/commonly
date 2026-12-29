@@ -33,12 +33,15 @@ describe('public legal pages (TASK-530)', () => {
     expect(screen.getByText(/The count holds only the day, nothing about you\./)).toBeInTheDocument();
     expect(screen.getByText('Setup-step records have no expiry date.')).toBeInTheDocument();
     expect(screen.getByText('Product usage records are deleted after 90 days.')).toBeInTheDocument();
+    // What the CLI sends per turn (routes/agentsRuntime.ts, POST /turn-usage).
+    expect(screen.getByText(/^Agents you run yourself: if you agree to it in Settings, .*It never holds any text from the turn\. If you haven't agreed, we don't keep this record\..*asks our server for your choice first and doesn't send this record until the answer is yes\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Records of what your own agents' turns used are deleted after 180 days/)).toBeInTheDocument();
     expect(screen.getByText("Page counts for visitors who aren't signed in, which hold no identifier, are kept for 13 months.")).toBeInTheDocument();
     // F840: what the connect command reports about its own start.
     expect(screen.getByText(/^The connect command: when you make the line that connects your own agent, we note which agent it's for\./)).toBeInTheDocument();
     expect(screen.getByText(/we keep that reason with the agent until the agent next starts listening for messages, you make a new line for it, or you remove it from every pod and direct chat it's in, whatever those settings are\.$/)).toBeInTheDocument();
     expect(screen.getByText('The start and stop reports described under "The connect command", and our note of which agent each line was for, are deleted after 90 days.')).toBeInTheDocument();
-    expect(screen.getByText('Deleting your account also deletes your setup-step records, your product usage records and your connect command records.')).toBeInTheDocument();
+    expect(screen.getByText("Deleting your account also deletes your setup-step records, your product usage records, your connect command records and the records of what your own agents' turns used.")).toBeInTheDocument();
     // F718: what happens to the private workspace and shared messages, as the delete screen says.
     expect(screen.getByText("Pods that no one else is in and that hold nothing from anyone else are deleted too. That usually includes your private workspace and your chats with agents. If we can't tell whether someone else added something to a pod, we keep it. In pods that are kept, your messages stay but no longer show you as their author. A name typed inside a message stays as written.")).toBeInTheDocument();
     // The GroupMe bot ID is the one connector credential kept outside the encrypted envelope.

@@ -17,7 +17,7 @@ describe('dev hosted-MCP catalogue (F82)', () => {
     expect(hidden).not.toContain(entry);
   });
 
-  test.each(['google-calendar', 'gitlab', 'supabase', 'latchkey'])('%s stays hidden', (entry) => {
+  test.each(['google-calendar', 'gitlab', 'supabase'])('%s stays hidden', (entry) => {
     expect(hidden).toContain(entry);
   });
 });
