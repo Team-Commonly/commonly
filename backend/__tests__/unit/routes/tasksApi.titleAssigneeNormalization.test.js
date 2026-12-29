@@ -43,6 +43,8 @@ jest.mock('../../../models/Task', () => ({
     lean: async () => null,
   })),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
+  // The answer to a person's write reads the words an edit replaced.
+  findById: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   countDocuments: jest.fn().mockResolvedValue(0),
   create: (...args) => mockCreate(...args),
 }));
