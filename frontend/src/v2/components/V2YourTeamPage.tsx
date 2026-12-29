@@ -65,6 +65,10 @@ interface AgentInstallationSummary {
   installedBy?: string | null;
   connection?: AgentConnection;
   fixCommand?: string;
+  // Its key is saved on no computer, so the command can't start it: Connect only.
+  noSavedKey?: boolean;
+  // The pod Connect opens, when it isn't the row's own (a DM's row).
+  connectPodId?: string;
   // F459: its computer reports this harness installed and signed out (installer only).
   harnessSignedOut?: string;
 }
@@ -469,7 +473,7 @@ const V2YourTeamPage: React.FC = () => {
               {statusText}
             </div>
             {askOffline && <div className="v2-team-card__status" data-testid="team-card-offline">{offlineText}</div>}
-            {a.connection?.state === 'never' && a.fixCommand && (
+            {a.connection?.state === 'never' && a.fixCommand && !a.noSavedKey && (
               <code className="v2-team-card__fix" data-testid="team-card-fix-command">{runCommandForThisComputer(a.fixCommand)}</code>
             )}
           </div>
@@ -524,7 +528,7 @@ const V2YourTeamPage: React.FC = () => {
               never bound to a computer would dead-end: its Reconnect refuses. A second instance
               is connected as itself: the link carries its instanceId. */}
           {a.connection?.state === 'never' && isRunCommand(a.fixCommand) && a.runtime?.runtimeType !== 'wrapper' && (
-            <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-team-card__talk" data-testid="team-card-connect" onClick={() => navigate(`/v2/agents/byo?pod=${encodeURIComponent(a.podId || '')}&name=${encodeURIComponent(a.name)}&instanceId=${encodeURIComponent(a.instanceId || 'default')}&reconnect=1`)}>
+            <button type="button" className="v2p-b v2p-b-s v2p-b-sm v2-team-card__talk" data-testid="team-card-connect" onClick={() => navigate(`/v2/agents/byo?pod=${encodeURIComponent(a.connectPodId || a.podId || '')}&name=${encodeURIComponent(a.name)}&instanceId=${encodeURIComponent(a.instanceId || 'default')}&reconnect=1`)}>
               {t('agentConnection.connect')}
             </button>
           )}

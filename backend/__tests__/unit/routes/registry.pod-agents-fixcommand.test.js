@@ -135,4 +135,65 @@ describe('never-connected seat command (TASK-716)', () => {
     expect(agent.connection.state).not.toBe('never');
     expect(agent.fixCommand).toBeUndefined();
   });
+
+  describe('noSavedKey: an agent made on the Bring your own page, whose key is on no computer', () => {
+    const PAGE_MADE = { runtime: { runtimeType: 'webhook', host: 'byo', adapter: 'claude' } };
+    const rosterRow = async (config, { viewer = owner, tokens = [] } = {}) => {
+      await AgentInstallation.create({
+        agentName: 'Nova', instanceId: 'default', podId, version: '1.0.0', installedBy: owner, status: 'active', config, runtimeTokens: tokens,
+      });
+      mockViewer = String(viewer);
+      const res = await request(app).get(`/api/registry/pods/${podId}/agents`);
+      expect(res.status).toBe(200);
+      return res.body.agents.find((a) => a.name === 'nova');
+    };
+
+    it('is set for the owner while the agent has never connected', async () => {
+      const agent = await rosterRow(PAGE_MADE);
+      expect(agent.connection.state).toBe('never');
+      expect(agent.fixCommand).toBe('npx -y @commonlyai/cli@latest agent run nova');
+      expect(agent.noSavedKey).toBe(true);
+      expect(agent.connectPodId).toBe(String(podId));
+    });
+
+    it.each([
+      ['attached from the CLI, which saves the key', { runtime: { runtimeType: 'claude-code', host: 'byo', adapter: 'claude' } }],
+      ['made by agent init, which saves the key', { runtime: { runtimeType: 'webhook', host: 'byo' } }],
+      ['a wrapper, which Connect refuses', { runtime: { runtimeType: 'wrapper', host: 'byo', adapter: 'claude' } }],
+    ])('is not set for one %s', async (_name, config) => {
+      const agent = await rosterRow(config);
+      expect(agent.connection.state).toBe('never');
+      expect(agent.fixCommand).toBeTruthy();
+      expect(agent.noSavedKey).toBeUndefined();
+    });
+
+    it('is not set for another member, or once the agent has connected', async () => {
+      expect((await rosterRow(PAGE_MADE, { viewer: other })).noSavedKey).toBeUndefined();
+      await AgentInstallation.deleteMany({});
+      const connected = await rosterRow(PAGE_MADE, { tokens: [{ tokenHash: 'h', lastUsedAt: new Date(), lastListenedAt: new Date() }] });
+      expect(connected.connection.state).not.toBe('never');
+      expect(connected.noSavedKey).toBeUndefined();
+    });
+
+    it('names the shared pod Connect opens when the row is a room\'s', async () => {
+      await rosterRow(PAGE_MADE);
+      const roomId = new mongoose.Types.ObjectId();
+      await Pod.collection.insertOne({ _id: roomId, name: 'Nova', type: 'agent-room', createdBy: owner, members: [owner] });
+      await AgentInstallation.create({
+        agentName: 'Nova', instanceId: 'default', podId: roomId, version: '1.0.0', installedBy: owner, status: 'active', config: PAGE_MADE,
+      });
+      const res = await request(app).get(`/api/registry/pods/${roomId}/agents`);
+      expect(res.body.agents[0]).toMatchObject({ noSavedKey: true, connectPodId: String(podId) });
+    });
+
+    it('is not set for a co-installer, whom Connect would refuse', async () => {
+      await AgentInstallation.create({
+        agentName: 'Nova', instanceId: 'default', podId: new mongoose.Types.ObjectId(), version: '1.0.0',
+        installedBy: other, status: 'active', config: PAGE_MADE,
+      });
+      const agent = await rosterRow(PAGE_MADE);
+      expect(agent.fixCommand).toBeTruthy();
+      expect(agent.noSavedKey).toBeUndefined();
+    });
+  });
 });

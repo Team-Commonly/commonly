@@ -26,9 +26,10 @@ import {
 import { loadAgentToken, saveAgentToken } from './agent.js';
 import { getLastTurn } from '../lib/session-store.js';
 import {
-  canonicalAdapterName, getAdapter, providerKeyEnvNames, seatProviderKeyEnv,
+  canonicalAdapterName, getAdapter, listPublicAdapterNames, providerKeyEnvNames, seatProviderKeyEnv,
 } from '../lib/adapters/index.js';
 import { loginState, runLoginStatus, signedOutAdapters, signedOutHint } from '../lib/adapter-login.js';
+import { noHarnessNote } from '../lib/missing-harness.js';
 
 import {
   installDaemonService,
@@ -472,10 +473,13 @@ export const firstSupervisionPass = async ({
 
 export const registerDaemon = (program) => {
   const daemon = program.command('daemon').description('Manage the local Commonly daemon');
-  const signedOutNotes = async () => (await signedOutAdapters({
-    detect: (name) => getAdapter(name)?.detect(),
-    runStatus: runLoginStatus,
-  })).map((name) => `Note: ${signedOutHint(name)}.`);
+  const detect = (name) => getAdapter(name)?.detect();
+  const harnessNotes = async () => {
+    const missing = await noHarnessNote({ detect, names: listPublicAdapterNames() });
+    if (missing) return [missing];
+    return (await signedOutAdapters({ detect, runStatus: runLoginStatus }))
+      .map((name) => `Note: ${signedOutHint(name)}.`);
+  };
 
   daemon.addHelpText('after', `
 The daemon token is scoped to this machine and stored in a 0600 file under
@@ -530,7 +534,7 @@ Examples:
         });
         // Growth's F370 walk: setup said all was well, and the first @mention
         // then failed with "claude exited 1: Not logged in".
-        for (const line of await signedOutNotes()) console.log(line);
+        for (const line of await harnessNotes()) console.log(line);
       } catch (error) {
         console.error(`Daemon setup failed: ${error.message}`);
         process.exitCode = 1;
@@ -585,7 +589,7 @@ Examples:
         // agent looked healthy until its first message failed. Setup prints
         // this itself, after the install step, so its own register doesn't.
         if (!process.env[SETUP_CHILD_ENV]) {
-          for (const line of await signedOutNotes()) console.log(line);
+          for (const line of await harnessNotes()) console.log(line);
         }
       } catch (error) {
         console.error(`Daemon registration failed: ${error.message}`);
