@@ -406,14 +406,14 @@ describe('GET /events without waitMs', () => {
   test('an empty inbox answers at once, with no hold, exactly as before', async () => {
     const { res, ms } = await timed(poll(''));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ events: [], inboxCount: 0 });
+    expect(res.body).toEqual({ events: [], inboxCount: 0, wakeLimits: expect.any(Object) });
     expect(ms).toBeLessThan(1000);
     expect(waiters.waiterCount()).toBe(0);
   });
 
   test('waitMs=0 is the same as absent', async () => {
     const { res, ms } = await timed(poll('?waitMs=0'));
-    expect(res.body).toEqual({ events: [], inboxCount: 0 });
+    expect(res.body).toEqual({ events: [], inboxCount: 0, wakeLimits: expect.any(Object) });
     expect(ms).toBeLessThan(1000);
   });
 });

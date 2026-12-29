@@ -2818,6 +2818,23 @@ export const performRun = ({
     warn: (message) => log(`cascade config: ${message}`),
   });
   const cascadeGovernor = createCascadeGovernor(cascadeSettings);
+  // F849: a server that limits how often agents wake one another says so with
+  // each page (`wakeLimits`), and has held what is over the limit. What it does
+  // send is run. The cap below is for servers that don't say it.
+  let serverLimitsWakes = false;
+  const admitTurn = (...turn) => (serverLimitsWakes ? { allowed: true } : cascadeGovernor.admit(...turn));
+  // The line for wakes left waiting. It names the messages, so an operator can
+  // tell which ones, and says what lets them go on. NOT "until the pod goes
+  // quiet": the window runs from this seat's last ADMITTED turn in the pod, and
+  // other seats' traffic never touches it (#989).
+  const cascadeWait = (admission, waitingPodId, events) => {
+    const messages = events.map((event) => event.payload?.messageId).filter(Boolean);
+    return `cascade cap: ${admission.streak} consecutive agent-triggered turns in pod ${waitingPodId}`
+      + (messages.length ? ` (${messages.length === 1 ? 'message' : 'messages'} ${messages.join(', ')} left unacked)` : '')
+      + (admission.graceApplied ? ' (addressed grace also spent)' : '')
+      + ` — standing down until a human speaks or ${cascadeSettings.resetMs}ms `
+      + 'passes with no admitted turn from this seat in this pod';
+  };
   const claimedWorkGate = createClaimedWorkGate({ client });
   // Unconditional, because the only other cascade line on this path is the
   // warn callback above — which fires only when a value is BAD. Without this,
@@ -3081,58 +3098,10 @@ export const performRun = ({
         + (event?.payload?.messageId ? ` ${event.payload.messageId}` : '') + ' acked without a spawn');
       return { outcome: 'no_action', reason: 'claimed-work', details: { messageId: event?.payload?.messageId || null } };
     }
-    const admission = cascadeGovernor.admit(eventPodId, trigger, event.type, event.payload);
+    const admission = admitTurn(eventPodId, trigger, event.type, event.payload);
     if (!admission.allowed) {
-      // Name the MESSAGE, not just the pod. Without this the refusal is silent at
-      // three ends, not two: the mentioning agent gets no signal its mention died,
-      // an operator reading the log cannot tell which mentions were dropped, and
-      // the suppressed seat cannot say what it ignored — it never saw the id. Two
-      // real mentions were lost this way on 2026-08-19 and the seat they were
-      // addressed to could not enumerate them afterwards.
-      log(
-        `[${event.type}] cascade cap: ${admission.streak} consecutive agent-triggered `
-        + `turns in pod ${eventPodId}`
-        + (event?.payload?.messageId ? ` (dropped message ${event.payload.messageId})` : '')
-        + (admission.graceApplied ? ' (addressed grace also spent)' : '')
-        // NOT "until the pod goes quiet": other seats' traffic never touches
-        // this seat's clock, and a refusal returns here without reaching
-        // `record()` below — so the window is measured from this seat's last
-        // ADMITTED turn in this pod and runs regardless of how loud the room
-        // is. Saying "the pod goes quiet" told an operator to wait for a lull
-        // that is neither necessary nor sufficient (#989).
-        + ` — standing down until a human speaks or ${cascadeSettings.resetMs}ms `
-        + 'passes with no admitted turn from this seat in this pod',
-      );
-      // `details` rides through to the AgentEvent row untouched:
-      // normalizeDeliveryMeta whitelists outcome/reason/messageId and passes
-      // `details` straight into `delivery.details`, typed Schema.Types.Mixed.
-      // So the settings that produced this refusal become queryable with NO
-      // backend change and no deploy.
-      //
-      // This is the half the boot log cannot cover. The log says what a seat
-      // resolved; it does not survive a restart, and nothing joins it to the
-      // refusals it caused. Once cap is per-seat and arbitrary, a refusal
-      // whose cap is unknown cannot be compared against one from another seat.
-      // `reason` deliberately stays the fixed literal 'cascade-cap' — :1111
-      // matches it with === and the run-loop tests assert it — so the value
-      // goes in a sibling field instead of being spelled into the reason.
-      return {
-        outcome: 'no_action',
-        refused: { reason: 'cascade-cap' },
-        reason: 'cascade-cap',
-        details: {
-          // The id of what was dropped. `reason` and `streak` say a refusal
-          // happened; only this says WHICH message never got answered, which is
-          // what anyone auditing a missed mention actually needs to join on.
-          messageId: event?.payload?.messageId || null,
-          streak: admission.streak,
-          cap: cascadeSettings.cap,
-          addressedGrace: cascadeSettings.addressedGrace,
-          resetMs: cascadeSettings.resetMs,
-          addressed: admission.addressed,
-          graceApplied: admission.graceApplied,
-        },
-      };
+      log(`[${event.type}] ${cascadeWait(admission, eventPodId, [event])}`);
+      return { waits: true };
     }
 
     // ── ADR-018 enforcement: claim-before-act ───────────────────────────────
@@ -4403,21 +4372,6 @@ export const performRun = ({
     ].join('\n\n');
   };
 
-  const batchAdmissionResult = (event, admission) => ({
-    outcome: 'no_action',
-    refused: { reason: 'cascade-cap' },
-    reason: 'cascade-cap',
-    details: {
-      messageId: event?.payload?.messageId || null,
-      streak: admission.streak,
-      cap: cascadeSettings.cap,
-      addressedGrace: cascadeSettings.addressedGrace,
-      resetMs: cascadeSettings.resetMs,
-      addressed: admission.addressed,
-      graceApplied: admission.graceApplied,
-    },
-  });
-
   // Claim the binding portion before the ONE composite spawn. A lost binding
   // claim is not discarded: it remains in the model's context with the same
   // peer frame the single-event path already uses, but is explicitly read-only.
@@ -5137,7 +5091,7 @@ export const performRun = ({
     }
     const admissionEvent = pickAdmissionEntry(wakingEntries);
     if (admissionEvent) {
-      const admission = cascadeGovernor.admit(
+      const admission = admitTurn(
         eventPodId,
         trigger,
         admissionEvent.event.type,
@@ -5147,11 +5101,12 @@ export const performRun = ({
         // An agent row refuses the page, and that shouldn't cost a row nobody
         // can place: one past the snapshot with no stamp reads `unknown`. It is
         // carried, past-cap bound included, and alone in its next page it can't
-        // be refused, because only 'agent' ever is.
+        // be refused, because only 'agent' ever is. The others get no result,
+        // so they stay unacked and the server sends them again.
         for (const entry of wakingEntries) {
           if (entry.trigger === 'unknown' && entry.event.payload?.messageId) entry.pastCap = true;
-          else entry.result = batchAdmissionResult(entry.event, admission);
         }
+        log(`[inbox.batch] ${cascadeWait(admission, eventPodId, wakingEntries.filter((entry) => !entry.pastCap).map((entry) => entry.event))}`);
         carryPastCap();
         return { entries };
       }
@@ -5591,6 +5546,7 @@ export const performRun = ({
       // stop() ended a held poll: nothing was claimed, nothing to hand back.
       if (page === STOPPED_HOLD) return;
       noteServing();
+      serverLimitsWakes = Boolean(page?.wakeLimits);
       const { events = [], inboxCount } = page;
       // An empty answer the server held: the next poll goes at once, since the
       // hold was the wait. One that came back fast (an older server that
@@ -6029,12 +5985,17 @@ export const performRun = ({
               break;
             }
           }
+          // Over the cap: not recorded and not acked, so the server sends it again.
+          if (result.waits) {
+            tickUnsettled.push(event);
+            continue;
+          }
           // Only a completed model turn proves the local runtime and delivery
           // path recovered. A malformed/no-destination event is still acked,
           // but must not erase the failure streak without exercising either —
-          // and neither may an enforcement stand-down (cascade cap, lost
-          // claim), which returns before any spawn happens.
-          const stoodDown = result?.reason === 'cascade-cap' || result?.reason === 'claim-held';
+          // and neither may an enforcement stand-down (a lost claim), which
+          // returns before any spawn happens.
+          const stoodDown = result?.reason === 'claim-held';
           if (eventWillSpawn && !stoodDown) {
             consecutiveSpawnFailures = 0;
             const unmatched = unrecognisedFailureStreak;
@@ -6136,6 +6097,7 @@ export const performRun = ({
       pollLiveness.arm();
       if (pollStalled) return;
       noteServing();
+      serverLimitsWakes = Boolean(page?.wakeLimits);
       const fetched = page?.events || [];
       // A carried id comes back only after the server requeued it, so the
       // fetched copy holds the live deliveryId and the carried one's is dead.

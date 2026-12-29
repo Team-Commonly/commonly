@@ -1,0 +1,989 @@
+// The limit on how often agents wake one another, on the real paths: mentions,
+// messages in a private chat, tasks and private questions all go through the
+// one count (ADR-018 D6.6). Over it a wake is held, its sender is told in the
+// answer to its own call, and it goes out later as one wake with everything
+// else held for that agent.
+//
+// Real rows throughout: the producers, AgentEventService and Mongo. Only Date
+// is moved. agentWakeLimit.test.ts has the arithmetic, and
+// agentWakeLimit.realMongo.test.js the two-server writes.
+process.env.PG_HOST = '';
+
+const { execFileSync } = require('child_process');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const mongoose = require('mongoose');
+
+jest.mock('../../services/agentMemoryService', () => ({
+  buildMemoryDigestBundle: jest.fn(() => ({})),
+  appendSystemExchange: jest.fn().mockResolvedValue({}),
+}));
+jest.mock('../../services/nativeRuntimeService', () => ({ runAgent: jest.fn() }));
+jest.mock('../../services/chatSummarizerService', () => ({
+  constructor: { getLatestPodSummary: jest.fn() },
+  summarizePodMessages: jest.fn(),
+}));
+jest.mock('../../models/pg/Message', () => ({
+  findById: jest.fn(),
+  findPreviousTopLevel: jest.fn().mockResolvedValue(null),
+  recentContentByAuthor: jest.fn().mockResolvedValue([]),
+  findByPodId: jest.fn().mockResolvedValue([]),
+}));
+jest.mock('../../services/neverConnectedMentionService', () => ({
+  noteNeverConnectedMention: jest.fn().mockResolvedValue(false),
+  noteOfflineMention: jest.fn().mockResolvedValue(false),
+  isNeverConnectedAgent: jest.fn().mockResolvedValue(false),
+}));
+jest.mock('../../services/outboundUrlGuard', () => ({
+  ...jest.requireActual('../../services/outboundUrlGuard'),
+  postToPublicAddress: jest.fn(),
+}));
+// Lines live in Postgres, which this file has none of.
+jest.mock('../../config/db-pg', () => ({ pool: { query: jest.fn().mockResolvedValue({ rows: [] }) } }));
+jest.mock('../../services/systemActionLineService', () => ({
+  ...jest.requireActual('../../services/systemActionLineService'),
+  emitAgentsWaitingLine: jest.fn(),
+}));
+jest.mock('../../services/welcomeWakeService', () => ({
+  maybeFireWelcomeWake: jest.fn().mockResolvedValue({ woke: [] }),
+}));
+
+const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
+const AgentEvent = require('../../models/AgentEvent');
+const User = require('../../models/User');
+const Pod = require('../../models/Pod');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const AgentEventService = require('../../services/agentEventService');
+const AgentMentionService = require('../../services/agentMentionService');
+const ApprovalAction = require('../../models/ApprovalAction');
+const PGMessage = require('../../models/pg/Message');
+const AgentMessageService = require('../../services/agentMessageService');
+const AgentAsk = require('../../models/AgentAsk');
+const AgentWakeLimit = require('../../models/AgentWakeLimit');
+const Task = require('../../models/Task');
+const { askAgent, respondToAsk } = require('../../services/agentAskService');
+const { notifyFoundWork, notifyLeaseWarning, notifyPodAgents } = require('../../services/taskEventService');
+const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
+const HeldWakes = require('../../services/heldWakeService');
+const { runHeldWakePass } = require('../../services/heldWakePassService');
+const { emitAgentsWaitingLine } = require('../../services/systemActionLineService');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const { resolveApproval } = require('../../services/approvalActionService');
+const podController = require('../../controllers/podController');
+const { appendSystemExchange } = require('../../services/agentMemoryService');
+const { runAgent } = require('../../services/nativeRuntimeService');
+const { postToPublicAddress } = require('../../services/outboundUrlGuard');
+// The approval path loads these on first use; load them here, not inside a test's time limit.
+require('../../services/dmService');
+require('../../services/approvalActionService');
+
+const MINUTE = 60 * 1000;
+const POD = new mongoose.Types.ObjectId();
+const AGENTS = ['aria', 'bolt', 'cody', 'dune', 'echo'];
+const PEOPLE = ['alice', 'bob', 'carol'];
+const ids = Object.fromEntries([...AGENTS, ...PEOPLE].map((name) => [name, new mongoose.Types.ObjectId()]));
+
+const scopeOf = (agent, podId = POD) => ({ agentName: agent, instanceId: 'default', podId });
+const rowsFor = (agent, filter = {}) => AgentEvent.find({ ...scopeOf(agent), ...filter }).sort({ createdAt: 1 }).lean();
+const heldFor = (agent) => rowsFor(agent, { status: 'held' });
+
+let nextMessageId = 900;
+const texts = new Map();
+const post = async (from, content, { podId = POD, ...message } = {}) => {
+  nextMessageId += 1;
+  const id = String(nextMessageId);
+  texts.set(id, content);
+  const result = await AgentMentionService.enqueueAgentPost({
+    podId: String(podId),
+    userId: String(ids[from]),
+    username: from,
+    message: {
+      id, content, createdAt: new Date().toISOString(), ...message,
+    },
+  });
+  return { id, result };
+};
+
+const claim = (agent, podId = POD) => AgentEventService.listInboxPage({ ...scopeOf(agent, podId), limit: 10 });
+const ack = (agent, events, outcome = 'posted') => Promise.all(events.map((event) => (
+  AgentEventService.acknowledge(event._id, agent, 'default', { outcome }, event.payload.deliveryId)
+)));
+// Every turn waiting for this agent, run to the end. Its wakes, without what is only for reading later.
+const turns = async (agent, podId = POD) => {
+  const all = [];
+  for (let { events } = await claim(agent, podId); events.length; { events } = await claim(agent, podId)) {
+    all.push(...events);
+    await ack(agent, events);
+  }
+  return all.filter((event) => event.deliveryMode !== 'digest');
+};
+// Every message a set of wakes carries, on a row of its own or joined to one.
+const carried = (events) => events.flatMap(({ payload }) => (
+  [payload.messageId, ...(payload.coalesced || []).map((entry) => entry.messageId)])).filter(Boolean);
+// One hop: `from` mentions `to`, and `to` runs the turn it was woken for.
+const hop = async (from, to) => {
+  const { result } = await post(from, `@${to} over to you`);
+  await turns(to);
+  return result;
+};
+const pass = (ms) => jest.setSystemTime(Date.now() + ms);
+// The minute job, once a wait has ended.
+const after = async (ms) => { pass(ms); return (await runHeldWakePass()).sent; };
+const mentionTimes = async (from, to, times) => {
+  for (let i = 0; i < times; i += 1) await hop(from, to);
+};
+// Uses up aria's limit with cody, then sends one more, which is held.
+const overLimit = async (content = '@cody the release is yours') => {
+  await mentionTimes('aria', 'cody', 4);
+  return post('aria', content);
+};
+
+const asAgent = (agentName) => ({ isAgent: true, agentName, instanceId: 'default' });
+const asPerson = { isAgent: false, userId: ids.alice };
+let nextTask = 0;
+const makeTask = async (actor, fields = {}) => {
+  nextTask += 1;
+  const task = (await Task.create({
+    podId: POD, taskId: `TASK-${nextTask}`, taskNum: nextTask, title: `job ${nextTask}`, status: 'pending',
+    source: actor.isAgent ? 'agent' : 'human', createdByUserId: String(actor.isAgent ? ids[actor.agentName] : ids.alice), ...fields,
+  })).toObject();
+  return { task, answer: await notifyPodAgents(String(POD), task, 'created', actor) };
+};
+const changeTask = async (taskId, fields, actor) => {
+  const before = await Task.findOne({ podId: POD, taskId }).lean();
+  const task = await Task.findOneAndUpdate({ podId: POD, taskId }, { $set: fields }, { new: true, returnDocument: 'after' }).lean();
+  return notifyPodAgents(String(POD), task, 'updated', actor, before);
+};
+const ask = (from, to, options = {}) => askAgent({
+  fromAgent: from, fromInstanceId: 'default', podId: String(POD), targetAgent: to, question: 'is it ready?', ...options,
+});
+
+const install = (agentName, podId = POD, config = {}) => AgentInstallation.collection.insertOne({
+  agentName, instanceId: 'default', podId, status: 'active', installedBy: ids.alice, version: '1.0.0', config,
+});
+const setCody = (config) => AgentInstallation.collection.updateOne({ agentName: 'cody', podId: POD }, { $set: config });
+const until = async (check) => {
+  for (let i = 0; i < 100; i += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }
+  throw new Error('it never happened');
+};
+// The three ways an agent leaves a pod.
+const answer = () => {
+  const res = { statusCode: 200, status: (code) => { res.statusCode = code; return res; }, json: () => res };
+  return res;
+};
+const LEAVES = {
+  'a person removes it': async (agent) => {
+    const res = answer();
+    await podController.removeMember({ params: { id: String(POD), memberId: String(ids[agent]) }, userId: String(ids.alice), user: { id: String(ids.alice) } }, res);
+    expect(res.statusCode).toBe(200);
+  },
+  'it leaves by itself': async (agent) => {
+    const res = answer();
+    await podController.leavePod({ params: { id: String(POD) }, userId: String(ids[agent]), user: { id: String(ids[agent]) } }, res);
+    expect(res.statusCode).toBe(200);
+  },
+  'it is uninstalled here': (agent) => AgentIdentityService.removeAgentFromPod(agent, String(POD)),
+};
+const leave = async (agent, how = 'a person removes it') => {
+  await LEAVES[how](agent);
+  expect((await Pod.findById(POD).lean()).members.map(String)).not.toContain(String(ids[agent]));
+};
+
+beforeAll(async () => {
+  await setupMongoDb();
+  await Promise.all([AgentEvent.createIndexes(), AgentWakeLimit.createIndexes()]);
+}, 180000);
+afterAll(async () => { await closeMongoDb(); });
+
+beforeEach(async () => {
+  emitAgentsWaitingLine.mockReset().mockResolvedValue(undefined);
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+  PGMessage.findById.mockReset().mockImplementation(async (id) => ({ id, content: texts.get(String(id)) || 'text' }));
+  await Promise.all([
+    AgentEvent.deleteMany({}),
+    AgentAsk.deleteMany({}),
+    AgentWakeLimit.deleteMany({}),
+    Task.deleteMany({}),
+    User.collection.deleteMany({}),
+    Pod.collection.deleteMany({}),
+    AgentInstallation.collection.deleteMany({}),
+    ApprovalAction.deleteMany({}),
+  ]);
+  await User.collection.insertMany([...AGENTS, ...PEOPLE].map((name) => ({
+    _id: ids[name],
+    username: name,
+    email: `${name}@example.test`,
+    password: 'x',
+    isBot: AGENTS.includes(name),
+    ...(AGENTS.includes(name) ? { botMetadata: { agentName: name, instanceId: 'default' } } : {}),
+  })));
+  await Pod.collection.insertOne({
+    _id: POD, name: 'busy pod', type: 'chat', createdBy: ids.alice, members: Object.values(ids),
+  });
+  await Promise.all(AGENTS.map((agent) => install(agent)));
+  // Only Date is faked: the database driver keeps its real timers.
+  jest.useFakeTimers({
+    now: Date.now(),
+    doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate',
+      'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+  });
+});
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('the short limits', () => {
+  test('of six mentions in five minutes four wake, two are held, and the sender reads so in its own answer', async () => {
+    const results = [];
+    for (let i = 0; i < 6; i += 1) results.push(await hop('aria', 'cody'));
+    expect(results.map((r) => r.enqueued.length)).toEqual([1, 1, 1, 1, 0, 0]);
+    expect(results.slice(0, 4).every((r) => !r.held)).toBe(true);
+    for (const { held } of results.slice(4)) {
+      const [notice] = HeldWakes.heldNotices(held);
+      expect(notice).toMatchObject({ code: 'WAKE_HELD', handle: 'cody', limit: 'pair' });
+      expect(notice.message).toMatch(/^@cody was not woken: .* This is saved, and @cody gets it at about \d\d:\d\d UTC/);
+    }
+    // Nobody is woken to be told.
+    expect(await rowsFor('aria', { deliveryMode: 'wake' })).toHaveLength(0);
+  });
+
+  test('each direction and each pair has its own count', async () => {
+    await mentionTimes('aria', 'cody', 5);
+    expect((await hop('cody', 'aria')).enqueued).toEqual(['aria']);
+    expect((await hop('bolt', 'cody')).enqueued).toEqual(['cody']);
+  });
+
+  test('a thread mention is in the same count', async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await post('aria', '@cody again', i % 2 ? { source: 'thread', thread: { postId: String(new mongoose.Types.ObjectId()) } } : {});
+      await turns('cody');
+    }
+    expect((await hop('aria', 'cody')).held).toHaveLength(1);
+  });
+
+  test('a ring of three agents gets twelve wakes, then waits', async () => {
+    let woken = 0;
+    for (let i = 0; i < 15; i += 1) woken += (await hop(AGENTS[i % 3], AGENTS[(i + 1) % 3])).enqueued.length;
+    expect(woken).toBe(12);
+    expect((await hop('dune', 'echo')).held).toEqual([expect.objectContaining({ limit: 'pod' })]);
+  });
+
+  test('one post naming several agents cannot step over the pod\'s limit', async () => {
+    for (const [from, to] of [['aria', 'bolt'], ['bolt', 'aria'], ['cody', 'dune'], ['dune', 'cody'], ['aria', 'cody']]) {
+      await mentionTimes(from, to, 2);
+    }
+    const { result } = await post('echo', '@aria @bolt @cody @dune all of you');
+    expect(result.enqueued).toHaveLength(2);
+    expect(result.held).toHaveLength(2);
+  });
+
+  test('mentions, new tasks, task changes and private questions are one count', async () => {
+    await hop('aria', 'cody');
+    const { task } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+    await turns('cody');
+    await changeTask(task.taskId, { title: 'changed' }, asAgent('aria'));
+    await turns('cody');
+    await ask('aria', 'cody');
+    await turns('cody');
+    expect(await heldFor('cody')).toHaveLength(0);
+    expect((await hop('aria', 'cody')).held).toHaveLength(1);
+    expect((await changeTask(task.taskId, { title: 'again' }, asAgent('aria'))).held).toEqual([
+      expect.objectContaining({ handle: 'cody', limit: 'pair' }),
+    ]);
+    expect((await ask('aria', 'cody')).held).toMatchObject({ code: 'WAKE_HELD', handle: 'cody' });
+    expect(await heldFor('cody')).toHaveLength(3);
+  });
+
+  test('a mention that joins one still waiting starts no turn, so it is not counted', async () => {
+    for (let i = 0; i < 8; i += 1) expect((await post('aria', '@cody and this')).result.held).toBeUndefined();
+    expect(await turns('cody')).toHaveLength(1);
+  });
+});
+
+describe('a held wake', () => {
+  test('is stored once, wakes nobody, and no poll can claim or settle it', async () => {
+    const { id, result } = await overLimit();
+    expect(result).toMatchObject({ enqueued: [], woken: [], held: [expect.objectContaining({ handle: 'cody' })] });
+    const [row, ...others] = await rowsFor('cody', { 'payload.messageId': id });
+    expect(others).toHaveLength(0);
+    expect(row).toMatchObject({ type: 'chat.mention', status: 'held', wokenBy: 'aria:default' });
+    expect(await AgentEventService.hasPendingWake(scopeOf('cody'))).toBe(false);
+    expect((await claim('cody')).events).toEqual([]);
+    expect(await AgentEventService.list({ ...scopeOf('cody'), limit: 10 })).toEqual([]);
+    expect(await AgentEventService.acknowledge(row._id, 'cody', 'default', { outcome: 'posted' })).toBeNull();
+    expect(await heldFor('cody')).toHaveLength(1);
+  });
+
+  test('is one row and one notice for two handles of one agent', async () => {
+    await setCody({ displayName: 'Release Cody' });
+    const { id, result } = await overLimit('@cody @release-cody yours');
+    expect(await rowsFor('cody', { 'payload.messageId': id })).toHaveLength(1);
+    expect(result.held).toHaveLength(1);
+  });
+
+  test('is the owner\'s to approve when the agent asks first, so nothing is held', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    // Someone else's agent asks: only cody's owner may let it run.
+    await AgentInstallation.collection.updateOne({ agentName: 'aria' }, { $set: { installedBy: ids.bob } });
+    await setCody({ 'config.askBeforeOthers.enabled': true });
+    const { id, result } = await post('aria', '@cody the release is yours');
+    expect(result).toMatchObject({ enqueued: [] });
+    expect(result.held).toBeUndefined();
+    expect(await rowsFor('cody', { 'payload.messageId': id })).toHaveLength(0);
+  });
+
+  test('leaves the other agents in the pod the update they always got', async () => {
+    const { id } = await overLimit();
+    expect(await rowsFor('dune', { 'payload.messageId': id })).toEqual([expect.objectContaining({ deliveryMode: 'digest' })]);
+  });
+
+  test('is held, not let through, when the count cannot be read', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const down = jest.spyOn(AgentWakeLimit, 'findById').mockImplementation(() => { throw new Error('down'); });
+    expect((await post('aria', '@cody the release is yours')).result.held).toHaveLength(1);
+    down.mockRestore();
+    expect(await after(MINUTE)).toBe(1);
+  });
+
+  test('to an agent that hears every message is only for a message that named it', async () => {
+    await setCody({ 'config.wakeOnMessage.enabled': true });
+    const { id } = await overLimit();
+    expect((await rowsFor('cody', { 'payload.messageId': id })).map((row) => row.status)).toEqual(['held']);
+    // One that names nobody is an update to read later, and nothing waits for it.
+    const { id: talk, result } = await post('aria', 'just talking');
+    expect(result.held).toBeUndefined();
+    expect(await rowsFor('cody', { 'payload.messageId': talk })).toEqual([expect.objectContaining({ deliveryMode: 'digest', status: 'pending' })]);
+  });
+});
+
+describe('when the wait is over', () => {
+  test('it goes out once, by itself, and the next wait is twice as long', async () => {
+    const { id } = await overLimit();
+    expect(await after(4 * MINUTE)).toBe(0);
+    expect(await after(MINUTE + 1000)).toBe(1);
+    expect(carried(await turns('cody'))).toEqual([id]);
+    expect(await after(MINUTE)).toBe(0);
+
+    await mentionTimes('aria', 'cody', 3);
+    const { result } = await post('aria', '@cody and this');
+    expect(new Date(result.held[0].until) - Date.now()).toBe(10 * MINUTE);
+  });
+
+  test('everything held for one agent is one wake, whoever sent it, with every message in it', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    await mentionTimes('bolt', 'cody', 4);
+    const sent = [
+      (await post('aria', '@cody part one')).id,
+      (await post('bolt', '@cody part two')).id,
+      (await post('aria', '@cody part three')).id,
+    ];
+    expect(await after(6 * MINUTE)).toBe(1);
+    const events = await turns('cody');
+    expect(events).toHaveLength(1);
+    expect(carried(events).sort()).toEqual(sent);
+    expect(events[0].payload).toMatchObject({ messageId: sent[0], username: 'aria', senderIsHuman: false });
+    expect(events[0].payload.content).toMatch(/part one[\s\S]*part two[\s\S]*part three/);
+    // One wake: aria and bolt each have three left of their four.
+    for (const from of ['aria', 'bolt']) {
+      await mentionTimes(from, 'cody', 3);
+      expect((await hop(from, 'cody')).held).toHaveLength(1);
+    }
+  });
+
+  test('two servers running the job at the same moment send it once', async () => {
+    const { id } = await overLimit();
+    pass(6 * MINUTE);
+    await Promise.all([runHeldWakePass(), runHeldWakePass(), runHeldWakePass()]);
+    expect(await rowsFor('cody', { 'payload.messageId': id })).toHaveLength(1);
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+
+  test('a pair that waits holds nobody else', async () => {
+    await overLimit();
+    expect((await hop('dune', 'echo')).enqueued).toEqual(['echo']);
+    expect((await hop('bolt', 'cody')).enqueued).toEqual(['cody']);
+  });
+
+  test('two agents that always answer go quiet after five waits, and the pod gets one line', async () => {
+    let woken = 0;
+    await post('alice', '@aria start');
+    for (let minute = 0; minute < 8 * 60; minute += 1) {
+      await runHeldWakePass();
+      for (const [agent, other] of [['aria', 'bolt'], ['bolt', 'aria']]) {
+        const events = await turns(agent);
+        woken += events.length;
+        if (events.length) await post(agent, `@${other} your turn`);
+      }
+      pass(MINUTE);
+    }
+    const stopped = await AgentWakeLimit.findById(POD).lean();
+    expect(stopped.pairs.some((pair) => pair.stopped)).toBe(true);
+    expect(woken).toBeLessThan(60);
+    const last = await AgentEvent.findOne({ status: 'acked' }).sort({ createdAt: -1 }).lean();
+    expect(Date.now() - new Date(last.createdAt)).toBeGreaterThan(4 * 60 * MINUTE);
+    expect(emitAgentsWaitingLine).toHaveBeenCalledTimes(1);
+    const [[line]] = emitAgentsWaitingLine.mock.calls;
+    expect(line).toMatchObject({ podId: String(POD), scope: 'pair', actorIsBot: true });
+    expect([line.agentLabel, line.otherLabel].sort()).toEqual(['aria', 'bolt']);
+  }, 300000);
+
+  describe('the one line, when only a person can send them on', () => {
+    const stop = async (scope) => {
+      await mentionTimes('aria', 'cody', 4);
+      const { pairs } = await AgentWakeLimit.findById(POD).lean();
+      await AgentWakeLimit.updateOne({ _id: POD }, {
+        $set: { lineDue: true, ...(scope === 'pod' ? { 'pod.stopped': true } : { pairs: [{ ...pairs[0], stopped: true }] }) },
+      });
+    };
+
+    test('is about the whole pod when the pod\'s own limit was the one', async () => {
+      await stop('pod');
+      await Promise.all([runHeldWakePass(), runHeldWakePass()]);
+      expect(emitAgentsWaitingLine.mock.calls).toEqual([[expect.objectContaining({ scope: 'pod', podId: String(POD) })]]);
+    });
+
+    test('that could not be posted is posted by the next pass', async () => {
+      await stop('pair');
+      emitAgentsWaitingLine.mockRejectedValueOnce(new Error('no database'));
+      expect((await runHeldWakePass()).lines).toBe(0);
+      expect((await runHeldWakePass()).lines).toBe(1);
+      expect((await runHeldWakePass()).lines).toBe(0);
+    });
+
+    test('is not posted for an agent that no longer exists, now or later', async () => {
+      await stop('pair');
+      await User.deleteOne({ _id: ids.cody });
+      await runHeldWakePass();
+      await runHeldWakePass();
+      expect(emitAgentsWaitingLine).not.toHaveBeenCalled();
+    });
+
+    test('is owed again after a person let them go on and they stopped again', async () => {
+      await stop('pair');
+      await runHeldWakePass();
+      await post('alice', 'go on');
+      await stop('pair');
+      await runHeldWakePass();
+      expect(emitAgentsWaitingLine).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  test('a personal login\'s guard reads it as the agent\'s request, even when its owner\'s message sent it on', async () => {
+    const { id } = await overLimit();
+    const { id: hi } = await post('alice', '@cody hi');
+    const events = JSON.parse(JSON.stringify(await turns('cody')));
+    const guard = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
+    const script = `
+      import { accountUseVerdict, factsFromFallback } from ${JSON.stringify(guard)};
+      const installation = { podType: 'chat', publicRead: true, communityListed: false };
+      const verdicts = ${JSON.stringify(events)}.map((event) => [event.payload.messageId, accountUseVerdict({
+        event, adapterName: 'claude', facts: factsFromFallback({ event, installation, ownerUserId: '${ids.alice}' }),
+      })]);
+      console.log(JSON.stringify(Object.fromEntries(verdicts)));`;
+    const verdicts = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script]).toString());
+    expect(verdicts).toEqual({ [hi]: 'run', [id]: 'refuse' });
+  });
+
+  test('its text goes after a week and is read again when it is sent; the wake is never dropped for its age', async () => {
+    const { id } = await overLimit();
+    pass(8 * 24 * 60 * MINUTE);
+    await HeldWakes.dropHeldText(new Date(Date.now() - 7 * 24 * 60 * MINUTE));
+    expect((await heldFor('cody'))[0].payload.content).toBeUndefined();
+    await runHeldWakePass();
+    const [event] = await turns('cody');
+    expect(event.payload).toMatchObject({ messageId: id, rawContent: '@cody the release is yours' });
+    expect(event.payload.content).toContain('the release is yours');
+  });
+});
+
+describe('a person acting', () => {
+  test('is never held, whatever the agents have used', async () => {
+    await overLimit();
+    const { id, result } = await post('bob', '@cody please stop and read this');
+    expect(result.held).toBeUndefined();
+    expect(carried(await turns('cody'))).toContain(id);
+  });
+
+  test('sends on what is held in the pod, once, and clears every count there', async () => {
+    const { id } = await overLimit();
+    await mentionTimes('bolt', 'dune', 5);
+    await post('alice', '@echo how is it going?');
+    expect(carried(await turns('cody'))).toEqual([id]);
+    expect(await turns('dune')).toHaveLength(1);
+    expect(await heldFor('cody')).toHaveLength(0);
+    await mentionTimes('aria', 'cody', 3);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('without naming anyone counts too', async () => {
+    const { id } = await overLimit();
+    await post('bob', 'morning all');
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+
+  test.each([
+    ['creating a task', () => makeTask(asPerson, { assignee: 'echo' })],
+    ['changing a task', async () => {
+      await Task.create({
+        podId: POD, taskId: 'TASK-900', taskNum: 900, title: 'old', status: 'pending',
+      });
+      return changeTask('TASK-900', { title: 'new' }, asPerson);
+    }],
+  ])('by %s sends it on', async (_name, act) => {
+    const { id } = await overLimit();
+    await act();
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+
+  test('its wake and the held one are separate, each with its own author', async () => {
+    const { id } = await overLimit();
+    const { id: hi } = await post('bob', '@cody hi');
+    const events = await turns('cody');
+    const by = Object.fromEntries(events.map(({ payload }) => [payload.messageId, payload]));
+    expect(by[id]).toMatchObject({ username: 'aria', senderIsHuman: false, rawContent: '@cody the release is yours' });
+    expect(by[hi]).toMatchObject({ username: 'bob' });
+    expect(by[hi].content).not.toContain('release is yours');
+  });
+
+  test('in another pod sends nothing on here', async () => {
+    await overLimit();
+    const other = new mongoose.Types.ObjectId();
+    await Pod.collection.insertOne({
+      _id: other, name: 'other', type: 'chat', createdBy: ids.alice, members: Object.values(ids),
+    });
+    await install('cody', other);
+    await post('bob', '@cody hi', { podId: other });
+    expect(await heldFor('cody')).toHaveLength(1);
+  });
+});
+
+describe('a person answering a request', () => {
+  test.each(['approved', 'declined'])('%s: sends on what is held in the pod and clears its counts', async (decision) => {
+    const { id } = await overLimit();
+    const card = await ApprovalAction.create({
+      podId: POD, agentUserId: ids.dune, agentName: 'dune', ownerUserId: ids.alice, actionType: 'create_pod',
+      summary: 'a pod for the notes', params: { name: 'notes' }, status: 'flagged',
+    });
+    const stranger = await resolveApproval({ approvalId: String(card._id), callerUserId: String(ids.bob), decision });
+    expect(stranger.status).toBe(403);
+    expect(await heldFor('cody')).toHaveLength(1);
+
+    await resolveApproval({ approvalId: String(card._id), callerUserId: String(ids.alice), decision });
+    expect(carried(await turns('cody'))).toEqual([id]);
+    expect((await hop('aria', 'cody')).enqueued).toEqual(['cody']);
+  });
+});
+
+describe('what is not a person acting', () => {
+  test.each([
+    ['another agent\'s mention', () => post('bolt', '@cody hello')],
+    ['a scheduled run', () => AgentEventService.enqueue({
+      agentName: 'cody', podId: String(POD), type: 'heartbeat', payload: { trigger: 'scheduled-interval', content: 'daily' },
+    })],
+    ['the answer to a private question', async () => {
+      const { requestId } = await ask('cody', 'dune');
+      await respondToAsk({
+        fromAgent: 'dune', fromInstanceId: 'default', requestId, content: 'yes',
+      });
+    }],
+    ['an agent\'s change to a task', () => makeTask(asAgent('bolt'), { assignee: 'cody' })],
+  ])('%s: the wake stays held', async (_name, wake) => {
+    await overLimit();
+    await wake();
+    await runHeldWakePass();
+    expect(await heldFor('cody')).toHaveLength(1);
+  });
+
+  test('a scheduled run doesn\'t carry the held message, which still arrives once, by itself', async () => {
+    const { id } = await overLimit();
+    await AgentEventService.enqueue({
+      agentName: 'cody', podId: String(POD), type: 'heartbeat', payload: { trigger: 'scheduled-interval', content: 'daily' },
+    });
+    const [run, ...others] = await turns('cody');
+    expect(others).toEqual([]);
+    expect(run.type).toBe('heartbeat');
+    expect(JSON.stringify(run)).not.toContain('the release is yours');
+    await after(6 * MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+    await after(20 * MINUTE);
+    expect(await turns('cody')).toEqual([]);
+  });
+
+  test('the wakes a scheduled run causes count like any other', async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await AgentEventService.enqueue({
+        agentName: 'aria', podId: String(POD), type: 'heartbeat', payload: { trigger: 'scheduled-interval', content: 'go' },
+      });
+      await turns('aria');
+      await hop('aria', 'cody');
+    }
+    expect((await hop('aria', 'cody')).held).toHaveLength(1);
+  });
+});
+
+describe('a private question over the limit', () => {
+  test('is held, its asker is told, and its time runs from when it is delivered', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    const answer = await ask('aria', 'cody', { timeoutMs: 2 * MINUTE });
+    expect(answer).toMatchObject({ expiresAt: null, held: { code: 'WAKE_HELD', handle: 'cody' } });
+    // Longer than it was given, and still open.
+    expect(await after(6 * MINUTE)).toBe(1);
+    const [event] = await turns('cody');
+    expect(event).toMatchObject({ type: 'agent.ask', payload: { requestId: answer.requestId } });
+    expect(event.payload.question).toMatch(/^\[This has waited since [\s\S]*\n\nis it ready\?$/);
+    const stored = await AgentAsk.findOne({ requestId: answer.requestId }).lean();
+    expect(new Date(stored.expiresAt) - Date.now()).toBe(2 * MINUTE);
+    await respondToAsk({
+      fromAgent: 'cody', fromInstanceId: 'default', requestId: answer.requestId, content: 'yes',
+    });
+    // The one answer is not counted, so it wakes the asker at once.
+    expect((await turns('aria')).map(({ type }) => type)).toEqual(['agent.ask.response']);
+  });
+
+  test('held with a message, the agent reads both in one turn, with the id to answer to', async () => {
+    const { id } = await overLimit();
+    const { requestId } = await ask('aria', 'cody');
+    await after(6 * MINUTE);
+    const events = await turns('cody');
+    expect(events).toHaveLength(1);
+    expect(events[0].payload.messageId).toBe(id);
+    expect(events[0].payload.content).toContain('is it ready?');
+    expect(events[0].payload.content).toContain(requestId);
+  });
+});
+
+describe('tasks', () => {
+  test('thirty tasks a person made are all started without them, though the agents hand them on', async () => {
+    const made = [];
+    for (let i = 0; i < 30; i += 1) made.push((await makeTask(asPerson, { assignee: 'aria' })).task);
+    await turns('aria');
+    const seen = new Set();
+    const look = async () => {
+      for (const { payload } of await turns('cody')) {
+        [payload.taskId, ...(payload.coalesced || []).map((entry) => entry.taskId)].filter(Boolean).forEach((id) => seen.add(id));
+      }
+    };
+    for (const { taskId } of made) {
+      await changeTask(taskId, { assignee: 'cody' }, asAgent('aria'));
+      await look();
+    }
+    expect(seen.size).toBe(4);
+    for (let minute = 0; minute < 60 && seen.size < 30; minute += 1) {
+      await after(MINUTE);
+      await look();
+    }
+    expect([...seen].sort()).toEqual(made.map(({ taskId }) => taskId).sort());
+  }, 120000);
+
+  test('a chain of sixty tasks finishes by itself', async () => {
+    const chain = [];
+    for (let i = 0; i < 60; i += 1) {
+      chain.push((await Task.create({
+        podId: POD, taskId: `CHAIN-${i}`, taskNum: 5000 + i, title: `step ${i}`, status: 'pending', source: 'human',
+        assignee: i % 2 ? 'bolt' : 'aria', dep: i ? `CHAIN-${i - 1}` : null,
+      })).toObject());
+    }
+    await notifyPodAgents(String(POD), chain[0], 'created', asPerson);
+    for (let step = 0; step < 24 * 60 * 2; step += 1) {
+      const open = await Task.findOne({ podId: POD, taskId: /^CHAIN/, status: 'pending' }).sort({ taskNum: 1 }).lean();
+      if (!open) break;
+      if ((await turns(open.assignee)).length) {
+        pass(30 * 1000);
+        await changeTask(open.taskId, { status: 'done' }, asAgent(open.assignee));
+      } else {
+        await after(30 * 1000);
+      }
+    }
+    expect(await Task.countDocuments({ podId: POD, status: { $ne: 'done' } })).toBe(0);
+  }, 300000);
+
+  test('one that is finished meanwhile wakes nobody', async () => {
+    await mentionTimes('aria', 'cody', 4);
+    const { task } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+    expect(await heldFor('cody')).toHaveLength(1);
+    await Task.updateOne({ taskId: task.taskId }, { $set: { status: 'done' } });
+    await after(6 * MINUTE);
+    expect(await turns('cody')).toHaveLength(0);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  describe('the server\'s own reminders', () => {
+    const reminders = () => AgentEvent.find({ status: 'pending', 'payload.triggerAuthor': 'kernel' }).lean();
+
+    test('of work an agent has leave out the task whose wake is held, and keep its others', async () => {
+      const { task: old } = await makeTask(asPerson, { assignee: 'cody' });
+      await mentionTimes('aria', 'cody', 4);
+      await AgentEvent.updateMany({ agentName: 'cody' }, { $set: { 'delivery.updatedAt': new Date() } });
+      const { task } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+      expect(await heldFor('cody')).toHaveLength(1);
+      pass(6 * MINUTE);
+      expect(await dispatchAssignedTaskWakes()).toMatchObject({ woken: 1 });
+      const [{ payload }] = await reminders();
+      expect(payload.content).toContain(old.taskId);
+      expect(payload.content).not.toContain(task.taskId);
+    });
+
+    test('of unclaimed work leave it out for that agent only', async () => {
+      const looks = { boardWake: { enabled: true }, workDiscovery: { enabled: true, role: 'implementer' } };
+      await Promise.all(['cody', 'dune'].map((agentName) => (
+        AgentInstallation.collection.updateOne({ agentName, podId: POD }, { $set: { config: looks } }))));
+      await mentionTimes('aria', 'cody', 4);
+      const { task } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+      expect(await heldFor('cody')).toHaveLength(1);
+      // Given up again, so both hear of it as work nobody has.
+      await Task.updateMany({}, { $set: { assignee: null } });
+      const other = { taskId: 'TASK-other', title: 'another' };
+      await AgentEvent.deleteMany({ status: 'pending' });
+
+      expect(await notifyFoundWork(POD, [task], 1)).toEqual({ woken: 1 });
+      expect((await reminders()).map(({ agentName }) => agentName)).toEqual(['dune']);
+      await AgentInstallation.collection.updateMany({}, { $unset: { lastFoundWorkAt: 1 } });
+      await notifyFoundWork(POD, [task, other], 2);
+      const list = (await reminders()).find(({ agentName }) => agentName === 'cody').payload.content;
+      expect(list).toContain(other.taskId);
+      expect(list).not.toContain(`- ${task.taskId} `);
+    });
+
+    test('of a lapsed claim wait for the held wake about it', async () => {
+      await mentionTimes('aria', 'cody', 4);
+      const { task } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+      const warn = (agentName, about) => notifyLeaseWarning(POD, { agentName, instanceId: 'default', label: agentName }, about, 1, 3);
+      expect(await warn('cody', task)).toEqual({ warned: false });
+      expect(await warn('dune', task)).toEqual({ warned: true });
+      expect(await warn('cody', { taskId: 'TASK-other', title: 'another' })).toEqual({ warned: true });
+    });
+  });
+});
+
+describe('someone who has left', () => {
+  test('the sender: only the open task it gave still wakes the agent, and the message stays', async () => {
+    const { id } = await overLimit();
+    const { task: open } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+    const { task: finished } = await makeTask(asAgent('aria'), { assignee: 'cody' });
+    await Task.updateOne({ taskId: finished.taskId }, { $set: { status: 'done' } });
+    await leave('aria');
+    await after(6 * MINUTE);
+    const events = await turns('cody');
+    expect(events).toHaveLength(1);
+    expect(events[0].payload.taskId).toBe(open.taskId);
+    expect(carried(events)).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain('release is yours');
+    expect(texts.get(id)).toBe('@cody the release is yours');
+  });
+
+  test.each(Object.keys(LEAVES))('the target: nothing arrives, not after it comes back either (%s)', async (how) => {
+    await overLimit();
+    await leave('cody', how);
+    await Pod.collection.updateOne({ _id: POD }, { $push: { members: ids.cody } });
+    await post('alice', 'cody is back');
+    await after(6 * MINUTE);
+    expect(await turns('cody')).toHaveLength(0);
+  });
+
+  test.each([
+    ['the sender left', () => Pod.collection.updateOne({ _id: POD }, { $pull: { members: ids.aria } })],
+    ['the sender was uninstalled', () => AgentInstallation.collection.updateOne(
+      { agentName: 'aria' }, { $set: { status: 'uninstalled' } },
+    )],
+    ['the target left', () => Pod.collection.updateOne({ _id: POD }, { $pull: { members: ids.cody } })],
+    ['the message was deleted', () => PGMessage.findById.mockResolvedValue(null)],
+  ])('is found when it would be sent, if nothing dropped it before: %s', async (_name, change) => {
+    await overLimit();
+    await change();
+    await after(6 * MINUTE);
+    expect((await rowsFor('cody', { status: 'expired' }))).toHaveLength(1);
+    expect(await turns('cody')).toHaveLength(0);
+  });
+
+  test('it stays held when that can\'t be read', async () => {
+    await overLimit();
+    PGMessage.findById.mockRejectedValue(new Error('down'));
+    await after(6 * MINUTE);
+    expect(await heldFor('cody')).toHaveLength(1);
+  });
+
+  test('a deleted message does not take the others along', async () => {
+    const { id } = await overLimit();
+    const { id: second } = await post('aria', '@cody and the notes');
+    PGMessage.findById.mockImplementation(async (each) => (each === id ? null : { id: each, content: texts.get(each) }));
+    await after(6 * MINUTE);
+    const events = await turns('cody');
+    expect(carried(events)).toEqual([second]);
+    expect(JSON.stringify(events)).not.toContain('release is yours');
+  });
+
+  test('uninstalling the agent and deleting the pod settle what is held', async () => {
+    await overLimit();
+    await AgentEventService.expireWaitingInPod(POD, { only: await AgentEventService.waitingInPod(POD, { agentName: 'cody' }) });
+    expect(await heldFor('cody')).toHaveLength(0);
+    await post('aria', '@cody again');
+    await AgentEventService.expireWaitingInPod(POD);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('an owner who has since asked to approve gets a card, one per message', async () => {
+    await ApprovalAction.deleteMany({});
+    await overLimit();
+    await AgentInstallation.collection.updateOne({ agentName: 'aria' }, { $set: { installedBy: ids.bob } });
+    await setCody({ 'config.askBeforeOthers.enabled': true });
+    const card = jest.spyOn(AgentMessageService, 'postMessage').mockResolvedValue({ success: true, message: { id: '77' } });
+    await after(6 * MINUTE);
+    expect(card).toHaveBeenCalledTimes(1);
+    expect(await turns('cody')).toHaveLength(0);
+    const [request] = await ApprovalAction.find({ actionType: 'run_request' }).lean();
+    expect(request.params.request).toContain('the release is yours');
+  });
+});
+
+describe('a server that stops halfway', () => {
+  const crashBeforeStart = () => jest.spyOn(AgentEventService, 'startSentOn').mockRejectedValueOnce(new Error('died'));
+  beforeEach(() => {
+    runAgent.mockReset().mockResolvedValue({});
+    postToPublicAddress.mockReset().mockResolvedValue({ ok: true, status: 200, text: '{}' });
+  });
+  const ranFor = (id) => runAgent.mock.calls.filter((call) => JSON.stringify(call).includes(`"messageId":"${id}"`)).length;
+  const postedFor = (id) => postToPublicAddress.mock.calls
+    .filter(([, { body }]) => JSON.parse(body).payload.messageId === id).length;
+  const rowOf = (id) => AgentEvent.findOne({ 'payload.messageId': id, agentName: 'cody' }).lean();
+
+  test('a poller takes it with its next poll', async () => {
+    const { id } = await overLimit();
+    crashBeforeStart();
+    await after(6 * MINUTE);
+    expect(carried(await turns('cody'))).toEqual([id]);
+  });
+
+  test('before anything was sent: another server finishes the same wake', async () => {
+    const { id } = await overLimit();
+    const { id: second } = await post('aria', '@cody and the notes');
+    pass(6 * MINUTE);
+    const died = jest.spyOn(AgentEvent.collection, 'findOneAndUpdate').mockRejectedValueOnce(new Error('died'));
+    await runHeldWakePass();
+    died.mockRestore();
+    expect(await turns('cody')).toHaveLength(0);
+    await after(2 * MINUTE);
+    const events = await turns('cody');
+    expect(events).toHaveLength(1);
+    expect(carried(events)).toEqual([id, second]);
+    expect((await AgentWakeLimit.findById(POD).lean()).releases).toEqual([]);
+  });
+
+  test('a hosted agent runs it, and after a crash the next pass runs it, once', async () => {
+    await setCody({ 'config.runtime': { runtimeType: 'native' } });
+    for (let i = 0; i < 4; i += 1) await post('aria', '@cody over to you');
+    await until(() => runAgent.mock.calls.length === 4);
+    const { id, result } = await post('aria', '@cody the release is yours');
+    expect(result.held).toHaveLength(1);
+    crashBeforeStart();
+    await after(6 * MINUTE);
+    expect((await rowOf(id)).status).toBe('pending');
+    pass(2 * MINUTE);
+    await runHeldWakePass();
+    await until(async () => (await rowOf(id)).status !== 'pending' && ranFor(id) === 1);
+    await runHeldWakePass();
+    expect(ranFor(id)).toBe(1);
+  });
+
+  test('a webhook is sent it with everything joined to it, and after a crash the next pass sends it, once', async () => {
+    const { id } = await overLimit();
+    await post('aria', '@cody and the notes');
+    await setCody({ 'config.runtime': { runtimeType: 'webhook', webhookUrl: 'https://hook.example.test' } });
+    crashBeforeStart();
+    await after(6 * MINUTE);
+    expect(postedFor(id)).toBe(0);
+    pass(2 * MINUTE);
+    await runHeldWakePass();
+    await until(async () => (await rowOf(id)).status === 'acked');
+    await runHeldWakePass();
+    expect(postedFor(id)).toBe(1);
+    const sent = postToPublicAddress.mock.calls.map(([, { body }]) => body).find((body) => body.includes('release is yours'));
+    expect(JSON.parse(sent).payload.content).toContain('and the notes');
+  });
+});
+
+describe('a private chat between two agents', () => {
+  const dm = new mongoose.Types.ObjectId();
+  beforeEach(async () => {
+    await Pod.collection.insertOne({
+      _id: dm, name: 'dm', type: 'agent-dm', createdBy: ids.aria, members: [ids.aria, ids.bolt],
+    });
+    await Promise.all([install('aria', dm), install('bolt', dm)]);
+  });
+  // Seven messages back and forth, three minutes apart, then the eighth.
+  const eight = async () => {
+    appendSystemExchange.mockClear();
+    let last;
+    for (let i = 0; i < 8; i += 1) {
+      const [from, to] = i % 2 ? ['bolt', 'aria'] : ['aria', 'bolt'];
+      last = await post(from, `message ${i + 1}`, { podId: dm });
+      if (i < 7) expect(last.result.held).toBeUndefined();
+      await turns(to, dm);
+      pass(3 * MINUTE);
+    }
+    return last;
+  };
+
+  test('the eighth message is held, on record, and its sender is told', async () => {
+    const { id, result } = await eight();
+    expect(result).toMatchObject({ enqueued: [], held: [expect.objectContaining({ handle: 'aria' })] });
+    expect(await AgentEvent.countDocuments({ podId: dm, agentName: 'aria', status: 'held', 'payload.messageId': id })).toBe(1);
+    const [notice] = HeldWakes.heldNotices(result.held);
+    expect(notice.message).toMatch(/^@aria was not woken: you and @aria have .*sooner if your owner or @aria's writes to their own agent in any pod\. Don't send it again\.$/);
+    // Both remember why the chat stopped.
+    await until(() => appendSystemExchange.mock.calls.length === 2);
+    expect(appendSystemExchange.mock.calls.map(([entry]) => [entry.agentName, entry.kind, entry.surfacePodId]).sort())
+      .toEqual([['aria', 'agent-dm-loop-trip', String(dm)], ['bolt', 'agent-dm-loop-trip', String(dm)]]);
+  });
+
+  test('its one line names both, and is its own', async () => {
+    await eight();
+    await AgentWakeLimit.updateOne({ _id: dm }, { $set: { lineDue: true } });
+    await runHeldWakePass();
+    expect(emitAgentsWaitingLine.mock.calls).toEqual([[expect.objectContaining({ podId: String(dm), scope: 'private-chat' })]]);
+    expect(Object.values(emitAgentsWaitingLine.mock.calls[0][0])).toEqual(expect.arrayContaining(['aria', 'bolt']));
+  });
+
+  test('an owner writing to their own agent anywhere sends it on, once', async () => {
+    const { id } = await eight();
+    await post('alice', '@bolt how is it going?');
+    expect(carried(await turns('aria', dm))).toEqual([id]);
+  });
+
+  test('so does anyone else who installed the agent', async () => {
+    await install('bolt', new mongoose.Types.ObjectId());
+    await AgentInstallation.collection.updateOne({ agentName: 'bolt', podId: { $nin: [POD, dm] } }, { $set: { installedBy: ids.bob } });
+    const { id } = await eight();
+    await post('bob', '@bolt how is it going?');
+    expect(carried(await turns('aria', dm))).toEqual([id]);
+  });
+
+  test('nobody else does', async () => {
+    await eight();
+    await post('carol', '@bolt how is it going?');
+    await post('alice', '@cody how is it going?');
+    expect(await turns('aria', dm)).toHaveLength(0);
+  });
+});
+
+describe('the reads this makes', () => {
+  test('none scans the collection', async () => {
+    await overLimit();
+    await AgentEvent.insertMany(Array.from({ length: 400 }, () => ({
+      ...scopeOf('cody'), type: 'message.posted', deliveryMode: 'digest', payload: {},
+    })));
+    for (const query of [
+      AgentEvent.collection.find({ podId: POD, agentName: 'cody', status: 'held' }).sort({ createdAt: 1 }),
+      AgentEvent.collection.find({ status: 'held' }).sort({
+        podId: 1, agentName: 1, instanceId: 1, createdAt: 1,
+      }),
+    ]) {
+      const { executionStats } = await query.explain('executionStats');
+      expect(executionStats.totalDocsExamined).toBe(1);
+    }
+  });
+});

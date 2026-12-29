@@ -8,7 +8,9 @@ import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 // indefinitely; the ack-gate below short-circuits if status is already `'acked'`.
 // 'expired': a pending event nobody claimed within the retention window (F381).
 // Terminal and kept, so an unanswered wake stays countable after the fact.
-type AgentEventStatus = 'pending' | 'folding' | 'delivered' | 'acked' | 'failed' | 'expired';
+// 'held': a wake over the limit on agents waking one another (ADR-018 D6.6). No
+// driver claims it; heldWakeService sends it on later, or drops it to expired.
+type AgentEventStatus = 'pending' | 'folding' | 'delivered' | 'acked' | 'failed' | 'expired' | 'held';
 type AgentEventDeliveryMode = 'wake' | 'digest';
 type DeliveryOutcome = 'acknowledged' | 'posted' | 'no_action' | 'skipped' | 'error';
 
@@ -102,6 +104,22 @@ export interface IApprovalResolvedEventPayload {
   content: string;
 }
 
+export interface IHeldWake {
+  // Which limit was hit: one agent waking another, or all of them in this pod.
+  limit: 'pair' | 'pod';
+  // When it may go out. Null when only a person can send it on.
+  until?: Date | null;
+  stopped?: boolean;
+  // The first wake for a task a person made waits only for room (agentWakeLimit).
+  free?: boolean;
+  // In a private chat between two agents, where no person can write.
+  privateChat?: boolean;
+  // The tasks it is about, and whether they were unfinished then. A wake about
+  // work that has been finished since isn't sent.
+  taskIds?: string[];
+  tasksOpen?: boolean;
+}
+
 interface IAgentEventDelivery {
   outcome?: DeliveryOutcome;
   reason?: string;
@@ -120,6 +138,13 @@ export interface IAgentEvent extends Document {
   status: AgentEventStatus;
   // Independent of `delivery`, which records the eventual ack outcome.
   deliveryMode: AgentEventDeliveryMode;
+  // `agentName:instanceId` of the agent that caused this wake, by any route: a
+  // mention, a task, a question. Absent when a person or the server did.
+  wokenBy?: string;
+  // Why this wake waited, as its sender was told. Kept once it is sent.
+  held?: IHeldWake;
+  // When a held wake was sent on; createdAt moves to the same moment.
+  sentOnAt?: Date;
   attempts: number;
   deliveredAt?: Date;
   expiredAt?: Date;
@@ -173,13 +198,27 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     podId: { type: Schema.Types.ObjectId, ref: 'Pod', required: true, index: true },
     type: { type: String, required: true },
     payload: Schema.Types.Mixed,
-    status: { type: String, enum: ['pending', 'folding', 'delivered', 'acked', 'failed', 'expired'], default: 'pending' },
+    status: { type: String, enum: ['pending', 'folding', 'delivered', 'acked', 'failed', 'expired', 'held'], default: 'pending' },
     expiredAt: Date,
     unansweredNoticeAt: { type: Date, default: null },
     unansweredLineFailedAt: Date,
     unansweredToldMessages: { type: [String], default: undefined },
     releasedAt: { type: Date, default: null },
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
+    wokenBy: { type: String, default: undefined },
+    held: {
+      type: new Schema({
+        limit: { type: String, enum: ['pair', 'pod'] },
+        until: Date,
+        stopped: Boolean,
+        free: Boolean,
+        privateChat: Boolean,
+        taskIds: { type: [String], default: undefined },
+        tasksOpen: Boolean,
+      }, { _id: false }),
+      default: undefined,
+    },
+    sentOnAt: Date,
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
     error: String,
@@ -232,6 +271,13 @@ AgentEventSchema.index(
 AgentEventSchema.index(
   { createdAt: 1 },
   { partialFilterExpression: { status: 'pending', inProcessQueued: true }, name: 'in_process_queue' },
+);
+
+// What waits for one agent in one pod, and every pod with something waiting.
+// Holds only the held rows, so an ordinary event never writes to it.
+AgentEventSchema.index(
+  { podId: 1, agentName: 1, instanceId: 1, createdAt: 1 },
+  { partialFilterExpression: { status: 'held' }, name: 'held_wakes' },
 );
 
 export const AgentEvent: Model<IAgentEvent> = mongoose.model<IAgentEvent>(

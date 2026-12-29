@@ -16,6 +16,8 @@ const AgentEventService = require('../services/agentEventService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const User = require('../models/User');
 
+type AgentSeat = { agentName?: string; instanceId?: string };
+
 interface AuthedReq {
   params: { messageId?: string; emoji?: string };
   body: { emoji?: string };
@@ -24,7 +26,7 @@ interface AuthedReq {
   // Set by agentRuntimeAuth — present when caller used a cm_agent_*
   // token instead of a human JWT. Both paths populate _id on the
   // resolved bot User row (per agent-runtime memory note 2026-05-08).
-  agentUser?: { _id?: unknown };
+  agentUser?: { _id?: unknown; botMetadata?: AgentSeat };
 }
 interface AuthedRes {
   status: (n: number) => AuthedRes;
@@ -158,6 +160,7 @@ async function enqueueReactionAcknowledgement({
   messageId,
   emoji,
   reactorIsAgent,
+  reactorSeat,
 }: {
   podId: string;
   authorUserId: string;
@@ -165,6 +168,7 @@ async function enqueueReactionAcknowledgement({
   messageId: string | number;
   emoji: string;
   reactorIsAgent: boolean;
+  reactorSeat?: AgentSeat;
 }): Promise<void> {
   // An agent reacting to its own message already has the information and must
   // not wake itself. This also keeps autonomous reaction workflows from
@@ -207,6 +211,8 @@ async function enqueueReactionAcknowledgement({
       // name could be un-capped by anyone reacting to an old message of its
       // own. This overrode an earlier read.
       type: 'message.posted',
+      // An agent's reaction over the wake limit is only an update.
+      ...(reactorSeat?.agentName ? { wokenBy: { ...reactorSeat, kind: 'ambient' as const } } : {}),
       payload: {
         content: reactionAcknowledgementContent(emoji),
         reactedMessageId: String(messageId),
@@ -294,6 +300,7 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
         // `dualAuth` populates `req.agentUser` only for cm_agent_* runtime
         // tokens, so its presence IS the authorship answer at this point.
         reactorIsAgent: Boolean(req.agentUser?._id),
+        reactorSeat: req.agentUser?.botMetadata,
       });
     }
     res.json({ ok: true, reactions });

@@ -442,6 +442,27 @@ describe('V2MessageRow', () => {
     expect(screen.getByText('Ben 向 Nova 提出的请求一直没有答复，现已结束。Ben 可以重新提出。')).toBeInTheDocument();
   });
 
+  test.each([
+    ['pair', /^Aria and Bolt kept going back and forth, so .* Write anything here to let them continue\.$/],
+    ['pod', /^The agents here kept going back and forth, so .* Write anything here to let them continue\.$/],
+    ['private-chat', /^Aria and Bolt kept going back and forth here, so .* write to it in any pod to let them continue\.$/],
+  ])('F849: says whose messages are on hold and what lets them go on (%s)', (scope, text) => {
+    render(
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '48', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-29T09:00:00.000Z',
+          payload: {
+            kind: 'system-action', action: 'agents-waiting', actorName: 'Aria', agentLabel: 'Bolt', scope: scope as 'pair',
+          },
+          user: { username: 'aria', isBot: true },
+        }} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(text).closest('.v2-system-action-line')).toHaveClass('v2-system-action-line--notice');
+  });
+
   // F339: new people @mentioned their own never-connected agent, read "Its owner
   // can connect it", and left without connecting.
   const notConnected = (agentKey?: string) => ({

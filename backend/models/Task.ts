@@ -63,6 +63,7 @@ export interface ITask extends Document {
   claimDeliveries?: string[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
+  firstAgentWakeAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
   // is deferred rather than rescued, at most three times. The counter lives on
   // the row so the sweep stays stateless; it resets on every claim, so a seat
@@ -125,6 +126,8 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    // When an agent first woke another about this task (taskEventService, takeFirstWake).
+    firstAgentWakeAt: { type: Date, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },

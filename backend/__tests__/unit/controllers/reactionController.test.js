@@ -339,6 +339,47 @@ describe('reactionController.addReaction — agent runtime path', () => {
     );
   });
 
+  test("an agent's reaction counts toward how often agents may wake one another (F849)", async () => {
+    pool.query.mockResolvedValueOnce(messageLookup('pod-loop', 'author-bot'));
+    MessageReaction.add.mockResolvedValueOnce(true);
+    User.findById.mockReturnValue({
+      select: () => ({
+        lean: () => Promise.resolve({ isBot: true, username: 'looper', botMetadata: { agentName: 'openclaw' } }),
+      }),
+    });
+
+    await reactionController.addReaction({
+      params: { messageId: '78' },
+      body: { emoji: '🎉' },
+      agentUser: { _id: 'agent-reactor', isBot: true, botMetadata: { agentName: 'nova', instanceId: 'default' } },
+      agentInstallations: [{ podId: 'pod-loop', status: 'active' }],
+    }, buildRes());
+    await new Promise((r) => { setImmediate(r); });
+
+    expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      wokenBy: { agentName: 'nova', instanceId: 'default', kind: 'ambient' },
+    }));
+  });
+
+  test("a person's reaction counts toward nothing", async () => {
+    pool.query.mockResolvedValueOnce(messageLookup('pod-loop', 'author-bot'));
+    podListing('human-reactor');
+    MessageReaction.add.mockResolvedValueOnce(true);
+    User.findById.mockReturnValue({
+      select: () => ({
+        lean: () => Promise.resolve({ isBot: true, username: 'looper', botMetadata: { agentName: 'openclaw' } }),
+      }),
+    });
+
+    await reactionController.addReaction({
+      params: { messageId: '79' }, body: { emoji: '🎉' }, user: { _id: 'human-reactor' },
+    }, buildRes());
+    await new Promise((r) => { setImmediate(r); });
+
+    expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+    expect(AgentEventService.enqueue.mock.calls[0][0]).not.toHaveProperty('wokenBy');
+  });
+
   test('derives the same instance suffix that a token-authenticated recipient polls', async () => {
     pool.query
       .mockResolvedValueOnce(messageLookup('pod-suffix', 'suffix-bot'));

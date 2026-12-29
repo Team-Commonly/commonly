@@ -122,7 +122,10 @@ export interface V2Message {
     introState?: string;
     /** On a run-request-declined or -ended line: who asked, and the agent's label (F449). */
     requesterName?: string;
+    /** Also on agents-waiting: the other of the two agents. */
     agentLabel?: string;
+    /** On agents-waiting: whose messages are on hold (F849). */
+    scope?: 'pair' | 'pod' | 'private-chat';
     taskId?: string;
     elements?: unknown[];
     v?: number;

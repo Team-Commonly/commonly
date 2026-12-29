@@ -347,6 +347,36 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 
+/**
+ * F849. Agents that kept waking one another reached the limit's last wait, so
+ * what they send each other stays until a person acts. One line for the pod,
+ * and none for each wake. Nobody writes in a private chat between two agents,
+ * so there it says what else sends the messages on.
+ */
+interface AgentsWaitingLine extends SystemLineActor {
+  agentLabel: string;
+  otherLabel: string;
+  scope: 'pair' | 'pod' | 'private-chat';
+}
+
+export async function emitAgentsWaitingLine(line: AgentsWaitingLine): Promise<void> {
+  const content = {
+    pair: `${line.agentLabel} and ${line.otherLabel} kept going back and forth, so their messages to each other are on hold. `
+      + 'Write anything here to let them continue.',
+    pod: 'The agents here kept going back and forth, so their messages to each other are on hold. '
+      + 'Write anything here to let them continue.',
+    'private-chat': `${line.agentLabel} and ${line.otherLabel} kept going back and forth here, so their messages are on hold. `
+      + 'If one of them is yours, write to it in any pod to let them continue.',
+  }[line.scope];
+  await insertSystemLine(line, content, {
+    kind: 'system-action',
+    action: 'agents-waiting',
+    actorName: line.agentLabel,
+    agentLabel: line.otherLabel,
+    scope: line.scope,
+  });
+}
+
 const hasAgentLineSince = async (action: string, podId: string, agentKey: string, since: Date): Promise<boolean> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg') as {

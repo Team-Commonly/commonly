@@ -115,6 +115,18 @@ describe('F490: the waking mention is not unseen for the reply that answers it',
       expect(hold).toMatchObject({ unseenCount: 1, messages: [{ content: 'the thread root' }] });
     });
 
+    // F849: held wakes go out as one, whatever thread each was written in.
+    it('names a joined message by its own thread, not by the row it joined', async () => {
+      const lead = await say('@codex in the pod');
+      const inThread = await say('@codex in the thread');
+      const under = await say('@codex in another thread');
+      const back = await say('@codex in the pod again');
+      await event(lead, { payload: { messageId: lead, coalesced: [{ messageId: inThread, threadRootId: '901' }] } });
+      await event(under, { payload: { messageId: under, threadRootId: '902', coalesced: [{ messageId: back, threadRootId: null }] } });
+      expect(await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: ['901'] })).toEqual([inThread]);
+      expect(await Freshness.deliveredTriggerIds({ ...agent, podId, candidateIds: ['902'] })).toEqual([under]);
+    });
+
     it('matches a numeric thread root stored as a number', async () => {
       const mention = await say('@codex in a PG-numbered thread');
       await event(mention, { payload: { messageId: mention, threadRootId: 133559 } });

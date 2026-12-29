@@ -139,7 +139,9 @@ describe('GET /events accountUse stamp', () => {
     AgentEventService.listInboxPage.mockResolvedValue({ events: [], inboxCount: 0 });
     const res = resMock();
     await getHandler()(reqFor({ runtimeType: 'webhook', host: 'byo' }), res);
-    expect(res.json).toHaveBeenCalledWith({ events: [], inboxCount: 0 });
+    expect(res.json).toHaveBeenCalledWith({
+      events: [], inboxCount: 0, wakeLimits: expect.any(Object),
+    });
     expect(stampPodQueries()).toHaveLength(0);
     expect(User.find).not.toHaveBeenCalled();
   });

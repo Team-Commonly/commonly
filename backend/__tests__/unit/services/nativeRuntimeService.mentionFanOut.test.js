@@ -99,6 +99,24 @@ describe("a hosted agent's post reaches the agents it names", () => {
     });
   });
 
+  test('the tool result names an agent the wake limit held, so the model does not repeat it (F821)', async () => {
+    AgentMentionService.enqueueAgentPost.mockResolvedValueOnce({
+      held: [{
+        handle: 'claude-code', agentName: 'claude-code', instanceId: 'default', limit: 'pod', until: null,
+      }],
+    });
+    axios.post
+      .mockResolvedValueOnce(callsTool('commonly_post_message', { content: HANDOFF }))
+      .mockResolvedValueOnce(says('NO_REPLY'));
+
+    await runAgent(scout, ask);
+
+    const { messages } = axios.post.mock.calls[1][1];
+    const toolResult = messages.find((message) => message.role === 'tool');
+    expect(toolResult.content).toContain('@claude-code was not woken: agents have woken each other too often here');
+    expect(toolResult.content).toContain("when a person writes here. Don't send it again.");
+  });
+
   test('a reply the model wrote without the tool goes through it too', async () => {
     axios.post.mockResolvedValueOnce(says(HANDOFF));
 

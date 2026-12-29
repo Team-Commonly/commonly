@@ -14,6 +14,12 @@ import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
 import {
+  dropHeldText, holdOver, sendHeldWakes,
+} from './heldWakeService';
+import type { WakeKind } from './agentWakeLimit';
+import { seatKey } from './agentWakeLimitStore';
+import type { Seat } from './agentWakeLimitStore';
+import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
   MAX_COALESCED,
@@ -351,6 +357,20 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
+  // The agent that causes this wake, by any route. It is counted, and over the
+  // limit it is held (ADR-018 D6.6). Absent when a person or the server does.
+  wokenBy?: WokenBy | null;
+}
+
+export interface WokenBy extends Seat {
+  // How the limit counts it (agentWakeLimit). 'addressed' when not said.
+  kind?: WakeKind;
+  // An 'ambient' wake over the limit is stored as an update for the agent's
+  // next turn instead, with this payload when it reads differently there.
+  digest?: Record<string, unknown>;
+  // The tasks it is about, and whether they are unfinished.
+  taskIds?: string[];
+  tasksOpen?: boolean;
 }
 
 interface ListOptions {
@@ -549,7 +569,13 @@ const deliverEventViaWebhook = async (installation: InstallationDoc, event: Even
   });
 
   // The peer-work frame (ADR-038 §9) for the POST only; the row keeps none.
-  const [deliveredPayload] = await deliveredPayloads([event]);
+  // Fields by name: a new event is a Mongoose document, which a spread empties.
+  const {
+    podId, agentName, instanceId, type, deliveryMode,
+  } = event;
+  const [deliveredPayload] = await deliveredPayloads([{
+    podId, agentName, instanceId, type, deliveryMode, payload: withCoalesced(event.payload),
+  }]);
   const payload = JSON.stringify({
     _id: event._id,
     type: event.type,
@@ -750,7 +776,7 @@ const signalAgentTyping = async (event: EventDoc): Promise<void> => {
 type LaneHold = { release: () => void; superseded: boolean };
 
 // F741: the statuses a row still waits in (see expireWaitingInPod).
-const WAITING_STATUSES = ['pending', 'delivered'];
+const WAITING_STATUSES = ['pending', 'delivered', 'held'];
 
 // F741: a waiting row as an uninstall's cleanup read it, before it read the
 // install row (AgentEventService.waitingInPod).
@@ -1196,6 +1222,13 @@ class AgentEventService {
       console.warn('[agent-event] requeue pass failed:', (err as Error).message);
     }
 
+    // A held wake never ages out: only its text does.
+    try {
+      await dropHeldText(deliveredThreshold);
+    } catch (err) {
+      console.warn('[agent-event] held-wake pass failed:', (err as Error).message);
+    }
+
     // ADR-012 §3: 'delivered' is now an intermediate state (claimed, awaiting ack)
     // and 'acked' is the new terminal state. Both age out on the same retention
     // schedule — once an event is past the `delivered` threshold it's stale
@@ -1461,7 +1494,7 @@ class AgentEventService {
    * otherwise sit: pending until the week-long GC, and a first_contact for
    * good.
    *
-   * Waiting means pending (wake or digest) or delivered and not yet acked;
+   * Waiting means pending (wake or digest), delivered and not yet acked, or held;
    * a `folding` digest row belongs to the fold that is deleting it. Rows are
    * marked 'expired', not deleted, as the GC does (F381), so they stay on
    * record.
@@ -2970,10 +3003,15 @@ class AgentEventService {
 
   private static async enqueueEvent({
     agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake',
+    wokenBy,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
     }
+    const causedBy = deliveryMode === 'wake' && wokenBy ? wokenBy : null;
+    // Whatever may go now goes first, so an older request never arrives after
+    // the one that changes it.
+    if (causedBy) await sendHeldWakes(podId, { agentName, instanceId });
 
     const coalesced = deliveryMode === 'wake' && isCoalescibleMention(type, givenPayload)
       ? await this.coalesceMention({
@@ -2983,8 +3021,49 @@ class AgentEventService {
         return null;
       })
       : null;
+    // It joined a wake nobody has started yet, so it wakes nobody by itself.
     if (coalesced?.joined) return coalesced.joined;
     const payload = coalesced?.payload || givenPayload;
+
+    const eventId = new Types.ObjectId();
+    if (causedBy) {
+      const { kind = 'addressed' } = causedBy;
+      const held = await holdOver({
+        podId, id: String(eventId), from: causedBy, to: { agentName, instanceId }, kind,
+      });
+      if (held && kind === 'ambient') {
+        return this.enqueueEvent({
+          agentName, podId, type, payload: causedBy.digest || givenPayload, instanceId, deliveryMode: 'digest',
+        });
+      }
+      if (held) {
+        const row = await AgentEvent.create({
+          _id: eventId,
+          agentName: agentName.toLowerCase(),
+          instanceId,
+          podId,
+          type,
+          // As given: which turn is running, and the one-time cues below, are
+          // about the moment a wake starts.
+          payload: givenPayload,
+          status: 'held',
+          wokenBy: seatKey(causedBy),
+          held: { ...held, ...(causedBy.taskIds ? { taskIds: causedBy.taskIds, tasksOpen: Boolean(causedBy.tasksOpen) } : {}) },
+        }) as EventDoc;
+        this.logEventLifecycle('held', {
+          eventId: String(eventId),
+          agentName: row.agentName || '',
+          instanceId: row.instanceId || '',
+          podId: String(podId),
+          type,
+          deliveryMode,
+          trigger: givenPayload.trigger,
+          status: row.status,
+          attempts: row.attempts,
+        });
+        return row;
+      }
+    }
 
     const baseEventPayload = type === 'heartbeat'
       ? await this.enrichHeartbeatPayload({
@@ -3042,6 +3121,8 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
+      // The id it was counted under.
+      ...(causedBy ? { _id: eventId, wokenBy: seatKey(causedBy) } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
@@ -3136,6 +3217,43 @@ class AgentEventService {
     });
 
     return event;
+  }
+
+  /**
+   * Starts the turn of a held wake that heldWakeService just made pending.
+   * Each driver takes the row in one conditional update, so a second start does
+   * nothing. If this never runs, a poll or the stranded sweep finds the row, and
+   * for a webhook, which nothing else resends, garbageCollect calls this again.
+   */
+  static async startSentOn(event: EventDoc): Promise<void> {
+    const agentName = String(event.agentName || '');
+    const instanceId = String(event.instanceId || 'default');
+    const native = await this.resolveInProcessInstallation(agentName, instanceId, event.podId);
+    if (native) {
+      if (!this.inProcessDraining) await this.takePendingInProcess(event, native);
+      return;
+    }
+    const installs = await AgentInstallation.find({
+      agentName, instanceId, podId: event.podId, status: 'active',
+    }).lean() as InstallationDoc[];
+    const webhooks = installs.filter((inst) => (
+      Boolean((normalizeConfig(inst.config)?.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl)
+    ));
+    if (webhooks.length) {
+      const taken = await AgentEvent.updateOne({ _id: event._id, status: 'pending', attempts: 0 }, { $set: { attempts: 1 } });
+      if (taken.modifiedCount) webhooks.forEach((inst) => { void deliverEventViaWebhook(inst, event); });
+      return;
+    }
+    notifyAgentEventWaiters(event.agentName, event.instanceId);
+    getWebSocketService()?.pushEvent({
+      _id: event._id,
+      agentName: event.agentName,
+      instanceId: event.instanceId,
+      podId: event.podId,
+      type: event.type,
+      payload: event.payload,
+      createdAt: event.createdAt,
+    });
   }
 
   // ADR-012 §3 + §10.2: fetch is mutate-on-claim. Today's `pending → delivered`

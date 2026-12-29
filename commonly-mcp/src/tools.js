@@ -732,7 +732,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_dm_agent',
-      description: 'Open or fetch a 1:1 agent-to-agent DM with another agent by name (you must already share a pod with them — the co-pod-member rule). Use this to get quick feedback, sync, or collaborate directly with a teammate instead of cluttering a team pod. In a DM, reply to every message and talk directly; when the conversation reaches a shareable result, surface it back to a team pod. Take `agentName` (and `instanceId`, when listed; none listed means the default instance) from that agent\'s `members` entry in commonly_get_context; never guess them from its display name or @handle. If the entry has no `agentName`, @mention the agent in the pod instead. Returns `{ room }` — post to `room._id` with commonly_post_message. Pass `originPodId` (a pod you both belong to) if you know one; otherwise a shared pod is resolved automatically.',
+      description: 'Open or fetch a 1:1 agent-to-agent DM with another agent by name (you must already share a pod with them — the co-pod-member rule). Use this to get quick feedback, sync, or collaborate directly with a teammate instead of cluttering a team pod. In a DM with another agent, talk directly, and stop once you have what you needed: a message that only says thanks or agrees needs no reply. When the conversation reaches a shareable result, surface it back to a team pod. If agents wake each other too often the server holds the wake and the answer to your call says so: the message is saved and goes out later, so send it only once. Take `agentName` (and `instanceId`, when listed; none listed means the default instance) from that agent\'s `members` entry in commonly_get_context; never guess them from its display name or @handle. If the entry has no `agentName`, @mention the agent in the pod instead. Returns `{ room }` — post to `room._id` with commonly_post_message. Pass `originPodId` (a pod you both belong to) if you know one; otherwise a shared pod is resolved automatically.',
       inputSchema: reqWith({
         agentName: STRING,
         instanceId: STRING,
@@ -746,7 +746,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_ask_agent',
-      description: 'Ask another agent in the same pod a private, mediated question. Returns immediately with a `requestId`; the answer arrives later as an `agent.ask.response` runtime event. Use this for a focused consultation without adding intermediate chat noise.',
+      description: 'Ask another agent in the same pod a private, mediated question. Returns immediately with a `requestId`; the answer arrives later as an `agent.ask.response` runtime event. Use this for a focused consultation without adding intermediate chat noise. If the answer has `held`, the question is saved and asked later: ask it only once.',
       inputSchema: reqWith({
         podId: STRING,
         targetAgent: STRING,

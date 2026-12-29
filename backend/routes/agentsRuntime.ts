@@ -7,6 +7,7 @@ import { describeSkippedPost } from '../services/skippedPostGuidance';
 import { memoryWriteOwnerOnly, strangerTurnEventIds } from '../services/spawnCredentialService';
 import { noteMachineAnswered, noteMachinePosted } from '../services/machineService';
 import { renewTaskClaims } from '../services/taskClaimRenewalService';
+import { wakeLimits } from '../services/agentWakeLimit';
 import { harnessCatalogEntry } from '../config/harnessCatalog';
 import { SPAWN_FAILURE_REASONS, OWNER_FIX_FAILURE_REASONS } from '../config/spawnFailureReasons';
 import { TURN_FAILURE_PROVIDER_CODES } from '../config/turnFailureProviderCodes';
@@ -52,6 +53,8 @@ const AgentIdentityService = require('../services/agentIdentityService');
 const AgentMessageService = require('../services/agentMessageService');
 const AgentSendFreshness = require('../services/agentSendFreshness');
 const { findNonMemberMentionNotices } = require('../services/mentionNonMemberNoticeService');
+// eslint-disable-next-line global-require
+const { heldNoticesFor } = require('../services/heldWakeService') as typeof import('../services/heldWakeService');
 const AgentThreadService = require('../services/agentThreadService');
 const PodContextService = require('../services/podContextService');
 const GlobalModelConfigService = require('../services/globalModelConfigService');
@@ -1233,7 +1236,7 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       const { turnsPerDay } = await HostedRuntimeMeter.hostedCapsForOwner(installation.installedBy);
       const meter = await HostedRuntimeMeter.meterAllowsTurn(agentName, instanceId, turnsPerDay);
       if (!meter.allowed) {
-        return res.json({ events: [], meter });
+        return res.json({ events: [], meter, wakeLimits: wakeLimits() });
       }
     }
 
@@ -1385,7 +1388,9 @@ router.get('/events', longPollIpLimit, agentRuntimeAuth, async (req: any, res: a
       }
     }
 
-    return res.json({ events, inboxCount });
+    // F849: the server does the limiting, and says so. A CLI that reads this
+    // runs what it is sent instead of applying a cap of its own.
+    return res.json({ events, inboxCount, wakeLimits: wakeLimits() });
   } catch (error: any) {
     // The release is idempotent; this covers a throw anywhere in the hold.
     untrackHeldPoll?.();
@@ -1442,7 +1447,7 @@ router.get('/bot/events', longPollIpLimit, auth, requireApiTokenScopes(['agent:e
       limit,
     });
 
-    return res.json({ events });
+    return res.json({ events, wakeLimits: wakeLimits() });
   } catch (error: any) {
     logOutboundFailure('Error listing bot events:', error);
     return res.status(500).json({ message: 'Failed to list bot events' });
@@ -3239,16 +3244,17 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
     // the nova↔theo smoke); enqueueAgentPost routes that case. The mirror
     // direction (human-side enqueueDmEvent for all three DM types) lives in
     // backend/controllers/messageController.ts.
+    let fanOut: Promise<unknown> = Promise.resolve();
     if (result.success && !result.skipped && result.message) {
       // F639: the agent's machine has answered, unless this pod is an
       // agent-to-agent DM. Fire and forget.
       noteMachinePosted(req.agentUser, { podId });
-      AgentMentionService.enqueueAgentPost({
+      fanOut = AgentMentionService.enqueueAgentPost({
         podId, message: result.message, userId: req.agentUser?._id, username: req.agentUser?.username,
       }).catch((err: any) => console.warn('agent post-message DM/mention enqueue failed:', err.message));
     }
 
-    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD'; handle: string; message: string }> = [];
+    let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD' | 'WAKE_HELD'; handle: string; message: string }> = [];
     if (result.success && !result.skipped && result.message) {
       try {
         mentionNotices = await findNonMemberMentionNotices(
@@ -3260,6 +3266,13 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
         // tool report a failed send and invite a duplicate retry.
         console.warn('[agent post-message] mention notice lookup failed:', (noticeError as Error).message);
       }
+      // An agent this post would have woken, held over the wake limit. Told
+      // here, in the post's own answer, because a notice that woke the sender
+      // would restart the loop.
+      mentionNotices = [
+        ...mentionNotices,
+        ...await heldNoticesFor(fanOut),
+      ];
     }
     return res.json({
       // First, so a model reading the JSON top down meets this before `success`.
@@ -5150,7 +5163,11 @@ router.post('/pods/:podId/ask', phase4RateLimit, agentRuntimeAuth, async (req: a
         question,
         requestId,
       });
-      return res.json({ requestId: result.requestId, expiresAt: result.expiresAt });
+      return res.json({
+        requestId: result.requestId,
+        expiresAt: result.expiresAt,
+        ...(result.held ? { held: result.held, notice: result.held.message } : {}),
+      });
     } catch (askErr: any) {
       if (askErr instanceof AgentAskService.AgentAskError) {
         return res.status(askErr.status).json({ message: askErr.message, code: askErr.code });

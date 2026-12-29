@@ -2337,9 +2337,8 @@ describe('performRun', () => {
       });
       expect(spawn).toHaveBeenCalledTimes(turns);
       expect(comments).toHaveLength(1);
-      const broadcastAck = callsTo(mockPost, 'evt-broadcast/ack')[0][1].result;
-      if (turns === 1) expect(broadcastAck).toMatchObject({ reason: 'cascade-cap' });
-      else expect(broadcastAck).not.toMatchObject({ reason: 'cascade-cap' });
+      // Over the cap it stays unacked, so the server sends it again.
+      expect(callsTo(mockPost, 'evt-broadcast/ack')).toHaveLength(turns - 1);
     });
   });
 
@@ -6474,7 +6473,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
   const fromAgent = (id, overrides = {}) => inbox(id, { type: 'message.posted', ...overrides });
   const digestRow = (id) => inbox(id, { type: 'message.posted', deliveryMode: 'digest' });
 
-  const fakeServer = ({ pages, agentRows = [], lostClaims = [], renewed, snapshot = true, offSnapshot = [] } = {}) => {
+  const fakeServer = ({ pages, agentRows = [], lostClaims = [], renewed, snapshot = true, offSnapshot = [], wakeLimits } = {}) => {
     const queue = [...pages];
     const acks = [];
     const renewals = [];
@@ -6488,7 +6487,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       if (route === '/api/agents/runtime/events') {
         limits.push(params?.limit);
         polls.push(params);
-        return { events: queue.length ? queue.shift() : [] };
+        return { events: queue.length ? queue.shift() : [], ...(wakeLimits ? { wakeLimits } : {}) };
       }
       if (route.endsWith('/messages')) return { messages: snapshot ? messages : [] };
       if (route.endsWith('/memory')) return { sections: {} };
@@ -7052,7 +7051,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.at(-1)).toMatchObject({ id: 'b', reason: 'cascade-cap' });
+    expect(server.ackedIds()).toEqual(['a']);
     expect(server.renewals).toEqual([['b']]);
     run.handle.stop();
   });
@@ -7135,7 +7134,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.at(-1)).toMatchObject({ id: 'a2', reason: 'cascade-cap' });
+    expect(server.ackedIds()).not.toContain('a2');
     expect(server.ackedIds()).not.toContain('person');
     await run.nextTick();
     expect(promptOf(spawn, 1)).toContain('body-of-person');
@@ -7161,8 +7160,7 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
       await run.nextTick();
     }
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(server.acks.filter(({ id }) => offSnapshot.includes(id)).map(({ reason }) => reason))
-      .toEqual(['cascade-cap', 'cascade-cap', 'cascade-cap', 'cascade-cap']);
+    expect(server.ackedIds()).toEqual(['first']);
     expect(server.renewals).toEqual([]);
     run.handle.stop();
   });
@@ -7178,11 +7176,11 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     await drainMicrotasks();
     await run.nextTick();
     expect(promptOf(spawn, 1)).toContain('body-of-person');
-    expect(server.acks.find(({ id }) => id === 'person')?.reason).not.toBe('cascade-cap');
+    expect(server.ackedIds()).toContain('person');
     run.handle.stop();
   });
 
-  test('a refused turn still refuses a row with no stamp that names no message', async () => {
+  test('a refused turn leaves a row with no stamp that names no message waiting too', async () => {
     const beat = inbox('beat', { type: 'heartbeat', payload: { messageId: undefined } });
     const server = fakeServer({
       pages: [[fromAgent('a1')], [fromAgent('a2'), beat]], agentRows: ['a1', 'a2'],
@@ -7190,7 +7188,54 @@ describe('performRun — an item past the prompt cap waits for the next turn', (
     const run = startRun({ spawn: answered(), limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0 });
     await drainMicrotasks();
     await run.nextTick();
-    expect(server.acks.find(({ id }) => id === 'beat')).toMatchObject({ reason: 'cascade-cap' });
+    expect(server.ackedIds()).toEqual(['a1']);
+    run.handle.stop();
+  });
+
+  describe('F849: over the cap, on a server that sets no limit of its own', () => {
+    // A message runs in the batch. The second case runs alone, and says an agent sent it.
+    test.each([
+      ['a message', (id) => fromAgent(id)],
+      ['an event that runs alone', (id) => inbox(id, {
+        type: 'agent.ask',
+        payload: {
+          requestId: id, question: 'ready?', fromAgent: 'peer', messageId: undefined, senderIsHuman: false,
+        },
+      })],
+    ])('%s is left unacked, said so in the log, and runs when the server sends it again', async (_name, wake) => {
+      const again = wake('late');
+      const server = fakeServer({ pages: [[fromAgent('first')], [again], [again]], agentRows: ['first', 'late'] });
+      const spawn = answered();
+      const start = Date.now();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+      const run = startRun({ spawn, limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0, cascadeResetMs: 60000 });
+      try {
+        await drainMicrotasks();
+        await run.nextTick();
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(server.ackedIds()).toEqual(['first']);
+        expect(run.logs.join('\n')).toMatch(/cascade cap: 1 consecutive agent-triggered turns in pod/);
+        now.mockReturnValue(start + 60001);
+        await run.nextTick();
+        expect(spawn).toHaveBeenCalledTimes(2);
+        expect(server.ackedIds()).toEqual(['first', 'late']);
+      } finally {
+        now.mockRestore();
+        run.handle.stop();
+      }
+    });
+  });
+
+  test('F849: a server that sets the limits is not second-guessed: everything it sends runs', async () => {
+    const pages = ['a1', 'a2', 'a3'].map((id) => [fromAgent(id)]);
+    const server = fakeServer({ pages, agentRows: ['a1', 'a2', 'a3'], wakeLimits: { perPair: 4 } });
+    const spawn = answered();
+    const run = startRun({ spawn, limit: 5, cascadeCap: 1, cascadeAddressedGrace: 0 });
+    await drainMicrotasks();
+    await run.nextTick();
+    await run.nextTick();
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(server.ackedIds()).toEqual(['a1', 'a2', 'a3']);
     run.handle.stop();
   });
 

@@ -1455,6 +1455,12 @@ export const resolveApproval = async (options: ResolveOptions): Promise<ResolveR
     };
   }
   if (parkedCall && transitioned.toolCall) transitioned.toolCall.canonicalArgs = undefined;
+  // A person answered a request here, so nothing agents asked of each other in
+  // this pod waits any longer (ADR-018 D6.6). Never throws.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { personActed, sendAllHeldIn } = require('./heldWakeService') as typeof import('./heldWakeService');
+  await personActed(transitioned.podId);
+  await sendAllHeldIn(transitioned.podId);
   // The ask is answered either way; the inbox row leaves with it.
   // eslint-disable-next-line global-require
   const { resolve: resolveAttention } = require('./attentionItemService');

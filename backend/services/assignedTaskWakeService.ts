@@ -8,6 +8,7 @@ import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityService';
 import { formatBoardPodLine } from './boardPodCue';
+import { tasksHeldFor } from './heldWakeService';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
   clearRowWakeStamps, countRowOutcome, findRowWakeStates, recordRowWakes, resetRowWake, stopRowWake, unstopRowWake,
@@ -359,7 +360,11 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     if (!assigned.length) continue;
     visited.add(key);
     // eslint-disable-next-line no-await-in-loop
-    const owned = await wakeableRows(assigned, install, principalId, key, now);
+    const waiting = await tasksHeldFor(install.podId, install);
+    const held = assigned.filter((row) => waiting.has(row.taskId));
+    if (held.length) logSkip(install, held, 'held', now);
+    // eslint-disable-next-line no-await-in-loop
+    const owned = await wakeableRows(assigned.filter((row) => !waiting.has(row.taskId)), install, principalId, key, now);
     if (!owned.length) continue;
     // Historical webhook rows lost their reasons. Silent completions require
     // durable writer provenance, independent of mutable runtime configuration.

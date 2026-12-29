@@ -1069,6 +1069,9 @@
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
       "mentionUnanswered": "{{name}} didn't answer this and may be offline. Ask again later, or ask someone else in the pod.",
+      "agentsWaiting": "{{name}} and {{agent}} kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.",
+      "agentsWaitingPod": "The agents here kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.",
+      "agentsWaitingPrivate": "{{name}} and {{agent}} kept going back and forth here, so their messages are on hold. If one of them is yours, write to it in any pod to let them continue.",
       "taskClaimedVerb": "claimed"
     },
     "claimRun": {

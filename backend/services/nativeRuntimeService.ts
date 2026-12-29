@@ -54,6 +54,7 @@ import { HEARTBEAT_SEAT_LINES, isSchedulerHeartbeatPodLine } from './heartbeatCu
 import { MESSAGE_KINDS } from './messageContract';
 import { askerStartCommandCue } from './askerStartCommandCue';
 import { asksThisAgent, carriesOtherAuthors } from './mentionCoalesce';
+import { heldAnswer } from './heldWakeService';
 import { answerRootOfWake, threadOfMessage, NON_ANSWER_KINDS } from './agentAnswerService';
 import { isPersonalPodType } from './podTypePolicyService';
 import { heardItFirst, singleAnswerWake } from './unnamedMessage';
@@ -1259,18 +1260,19 @@ interface DispatchResult {
  * route does for an external agent's post. postMessage stores the row and
  * wakes no one, so without this a hosted lead's @handoff reached nobody (F62).
  * The username is the account name the post was stored under, derived the way
- * the posting path derives it. Fire and forget: the post already stands.
+ * the posting path derives it. Never rejects: the post already stands. Only
+ * commonly_post_message waits on it, to tell the model which mentions were held.
  */
 const fanOutAgentPost = (
   { podId, agentName, instanceId }: { podId: unknown; agentName: string; instanceId?: string },
   result: { success?: boolean; skipped?: boolean; message?: { userId?: { _id?: unknown } } } | null | undefined,
-): void => {
+): Promise<unknown> => {
   const authorId = result?.message?.userId?._id;
-  if (!result?.success || result.skipped || !authorId) return;
+  if (!result?.success || result.skipped || !authorId) return Promise.resolve();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const AgentIdentityService = require('./agentIdentityService');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  require('./agentMentionService').enqueueAgentPost({
+  return require('./agentMentionService').enqueueAgentPost({
     podId: String(podId),
     message: result.message,
     userId: String(authorId),
@@ -1600,8 +1602,11 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        const posted = postToolResult(ctx, result);
+        // An agent this post would have woken, held over the wake limit: said
+        // in this call's own result.
+        return { ...posted, content: { ...(posted.content as object), ...await heldAnswer(fanOut) } };
       }
 
       case 'commonly_offer_hosted_agent': {
@@ -2074,7 +2079,9 @@ export async function dispatchTool(
         }
         const claimed = result.task as { taskId?: unknown; status?: unknown; claimExpiresAt?: unknown };
         return {
-          content: { ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt },
+          content: {
+            ok: true, taskId: String(claimed.taskId), status: claimed.status, claimExpiresAt: claimed.claimExpiresAt, ...await heldAnswer(result.wakes),
+          },
         };
       }
 

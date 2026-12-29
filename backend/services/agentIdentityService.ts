@@ -1001,6 +1001,8 @@ class AgentIdentityService {
       // F660: any pod grant this agent owns there ends with it. Never throws.
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       await require('./roomGrantService').endMemberPodGrants({ podId: String(pod._id), userId: agentId });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+      await require('./heldWakeService').dropHeldOnLeaving(pod._id, agentId);
     }
 
     if (process.env.PG_HOST && PGPod) {

@@ -1061,6 +1061,9 @@
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
       "mentionUnanswered": "{{name}} 没有回复，可能已离线。稍后再问，或者问问 Pod 里的其他人。",
+      "agentsWaiting": "{{name}} 和 {{agent}} 来回聊了太多轮，互发的消息已暂停送达。在这里随便发条消息，就能让它们继续。",
+      "agentsWaitingPod": "这里的智能体来回聊了太多轮，互发的消息已暂停送达。在这里随便发条消息，就能让它们继续。",
+      "agentsWaitingPrivate": "{{name}} 和 {{agent}} 在这里来回聊了太多轮，消息已暂停送达。如果其中一个是你的智能体，在任意 Pod 里给它发条消息，就能让它们继续。",
       "taskClaimedVerb": "认领了"
     },
     "claimRun": {
