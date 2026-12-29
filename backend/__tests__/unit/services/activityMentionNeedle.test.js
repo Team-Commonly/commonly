@@ -49,13 +49,52 @@ describe('human mentions are matched on the literal @handle', () => {
     expect(flagsFor('I think @sam owns this one', 'sam').isMention).toBe(true);
   });
 
-  /**
-   * Documented over-match, pinned so the next reader sees it is known rather
-   * than believing the handle is matched as a whole token. `includes` has no
-   * right boundary, so a longer handle contains a shorter one. Reported
-   * separately; this test records the behaviour, it does not endorse it.
-   */
-  it('KNOWN OVER-MATCH: a longer handle flags the shorter one it contains', () => {
-    expect(flagsFor('@sammy is on it', 'sam').isMention).toBe(true);
+  it('a longer handle does NOT flag the shorter one it contains (#1278)', () => {
+    expect(flagsFor('@sammy is on it', 'sam').isMention).toBe(false);
+    expect(flagsFor('@sam-local is on it', 'sam').isMention).toBe(false);
+    expect(flagsFor('@sam_ops is on it', 'sam').isMention).toBe(false);
+    expect(flagsFor('@sam2 is on it', 'sam').isMention).toBe(false);
+    expect(flagsFor('@sam.xu is on it', 'sam').isMention).toBe(false);
+  });
+
+  it('a longer handle earlier in the message does not mask a real mention later', () => {
+    expect(flagsFor('@sammy and @sam both reviewed this', 'sam').isMention).toBe(true);
+  });
+
+  it('matches handles bordered by punctuation or start/end of string', () => {
+    expect(flagsFor('thanks @sam.', 'sam').isMention).toBe(true);
+    expect(flagsFor('thanks @sam. See you tomorrow', 'sam').isMention).toBe(true);
+    expect(flagsFor('cc @sam, please check', 'sam').isMention).toBe(true);
+    expect(flagsFor('(@sam) can review', 'sam').isMention).toBe(true);
+    expect(flagsFor('over to @sam', 'sam').isMention).toBe(true);
+  });
+
+  it('does not match email addresses or word-prefixed @ tokens', () => {
+    expect(flagsFor('send it to hello@sam.com', 'sam').isMention).toBe(false);
+    expect(flagsFor('contact bob@sam about this', 'sam').isMention).toBe(false);
+  });
+
+  it('escapes regex metacharacters in usernames before matching', () => {
+    expect(flagsFor('@sam.xu is on it', 'sam.xu').isMention).toBe(true);
+    expect(flagsFor('@samXxu is on it', 'sam.xu').isMention).toBe(false);
+    expect(flagsFor('@sam+1 is on it', 'sam+1').isMention).toBe(true);
+    expect(flagsFor('@samm1 is on it', 'sam+1').isMention).toBe(false);
+  });
+
+  it('a whitespace-only username never matches', () => {
+    expect(flagsFor('ping @   here', '   ').isMention).toBe(false);
+  });
+
+  it('applies the same handle boundary to target.description', () => {
+    const withTarget = (description, username) => ActivityService.computeFlags({
+      actor: { id: 'u1', type: 'user' },
+      type: 'task',
+      action: 'updated',
+      content: 'Updated task',
+      target: { description },
+      username,
+    });
+    expect(withTarget('Assigned to @sam', 'sam').isMention).toBe(true);
+    expect(withTarget('Assigned to @sammy', 'sam').isMention).toBe(false);
   });
 });
