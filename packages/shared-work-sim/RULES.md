@@ -57,7 +57,8 @@ clean.
   back to being held and come in another one. A scheduled turn need not be given any. Once a
   person writes to anyone or makes a task, held news may go out at once, also while a
   scheduled turn, or one that a reminder started, still runs after reading it. If that turn
-  then fails, its event may come again with the news or without it: the contract doesn't say.
+  then fails, the news may come once more, in its own event or in another: the contract
+  doesn't say.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -160,6 +161,7 @@ Some plants are reported by other promises too, and that is right:
 - **9:** an agent that claimed a waiting task because it meant to go ahead, and lost that claim, has to say so again. That is judged only when its first claim got no answer and the board has shown the task open since.
 - **11:** news joining an event is judged for messages, new tasks, settled tasks, tasks that can start and any other news the adapter names. Commonly's adapter names the line that says what moved on the board.
 - **11, 13:** news that a failed turn had read is followed for messages and for tasks that the agent made. It is called lost only when a person has written to the agent since, because until then it may still be held. When the server took a late ack from that turn, sending the news again isn't reported. New tasks that get lost this way aren't seen.
+- **11, 13:** when a turn that read held news goes silent, and a person writes before its event comes again, both that event and a new one may have the news, because the server may still take the turn for running. And once the server's timer has run, a wake for a new task that names older open work too is taken for a reminder: nothing tells the two apart.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes. Commonly gives an event back sooner to a client that says its silence means it has stopped. The adapter never says so, and that shorter time isn't tried.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
 - **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.

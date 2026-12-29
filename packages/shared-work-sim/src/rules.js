@@ -291,9 +291,14 @@ function check(history, limits) {
   };
   const workedOn = (turn) => (acks.get(turn.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === turn.id && !failedBefore(turn, ack));
   const failedThen = (turn, next) => turn.call.end < next.call.start && failedBefore(turn, next.call) && !workedOn(turn).length;
-  /** Whether a person wrote to any agent or made a task while a turn ran, and before `call` was over. */
+  /**
+   * Whether a person wrote to any agent or made a task while a turn ran, and before `call`
+   * was over. A silent turn may run until its event comes again.
+   */
   const wroteDuring = (turn, call) => {
-    const over = [...workedOn(turn), ...of('handBack').filter((one) => one.answer.returned?.includes(turn.event)
+    const { deliveries } = events.get(turn.event);
+    const next = deliveries[deliveries.indexOf(turn) + 1];
+    const over = [...workedOn(turn), ...(next ? [next.call] : []), ...of('handBack').filter((one) => one.answer.returned?.includes(turn.event)
       && one.args.deliveries.some((given) => given.event === turn.event && given.delivery === turn.id))];
     return byPerson.some((write) => write.end > turn.call.start && write.start < call.end && !over.some((one) => one.end < write.start));
   };

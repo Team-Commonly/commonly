@@ -1040,7 +1040,7 @@ test('H2: held news that a turn had read comes again only if that turn failed', 
   assert.deepEqual(readAndFailed({ worked: true }), []);
   assert.deepEqual(readAndFailed({ worked: true, later: [0] }), ['H2']);
   // Both events carry it, or the first turn may still be running.
-  assert.deepEqual(readAndFailed({ same: [0], later: [0] }), ['H2']);
+  for (const silent of [false, true]) assert.deepEqual(readAndFailed({ silent, same: [0], later: [0] }), ['H2']);
   assert.deepEqual(readAndFailed({ silent: true, soon: true }), ['H2']);
   assert.deepEqual(readAndFailed({ soon: true }), []);
 });
@@ -1170,14 +1170,19 @@ test('H2: the reference server may send held news out while the scheduled turn t
 
 test('H2: a look that was cut off may have taken what a timer started, so it comes later', () => {
   const news = { handoffs: [{ message: 'm1', from: 'a0' }] };
+  /** What the schedule started is e0, if it isn't e1. */
+  const looks = (w, at, found) => {
+    w.add(at, 'poll', 'a1', {}, { ok: true, events: found ? [event('e0', 'd1')] : [] });
+    if (found) w.add(at, 'ack', 'a1', { event: 'e0', delivery: 'd1' }, OK);
+  };
   const late = (cut, back) => rules(write((w) => {
     w.add([0, 0], 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: 'm1', reached: [], held: ['a1'], refused: [] });
     w.add([1, 1], 'schedule', 'server', { to: 'a1' }, OK);
     if (cut) w.add([1, 1], 'poll', 'a1', {}, CUT);
-    w.add([2, 2], 'poll', 'a1', {}, { ok: true, events: [] });
+    looks(w, [2, 2], !cut);
     // By then the server has taken back whatever the look that was cut off had taken.
     if (back) w.add([3, 12], 'tick', 'server', {}, OK);
-    if (back) w.add([3, 12], 'poll', 'a1', {}, { ok: true, events: [] });
+    if (back) looks(w, [3, 12], true);
     w.add([3, 13], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd2', news)] });
     w.add([4, 14], 'post', 'person', { to: 'a1', replyTo: null }, { ok: true, message: 'm2', reached: ['a1'], held: [], refused: [] });
     w.add([4, 14], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd3', { handoffs: [...news.handoffs, { message: 'm2', from: 'person' }] })] });
