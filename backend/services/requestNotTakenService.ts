@@ -1,5 +1,5 @@
 /**
- * F837: tells the people when one agent's request to another wasn't taken.
+ * F837: tells the people when an agent didn't take someone else's request.
  *
  * An own-machine agent on its owner's personal login works only for that owner,
  * so it refuses every other agent (docs/agents/byo-account-use.md). The refusal
@@ -18,9 +18,15 @@
  * open to strangers. With no such pod the line stays in the direct message,
  * which both people can open. So can anyone who shares a pod with either agent,
  * so there, and in a pod open to strangers, the line names no owner.
+ *
+ * A person's request, or an agent's, also gives the owner a draft to ask it
+ * themselves, where they can already read it (ownerAskService). That is told
+ * once an hour, so an agent's later ask in a day can come without a line.
  */
+import { setLine } from '../repositories/ownerAskRepository';
 import { asksThisAgent } from './mentionCoalesce';
 import { isByoSeat } from './accountUseStamp';
+import { askOwnerAboutMessage } from './ownerAskService';
 import { resolveAgentOwners, displayOwnerId } from './agentOwnerService';
 import { emitRequestNotTakenLine, hasRequestNotTakenLineSince } from './systemActionLineService';
 import { describeError } from '../utils/safeErrorLog';
@@ -51,13 +57,13 @@ type AckedEvent = {
   payload?: Row | null; delivery?: { outcome?: string; reason?: string } | null;
 };
 type Bot = {
-  _id: unknown; username?: string; profilePicture?: string | null;
+  _id: unknown; isBot?: boolean; displayName?: string; username?: string; profilePicture?: string | null;
   botMetadata?: { agentName?: string; instanceId?: string; displayName?: string; ownerUserId?: unknown };
 };
 
 // How many of the agents' shared pods are read to find one with both people in it.
 const SHARED_PODS_READ = 10;
-const BOT_FIELDS = 'username profilePicture isBot botMetadata';
+const BOT_FIELDS = 'username displayName profilePicture isBot botMetadata';
 const inFlight = new Set<string>();
 
 const keyOf = (bot: Bot): string => (
@@ -73,8 +79,8 @@ const botNamed = (agentName: unknown, instanceId: unknown): Promise<Bot | null> 
   'botMetadata.instanceId': String(instanceId || 'default'),
 }).select(BOT_FIELDS).lean();
 
-/** The agents that asked this one for something on the row, each with its first message. */
-const askingAgents = async (event: AckedEvent): Promise<Array<{ bot: Bot; messageId: MessageId }>> => {
+/** Everyone who asked this agent for something on the row, each with their first message. */
+const askers = async (event: AckedEvent): Promise<Array<{ bot: Bot; messageId: MessageId }>> => {
   const payload = event.payload || {};
   if (event.type === 'agent.ask') {
     const bot = payload.fromAgent ? await botNamed(payload.fromAgent, payload.fromInstanceId) : null;
@@ -91,7 +97,7 @@ const askingAgents = async (event: AckedEvent): Promise<Array<{ bot: Bot; messag
     if (OBJECT_ID.test(id) && !firstMessage.has(id)) firstMessage.set(id, (ask.messageId as MessageId) ?? null);
   });
   if (firstMessage.size === 0) return [];
-  const bots = await User.find({ _id: { $in: [...firstMessage.keys()] }, isBot: true })
+  const bots = await User.find({ _id: { $in: [...firstMessage.keys()] } })
     .select(BOT_FIELDS).lean() as Bot[];
   return bots.map((bot) => ({ bot, messageId: firstMessage.get(String(bot._id)) ?? null }));
 };
@@ -148,7 +154,7 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
   const refusing = agentUser;
   let posted = 0;
   try {
-    const asking = await askingAgents(event);
+    const asking = await askers(event);
     if (asking.length === 0) return 0;
 
     // The owner the CLI was told (accountUseStamp), and no other: it takes
@@ -160,8 +166,20 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
     if (!owner) return 0;
 
     for (const { bot, messageId } of asking) {
-      // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
-      if (await tell({ event, refusing, owner, bot, messageId, now })) posted += 1;
+      let ask: { id: string } | null = null;
+      try {
+        // eslint-disable-next-line no-await-in-loop -- a row carries at most nine messages
+        ask = await askOwnerAboutMessage({
+          podId: event.podId, agent: refusing, owner, asker: bot, messageId, runRequestId: event.payload?.runRequestId,
+        });
+      } catch (err) {
+        console.warn('[request-not-taken] owner not asked:', describeError(err).message);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const line = bot.isBot ? await tell({ event, refusing, owner, bot, messageId, now, askId: ask?.id }) : null;
+      // eslint-disable-next-line no-await-in-loop
+      if (line && ask) await setLine(ask.id, line);
+      if (line) posted += 1;
     }
   } catch (err) {
     console.warn('[request-not-taken] notice failed:', describeError(err).message);
@@ -169,22 +187,23 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
   return posted;
 }
 
-async function tell({ event, refusing, owner, bot, messageId, now }: {
-  event: AckedEvent; refusing: Bot; owner: Owner; bot: Bot; messageId: MessageId; now: Date;
-}): Promise<boolean> {
+/** The id of the line it posted, or null. */
+async function tell({ event, refusing, owner, bot, messageId, now, askId }: {
+  event: AckedEvent; refusing: Bot; owner: Owner; bot: Bot; messageId: MessageId; now: Date; askId?: string;
+}): Promise<string | null> {
   const place = await placeFor(event.podId, refusing, owner._id, bot);
-  if (!place) return false;
+  if (!place) return null;
 
   const agentKey = keyOf(refusing);
   const askerKey = keyOf(bot);
   // The day check reads and then writes, so two acks at once in one process
   // would both pass it. Across replicas the worst case is one extra line.
   const flightKey = `${place.podId}:${agentKey}:${askerKey}`;
-  if (inFlight.has(flightKey)) return false;
+  if (inFlight.has(flightKey)) return null;
   inFlight.add(flightKey);
   try {
-    if (await hasRequestNotTakenLineSince(place.podId, agentKey, askerKey, startOfUtcDay(now))) return false;
-    await emitRequestNotTakenLine({
+    if (await hasRequestNotTakenLineSince(place.podId, agentKey, askerKey, startOfUtcDay(now))) return null;
+    return await emitRequestNotTakenLine({
       podId: place.podId,
       actorUserId: String(refusing._id),
       actorUsername: refusing.username || String(event.agentName),
@@ -196,10 +215,10 @@ async function tell({ event, refusing, owner, bot, messageId, now }: {
       askerKey,
       ownerName: String(owner.displayName || owner.username || '').trim() || null,
       open: place.open,
+      askId,
       messageId: place.moved ? null : messageId,
       threadRootId: place.moved ? null : (event.payload?.threadRootId as MessageId) ?? null,
     });
-    return true;
   } finally {
     inFlight.delete(flightKey);
   }
