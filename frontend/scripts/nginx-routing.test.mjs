@@ -241,6 +241,8 @@ test('the page log keeps no code from a link', async () => {
     ['//v2/invite/SECRET', '//v2/invite/-'],
     ['/v2/./invite/SECRET', '/v2/./invite/-'],
     ['/v2/Invite/SECRET', '/v2/Invite/-'],
+    ['/v2/invite/SECREThttps://commonly.me/v2/invite/SECRET', '/v2/invite/-'],
+    ['/v2/register#invite=SECRET', '/v2/register'],
     ['/v2/%69nvite/SECRET', '/v2/'],
     ['/v2/invite%2FSECRET', '/v2/invite'],
     ['/guides/run-claude-code-and-codex-together/', '/guides/run-claude-code-and-codex-together/'],
