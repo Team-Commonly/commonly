@@ -262,17 +262,28 @@ function check(history, limits) {
     || call.time - lastSign(delivery, call) >= limits.redeliverMs;
   const carrying = (event, has) => event.deliveries.filter((one) => has(one.item));
   const mayHaveRead = (event, has) => (acks.get(event.id) || []).some((ack) => carrying(event, has).some((one) => one.id === ack.args.delivery));
-  /** Whether `later` carries what the turns that got `event` failed to read. */
-  const movedOn = (event, later, has) => {
-    const last = carrying(event, has).at(-1);
-    const next = carrying(later, has)[0].call;
-    return last.call.end < next.start && failedBefore(last, next)
-      && !(acks.get(event.id) || []).some((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
+  /**
+   * Whether two events never said it at the same time: whenever it went from one of
+   * them to the other, the turn that had it had failed. News that was held back may
+   * also go out while a scheduled turn that read it still runs, once a person writes.
+   */
+  const takeTurns = (one, other, has, wasHeld) => {
+    const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
+    return all.every((next, n) => {
+      const last = all[n - 1];
+      if (!last || last.event === next.event) return true;
+      const worked = (acks.get(last.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
+      if (wasHeld && of('post').some((call) => call.who === 'person' && call.args.to === one.to && call.end > last.call.start
+        && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
+      return last.call.end < next.call.start && failedBefore(last, next.call) && !worked.length;
+    });
   };
-  /** The events that say something, without those whose news another event took over. */
-  const saying = (to, has) => {
+  /** The events that say something, without those that another one took over from. */
+  const saying = (to, has, wasHeld = false) => {
     const all = [...events.values()].filter((event) => event.to === to && carrying(event, has).length);
-    return all.filter((event) => !all.some((later) => later !== event && movedOn(event, later, has)));
+    const last = (event) => carrying(event, has).at(-1).call.start;
+    return all.filter((event) => !all.some((later) => later !== event && last(later) >= last(event)
+      && (last(later) > last(event) || all.indexOf(later) > all.indexOf(event)) && takeTurns(event, later, has, wasHeld)));
   };
   /**
    * Whether it is lost for certain: the event came again without it, no turn that had it
@@ -686,7 +697,7 @@ function check(history, limits) {
     if (refused.includes(to) && limits.handoffsKept) fail('H1', call, `the hand-off ${message} to ${to} was refused, not kept`);
     const holds = (item) => item.handoffs.some((one) => one.message === message);
     const reachedBy = [...events.values()].filter((event) => event.handoffs.includes(message));
-    const inEvents = [...new Set(reachedBy.map((event) => event.to))].flatMap((one) => saying(one, holds));
+    const inEvents = [...new Set(reachedBy.map((event) => event.to))].flatMap((one) => saying(one, holds, call.answer.held?.includes(one)));
     if (inEvents.length > 1) fail('H2', call, `${message} reached ${inEvents.map((event) => event.to)} in ${inEvents.length} events`);
     if (reachedBy.some((event) => event.to !== to)) fail('H1', call, `${message} for ${to} went to ${reachedBy.map((event) => event.to)}`);
     if (lostByFailure(to, holds)) fail('H1', lostByFailure(to, holds), `the hand-off ${message} from ${call.who} to ${to} was lost with a turn that failed`);

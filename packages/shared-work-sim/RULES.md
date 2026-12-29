@@ -64,8 +64,8 @@ at the top of the file says what an adapter has to offer.
 
 | Id | Promise |
 |---|---|
-| F1 | After a stated number of failures in a row the server waits longer before the next scheduled run, and it never stops trying. After an outage its agents go back to their usual schedule. |
-| F2 | The owner is told once that an agent keeps failing, and once that it works again. Any run that ends without an error counts as working. A skipped run counts as neither. |
+| F1 | After a stated number of failures in a row the server waits before the next scheduled run, longer after each scheduled run that fails, and it never stops trying. After an outage its agents go back to their usual schedule. |
+| F2 | The owner is told once that an agent keeps failing, and once that it works again. Any run that ends without an error counts as working. A skipped run counts as neither. For an agent that nobody owns, the admins are told instead, but not of an outage they know of. |
 | F3 | An outage goes to the admins, once when it starts and once when it is over. The owners are told once, and only when it lasts. While it lasts the server tries the service again at the pace it states. A check that works sends the agents back to their schedule, but only a run that worked ends the outage. |
 | F4 | A person's message is always tried, and the person gets one line if it fails. |
 | F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. |
@@ -75,9 +75,15 @@ None of these is reported, and the reference server for this part can do each of
 - It tries a message once or several times before it says that it failed. A person may
   be told after the first failure or after the last.
 - One notice names one agent, or all of an owner's agents that keep failing.
+  A notice about one more agent may name the ones that the owner knows of.
 - A wait counts from the last scheduled run or from the last failure.
 - In an outage one agent's scheduled run tries the service for all of them, or the
-  server tries it without an agent.
+  server tries it without an agent. It may stop the other schedules until then. When no
+  schedule waits for the service, it needn't try.
+- Failures exactly as far apart as the stated time are an outage, or they aren't.
+  Failures in an outage count toward an agent's own row afterwards, or they don't. A
+  server may do either, but the same all the time.
+- A notice goes out within the stated time, also if the state has changed by then.
 - After an outage it waits for the next failure before it tells an owner about an agent
   that had failed often enough before.
 - It skips a scheduled run when nothing has changed since the last run that worked.
