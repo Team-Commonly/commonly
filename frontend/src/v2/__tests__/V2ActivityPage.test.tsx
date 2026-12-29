@@ -1858,6 +1858,71 @@ describe('V2ActivityPage', () => {
     expect(composer).toHaveValue('');
   });
 
+  describe('what a refresh asks for again', () => {
+    const seat = { name: 'scout', displayName: 'Scout' };
+    const rosterReads = () => mockGet.mock.calls.filter(([url]) => String(url).startsWith('/api/registry/pods/')).length;
+    const recapReads = () => mockGet.mock.calls.filter(([url]) => url === '/api/activity/recap').length;
+    const pods = [{ id: 'pod-1', name: 'Launch pod' }, { id: 'pod-2', name: 'Docs' }, { id: 'pod-3', name: 'Design' }];
+    // A new object each time, as the server answers.
+    const serve = (roster, recapNow, queue = decisionQueue) => mockGet.mockImplementation((url: string) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: queue });
+      if (url === '/api/integrations/user/all') return Promise.resolve({ data: [{ status: 'active' }] });
+      if (url.startsWith('/api/registry/pods/')) return Promise.resolve({ data: roster() });
+      return Promise.resolve({ data: recapNow() });
+    });
+    const refresh = async () => {
+      const before = recapReads();
+      await act(async () => { window.dispatchEvent(new Event(ATTENTION_CHANGED)); });
+      await waitFor(() => expect(recapReads()).toBe(before + 1));
+      await act(async () => { await Promise.resolve(); });
+    };
+
+    test("leaves each pod's agents alone while the pods are the same", async () => {
+      let shown = pods;
+      serve(() => ({ agents: [seat], callerSpoke: true }), () => ({ ...recap, pods: [...shown] }));
+      renderPage();
+      await waitFor(() => expect(rosterReads()).toBe(3));
+      await refresh();
+      await refresh();
+      expect(rosterReads()).toBe(3);
+      shown = [...pods, { id: 'pod-4', name: 'Sales' }];
+      await refresh();
+      await waitFor(() => expect(rosterReads()).toBe(7));
+    });
+
+    test('still notices the first hello to an agent, which ends that step of Get started', async () => {
+      let spoke = false;
+      serve(
+        () => ({ agents: [seat], callerSpoke: spoke }),
+        () => ({ ...recap, hasEverHadAttention: false, needsYou: [], agents: [], board: [] }),
+        { items: [], count: 0, countsByPod: {} },
+      );
+      renderPage();
+      expect(await screen.findByText('1 step')).toBeInTheDocument();
+      spoke = true;
+      await refresh();
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Get started' })).not.toBeInTheDocument());
+    });
+  });
+
+  test('a refresh that lands while someone types leaves the caret and the draft alone', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply' }));
+    const composer = await screen.findByRole('textbox', { name: 'Reply in thread…' });
+    composer.focus();
+    fireEvent.change(composer, { target: { value: 'half a thou' } });
+    const arrival = { ...decisionQueue.items[0], id: 'mention-2', attentionItemId: 'attention-2', title: 'A new ask' };
+    mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue'
+      ? { ...decisionQueue, items: [arrival, ...decisionQueue.items], count: 3, countsByPod: { 'pod-1': 3 } } : recap }));
+
+    await act(async () => { window.dispatchEvent(new Event(ATTENTION_CHANGED)); });
+    expect(await screen.findByText('A new ask')).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => { window.requestAnimationFrame(resolve); }); });
+
+    expect(composer).toHaveFocus();
+    expect(composer).toHaveValue('half a thou');
+  });
+
   test('renders the uncapped count, not the displayed card count', async () => {
     mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue'
       ? { ...decisionQueue, count: 91, countsByPod: { 'pod-1': 91 } } : recap }));

@@ -816,6 +816,9 @@ const V2ActivityPage: React.FC = () => {
         pendingRefreshFocusRef.current = null;
         if (pendingFocus) {
           globalThis.window.requestAnimationFrame(() => {
+            // Only when the refresh dropped the focus. A live refresh can land
+            // while the person types in the row, and must not take the caret.
+            if (document.activeElement && document.activeElement !== document.body) return;
             document.querySelector<HTMLElement>(`[data-activity-item-id="${CSS.escape(pendingFocus)}"]`)?.focus();
           });
         }
@@ -851,8 +854,15 @@ const V2ActivityPage: React.FC = () => {
       .catch(() => { if (active) setConnectorCount(0); });
     return () => { active = false; };
   }, [snapshotReady, reloadKey]);
+  // Every refresh brings a new recap, usually with the same pods. Once the person
+  // has spoken to an agent in one of them, the first steps are done and asking
+  // for up to 20 pods' agents again would change nothing here. Until then each
+  // refresh asks, so a new agent or a first hello shows at once.
+  const rosterDoneForRef = useRef<string | null>(null);
   useEffect(() => {
     if (!recap || podId !== 'all') return undefined;
+    const rosterFor = JSON.stringify([accountId, ...recap.pods.slice(0, 20).map((pod) => pod.id).sort()]);
+    if (rosterDoneForRef.current === rosterFor) return undefined;
     let active = true;
     const token = localStorage.getItem('token');
     const headers = { 'x-auth-token': token ?? '' };
@@ -864,9 +874,13 @@ const V2ActivityPage: React.FC = () => {
         agents: (Array.isArray(res.data?.agents) ? res.data.agents : []).filter((agent) => !agent.internal),
       }))
       .catch(() => ({ podId: pod.id, callerSpoke: false, agents: [] }))))
-      .then((pods) => { if (active) setSeatPods(pods); });
+      .then((pods) => {
+        if (!active) return;
+        setSeatPods(pods);
+        rosterDoneForRef.current = pods.some((pod) => pod.callerSpoke && pod.agents.length > 0) ? rosterFor : null;
+      });
     return () => { active = false; };
-  }, [recap, podId]);
+  }, [accountId, recap, podId]);
   // The pods that hold a seat the account can speak to; step 2 lands the person in the first one.
   const seatedPods = useMemo(() => (seatPods ?? []).filter((pod) => pod.agents.length > 0), [seatPods]);
   const startSteps = useMemo(() => {
