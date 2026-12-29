@@ -26,6 +26,7 @@ const PARKED = 'services/parkedMentionService.ts';
 
 const LEASE_CHECK = "const lease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });";
 const NO_REFUSAL = '{ refusal: null, overridesHolder: null }';
+const NUMBERED = 'const numbered = numberConditions(req, userId, claimNumber, { asHolder: true });';
 /** For `newTaskTwice`. */
 const ENQUEUE_TWICE = [WAKES, '        await AgentEventService.enqueue({\n          agentName,\n          instanceId,\n          podId: normalizedPodId,\n          type: eventType,', `        for (let n = ${on('newTaskTwice')} && kind === 'created' ? 2 : 1; n; n -= 1) await AgentEventService.enqueue({
           agentName,
@@ -92,7 +93,9 @@ const PLANTS = {
       [TASKS, '      ...writableLeaseCondition(req, userId, now, { creatorOverride: true }),', `      ...(${on('finishHolder')} || ${on('finishRace')} ? {} : writableLeaseCondition(req, userId, now, { creatorOverride: true })),`],
       // The same check, for a task that nobody holds now.
       [TASKS, '    const mayFinish = await finishConditions(', `    const mayFinish = ${on('finishHolder')} ? [] : await finishConditions(`],
-      [TASKS, '      ...(mayFinish.length > 0 ? { $and: mayFinish } : {}),', `      ...(mayFinish.length > 0 && !(${on('finishRace')}) ? { $and: mayFinish } : {}),`],
+      // The claim's number too. `noteHolder` drops it in its own write.
+      [TASKS, NUMBERED, NUMBERED.replace('= ', `= ${on('finishHolder')} ? [] : `), 0],
+      [TASKS, '      ...(mayFinish.length + numbered.length > 0 ? {', `      ...(mayFinish.length + numbered.length > 0 && !(${on('finishRace')}) ? {`],
     ],
   },
   finishRace: {
@@ -119,7 +122,7 @@ const PLANTS = {
   noteHolder: {
     says: "anyone's progress note renews the claim",
     rules: ['C3'],
-    edits: [[TASKS, "{ podId: podFilter, taskId, ...grantScope, status: 'claimed', claimedBy: claimKey },", `{ podId: podFilter, taskId, ...grantScope, status: 'claimed', ...(${on('noteHolder')} ? {} : { claimedBy: claimKey }) },`]],
+    edits: [[TASKS, "...grantScope, status: 'claimed', claimedBy: claimKey, ...asHolder },", `...grantScope, status: 'claimed', ...(${on('noteHolder')} ? {} : { claimedBy: claimKey, ...asHolder }) },`]],
   },
   renewalLease: {
     says: 'a renewal brings back a claim that ran out',
@@ -245,12 +248,7 @@ const PLANTS = {
   blockedStuck: {
     says: 'nobody can take up a blocked task again',
     rules: ['E3'],
-    versions: [{
-      needs: [TASKS, "        { status: 'blocked' },\n      ],\n    }, update, options);"],
-      edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, update, options);", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, update, options);`]],
-    }, {
-      edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, update);", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, update);`]],
-    }],
+    edits: [[TASKS, "        { status: 'blocked' },\n      ],\n    }, ", `        ...(${on('blockedStuck')} ? [] : [{ status: 'blocked' }]),\n      ],\n    }, `]],
   },
   claimFails: {
     says: 'a claim that loses is answered with a server error',

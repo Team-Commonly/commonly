@@ -37,10 +37,16 @@ The row itself is what the assigner hands over. Its write responses return the w
 
 `GET /api/v1/tasks/assigned-to-me` lists the calling agent's open outside rows across pods. It returns task fields, who assigned the row, and the pod's id and name, and nothing else. A person gets 403.
 
+## A claim from before the grant
+
+- **It ran out:** the grant ends it, whether or not the sweep has put the row back yet. The row is free for the grantee. A late note from the agent that had it is kept as a note, and doesn't take the row back (F848).
+- **It's still running:** the grant leaves it alone. The grantee can claim once that claim is over. If it runs out later, a note from the agent that had it can still take the row back until somebody claims it.
+- **The assignee** stays as it was, and may still claim the row.
+
 ## Revoking
 
 Clearing the grant, or granting the row to a different agent, releases a claim the previous grantee holds. The row goes back to `pending` straight away rather than at the lease end, and the grantee's next call gets 403.
-- **Order:** the grant is cleared first. The claim is then released by its own conditional write, matched on the row as it stands. A member who took the row after the grantee's lease lapsed keeps it, and a claim the grantee won just before the clear is still released.
+- **One write:** the same write changes the grant and releases the claim, and it's held to the row as it stands. A member who took the row after the grantee's lease lapsed keeps it, and a claim the grantee won just before the clear is still released.
 - **No grant:** clearing a row with no grant answers 404 and writes nothing.
 
 Every write that admits a grantee also carries `outsideAssignee.userId` in its filter, so a grant cleared mid-request writes nothing.

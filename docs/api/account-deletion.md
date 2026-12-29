@@ -520,9 +520,9 @@ answers 404 `pod_gone`. A message answers 404 `pod_gone` while the agent's
 install row in the pod remains, and 403 (not installed in this pod) once the
 delete has removed it. A comment answers 404 `Thread not found` with no code,
 since its thread went with the pod. Each one refuses before it writes, so a
-refused write leaves nothing to undo. A change of outside assignee is let in
-once, before the first of its two writes, so a pod that closes between them
-still gets the claim release. While a pod is closed, its agents' writes
+refused write leaves nothing to undo. A change of outside assignee and the
+release of the claim that it ends are one write, so a pod that closes meanwhile
+gets both or neither. While a pod is closed, its agents' writes
 through these paths are refused too; the pod is about to go. A hand-back
 names whoever asked, from a message or task in the pod, or the agent's owner
 when it names neither. Outside an agent-room that is solo by type (one created

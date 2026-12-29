@@ -11,6 +11,7 @@
 import { randomUUID } from 'crypto';
 import Task from '../models/Task';
 import type { OwedWake, OwedWakeBecame, OwedWakeBefore } from '../models/Task';
+import type { ClaimCopy } from './taskClaimNumber';
 import { refuseIfPodClosed } from './podWriteFence';
 
 type Filter = Record<string, unknown>;
@@ -24,8 +25,13 @@ export interface TaskBefore {
   status: string;
   assignee?: string | null;
   claimedBy?: string | null;
+  claimedByUserId?: string | null;
+  claimedAt?: Date | null;
+  claimExpiresAt?: Date | null;
   lapsedFrom?: string | null;
   settledByUserId?: string | null;
+  lastHolderUserId?: string | null;
+  claimCopies?: ClaimCopy[];
 }
 
 // How long the writer has to send a wake itself before the job does
@@ -110,27 +116,26 @@ const REVISION_TRIES = 8;
  * is held to that same row, so what the function decided is still true when it
  * lands; if the row changed, it's asked again.
  *
- * `admitted`: the caller already passed the pod fence for this request, so a
- * write that must follow an earlier one (setOutsideAssignee) isn't refused halfway.
- *
  * `owes`: the wake this change owes, or a function that decides it from the row
  * read. What it decided comes back as `owed`.
  */
 export const updateTaskWithRevisionSnapshot = async (
   filter: Filter,
-  update: Update | ((before: TaskBefore, at: Date) => Update),
-  { admitted = false, owes = null }: {
-    admitted?: boolean; owes?: OwedWake | null | ((before: TaskBefore) => OwedWake | null);
-  } = {},
+  update: Update | ((before: TaskBefore, at: Date) => Update | Promise<Update>),
+  { owes = null }: { owes?: OwedWake | null | ((before: TaskBefore) => OwedWake | null) } = {},
 ): Promise<{ task: Row; previous: TaskBefore; at: Date; owed: OwedWake | null } | null> => {
   const key = { podId: filter.podId, taskId: filter.taskId } as Filter;
-  if (!admitted) await refuseIfPodClosed(filter.podId);
+  // An automatic renewal moves only the lease, not the revision.
+  const readsLease = typeof update === 'function' && !('claimExpiresAt' in filter);
+  const leaseOf = (row: TaskBefore): number => new Date(row.claimExpiresAt ?? 0).getTime();
+  await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < REVISION_TRIES; attempt += 1) {
     const current = await Task.findOne(key)
-      .select('updatedAt claimedBy lapsedFrom assignee status settledByUserId').lean() as TaskBefore | null;
+      .select('updatedAt claimedBy claimedByUserId claimedAt claimExpiresAt lapsedFrom assignee status settledByUserId lastHolderUserId +claimCopies')
+      .lean() as TaskBefore | null;
     if (!current) return null;
     const at = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
-    const change = typeof update === 'function' ? update(current, at) : update;
+    const change = typeof update === 'function' ? await update(current, at) : update;
     const owed = typeof owes === 'function' ? owes(current) : owes;
     const task = await saveTask(
       {
@@ -141,6 +146,7 @@ export const updateTaskWithRevisionSnapshot = async (
         // otherwise bind the ownership snapshot to this CAS.
         ...('assignee' in filter ? {} : { assignee: current.assignee ?? null }),
         ...('claimedBy' in filter ? {} : { claimedBy: current.claimedBy ?? null }),
+        ...(readsLease ? { claimExpiresAt: current.claimExpiresAt ?? null } : {}),
       },
       { ...change, $set: { ...(change.$set as Update || {}), updatedAt: at } },
       {
@@ -154,10 +160,11 @@ export const updateTaskWithRevisionSnapshot = async (
     if (task) return { task, previous: current, at, owed };
     // Retry a changed revision, owner, or status; otherwise a caller predicate
     // (such as a live lease) refused the write.
-    const latest = await Task.findOne(key).select('updatedAt assignee claimedBy status').lean() as TaskBefore | null;
+    const latest = await Task.findOne(key).select('updatedAt assignee claimedBy claimExpiresAt status').lean() as TaskBefore | null;
     if (!latest || (latest.updatedAt.getTime() === current.updatedAt.getTime()
       && (latest.assignee ?? null) === (current.assignee ?? null)
       && (latest.claimedBy ?? null) === (current.claimedBy ?? null)
+      && (!readsLease || leaseOf(latest) === leaseOf(current))
       && latest.status === current.status)) return null;
   }
   return null;
@@ -166,7 +173,7 @@ export const updateTaskWithRevisionSnapshot = async (
 export const updateTaskWithRevision = async (
   filter: Filter,
   update: Update,
-  options: { admitted?: boolean; owes?: OwedWake | null } = {},
+  options: { owes?: OwedWake | null } = {},
 ): Promise<Row> => (await updateTaskWithRevisionSnapshot(filter, update, options))?.task || null;
 
 // F845: how often a create asks for a number before it gives up.
