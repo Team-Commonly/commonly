@@ -21,7 +21,7 @@ import AgentCredential from '../models/AgentCredential';
 import { AgentInstallation, AgentRegistry } from '../models/AgentRegistry';
 import Pod from '../models/Pod';
 import User from '../models/User';
-import { firstInstallsOf, installersOf } from '../repositories/agentInstallerRepository';
+import { installersOf } from '../repositories/agentInstallerRepository';
 import AgentIdentityService, { buildAgentEmail, DM_POD_TYPES_GUARD, isAgentOwnedRow } from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { reservedAgentNameRefusal } from './agentNameReservation';
@@ -30,7 +30,7 @@ import { configRunsInProcess } from './hostedEngine';
 import { goneInstallers } from './runtimeIdentityOwnership';
 
 type Row = {
-  podId?: unknown; installedBy?: unknown; status?: string; instanceId?: unknown; createdAt?: Date;
+  podId?: unknown; installedBy?: unknown; status?: string; instanceId?: unknown;
   config?: { autoJoinSource?: unknown; autonomy?: { autoJoinSource?: unknown } } | null;
 };
 type Account = {
@@ -39,7 +39,7 @@ type Account = {
 };
 type Entry = { _id?: unknown; publisher?: { userId?: unknown } | null };
 
-const ROW_FIELDS = 'podId installedBy status instanceId config createdAt';
+const ROW_FIELDS = 'podId installedBy status instanceId config';
 
 /** The rows that name a holder: not a mention's, not a DM's, and not one the agent wrote (`accountIds`). */
 const holdingRows = async (rows: Row[], accountIds: Set<string>): Promise<Row[]> => {
@@ -94,54 +94,14 @@ const live = (row: Row) => row.status !== 'uninstalled';
 const everHadKey = async (account: Account): Promise<boolean> => Boolean(account.agentRuntimeTokens?.length)
   || Boolean(await AgentCredential.exists({ agentUserId: account._id }));
 
-const PLACED_WITHIN_MS = 10_000;
-
 /**
- * Whether the ledger has this person only because they opened a DM with the
- * agent or mentioned it. The install paths note the pod, then the person, then
- * write the row, so a pod they came by was noted just before them, and they have
- * a row there that holds nothing. Other people's pods can be noted in between.
- * Only asked while every pod the ledger noted has a row (ledgerNamesAnother).
- */
-const onlyTalkedToIt = (
-  firstNoted: number, theirRows: Row[], pods: { podId: string; at: number }[],
-): boolean => {
-  if (pods.some((pod) => pod.at <= firstNoted && firstNoted - pod.at <= PLACED_WITHIN_MS
-    && theirRows.some((row) => String(row.podId) === pod.podId))) return true;
-  // The pod was noted long before, or before pods were noted at all.
-  return theirRows.some((row) => {
-    const pod = pods.find((noted) => noted.podId === String(row.podId));
-    const wrote = row.createdAt ? new Date(row.createdAt).getTime() : NaN;
-    return !(pod && pod.at > firstNoted) && Math.abs(wrote - firstNoted) <= PLACED_WITHIN_MS;
-  });
-};
-
-/** Whether the ledger names another person who had it, once its rows have nothing more to say. */
-const ledgerNamesAnother = async (
-  userId: unknown, agentName: string, instanceId: string, account: Account, all: Row[], rows: Row[],
-): Promise<boolean> => {
-  const { people, pods } = await firstInstallsOf(identityNames(agentName), instanceId);
-  const others = people.filter(({ userId: id }) => id !== String(userId) && id !== String(account._id));
-  if (!others.length) return false;
-  // An agent that opened a DM with this one isn't a person who had it.
-  const bots = await User.find({
-    _id: { $in: others.map(({ userId: id }) => id).filter((id) => Types.ObjectId.isValid(id)) }, isBot: true,
-  }).select('_id').lean();
-  const agents = new Set(bots.map((bot: { _id: unknown }) => String(bot._id)));
-  const holdsNothing = all.filter((row) => !rows.includes(row));
-  // The ledger keeps a pod's first note and a person's, not who used which pod.
-  // So a pod with no row left may be one any of them installed it in.
-  const rowPods = new Set(all.map((row) => String(row.podId)));
-  const everyPodHasRow = pods.every((pod) => rowPods.has(pod.podId));
-  return others.some(({ userId: id, at }) => !agents.has(id) && !(everyPodHasRow
-    && onlyTalkedToIt(at, holdsNothing.filter((row) => String(row.installedBy) === id), pods)));
-};
-
-/**
- * Whether a built-in name a person runs has ever had someone other than this
- * person, uninstalled or gone since included. The owner on record is asked first:
- * they made it, or were handed it. Always no for any other agent. Someone who had
- * it before the ledger began, and whose rows are gone, isn't known to anyone.
+ * Whether a built-in name a person runs may have had someone other than this
+ * person. Always no for any other agent. The owner on record is asked first:
+ * they made it, or were handed it. With nobody on record, everybody else the
+ * install rows or the ledger name counts, uninstalled or gone since included,
+ * and someone who only opened a DM with it or mentioned it too: the records
+ * don't always tell those apart. An agent isn't a person who had it. Someone
+ * from before the ledger, whose rows are gone, isn't known to anyone.
  */
 export const hadAnotherPerson = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
   if (!isPersonRunBuiltIn(agentName)) return false;
@@ -149,7 +109,15 @@ export const hadAnotherPerson = async (userId: unknown, agentName: string, insta
   const owner = account?.botMetadata?.ownerUserId;
   if (owner) return String(owner) !== String(userId);
   if (rows.some((row) => String(row.installedBy) !== String(userId))) return true;
-  return Boolean(account) && ledgerNamesAnother(userId, agentName, instanceId, account as Account, all, rows);
+  if (!account) return false;
+  const ledger = await installersOf(identityNames(agentName), instanceId);
+  const named = [...all.map((row) => row.installedBy).filter(Boolean), ...(ledger?.installers || [])].map(String);
+  const others = [...new Set(named)].filter((id) => id !== String(userId) && id !== String(account._id));
+  if (!others.length) return false;
+  const agents = await User.countDocuments({
+    _id: { $in: others.filter((id) => Types.ObjectId.isValid(id)) }, isBot: true,
+  });
+  return agents < others.length;
 };
 
 /** The owner on its account, one from before agents were marked `isBot` included. */
@@ -194,6 +162,8 @@ export const agentHolding = async (input: {
   if (others.length) return ranItThemselves ? OPEN : HELD;
   if (ranItThemselves) return mineAlone();
   if (!account || (runsInProcess && sharedByDesign)) return UNCLAIMED;
+  // A built-in name somebody else may have had isn't free for the next person.
+  if (await hadAnotherPerson(userId, agentName, instanceId)) return HELD;
   // One that only ever ran in this process is shared, so it has nobody to ask.
   if (runsInProcess && (rows.length || (!madeBefore(account, entry) && !await everHadKey(account)))) return UNCLAIMED;
 
