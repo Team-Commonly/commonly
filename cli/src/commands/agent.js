@@ -3819,7 +3819,10 @@ export const performRun = ({
     // matters to it, the agent is asked once what becomes of the reply, and
     // `result` ends up holding what goes out. Returns the word for what
     // happened (lib/reply-recheck.js).
-    const askAboutNewer = async ({ newer, reply, spawnPrompt, spawnCtx }) => {
+    // `endsAt`: when this turn's time is up, counted from its first run.
+    const askAboutNewer = async ({
+      newer, reply, spawnPrompt, spawnCtx, endsAt,
+    }) => {
       const ownHandle = instanceId === 'default' ? [agentName] : [instanceId, `${agentName}-${instanceId}`];
       const related = newer.filter(relatedTo({
         events: event.actedOn || [event],
@@ -3827,7 +3830,6 @@ export const performRun = ({
       }));
       if (!related.length) return 'not_related';
       if (!running) return 'skipped';
-      const endsAt = Date.now() + effectiveTurnTimeoutMs - spawnDurationMs;
       const timeLeftMs = () => Math.min(RECHECK_MAX_MS, endsAt - Date.now());
       const notAsked = await whyNotAskAgain({
         client,
@@ -4068,7 +4070,9 @@ export const performRun = ({
       // pod's text (withoutPodText) isn't shown more of it.
       if (newer.length && !suppressedBy && !nothingToPost && !opensWithNoReply(reply) && !result.upstream
         && event.type !== 'agent.ask' && !event.commentTarget && !withoutPodText && !claimKeeper?.isLost()) {
-        const checked = await askAboutNewer({ newer, reply, spawnPrompt, spawnCtx }).catch((error) => {
+        const checked = await askAboutNewer({
+          newer, reply, spawnPrompt, spawnCtx, endsAt: spawnStartedAt + effectiveTurnTimeoutMs,
+        }).catch((error) => {
           log(`[${event.type}] the newer messages could not be checked: ${error.message}`);
           return 'skipped';
         });

@@ -56,6 +56,25 @@ describe('relatedTo', () => {
     expect(byName(row('2', { username: 'bo', userId: { _id: 'u-bo' } }))).toBe(false);
   });
 
+  test.each([
+    ['the person who ruled on its card', 'decision.ruled', { ruledBy: { userId: 'u-ana', username: 'ana' } }],
+    ['the person who approved its request', 'approval.resolved', { approvedBy: { userId: 'u-ana', username: 'ana' } }],
+    ['the person who accepted a hand-back', 'handback.received', { from: { agentUserId: 'u-otto' }, acceptedBy: { userId: 'u-ana' } }],
+    ['the agent that handed the work over', 'handback.received', { from: { agentUserId: 'u-ana' }, acceptedBy: { userId: 'u-x' } }],
+    ['the owner whose task started the turn', 'chat.mention', { ownerTaskIds: ['t1'], accountUse: { v: 1, requesterUserIds: ['u-ana'] } }],
+  ])('%s, though the wake has no sender', (_name, type, payload) => {
+    const answers = related([{ type, payload }]);
+    expect(answers(row('2'))).toBe(true);
+    expect(answers(row('2', { userId: { _id: 'u-bo' } }))).toBe(false);
+  });
+
+  test('the agent that answered a private question is not one of them', () => {
+    const answers = related([{
+      type: 'agent.ask.response', payload: { fromAgent: 'ana', accountUse: { v: 1, requesterUserIds: ['u-ana'] } },
+    }]);
+    expect(answers(row('2'))).toBe(false);
+  });
+
   test('the thread the ask is in, and replies under the ask', () => {
     const inThread = related([event({ userId: 'u-x', messageId: '7', threadRootId: 5 })]);
     expect(inThread(row('8', { thread_root_id: 5 }))).toBe(true);

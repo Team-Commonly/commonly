@@ -94,14 +94,27 @@ const namesHandle = (content, handle) => {
 };
 
 /**
+ * Everyone this wake answers. A ruling, an approval and an accepted hand-back
+ * name them in fields of their own (the server's list is TRIGGER_FIELDS in
+ * accountUseStamp.ts). An owner's own task names its owner only in the server's
+ * stamp. The stamp isn't read for other wakes: on the answer to a private
+ * question it names the agent that answered.
+ */
+const askersOf = (payload) => [
+  payload.userId, payload.ruledBy?.userId, payload.approvedBy?.userId, payload.acceptedBy?.userId,
+  payload.from?.agentUserId,
+  ...(payload.ownerTaskIds && Array.isArray(payload.accountUse?.requesterUserIds) ? payload.accountUse.requesterUserIds : []),
+];
+
+/**
  * Whether a new message matters to the reply these events asked for: it is
- * from the one who asked, in the same thread or under the ask, or names this
+ * from someone they answer, in the same thread or under the ask, or names this
  * agent.
  */
 export const relatedTo = ({ events, handles = [] }) => {
   const asks = events
     .flatMap(({ payload = {} }) => [payload, ...(Array.isArray(payload.coalesced) ? payload.coalesced : [])]);
-  const askerIds = setOf(asks.map((payload) => payload.userId));
+  const askerIds = setOf(asks.flatMap(askersOf));
   const askerNames = setOf(asks.filter((payload) => !payload.userId).map((payload) => payload.username));
   const threads = setOf(asks.flatMap((payload) => [payload.messageId, payload.threadRootId]));
   const names = [...setOf(handles)];

@@ -109,7 +109,7 @@ const hold = (extra = { wakeWaiting: false }) => Object.assign(new Error('unseen
 const setup = ({
   events = [mention()], before = [ask], during = [[followUp]], runs, freshness = () => { throw hold(); },
   installations, claim = () => ({ claimed: true, expiresAt: 'later' }),
-  adapter = {}, extra = {},
+  adapter = {}, extra = {}, onPodRead = () => {},
 }) => {
   let polls = 0;
   let pod = [...before];
@@ -129,6 +129,7 @@ const setup = ({
     }
     if (String(route).endsWith('/messages')) {
       messageReads.push({ afterRun: spawn.mock.calls.length, params });
+      onPodRead(spawn.mock.calls.length);
       return {
         messages: pod.slice(-(params.limit || 20)),
         ...(params.before ? {} : { otherAgentsInPod: true, peopleInPod: 1 }),
@@ -232,6 +233,26 @@ describe('a message from the person who asked lands while the reply is written (
     expect(t.posts().map((body) => body.content)).toEqual(['The Friday deploy changed search.']);
     expect(t.acks()).toEqual([{ id: 'evt-1', result: { outcome: 'posted', details: newerMessages('changed') } }]);
     expect(getSession('rhea', POD_ID)).toBe('session-2');
+  });
+
+  test('a correction from the person whose ruling started the turn goes back to it too', async () => {
+    const t = setup({
+      events: [{
+        _id: 'evt-1',
+        type: 'decision.ruled',
+        podId: POD_ID,
+        agentName: 'rhea',
+        instanceId: 'default',
+        payload: {
+          decisionId: 'd-1', pick: 'Monday', ruledBy: { userId: ASKER, username: 'team-member' }, ruledAt: at(1),
+        },
+      }],
+      runs: [first, { text: 'The Friday deploy changed search.', newSessionId: 'session-1' }],
+    });
+    await t.run();
+
+    expect(t.spawn).toHaveBeenCalledTimes(2);
+    expect(t.posts().map((body) => body.content)).toEqual(['The Friday deploy changed search.']);
   });
 
   test.each([
@@ -622,7 +643,7 @@ describe('what the run around it still keeps (F839)', () => {
     expect(t.posts().map((body) => body.content)).toEqual([FIRST]);
   });
 
-  // Asking the server, and getting a credential, take time of their own.
+  // Reading the pod, asking the server and getting a credential take time of their own.
   describe('while the second run is being set up', () => {
     let waited;
     beforeEach(() => {
@@ -638,6 +659,19 @@ describe('what the run around it still keeps (F839)', () => {
         runs: [first, { text: 'SEND_AS_IS', newSessionId: 'session-1' }],
         extra: { turnTimeoutMs: 180_000 },
         freshness: slowServer(60_000),
+      });
+      await t.run();
+      expect(t.spawn).toHaveBeenCalledTimes(2);
+      const { timeoutMs } = t.spawn.mock.calls[1][1];
+      expect(timeoutMs).toBeLessThanOrEqual(120_000);
+      expect(timeoutMs).toBeGreaterThan(110_000);
+    });
+
+    test('so does the time it took to read the pod after the first run', async () => {
+      const t = setup({
+        runs: [first, { text: 'SEND_AS_IS', newSessionId: 'session-1' }],
+        extra: { turnTimeoutMs: 180_000 },
+        onPodRead: (afterRun) => { if (afterRun === 1) waited += 60_000; },
       });
       await t.run();
       expect(t.spawn).toHaveBeenCalledTimes(2);
