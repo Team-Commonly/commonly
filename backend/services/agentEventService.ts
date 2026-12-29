@@ -13,6 +13,7 @@ import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemov
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { digestConsumedBy } from './wakeOutcome';
+import { heardItFirst } from './unnamedMessage';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -2721,6 +2722,23 @@ class AgentEventService {
         (err: Error) => {
           turnFinished();
           console.error('[native-runtime] runAgent failed:', err?.message || err);
+          // F842: nobody else heard this message, so a turn that threw is passed
+          // on like one that failed. Its claim may still be held: the run ended
+          // before it could let go.
+          if (heardItFirst(event.payload)) {
+            // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+            const { passUnnamedOn } = require('./messageClaimHandoffService');
+            Promise.resolve(passUnnamedOn({
+              messageId: String((event.payload as { messageId?: unknown }).messageId || ''),
+              podId: String(event.podId),
+              agentName,
+              instanceId,
+              reason: 'failed',
+              claimHeld: true,
+            })).catch((passErr: Error) => {
+              console.warn('[native-runtime] unnamed message not passed on:', passErr?.message || passErr);
+            });
+          }
           // Terminal on failure too — a native event that errored must not
           // be left for the requeue to hand to an external poller that
           // cannot run it.

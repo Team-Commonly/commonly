@@ -731,6 +731,24 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // F842: a message that named nobody, still waiting for the one agent picked to
+    // hear it first. Each row is taken in one conditional write, so two replicas
+    // never pass the same one on twice.
+    const unheardMessageJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { passOnUnheard } = require('./messageClaimHandoffService');
+          const result = await passOnUnheard();
+          if (result.due) console.log('[unnamed-message] unheard wakes', result);
+        } catch (error) {
+          logOutboundFailure('[unnamed-message] pass failed:', error);
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     // Installable cleanup is deliberately lease-free. A rollout can run this
     // on two replicas, but every sweep mutation is a status+claimId CAS and
     // revoke/delete is idempotent. A duplicate pass is wasted work, never a
@@ -1044,6 +1062,7 @@ class SchedulerService {
       missedAgentMentionJob,
       kernelWorkSweepJob,
       assignedTaskWakeJob,
+      unheardMessageJob,
       installableReconcileJob,
       registryDriftJob,
       decisionCardReconcileJob,

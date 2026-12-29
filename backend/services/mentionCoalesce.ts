@@ -90,6 +90,9 @@ export const samePlaceFilter = (payload: Payload): Record<string, unknown> => {
     'payload.boardWake': null,
     'payload.handoffFrom': null,
     'payload.threadRootId': typeof root === 'string' || typeof root === 'number' ? root : null,
+    // An unnamed message is answered in the main channel and a mention in its own
+    // thread, and only the first is passed on when nobody answers it (F842).
+    'payload.unnamed': typeof payload.unnamed === 'string' ? payload.unnamed : null,
   };
 };
 
