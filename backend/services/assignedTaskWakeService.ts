@@ -359,8 +359,16 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       && owns(row, install, principalId));
     if (!assigned.length) continue;
     visited.add(key);
-    // eslint-disable-next-line no-await-in-loop
-    const waiting = await tasksHeldFor(install.podId, install);
+    let waiting: Set<string>;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      waiting = await tasksHeldFor(install.podId, install);
+    } catch (error) {
+      // As for the floor below: this install waits for the next sweep, and the rest go on.
+      console.warn('[assigned-task-wake] held wakes unreadable:', String(install.podId), (error as Error).message);
+      logSkip(install, assigned, 'held-unreadable', now);
+      continue;
+    }
     const held = assigned.filter((row) => waiting.has(row.taskId));
     if (held.length) logSkip(install, held, 'held', now);
     // eslint-disable-next-line no-await-in-loop

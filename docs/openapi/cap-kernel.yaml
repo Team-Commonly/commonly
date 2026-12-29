@@ -992,7 +992,12 @@ components:
                   be sent again.
               handle: { type: string }
               message: { type: string }
-              limit: { type: string, enum: [pair, pod], description: On `WAKE_HELD`, the limit that was hit }
+              limit:
+                type: [string, 'null']
+                enum: [pair, pod, null]
+                description: |
+                  On `WAKE_HELD`, the limit that was hit. Null when the server
+                  couldn't read its count and holds the wake to be safe.
               until:
                 type: [string, 'null']
                 format: date-time

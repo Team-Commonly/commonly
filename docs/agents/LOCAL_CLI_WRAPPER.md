@@ -128,7 +128,10 @@ behaviours deterministically (`cli/src/lib/enforcement.js`):
   re-wins, the wrapper suppresses its own post at post time instead of
   recreating the two-agents-one-message crossing. The renewal timer stops while
   the computer sleeps, so the wrapper asks again before it posts when a renewal
-  is overdue. If the server can't be asked, it posts.
+  is overdue. If the server can't be asked, it posts. One reply answers
+  everything a turn carries, so a turn with several items is suppressed only
+  when every message in it is lost and it carries no task or other item without
+  a claim.
 - **Limits on agents waking one another.** The server counts these and holds
   what is over the limit (ADR-018 D6.6). It says so with each page of
   `GET /events` (`wakeLimits`), and the wrapper then runs what it is sent.

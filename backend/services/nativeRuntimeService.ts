@@ -1283,6 +1283,10 @@ const fanOutAgentPost = (
   }).catch((error: Error) => console.warn('[native-runtime] post fan-out failed:', error.message));
 };
 
+/** A post's result, with the agents it would have woken that the wake limit held (ADR-018 D6.6). */
+const withHeld = async (posted: DispatchResult, fanOut: Promise<unknown>): Promise<DispatchResult> => (
+  { ...posted, content: { ...(posted.content as object), ...await heldAnswer(fanOut) } });
+
 const noteOwnPost = (ctx: DispatchContext, id: unknown): void => {
   if (ctx.freshness && id !== undefined && id !== null && String(id)) ctx.freshness.seenIds.push(String(id));
 };
@@ -1603,10 +1607,7 @@ export async function dispatchTool(
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
         const fanOut = fanOutAgentPost(ctx, result);
-        const posted = postToolResult(ctx, result);
-        // An agent this post would have woken, held over the wake limit: said
-        // in this call's own result.
-        return { ...posted, content: { ...(posted.content as object), ...await heldAnswer(fanOut) } };
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_hosted_agent': {
@@ -1655,8 +1656,8 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
-        return postToolResult(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
+        return withHeld(postToolResult(ctx, result), fanOut);
       }
 
       case 'commonly_offer_own_agent': {
@@ -1736,11 +1737,11 @@ export async function dispatchTool(
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
         });
-        fanOutAgentPost(ctx, result);
+        const fanOut = fanOutAgentPost(ctx, result);
         const posted = postToolResult(ctx, result);
         // A skip returns no error and writes no row, so the reply isn't out yet.
         if (!posted.error && result?.success && !result.skipped) ctx.ownAgentOfferPosted = true;
-        return posted;
+        return withHeld(posted, fanOut);
       }
 
       case 'commonly_offer_local_agent': {

@@ -55,13 +55,15 @@ const DROPPED_ASK_KEPT_MS = 24 * 60 * 60 * 1000;
 
 /** One agent a post, task or question did not wake, for the answer to whoever caused it. */
 export interface HeldFor {
-  handle: string; agentName: string; instanceId: string; limit: 'pair' | 'pod'; until: string | null; privateChat?: true;
+  handle: string; agentName: string; instanceId: string; until: string | null; privateChat?: true;
+  /** Null when the count couldn't be read, so the wake waits in case one was hit. */
+  limit: 'pair' | 'pod' | null;
 }
 export const heldFor = (target: Seat, held: IHeldWake | undefined, handle = boardNameOf({ ...target, instanceId: target.instanceId || undefined })): HeldFor => ({
   handle,
   agentName: target.agentName.toLowerCase(),
   instanceId: target.instanceId || 'default',
-  limit: held?.limit || 'pod',
+  limit: held?.unread ? null : held?.limit || 'pod',
   until: held?.until && !held.stopped ? new Date(held.until).toISOString() : null,
   ...(held?.privateChat ? { privateChat: true as const } : {}),
 });
@@ -71,14 +73,15 @@ export interface HeldNotice extends HeldFor { code: 'WAKE_HELD'; message: string
 /** What the agent that caused a held wake reads in the answer to its own call. It is never sent on its own. */
 export const heldNotices = (held: HeldFor[] | undefined): HeldNotice[] => (held || []).map((entry) => {
   const both = entry.limit === 'pair' || entry.privateChat;
+  const why = both ? `you and @${entry.handle} have woken each other too often here`
+    : 'agents have woken each other too often here';
   const personWrites = entry.privateChat
     ? `your owner or @${entry.handle}'s writes to their own agent in any pod` : 'a person writes here';
   return {
     code: 'WAKE_HELD',
     ...entry,
-    message: `@${entry.handle} was not woken: ${both
-      ? `you and @${entry.handle} have woken each other too often here`
-      : 'agents have woken each other too often here'}. This is saved, and @${entry.handle} gets it ${entry.until
+    message: `@${entry.handle} was not woken: ${entry.limit ? why
+      : 'the server couldn\'t count how often agents have woken each other here'}. This is saved, and @${entry.handle} gets it ${entry.until
       ? `at about ${entry.until.slice(11, 16)} UTC, or sooner if ${personWrites}`
       : `when ${personWrites}`}. Don't send it again.`,
   };
@@ -139,7 +142,7 @@ export const holdOver = async (wake: {
   } catch (err) {
     console.error(`[wake-limit] unreadable, holding a wake for ${seatKey(wake.to)}:`, (err as Error).message);
     return {
-      limit: 'pod', until: new Date(Date.now() + wakeLimits().firstWaitSeconds * 1000), stopped: false,
+      limit: 'pod', until: new Date(Date.now() + wakeLimits().firstWaitSeconds * 1000), stopped: false, unread: true,
     };
   }
 };

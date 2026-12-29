@@ -42,7 +42,7 @@ jest.mock('../../../config/db-pg', () => {
 });
 
 jest.mock('../../../models/AgentRegistry', () => ({
-  AgentInstallation: { findOne: jest.fn() },
+  AgentInstallation: { findOne: jest.fn(), exists: jest.fn().mockResolvedValue({ _id: 'installed' }) },
 }));
 
 // This suite mocks the pod model; the write fence's own cases run on real
@@ -339,8 +339,12 @@ describe('reactionController.addReaction — agent runtime path', () => {
     );
   });
 
-  test("an agent's reaction counts toward how often agents may wake one another (F849)", async () => {
+  test.each([
+    ['its runtime token', { agentUser: { _id: 'agent-reactor', isBot: true, botMetadata: { agentName: 'nova', instanceId: 'default' } } }],
+    ['its user token', { userId: 'agent-reactor', botCaller: { username: 'nova', botMetadata: { agentName: 'nova', instanceId: 'default' } } }],
+  ])("an agent's reaction with %s counts toward how often agents may wake one another (F849)", async (_token, caller) => {
     pool.query.mockResolvedValueOnce(messageLookup('pod-loop', 'author-bot'));
+    podListing('agent-reactor');
     MessageReaction.add.mockResolvedValueOnce(true);
     User.findById.mockReturnValue({
       select: () => ({
@@ -351,13 +355,14 @@ describe('reactionController.addReaction — agent runtime path', () => {
     await reactionController.addReaction({
       params: { messageId: '78' },
       body: { emoji: '🎉' },
-      agentUser: { _id: 'agent-reactor', isBot: true, botMetadata: { agentName: 'nova', instanceId: 'default' } },
+      ...caller,
       agentInstallations: [{ podId: 'pod-loop', status: 'active' }],
     }, buildRes());
     await new Promise((r) => { setImmediate(r); });
 
     expect(AgentEventService.enqueue).toHaveBeenCalledWith(expect.objectContaining({
       wokenBy: { agentName: 'nova', instanceId: 'default', kind: 'ambient' },
+      payload: expect.objectContaining({ dmKind: 'agent-agent' }),
     }));
   });
 

@@ -5188,8 +5188,13 @@ export const performRun = ({
     const claimKeepers = actionEntries
       .map((entry) => entry.claimKeeper)
       .filter(Boolean);
+    // One reply answers everything in the turn, so one lost message can't hold it
+    // back: whoever wrote the others would hear nothing. It stands down when all
+    // of them are lost and nothing without a claim, such as a task, waits for it.
+    const alsoAnswersUnclaimed = actionEntries.some((entry) => !entry.claimKeeper && entry.event.type !== 'heartbeat');
     const compositeClaimKeeper = claimKeepers.length > 0 ? {
-      lostNow: async () => (await Promise.all(claimKeepers.map((keeper) => keeper.lostNow()))).some(Boolean),
+      lostNow: async () => !alsoAnswersUnclaimed
+        && (await Promise.all(claimKeepers.map((keeper) => keeper.lostNow()))).every(Boolean),
       getHolder: () => claimKeepers.find((keeper) => keeper.isLost())?.getHolder(),
     } : null;
     // What this turn carries: not past the cap, and not refused as someone

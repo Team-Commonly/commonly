@@ -349,8 +349,12 @@ describe('a held wake', () => {
   test('is held, not let through, when the count cannot be read', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const down = jest.spyOn(AgentWakeLimit, 'findById').mockImplementation(() => { throw new Error('down'); });
-    expect((await post('aria', '@cody the release is yours')).result.held).toHaveLength(1);
+    const { result } = await post('aria', '@cody the release is yours');
     down.mockRestore();
+    // No limit was hit that anybody knows of, so its sender isn't told that one was.
+    const [notice] = HeldWakes.heldNotices(result.held);
+    expect(notice).toMatchObject({ code: 'WAKE_HELD', handle: 'cody', limit: null });
+    expect(notice.message).toMatch(/^@cody was not woken: the server couldn't count how often/);
     expect(await after(MINUTE)).toBe(1);
   });
 
@@ -730,6 +734,22 @@ describe('tasks', () => {
       const [{ payload }] = await reminders();
       expect(payload.content).toContain(old.taskId);
       expect(payload.content).not.toContain(task.taskId);
+    });
+
+    test('of work reach the other agents when what is held for one can\'t be read', async () => {
+      await makeTask(asPerson, { assignee: 'cody' });
+      await makeTask(asPerson, { assignee: 'dune' });
+      await Promise.all(['cody', 'dune'].map((agent) => turns(agent)));
+      await AgentEvent.updateMany({}, { $set: { 'delivery.updatedAt': new Date() } });
+      pass(6 * MINUTE);
+      const find = AgentEvent.find.bind(AgentEvent);
+      const down = jest.spyOn(AgentEvent, 'find').mockImplementation((filter, ...rest) => {
+        if (filter?.status === 'held' && filter.agentName === 'cody') throw new Error('down');
+        return find(filter, ...rest);
+      });
+      expect(await dispatchAssignedTaskWakes()).toMatchObject({ woken: 1 });
+      down.mockRestore();
+      expect((await reminders()).map(({ agentName }) => agentName)).toEqual(['dune']);
     });
 
     test('of unclaimed work leave it out for that agent only', async () => {

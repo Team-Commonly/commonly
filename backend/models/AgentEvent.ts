@@ -114,6 +114,8 @@ export interface IHeldWake {
   free?: boolean;
   // In a private chat between two agents, where no person can write.
   privateChat?: boolean;
+  // The count couldn't be read, so nobody knows whether a limit was hit.
+  unread?: boolean;
   // The tasks it is about, and whether they were unfinished then. A wake about
   // work that has been finished since isn't sent.
   taskIds?: string[];
@@ -220,6 +222,7 @@ const AgentEventSchema = new Schema<IAgentEvent>(
         stopped: Boolean,
         free: Boolean,
         privateChat: Boolean,
+        unread: Boolean,
         taskIds: { type: [String], default: undefined },
         tasksOpen: Boolean,
       }, { _id: false }),

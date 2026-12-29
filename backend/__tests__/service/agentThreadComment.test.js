@@ -225,6 +225,29 @@ describe('addComment says which pod the post belongs to', () => {
     expect(mention.onlyExplicitMentions).toBeUndefined();
   });
 
+  test('an agent reads in the answer whom its comment did not wake yet, and a person\'s answer has no such field', async () => {
+    const user = await makeUser();
+    const pod = await podOf(user);
+    const post = await postIn(user, pod._id);
+    const answerTo = async (held) => {
+      AgentMentionService.enqueueMentions.mockResolvedValueOnce({ enqueued: [], ...(held ? { held } : {}) });
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await postController.addComment({
+        params: { id: String(post._id) }, body: { text: '@cody look' }, userId: String(user._id), user,
+      }, res);
+      expect(res.status).toHaveBeenCalledWith(201);
+      return JSON.parse(JSON.stringify(res.json.mock.calls[0][0]));
+    };
+
+    const plain = await answerTo();
+    expect(plain).not.toHaveProperty('mentionNotices');
+    const told = await answerTo([{ handle: 'cody', agentName: 'cody', instanceId: 'default', limit: 'pod', until: null }]);
+    expect(told.mentionNotices).toEqual([expect.objectContaining({ code: 'WAKE_HELD', handle: 'cody' })]);
+    // The comment itself reads the same either way.
+    expect(Object.keys(told).filter((key) => key !== 'mentionNotices').sort()).toEqual(Object.keys(plain).sort());
+    expect(told.text).toBe('@cody look');
+  });
+
   test('a pod post stamps its own pod', async () => {
     const user = await makeUser();
     const pod = await Pod.create({ name: 'p', type: 'chat', createdBy: user._id, members: [user._id] });

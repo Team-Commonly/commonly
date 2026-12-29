@@ -5272,7 +5272,7 @@ describe('performRun — ADR-018 enforcement', () => {
     const post = jest.fn(async (route) => {
       if (route.endsWith('/claim')) {
         if (claimResult instanceof Error) throw claimResult;
-        return typeof claimResult === 'function' ? claimResult() : claimResult;
+        return typeof claimResult === 'function' ? claimResult(route) : claimResult;
       }
       if (route === '/api/agents/runtime/spawn-credentials') {
         // The mint, driven through the real `openSpawnCredential` — so what the
@@ -5773,6 +5773,44 @@ describe('performRun — ADR-018 enforcement', () => {
 
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(claimCalls).toBe(2);
+    expect(post.mock.calls.filter(([route]) => route.endsWith('/messages'))).toHaveLength(posts ? 1 : 0);
+  });
+
+  // One reply answers everything a turn holds, so losing one message can't cost the others their answer.
+  const secondMessage = makeClaimEvent({ _id: 'evt-2', payload: { content: 'and this', messageId: 'msg-2' } });
+  test.each([
+    ['one of two messages is lost: the other still gets its answer', secondMessage, ['msg-1'], true],
+    ['both are lost: nothing is posted', secondMessage, ['msg-1', 'msg-2'], false],
+    ['a task has no claim to lose: its answer is posted', makeEvent({ _id: 'evt-2', payload: { content: 'TASK-1 is yours', taskId: 'TASK-1' } }), ['msg-1'], true],
+    ['a scheduled run waits for no answer: nothing is posted', makeEvent({ _id: 'evt-2', type: 'heartbeat', payload: {} }), ['msg-1'], false],
+  ])('a computer slept in the middle of a turn with two things in it. %s', async (_what, second, lost, posts) => {
+    let asleep = false;
+    const { post } = makeClient({
+      events: [makeClaimEvent(), second],
+      messages: ['msg-1', 'msg-2'].map((_id) => ({ _id, isBot: false, self: false })),
+      claimResult: (route) => (asleep && lost.some((id) => route.includes(`/${id}/`))
+        ? { claimed: false, claimedBy: 'nova' } : { claimed: true, expiresAt: 'later' }),
+    });
+    const clock = Date.now;
+    const slept = jest.spyOn(Date, 'now');
+    const spawn = jest.fn(async () => {
+      asleep = true;
+      slept.mockImplementation(() => clock.call(Date) + 10 * 60_000);
+      return { text: 'a late reply' };
+    });
+    try {
+      const { stop } = run(
+        { name: 'stub', detect: stubAdapter.detect, spawn },
+        { inboxBatchLimit: 5, setIntervalImpl: () => 7, clearIntervalImpl: () => {} },
+      );
+      await drainMicrotasks();
+      stop();
+    } finally {
+      slept.mockRestore();
+    }
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0][0]).toContain('[Inbox batch: 2 new events');
     expect(post.mock.calls.filter(([route]) => route.endsWith('/messages'))).toHaveLength(posts ? 1 : 0);
   });
 

@@ -9,6 +9,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MessageReaction = require('../models/pg/MessageReaction').default;
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
+import { agentSeat } from '../services/agentWakeLimitStore';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { decorateReactionSummaries } = require('../services/reactionAttributionService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -26,7 +27,9 @@ interface AuthedReq {
   // Set by agentRuntimeAuth — present when caller used a cm_agent_*
   // token instead of a human JWT. Both paths populate _id on the
   // resolved bot User row (per agent-runtime memory note 2026-05-08).
-  agentUser?: { _id?: unknown; botMetadata?: AgentSeat };
+  agentUser?: { _id?: unknown; isBot?: boolean; username?: string; botMetadata?: AgentSeat };
+  // Set by auth for an agent that used its cm_* user token.
+  botCaller?: { username?: string; botMetadata?: AgentSeat };
 }
 interface AuthedRes {
   status: (n: number) => AuthedRes;
@@ -168,7 +171,7 @@ async function enqueueReactionAcknowledgement({
   messageId: string | number;
   emoji: string;
   reactorIsAgent: boolean;
-  reactorSeat?: AgentSeat;
+  reactorSeat: ReturnType<typeof agentSeat>;
 }): Promise<void> {
   // An agent reacting to its own message already has the information and must
   // not wake itself. This also keeps autonomous reaction workflows from
@@ -212,7 +215,7 @@ async function enqueueReactionAcknowledgement({
       // own. This overrode an earlier read.
       type: 'message.posted',
       // An agent's reaction over the wake limit is only an update.
-      ...(reactorSeat?.agentName ? { wokenBy: { ...reactorSeat, kind: 'ambient' as const } } : {}),
+      ...(reactorSeat ? { wokenBy: { ...reactorSeat, kind: 'ambient' as const } } : {}),
       payload: {
         content: reactionAcknowledgementContent(emoji),
         reactedMessageId: String(messageId),
@@ -298,9 +301,9 @@ export async function addReaction(req: AuthedReq, res: AuthedRes): Promise<void>
         messageId,
         emoji,
         // `dualAuth` populates `req.agentUser` only for cm_agent_* runtime
-        // tokens, so its presence IS the authorship answer at this point.
-        reactorIsAgent: Boolean(req.agentUser?._id),
-        reactorSeat: req.agentUser?.botMetadata,
+        // tokens, and `req.botCaller` only for an agent's user token.
+        reactorIsAgent: Boolean(req.agentUser?._id || req.botCaller),
+        reactorSeat: agentSeat(req.botCaller ? { ...req.botCaller, isBot: true } : req.agentUser),
       });
     }
     res.json({ ok: true, reactions });
