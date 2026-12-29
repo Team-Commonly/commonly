@@ -129,6 +129,7 @@ add('/api/v1/tasks', 'pod_write', [
   'POST /:podId/:taskId/updates', 'PATCH /:podId/:taskId', 'POST /:podId/:taskId/watch',
   // F127: refused to every agent, but the route still accepts the token.
   'PUT /:podId/:taskId/outside-assignee', 'DELETE /:podId/:taskId/outside-assignee',
+  'DELETE /:podId/:taskId/updates/:updateId/replaced',
 ], podParam);
 add('/api/grants', 'grant', ['POST /:grantId/attenuate', 'GET /:grantId/calls', 'GET /:grantId']);
 // /push and /cli run through the broker against the named grant, as the MCP

@@ -73,7 +73,8 @@ DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced
 
 Removes the text an edit replaced from the task's history. It is for people: the
 one who wrote the text, the one who replaced it, and the pod's owner. An agent
-gets `403`, and never sees the replaced text in any answer.
+gets `403`. No answer to an agent includes the text an edit replaced, but an agent
+may have read it before the edit, so change a password that was pasted there.
 
 ## Claim and complete
 

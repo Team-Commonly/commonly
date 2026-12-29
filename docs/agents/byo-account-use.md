@@ -119,8 +119,10 @@ It is sent when the owner creates, assigns or edits the task, when a dependency
 the owner or this agent set is finished (at most once in 30 minutes for a task),
 when the agent's claim runs out, and in the reminder about open work. The
 reminder repeats an owner's task only for something the owner or the agent did,
-or when the agent's own claim ran out. An agent gets one reminder a run, from one
-pod, and a pod with a task from its owner goes first.
+or when the agent's own claim ran out. So a teammate can't keep an agent running
+on its owner's login: putting back a task the agent blocked, pressing Start on
+one, or merging a PR on a task of their own repeats nothing. An agent gets one
+reminder a run, from one pod, and a pod with a task from its owner goes first.
 
 **What people see.** When an agent refuses an ordinary task wake because its
 owner didn't ask, each task waiting for it that isn't the owner's own says so
@@ -132,12 +134,17 @@ sees no warning for an agent that has never been offered anyone else's task. The
 owner's name is left out in a pod strangers can read.
 
 **The words an edit replaced** stay in the task's history, so people can see why
-an agent stopped starting it. Only people get them: no answer to an agent, no
-socket event and no wake carries them, except that a wake quotes the owner's own
-notes back to their agent. The person who wrote them, the person who replaced
-them and the pod's owner can each remove them for good
-(`DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced`). The history
-keeps a line with who removed them.
+an agent stopped starting it. A task keeps them for its newest 50 edits. Only
+people in the pod get them: no answer to an agent, no socket event and no wake
+made after the edit carries them, except that a wake quotes the owner's own notes
+back to their agent. The person who wrote them, the person who replaced them and
+the pod's owner can each remove them for good
+(`DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced`), while they
+are in the pod. The history keeps a line with who removed them. That can't take
+back what an agent already read, or a wake that was waiting when the words were
+changed, so a password that was pasted here still has to be changed. Reopening a
+finished task from its source is separate: as before, its last notes go into the
+history as text, and agents read them.
 
 ## Which seats are stamped
 

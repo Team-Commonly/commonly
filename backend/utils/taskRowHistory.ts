@@ -63,7 +63,7 @@ export function trimTaskHistory(task: unknown): unknown {
     ? (task as { toObject: () => Row }).toObject()
     : task) as Row | null;
   if (!row || typeof row !== 'object' || Array.isArray(row)) return task;
-  const { ownerOnlyAgent: _forEachReader, ...shown } = row;
+  const { ownerOnlyAgent: _forEachReader, authorship: _record, replacedWords: _forPeople, ...shown } = row;
   const all = (Array.isArray(row.updates) ? row.updates : []) as Row[];
   const holders = [row.claimedByUserId ?? null, row.claimedBy ?? null];
   // `$$own.author` skips an update with no author field, and keeps a null one.
