@@ -120,3 +120,13 @@ describe('isGroupedWithPrevious', () => {
     expect(isGroupedWithPrevious(msg(), undefined)).toBe(false);
   });
 });
+
+test('a deleted message joins no run, on either side', () => {
+  const row = (minute: number, payload?: { kind: string }) => ({
+    user_id: 'ana', user: { username: 'ana' }, created_at: `2026-12-29T10:0${minute}:00Z`, payload,
+  });
+  const gone = row(1, { kind: 'system-action' });
+  expect(isGroupedWithPrevious(row(1), row(0))).toBe(true);
+  expect(isGroupedWithPrevious(gone, row(0))).toBe(false);
+  expect(isGroupedWithPrevious(row(2), gone)).toBe(false);
+});

@@ -122,11 +122,16 @@ describe('useV2PodDetail reconnect', () => {
 
   it('keeps first-reply eligibility off after a failed initial read and a full reconnect page', async () => {
     let reads = 0;
+    const live = [
+      { ...message('viewer-live', 51), user_id: 'human-1', user: { username: 'human', isBot: false } },
+      { ...message('bot-live', 52), user: { username: 'scout', isBot: true } },
+    ];
     mockApi.get.mockImplementation((url) => {
       if (url === '/api/messages/pod-1?limit=50') {
         reads += 1;
+        // The newest 50 include the live rows: one left out would be a deleted one.
         return reads === 1 ? Promise.reject(new Error('history unavailable'))
-          : Promise.resolve(Array.from({ length: 50 }, (_, index) => message(`history-${index}`, index)));
+          : Promise.resolve([...Array.from({ length: 48 }, (_, index) => message(`history-${index}`, index)), ...live]);
       }
       if (url.includes('/agents')) return Promise.resolve({ agents: [] });
       return Promise.resolve({ _id: 'pod-1', name: 'Pod', members: [] });
@@ -136,13 +141,12 @@ describe('useV2PodDetail reconnect', () => {
     expect(result.current.initialMessagesLoaded).toBe(false);
     const receive = mockSocket.on.mock.calls.filter(([event]) => event === 'newMessage').at(-1)[1];
     act(() => {
-      receive({ ...message('viewer-live', 51), user_id: 'human-1', user: { username: 'human', isBot: false } });
-      receive({ ...message('bot-live', 52), user: { username: 'scout', isBot: true } });
+      live.forEach((row) => receive(row));
     });
     expect(result.current.messages).toHaveLength(2);
     act(() => { mockConnected = false; rerender(); });
     act(() => { mockConnected = true; rerender(); });
-    await waitFor(() => expect(result.current.messages).toHaveLength(52));
+    await waitFor(() => expect(result.current.messages).toHaveLength(50));
     expect(result.current.initialMessagesLoaded).toBe(false);
     expect(result.current.messages.map((row) => row.id)).toContain('viewer-live');
     expect(result.current.messages.map((row) => row.id)).toContain('bot-live');
