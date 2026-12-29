@@ -276,6 +276,31 @@ test('when agents fail again one by one after a pause in an outage, no owner hea
   assert.match(inPause.broken[0].text, /although the outage is over and it has not failed since$/);
 });
 
+test('a notice that waited an hour is right, also when the outage came back in that hour', () => {
+  const plan = scene(4, []);
+  for (const one of plan.agents) one.everyMs = 0;
+  const toAdmins = (says) => ({ op: 'told', to: 'admins', cause: 'down', service: 'm1', says });
+  // The outage is over at turn 8. a0 fails again at 12, and at 15 the outage is back.
+  const toldAt = (turn) => written(plan, 20, [
+    ...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, toAdmins('failing')], ...[3, 4, 5, 6].map((at) => [at, failed('a0')]),
+    [8, { ...failed('a1'), result: { ok: true } }], [8, toAdmins('working')],
+    [12, failed('a0')], [14, failed('a1')], [15, failed('a2')], [15, toAdmins('failing')],
+    [turn, { op: 'told', to: 'owner', agents: ['a0'], says: 'failing' }],
+  ]);
+  assert.deepEqual(toldAt(16), []);
+  assert.deepEqual(toldAt(15).map((one) => [one.rule, one.turn]), [['F3', 15]]);
+  assert.match(toldAt(15)[0].text, /which came back$/);
+});
+
+test('a server that says it gives up late is not blamed for what it has not said by the end', async () => {
+  const plan = scene(1, [], { trouble: [{ agents: ['a0'], cause: 'odd', from: 2, to: 200 }] });
+  plan.steps[2].writes.push({ from: 'person', to: 'a0', kind: 'message' });
+  const { history, broken } = await judge(plan, { broken: 'personNotTold' });
+  assert.deepEqual([...new Set(broken.map((one) => one.rule))], ['F4']);
+  const { limits } = createFailingReference();
+  assert.deepEqual(checkFailing(history, plan, { ...limits, giveUpMs: 1000 * 60 * 60 * 1000 }), []);
+});
+
 test('an agent that goes on failing after an outage, when no other does, is told of an hour later or a day after the start', async () => {
   const all = ['a0', 'a1', 'a2'];
   const trouble = (cause) => [{ agents: all, cause: 'down', service: 'm1', from: 2, to: 20 }, { agents: ['a0'], cause, from: 20, to: 130 }];

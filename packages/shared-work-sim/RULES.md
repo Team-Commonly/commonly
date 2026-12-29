@@ -29,7 +29,7 @@ follows may tell. If not, only what is wrong either way is reported.
 
 ## What a server may do
 
-None of these is reported. The reference server can do each of them, and has to stay
+None of these is reported. The reference server can do most of them, and has to stay
 clean.
 
 - **After an event went back,** the old delivery may still close it, renew it or return
@@ -56,7 +56,8 @@ clean.
 - **Held news in a turn that fails** may stay with that event and come again with it, or go
   back to being held and come in another one. A scheduled turn need not be given any. Once a
   person writes to anyone or makes a task, held news may go out at once, also while a
-  scheduled turn, or one that a reminder started, still runs after reading it.
+  scheduled turn, or one that a reminder started, still runs after reading it. If that turn
+  then fails, its event may come again with the news or without it: the contract doesn't say.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
@@ -75,8 +76,8 @@ at the top of the file says what an adapter has to offer.
 | F4 | A person's message is always tried, and the person gets one line if it fails. |
 | F5 | An agent whose message or task failed hears of it once, in its next turn, and is never woken for it. The task gets one line. |
 
-None of these is reported. For each, the reference server for this part has a way of
-running that does it:
+None of these is reported. The reference server for this part has a way of running for
+each, except that after two outages it always counts from the first:
 
 - It tries a message once or several times before it says that it failed. A person may
   be told after the first failure or after the last.
@@ -91,7 +92,8 @@ running that does it:
 - Failures exactly as far apart as the stated time are an outage, or they aren't. A
   server may do either, but the same all the time. The same goes for a check that works
   between failures: it clears those before it, as a run does, or it doesn't.
-- Failures in an outage count toward an agent's own row, or they don't. After an outage,
+- Once an outage is over, the failures in it count toward an agent's own row, or they
+  don't. While it lasts, its agents wait as they do for any other failure. After an outage,
   or after a check that worked, its row and its waits may start over. For the notice of an
   outage that lasts, a check starts nothing over.
 - A notice goes out within the stated time, also if the state has changed by then. When an
@@ -125,6 +127,8 @@ Judged only in part:
 - **How often a message is tried again** has no limit here. A server that keeps trying for
   two days, says nothing and then succeeds isn't reported.
 - **Restarts:** this world has none, so it doesn't show that "once" holds across one.
+- **A person who hears that an agent's message failed,** and a task that got a line about a
+  failure and then succeeded on a later try, aren't reported.
 - **A program that doesn't report a failure** counts neither way, so what becomes of its
   messages isn't judged.
 - That it works again, without an earlier notice that it kept failing, may be said.

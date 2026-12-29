@@ -273,24 +273,34 @@ function check(history, limits) {
   const carrying = (event, has) => event.deliveries.filter((one) => has(one.item));
   const mayHaveRead = (event, has) => (acks.get(event.id) || []).some((ack) => carrying(event, has).some((one) => one.id === ack.args.delivery));
   /**
+   * Whether a look surely had what a timer started for `who`, so that `call` found
+   * something else. A look that was cut off may have taken it, and then it comes later.
+   */
+  const looked = (who, timer, call) => of('poll').some((one) => one.who === who && one.answer.ok && one.start > timer.end && one.end < call.start
+    && !cutPolls.some((cut) => cut.who === who && cut.end > timer.start && cut.start < one.end));
+  /**
    * Whether two events never said it at the same time: whenever it went from one of
    * them to the other, the turn that had it had failed. News that was held back may
    * also go out while a scheduled turn that read it still runs, once a person writes to
-   * any agent or makes a task.
+   * any agent or makes a task. Not decided: whether that turn's event still has it when
+   * it comes again.
    */
   const byPerson = calls.filter((call) => call.who === 'person' && ['post', 'createTask'].includes(call.op));
   /** Whether a delivery may have started a scheduled turn, or one that reminds of open work. */
   const timed = (delivery) => {
-    const { to, reminds } = events.get(delivery.event);
-    return reminds || of('schedule').some((one) => one.args.to === to && one.start < delivery.call.end);
+    const { to, reminds, deliveries: [{ call }] } = events.get(delivery.event);
+    return reminds || of('schedule').some((one) => one.args.to === to && one.start < call.end && !looked(to, one, call));
   };
   const takeTurns = (one, other, has, wasHeld) => {
     const all = [...carrying(one, has), ...carrying(other, has)].sort((a, b) => a.call.start - b.call.start);
+    let both = false; // it went out while the turn that read it was running
     return all.every((next, n) => {
       const last = all[n - 1];
-      if (!last || last.event === next.event) return true;
+      if (!last || last.event === next.event || both) return true;
       const worked = (acks.get(last.event) || []).filter((ack) => ack.answer.ok && ack.args.delivery === last.id && !failedBefore(last, ack));
-      if (wasHeld && timed(last) && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end)) return !worked.some((ack) => ack.end < next.call.start);
+      both = wasHeld && timed(last) && byPerson.some((call) => call.end > last.call.start && call.start < next.call.end
+        && !worked.some((ack) => ack.end < call.start));
+      if (both) return true;
       return last.call.end < next.call.start && failedBefore(last, next.call) && !worked.length;
     });
   };
@@ -812,7 +822,7 @@ function check(history, limits) {
       // wake, or a reminder that the server's periodic work sent. The agent's next
       // look hands that event over, so what it finds later was started otherwise.
       const timer = (call) => (call.op === 'tick' || (call.op === 'schedule' && call.args.to === event.to))
-        && call.start < end.end && !of('poll').some((one) => one.who === event.to && one.answer.ok && one.start > call.end && one.end < end.start);
+        && call.start < end.end && !looked(event.to, call, end);
       const timers = calls.filter(timer).length;
       const first = sure === may[0] ? sure : mostRecent(mine.filter((call) => call.start > may[0].end)) || may[0];
       return [{

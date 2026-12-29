@@ -25,6 +25,9 @@
  *                 release that is sent again looks the same to this server
  *   leavesTaken   an event doesn't say that a task can start if somebody has claimed that
  *                 task by the time the event is handed out
+ *   releases      once a person writes to anyone or makes a task, all that it kept back goes
+ *                 out, also what a scheduled turn has read that still runs. With
+ *                 timerReads 'returns' that turn's event has it no longer
  *   redeliverMs   how long it leaves a silent delivery alone, if not the usual time
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
@@ -43,7 +46,7 @@ const LIMITS = {
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
   closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
-  putsBack = false, leavesTaken = false, redeliverMs = LIMITS.redeliverMs,
+  putsBack = false, leavesTaken = false, releases = false, redeliverMs = LIMITS.redeliverMs,
 } = {}) {
   let now = 0;
   let random;
@@ -109,7 +112,20 @@ function createReference({
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
-  const personWrites = (who) => { if (personClears && who === 'person') woke.length = 0; };
+  const without = (event, news) => { for (const [key, list] of Object.entries(news)) event[key] = event[key].filter((one) => !list.includes(one)); };
+  const personWrites = (who) => {
+    if (who !== 'person') return;
+    if (personClears) woke.length = 0;
+    if (!releases) return;
+    for (const event of events) {
+      if (!event.timer || !event.along || event.state !== 'delivered') continue;
+      keep(event.to, event.along);
+      if (timerReads === 'returns') without(event, event.along);
+      event.along = null;
+    }
+    for (const [to, news] of kept) wake(to, news);
+    kept.clear();
+  };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
@@ -117,7 +133,7 @@ function createReference({
   const goesBack = (event) => {
     event.state = 'waiting';
     if (!event.along || !(broken === 'heldLost' || (timerReads === 'returns' && event.timer))) return;
-    for (const [key, list] of Object.entries(event.along)) event[key] = event[key].filter((one) => !list.includes(one));
+    without(event, event.along);
     if (broken !== 'heldLost') keep(event.to, event.along);
     event.along = null;
   };

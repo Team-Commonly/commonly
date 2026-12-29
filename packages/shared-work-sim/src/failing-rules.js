@@ -380,7 +380,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
     const rule = write.from === 'person' && write.kind === 'message' ? 'F4' : 'F5';
     if (rule === 'F4' && !(runs[0]?.time - write.time <= soonMs)) fail('F4', write, `the ${what} was ${runs.length ? 'kept waiting' : 'never tried'}`);
     const last = runs.at(-1);
-    if (!last || end - last.time <= soonMs) continue; // it may still be at it
+    if (!last || end - last.time <= giveUpMs) continue; // it may still be at it
     const worked = last.result.ok;
     const failedAt = runs.find((one) => !one.result.ok);
     const toPerson = lines.filter((one) => one.to === 'person');
@@ -408,7 +408,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
   }
   for (const { event, id, agent, again } of early) {
     const isBack = ({ from, outage: one }) => one.starts.some(({ time, ids }) => ids.includes(id) && time >= from && time - from < outage.ms);
-    if (again.every(isBack)) fail('F3', event, `${whoHears(agent)} ${were(agent)} told that ${id} keeps failing, and it was the outage, which came back`);
+    if (again.every((one) => event.time - one.from < outage.ms && isBack(one))) fail('F3', event, `${whoHears(agent)} ${were(agent)} told that ${id} keeps failing, and it was the outage, which came back`);
   }
   return broken.sort((a, b) => a.turn - b.turn);
 }
