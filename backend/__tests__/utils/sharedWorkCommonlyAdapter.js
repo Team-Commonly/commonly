@@ -6,7 +6,8 @@
  *
  * Every database command goes through one queue. When several are waiting, the
  * seed picks which goes next, so two calls can meet between any read and the
- * write that follows it, and the same seed meets the same way again.
+ * write that follows it, and the same seed meets the same way again. A server's
+ * short wait before it tries again takes a turn in that queue too.
  *
  * What this can't produce: two commands inside Mongo at the same moment, two
  * servers whose clocks differ, anything held in one process's memory (both
@@ -90,6 +91,7 @@ const noteResult = (result) => {
 function createQueue() {
   const calls = new AsyncLocalStorage();
   const original = Server.prototype.command;
+  const realTimeout = global.setTimeout;
   let random = createRandom(0);
   let waiting = [];
   let running = null;
@@ -139,6 +141,16 @@ function createQueue() {
     });
   };
 
+  // Or the real clock would decide who goes first. A longer timer is a time limit
+  // and stays real. The Mongo driver has its own timers, which this doesn't reach.
+  global.setTimeout = (done, ms, ...args) => {
+    const from = calls.getStore();
+    if (!from || !(ms < 50)) return realTimeout(done, ms, ...args);
+    waiting.push({ from, go: async () => done(...args) });
+    wake();
+    return undefined;
+  };
+
   return {
     seed: (seed) => {
       random = createRandom(seed);
@@ -172,7 +184,10 @@ function createQueue() {
         }
       }
     },
-    restore: () => { Server.prototype.command = original; },
+    restore: () => {
+      Server.prototype.command = original;
+      global.setTimeout = realTimeout;
+    },
   };
 }
 
@@ -470,5 +485,5 @@ const hush = (keep = () => {}) => {
 };
 
 module.exports = {
-  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, boardNewsIn, newTasksIn, noteResult, shown, sortOut,
+  COUNTED_APART, counted, createCommonly, createQueue, fakeTheClock, hush, boardNewsIn, newTasksIn, noteResult, shown, sortOut,
 };

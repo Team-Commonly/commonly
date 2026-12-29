@@ -1,4 +1,4 @@
-const { boardNewsIn, newTasksIn } = require('../utils/sharedWorkCommonlyAdapter');
+const { boardNewsIn, createQueue, newTasksIn } = require('../utils/sharedWorkCommonlyAdapter');
 
 describe('which tasks a text says are new, for the shared-work simulation', () => {
   const reminder = '[Your assigned work is still open]\n\n- TASK-013: errand 13 of a2';
@@ -23,5 +23,33 @@ describe('which tasks a text says are new, for the shared-work simulation', () =
     const one = '[The board moved in this pod — TASK-002 was created: errand.]';
     expect([...boardNewsIn(`${memory}\n\n${one}\n- TASK-001 — [P2] errand`)]).toEqual([one]);
     expect([...boardNewsIn(reminder)]).toEqual([]);
+  });
+});
+
+describe('the order of calls, for the shared-work simulation', () => {
+  it('comes from the seed, also when a server waits a moment before it tries again', async () => {
+    const queue = createQueue();
+    const order = async (seed, waits) => {
+      queue.seed(seed);
+      const done = [];
+      await Promise.all(waits.map((ms, call) => queue.as(0, async () => {
+        await new Promise((resolve) => { setTimeout(resolve, ms); });
+        done.push(call);
+      })));
+      return done.join('');
+    };
+    try {
+      const orders = new Set();
+      for (let seed = 1; seed <= 10; seed += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const first = await order(seed, [5, 20, 35]);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await order(seed, [35, 20, 5])).toBe(first);
+        orders.add(first);
+      }
+      expect(orders.size).toBeGreaterThan(1);
+    } finally {
+      queue.restore();
+    }
   });
 });
