@@ -324,7 +324,7 @@ const PLANTS = {
     rules: ['D2'],
     needs: [WAKES, ' is done: '],
     until: ['D2', 'was never told that'],
-    edits: [[WAKES, "      if (String(task.status) === 'done' && previousTask", `      if (!(${on('finishWake')}) && String(task.status) === 'done' && previousTask`]],
+    edits: [[WAKES, "const finishedNow = String(task.status) === 'done' &&", `const finishedNow = !(${on('finishWake')}) && String(task.status) === 'done' &&`]],
   },
   pairLimit: {
     says: 'no limit on how often one agent wakes another',
@@ -419,7 +419,7 @@ function checkEdits() {
  * Promises that no plant has shown yet to be noticed by themselves. ci-report.js
  * fails when one that isn't named here has no such plant.
  */
-const UNPROVEN = ['D1', 'D2'];
+const UNPROVEN = [];
 
 const SELF = fs.readFileSync(__filename, 'utf8');
 module.exports = {
