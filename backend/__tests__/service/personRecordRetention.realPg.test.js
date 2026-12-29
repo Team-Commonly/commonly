@@ -130,8 +130,9 @@ real('records about a person on real PostgreSQL (F850)', () => {
       vendorStatus: 403, providerRepo: 'ada/notes', providerRef: 'ada/fix',
     });
     await call({ callId: 'asked', credentialOwnerId: other, onBehalfOfUserId: person, providerRepo: 'ben/app' });
+    await call({ callId: 'lent', credentialOwnerId: person, onBehalfOfUserId: other });
     const rows = {
-      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, toolCalls: 2,
+      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, toolCalls: 3,
     };
     expect(await countPersonRows(person)).toEqual(rows);
     expect(await clearPersonRows(person)).toEqual(rows);
@@ -148,6 +149,10 @@ real('records about a person on real PostgreSQL (F850)', () => {
       {
         call_id: 'asked', tool: 'linear.list_issues', outcome: 'ok', vendor_status: null, credential_owner_id: other,
         on_behalf_of_user_id: null, vendor_error: null, provider_repo: 'ben/app', provider_ref: null,
+      },
+      {
+        call_id: 'lent', tool: 'linear.list_issues', outcome: 'ok', vendor_status: null, credential_owner_id: null,
+        on_behalf_of_user_id: other, vendor_error: null, provider_repo: null, provider_ref: null,
       },
       {
         call_id: 'theirs', tool: 'linear.list_issues', outcome: 'ok', vendor_status: 403, credential_owner_id: null,

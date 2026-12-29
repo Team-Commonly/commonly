@@ -1,7 +1,12 @@
 /** F850: the command that deletes takes its cutoff and counts from the count's own last line, or refuses. */
-const mockBacklog = { countPersonRecordBacklog: jest.fn(), deletePersonRecordBacklog: jest.fn() };
+const mockStores = 'AuditLog:mongo,NeedsYouEmail:dual';
+const mockBacklog = { countPersonRecordBacklog: jest.fn(), deletePersonRecordBacklog: jest.fn(), storeModes: () => mockStores };
 jest.mock('../../../services/personRecordBacklog', () => mockBacklog);
-const { formatCounts, parseArgs, run } = require('../../../scripts/delete-old-person-records');
+jest.mock('../../../config/db-pg', () => ({ pool: null }));
+const mongoose = require('mongoose');
+const {
+  describeError, main, parseArgs, run,
+} = require('../../../scripts/delete-old-person-records');
 
 const AT = '2026-09-30T06:59:46.844Z';
 const counts = { 'past90.securityLog': 12, invitationNotes: 2 };
@@ -21,18 +26,26 @@ describe('delete-old-person-records', () => {
     expect(mockBacklog.deletePersonRecordBacklog).not.toHaveBeenCalled();
     expect(out).toContain('  readPoints: person still in the pod: 3');
     const args = out[out.length - 1].split('\n')[1].trim().split(' ');
-    expect(parseArgs(args)).toEqual({ apply: true, cutoff: new Date(AT), expected: counts });
+    expect(parseArgs(args)).toEqual({ apply: true, cutoff: new Date(AT), stores: mockStores, expected: counts });
   });
 
   it.each([
-    [['--apply']], [['--apply', `--cutoff=${AT}`]], [['--apply', '--expect=a=1']], [['--apply', '--cutoff=2026-09-30', '--expect=a=1']],
-    [['--apply', `--cutoff=${AT}`, '--expect=a']], [['--apply', `--cutoff=${AT}`, '--expect=a=1,a=2']],
+    [['--apply']], [['--apply', `--cutoff=${AT}`, '--stores=s']], [['--apply', '--stores=s', '--expect=a=1']],
+    [['--apply', `--cutoff=${AT}`, '--expect=a=1']], [['--apply', '--cutoff=2026-09-30', '--stores=s', '--expect=a=1']],
+    [['--apply', `--cutoff=${AT}`, '--stores=s', '--expect=a']], [['--apply', `--cutoff=${AT}`, '--stores=s', '--expect=a=1,a=2']],
     [[`--cutoff=${AT}`]], [['--expect=a=1']], [['--aply']], [['--apply=true']],
   ])('refuses %j', (args) => {
     expect(() => parseArgs(args)).toThrow();
   });
 
-  const apply = () => run({ apply: true, cutoff: new Date(AT), expected: counts });
+  const apply = (stores = mockStores) => run({
+    apply: true, cutoff: new Date(AT), stores, expected: counts,
+  });
+
+  it('stops when a store is in another mode than at the count', async () => {
+    expect(await apply('AuditLog:mongo,NeedsYouEmail:mongo')).toBe(2);
+    expect(mockBacklog.deletePersonRecordBacklog).not.toHaveBeenCalled();
+  });
 
   it('says which numbers moved, and exits 2', async () => {
     mockBacklog.deletePersonRecordBacklog.mockResolvedValue({ applied: false, moved: ['invitationNotes'], counts: { ...counts, invitationNotes: 5 } });
@@ -46,6 +59,36 @@ describe('delete-old-person-records', () => {
       throw new Error('down');
     });
     await expect(apply()).rejects.toThrow('down');
-    expect(out).toContain(`  ${formatCounts({ 'past90.securityLog': 12 }).replace('=', ': ')}`);
+    expect(out).toContain('  past90.securityLog: 12');
+    expect(out.find((line) => line.startsWith('FAILED'))).toMatch(/may have deleted more/);
+  });
+
+  it('prints a store\'s error by name only', () => {
+    expect(describeError(new Error('PG_HOST is required'))).toBe('PG_HOST is required');
+    expect(describeError(Object.assign(new Error('Key (email)=(ada@example.test)'), { code: '23505' }))).toBe('Error');
+    expect(describeError(new TypeError('ada@example.test'))).toBe('TypeError');
+  });
+
+  describe('connecting', () => {
+    const env = { ...process.env };
+    const { argv } = process;
+    beforeEach(() => { process.argv = ['node', 'script']; process.env.MONGO_URI = 'mongodb://x'; });
+    afterEach(() => { process.env = { ...env }; process.argv = argv; mongoose.set('autoIndex', true); mongoose.set('autoCreate', true); });
+
+    it('refuses without Postgres, whose tables would count as empty', async () => {
+      delete process.env.PG_HOST;
+      const connect = jest.spyOn(mongoose, 'connect').mockResolvedValue();
+      await expect(main()).rejects.toThrow('PG_HOST is required');
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it('turns index and collection creation off before it connects', async () => {
+      process.env.PG_HOST = 'x';
+      const seen = [];
+      jest.spyOn(mongoose, 'connect').mockImplementation(async () => { seen.push(mongoose.get('autoIndex'), mongoose.get('autoCreate')); });
+      jest.spyOn(mongoose, 'disconnect').mockResolvedValue();
+      expect(await main()).toBe(0);
+      expect(seen).toEqual([false, false]);
+    });
   });
 });

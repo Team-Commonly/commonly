@@ -68,7 +68,7 @@ describe('the older records about a person, once (F850)', () => {
       email(oid()), email(await put(AttentionItem, {
         recipientUserId: oid(), podId: oid(), kind: 'decision', source: { type: 'message', id: 'm' }, status: 'open',
       })),
-      code('waitlist:ada@example.test'), code('waitlist'), code('for a friend'),
+      code('waitlist:ada@example.test'), code('waitlist'), code('waitlist: spring batch'),
     ]);
     const count = await countPersonRecordBacklog(CUTOFF);
     expect(count).toEqual({

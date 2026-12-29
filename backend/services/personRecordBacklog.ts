@@ -17,6 +17,7 @@
 import AccountDeletion from '../models/AccountDeletion';
 import InvitationCode from '../models/InvitationCode';
 import User from '../models/User';
+import { storeMode } from '../repositories/dualStore';
 import { personRecordCutoff, personRecordsOf, RECORDS } from './personRecordRetention';
 
 export type Counts = Record<string, number>;
@@ -25,7 +26,16 @@ export interface BacklogCount { cutoff: Date; counts: Counts; kept: Counts; acco
 const add = (counts: Counts, key: string, count: number): void => {
   if (count) counts[key] = (counts[key] || 0) + count;
 };
-const EMAIL_NOTE = { note: /^waitlist:/ };
+// An address, so a note an admin typed after "waitlist:" stays as it is.
+const EMAIL_NOTE = { note: /^waitlist:\S+@\S+$/ };
+
+/**
+ * Where each moving store keeps its rows in this process. The setting defaults
+ * to mongo, so a run that lacks the server's own would miss the Postgres copies.
+ */
+export const storeModes = (): string => [
+  'AuditLog', 'NeedsYouEmail', 'NeedsYouEmailQuota', 'OnboardingSilenceEpisode', 'StalledConnectEpisode', 'WaitlistRequest',
+].map((name) => `${name}:${storeMode(name)}`).join(',');
 
 /** Accounts deleted before the rule: a receipt the sweep has no work left on, and no User row. */
 const deletedAccounts = async (): Promise<string[]> => {
