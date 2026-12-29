@@ -34,6 +34,7 @@ const settled = async () => { while (mockFanOut.length) await mockFanOut.shift()
 const { execFileSync } = require('child_process');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const mongoose = require('mongoose');
 const express = require('express');
 const request = require('supertest');
 const {
@@ -240,6 +241,23 @@ describe('a task the owner wrote for their agent', () => {
     await edit(as(ben), first, { status: 'done' });
     expect(started(await poll())).toHaveLength(0);
   });
+
+  it('starts it when a claim it took back with a note runs out', async () => {
+    const task = await create(as(ana));
+    await claim(task);
+    const lapse = async (deferrals) => {
+      await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000), rescueDeferrals: deferrals } });
+      await KernelWorkSweepService.rescueLapsed(new Date());
+    };
+    await lapse(99);
+    expect((await stored(task)).status).toBe('pending');
+    const note = () => request(app).post(`${board()}/${task.taskId}/updates`).set(asSeat(novaToken)).send({ text: 'Still on it.' }).expect(200);
+    expect((await note()).body.leaseRenewed).toBe(true);
+    await clear();
+    await lapse(0);
+    const [event] = started(await poll());
+    expect(event.text).toContain('Your claim on it has run out.');
+  });
 });
 
 describe("someone else's words", () => {
@@ -289,6 +307,18 @@ describe("someone else's words", () => {
     }],
   ])('starts nothing when %s', async (_case, act) => {
     await act();
+    expect(started(await poll())).toHaveLength(0);
+  });
+
+  it('starts nothing when a teammate presses Start and an earlier claim runs out', async () => {
+    const task = await create(as(ana));
+    await claim(task);
+    await edit(asSeat(novaToken), task, { status: 'blocked' });
+    await clear();
+    await edit(as(ben), task, { status: 'claimed' });
+    await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000) } });
+    await KernelWorkSweepService.rescueLapsed(new Date());
+    expect((await stored(task)).rescueDeferrals).toBe(1);
     expect(started(await poll())).toHaveLength(0);
   });
 
@@ -402,6 +432,8 @@ describe('the line on a task its agent refused', () => {
     const row = await request(app).get(`${board()}/${task.taskId}`).set(as(ana)).expect(200);
     expect(other.body.task.ownerOnlyAgent).toEqual({ name: 'nova', ownerName: 'ana', isYou: false });
     expect(row.body.task.ownerOnlyAgent).toEqual({ name: 'nova', ownerName: 'ana', isYou: true });
+    const byOwner = await request(app).patch(`${board()}/${task.taskId}`).set(as(ana)).send({ priority: 'P0' }).expect(200);
+    expect(byOwner.body.task.ownerOnlyAgent).toEqual({ name: 'nova', ownerName: 'ana', isYou: true });
     expect(JSON.stringify(socketRows)).not.toContain('ownerOnlyAgent');
     // The line goes when the task changes, from the answer to that change too.
     const changed = await edit(as(ana), task, { title: 'Fix the footer', assignee: 'nova' });
@@ -475,6 +507,7 @@ describe('an edit to a task', () => {
 
   it('never gives an agent the old words', async () => {
     const task = await withNotes();
+    socketRows.length = 0;
     await edit(as(ana), task, { notes: 'Use the blue one.' });
     const seat = asSeat(novaToken);
     const answers = [
@@ -488,6 +521,49 @@ describe('an edit to a task', () => {
     // A pod's socket room holds agents too.
     expect(JSON.stringify([answers, socketRows])).not.toMatch(/red button|replaced/);
     expect(JSON.stringify(await read(ana, task))).toContain('red button');
+  });
+
+  it('never gives them to someone outside the pod who can read its board', async () => {
+    const task = await withNotes();
+    await edit(as(ana), task, { notes: 'Use the blue one.' });
+    const admin = await person('admin');
+    await User.updateOne({ _id: admin._id }, { $set: { role: 'admin' } });
+    const list = await request(app).get(board()).set(as(admin)).expect(200);
+    expect(JSON.stringify([list.body, await read(admin, task)])).not.toMatch(/red button|replaced/);
+  });
+
+  it('keeps the notes a finish really replaced, when they changed as it was sent', async () => {
+    const task = await withNotes();
+    await claim(task);
+    const write = Task.findOneAndUpdate.bind(Task);
+    const spy = jest.spyOn(Task, 'findOneAndUpdate').mockImplementationOnce((...args) => ({
+      then: (ok, fail) => Task.collection.updateOne({ taskId: task.taskId }, { $set: { notes: 'Use the green one.' } })
+        .then(() => write(...args)).then(ok, fail),
+    }));
+    await request(app).post(`${board()}/${task.taskId}/complete`).set(asSeat(novaToken)).send({ notes: 'Done.' }).expect(200);
+    spy.mockRestore();
+    expect((await history(task)).filter((entry) => entry.replaced).map((entry) => entry.replaced.notes))
+      .toEqual(['Use the green one.']);
+  });
+
+  it('still says the edit was saved when the old words cannot be read back', async () => {
+    const task = await withNotes();
+    const seen = await form(task);
+    const spy = jest.spyOn(Task, 'findById').mockImplementation(() => ({
+      select: () => ({ lean: () => Promise.reject(new Error('no primary')) }),
+    }));
+    const res = await save(as(ana), task, { notes: 'Use the blue one.' }, seen);
+    spy.mockRestore();
+    expect([res.status, res.body.task?.notes]).toEqual([200, 'Use the blue one.']);
+  });
+
+  it('keeps the words of the newest 50 edits', async () => {
+    const task = await withNotes();
+    const old = Array.from({ length: 50 }, (_, i) => ({ updateId: new mongoose.Types.ObjectId(), notes: `Version ${i}.` }));
+    await Task.collection.updateOne({ taskId: task.taskId }, { $set: { replacedWords: old } });
+    await edit(as(ana), task, { notes: 'Use the blue one.' });
+    const kept = (await Task.findOne({ taskId: task.taskId }).select('+replacedWords').lean()).replacedWords;
+    expect([kept.length, kept[0].notes, kept[49].notes]).toEqual([50, 'Version 1.', 'Use the red button.']);
   });
 
   it('is refused when the task changed after the form was opened', async () => {
@@ -591,6 +667,9 @@ describe('removing old text', () => {
     // It offers the task to nobody again, and asking twice is not an error.
     expect((await stored(task)).updatedAt).toEqual(before.updatedAt);
     await remove(as(user()), task, entry).expect(200);
+    // Nor does it tell anyone who wrote what, by user id.
+    const again = await remove(as(dan), task, entry).expect(200);
+    expect(JSON.stringify([res.body, again.body])).not.toMatch(/authorship|hunter2|notesBy/);
   });
 
   it('is closed to everyone else, and to agents', async () => {
@@ -765,6 +844,55 @@ describe('the reminder about open work', () => {
     await finish(ana, third);
     await clear({ status: 'pending' });
     expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
+  });
+
+  it("isn't repeated for a merged PR on a teammate's task, and is for one on the owner's", async () => {
+    await create(as(ana));
+    const mine = await create(as(ana), { title: 'Fix the footer' });
+    const theirs = await create(as(ben), { title: 'Fix the header' });
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    // What a merged PR writes (githubGigService.ts): done, and closed by nobody.
+    const merged = (task) => Task.updateOne({ taskId: task.taskId }, {
+      $set: { status: 'done', settledByUserId: null, completedAt: minutes(1) },
+    });
+    await merged(theirs);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+    await merged(mine);
+    expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
+  });
+
+  it("isn't repeated when a teammate puts back what the agent blocked, whatever it blocks next", async () => {
+    const first = await create(as(ana));
+    const second = await create(as(ana), { title: 'Fix the footer' });
+    const block = (task) => edit(asSeat(novaToken), task, { status: 'blocked' });
+    await idle();
+    await dispatchAssignedTaskWakes();
+    await answer(await poll(), new Date());
+    await block(first);
+    await edit(as(ben), first, { status: 'pending' });
+    await block(second);
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(40))).woken).toBe(0);
+    await edit(as(ana), second, { status: 'pending' });
+    await clear({ status: 'pending' });
+    expect((await dispatchAssignedTaskWakes(minutes(80))).woken).toBe(1);
+    const [event] = started(await poll());
+    expect(event.text).toContain(second.taskId);
+    expect(event.text).not.toContain(first.taskId);
+  });
+
+  it("isn't repeated for a finished dependency that has just started the agent", async () => {
+    const dep = await create(as(ben), { title: 'Order the keys', assignee: undefined });
+    await create(as(ana), { dep: dep.taskId });
+    await clear();
+    await request(app).post(`${board()}/${dep.taskId}/complete`).set(as(ben)).send({}).expect(200);
+    const events = await poll();
+    expect(started(events)).toHaveLength(1);
+    await answer(events, minutes(1));
+    expect((await dispatchAssignedTaskWakes(minutes(10))).woken).toBe(0);
   });
 
   it("goes to the pod with the owner's task before one where the agent would refuse", async () => {

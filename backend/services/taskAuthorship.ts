@@ -105,10 +105,18 @@ const authorOf = (task: Row, part: Part, value: unknown = valueOf(part, task)): 
   return record && record.hash === hashOf(part, value) ? record.by : null;
 };
 
+/**
+ * The account whose claim this task is under, or was when it last ran out. Empty
+ * when it isn't known: someone who presses Start makes no claim, and the row can
+ * still name an earlier holder. A note that takes back a claim records no holder
+ * on the row, but leaves `lapsedBy` when the same account wrote it.
+ */
+export const claimHolder = (task: Row): string => (
+  textOf((task.status === 'claimed' && task.claimedByUserId) || task.authorship?.lapsedBy));
+
 // Who took away what the recorded person put here, when that write left no
 // record of its own. Only a claim does that: it takes a task off blocked.
-const unrecordedWriter = (task: Row, part: Part): string => (
-  part === 'blocked' && textOf(task.status === 'claimed' ? task.claimedByUserId : task.authorship?.lapsedBy)) || NOBODY;
+const unrecordedWriter = (task: Row, part: Part): string => (part === 'blocked' && claimHolder(task)) || NOBODY;
 
 /** Who took away what this person last put here, or null while it stands. */
 const undoneBy = (task: Row, part: Part, person: string): string | null => {
@@ -187,9 +195,9 @@ export function authorshipOnChange(
     set[`authorship.${part}`] = {
       by: writer, hash: hashOf(part, value), epoch, ...(part === 'notes' || HOLDS.includes(part) ? nextUndone(current, part, writer) : {}),
     };
-    // Settled above, so an older claim can't answer for the next one.
-    if (part === 'blocked') set['authorship.lapsedBy'] = null;
   });
+  // Settled above, so an older claim can't answer for the next one.
+  if (changes.status !== undefined) set['authorship.lapsedBy'] = null;
   if (current.status === 'done' && changes.status !== undefined && changes.status !== 'done') {
     set['authorship.opened'] = { by: author, epoch };
   }
@@ -241,12 +249,14 @@ const overwrittenNotes = (task: Row, writer: string): ReplacedWords | undefined 
 
 /**
  * The `$set` entries when someone removes these old words from the history. A
- * wake quotes the owner's notes after the agent wrote over them, so anyone else
- * removing those takes them away from the task.
+ * wake quotes the owner's notes after the agent wrote over them. Without them it
+ * would fall back to notes the owner had already edited out, so the removal is
+ * recorded: by the owner, the task has no notes of theirs now. By anyone else,
+ * something was taken away from the task.
  */
 export function wordsRemoved(task: Row, words: ReplacedWords, by: unknown): Record<string, unknown> {
   const writer = words.notes && words.notesBy;
-  if (!writer || writer === textOf(by) || overwrittenNotes(task, writer) !== words
+  if (!writer || overwrittenNotes(task, writer) !== words
     || !recordOf(task, 'notes')?.undone?.[writer]) return {};
   return { [`authorship.notes.undone.${writer}`]: textOf(by) || NOBODY };
 }
@@ -268,6 +278,11 @@ export function ownerNotes(
 /** Whether the owner, or the agent itself, set the dependency the task waits on. */
 export function dependencySetBySeat(task: Row, { ownerUserId, agentUserId }: OwnedSeat): boolean {
   return Boolean(valueOf('dep', task)) && [ownerUserId, agentUserId].includes(String(authorOf(task, 'dep')));
+}
+
+/** Whether someone other than the owner put a task back that the agent had blocked. */
+export function blockLiftedByAnother(task: Row, { ownerUserId, agentUserId }: OwnedSeat): boolean {
+  return ![null, ownerUserId, agentUserId].includes(undoneBy(task, 'blocked', agentUserId));
 }
 
 /**
