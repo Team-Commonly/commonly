@@ -18,6 +18,8 @@ jest.mock('../../../services/outsiderGrantAgentJoinPolicy', () => ({
 jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   ...jest.requireActual('../../../services/runtimeIdentityOwnership'),
   identityHoldsRuntimeToken: () => Promise.resolve(false),
+  // The admin's rule is tested in service/adminAgentKey.test.js.
+  adminKeyCheck: () => Promise.resolve({ allowed: true, owner: true }),
 }));
 jest.mock('../../../models/AgentRegistry', () => ({
   AgentRegistry: {

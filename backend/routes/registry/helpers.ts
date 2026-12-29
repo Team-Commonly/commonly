@@ -698,7 +698,15 @@ const onlySafeControls = (environment: any): boolean => Boolean(environment && t
     && !Array.isArray(environment.sandbox)
     && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
 
+/**
+ * Whether this changes more than the model controls, so an admin needs the key
+ * rule to write it. An empty `sandbox` does: it takes the stored one away.
+ */
+const declaresEnvironment = (environment: any): boolean => environment !== undefined
+  && (!onlySafeControls(environment) || ('sandbox' in environment && !environment.sandbox));
+
 module.exports = {
+  declaresEnvironment,
   onlySafeControls,
   parseVerifiedFilter,
   escapeRegExp,

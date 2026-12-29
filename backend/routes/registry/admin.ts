@@ -468,10 +468,10 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // below name the admin. A session made here is nobody else's. An older row
     // with no instance id is the default instance's.
     // One whose account outlived its rows isn't the admin's either (keyCheck).
-    const someoneElses = !keyCheck.owner || Boolean(await AgentInstallation.exists({
+    const someoneElses = !keyCheck.owner || (Boolean(await AgentInstallation.exists({
       ...installationIdentityFilter('claude-code', String(instanceId)), installedBy: { $ne: attachingUserId },
     }).collation(IDENTITY_COLLATION)) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
-      .then((check) => check.owned, () => false));
+      .then((check) => check.owned, () => false)));
     await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
@@ -544,6 +544,16 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       expiresAt,
     });
     await agentUser.save();
+    // Somebody else can have taken the agent up since the check above.
+    const stillTheirs = await adminKeyCheck(attachingUserId, 'claude-code', instanceId)
+      .catch((error: unknown) => ({ allowed: false as const, error }));
+    if (!stillTheirs.allowed) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      if ('error' in stillTheirs) throw stillTheirs.error;
+      return res.status(409).json({
+        code: 'mint_authority_lost', error: 'This agent changed hands while its key was being made. Reload and try again.',
+      });
+    }
     if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
 
     console.log(`Issued claude-code session token: instanceId=${instanceId} pod=${pod.name} expires=${expiresAt.toISOString()}`);

@@ -19,6 +19,7 @@ const {
   normalizeSkillEnvEntries,
   userHasPodAccess,
   buildAgentProfileId,
+  declaresEnvironment,
   onlySafeControls,
 } = require('./helpers');
 const {
@@ -464,8 +465,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // agent's key there, so an admin needs the key rule to write one as well.
     // Asked of every row the write reaches: this row's own value would
     // otherwise be copied onto somebody else's row unasked.
-    const declaresEnvironment = config?.environment !== undefined && !onlySafeControls(config.environment);
-    const environmentChangesARow = declaresEnvironment && installationsToUpdate.some(
+    const environmentChangesARow = declaresEnvironment(config?.environment) && installationsToUpdate.some(
       (entry: any) => !isDeepStrictEqual(normalizeConfigMap(entry.config)?.environment, config.environment),
     );
     let keyNotTheirs = false;
@@ -754,6 +754,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       // and a resume another request saved since carries that request's id
       // and stands. The rows that entered in process go back only once saved.
       const savedIds = new Set<string>();
+      let answerLost = false;
       try {
         for (const targetInstallation of installationsToUpdate) {
           const statusBefore = targetInstallation.status;
@@ -798,6 +799,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
           }
         }));
+        // These say nothing was written; any other failure doesn't.
+        answerLost = !['DocumentNotFoundError', 'VersionError', 'ValidationError'].includes(saveError?.name);
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
@@ -807,8 +810,9 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         }
         throw saveError;
       } finally {
-        // Logged once a row holds the change, a save that then failed included.
-        if (keyNotTheirs && savedIds.size) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
+        // Logged once a row holds the change, or may: a save can apply and
+        // lose its answer.
+        if (keyNotTheirs && (savedIds.size || answerLost)) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
       }
       // When the token question can't be answered once saved, the rows that
       // entered in process go back as they were, and every row this request

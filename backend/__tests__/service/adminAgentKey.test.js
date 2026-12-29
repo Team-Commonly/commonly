@@ -104,6 +104,13 @@ describe('when an admin is given an agent\'s key', () => {
       expect(await check()).toEqual({ allowed: false, failure: 'owned_by_another' });
     });
 
+    it('finds an old account by its agent address alone', async () => {
+      const agent = await bot();
+      await User.collection.updateOne({ _id: agent._id }, { $unset: { isBot: 1, botType: 1, botMetadata: 1 } });
+      await pod([owner, agent], { type: 'agent-room' });
+      expect(await check()).toEqual({ allowed: false, failure: 'in_direct_chat' });
+    });
+
     it.each(['active', 'paused'])('refuses an unowned agent somebody else has installed, %s', async (status) => {
       await bot();
       await row(await pod([admin]), admin);
@@ -252,10 +259,30 @@ describe('when an admin is given an agent\'s key', () => {
       const res = await set({ version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] });
       expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
       expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeUndefined();
+      expect((await set({ sandbox: null })).body.code).toBe('owned_by_another');
       expect((await set({ model: 'claude-haiku' })).status).toBe(200);
     });
 
-    it('ask it of an environment an install puts on somebody else\'s paused agent', async () => {
+    it('log a change whose save applied and lost its answer', async () => {
+      const leaver = await person();
+      await bot();
+      const home = await pod([admin]);
+      await row(home, admin);
+      await row(await pod([owner, leaver]), leaver);
+      await User.deleteOne({ _id: leaver._id });
+      const realSave = AgentInstallation.prototype.save;
+      jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function save(...args) {
+        await realSave.apply(this, args);
+        throw new Error('connection closed');
+      });
+      expect((await webhook(home)).status).toBe(500);
+      expect(await logged()).toHaveLength(1);
+    });
+
+    it.each([
+      ['somebody else\'s paused row', () => owner],
+      ['the admin\'s own paused row of somebody else\'s agent', () => admin],
+    ])('ask it of an environment an install puts on %s', async (_label, installer) => {
       await AgentRegistry.create({
         agentName: NAME, displayName: 'Relay', description: 'd', registry: 'commonly-official', latestVersion: '1.0.0',
         manifest: { name: NAME, version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
@@ -263,7 +290,7 @@ describe('when an admin is given an agent\'s key', () => {
       });
       await bot(NAME, owner._id);
       team = await pod([owner, admin]);
-      await row(team, owner, { status: 'paused' });
+      await row(team, installer(), { status: 'paused' });
       const install = () => send('post', '/install', {
         agentName: NAME,
         podId: String(team._id),
@@ -307,6 +334,20 @@ describe('when an admin is given an agent\'s key', () => {
     const refused = await attach(home, 'theirs');
     expect([refused.status, refused.body.code]).toEqual([403, 'owned_by_another']);
     expect(await AgentInstallation.countDocuments({ instanceId: 'theirs' })).toBe(0);
+    expect(await logged()).toEqual([]);
+  });
+
+  it('takes a session\'s key back when somebody else took the agent up meanwhile', async () => {
+    const home = await pod([admin]);
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    // The attach writes its row between the first check and the key.
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await row(team, owner, { agentName: 'claude-code', instanceId: 'raced' });
+      return realUpsert(...args);
+    });
+    const res = await attach(home, 'raced');
+    expect([res.status, res.body.code, res.body.token]).toEqual([409, 'mint_authority_lost', undefined]);
+    expect(await keys('claude-code-raced')).toBe(0);
     expect(await logged()).toEqual([]);
   });
 

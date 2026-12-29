@@ -45,7 +45,8 @@ written down. The role doesn't open anyone's `agent-room`, `agent-dm` or
   `services/runtimeIdentityOwnership.ts`). An admin gets the key of an agent
   that is on record as theirs. With no owner on record, or one whose account is
   gone, they get it while nobody else has the agent installed and it's in no
-  personal pod without them. The platform's own agents (`commonly-bot`, and
+  personal pod without them. An installation whose installer's account is gone,
+  or being deleted, doesn't count. The platform's own agents (`commonly-bot`, and
   those named in `COMMONLY_PLATFORM_AGENTS`) are every admin's. The same rule
   holds for provisioning, a session token for a session that already exists,
   setting a webhook URL or a declared environment (which can run a command
@@ -72,12 +73,12 @@ writing the same hour is a duplicate key and not a second row.
 | `pod.admin_access` | the pod | the role alone let them into a private pod, to read it or act in it |
 | `pod.admin_join` | the pod | joined a pod that isn't open to join |
 | `pod.admin_removal` | the pod | started deleting it, or took an agent or its key out from the admin list |
-| `agent_token.admin_issue` | `name:instance` | made a key, or set a webhook URL or environment, for an agent they don't own, which works in every pod the agent is in |
+| `agent_token.admin_issue` | `name:instance` | made a key, or set a webhook URL or a declared environment (not only its model, effort, adapter or sandbox mode), for an agent they don't own, which works in every pod the agent is in |
 | `agent_memory.admin_access` | `name:instance` | opened or edited the memory of an agent they don't own |
 
 An access row is written when the role lets the admin through, so there is one
 even if the request is then refused for another reason, or finds nothing. A key
-has a row only once it's made, and a pod's deletion only once it has begun.
+has a row only once it's made, a setting once it's saved, and a pod's deletion only once it has begun.
 
 A public pod isn't logged. A row that can't be written is an error in the
 server log; a slow store holds a read up by a second at most. A live view is

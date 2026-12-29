@@ -885,14 +885,13 @@ export const adminKeyCheck = async (
   const Pod = require('../models/Pod');
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const AgentIdentityService = require('./agentIdentityService');
-  const bot = await User.findOne({
-    username: AgentIdentityService.buildAgentUsername(resolveAgentType(agentName), instanceId),
-    // Accounts from before agents were marked `isBot` count too.
-    $or: [
-      { isBot: true }, { botType: { $ne: null } },
-      { 'botMetadata.agentName': { $ne: null } }, { 'botMetadata.ownerUserId': { $ne: null } },
-    ],
-  }).select('_id botMetadata.ownerUserId').lean();
+  const { buildAgentEmail, isAgentOwnedRow } = AgentIdentityService;
+  const type = resolveAgentType(agentName);
+  const named = await User.findOne({ username: AgentIdentityService.buildAgentUsername(type, instanceId) })
+    .select('_id isBot email botType botMetadata.agentName botMetadata.ownerUserId').lean();
+  // Accounts from before agents were marked `isBot` count too.
+  const bot = named && (named.isBot || named.botMetadata?.ownerUserId
+    || isAgentOwnedRow(named, buildAgentEmail(type, instanceId))) ? named : null;
   const recorded = bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
   if (recorded === String(adminId)) return { allowed: true, owner: true };
   if (recorded && !(await goneInstallers([recorded])).has(recorded)) {

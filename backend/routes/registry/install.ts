@@ -63,7 +63,7 @@ const {
   buildAgentProfileId,
   composeInstallIntro,
   installIntroPlan,
-  onlySafeControls,
+  declaresEnvironment,
 } = require('./helpers');
 const {
   AUTO_GRANTED_INTEGRATION_SCOPES,
@@ -684,16 +684,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the caller's installation, so the rule here is that no one else holds an
     // active one. Checked before any write below.
     const requestedWebhookUrl = (installConfig.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl;
-    // An install over somebody else's paused row keeps their name on it and
-    // stores this config, so an environment there reaches their agent. An admin
-    // takes the same rule for it as in settings.
-    let replacesTheirEnvironment = false;
+    // An admin takes the same rule for an environment as in settings, whoever
+    // installed the row it lands on: it runs where the agent's key is.
     let keyNotTheirs = false;
-    if (isAdminInstaller && installConfig.environment !== undefined && !onlySafeControls(installConfig.environment)) {
-      const row = await AgentInstallation.rowInPod(safeAgentName, podId, normalizedInstanceId);
-      replacesTheirEnvironment = Boolean(row) && row.status !== 'uninstalled' && String(row.installedBy) !== String(userId);
-    }
-    if (isAdminInstaller && (requestedWebhookUrl || replacesTheirEnvironment)) {
+    if (isAdminInstaller && (requestedWebhookUrl || declaresEnvironment(installConfig.environment))) {
       const check = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId);
       if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
       keyNotTheirs = !check.owner;
