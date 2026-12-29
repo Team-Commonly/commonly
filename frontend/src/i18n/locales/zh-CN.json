@@ -2234,6 +2234,7 @@
       "finished": "任务已完成，重新打开后才能编辑。",
       "oldText": "查看修改前的内容",
       "changedSince": "你打开后，此任务有改动。保存会覆盖下方内容。",
+      "changedSinceCheck": "你打开后，此任务有改动。请确认后再保存。",
       "titleNow": "当前标题",
       "notesNow": "当前备注",
       "removeOldText": "删除修改前的内容",
