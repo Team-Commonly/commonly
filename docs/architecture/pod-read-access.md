@@ -121,7 +121,9 @@ takes it out of every direct chat its owner isn't in. If that fails, nothing is
 saved. The other person keeps the chat's messages. The platform's own agents
 are left where they are.
 
-It runs once per takeover: a chat opened after the owner's first key stays. A
+It runs once per takeover: the ended rows are then marked `hostedChatsLeftAt`,
+so a chat opened later stays. A row that comes back into use loses the mark. An
+agent with a webhook URL can't be installed as hosted until the URL is cleared. A
 new route that gives an agent a key, an address or a runtime of its owner's
 calls it before the write.
 

@@ -5,6 +5,8 @@ import { foldExpiredDigests, readFoldedDigest, settleFoldedDigest } from './agen
 import { postToPublicAddress, RESPONSE_TOO_LARGE } from './outboundUrlGuard';
 import { webhookUrlHash } from './agentStateService';
 import { configRunsHere, hostedRunsNative, IN_PROCESS_RUNTIME_FILTER } from './hostedEngine';
+import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
+import { identityNames } from './agentNames';
 import {
   noteUnansweredMention, PERSON_WAITING_EVENT_TYPES, rowsPostedSince, UnansweredLineError,
 } from './unansweredMentionService';
@@ -3093,10 +3095,11 @@ class AgentEventService {
       // An agent Commonly runs in any pod has its events posted nowhere,
       // whatever address a row of it still holds.
       const standing = await AgentInstallation.find({
-        agentName: String(event.agentName || ''),
-        instanceId: String(event.instanceId || 'default'),
+        ...installationIdentityFilterForNames(
+          identityNames(String(event.agentName || '').toLowerCase()), String(event.instanceId || 'default'),
+        ),
         status: { $ne: 'uninstalled' },
-      }).lean() as InstallationDoc[];
+      }, null, { collation: IDENTITY_COLLATION }).lean() as InstallationDoc[];
       if (standing.some((inst) => configRunsHere(normalizeConfig(inst.config)))) {
         console.warn(`[webhook] not posted: Commonly runs ${event.agentName}`);
         return;

@@ -177,6 +177,38 @@ describe('an agent Commonly runs', () => {
     expect(await holds(later)).toBe(true);
   });
 
+  it('keeps them after a rename, a deleted pod, or its old pod removed again', async () => {
+    await endHosting();
+    expect((await mint(mine)).status).toBe(200);
+    const later = await pod([friend, bot], { type: 'agent-room' });
+    await row(later, friend, { config: { autoJoinSource: 'agent-room-create' } });
+    await AgentInstallation.updateMany({ podId: home._id }, { $set: { displayName: 'Renamed' } });
+    await AgentInstallation.updateMany({ podId: home._id }, { $set: { status: 'uninstalled' } });
+    expect((await mint(mine, { label: 'x', force: true })).status).toBe(200);
+    expect(await holds(later)).toBe(true);
+  });
+
+  it('leaves them though a row with an address was written since', async () => {
+    const other = await pod([owner, bot]);
+    await row(other, owner, { config: { runtime: { runtimeType: 'webhook', webhookUrl: HOOK } } });
+    await endHosting();
+    await AgentInstallation.updateOne({ podId: other._id }, { $set: { 'webhookDelivery.lastOkAt': new Date() } });
+    expect((await mint(mine)).status).toBe(200);
+    await expectLeft();
+  });
+
+  it('leaves them when its old pod gets it back with no runtime named', async () => {
+    await endHosting();
+    expect((await install(home, {})).status).toBe(200);
+    await expectLeft();
+  });
+
+  it('isn\'t run by Commonly while it has an address', async () => {
+    await AgentInstallation.updateMany({}, { $set: { config: { runtime: { runtimeType: 'webhook', webhookUrl: HOOK } } } });
+    const res = await install(await pod([owner]), HOSTED);
+    expect([res.status, res.body.code]).toEqual([409, 'webhook_agent_not_hosted']);
+  });
+
   it('leaves again if Commonly ran it once more in between', async () => {
     await endHosting();
     expect((await mint(mine)).status).toBe(200);

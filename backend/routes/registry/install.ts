@@ -42,7 +42,7 @@ const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
 const {
-  commonlyRunsAgent, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeOwnInstall,
+  commonlyRunsAgent, hasWebhookAddress, HOSTED_AGENT_NO_WEBHOOK, leaveChatsBeforeOwnInstall, WEBHOOK_AGENT_NOT_HOSTED,
 } = require('../../services/hostedAgentChats');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
 const { isOlderName } = require('../../services/agentNames');
@@ -866,6 +866,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       && !await identityIsDormant(safeAgentName, normalizedInstanceId)) {
       return res.status(409).json(RUNTIME_TOKEN_HELD);
     }
+    if (HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })
+      && await hasWebhookAddress(safeAgentName, normalizedInstanceId)) {
+      return res.status(409).json(WEBHOOK_AGENT_NOT_HOSTED);
+    }
 
     // F164: joining this pod can confine the seat's writes everywhere else
     // (agentRuntimeAuth's outsider-grant narrowing). Say so, naming the pods
@@ -1171,7 +1175,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // the direct chats its owner isn't in. A failure here installs nothing.
     // Someone who isn't its only installer can't hold its key, so their install
     // ends nobody's chat; the key routes ask again.
-    if (effectiveRuntimeType && !HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })) {
+    if (!HostedEngine.configRunsHere({ runtime: { runtimeType: effectiveRuntimeType } })) {
       await leaveChatsBeforeOwnInstall(safeAgentName, normalizedInstanceId, userId);
     }
 

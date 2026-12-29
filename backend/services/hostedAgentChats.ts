@@ -8,7 +8,6 @@
 import type { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
-import AgentCredential from '../models/AgentCredential';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { endDirectChatRows, leaveDirectChats, splitDirectChats } from './agentDirectChats';
 import AgentEventService from './agentEventService';
@@ -19,7 +18,7 @@ import { RUN_HERE_FILTER } from './hostedEngine';
 import { PERSONAL_POD_TYPES } from './podTypePolicyService';
 import { goneInstallers, willSolelyInstallRuntimeIdentity } from './runtimeIdentityOwnership';
 
-type Bot = { _id: Types.ObjectId; apiTokenCreatedAt?: Date; botMetadata?: { ownerUserId?: unknown } };
+type Bot = { _id: Types.ObjectId; botMetadata?: { ownerUserId?: unknown } };
 type Row = { _id: unknown; podId: unknown; agentName: string; instanceId?: string };
 
 const rowsOf = (agentName: string, instanceId: string) => (
@@ -38,30 +37,36 @@ export const HOSTED_AGENT_NO_WEBHOOK = {
   error: 'Commonly runs this agent, so it can\'t have a webhook address. Remove it first, or connect an agent of your own.',
 };
 
-/**
- * Whether this agent is going from Commonly to its owner. Not when Commonly
- * never ran it, and not when its owner has had it since: a key made, or a
- * webhook address stored, after the last hosted row was written. That one has
- * left already, and its direct chats now were opened with its owner running it.
- */
-const isLeavingHosting = async (
-  identity: Record<string, unknown>, bot: Bot | null,
-): Promise<boolean> => {
-  const hosted = await AgentInstallation.find({ $and: [identity, RUN_HERE_FILTER] })
-    .collation(IDENTITY_COLLATION).select('status updatedAt').lean() as Array<{ status?: string; updatedAt?: Date }>;
-  if (!hosted.length) return false;
-  if (hosted.some((row) => row.status !== 'uninstalled' || !row.updatedAt)) return true;
-  const last = new Date(Math.max(...hosted.map((row) => new Date(row.updatedAt as Date).getTime())));
-  const since = { $gt: last };
-  if (bot?.apiTokenCreatedAt && new Date(bot.apiTokenCreatedAt) > last) return false;
-  const [key, hook] = await Promise.all([
-    bot ? AgentCredential.exists({ agentUserId: bot._id, kind: 'runtime', createdAt: since }) : null,
-    AgentInstallation.exists({
-      $and: [identity], status: { $ne: 'uninstalled' }, updatedAt: since, 'config.runtime.webhookUrl': { $gt: '' },
-    }).collation(IDENTITY_COLLATION),
-  ]);
-  return !key && !hook;
+/** A push address standing on any row. A hosted install beside one is refused: a chat opened there copies the newest row's settings. */
+export const hasWebhookAddress = async (agentName: string, instanceId: string): Promise<boolean> => Boolean(
+  await AgentInstallation.exists({
+    $and: [rowsOf(agentName, instanceId)], status: { $ne: 'uninstalled' }, 'config.runtime.webhookUrl': { $gt: '' },
+  }).collation(IDENTITY_COLLATION),
+);
+
+export const WEBHOOK_AGENT_NOT_HOSTED = {
+  code: 'webhook_agent_not_hosted',
+  error: 'This agent has a webhook address, so Commonly can\'t run it as well. Clear the address first, or use a different name.',
 };
+
+/**
+ * Whether this agent is going from Commonly to its owner: Commonly runs it now,
+ * or a row it ran on ended and the agent hasn't left its chats since. Chats
+ * opened after it left were opened with its owner running it, and stay.
+ */
+const isLeavingHosting = async (identity: Record<string, unknown>): Promise<boolean> => Boolean(
+  await AgentInstallation.exists({
+    $and: [identity, RUN_HERE_FILTER, {
+      $or: [{ status: { $ne: 'uninstalled' } }, { hostedChatsLeftAt: { $exists: false } }],
+    }],
+  }).collation(IDENTITY_COLLATION),
+);
+
+/** Only once every chat was left, and only on ended rows: one still standing can gain chats yet. */
+const recordLeft = (identity: Record<string, unknown>) => AgentInstallation.updateMany(
+  { $and: [identity, RUN_HERE_FILTER], status: 'uninstalled', hostedChatsLeftAt: { $exists: false } },
+  { $set: { hostedChatsLeftAt: new Date() } },
+).collation(IDENTITY_COLLATION);
 
 /**
  * Run before a key, a webhook address or a runtime of the owner's own is
@@ -80,8 +85,8 @@ export const leaveChatsBeforeSelfRun = async (
   const username = AgentIdentityService.buildAgentUsername(
     AgentIdentityService.resolveAgentType(agentName), instanceId || 'default',
   );
-  const bot = await User.findOne({ username, isBot: true }).select('_id apiTokenCreatedAt botMetadata.ownerUserId').lean() as Bot | null;
-  if (!await isLeavingHosting(identity, bot)) return;
+  const bot = await User.findOne({ username, isBot: true }).select('_id botMetadata.ownerUserId').lean() as Bot | null;
+  if (!await isLeavingHosting(identity)) return;
   const recorded = bot?.botMetadata?.ownerUserId;
   const stays = recorded && !(await goneInstallers([recorded])).size ? recorded : ownerId;
 
@@ -93,7 +98,10 @@ export const leaveChatsBeforeSelfRun = async (
   }).select('_id type members').lean() as Array<{ _id: unknown; type?: string; members?: unknown[] }>;
   const inChat = new Set(chats.map((chat) => String(chat._id)));
   const { endedRows, left } = splitDirectChats(chats, rows.filter((row) => inChat.has(String(row.podId))), stays);
-  if (!left.length) return;
+  if (!left.length) {
+    await recordLeft(identity);
+    return;
+  }
 
   await endDirectChatRows(endedRows);
   // Not brought back by the agent's next install (reviveDmRows).
@@ -108,6 +116,7 @@ export const leaveChatsBeforeSelfRun = async (
     await AgentEventService.expireWaitingInPod(row.podId, { only: waiting });
   }
   if (bot) await leaveDirectChats(bot._id, left);
+  await recordLeft(identity);
 };
 
 /** The same, before an install: only for a caller who would be the agent's only installer. */

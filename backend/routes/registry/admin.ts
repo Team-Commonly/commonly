@@ -409,7 +409,6 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!keyCheck.allowed) {
       return res.status(403).json({ code: keyCheck.failure, error: adminKeyRefusal[keyCheck.failure] });
     }
-    await leaveChatsBeforeSelfRun('claude-code', instanceId, getUserId(req));
     if (!keyCheck.owner) await logAdminTokenIssue(getUserId(req), 'claude-code', instanceId);
 
     // Default to Commonly's existing `<Primary> (Context)` parenthetical naming
@@ -444,6 +443,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       const alreadyIn = !!existing && (pod.members || []).some((m: any) => String(m) === String(existing._id));
       if (!alreadyIn) return res.status(403).json({ error: DM_ATTACH_REFUSED });
     }
+    // After every refusal, so a refused attach ends no chat.
+    await leaveChatsBeforeSelfRun('claude-code', instanceId, getUserId(req));
 
     const agentUser = await AgentIdentityService.getOrCreateAgentUser('claude-code', {
       instanceId,

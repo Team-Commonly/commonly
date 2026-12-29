@@ -223,6 +223,8 @@ export interface IAgentInstallationRegistry extends Document {
   runtimeIdentityAt?: Date;
   // A DM's row, ended because the agent left its last pod. Reinstalling brings it back.
   retiredWithAgentAt?: Date;
+  /** Set on an ended row Commonly ran, once the agent left its direct chats (hostedAgentChats). Gone when the row comes back. */
+  hostedChatsLeftAt?: Date;
   lastFoundWorkAt?: Date | null;
   installedBy: Types.ObjectId;
   /**
@@ -305,6 +307,7 @@ const AgentInstallationSchema = new Schema<IAgentInstallationRegistry>(
     // install was attached last; this one moves only with the identity.
     runtimeIdentityAt: { type: Date },
     retiredWithAgentAt: { type: Date },
+    hostedChatsLeftAt: { type: Date },
     // CAS throttle for the kernel's unclaimed-work nudge, per seat and pod.
     lastFoundWorkAt: { type: Date, default: null },
     installedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -423,11 +426,18 @@ AgentInstallationSchema.pre('save', function (this: any) {
     this.workSharing = undefined;
     this.installGeneration = read + 1;
   }
+  // A row back in use can gain direct chats again (hostedChatsLeftAt).
+  if (!this.isNew && this.isModified('status') && this.status === 'active') this.hostedChatsLeftAt = undefined;
 });
 AgentInstallationSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function (this: any) {
   const update = this.getUpdate();
   if (!update || Array.isArray(update)) return;
-  if ((update.$set?.status ?? update.status) !== 'uninstalled') return;
+  const status = update.$set?.status ?? update.status;
+  if (status === 'active') {
+    this.setUpdate({ ...update, $unset: { ...(update.$unset || {}), hostedChatsLeftAt: 1 } });
+    return;
+  }
+  if (status !== 'uninstalled') return;
   this.setUpdate({
     ...update,
     $unset: { ...(update.$unset || {}), workSharing: 1 },

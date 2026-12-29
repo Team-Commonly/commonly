@@ -165,9 +165,6 @@ const revokeRuntimeTokensForAgent = async (owner: RuntimeTokenOwner): Promise<st
   await AgentInstallation.updateMany(
     installationIdentityFilter(identity.agentName, identity.instanceId),
     { $set: { runtimeTokens: [] } },
-    // An ended hosted row's updatedAt says when Commonly stopped running the
-    // agent (hostedAgentChats), so replacing a key must not move it.
-    { timestamps: false },
   ).collation(RUNTIME_INSTALLATION_COLLATION);
 
   // A route may hold a hydrated installation that is not represented by the
