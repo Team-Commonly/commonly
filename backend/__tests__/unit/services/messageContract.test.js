@@ -40,6 +40,25 @@ describe('message contract (warn-only)', () => {
     expect(codes(result)).toEqual(['summary_newline']);
   });
 
+  it.each([
+    ['a\nb', 'a b'],
+    ['a  \n\t b', 'a b'],
+    ['a \r\n \r\n b\nc', 'a b c'],
+    ['two  spaces\nstay  two', 'two  spaces stay  two'],
+    ['\n  a\n', 'a'],
+    ['a\u00a0\n\u00a0b', 'a b'],
+    ['一\n二', '一 二'],
+  ])('reads %j as one line', (summary, line) => {
+    expect(normalize({ summary }).summary).toBe(line);
+  });
+
+  it('keeps the first words of any summary', () => {
+    const start = performance.now();
+    const { summary } = normalize({ summary: `one\ntwo${' '.repeat(95000)}three` });
+    expect(summary).toBe('one two');
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('cuts at 120 code points with a warning', () => {
     const result = normalize({ summary: 'a'.repeat(130) });
     expect(Array.from(result.summary)).toHaveLength(SUMMARY_MAX_CHARS);

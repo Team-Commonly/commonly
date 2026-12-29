@@ -135,8 +135,9 @@ const consumeDbInvitationCode = async (code: any) => {
 // Length cap first: the pattern backtracks polynomially on adversarial
 // long inputs (CodeQL js/polynomial-redos), and RFC 5321 caps addresses at
 // 254 chars anyway — nothing longer is a deliverable email.
+const MAX_EMAIL_LENGTH = 254;
 const isValidEmail = (email: any) => typeof email === 'string'
-  && email.length <= 254
+  && email.length <= MAX_EMAIL_LENGTH
   && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 const hasEmailDeliveryConfig = () => Boolean(process.env.SMTP2GO_API_KEY)
@@ -493,6 +494,9 @@ exports.register = async (req: any, res: any) => {
 
     if (!normalizedEmail || !rawPassword) {
       return res.status(400).json({ error: 'Email and password are required.' });
+    }
+    if (normalizedEmail.length > MAX_EMAIL_LENGTH) {
+      return res.status(400).json({ error: 'A valid email is required.' });
     }
     if (!isInstanceEmailAllowed(normalizedEmail)) {
       return res.status(403).json({ error: INSTANCE_ACCESS_ERROR, code: 'INSTANCE_ACCESS_RESTRICTED' });

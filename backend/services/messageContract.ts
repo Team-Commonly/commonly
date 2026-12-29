@@ -49,7 +49,8 @@ export const normalizeMessageContract = (
     } else if (rawSummary.trim()) {
       let text = rawSummary;
       if (/[\r\n]/.test(text)) {
-        text = text.replace(/\s*[\r\n]+\s*/g, ' ');
+        // Each run of whitespace that holds a line break goes as a whole, from its first character.
+        text = text.replace(/(?<!\s)\s*[\r\n]+\s*/g, ' ');
         warnings.push({ code: 'summary_newline', message: 'summary is one line; its line breaks became spaces.' });
       }
       text = String(sanitize(text) || '').trim();

@@ -493,7 +493,7 @@ const normalizeHttpUrl = (
     return undefined;
   }
   const hostname = parsed.hostname.toLowerCase();
-  const hostnameWithoutTrailingDot = hostname.replace(/\.+$/, '');
+  const hostnameWithoutTrailingDot = hostname.replace(/(?<!\.)\.+$/, '');
   const ipCandidate = hostnameWithoutTrailingDot.replace(/^\[|\]$/g, '');
   if (
     hostname.startsWith('[')

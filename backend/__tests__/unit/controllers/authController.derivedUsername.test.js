@@ -52,6 +52,16 @@ describe('register with no username (TASK-290 A)', () => {
     expect(await usernameOf('sam.lee+news@example.com')).toBe('sam-lee');
   });
 
+  it('takes an address of up to 254 characters, as the other two forms do', async () => {
+    const address = (length) => `a@${'b'.repeat(length - 6)}.com`;
+    const refused = await register({ email: address(255) });
+    expect(refused.status).toHaveBeenCalledWith(400);
+    expect(refused.json).toHaveBeenCalledWith({ error: 'A valid email is required.' });
+    expect(await User.countDocuments()).toBe(0);
+
+    expect((await register({ email: ` ${address(254)} ` })).status).toHaveBeenCalledWith(201);
+  });
+
   it('keeps a username the client sends', async () => {
     const res = await register({ username: 'typed-name', email: 'sam.lee@example.com' });
 
