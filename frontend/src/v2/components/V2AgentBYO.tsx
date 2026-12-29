@@ -2232,7 +2232,8 @@ const V2AgentBYO: React.FC = () => {
 
   // A clipboard write can wait on a permission prompt. By then the agent may have
   // connected, or the page may show another result or be gone, so `copy` asks the
-  // page as it is now: an offer nobody saw isn't counted.
+  // page as it is now: an offer nobody saw isn't counted, and a result whose
+  // command wasn't copied isn't marked as copied.
   const offerNow = useRef<{ issued: typeof issued; offer: () => void } | null>(null);
   useEffect(() => {
     offerNow.current = { issued, offer: offerHosted };
@@ -2264,10 +2265,12 @@ const V2AgentBYO: React.FC = () => {
     try {
       await navigator.clipboard.writeText(value);
       const shown = offerNow.current;
-      if (shown && shown.issued === issued) shown.offer();
-      if (key === 'claude' || key === 'cursor' || key === 'listen') markCopiedKind(key);
-      setCopied(key);
-      setTimeout(() => setCopied((c) => (c === key ? null : c)), 1500);
+      if (shown && shown.issued === issued) {
+        shown.offer();
+        if (key === 'claude' || key === 'cursor' || key === 'listen') markCopiedKind(key);
+        setCopied(key);
+        setTimeout(() => setCopied((c) => (c === key ? null : c)), 1500);
+      }
       if (key === 'claude') byoStep('mcp-command-copied', 'mcp-claude');
       else if (key === 'cursor') byoStep('mcp-command-copied', 'mcp-cursor');
       else if (key === 'listen') byoStep('cli-command-copied', 'listen');

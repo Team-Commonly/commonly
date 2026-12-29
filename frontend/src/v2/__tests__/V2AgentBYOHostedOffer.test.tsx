@@ -235,6 +235,23 @@ test.each(['Install another', 'connected'])('a copy that lands after the result 
   expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
   expect(Object.keys(sessionStorage).filter((key) => key.startsWith('commonly:byo-hosted-offer:'))).toEqual([]);
 });
+test('a copy that lands on the next agent\'s result leaves that result alone', async () => {
+  let landed;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: jest.fn(() => new Promise((resolve) => { landed = resolve; })) } });
+  const copyButton = () => screen.getByTestId('byo-mcp-claude').querySelector('button.v2-byo__copy');
+  await issue(); fireEvent.click(copyButton());
+  fireEvent.click(screen.getByRole('button', { name: 'Install another' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /get my connect command/i })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: /get my connect command/i })); await screen.findByText(/your connect command for/i);
+  await act(async () => { landed(); });
+  expect(offer()).not.toBeInTheDocument();
+  expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
+  expect(Object.keys(sessionStorage).filter((key) => key.startsWith('commonly:byo-hosted-offer:'))).toEqual([]);
+  expect(copyButton()).toHaveTextContent('Copy');
+  expect(screen.queryByTestId('byo-tools-only')).not.toBeInTheDocument();
+  // The copy itself did happen, so it is still counted.
+  expect(axios.post).toHaveBeenCalledWith('/api/stats/byo-step', expect.objectContaining({ step: 'mcp-command-copied', copyType: 'mcp-claude' }), expect.anything());
+});
 test('"Run it here" exposure is counted on first paint, once, and a pick counts as a click', async () => {
   renderPage(); await screen.findByTestId('byo-mode-hosted');
   expect(offerEvents()).toEqual([{ step: 'hosted-offer-shown' }]);
