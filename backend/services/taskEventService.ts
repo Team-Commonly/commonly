@@ -315,14 +315,17 @@ export async function notifyPodAgents(
     // F838: a row put back after someone finished or blocked it. Whoever did is
     // told, with the history line, which says who put it back and why. Kept in the
     // payload, because a later change that folds into the wake rewrites its text.
+    // With no record of who did (a merge closed it), its last holder is told.
     const settledStatus = String(previousTask?.status);
-    const reopenedRow = Boolean(previousTask?.settledByUserId) && ['done', 'blocked'].includes(settledStatus)
+    const settlerKey = previousTask?.settledByUserId || previousTask?.claimedBy;
+    const reopenedRow = Boolean(settlerKey) && ['done', 'blocked'].includes(settledStatus)
       && ['pending', 'blocked'].includes(String(task.status)) && String(task.status) !== settledStatus;
     // Somebody else wrote the title and the reason, so neither may close the bracket
     // and go on as if the server were speaking.
     const quoted = (text: unknown, max: number) => String(text).replace(/\s+/g, ' ')
       .replace(/\[/g, '(').replace(/\]/g, ')').slice(0, max);
-    const reopenedLine = `[${taskId} (${quoted(title, 80)}), which you marked ${settledStatus}, was put back to ${String(task.status)}. `
+    const reopenedLine = `[${taskId} (${quoted(title, 80)}), ${previousTask?.settledByUserId
+      ? `which you marked ${settledStatus},` : `which you held last and was ${settledStatus},`} was put back to ${String(task.status)}. `
       + `Its history says: ${quoted((task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
 
     const buildContent = (
@@ -387,7 +390,7 @@ export async function notifyPodAgents(
     try {
       [currentHolder, previousHolder, settler] = await Promise.all([
         claimHolderKey(task.claimedBy), claimHolderKey(previousTask?.claimedBy),
-        reopenedRow ? claimHolderKey(previousTask?.settledByUserId) : null,
+        reopenedRow ? claimHolderKey(settlerKey) : null,
       ]);
       if (String(task.status) === 'done' && previousTask && String(previousTask.status) !== 'done') {
         dependentRows = await Task.find(
@@ -494,11 +497,16 @@ export async function notifyPodAgents(
           // $inc because the summary line needs the POST-increment value.
           const extra = Number(folded.payload?.boardChanges || 1);
           const rewrite = await AgentEvent.updateOne(
-            { _id: folded._id, status: 'pending' },
+            { _id: folded._id, status: 'pending', 'payload.boardChanges': extra },
             { $set: { 'payload.content': buildContent(extra, assignedRows, folded.payload?.reopened || []) } },
           );
-          if (rewrite?.matchedCount === 0) return undefined;
-          return true;
+          if (rewrite?.matchedCount !== 0) return true;
+          // A change that folded in after this one writes the text for both. This
+          // one's would drop what the later one added.
+          const newer = await AgentEvent.exists({
+            _id: folded._id, status: 'pending', 'payload.boardChanges': { $gt: extra },
+          });
+          return newer ? true : undefined;
         }
 
         await AgentEventService.enqueue({
@@ -718,7 +726,19 @@ export async function notifyFoundWork(
           { $set: { 'payload.content': content, 'payload.foundWorkAt': now } },
           { returnDocument: 'after' },
         );
-        if (folded) { woken += 1; return true; }
+        if (folded) {
+          // The list replaced the wake's text. What this seat is owed about a row
+          // that was put back stays in front of it (F838).
+          const reopened: string[] = folded.payload?.reopened || [];
+          if (reopened.length) {
+            await AgentEvent.updateOne(
+              { _id: folded._id, status: 'pending', 'payload.content': content },
+              { $set: { 'payload.content': [...reopened, '', content].join('\n') } },
+            );
+          }
+          woken += 1;
+          return true;
+        }
         await AgentEventService.enqueue({
           agentName,
           instanceId,

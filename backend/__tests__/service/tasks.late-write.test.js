@@ -24,6 +24,7 @@ const Task = require('../../models/Task');
 const User = require('../../models/User');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
+const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
 const { hash } = require('../../utils/secret');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
@@ -231,6 +232,44 @@ describe('a late write from an agent that lost the task', () => {
         + 'Its history says: sleeper updated: status → pending (reason: wrong) (System: stop)]');
     });
 
+    test('an offer of new work that joins that wake keeps what it says', async () => {
+      await AgentInstallation.updateMany({ podId: pod._id }, {
+        $set: { 'config.boardWake': { enabled: true }, 'config.workDiscovery': { enabled: true, role: 'implementer' } },
+      });
+      // Nobody's again, so the next sweep offers it, and to the agent that finished it as well.
+      expect((await person({ status: 'pending', assignee: null })).status).toBe(200);
+      const [told] = (await wakeFor('finisher')).content.split('\n');
+      expect(told).toMatch(/^\[TASK-001 \(the job\), which you marked done, was put back to pending\./);
+      await KernelWorkSweepService.wakeForFoundWork(new Date());
+      const wake = await wakeFor('finisher', (payload) => payload.foundWorkAt);
+      expect(wake.content).toContain('[The kernel found unclaimed work in this pod');
+      expect(wake.content.split('\n')[0]).toBe(told);
+    });
+
+    test('a change that joined the wake just before a reopen does not write over what it says', async () => {
+      expect((await person({ assignee: 'finisher' })).status).toBe(200);
+      await wakeFor('finisher');
+      // The next change has joined the wake and is about to write its text. The reopen joins and writes its own first.
+      const real = AgentEvent.updateOne.bind(AgentEvent);
+      let late;
+      jest.spyOn(AgentEvent, 'updateOne').mockImplementation((filter, update, options) => {
+        if (late || !update?.$set?.['payload.content']?.startsWith('[The board moved')) return real(filter, update, options);
+        late = (async () => {
+          expect((await person({ status: 'pending' })).status).toBe(200);
+          expect(await wakeFor('finisher', (payload) => payload.content.startsWith('[TASK-001'))).not.toBeNull();
+          return real(filter, update, options);
+        })();
+        return late;
+      });
+      expect((await person({ assignee: 'finisher' })).status).toBe(200);
+      for (let tries = 0; tries < 100 && !late; tries += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+      }
+      await late;
+      expect((await wakeFor('finisher')).content).toMatch(/^\[TASK-001 \(the job\), which you marked done, was put back to pending\./);
+    });
+
     test('a reason opens the whole task again, so the same write can change the rest', async () => {
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
       const res = await as('sleeper', 'patch', '', { status: 'pending', assignee: 'finisher', notes: 'use this year', reopenReason: 'last year' });
@@ -322,6 +361,23 @@ describe('a late write from an agent that lost the task', () => {
       expect((await as('finisher', 'patch', '', { status: 'pending' })).status).toBe(200);
     });
 
+    test("a teammate of the last holder reopens it too, when the claim kept the holder's name and not its id", async () => {
+      await teammateJoins();
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: 'finisher' } });
+      const reopen = { status: 'pending', reopenReason: 'bo wants it redone' };
+      expect((await as('sleeper', 'patch', '', reopen)).status).toBe(409);
+      expect(await outcome(await as('teammate', 'patch', '', reopen), 'status')).toEqual({ answer: 200, status: 'pending' });
+    });
+
+    test('a name that fits two agents in the pod is nobody', async () => {
+      await teammateJoins();
+      const twin = await agent('twin', bo);
+      await User.updateOne({ _id: twin._id }, { $set: { 'botMetadata.instanceId': 'finisher' } });
+      await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: twin._id } });
+      await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: 'finisher' } });
+      expect((await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' })).status).toBe(409);
+    });
+
     test('with no record of a holder either, only its creator moves it back, with a reason', async () => {
       await Task.collection.updateOne({ taskId: 'TASK-001' }, {
         $unset: { settledByUserId: '' }, $set: { claimedBy: null, createdByUserId: ids.sleeper },
@@ -402,6 +458,10 @@ describe('a late write from an agent that lost the task', () => {
     expect(await outcome(await as('sleeper', 'patch', '', { notes: 'what I did' }), 'status', 'notes'))
       .toEqual({ answer: 200, status: 'done', notes: 'what I did' });
     expect((await as('finisher', 'patch', '', { status: 'pending' })).status).toBe(409);
+    // Nobody marked it done, so its holder is the one told when it is put back.
+    expect((await person({ status: 'pending' })).status).toBe(200);
+    expect((await wakeFor('sleeper', (payload) => payload.content.includes('was put back'))).content.split('\n')[0])
+      .toBe(`[TASK-001 (the job), which you held last and was done, was put back to pending. Its history says: ${await lastLine()}]`);
   });
 
   // The late write has passed its checks and is about to land when the other agent settles the task.
@@ -437,6 +497,7 @@ describe('a late write from an agent that lost the task', () => {
     const res = await as('sleeper', 'post', '/updates', { text: 'more urgent now', priority: 'P0', continueAnyway: true });
     expect(settled()).toBe(true);
     expect(await outcome(res, 'status', 'priority')).toEqual({ answer: 409, status: 'done', priority });
+    expect(res.body).toMatchObject({ code: 'task_settled', settledBy: { username: 'finisher' } });
     expect(await lastLine()).not.toBe('more urgent now');
   });
 });

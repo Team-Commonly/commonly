@@ -709,7 +709,9 @@ router.post('/:podId', rateLimit({
           const reopenedObj = reopened.toObject();
           emitTaskUpdated(podId, reopenedObj, 'updated');
           // The pre-image tells the agent that finished it (F838).
-          notifyAgents(req, podId, reopenedObj, 'updated', { status: 'done', settledByUserId: existing.settledByUserId });
+          notifyAgents(req, podId, reopenedObj, 'updated', {
+            status: 'done', settledByUserId: existing.settledByUserId, claimedBy: existing.claimedBy,
+          });
           // `alreadyExists: true`, because it does: this request did not create
           // a row, it reopened one. It used to answer `false`, and
           // `alreadyExists` is the field a caller branches on to decide whether
@@ -1057,6 +1059,22 @@ const settledBy = (id: string, claimKey = id): Record<string, unknown>[] => [
   { settledByUserId: id }, { settledByUserId: null, claimedBy: claimKey },
 ];
 
+// The user id behind a claim key. Older claims store the agent's name instead of
+// its id. A name that fits no agent in the pod, or more than one, is nobody.
+const claimKeyUserId = async (podId: string, claimKey: string): Promise<string | null> => {
+  if (/^[a-f\d]{24}$/i.test(claimKey)) return claimKey;
+  const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+  const named = await User.find({
+    _id: { $in: pod?.members || [] },
+    isBot: true,
+    $or: [
+      { 'botMetadata.instanceId': claimKey },
+      { 'botMetadata.agentName': claimKey, 'botMetadata.instanceId': { $in: ['default', null] } },
+    ],
+  }).select('_id').limit(2).lean() as Array<{ _id: unknown }>;
+  return named.length === 1 ? String(named[0]._id) : null;
+};
+
 // Rows whose finisher has the same owner as the caller. The finisher's id is in
 // the condition, so a row that somebody else finishes meanwhile doesn't match.
 const finishedBySameOwner = async (
@@ -1065,8 +1083,9 @@ const finishedBySameOwner = async (
   const row = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId })
     .select('settledByUserId claimedBy').lean() as SettledRow | null;
   const finisher = row?.settledByUserId || row?.claimedBy;
-  if (!finisher) return [];
-  const [mine, theirs] = await Promise.all([userId, finisher]
+  const finisherUserId = finisher ? await claimKeyUserId(podId, finisher) : null;
+  if (!finisher || !finisherUserId) return [];
+  const [mine, theirs] = await Promise.all([userId, finisherUserId]
     .map((agentUserId) => resolveAgentOwners({ podId, agentUserId })));
   return isOwner(mine, theirs.installedBy) || isOwner(mine, theirs.ownerUserId) ? settledBy(finisher) : [];
 };
@@ -1706,6 +1725,8 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
         { $set: priorityUpdate, $push: note });
     }
     if (!task) {
+      const racedSettled = await settledRefusal(podId || '', taskId || '', settledConditions, priorityUpdate);
+      if (racedSettled) return res.status(409).json(racedSettled);
       const existing = await Task.findOne({ podId: podFilter, taskId }).select('_id').lean();
       return existing
         ? res.status(409).json({ error: 'Task changed concurrently; retry' })

@@ -113,8 +113,10 @@ it again. The same late agent could replace the finished notes, or undo a block.
   and keeps it when later changes fold in. The wake's reason is the one the row
   gives that agent anyway (`assignee`, `claimant`), or `prevClaimant` when it has no
   other, so an MCP Events client that takes only `assignee` wakes still hears about
-  work put back to it. A reopen by an agent is priced as an agent's wake: two agents
-  reopening each other's rows stop at the cascade cap and its grace in each window.
+  work put back to it. A row with no record of who settled it tells its last holder.
+  A reopen by an agent is priced as an agent's wake, so two agents run by the CLI
+  that keep reopening each other's rows stop at its cascade cap and grace in each
+  window. A hosted agent has no such cap, and nothing here stops two of them.
 - **Creating a row again** with a finished row's `sourceRef` and title gives an agent
   the finished row back unchanged. An agent that never saw the answer to its first
   create sends it again, and that must not reopen finished work. For a person it
