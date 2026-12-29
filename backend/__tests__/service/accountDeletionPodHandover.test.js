@@ -27,6 +27,11 @@ jest.mock('../../repositories/agentReviewRepository', () => ({
   ...jest.requireActual('../../repositories/agentReviewRepository'),
   clearSetBy: jest.fn().mockResolvedValue(0),
 }));
+// F850's records about a person live in tables this suite doesn't have either.
+jest.mock('../../repositories/personRecordRepository', () => ({
+  ...jest.requireActual('../../repositories/personRecordRepository'),
+  clearPersonRows: jest.fn().mockResolvedValue(undefined),
+}));
 // Nor F840's two connect-line tables.
 jest.mock('../../repositories/agentRunReportRepository', () => ({
   ...jest.requireActual('../../repositories/agentRunReportRepository'),

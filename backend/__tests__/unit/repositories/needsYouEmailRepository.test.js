@@ -11,9 +11,10 @@ jest.mock('../../../repositories/dualStore', () => {
     pgTableAdapter: (options) => {
       mockPg.options = options;
       return {
-        ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'scan', 'findWhere']
+        ...Object.fromEntries(['upsert', 'remove', 'replace', 'removeAt', 'get', 'getAny', 'scan', 'findWhere']
           .map((m) => [m, forward(m)])),
         presenceColumns: options.presenceColumns,
+        tombstones: options.tombstones,
       };
     },
   };
@@ -49,7 +50,7 @@ describe('needs-you email repository (ADR-034 step 2)', () => {
   afterAll(closeMongoDb);
   beforeEach(async () => {
     await NeedsYouEmail.deleteMany({});
-    mockPg.current = fakePg({ presenceColumns: ['clicked_at', 'included_in_digest_at'] });
+    mockPg.current = fakePg({ presenceColumns: ['clicked_at', 'included_in_digest_at'], tombstones: true });
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     // The store's 5-second flag cache outlives a test; a repair pass on an
     // empty collection resets it, so each test starts unflagged.

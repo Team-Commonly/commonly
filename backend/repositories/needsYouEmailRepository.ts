@@ -43,7 +43,9 @@ export function needsYouEmailStore(): DualStore {
       columns: ['attention_item_id', 'recipient_user_id', 'click_token', 'status', 'sent_at', 'clicked_at',
         'included_in_digest_at', 'created_at', 'updated_at'],
       presenceColumns: ['clicked_at', 'included_in_digest_at'],
+      tombstones: true,
     }),
+    deletes: 'tombstone',
     filterColumns: {
       _id: 'id',
       attentionItemId: 'attention_item_id',
@@ -227,4 +229,29 @@ export async function markIncludedInDigest(ids: unknown[], at: Date): Promise<nu
     return result.modifiedCount;
   }
   return needsYouEmailStore().updateManyWhere(filter, [{ $set: { includedInDigestAt: { $literal: at } } }]);
+}
+
+/** One person's records, or named records. */
+export type NeedsYouExpiry = { recipientUserId: string } | { _id: { $in: unknown[] } };
+
+/**
+ * Counts, or with `apply` deletes, the records `filter` matches (F850,
+ * services/personRecordRetention.ts). mongo is one countDocuments or
+ * deleteMany; dual and pg-read count on Mongo and delete through the helper,
+ * which leaves a tombstone per row. pg refuses until step 4.
+ */
+export async function expireNeedsYouEmails(filter: NeedsYouExpiry, apply: boolean): Promise<number> {
+  return apply ? needsYouEmailStore().removeManyWhere(filter) : needsYouEmailStore().countMongo(filter);
+}
+
+/** Records made when `createdAt` says, a page in `_id` order after `after`: id and attention item only. */
+export async function listNeedsYouEmailsMade(
+  createdAt: { $lt: Date; $gte?: Date }, after: unknown, limit: number,
+): Promise<Array<{ _id: unknown; attentionItemId: unknown }>> {
+  const old = { createdAt };
+  const rows = await needsYouEmailStore().findPageMongo(
+    after == null ? old : { $and: [old, { _id: { $gt: after } }] },
+    { sort: { _id: 1 }, limit, fields: ['attentionItemId'] },
+  );
+  return rows as Array<{ _id: unknown; attentionItemId: unknown }>;
 }
