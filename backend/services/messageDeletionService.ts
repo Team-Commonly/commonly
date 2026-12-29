@@ -23,6 +23,7 @@ export interface DeletableMessage {
   legacy_mongo_id?: unknown;
   pod_id: unknown;
   user_id: unknown;
+  created_at?: unknown;
   content?: unknown;
   payload?: unknown;
 }

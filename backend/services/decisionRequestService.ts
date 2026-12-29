@@ -3,6 +3,7 @@ import type { DecisionCardOption, DecisionRelayCard } from './decisionCardRelay'
 import { escapeRegExp } from '../utils/escape';
 import { closerOf, rulerNameOf, rulerNamesFor } from './decisionRulerName';
 import { getDecisionSubject } from './decisionSubjectRegistry';
+import { isDeletedMessage } from './deletedMessage';
 import {
   cardOwners, excludedOwners, isApprovalCard, ownerRuleInPod, ownerSnapshot,
 } from './decisionOwnerRule';
@@ -676,7 +677,8 @@ const takeBackRulingReply = async (messageId: string): Promise<boolean> => {
     console.warn('[decision-request] taking back a ruling reply failed:', (error as Error).message);
   }
   try {
-    return !(await PGMessage.findById(messageId));
+    const row = await PGMessage.findById(messageId);
+    return !row || isDeletedMessage(row);
   } catch {
     return false;
   }

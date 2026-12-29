@@ -105,6 +105,8 @@ export interface IApprovalAction extends Document {
    */
   askDeletedAt?: Date;
   askDeletedByAsker?: boolean;
+  /** That deletion ended the request, and the pod hasn't been told so yet. */
+  askDeletedUntold?: boolean;
   /**
    * tool_call only (F184): which of the seat's open-card slots in this pod the
    * row holds, 0..MAX_OPEN_TOOL_CALL_APPROVALS-1. Two partial unique indexes
@@ -233,6 +235,7 @@ const ApprovalActionSchema = new Schema<IApprovalAction>(
     heldEvent: { type: Schema.Types.Mixed },
     askDeletedAt: { type: Date },
     askDeletedByAsker: { type: Boolean },
+    askDeletedUntold: { type: Boolean },
     toolCallSlot: { type: Number },
     waitingRuns: {
       type: [{

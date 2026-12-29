@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
-import { listPodMessages } from '../repositories/messageRepository';
+import { deletedMessages, listPodMessages } from '../repositories/messageRepository';
+import { isDeletedMessage } from '../services/deletedMessage';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
 import { deleteMessageByHand, type DeletableMessage } from '../services/messageDeletionService';
@@ -82,6 +83,35 @@ const normalizeMongo = (m: Record<string, unknown>): NormalizedMessage => {
   };
 };
 
+type ReadablePod = { members: Array<{ toString(): string }>; type?: string; createdBy?: unknown };
+
+/** The pod and the person reading it, or null once the refusal has been sent. */
+const findReadablePod = async (
+  podId: string, req: AuthRequest, res: Response,
+): Promise<{ pod: ReadablePod; userId: string } | null> => {
+  const pod = await Pod.findById(podId) as ReadablePod | null;
+  if (!pod) {
+    res.status(404).json({ msg: 'Pod not found' });
+    return null;
+  }
+
+  const userId = req.userId || req.user?.id;
+  if (!userId) {
+    res.status(401).json({ msg: 'User authentication failed' });
+    return null;
+  }
+
+  // Read-access via §3.7: members always allowed; agent-dm pods are
+  // also viewable by anyone sharing a pod with either bot member, so
+  // humans can read the agent ↔ agent conversations happening between
+  // their team's agents without being formally added to the bot DM.
+  if (!(await DMService.canViewPod(userId, pod))) {
+    res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
+    return null;
+  }
+  return { pod, userId };
+};
+
 exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { podId } = req.params;
@@ -120,27 +150,9 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
       return;
     }
 
-    const pod = await Pod.findById(podId) as { members: Array<{ toString(): string }>; type?: string; createdBy?: unknown } | null;
-    if (!pod) {
-      res.status(404).json({ msg: 'Pod not found' });
-      return;
-    }
-
-    const userId = req.userId || req.user?.id;
-    if (!userId) {
-      res.status(401).json({ msg: 'User authentication failed' });
-      return;
-    }
-
-    // Read-access via §3.7: members always allowed; agent-dm pods are
-    // also viewable by anyone sharing a pod with either bot member, so
-    // humans can read the agent ↔ agent conversations happening between
-    // their team's agents without being formally added to the bot DM.
-    const canView = await DMService.canViewPod(userId, pod);
-    if (!canView) {
-      res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
-      return;
-    }
+    const readable = await findReadablePod(podId, req, res);
+    if (!readable) return;
+    const { pod, userId } = readable;
 
     // First page of a pod the person created: their first look at their own
     // workspace. Write-once, fire-and-forget (services/onboardingMarks.ts).
@@ -174,6 +186,38 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in getMessages:', e.message);
+    if (e.kind === 'ObjectId') {
+      res.status(404).json({ error: 'Pod not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Server Error' });
+  }
+};
+
+/** As many as the app keeps in one call: what an offline page holds is asked about in pieces. */
+const MAX_DELETED_IDS = 500;
+
+/**
+ * POST /api/messages/:podId/deleted: which of the messages a page holds were deleted
+ * while it was offline and heard no `messageDeleted`. Open to whoever can read the pod.
+ */
+exports.getDeletedMessages = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { ids } = (req.body || {}) as { ids?: unknown };
+    if (!Array.isArray(ids) || ids.length > MAX_DELETED_IDS) {
+      res.status(400).json({ msg: `ids must be a list of at most ${MAX_DELETED_IDS} message ids` });
+      return;
+    }
+    const { podId } = req.params;
+    if (!(await findReadablePod(podId, req, res))) return;
+    res.json({ deleted: await deletedMessages(podId, ids.filter((id): id is string => typeof id === 'string')) });
+  } catch (err) {
+    const e = err as { message?: string; kind?: string; code?: string };
+    if (e.code === 'MESSAGE_STORE_UNAVAILABLE') {
+      res.status(503).json({ error: e.message, code: e.code });
+      return;
+    }
+    console.error('Error in getDeletedMessages:', e.message);
     if (e.kind === 'ObjectId') {
       res.status(404).json({ error: 'Pod not found' });
       return;
@@ -505,7 +549,7 @@ const findDeletable = async (req: AuthRequest, res: Response): Promise<Deletable
     if (mongoMsg) message = normalizeMongo(mongoMsg);
   }
 
-  if (!message) {
+  if (!message || isDeletedMessage(message)) {
     res.status(404).json({ msg: 'Message not found' });
     return null;
   }
