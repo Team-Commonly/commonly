@@ -13,7 +13,7 @@ import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemov
 import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import { digestConsumedBy } from './wakeOutcome';
-import { CLAIM_HELD_REASON, heardItFirst } from './unnamedMessage';
+import { CLAIM_HELD_REASON, declinedReason, heardItFirst } from './unnamedMessage';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -511,7 +511,7 @@ const webhookFailureOutcome = (err: unknown): WebhookDeliveryOutcome => {
  */
 const passOnIfDeclined = (event: EventDoc, delivery: DeliveryMeta | null | undefined): void => {
   if (!heardItFirst(event.payload) || delivery?.reason === CLAIM_HELD_REASON) return;
-  const ended = ({ no_action: 'silent', error: 'failed' } as Record<string, string>)[String(delivery?.outcome || '')];
+  const ended = declinedReason(delivery?.outcome);
   if (!ended) return;
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { passDeclinedOn } = require('./messageClaimHandoffService');
@@ -1941,19 +1941,19 @@ class AgentEventService {
    * turns (a web pod with the worker split on, or one without the runner
    * lease), put it in the queue. Either way it is a compare-and-set from
    * 'pending', so two passes never take one event twice. False when another
-   * pass took it first.
+   * pass took it first, or it went to someone else and is a digest row now (F842).
    */
   private static async takePendingInProcess(event: EventDoc, installation: InstallationDoc): Promise<boolean> {
     if (!this.runsTurnsHere()) {
       const handed = await AgentEvent.updateOne(
-        { _id: event._id, status: 'pending' },
+        { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
         { $set: { inProcessQueued: true } },
       ) as { matchedCount?: number };
       return Boolean(handed.matchedCount);
     }
     const deliveryNonce = mintDeliveryNonce();
     const claimed = await AgentEvent.findOneAndUpdate(
-      { _id: event._id, status: 'pending' },
+      { _id: event._id, status: 'pending', deliveryMode: { $ne: 'digest' } },
       { $set: { status: 'delivered', deliveredAt: new Date(), deliveryNonce }, $inc: { attempts: 1 } },
       { returnDocument: 'after' },
     ) as EventDoc | null;
@@ -3374,8 +3374,12 @@ class AgentEventService {
       // first claim is 1, a requeued redelivery is 2. returnDocument 'after' means the
       // value the driver receives in the payload is the post-increment one.
       const updated = await AgentEvent.findOneAndUpdate(
-        // Queued for the runner lease holder since the read above: not ours.
-        { _id: safeId, status: 'pending', inProcessQueued: { $ne: true } },
+        // Queued for the runner lease holder since the read above: not ours. Nor
+        // is a wake that was passed on and became a digest row meanwhile (F842).
+        {
+          _id: safeId, status: 'pending', inProcessQueued: { $ne: true },
+          deliveryMode: index < wakeCandidates.length ? { $ne: 'digest' } : 'digest',
+        },
         {
           $set: {
             status: 'delivered',
@@ -3606,8 +3610,14 @@ class AgentEventService {
       { returnDocument: 'after' },
     ) as EventDoc | null;
 
-    // A hosted turn passed its message on before it settled (runAgent).
     if (result && safeConsumer !== 'native') passOnIfDeclined(result, normalizedDelivery);
+    // A turn the kernel ran passed its message on before it settled (runAgent), so
+    // passOnUnheard has nothing left to ask about it.
+    else if (result && heardItFirst(result.payload)) {
+      await AgentEvent.updateOne({ _id: result._id }, { $set: { 'payload.silenceChecked': true } }).catch((err: Error) => {
+        console.warn('[agent-event] finished turn not marked as checked:', err.message);
+      });
+    }
 
     const consumedDigest = !normalizedDelivery
       || digestConsumedBy(normalizedDelivery.outcome, normalizedDelivery.reason);

@@ -114,13 +114,33 @@ describe('attempts is a delivery counter with exactly one writer', () => {
 
     const [filter, update, options] = lastCall(AgentEvent.findOneAndUpdate);
     // F52: never a native turn queued for the runner lease holder.
-    expect(filter).toEqual({ _id: 'evt-1', status: 'pending', inProcessQueued: { $ne: true } });
+    // F842: nor a wake that turned into a digest row since it was read.
+    expect(filter).toEqual({
+      _id: 'evt-1', status: 'pending', inProcessQueued: { $ne: true }, deliveryMode: { $ne: 'digest' },
+    });
     // The claim IS the delivery — ADR-004 §Event model.
     expect(update.$inc).toEqual({ attempts: 1 });
     expect(update.$set).toEqual(expect.objectContaining({ status: 'delivered' }));
     // `new: true` is what makes the incremented value the one the driver is
     // handed. Without it the payload would still report the pre-claim count.
     expect(options).toEqual({ returnDocument: 'after' });
+  });
+
+  // F842: a wake nobody took is handed to someone else and kept as a digest row.
+  test.each([[true], [false]])('a turn is never started from a wake that became a digest row (runs here: %s)', async (here) => {
+    const runsHere = jest.spyOn(AgentEventService, 'runsTurnsHere').mockReturnValue(here);
+    const dispatch = jest.spyOn(AgentEventService, 'dispatchInProcess').mockImplementation(() => undefined);
+    AgentEvent.findOneAndUpdate.mockResolvedValue(null);
+    AgentEvent.updateOne.mockResolvedValue({ matchedCount: 0 });
+    try {
+      expect(await AgentEventService.takePendingInProcess({ _id: 'evt-1' }, {})).toBe(false);
+      expect(lastCall(here ? AgentEvent.findOneAndUpdate : AgentEvent.updateOne)[0])
+        .toEqual({ _id: 'evt-1', status: 'pending', deliveryMode: { $ne: 'digest' } });
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      runsHere.mockRestore();
+      dispatch.mockRestore();
+    }
   });
 
   test('acknowledge() does NOT increment — an ack is not a delivery', async () => {

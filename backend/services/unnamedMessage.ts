@@ -21,6 +21,16 @@ export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacen
 /** How the CLI acknowledges a message another agent claimed: that agent has it. */
 export const CLAIM_HELD_REASON = 'claim-held';
 
+/**
+ * What an acknowledgement says about a message nobody else woke on, when it says
+ * there is no answer. `skipped` is a reply that was held or left out, so nothing
+ * was posted. Null is an answer, or only "I have it".
+ */
+export const declinedReason = (outcome: unknown): 'silent' | 'failed' | null => {
+  if (outcome === 'no_action' || outcome === 'skipped') return 'silent';
+  return outcome === 'error' ? 'failed' : null;
+};
+
 /** Nobody else woke on this message, so this agent's silence has to be passed on. */
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));
 
