@@ -2,7 +2,7 @@ import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 import type { AttentionText } from '../services/attentionText';
 
 type AttentionKind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
-export type AttentionSourceType = 'message' | 'approval' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
+export type AttentionSourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative' | 'hosted_mcp'
   | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
 
 interface IAttentionItem extends Document {
