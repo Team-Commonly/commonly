@@ -27,6 +27,7 @@ describe('delete-old-person-records', () => {
     expect(await run(parseArgs([]))).toBe(0);
     expect(mockBacklog.deletePersonRecordBacklog).not.toHaveBeenCalled();
     expect(out).toContain('  readPoints: person still in the pod: 3');
+    expect(out[0]).toContain('; 4 accounts already deleted.');
     const args = out[out.length - 1].split('\n')[1].trim().split(' ');
     expect(parseArgs(args)).toEqual({ apply: true, cutoff: new Date(AT), stores: mockStores, expected: counts });
   });
@@ -35,6 +36,8 @@ describe('delete-old-person-records', () => {
     const only = ['invitationNotes'];
     expect(await run(parseArgs(['--only=invitationNotes']))).toBe(0);
     expect(mockBacklog.countPersonRecordBacklog).toHaveBeenCalledWith(undefined, only);
+    // The deleted accounts weren't looked up, so it gives no number for them.
+    expect(out[0]).toBe(`COUNT ONLY, nothing deleted. Cutoff ${AT}.`);
     const options = parseArgs(out[out.length - 1].split('\n')[1].trim().split(' '));
     expect(options).toMatchObject({ apply: true, only });
     mockBacklog.deletePersonRecordBacklog.mockResolvedValue({ applied: true });

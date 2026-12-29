@@ -75,7 +75,6 @@ router.patch('/agents/:name/owned-entry', ownedEntryRateLimit, auth, async (req:
           target: entry.agentName,
           detail: `role=${isOwner ? 'owner' : 'admin'} previousName=${previousName || ''} name=${entry.displayName || ''} previousStatus=${previousStatus} status=${entry.status}`,
           userId,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr: any) {

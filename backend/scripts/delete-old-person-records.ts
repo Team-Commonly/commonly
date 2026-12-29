@@ -70,7 +70,9 @@ export const run = async (options: Options): Promise<number> => {
   const stores = storeModes();
   if (!options.apply) {
     const { cutoff, counts, kept, accounts } = await countPersonRecordBacklog(undefined, options.only);
-    console.log(`COUNT ONLY, nothing deleted. Cutoff ${cutoff.toISOString()}; ${accounts} accounts already deleted.`);
+    // Without that kind the deleted accounts weren't looked up, so there is no number.
+    const looked = !options.only || options.only.includes('deletedAccounts');
+    console.log(`COUNT ONLY, nothing deleted. Cutoff ${cutoff.toISOString()}${looked ? `; ${accounts} accounts already deleted` : ''}.`);
     if (options.only) console.log(`Only: ${options.only.join(',')}`);
     console.log(`Stores: ${stores}`);
     list('Would go:', counts);

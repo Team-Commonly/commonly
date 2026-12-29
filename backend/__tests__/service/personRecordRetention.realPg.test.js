@@ -75,7 +75,7 @@ real('records about a person on real PostgreSQL (F850)', () => {
     await q(`INSERT INTO pod_read_points (pod_id, user_id, last_read_at, updated_at)
       VALUES ($1, $2, $3, $3), ($1, $4, $3, $3), ($5, $4, $6, $6)`, [pod, person, ago(91), left, id(), ago(5)]);
 
-    const expected = { podVisits: 1, mentionEmailWindows: 1, emailSends: 1, toolCalls: 1, readPoints: 1 };
+    const expected = { podVisits: 1, mentionEmailWindows: 1, emailSends: 1, toolCalls: 1, readPoints: 1, refusedAccess: 0 };
     expect(await expirePersonRecords({ now: NOW })).toMatchObject({ deleted: {}, waiting: expected, failed: [] });
     expect((await q('SELECT 1 FROM pod_visits')).length).toBe(2);
     // Made before the start date: counted, and still there. The visit was made 200 days ago.
@@ -83,7 +83,7 @@ real('records about a person on real PostgreSQL (F850)', () => {
       .toMatchObject({ deleted: { podVisits: 0, emailSends: 0, readPoints: 0 }, waiting: expected, failed: [] });
     expect(await expirePersonRecords({ from: ago(150), now: NOW })).toMatchObject({
       deleted: { ...expected, podVisits: 0 },
-      waiting: { podVisits: 1, mentionEmailWindows: 0, emailSends: 0, toolCalls: 0, readPoints: 0 },
+      waiting: { podVisits: 1, mentionEmailWindows: 0, emailSends: 0, toolCalls: 0, readPoints: 0, refusedAccess: 0 },
       failed: [],
     });
     expect(await expirePersonRecords({ from: ago(300), now: NOW })).toMatchObject({ deleted: { podVisits: 1 }, failed: [] });
@@ -132,7 +132,7 @@ real('records about a person on real PostgreSQL (F850)', () => {
     await call({ callId: 'asked', credentialOwnerId: other, onBehalfOfUserId: person, providerRepo: 'ben/app' });
     await call({ callId: 'lent', credentialOwnerId: person, onBehalfOfUserId: other });
     const rows = {
-      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, toolCalls: 3,
+      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, refusedAccess: 0, toolCalls: 3,
     };
     expect(await countPersonRows(person)).toEqual(rows);
     expect(await clearPersonRows(person)).toEqual(rows);

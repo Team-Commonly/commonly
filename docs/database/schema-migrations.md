@@ -586,7 +586,8 @@ account (F850, `services/personRecordRetention.ts`). Each gains `pg_deleted` and
 
 **Rollback across 0051.** As for 0031, an image without this file fails boot on
 the extra `schema_migrations` row. The added columns can stay, but the older
-image doesn't know that a row with `pg_deleted` is gone. Before rolling back, run:
+image doesn't know that a row with `pg_deleted` is gone. Stop every backend on
+this image and any backfill first, then run:
 
 ```sql
 DELETE FROM audit_logs WHERE pg_deleted;
@@ -598,6 +599,38 @@ DELETE FROM schema_migrations WHERE version = '0051_person_record_tombstones.sql
 ```
 
 Rolling forward again re-applies 0051, which changes nothing that is already there.
+
+## Refused sign-ins and file links (0052)
+
+`0052_refused_access.sql` creates `refused_access`: one row per account, kind
+(`sign_in` or `file_link`), target and hour, with a count. It holds the
+account's id and, for a file link, the file's id when there is such a file. A
+sign-in to an email no account has is counted under an empty account id. No
+column holds an address, a browser, an email or anything typed. Only
+`services/refusedAccessService.ts` writes it, and the request never waits for
+the write. Rows go after 90 days and with the account
+(`services/personRecordRetention.ts`). `0052` merges after `0051`.
+
+Accounts refused ten or more times in the last day, for an alert. A file link
+is also refused when a page shows an image that is gone, so read the kinds apart:
+
+```sql
+SELECT kind, count(*) AS accounts FROM (
+  SELECT account_id, kind FROM refused_access
+   WHERE account_id <> '' AND hour > now() - interval '24 hours'
+   GROUP BY account_id, kind HAVING sum(refusals) >= 10) AS refused
+ GROUP BY kind;
+```
+
+**Rollback across 0052.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. Before rolling back, run:
+
+```sql
+DROP TABLE IF EXISTS refused_access;
+DELETE FROM schema_migrations WHERE version = '0052_refused_access.sql';
+```
+
+Rolling forward again re-applies 0052 from scratch. The counts are lost.
 
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,

@@ -15,7 +15,6 @@ export const ACTION_ATTACHMENT_TOKEN_MINT = 'attachment.token.mint';
 interface AttachmentMintEntry {
   fileName: string;
   userId: string;
-  ip?: string;
   userAgent?: string;
 }
 
@@ -25,7 +24,6 @@ export async function logAttachmentTokenMint(entry: AttachmentMintEntry): Promis
       action: ACTION_ATTACHMENT_TOKEN_MINT,
       fileName: entry.fileName,
       userId: entry.userId,
-      ip: entry.ip || null,
       userAgent: entry.userAgent || null,
     });
   } catch (err) {

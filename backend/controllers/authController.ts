@@ -16,6 +16,7 @@ const { normalizeAvatarUrl } = require('../services/avatarService');
 const { referencesOthersPodUpload } = require('../services/attachmentAccess');
 const { signupSourceFields } = require('../utils/signupSource');
 const { loginEmailOf } = require('../utils/loginEmail');
+const { noteRefusedSignIn } = require('../services/refusedAccessService');
 const { logOutboundFailure, smtp2goReason } = require('../utils/safeErrorLog');
 const { deriveUsernameFromEmail, isValidUsername, ACCOUNT_LABEL_COLLATION } = require('../services/derivedUsername');
 const { issueSessionToken } = require('../services/sessionTokenService');
@@ -995,7 +996,11 @@ exports.login = async (req: any, res: any) => {
     const isMatch = user?.password
       ? await bcrypt.compare(candidate, user.password)
       : await compareOnMiss(candidate);
-    if (!user?.password || !isMatch) return res.status(400).json({ error: INVALID_LOGIN });
+    if (!user?.password || !isMatch) {
+      // Both cases write one row and neither waits for it.
+      void noteRefusedSignIn(user?._id);
+      return res.status(400).json({ error: INVALID_LOGIN });
+    }
 
     // Moderation and the team gate apply only after a valid password, so
     // neither refusal discloses whether a guessed address has an account.

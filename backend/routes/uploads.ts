@@ -30,6 +30,7 @@ import {
   verifyAttachmentToken,
 } from '../services/attachmentAccess';
 import { logAttachmentTokenMint } from '../services/auditService';
+import { noteRefusedFileLinks } from '../services/refusedAccessService';
 import {
   cloudflareIpRateLimitKeyGenerator, presentedCredentialRateLimitKeyGenerator, authenticatedUserRateLimitKeyGenerator,
 } from '../middleware/ipRateLimit';
@@ -445,10 +446,10 @@ router.post('/urls', mintRateLimit, auth, async (req: AuthReq, res: Res) => {
       void logAttachmentTokenMint({
         fileName,
         userId,
-        ip: req.ip,
         userAgent: req.get?.('user-agent'),
       });
     });
+    void noteRefusedFileLinks(userId, refused.filter(isBatchMintName));
     return res.json({ urls, refused });
   } catch (err) {
     const e = err as { message?: string };
@@ -471,7 +472,10 @@ router.get('/:fileName/url', mintRateLimit, auth, async (req: AuthReq, res: Res)
     if (!isBatchMintName(fileName)) return res.status(403).json({ msg: 'no access to this attachment' });
 
     const allowed = await canReadAttachment(fileName, req.userId);
-    if (!allowed) return res.status(403).json({ msg: 'no access to this attachment' });
+    if (!allowed) {
+      void noteRefusedFileLinks(req.userId, [fileName]);
+      return res.status(403).json({ msg: 'no access to this attachment' });
+    }
 
     const token = signAttachmentToken(fileName, req.userId);
     const url = `/api/uploads/${fileName}?t=${encodeURIComponent(token)}`;
@@ -480,7 +484,6 @@ router.get('/:fileName/url', mintRateLimit, auth, async (req: AuthReq, res: Res)
     void logAttachmentTokenMint({
       fileName,
       userId: req.userId,
-      ip: req.ip,
       userAgent: req.get?.('user-agent'),
     });
 

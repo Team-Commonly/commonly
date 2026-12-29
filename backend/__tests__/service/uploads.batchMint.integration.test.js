@@ -20,7 +20,7 @@ const express = require('express');
 const request = require('supertest');
 
 const {
-  setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken, 
+  setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken, waitFor,
 } = require('../utils/testUtils');
 
 const mockPgPool = { query: jest.fn() };
@@ -131,6 +131,12 @@ describe('POST /api/uploads/urls — batch signed-URL mint', () => {
       await new Promise((resolve) => { setTimeout(resolve, 20); });
     }
     expect(await auditedFor()).toEqual([...mine].sort());
+    expect((await AuditLog.find({ userId: viewer._id }).lean()).map((row) => row.ip)).toEqual([null, null]);
+    // One write for the refused two: the real file by its id, the other only counted.
+    const noted = () => mockPgPool.query.mock.calls.filter(([sql]) => sql.includes('refused_access')).map(([, values]) => values);
+    const file = await File.findOne({ fileName: 'private.png' }).lean();
+    await waitFor(() => noted().length > 0);
+    expect(noted()).toEqual([[String(viewer._id), 'file_link', expect.any(Date), ['', String(file._id)], [1, 1]]]);
   });
 
   it('counts a batch once against the per-token bucket the single route uses', async () => {

@@ -1160,7 +1160,6 @@ router.post('/:id/visibility', podVisibilityRateLimit, auth, async (req: AuthReq
         target: pod._id.toString(),
         detail: `tier=${tier} publicRead=${listed} communityListed=${listed} type=${pod.type} via=owner`,
         userId,
-        ip: req.ip,
         userAgent: req.headers?.['user-agent'],
       });
     } catch (auditErr) {
@@ -1213,7 +1212,6 @@ router.patch('/:id/join-policy', podAdminRateLimit, auth, async (req: AuthReq, r
           target: pod._id.toString(),
           detail: `joinPolicy=${joinPolicy} previous=${previous || 'legacy-open'}`,
           userId,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr) {
@@ -1275,7 +1273,6 @@ router.patch('/:id/agent-run-cap', podAdminRateLimit, auth, async (req: AuthReq,
           target: pod._id.toString(),
           detail: `agentRunCap=${next ?? 'default'} previous=${previous ?? 'default'}`,
           userId,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr) {
@@ -1328,7 +1325,6 @@ router.patch('/:id/name', podAdminRateLimit, auth, async (req: AuthReq, res: Res
           target: pod._id.toString(),
           detail: `name=${name} previous=${previous || ''}`,
           userId,
-          ip: req.ip,
           userAgent: req.headers?.['user-agent'],
         });
       } catch (auditErr) {
