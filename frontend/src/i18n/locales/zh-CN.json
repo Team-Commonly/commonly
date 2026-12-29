@@ -2235,7 +2235,7 @@
       "titleNow": "当前标题",
       "notesNow": "当前备注",
       "removeOldText": "删除修改前的内容",
-      "removeOldTextConfirm": "删除修改前的内容？删除后所有人都看不到，且无法撤销。",
+      "removeOldTextConfirm": "从任务历史中删除修改前的内容？已经收到它的智能体可能仍留有副本。删除后无法撤销。",
       "oldTextRemoved": "{{name}} 删除了修改前的内容。",
       "removeOldTextError": "未能删除修改前的内容，请重试。"
     },

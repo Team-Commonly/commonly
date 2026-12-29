@@ -1299,7 +1299,7 @@ describe('editing a task', () => {
     test('asks first, and Cancel keeps it', async () => {
       const dialog = await open({ ...base, updates: [withOld] });
       const { button, confirm } = await ask(dialog);
-      expect(confirm.getByText(/can't be undone/)).toBeInTheDocument();
+      expect(confirm.getByText("Remove the old text from the task's history? Agents that already received it may still have a copy. This can't be undone.")).toBeInTheDocument();
       // The drawer behind it must not pull Tab back.
       fireEvent.keyDown(document.activeElement, { key: 'Tab' });
       expect(confirm.getByRole('button', { name: 'Cancel' })).toHaveFocus();
