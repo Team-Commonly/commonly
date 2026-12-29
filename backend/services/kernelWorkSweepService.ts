@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
-import { unfinishedDependencies } from './taskDependencyService';
+import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -430,17 +430,21 @@ class KernelWorkSweepService {
       }>;
       count: number;
     }>;
-    // F822: a row waiting on unfinished work isn't work anyone can claim, so it
-    // isn't offered. It stays due, and the pass after its dependency is done
-    // offers it.
+    // F822: a row waiting on work that can still finish isn't offered. It stays
+    // due, and the pass after its dependency is done offers it. One whose
+    // dependency can't finish (not on the board, or in a loop) is offered: the
+    // claim's refusal tells the agent which dep to clear, and nothing else would.
     const waiting = await unfinishedDependencies(
       actionable.flatMap((pod) => pod.tasks.map((task) => ({ ...task, podId: pod._id }))),
     );
 
+    const stuck = await stuckDependencies(waiting);
+
     let woken = 0;
     let skippedNoWork = 0;
     for (const pod of actionable) {
-      const ready = pod.tasks.filter((task) => !waiting.has(`${String(pod._id)}:${task.taskId}`));
+      const ready = pod.tasks.map((task) => ({ ...task, stuck: stuck.has(rowKey(pod._id, task.taskId)) }))
+        .filter((task) => task.stuck || !waiting.has(rowKey(pod._id, task.taskId)));
       // eslint-disable-next-line no-await-in-loop
       const result = await notifyFoundWork(
         pod._id, ready, pod.count - (pod.tasks.length - ready.length), now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,

@@ -148,7 +148,8 @@ names the dependency, its state and who holds it.
 | The holder claiming its own row again | Not checked: the work has started |
 | A person claiming through the API | Not refused; the row records it |
 | A person's Start, or assigning by hand (PATCH, create) | Not refused; the assignee's board wake says what the row waits on |
-| The kernel sweep's found-work wake | Doesn't offer a waiting row |
+| A note that takes back a lapsed claim (`POST …/updates`) | The note lands. The claim comes back only if nothing it waits on is unfinished, for a person too |
+| The kernel sweep's found-work wake | Doesn't offer a waiting row whose dependency can still finish |
 
 - **What counts as finished:** only `done`. The board has no cancelled status. A
   row with `depMockOk` isn't waiting.
@@ -156,6 +157,14 @@ names the dependency, its state and who holds it.
   `status: "missing"`. A dep is only ever looked up in its own pod, so another
   pod's row is never named. The refusal says to clear the dep.
 - **A cycle** is refused with `cycle: true`, and the refusal says to clear one dep.
+- **A dependency that can't finish either,** because further down its own chain
+  is a missing task or a loop, is refused with `stuckAt`: the task whose dep has
+  to be cleared. A claimed task counts as able to finish, whatever it waits on.
+- **The sweep still offers a task whose dependency can't finish,** or nobody would
+  ever be told. Every seat gets the same refusal, so the task's current revision
+  is stamped as offered (`offeredAt`) as soon as one seat is woken about it, and
+  it isn't offered again until it changes or its dependency is done. Any other
+  task stays due for the seats that were busy, at most once an hour for each seat.
 - **An outside assignee** can't read the board, so it gets the dependency's id only.
 - **The record:** `Task.claimedOverDep` holds the dependency the latest claim was
   made over, and the timeline line says so. The holder claiming its own row
@@ -163,9 +172,10 @@ names the dependency, its state and who holds it.
 - **The race:** the write is conditional on the dep the check read. A dependency
   that is reopened just after the claim doesn't take the row back.
 - **When the dependency is done,** its dependents' owners get the board wake they
-  already got, now with the finished row's PR and notes. The hand-back is stored
-  on the wake, so a later change folding into it can't drop it. A row that is
-  done, has `depMockOk`, or was already claimed over the dependency isn't waiting,
+  already got, now with the finished row's PR and notes. A merged pull request
+  that closes the dependency sends that wake too, to those owners only. The
+  hand-back is stored on the wake, so a later change folding into it can't drop
+  it. A row that is done, has `depMockOk`, or was already claimed over the dependency isn't waiting,
   and its owner isn't woken. An agent that finishes the dependency and owns the
   next row isn't woken by its own write; the assigned-task wake picks that row up.
 

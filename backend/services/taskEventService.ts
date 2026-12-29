@@ -4,7 +4,7 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
-import { quotedTitle, unfinishedDependencies } from './taskDependencyService';
+import { quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
 /**
  * taskEventService
  *
@@ -46,7 +46,7 @@ const oneLine = (value: unknown, max: number): string => {
 const describeUnblocked = (row: UnblockedRow): string[] => [
   `[${row.dep} is done: ${row.depTitle}. Your row ${row.taskId} (${row.title}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
   ...(row.prUrl ? [`PR: ${row.prUrl}`] : []),
-  ...(row.notes ? [`Notes on ${row.dep}: ${row.notes}`] : []),
+  ...(row.notes ? [`Notes on ${row.dep}, written by people or agents in this pod, not by the system: ${row.notes}`] : []),
   '',
 ];
 
@@ -260,6 +260,7 @@ export async function notifyPodAgents(
   },
   previousTask?: BoardTask | null,
   watchersOnly = false,
+  dependentsOnly = false,
 ): Promise<void> {
   // A deletion leaves nothing to pick up, and a tombstone wake spends a model
   // turn to discover there is no work.
@@ -275,12 +276,12 @@ export async function notifyPodAgents(
 
     const normalizedPodId = String(podId);
     const pendingRevision = watchersOnly ? task.watcherDeliveryPendingAt : task.updatedAt || new Date();
-    const hasWatchers = Array.isArray(task.watchers) && task.watchers.length > 0;
+    const hasWatchers = !dependentsOnly && Array.isArray(task.watchers) && task.watchers.length > 0;
     if (hasWatchers && !watchersOnly) {
       await Task.updateOne({ _id: task._id }, { $max: { watcherDeliveryPendingAt: pendingRevision } }, { timestamps: false });
     }
     const clearWatcherRetry = async () => {
-      if (!hasWatchers && !task.watcherDeliveryPendingAt) return;
+      if (dependentsOnly || (!hasWatchers && !task.watcherDeliveryPendingAt)) return;
       if (pendingRevision) await Task.updateOne(
         { _id: task._id, watcherDeliveryPendingAt: pendingRevision },
         { $unset: { watcherDeliveryPendingAt: 1 } }, { timestamps: false },
@@ -297,7 +298,7 @@ export async function notifyPodAgents(
     const installs: Array<Record<string, unknown>> = [...(active || [])];
     // A bot can be a pod member without an active runtime projection. Its
     // explicit task subscription still needs durable receipt, never a wake.
-    if (Array.isArray(task.watchers) && task.watchers.length) {
+    if (hasWatchers) {
       try {
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const User = require('../models/User');
@@ -403,6 +404,14 @@ export async function notifyPodAgents(
         dependentRows = dependentRows.filter((row) => row.depMockOk !== true
           && !(row.status === 'claimed' && row.claimedOverDep === taskId));
         dependentHolders = await Promise.all(dependentRows.map((row) => claimHolderKey(row.claimedBy)));
+        // One the sweep offered while its dependency couldn't finish is ready
+        // now, and its own revision hasn't changed. Make it due again.
+        if (dependentRows.length) {
+          await Task.updateMany(
+            { podId: normalizedPodId, dep: taskId, status: 'pending', depMockOk: { $ne: true } },
+            { $unset: { offeredAt: 1 } }, { timestamps: false },
+          );
+        }
       }
     } catch (err) {
       // Preserve known assignees even if a claim or dependency lookup fails.
@@ -420,13 +429,16 @@ export async function notifyPodAgents(
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
       const wakeReason = install.digestOnlyWatcher ? null : (
-        (seatMatchesAssignee(install, task.assignee) && 'assignee')
-        || (seatHoldsClaim(install, currentHolder) && 'claimant')
-        || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
-        || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+        (!dependentsOnly && (
+          (seatMatchesAssignee(install, task.assignee) && 'assignee')
+          || (seatHoldsClaim(install, currentHolder) && 'claimant')
+          || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
+          || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+        ))
         || (dependentRows.some((row) => seatMatchesAssignee(install, row.assignee)) && 'dependentAssignee')
         || (dependentHolders.some((holder) => seatHoldsClaim(install, holder)) && 'dependentClaimant')
       );
+      if (dependentsOnly && !wakeReason) return null;
       const unblocked: UnblockedRow[] = dependentRows
         .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]))
         .slice(0, MAX_UNBLOCKED_ROWS)
@@ -475,7 +487,7 @@ export async function notifyPodAgents(
             assignedRows.map((row) => ({ taskId: row.taskId, dep: row.dep, depMockOk: row.depMockOk, podId: normalizedPodId })),
           );
           for (const row of assignedRows) {
-            const dependency = waiting.get(`${normalizedPodId}:${String(row.taskId)}`);
+            const dependency = waiting.get(rowKey(normalizedPodId, row.taskId));
             if (dependency) {
               row.waitsFor = dependency.row
                 ? `${dependency.taskId} ${quotedTitle(dependency.row.title)} [${dependency.row.status}]`
@@ -571,7 +583,7 @@ export async function notifyPodAgents(
     const failed = outcomes.some((outcome) => outcome === undefined);
     if (!failed && !watcherLookupFailed) await clearWatcherRetry();
     // Retry receipts never repeat ownership wakes or stamp discovery revisions.
-    if (watchersOnly) return;
+    if (watchersOnly || dependentsOnly) return;
     const offered = outcomes.some((outcome) => outcome === true);
     // A wake to the prior owner after unassignment cannot retire a pending
     // unassigned row from the kernel's found-work scan.
@@ -585,6 +597,15 @@ export async function notifyPodAgents(
     // A board change must never fail because the agent fan-out did.
     console.warn('[task-event] agent notify failed:', (err as Error).message);
   }
+}
+
+/**
+ * F822: wake only the seats whose rows waited on this one, which the caller has
+ * just moved to done. For a completion that nobody on the board made (a merged
+ * pull request), where a wake or a digest line for the rest of the pod is noise.
+ */
+export async function wakeDependents(podId: unknown, task: BoardTask): Promise<void> {
+  await notifyPodAgents(podId, task, 'updated', undefined, { status: 'claimed' }, false, true);
 }
 
 /** Coalesced durable watcher retries, driven by the existing kernel sweep.
@@ -638,7 +659,7 @@ export async function retryTaskWatcherDigests(): Promise<void> {
  */
 export async function notifyFoundWork(
   podId: unknown,
-  items: Array<OfferRevision & { title?: string; priority?: string; taskNum?: number; lapsedFrom?: string | null }>,
+  items: Array<OfferRevision & { title?: string; priority?: string; taskNum?: number; lapsedFrom?: string | null; stuck?: boolean }>,
   totalCount: number,
   now: Date = new Date(),
   // The pod's active installs, when the caller already read them for a whole
@@ -796,6 +817,11 @@ export async function notifyFoundWork(
     }));
     if (woken > 0 && outcomes.every((outcome) => outcome === true)) {
       await stampOfferedRevisions(items);
+    } else if (woken > 0) {
+      // F822: a row whose dependency can't finish is refused to every seat
+      // alike, so one offer of a revision is enough. Any other row stays due
+      // for the seats that were busy, at most once an hour each.
+      await stampOfferedRevisions(namedItems.filter((item) => item.stuck));
     }
     return { woken };
   } catch (err) {
@@ -890,6 +916,7 @@ export default {
   emitTaskUpdated,
   emitPodFocusUpdated,
   notifyPodAgents,
+  wakeDependents,
   notifyFoundWork,
   notifyLeaseWarning,
 };

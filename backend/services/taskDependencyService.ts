@@ -21,12 +21,13 @@ export interface DependencyRow {
 export interface UnfinishedDependency { taskId: string; row: DependencyRow | null }
 
 const DEPENDENCY_FIELDS = 'podId taskId title status dep depMockOk assignee claimedBy claimedAt claimExpiresAt';
-const MAX_CHAIN = 20;
+const MAX_CHAIN = 50;
 
 const waitsOn = (row: WaitingRow): string | null => (row.dep && row.depMockOk !== true ? String(row.dep) : null);
-const rowKey = (podId: unknown, taskId: unknown): string => `${String(podId)}:${String(taskId)}`;
+/** Lowercase, because a pod id typed in a URL may not be, and a stored one is. */
+export const rowKey = (podId: unknown, taskId: unknown): string => `${String(podId).toLowerCase()}:${String(taskId)}`;
 
-/** The unfinished dependency of each row that has one, keyed `<podId>:<taskId>`. One read for any number of rows. */
+/** The unfinished dependency of each row that has one, by `rowKey`. One read for any number of rows. */
 export async function unfinishedDependencies(rows: WaitingRow[]): Promise<Map<string, UnfinishedDependency>> {
   const waiting = rows.filter((row) => waitsOn(row));
   if (!waiting.length) return new Map();
@@ -45,19 +46,45 @@ export async function unfinishedDependencies(rows: WaitingRow[]): Promise<Map<st
   return unfinished;
 }
 
-/** Whether following unfinished dependencies from `start` leads back to `taskId`. */
-export async function dependencyLoops(podId: unknown, taskId: string, start: UnfinishedDependency): Promise<boolean> {
-  if (start.taskId === taskId) return true;
-  let row = start.row;
-  for (let hop = 0; hop < MAX_CHAIN && row; hop += 1) {
-    const next: string | null = waitsOn(row);
-    if (!next) return false;
-    if (next === taskId) return true;
+/** `at` is the row whose dep has to be cleared; null when the chain is too long to say. */
+export interface StuckDependency { at: string | null; why: 'missing' | 'loop'; cycle: boolean }
+
+/**
+ * Which of these waiting rows wait on something that can't finish by itself:
+ * the chain of unfinished deps ends at an id that isn't on the board, or closes
+ * a loop (`cycle` when the row itself is in it). A claimed row is being worked
+ * on, so it can finish whatever it waits on. One read per link of the longest
+ * chain, however many rows there are.
+ */
+export async function stuckDependencies(
+  waiting: Map<string, UnfinishedDependency>,
+): Promise<Map<string, StuckDependency>> {
+  const stuck = new Map<string, StuckDependency>();
+  let walks = [...waiting].map(([key, dependency]) => {
+    const taskId = key.slice(key.indexOf(':') + 1);
+    return { key, taskId, at: taskId, seen: new Set([taskId]), dependency };
+  });
+  for (let link = 0; walks.length; link += 1) {
+    const onward: typeof walks = [];
+    for (const walk of walks) {
+      const { taskId: next, row } = walk.dependency;
+      if (link === MAX_CHAIN) stuck.set(walk.key, { at: null, why: 'loop', cycle: false });
+      else if (walk.seen.has(next)) stuck.set(walk.key, { at: walk.at, why: 'loop', cycle: next === walk.taskId });
+      else if (!row) stuck.set(walk.key, { at: walk.at, why: 'missing', cycle: false });
+      else if (row.status !== 'claimed' && waitsOn(row)) {
+        walk.seen.add(next);
+        onward.push({ ...walk, at: next });
+      }
+    }
     // eslint-disable-next-line no-await-in-loop
-    row = await Task.findOne({ podId: podId as string, taskId: next, status: { $ne: 'done' } })
-      .select(DEPENDENCY_FIELDS).lean() as unknown as DependencyRow | null;
+    const further = await unfinishedDependencies(onward.map((walk) => walk.dependency.row as DependencyRow));
+    walks = onward.flatMap((walk) => {
+      const row = walk.dependency.row as DependencyRow;
+      const dependency = further.get(rowKey(row.podId, row.taskId));
+      return dependency ? [{ ...walk, dependency }] : [];
+    });
   }
-  return false;
+  return stuck;
 }
 
 /** A board title inside a sentence: one line, and short. */

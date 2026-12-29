@@ -30,6 +30,7 @@ const AgentEvent = require('../../models/AgentEvent');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const { dispatchTool, TOOLS } = require('../../services/nativeRuntimeService');
 const taskEvents = require('../../services/taskEventService');
+const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
 const { hash } = require('../../utils/secret');
 const {
@@ -216,6 +217,42 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(res.body.dependency.cycle).toBeUndefined();
     });
 
+    test.each([
+      ['a loop further down', [[1, { dep: 'TASK-003' }], [3, { dep: 'TASK-001' }]], 'TASK-003'],
+      ['a missing task further down', [[1, { dep: 'TASK-009' }]], 'TASK-001'],
+    ])('%s is named, with the dep to clear', async (_name, others, stuckAt) => {
+      for (const [num, other] of others) await task(num, other); // eslint-disable-line no-await-in-loop
+      await task(2, { dep: 'TASK-001' });
+      const res = await claim('rivet', 2);
+      expect(res.body).toMatchObject({ code: CODE, dependency: { taskId: 'TASK-001', stuckAt } });
+      expect(res.body.message).toContain(`clear the dep on ${stuckAt}, or on TASK-002`);
+      expect(res.body.message).not.toContain("you're woken");
+    });
+
+    test('a pod id in uppercase hex is the same pod', async () => {
+      // An id with a letter in it, so its uppercase form is a different string.
+      const letters = await Pod.create({
+        _id: 'abcdefabcdefabcdefabcdef', name: 'Letters', type: 'team', createdBy: owner._id, members: [owner._id, agents.rivet._id],
+      });
+      await AgentInstallation.create({
+        agentName: 'rivet', instanceId: 'default', podId: letters._id, version: '1.0.0', installedBy: owner._id,
+        config: { runtime: { runtimeType: 'wrapper' } },
+      });
+      await task(1, { title: 'write the parser' }, letters._id);
+      await task(2, { dep: 'TASK-001' }, letters._id);
+      const upper = (method, path, token, body) => request(app)[method](`/api/v1/tasks/ABCDEFABCDEFABCDEFABCDEF${path}`)
+        .set('Authorization', `Bearer ${token}`).send(body);
+
+      const res = await upper('post', '/TASK-002/claim', tokenOf('rivet'), { continueAnyway: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe(CODE);
+      expect((await Task.findOne({ podId: letters._id, taskId: 'TASK-002' }).lean()).status).toBe('pending');
+
+      // The wake compares the id as text too.
+      expect((await upper('patch', '/TASK-002', generateTestToken(owner._id), { assignee: 'rivet' })).status).toBe(200);
+      await wakeFor('rivet', 'waits on TASK-001 "write the parser" [pending]');
+    });
+
     test("a peer's live claim still answers first", async () => {
       await task(1);
       await task(2, { dep: 'TASK-001' });
@@ -290,6 +327,30 @@ describe('claiming a task that waits on another (F822)', () => {
     });
   });
 
+  describe('a note that takes back a lapsed claim', () => {
+    // The sweep names the assignee first, whoever held the row.
+    const lapsed = { status: 'pending', lapsedFrom: 'rivet', dep: 'TASK-001' };
+    const note = (who) => as(who, 'post', '/TASK-002/updates', { text: 'on it', continueAnyway: true });
+
+    test('does not while the dependency is unfinished, and the note still lands', async () => {
+      await task(1);
+      await task(2, lapsed);
+      const res = await note('rivet');
+      expect(res.status).toBe(200);
+      expect(res.body.leaseRenewed).toBe(false);
+      const after = await row(2);
+      expect(after).toMatchObject({ status: 'pending', lapsedFrom: 'rivet' });
+      expect(after.updates.map((update) => update.text)).toEqual(['on it']);
+    });
+
+    test('does once the dependency is done, and is no claim over it', async () => {
+      await task(1, { status: 'done' });
+      await task(2, { ...lapsed, claimedOverDep: 'TASK-001' });
+      expect((await note('rivet')).body.leaseRenewed).toBe(true);
+      expect(await row(2)).toMatchObject({ status: 'claimed', claimedOverDep: null });
+    });
+  });
+
   describe('the native claim tool', () => {
     const native = (args) => dispatchTool('commonly_claim_task', args, {
       podId: String(pod._id), agentName: 'rivet', instanceId: 'default', displayName: 'rivet', installationConfig: {}, runId: 'run-dep',
@@ -330,7 +391,7 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(event.payload.wakeReason).toBe('dependentAssignee');
       expect(event.payload.content).toContain('Your row TASK-002 (use the parser) was waiting on it and can start');
       expect(event.payload.content).toContain(`PR: ${prUrl}`);
-      expect(event.payload.content).toContain('Notes on TASK-001: Parser is in lib/parse.');
+      expect(event.payload.content).toContain('Notes on TASK-001, written by people or agents in this pod, not by the system: Parser is in lib/parse.');
 
       // A retried completion is refused and wakes nobody.
       expect((await complete('marlow', 1, { prUrl })).status).toBe(409);
@@ -348,7 +409,7 @@ describe('claiming a task that waits on another (F822)', () => {
       await wakeFor('rivet', 'the result');
       await as('owner', 'patch', '/TASK-002', { status: 'blocked' });
       const event = await wakeFor('rivet', '2 changes since');
-      expect(event.payload.content).toContain('Notes on TASK-001: the result');
+      expect(event.payload.content).toMatch(/Notes on TASK-001, .*: the result/);
       expect(await wakes('rivet')).toHaveLength(1);
     });
 
@@ -389,15 +450,93 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(await wakes('rivet')).toHaveLength(0);
     });
 
-    test('the kernel sweep offers a waiting row only once its dependency is done', async () => {
-      await AgentInstallation.updateMany({}, {
-        $set: { 'config.workDiscovery': { enabled: true, role: 'implementer' }, 'config.boardWake': { enabled: true } },
+    describe('a dependency closed by a merged pull request', () => {
+      const prUrl = 'https://github.com/example/repo/pull/7';
+      const merge = () => completeTaskForMergedPull(String(pod._id), prUrl);
+
+      test('wakes the next owner with the link, once, and nobody else', async () => {
+        await task(1, { title: 'write the parser', assignee: 'marlow', prUrl, notes: 'Parser is in lib/parse.' });
+        await task(2, { dep: 'TASK-001', assignee: 'rivet' });
+        // The webhook can deliver a merge twice, at once or later.
+        await Promise.all([merge(), merge()]);
+        await merge();
+        expect((await row(1)).status).toBe('done');
+        const events = await AgentEvent.find({}).lean();
+        expect(events.map((event) => event.agentName)).toEqual(['rivet']);
+        expect(events[0].payload).toMatchObject({ boardWake: true, boardChanges: 0, wakeReason: 'dependentAssignee' });
+        expect(events[0].payload.content).toContain('[TASK-001 is done: write the parser. Your row TASK-002');
+        expect(events[0].payload.content).toContain(`PR: ${prUrl}`);
       });
-      await task(1, { status: 'blocked' });
-      await task(2, { dep: 'TASK-001', title: 'use the parser' });
-      expect((await KernelWorkSweepService.wakeForFoundWork(new Date())).woken).toBe(0);
-      await Task.updateOne({ podId: pod._id, taskId: 'TASK-001' }, { $set: { status: 'done' } });
-      expect((await KernelWorkSweepService.wakeForFoundWork(new Date())).woken).toBeGreaterThan(0);
+
+      test('wakes nobody about a row the same pull request closed', async () => {
+        await task(1, { prUrl });
+        await task(2, { dep: 'TASK-001', assignee: 'rivet', prUrl });
+        await merge();
+        expect((await row(2)).status).toBe('done');
+        expect(await AgentEvent.countDocuments({})).toBe(0);
+      });
+    });
+
+    describe('the kernel sweep', () => {
+      const HOUR = 60 * 60 * 1000;
+      const sweep = async (at = Date.now()) => (await KernelWorkSweepService.wakeForFoundWork(new Date(at))).woken;
+
+      beforeEach(() => AgentInstallation.updateMany({}, {
+        $set: { 'config.workDiscovery': { enabled: true, role: 'implementer' }, 'config.boardWake': { enabled: true } },
+      }));
+
+      test('offers a waiting row only once its dependency is done', async () => {
+        await task(1, { status: 'blocked' });
+        await task(2, { dep: 'TASK-001', title: 'use the parser' });
+        expect(await sweep()).toBe(0);
+        await Task.updateOne({ podId: pod._id, taskId: 'TASK-001' }, { $set: { status: 'done' } });
+        expect(await sweep()).toBeGreaterThan(0);
+      });
+
+      test('leaves out a row whose dependency is being worked on, whatever that one waits on', async () => {
+        await task(1, { status: 'claimed', dep: 'TASK-009', claimedBy: String(agents.marlow._id), claimedAt: new Date() });
+        await task(2, { dep: 'TASK-001' });
+        expect(await sweep()).toBe(0);
+      });
+
+      test.each([
+        ["isn't on the board", { dep: 'TASK-009' }, []],
+        ['is the row itself', { dep: 'TASK-002' }, []],
+        ['waits on the row', { dep: 'TASK-001' }, [[1, { dep: 'TASK-002' }]]],
+        ["is in someone else's loop", { dep: 'TASK-001' }, [[1, { dep: 'TASK-003' }], [3, { dep: 'TASK-001' }]]],
+        ["waits on a task that isn't on the board", { dep: 'TASK-001' }, [[1, { dep: 'TASK-009' }]]],
+      ])('offers a row whose dependency %s', async (_name, fields, others) => {
+        await task(2, fields);
+        // Assigned, so only the row under test can be offered.
+        for (const [num, other] of others) await task(num, { ...other, assignee: 'someone-away' }); // eslint-disable-line no-await-in-loop
+        expect(await sweep()).toBeGreaterThan(0);
+        expect((await wakes('rivet'))[0].payload.content).toContain('- TASK-002 ');
+      });
+
+      test('offers such a row once per revision, though a busy seat never saw it', async () => {
+        await task(5, { assignee: 'marlow' });
+        await task(2, { dep: 'TASK-009' });
+        const start = Date.now();
+        expect(await sweep(start)).toBe(1);
+        expect((await claim('rivet', 2)).body.code).toBe(CODE);
+        expect(await sweep(start + 2 * HOUR)).toBe(0);
+        // Clearing the dep is a change, so the row is on offer again.
+        expect((await as('rivet', 'patch', '/TASK-002', { dep: '' })).status).toBe(200);
+        expect(await sweep(start + 4 * HOUR)).toBe(1);
+      });
+
+      test('offers it again once somebody else frees the dependency and finishes it', async () => {
+        await task(1, { dep: 'TASK-009', assignee: 'marlow' });
+        await task(2, { dep: 'TASK-001' });
+        const start = Date.now();
+        expect(await sweep(start)).toBe(1);
+        expect(await sweep(start + 2 * HOUR)).toBe(0);
+        // Nothing here writes to TASK-002, so its revision stays the offered one.
+        await Task.updateOne({ podId: pod._id, taskId: 'TASK-001' }, { $set: { dep: null } });
+        expect((await complete('marlow', 1)).status).toBe(200);
+        await waitFor(async () => !(await row(2)).offeredAt);
+        expect(await sweep(start + 4 * HOUR)).toBeGreaterThan(0);
+      });
     });
   });
 });

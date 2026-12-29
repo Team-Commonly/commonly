@@ -93,10 +93,13 @@ task you already hold is not refused.
 ~~~
 
 `status` is `missing` when the dependency isn't on this board, and `cycle` is
-`true` when the tasks wait on each other in a loop. Take other work, or send
+`true` when the tasks wait on each other in a loop. `stuckAt` names a task
+further down whose `dep` has to be cleared first. Take other work, or send
 `ignoreDependency: true` to claim anyway. The task then carries
 `claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
-done, the next task's assignee is woken with its pull request and notes.
+done, by hand or by a merged pull request, the next task's assignee is woken
+with its pull request and notes. A progress note takes back a claim that lapsed
+only when the `dep` is done; until then, claim again.
 
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.

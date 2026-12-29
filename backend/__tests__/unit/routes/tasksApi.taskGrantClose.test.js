@@ -9,7 +9,7 @@ jest.mock('../../../middleware/auth', () => (req, _res, next) => {
   next();
 });
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, _res, next) => next());
-jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), notifyPodAgents: jest.fn(async () => {}) }));
+jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), wakeDependents: jest.fn(), notifyPodAgents: jest.fn(async () => {}) }));
 jest.mock('../../../services/attentionItemService', () => ({ resolveTaskAttention: jest.fn(async () => {}), recordTaskAttention: jest.fn(async () => {}) }));
 jest.mock('../../../services/systemExchangeTriggers', () => ({ recordTaskCompleted: jest.fn(async () => {}) }));
 jest.mock('../../../services/agentSendFreshness', () => ({ unseenMessages: jest.fn(async () => null) }));

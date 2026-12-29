@@ -1,7 +1,8 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
 import {
-  dependencyLoops, quotedTitle, unfinishedDependencies, type UnfinishedDependency,
+  quotedTitle, rowKey, stuckDependencies, unfinishedDependencies,
+  type UnfinishedDependency, type WaitingRow,
 } from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
 import { compareTaskPriority, isTaskPriority } from '../utils/taskPriority';
@@ -1104,11 +1105,18 @@ const dependencyRefusal = async (
   const state = holder
     ? `claimed by ${holder.displayName}${until}`
     : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${row.assignee})` : ''}`;
-  const cycle = await dependencyLoops(podId, taskId, dependency);
+  const key = rowKey(podId, taskId);
+  const stuck = (await stuckDependencies(new Map([[key, dependency]]))).get(key);
+  const cycle = stuck?.cycle;
+  let next = `Take other work; if ${taskId} is assigned to you, you're woken when ${row.taskId} is done.`;
+  if (cycle) {
+    next = 'That is a loop of tasks that wait on each other, so none can finish first: clear the dep on the one that should start.';
+  } else if (stuck?.at) {
+    next = `${row.taskId} can't finish either, because ${stuck.at} waits on ${stuck.why === 'loop' ? 'a loop of tasks that wait on each other' : "a task that isn't on this board"}: `
+      + `clear the dep on ${stuck.at}, or on ${taskId} if it doesn't need ${row.taskId}.`;
+  }
   return answer(
-    `${taskId} waits on ${row.taskId} ${quotedTitle(row.title)}, which is ${state}. ${cycle
-      ? 'That is a loop of tasks that wait on each other, so none can finish first: clear the dep on the one that should start.'
-      : `Take other work; if ${taskId} is assigned to you, you're woken when ${row.taskId} is done.`} ${retry}`,
+    `${taskId} waits on ${row.taskId} ${quotedTitle(row.title)}, which is ${state}. ${next} ${retry}`,
     {
       title: row.title,
       status: row.status,
@@ -1116,6 +1124,7 @@ const dependencyRefusal = async (
       holder,
       claimExpiresAt: live ? row.claimExpiresAt || null : null,
       ...(cycle ? { cycle: true } : {}),
+      ...(stuck?.at && !cycle ? { stuckAt: stuck.at } : {}),
     },
   );
 };
@@ -1134,13 +1143,16 @@ type ClaimRow = {
  * a hosted agent does not keep, since its turn is handed the pod's recent messages.
  */
 const claimTaskAs = async (
-  podId: string,
+  givenPodId: string,
   taskId: string,
   claimant: TaskClaimant,
   { ignoreDependency = false, attempt = 1 }: { ignoreDependency?: boolean; attempt?: number } = {},
 ): Promise<TaskClaimResult> => {
-  const access = await requireTaskWriter(null, podId, taskId, claimant.userId);
+  const access = await requireTaskWriter(null, givenPodId, taskId, claimant.userId);
   if (access.error) return { status: access.status || 500, body: { error: access.error } };
+  // The id as stored. The one in a URL may be in uppercase hex, and everything
+  // below compares it as text or names a socket room with it.
+  const podId = givenPodId.toLowerCase();
   const { userId, claimedBy, author } = claimant;
   // The pod sees who let an outside agent in (F127).
   const claimedByText = access.outside
@@ -1168,7 +1180,7 @@ const claimTaskAs = async (
     const row = await Task.findOne(key).select(CLAIM_ROW_FIELDS).lean() as ClaimRow | null;
     if (!row) return { status: 404, body: { error: 'Task not found' } };
     const continuing = row.status === 'claimed' && row.claimedBy === claimedBy;
-    const dependency = continuing ? undefined : (await unfinishedDependencies([{ ...row, ...key }])).get(`${podId}:${taskId}`);
+    const dependency = continuing ? undefined : (await unfinishedDependencies([{ ...row, ...key }])).get(rowKey(podId, taskId));
     if (dependency && claimant.notifyAs.isAgent && !ignoreDependency) {
       // A row nobody could take right now answers as it always has.
       if (row.status === 'done' || liveLeaseHolder(row, now, claimedBy)) return alreadyClaimed(row);
@@ -1598,9 +1610,17 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
       task ? undefined : await callerBoardName(req, userId),
     ].filter((v): v is string => typeof v === 'string' && v.length > 0);
 
-    if (!task && identities.length) {
+    // F822: `lapsedFrom` can name the assignee, who may never have held the row,
+    // so a note takes it back only while nothing it waits on is unfinished. The
+    // note lands either way; a claim is refused or overridden on its own route.
+    const lapsed = { podId: podFilter, taskId, ...grantScope, status: 'pending', lapsedFrom: { $in: identities } };
+    const mine = !task && identities.length
+      ? await Task.findOne(lapsed).select('podId taskId dep depMockOk').lean() as unknown as WaitingRow | null
+      : null;
+    if (mine && !(await unfinishedDependencies([mine])).size) {
       task = await updateTaskWithRevision(
-        { podId: podFilter, taskId, ...grantScope, status: 'pending', lapsedFrom: { $in: identities } },
+        // The dep that was checked, as in claimTaskAs.
+        { ...lapsed, dep: mine.dep ?? null, depMockOk: mine.depMockOk ? true : { $ne: true } },
         {
           $set: {
             ...priorityUpdate,
@@ -1612,6 +1632,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
             claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS),
             rescueDeferrals: 0,
             lapsedFrom: null,
+            claimedOverDep: null,
           },
           $push: note,
         },
