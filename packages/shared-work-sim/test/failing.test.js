@@ -33,13 +33,15 @@ for (const options of CORRECT) {
   test(`a correct server breaks no promise: ${Object.keys(options).join(', ') || 'plain'}`, async () => {
     const seen = { row: 0, outages: 0 };
     const seeds = Number(process.env.SEEDS) || 100;
+    const blamed = [];
     for (let seed = 1; seed <= seeds; seed += 1) {
       const { broken, history } = await judge(makeFailingPlan({ seed }), options);
-      assert.deepEqual(broken, [], `seed ${seed}`);
+      if (broken.length) blamed.push(`seed ${seed}, turn ${broken[0].turn}, ${broken[0].rule}: ${broken[0].text}`);
       const told = history.filter((one) => one.op === 'told' && one.says === 'failing');
       seen.row += told.filter((one) => one.to === 'owner').length;
       seen.outages += told.filter((one) => one.to === 'admins').length;
     }
+    assert.deepEqual(blamed.slice(0, 5), [], `${blamed.length} seeds`);
     // Quiet runs prove nothing: agents did keep failing, and there were outages.
     assert.ok(seen.row > seeds && seen.outages > seeds * 0.3, JSON.stringify(seen));
   });

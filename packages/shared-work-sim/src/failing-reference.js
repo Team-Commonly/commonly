@@ -122,7 +122,7 @@ function createFailingReference({
       if (one.owner && day(waitsForNext && since === null ? one.failedAt : now)) return { one, lasting: true };
       // The admins know of the outage already.
       if (!one.owner && since !== null && broken !== 'adminsHearBoth') return null;
-      if (!one.owner && day(one.failedAt)) return { one };
+      if (!one.owner && !one.after && day(one.failedAt)) return { one };
       // When it fails again after an outage, that may be the first sign that the outage is back.
       if (since === null && one.over && !one.cause.startsWith('own') && broken !== 'ownerInPause') {
         if (one.after) return null;
