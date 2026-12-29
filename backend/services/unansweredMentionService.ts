@@ -102,7 +102,8 @@ export async function messagesFromPeople(
   event: RetiredEvent,
 ): Promise<ReturnType<typeof carriedMessages>> {
   const payload = (event.payload || {}) as Record<string, unknown>;
-  if (payload.triggerAuthor === 'kernel' || payload.assignedTaskWake === true || payload.boardWake === true) {
+  if (payload.triggerAuthor === 'kernel' || payload.assignedTaskWake === true || payload.boardWake === true
+    || payload.createdTaskOutcomes) {
     return [];
   }
   const people: ReturnType<typeof carriedMessages> = [];

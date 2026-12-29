@@ -289,6 +289,29 @@ class ActivityService {
       });
     }
 
+    // What someone else did with a task this person created. It is stored for its
+    // creator alone (taskOutcomeNoticeService), so nobody else is asked for here.
+    const created: Array<Record<string, any>> = scopedPods.length > 0 ? await Task.find({
+      podId: { $in: scopedPods.map((pod) => pod._id) },
+      createdByUserId: String(userId),
+      'creatorOutcomes.at': { $gte: since },
+    })
+      .select('podId taskId title +creatorOutcomes')
+      .sort({ updatedAt: -1 })
+      .limit(24)
+      .lean() : [];
+    const createdTasks = created.flatMap((task) => (task.creatorOutcomes || [])
+      .filter((outcome: { at: Date }) => outcome.at >= since)
+      .map(({ id, state, at }: { id: string; state: string; at: Date }) => ({
+        id,
+        boardId: String(task._id),
+        title: task.title,
+        podId: String(task.podId),
+        podName: scopedPods.find((pod) => String(pod._id) === String(task.podId))?.name || 'Pod',
+        state,
+        at,
+      })));
+
     return {
       window,
       since: since.toISOString(),
@@ -301,6 +324,7 @@ class ActivityService {
       needsYou,
       agents: agentRecaps,
       board,
+      createdTasks,
     };
   }
 

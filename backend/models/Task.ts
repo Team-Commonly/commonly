@@ -29,6 +29,7 @@ export interface OwedWakeBefore {
   assignee?: string | null;
   claimedBy?: string | null;
   settledByUserId?: string | null;
+  lastHolderUserId?: string | null;
 }
 
 /** What a change made of its row. A field it didn't set and couldn't read is left out. */
@@ -54,7 +55,13 @@ export interface OwedWake {
   at: Date;
   tryAfter: Date;
   tries: number;
+  /** Whoever created the task has been told, while an agent on the board still hasn't. */
+  creatorTold?: boolean;
 }
+
+/** What someone else did with a task, for the person who created it (taskOutcomeNoticeService.ts). */
+export type TaskOutcomeState = 'done' | 'blocked' | 'given_up';
+export interface CreatorOutcome { id: string; state: TaskOutcomeState; at: Date }
 
 export interface ITask extends Document {
   podId: Types.ObjectId;
@@ -115,6 +122,9 @@ export interface ITask extends Document {
   // made each change and removed once every agent's event is stored, so a server
   // that stops in between still owes them (taskOwedWakes). Never selected by default.
   owedWakes?: OwedWake[];
+  // What its creator, a person, is shown in their Activity. Never selected by
+  // default: it is for them alone.
+  creatorOutcomes?: CreatorOutcome[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -156,6 +166,7 @@ const OwedWakeSchema = new Schema<OwedWake>({
   at: { type: Date, required: true },
   tryAfter: { type: Date, required: true },
   tries: { type: Number, default: 0 },
+  creatorTold: Boolean,
 }, { _id: false, id: false });
 
 const TaskSchema = new Schema<ITask>(
@@ -218,6 +229,11 @@ const TaskSchema = new Schema<ITask>(
       default: undefined,
     },
     owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
+    creatorOutcomes: {
+      type: [new Schema<CreatorOutcome>({ id: String, state: String, at: Date }, { _id: false, id: false })],
+      default: undefined,
+      select: false,
+    },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
