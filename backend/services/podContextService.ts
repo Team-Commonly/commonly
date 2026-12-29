@@ -15,6 +15,14 @@ const User = require('../models/User');
 // hold's backlog against it (CONTEXT_READ_MESSAGES), and a test keeps the two
 // equal: past it, a context read can't mark the backlog read (F536).
 export const RECENT_MESSAGES_READ = 12;
+
+// What a read does about generated skills. `llm` calls the model and rewrites
+// the pod's stored ones, `heuristic` builds candidates from tags, and `none`
+// returns every stored skill except the generated ones. A read that names no
+// mode, or one not listed, gets `none`: a read must not cost a model call
+// nobody asked for (F823).
+export const SKILL_MODES = ['llm', 'heuristic', 'none'];
+export const DEFAULT_SKILL_MODE = 'none';
 // eslint-disable-next-line global-require
 const File = require('../models/File');
 // eslint-disable-next-line global-require
@@ -399,7 +407,7 @@ class PodContextService {
     assetLimit = 12,
     tagLimit = 16,
     skillLimit = 6,
-    skillMode = 'llm',
+    skillMode = DEFAULT_SKILL_MODE,
     skillRefreshHours = 6,
     maxContextTokens = 0,
   }: GetPodContextOptions): Promise<Record<string, unknown>> {
@@ -608,9 +616,9 @@ class PodContextService {
     );
 
     const tags = sortTagCounts(tagCounts, tagLimit);
-    const normalizedSkillMode = ['llm', 'heuristic', 'none'].includes(skillMode)
+    const normalizedSkillMode = SKILL_MODES.includes(skillMode)
       ? skillMode
-      : 'llm';
+      : DEFAULT_SKILL_MODE;
     let skillModeUsed = normalizedSkillMode;
     const skillWarnings: string[] = [];
 
@@ -655,16 +663,21 @@ class PodContextService {
       skillWarnings.push(...(synthesisResult.warnings || []));
     }
 
+    // `none` leaves out what a model wrote and nothing else: a skill a member or
+    // an agent saved has no sourceType. Installed ones come from the query below.
     const skillAssetsQuery = PodAssetService.applyVisibilityFilter(
-      { podId, type: 'skill', status: 'active' },
+      {
+        podId,
+        type: 'skill',
+        status: 'active',
+        ...(skillModeUsed === 'none' ? { sourceType: { $nin: ['llm-skill', 'imported-skill'] } } : {}),
+      },
       visibilityFilter,
     );
-    const skillAssets: AssetDoc[] = skillModeUsed === 'none'
-      ? []
-      : await PodAsset.find(skillAssetsQuery)
-        .sort({ 'metadata.score': -1, updatedAt: -1 })
-        .limit(skillLimit)
-        .lean();
+    const skillAssets: AssetDoc[] = await PodAsset.find(skillAssetsQuery)
+      .sort({ 'metadata.score': -1, updatedAt: -1 })
+      .limit(skillLimit)
+      .lean();
 
     const importedSkillQuery = PodAssetService.applyVisibilityFilter(
       { podId, type: 'skill', status: 'active', sourceType: 'imported-skill' },
