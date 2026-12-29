@@ -510,6 +510,14 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
 
     // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
     // Its installer went to the ledger above, before the pod gained a member.
+    // A row brought back from uninstalled is this admin's, as an install makes
+    // it (AgentInstallation.install). A DM's row keeps the name it has.
+    if (!DM_POD_TYPES_GUARD.has(String(pod.type))) {
+      await AgentInstallation.updateOne(
+        { agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'uninstalled' },
+        { $set: { installedBy: attachingUserId } },
+      );
+    }
     await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
