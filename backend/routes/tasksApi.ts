@@ -52,10 +52,6 @@ const { emitTaskUpdated } = require('../services/taskEventService');
 // eslint-disable-next-line global-require
 const { agentSeat, heldAnswer } = require('../services/heldWakeService') as typeof import('../services/heldWakeService');
 // eslint-disable-next-line global-require
-const { emitSystemActionLine } = require('../services/systemActionLineService');
-// eslint-disable-next-line global-require
-const { resolveAgentDisplayLabel } = require('../services/agentIdentityService');
-// eslint-disable-next-line global-require
 const { recordTaskAttention, resolveTaskAttention } = require('../services/attentionItemService');
 // eslint-disable-next-line global-require
 const { parseAssignee, toSingleLineTitle } = require('../utils/taskFieldNormalization');
@@ -1528,7 +1524,6 @@ interface TaskClaimant {
   userId: string;
   claimedBy: string;
   author: string;
-  actorUser: AuthReq['agentUser'] | AuthReq['user'] | null;
   notifyAs: ReturnType<typeof actorOf>;
   recordAs: ReturnType<typeof requestActor>;
 }
@@ -1541,7 +1536,6 @@ const claimantOf = async (req: AuthReq): Promise<TaskClaimant> => {
     userId,
     claimedBy: resolveAgentInstanceId(req) || userId,
     author: await resolveAuthor(req),
-    actorUser: req.agentUser || req.user || null,
     notifyAs: actorOf(req),
     recordAs: requestActor(req),
   };
@@ -1737,7 +1731,7 @@ const claimTaskAs = async (
     const options = {
       owes: (before: { claimedBy?: string | null; lapsedFrom?: string | null }) => (
         before.claimedBy === claimedBy || before.lapsedFrom === claimedBy
-          ? null : oweWake('updated', claimant.notifyAs, before)
+          ? null : { ...oweWake('updated', claimant.notifyAs, before), claimLine: true }
       ),
     };
     let result = null;
@@ -1819,27 +1813,8 @@ const claimTaskAs = async (
       leaseUntil: task.claimExpiresAt,
       renewal: preClaim?.status === 'claimed' && preClaim.claimedBy === claimedBy,
     });
-    let wakes: Promise<unknown> | undefined;
-    if (owed) {
-      wakes = sendNow(podId, task, owed);
-      const { actorUser } = claimant;
-      const actorName = actorUser?.isBot
-        ? resolveAgentDisplayLabel(actorUser, author)
-        : actorUser?.username || author;
-      // The claim CAS has committed. This quiet timeline projection is
-      // best-effort and never changes the claim's HTTP result.
-      void emitSystemActionLine({
-        podId: String(podId),
-        actorUserId: String(userId),
-        actorName,
-        actorUsername: actorUser?.username || author,
-        actorAvatarUrl: actorUser?.profilePicture || null,
-        actorIsBot: !!actorUser?.isBot,
-        action: 'task-claimed',
-        taskId: String(task.taskId || taskId),
-      }).catch((error: Error) => console.warn('[tasks] system action line failed:', error.message));
-    }
-    return { status: 200, task, wakes };
+    // The wake and the line "X claimed TASK-n". Neither changes the claim's answer.
+    return { status: 200, task, wakes: sendNow(podId, task, owed) };
 };
 
 router.post('/:podId/:taskId/claim', rateLimit({

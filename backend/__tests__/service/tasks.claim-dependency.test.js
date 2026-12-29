@@ -525,7 +525,7 @@ describe('claiming a task that waits on another (F822)', () => {
   });
 
   describe('a note that takes back a lapsed claim', () => {
-    // The sweep names the assignee first, whoever held the row.
+    // A row swept by an older server can name its assignee, whoever held it.
     const lapsed = { status: 'pending', lapsedFrom: 'rivet', dep: 'TASK-001' };
     const note = async (who) => as(who, 'post', '/TASK-002/updates', { text: 'on it', continueAnyway: true });
 

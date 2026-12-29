@@ -14,7 +14,9 @@
  */
 const express = require('express');
 const request = require('supertest');
-const { REAL_PG, openMessageStore, stopAt } = require('../utils/crashSuite');
+const {
+  REAL_PG, openMessageStore, serve, stopAt, stopServing,
+} = require('../utils/crashSuite');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
 } = require('../utils/testUtils');
@@ -38,7 +40,7 @@ const later = (minutes) => new Date(Date.now() + minutes * MINUTE);
 
 describe('a chat message and the wake it owes (F856)', () => {
   const pgHost = process.env.PG_HOST;
-  let app;
+  let server;
   let store;
   let pool;
   let models;
@@ -59,10 +61,12 @@ describe('a chat message and the wake it owes (F856)', () => {
       AgentInstallation: require('../../models/AgentRegistry').AgentInstallation,
       ApprovalAction: require('../../models/ApprovalAction'),
       DecisionRequest: require('../../models/DecisionRequest'),
+      DigestState: require('../../models/AgentDigestState'),
       FirstMessage: require('../../models/PodMemberFirstMessage'),
       PGMessage: require('../../models/pg/Message'),
       PGPod: require('../../models/pg/Pod'),
       Pod: require('../../models/Pod'),
+      Task: require('../../models/Task'),
       User: require('../../models/User'),
     };
     services = {
@@ -75,17 +79,22 @@ describe('a chat message and the wake it owes (F856)', () => {
       handoffs: require('../../services/askFallbackService'),
       passOn: require('../../services/messageClaimHandoffService'),
       wakeLimits: require('../../repositories/agentWakeLimitRepository'),
+      owedWakes: require('../../repositories/messageOwedWakeRepository'),
+      taskWakes: require('../../services/taskOwedWakes'),
     };
-    app = express();
+    const app = express();
     app.use(express.json());
     app.use('/api/messages', require('../../routes/messages'));
     app.use('/api/agents/runtime', require('../../routes/agentsRuntime'));
+    app.use('/api/v1/tasks', require('../../routes/tasksApi'));
     /* eslint-enable global-require */
     await Promise.all([models.AgentEvent.init(), models.ApprovalAction.init(), models.FirstMessage.init()]);
+    server = await serve(app);
   });
 
   afterAll(async () => {
     if (pgHost === undefined) delete process.env.PG_HOST; else process.env.PG_HOST = pgHost;
+    stopServing(server);
     if (store) await store.close();
     await closeMongoDb();
   });
@@ -162,10 +171,12 @@ describe('a chat message and the wake it owes (F856)', () => {
     await install('marlow', pod);
   });
 
-  const say = (content, { where = pod, from = owner, ...more } = {}) => request(app).post(`/api/messages/${where._id}`)
+  const say = (content, { where = pod, from = owner, ...more } = {}) => request(server).post(`/api/messages/${where._id}`)
     .set('Authorization', `Bearer ${generateTestToken(from._id)}`).send({ content, ...more });
-  const agentSays = (name, content, where = pod) => request(app).post(`/api/agents/runtime/pods/${where._id}/messages`)
-    .set('Authorization', `Bearer ${tokenOf(name)}`).send({ content, continueAnyway: true });
+  const agentSays = (name, content, where = pod, more = {}) => request(server).post(`/api/agents/runtime/pods/${where._id}/messages`)
+    .set('Authorization', `Bearer ${tokenOf(name)}`).send({ content, continueAnyway: true, ...more });
+  const marlowClaims = () => request(server).post(`/api/v1/tasks/${pod._id}/TASK-001/claim`)
+    .set('Authorization', `Bearer ${tokenOf('marlow')}`).send({ continueAnyway: true });
 
   // Required here, so that code without the job fails test by test.
   // eslint-disable-next-line global-require
@@ -196,6 +207,16 @@ describe('a chat message and the wake it owes (F856)', () => {
     throw new Error('timed out');
   };
   const settled = () => waitFor(async () => (await owed()).length === 0);
+  // The first statement like this goes to `instead`. The rest run.
+  const firstQuery = (like, instead) => {
+    const real = pool.query.bind(pool);
+    let seen = false;
+    return jest.spyOn(pool, 'query').mockImplementation(async (sql, ...rest) => {
+      if (seen || !like.test(sql)) return real(sql, ...rest);
+      seen = true;
+      return instead();
+    });
+  };
   // The delivery can't read who wrote the message. Everything else can.
   const authorUnread = () => {
     const real = models.User.findById.bind(models.User);
@@ -347,6 +368,21 @@ describe('a chat message and the wake it owes (F856)', () => {
     expect(await messages()).toHaveLength(1);
   });
 
+  it.each([
+    ['too short to post', '@rivet ok'],
+    ['only says that nothing is new', '@rivet no new activity to report'],
+  ])('a scheduled run\'s text that is %s is posted as a check-in, and that owes its wake too', async (_what, content) => {
+    jest.spyOn(services.events, 'enqueue').mockRejectedValueOnce(new Error('the queue is down'));
+
+    const res = await agentSays('marlow', content, pod, { metadata: { sourceEventType: 'heartbeat' } });
+
+    expect(res.body).toMatchObject({ success: true, fallbackPosted: true });
+    expect(await owed()).toHaveLength(1);
+    await sendDue(later(2));
+    expect(await woken('rivet')).toEqual([await lastId()]);
+    expect(await owed()).toEqual([]);
+  });
+
   it('an agent that already answered isn\'t woken again', async () => {
     await afterTheWake('rivet', () => say('@rivet is the parser done?'));
     await models.AgentEvent.updateMany({ agentName: 'rivet' }, { $set: { status: 'acked' } });
@@ -386,6 +422,35 @@ describe('a chat message and the wake it owes (F856)', () => {
 
     expect(await woken('rivet')).toEqual([first, await lastId()]);
     expect(await models.AgentEvent.countDocuments({ agentName: 'rivet' })).toBe(1);
+  });
+
+  it('a mention that a second try adds to a waiting one first isn\'t added again', async () => {
+    await say('@rivet is the parser done?');
+    const first = await lastId();
+    await settled();
+    const join = models.AgentEvent.findOneAndUpdate.bind(models.AgentEvent);
+    let raced = false;
+    jest.spyOn(models.AgentEvent, 'findOneAndUpdate').mockImplementation((filter, update, ...rest) => {
+      if (raced || !update.$push?.['payload.coalesced']) return join(filter, update, ...rest);
+      raced = true;
+      return { lean: async () => { await sendDue(later(2)); return join(filter, update, ...rest).lean(); } };
+    });
+
+    expect((await say('@rivet and the tests?')).status).toBe(200);
+
+    expect(raced).toBe(true);
+    expect(await woken('rivet')).toEqual([first, await lastId()]);
+    expect(await models.AgentEvent.countDocuments({ agentName: 'rivet' })).toBe(1);
+    expect(await owed()).toEqual([]);
+  });
+
+  it('one try is one server\'s, when two found it due', async () => {
+    await beforeTheWake('rivet', () => say('@rivet is the parser done?'));
+    const messageId = await lastId();
+    const take = () => services.owedWakes.takeTry(messageId, 0, later(1));
+
+    expect((await Promise.all([take(), take()])).sort()).toEqual([false, true]);
+    expect(await owed()).toMatchObject([{ tries: 1 }]);
   });
 
   it('two servers that look at the same time send it once', async () => {
@@ -654,6 +719,31 @@ describe('a chat message and the wake it owes (F856)', () => {
     );
   });
 
+  it('the pod\'s host is still asked when a second try came while the first was asking it, and that failed', async () => {
+    await install('scout', pod);
+    // Never connected, so the host is asked instead.
+    await models.User.updateOne({ _id: agents.rivet._id }, { $unset: { 'agentRuntimeTokens.0.lastListenedAt': 1 } });
+    const real = services.events.enqueue.bind(services.events);
+    let fail;
+    jest.spyOn(services.events, 'enqueue').mockImplementation((event, ...rest) => (
+      fail || event.agentName !== 'scout' ? real(event, ...rest)
+        : new Promise((_resolve, reject) => { fail = () => reject(new Error('the queue is down')); })
+    ));
+    const sent = say('@rivet is the parser done?').then((res) => res);
+    await waitFor(() => fail);
+    const messageId = String((await messages())[0].id);
+
+    await sendDue(later(2));
+    expect(await woken('scout')).toEqual([]);
+    expect(await owed()).toHaveLength(1);
+    fail();
+    expect((await sent).status).toBe(200);
+    await sendDue(later(10));
+
+    expect(await woken('scout')).toEqual([messageId]);
+    expect(await owed()).toEqual([]);
+  });
+
   it('a person\'s own agent is still picked when the first look at the conversation fails', async () => {
     jest.spyOn(models.PGMessage, 'recentTopLevelBefore').mockRejectedValueOnce(new Error('the read failed'));
 
@@ -820,6 +910,44 @@ describe('a chat message and the wake it owes (F856)', () => {
       expect(await owed()).toEqual([]);
     });
 
+    it('isn\'t woken by it more than a week later either, and then counts it once as unread', async () => {
+      await configure('rivet', { wakeOnMessage: { enabled: true } });
+      await overLimit();
+      await afterTheWake('rivet', () => agentSays('marlow', 'the parser is in lib/parse.'));
+      const messageId = await lastId();
+      // The server was off for eight days.
+      await models.AgentEvent.collection.updateMany({ agentName: 'rivet' }, { $set: { createdAt: later(-8 * 24 * 60) } });
+      await setLimits([]);
+      await services.events.garbageCollect();
+      expect(await told('rivet', true)).toEqual([messageId]);
+
+      await sendDue(later(2));
+
+      expect(await told('rivet', true)).toEqual([messageId]);
+      expect(await woken('rivet')).toEqual([]);
+      expect(await owed()).toEqual([]);
+      await services.events.garbageCollect();
+      expect(await told('rivet', true)).toEqual([]);
+      const unread = await models.DigestState.find({ agentName: 'rivet' }).lean();
+      expect(unread.map(({ unreadCount }) => unreadCount)).toEqual([1]);
+    });
+
+    it('is named in the answer to a claim whose line in the pod is slow', async () => {
+      // An agent's task: the first wake for a person's isn't counted.
+      await models.Task.create({
+        podId: pod._id, taskNum: 1, taskId: 'TASK-001', title: 'the parser', status: 'pending', assignee: 'rivet', source: 'agent',
+      });
+      await overLimit();
+      const slow = jest.fn(() => new Promise(() => {}));
+      firstQuery(/INSERT INTO system_line_keys/, slow);
+
+      const res = await marlowClaims();
+
+      expect(slow).toHaveBeenCalled();
+      expect(res.status).toBe(200);
+      expect(res.body.held).toMatchObject([{ code: 'WAKE_HELD', agentName: 'rivet' }]);
+    });
+
     it('still waits for a person when a person\'s earlier message is sent again', async () => {
       await beforeTheWake('rivet', () => say('@rivet is the parser done?'));
       await overLimit();
@@ -930,6 +1058,43 @@ describe('a chat message and the wake it owes (F856)', () => {
       expect(await lines('run-request-refused')).toEqual([]);
     });
 
+    it('is asked by a later try when a second server had its request and stopped before the card', async () => {
+      const create = models.ApprovalAction.create.bind(models.ApprovalAction);
+      jest.spyOn(models.ApprovalAction, 'create').mockImplementationOnce(async (...args) => {
+        await beforeItsCard(() => sendDue(later(2)));
+        return create(...args);
+      });
+
+      const res = await say('@rivet is the parser done?');
+      expect(res.body.deliveryNotice?.code).toBe('AGENTS_NOT_TOLD_YET');
+      expect(await cards()).toEqual([]);
+      await sendDue(later(10));
+
+      const asked = await cards();
+      expect(asked).toHaveLength(1);
+      expect(await models.ApprovalAction.find({ actionType: 'run_request' }).lean())
+        .toMatchObject([{ status: 'flagged', messageId: String(asked[0].id) }]);
+      expect(await lines('run-request-refused')).toEqual([]);
+      expect(await owed()).toEqual([]);
+    });
+
+    it('that it won\'t run is said by a later try when the first couldn\'t write it', async () => {
+      await configure('rivet', { askBeforeOthers: { enabled: true }, autoJoinSource: 'mention-resolution' }, keeper);
+      const down = firstQuery(/INSERT INTO system_line_keys/, () => { throw new Error('the write failed'); });
+
+      const res = await say('@rivet is the parser done?');
+      expect(res.body.deliveryNotice?.code).toBe('AGENTS_NOT_TOLD_YET');
+      expect(await lines('run-request-refused')).toEqual([]);
+      down.mockRestore();
+
+      await sendDue(later(2));
+      await sendDue(later(200));
+
+      expect(await lines('run-request-refused')).toHaveLength(1);
+      expect(await woken('rivet')).toEqual([]);
+      expect(await owed()).toEqual([]);
+    });
+
     it('refuses once when it has no owner to ask', async () => {
       await configure('rivet', { askBeforeOthers: { enabled: true }, autoJoinSource: 'mention-resolution' }, keeper);
       await afterTheWake('rivet', () => say('@rivet is the parser done?'));
@@ -974,6 +1139,42 @@ describe('a chat message and the wake it owes (F856)', () => {
       expect(await lines('run-request-refused')).toHaveLength(1);
       expect(await cards()).toEqual([]);
       expect(await owed()).toEqual([]);
+    });
+  });
+
+  // A claim owes the assigned agent a wake and the pod its line, both saved with the
+  // claim. They are sent side by side, so a stop can leave either one without the other.
+  describe('the line "X claimed TASK-n"', () => {
+    beforeEach(() => models.Task.create({
+      podId: pod._id, taskNum: 1, taskId: 'TASK-001', title: 'the parser', status: 'pending', assignee: 'rivet',
+    }));
+    const owedByTasks = () => models.Task.countDocuments({ 'owedWakes.0': { $exists: true } });
+    const wakes = () => models.AgentEvent.countDocuments({ agentName: 'rivet', 'payload.boardWake': true });
+    const claimLines = async () => (await lines('task-claimed')).length;
+
+    it.each([
+      [
+        'the agent is told and the line isn\'t written',
+        () => stopAt(pool, 'query', (sql) => /system_line_keys/.test(sql), marlowClaims),
+        [1, 0],
+      ],
+      [
+        'the line is written and the agent isn\'t told',
+        () => stopAt(services.events, 'enqueue', (event) => event.agentName === 'rivet', marlowClaims),
+        [0, 1],
+      ],
+    ])('comes once, and so does the wake, when the server stops after %s', async (_when, stop, left) => {
+      await stop();
+      await waitFor(async () => (await wakes()) + (await claimLines()) === 1);
+      expect([await wakes(), await claimLines()]).toEqual(left);
+      expect(await owedByTasks()).toBe(1);
+
+      await services.taskWakes.sendDueWakes(later(2));
+
+      expect([await wakes(), await claimLines()]).toEqual([1, 1]);
+      expect(await owedByTasks()).toBe(0);
+      await services.taskWakes.sendDueWakes(later(200));
+      expect([await wakes(), await claimLines()]).toEqual([1, 1]);
     });
   });
 

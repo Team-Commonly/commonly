@@ -158,13 +158,16 @@ that was already saved, which invited a second send.
   limit's own job sends it on. A later try of a person's message isn't that person
   acting again, so it clears no count.
 - **The weekly clean-up keeps the events of a wake that is still owed**, whatever
-  their age: they say who was told. When it can't read what is owed, it deletes
-  nothing on that pass.
+  their age: they say who was told. A digest among them isn't folded into its
+  agent's unread count until then. When it can't read what is owed, it folds and
+  deletes nothing on that pass.
 - **One request for an agent's owner.** A message held until the agent's owner says
   yes is saved under an id made from the message and the agent. A second try finds
   the request and its card, so there is one answer and at most one run.
 - **The line "X claimed TASK-n"** is owed with the claim's own wake and written once
-  for it, under a key saved in the line's INSERT (`system_line_keys`).
+  for it, under a key saved in the line's INSERT (`system_line_keys`). The claim's
+  answer doesn't wait for it. After a day of failed tries the task says that the line
+  is missing.
 
 Limits:
 
@@ -172,8 +175,11 @@ Limits:
   person's message. A stop before the message has noted it wakes agents for an
   answered message.
 - A server with no PostgreSQL has nowhere to owe a chat wake, and sends each once.
-- A digest that is a week old is folded into its agent's unread count. If its
-  message still owes a wake then, the next try counts it once more.
+- A first send that is still running after a minute can overlap the job's try. If the
+  agent it is giving an unnamed message to stops being reachable in that time, the
+  try can give the message to a second agent. Neither loses it.
+- When an agent has a newcomer's first message and its greeter couldn't be woken, no
+  later try wakes the greeter: somebody is answering already.
 
 ### D2 — Context stays private; awareness is not a shared brain
 

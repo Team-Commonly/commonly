@@ -47,6 +47,15 @@ const {
 const LEASE_MS = 30 * 60 * 1000;
 const AGENT_TOKEN = 'cm_agent_task_claim_audit';
 
+// The line is written just after the claim answers.
+const claimLines = async (count) => {
+  for (let i = 0; i < 200 && emitSystemActionLine.mock.calls.length < count; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+  expect(emitSystemActionLine).toHaveBeenCalledTimes(count);
+};
+
 describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D4)', () => {
   let app;
   let owner;
@@ -139,6 +148,7 @@ describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D
         authorId: agent._id.toString(),
       }),
     ]));
+    await claimLines(1);
     expect(emitSystemActionLine).toHaveBeenCalledWith(expect.objectContaining({
       actorName: 'Audit Agent',
       actorUsername: 'claim-audit-agent',
@@ -155,15 +165,17 @@ describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D
     const expires = new Date(res.body.task.claimExpiresAt).getTime();
     expect(expires).toBeGreaterThanOrEqual(before + LEASE_MS - 5000);
     expect(expires).toBeLessThanOrEqual(Date.now() + LEASE_MS + 5000);
+    await claimLines(1);
     expect(emitSystemActionLine).toHaveBeenCalledWith({
       podId: pod._id.toString(),
       actorUserId: owner._id.toString(),
       actorName: owner.username,
       actorUsername: owner.username,
-      actorAvatarUrl: null,
+      actorAvatarUrl: 'default',
       actorIsBot: false,
       action: 'task-claimed',
       taskId: 'T-1',
+      onceKey: expect.stringMatching(/^task-claimed:./),
     });
   });
 
@@ -272,7 +284,7 @@ describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D
     const renewed = await claim(ownerToken);
     expect(renewed.status).toBe(200);
     expect(new Date(renewed.body.task.claimExpiresAt).getTime()).toBeGreaterThan(firstExpiry);
-    expect(emitSystemActionLine).toHaveBeenCalledTimes(1);
+    await claimLines(1);
   });
 
   test('a lapsed lease is claimable by a peer — dead claimants never hold work forever', async () => {
@@ -285,7 +297,7 @@ describe('POST /api/v1/tasks/:podId/:taskId/claim — lease semantics (ADR-018 D
     const res = await claim(rivalToken);
     expect(res.status).toBe(200);
     expect(res.body.task.claimedBy).toBe(rival._id.toString());
-    expect(emitSystemActionLine).toHaveBeenCalledTimes(1);
+    await claimLines(1);
   });
 
   test('a RECENT legacy claim (no lease field) is still protected', async () => {
