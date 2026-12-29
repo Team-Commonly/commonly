@@ -202,6 +202,15 @@ test('a public pod: the reason can be a key too, so the line names both, offers 
   expect(line.payload).toMatchObject({ open: true, ownerName: null });
 });
 
+// An older server has only the reason to go by; the client's name is on every call it makes.
+test("a person's own session: it takes no one else's request on a key either, so the line offers none", async () => {
+  const event = await delivered('builder', { userId: String(scout._id), messageId: '41', content: 'x' });
+  await ack('builder', event).set('User-Agent', 'commonly-mcp/0.3.70');
+  const [line] = await lines();
+  expect(line.content).toBe(OPEN_LINE);
+  expect(line.payload).toMatchObject({ open: true, ownerName: null });
+});
+
 test('nothing when no owner is on record: that agent refuses everyone, its real owner included', async () => {
   await User.updateOne({ _id: builder._id }, { $unset: { 'botMetadata.ownerUserId': 1 } });
   await AgentCredential.updateMany({}, { $set: { ownerUserId: null } });

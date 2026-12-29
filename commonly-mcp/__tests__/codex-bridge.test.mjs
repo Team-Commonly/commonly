@@ -309,7 +309,7 @@ describe('delivery: thread/queue/add only (the takeover trap)', () => {
     const codex = fakeCodex({ threads: [thread()] });
     await run({ api, codex, until: () => api.acks().length === 1 });
     expect(codex.methods.some((m) => m.method === 'thread/queue/add')).toBe(false);
-    expect(api.acks()[0].body.result.reason).toMatch(/^codex bridge: sender is not allowed/);
+    expect(api.acks()[0].body.result).toEqual({ outcome: 'no_action', reason: 'account-not-owner' });
   });
 });
 

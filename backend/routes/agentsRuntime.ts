@@ -2113,7 +2113,11 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // both people hear it once. Never fails the ack.
     if (acked) {
       await noteRequestNotTaken({
-        event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
+        event: acked,
+        agentUser,
+        installations: req.agentInstallations,
+        credential: req.agentCredential,
+        userAgent: req.header?.('user-agent'),
       });
     }
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
