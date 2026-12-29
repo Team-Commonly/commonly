@@ -6,6 +6,10 @@
  */
 type MessageStoreUnavailable = Error & { code: 'MESSAGE_STORE_UNAVAILABLE'; statusCode: 503 };
 
+export function isMessageStoreUnavailable(error: unknown): error is MessageStoreUnavailable {
+  return (error as { code?: unknown } | null)?.code === 'MESSAGE_STORE_UNAVAILABLE';
+}
+
 export function messageStoreUnavailable(op: string, cause: unknown): MessageStoreUnavailable {
   console.error(`[message-store] PostgreSQL message ${op} failed:`, (cause as Error)?.message);
   return Object.assign(

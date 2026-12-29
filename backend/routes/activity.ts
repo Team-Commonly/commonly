@@ -3,6 +3,7 @@
 import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 import { cloudflareIpRateLimitKeyGenerator } from '../middleware/ipRateLimit';
+import { isMessageStoreUnavailable } from '../services/messageStoreError';
 
 // eslint-disable-next-line global-require
 const express = require('express');
@@ -60,15 +61,43 @@ const activityRateLimit = rateLimit({
 
 router.use(activityRateLimit);
 
+/**
+ * A page of the feed. A limit or cursor the database would refuse is the
+ * caller's mistake, so it is caught here and never reported as an outage.
+ */
+const readFeedPage = (query: Record<string, string>): { limit: number; before?: string } | null => {
+  const limit = parseInt(query.limit ?? '20', 10);
+  if (!Number.isSafeInteger(limit) || limit < 1) return null;
+  if (!query.before) return { limit };
+  const before = new Date(query.before);
+  const year = before.getUTCFullYear();
+  // Postgres reads a year outside 1 to 9999 in another notation than ISO's.
+  return year >= 1 && year <= 9999 ? { limit, before: before.toISOString() } : null;
+};
+
+const refuseFeedPage = (res: Res) => res.status(400).json({
+  error: 'limit must be a positive integer and before must be a date',
+});
+
+/** Answers a chat-store outage as one, so the caller knows to try again. */
+const answerStoreOutage = (error: unknown, res: Res): boolean => {
+  if (!isMessageStoreUnavailable(error)) return false;
+  res.status(error.statusCode).json({ error: error.message, code: error.code });
+  return true;
+};
+
 router.get('/feed', auth, async (req: Req, res: Res) => {
   try {
-    const { limit = '20', before, filter, mode = 'updates' } = req.query || {};
+    const { filter, mode = 'updates' } = req.query || {};
+    const page = readFeedPage(req.query || {});
+    if (!page) return refuseFeedPage(res);
     const userId = getAuthenticatedUserId(req);
-    const result = await ActivityService.getUserFeed(userId, { limit: parseInt(limit, 10), before, filter, mode });
-    res.json(result);
+    const result = await ActivityService.getUserFeed(userId, { ...page, filter, mode });
+    return res.json(result);
   } catch (error) {
+    if (answerStoreOutage(error, res)) return undefined;
     console.error('Error fetching activity feed:', error);
-    res.status(500).json({ error: 'Failed to fetch activity feed' });
+    return res.status(500).json({ error: 'Failed to fetch activity feed' });
   }
 });
 
@@ -99,15 +128,18 @@ router.get('/recap', auth, async (req: Req, res: Res) => {
 router.get('/pods/:podId', auth, async (req: Req, res: Res) => {
   try {
     const { podId } = req.params || {};
-    const { limit = '20', before, filter, mode = 'updates' } = req.query || {};
+    const { filter, mode = 'updates' } = req.query || {};
+    const page = readFeedPage(req.query || {});
+    if (!page) return refuseFeedPage(res);
     const userId = getAuthenticatedUserId(req);
-    const result = await ActivityService.getPodFeed(podId, userId, { limit: parseInt(limit, 10), before, filter, mode });
-    res.json(result);
+    const result = await ActivityService.getPodFeed(podId, userId, { ...page, filter, mode });
+    return res.json(result);
   } catch (error) {
+    if (answerStoreOutage(error, res)) return undefined;
     const e = error as { message?: string };
     console.error('Error fetching pod activity:', error);
     if (e.message === 'Access denied') return res.status(403).json({ error: 'Access denied' });
-    res.status(500).json({ error: 'Failed to fetch pod activity' });
+    return res.status(500).json({ error: 'Failed to fetch pod activity' });
   }
 });
 
@@ -374,6 +406,7 @@ router.get('/unread-count', auth, async (req: Req, res: Res) => {
     const result = await ActivityService.getUnreadCount(userId, { filter, mode });
     res.json(result);
   } catch (error) {
+    if (answerStoreOutage(error, res)) return;
     console.error('Error fetching unread activity count:', error);
     res.status(500).json({ error: 'Failed to fetch unread count' });
   }

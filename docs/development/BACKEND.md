@@ -136,6 +136,7 @@ External social feeds (X/Instagram) are stored as `Post` records with `source.ty
 ### Activity Feed
 
 - `GET /api/activity/feed` supports `mode=updates|actions` plus `filter`.
+- The feed, a pod's feed and the unread count answer 503 (`MESSAGE_STORE_UNAVAILABLE`) when chat can't be read, never a shorter list.
 - Feed payload includes `quick` section with social counters, recent pods, and followed-thread preview updates.
 - `GET /api/activity/unread-count` returns unread count for the current view mode/filter.
 - `POST /api/activity/mark-read` supports `{activityId}` or `{all:true}` to clear unread state.

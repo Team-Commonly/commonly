@@ -91,7 +91,7 @@ The application employs a **dual database architecture** with specific data sepa
 
 - **Pod Creation**: Pods are created in both MongoDB (primary) and PostgreSQL (reference)
 - **User Sync**: Active users are synchronized to PostgreSQL as needed for message joins
-- **Message Storage**: All messages default to PostgreSQL with MongoDB fallback
+- **Message Storage**: PostgreSQL when it is configured, otherwise MongoDB. There is no fallback between them
 - **Membership Checks**: Pod membership is always validated via MongoDB (authoritative)
 
 ### External Services
