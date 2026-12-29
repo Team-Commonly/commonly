@@ -17,7 +17,8 @@ A code is letters, digits, `-` and `_`, at most 32 characters, and is lower-case
 A visit is the **first** ref a browser ever arrives with, not a click.
 
 - A browser that first came with `?ref=x` and later with `?ref=email` counts once, for `x`, and its signup is attributed to `x`.
-- A signed-in visitor counts as a visit, if it's their browser's first ref, but never as a signup.
+- A browser that sends Do Not Track or Global Privacy Control, or whose time zone is European or can't be read, is never counted. In the logged-out page counts (`ui_daily_counts`), a browser with either signal sends nothing, and one with such a time zone is counted without its ref. A signup's ref is kept only where usage data is on ([signup-source.md](../development/signup-source.md)), which also leaves out an unknown region. So both numbers are floors.
+- A signed-in visitor isn't counted.
 - Crawlers that run no JavaScript never count.
 
 ## Add a campaign code BEFORE its links go out

@@ -108,6 +108,31 @@ export const installersOf = async (agentNames: unknown[], instanceId: unknown): 
   };
 };
 
+/**
+ * When the ledger first noted each person, and each pod, for one identity under
+ * any of its names. Empty when there is no Postgres to read it from.
+ */
+export const firstInstallsOf = async (agentNames: unknown[], instanceId: unknown): Promise<{
+  people: { userId: string; at: number }[]; pods: { podId: string; at: number }[];
+}> => {
+  const pool = poolOf();
+  const names = [...new Set(agentNames.map(nameOf).filter(Boolean))];
+  if (!pool || !names.length) return { people: [], pods: [] };
+  const params = [instanceOf(instanceId), ...names];
+  const where = `WHERE instance_id = $1 AND agent_name IN (${names.map((_name, index) => `$${index + 2}`).join(', ')})`;
+  const people = await pool.query(
+    `SELECT user_id, MIN(first_installed_at) AS first_at FROM agent_installers ${where} GROUP BY user_id`, params,
+  );
+  const pods = await pool.query(
+    `SELECT pod_id, MIN(first_installed_at) AS first_at FROM agent_install_pods ${where} GROUP BY pod_id`, params,
+  );
+  const at = (row: Record<string, unknown>) => new Date(row.first_at as string).getTime();
+  return {
+    people: people.rows.map((row) => ({ userId: String(row.user_id), at: at(row) })),
+    pods: pods.rows.map((row) => ({ podId: String(row.pod_id), at: at(row) })),
+  };
+};
+
 /** Every identity the ledger names this person as an installer of (none without Postgres). */
 export const identitiesInstalledBy = async (
   installedBy: unknown,

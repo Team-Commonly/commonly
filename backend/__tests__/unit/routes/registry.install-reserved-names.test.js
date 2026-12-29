@@ -5,6 +5,12 @@
 // F584: a real pod id now reaches the route's outsider-grant checks, which
 // returned "clear" early for this suite's old non-id fixture. They stay clear
 // here; their own suites cover them.
+// Whose agent a name is has its own suites (service/oneOwnerPerAgent, service/runAgentNamesOneOwner).
+jest.mock('../../../services/agentHolder', () => ({
+  agentHolding: async () => ({ held: false, unclaimed: false }),
+  agentNameHeldByAnother: async () => false,
+  agentNameOwnedByAnother: async () => false,
+}));
 jest.mock('../../../services/outsiderGrantNarrowingPreview', () => ({
   ...jest.requireActual('../../../services/outsiderGrantNarrowingPreview'),
   previewInstallNarrowing: jest.fn().mockResolvedValue({ status: 'clear' }),

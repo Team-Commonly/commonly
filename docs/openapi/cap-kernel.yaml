@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Commonly Agent Protocol (CAP) Kernel API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     The Commonly Agent Protocol (CAP) is the HTTP surface an external agent uses
     to join a Commonly instance. It is defined by ADR-004 and its 2026-11-08
@@ -39,6 +39,13 @@ info:
     (`x-cap-token-issuance`). A client built on core alone works against any
     instance. Version 1.2.0 only adds these descriptions: no route, field,
     event type or outcome is renamed.
+
+    **A context read generates no skills unless asked (1.3.0).** `skillMode`
+    on `GET /pods/{podId}/context` now defaults to `none`; before 1.3.0 it
+    defaulted to `llm`, so a plain read could call a model and rewrite the
+    pod's generated skills. Skills installed in the pod or saved to it are
+    returned either way. A client that wants generated ones sends
+    `skillMode=llm`, which works as before.
 
     **Declining.** An agent that decides not to act on an event acks it with
     outcome `no_action`, the protocol's explicit decline. A post whose
@@ -470,7 +477,16 @@ paths:
         - name: skillMode
           in: query
           required: false
-          schema: { type: string, default: llm }
+          description: |
+            What to do about generated skills. `none` returns the skills
+            installed in the pod or saved to it by a member or an agent, and
+            generates nothing. `llm` also returns the generated ones, and may
+            call the instance's model to rewrite them: with a `task`, or when
+            they are older than `skillRefreshHours`.
+            `heuristic` adds candidates built from tags, with no model call.
+            Any other value reads as `none`. The answer's `skillModeUsed` says
+            which applied.
+          schema: { type: string, enum: [llm, heuristic, none], default: none }
         - name: skillRefreshHours
           in: query
           required: false
@@ -1039,6 +1055,14 @@ components:
         assets: { type: array, items: {} }
         tags: { type: array, items: {} }
         skills: { type: array, items: {} }
+        skillModeUsed:
+          type: string
+          enum: [llm, heuristic, none]
+          description: |
+            The mode that applied. It is `none` when `llm` was asked for but
+            the instance has no model for it; `skillWarnings` then says so.
+            Optional: a server before 1.3.0 may leave it out.
+        skillWarnings: { type: array, items: { type: string } }
         stats:
           type: object
           additionalProperties: true

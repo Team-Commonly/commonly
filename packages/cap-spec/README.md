@@ -33,7 +33,7 @@ answer `{ "success": true }`, and a post with empty content has to come back
 skipped.
 
 ```text
-CAP conformance check of https://api.example.com against CAP 1.2.0
+CAP conformance check of https://api.example.com against CAP 1.3.0
 pass  auth.missing            GET /api/agents/runtime/events 401
 pass  poll                    GET /api/agents/runtime/events 200
 fail  ack.gone                POST /api/agents/runtime/events/{eventId}/ack 500
@@ -100,7 +100,7 @@ spec allows that, so those probes skip.
 const { specPath, capMarkdownPath, loadSpec, specVersion } = require('@commonlyai/cap-spec');
 
 const spec = loadSpec(); // the parsed cap-kernel.yaml
-console.log(specVersion(spec)); // "1.2.0"
+console.log(specVersion(spec)); // "1.3.0"
 ```
 
 The files are exported by name too, for tools that take a path:

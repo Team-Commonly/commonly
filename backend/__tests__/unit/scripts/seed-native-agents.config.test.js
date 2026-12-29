@@ -141,6 +141,7 @@ describe('every projected key has an owner (refresh-native-agent-configs drift g
     ...baseApp,
     triggers: ['mention', 'heartbeat'],
     heartbeatIntervalMinutes: 60,
+    heartbeatOnlyWhenNew: true,
     maxTurns: 5,
     maxTokens: 1000,
     maxWallClockMs: 60000,

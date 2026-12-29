@@ -91,6 +91,7 @@ describe('Install endpoint preserves curated displayName (cycle-of-Aria regressi
       botMetadata: {
         agentName: 'codex',
         instanceId: 'aria',
+        ownerUserId: String(installer._id),
         displayName: 'Aria',
       },
     });
@@ -259,6 +260,7 @@ describe('Install endpoint preserves curated displayName (cycle-of-Aria regressi
       botMetadata: {
         agentName: 'codex',
         instanceId: 'nova',
+        ownerUserId: String(installer._id),
         // A historical writer stored the runtime rather than Nova’s label.
         displayName: 'codex (nova)',
       },

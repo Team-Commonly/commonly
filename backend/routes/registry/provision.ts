@@ -43,6 +43,7 @@ const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
 const { isPlatformAgent } = require('../../services/agentNames');
 const { ownsRuntimeIdentity, runtimeCredentialRefusal } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 
 // Inlined per-route limiter on this DB-touching handler. The previous version
 // of this comment credited the clean CodeQL status to the query "only
@@ -200,7 +201,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     if (!callerIsAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: runtimeCredentialRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, runtimeCredentialRefusal, name, userId));
       }
     }
 
