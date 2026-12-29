@@ -33,6 +33,7 @@ import { superviseRun as defaultSuperviseRun } from '@commonlyai/seats/superviso
 import { isEventType } from '@commonlyai/seats/trace/events';
 import { failureKindOf } from '@commonlyai/seats/failures';
 import { classifySpawnFailure } from './spawn-retry.js';
+import { failureMessage } from './provider-text.js';
 
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -142,7 +143,7 @@ export const metricsPathFor = (seat, env = process.env) => {
 export const failureNameOf = (error) => {
   const kind = failureKindOf(error) || (typeof error?.kind === 'string' && /^[a-z_]{1,40}$/.test(error.kind) ? error.kind : null);
   if (kind) return { name: kind, source: 'supervisor' };
-  const message = String(error?.message ?? error ?? '');
+  const message = String(failureMessage(error) ?? error ?? '');
   if (/\btimed out after \d+ms\b/.test(message)) return { name: 'adapter_timeout', source: 'adapter' };
   if (/\bexited with code\b/.test(message)) return { name: 'adapter_exit', source: 'adapter' };
   return { name: 'adapter_error', source: 'adapter' };

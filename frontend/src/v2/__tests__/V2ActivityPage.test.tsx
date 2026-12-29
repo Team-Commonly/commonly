@@ -752,6 +752,34 @@ describe('V2ActivityPage', () => {
     });
   });
 
+  test.each(['Approve', 'Deny'])('a late %s on a request that ended says so and turns its answers off (F371)', async (name) => {
+    const queue = {
+      items: [{
+        id: 'appr-3', kind: 'approval', sourceType: 'approval_action', title: 'Nova requests approval',
+        detail: 'Ben asked Nova to run a request', podId: 'pod-1', podName: 'Launch pod',
+        createdAt: '2026-11-20T11:00:00.000Z', messageId: 78,
+      }],
+      count: 1,
+      composePodId: 'pod-1',
+    };
+    mockGet.mockImplementation((url: string) => (
+      url === '/api/activity/decision-queue'
+        ? Promise.resolve({ data: queue })
+        : Promise.resolve({ data: { ...recap, needsYou: [] } })
+    ));
+    mockPost.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { error: 'Already expired', approval: { actionType: 'run_request', status: 'expired', params: { requesterName: 'Ben' } } },
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name }));
+    expect(await screen.findByText('This request has ended without an answer. Ben can ask again.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
+  });
+
   test('hides Get started after any historical attention item, even with unfinished steps', async () => {
     const handledAskRecap = { ...recap, hasEverHadAttention: true, needsYou: [], agents: [], board: [] };
     let releaseRegistry: ((value: { data: { agents: unknown[] } }) => void) | null = null;

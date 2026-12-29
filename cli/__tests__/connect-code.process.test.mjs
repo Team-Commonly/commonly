@@ -22,15 +22,24 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js
 const CODE = `cmc_${'Q'.repeat(22)}`;
 const KEY = 'cm_agent_fake_f525_key';
 
-const stubInstance = async ({ redeem }) => {
+const stubInstance = async ({ redeem, installations = 200 }) => {
   const seen = [];
+  // F840: the line's own reports, kept apart from what it asks for.
+  const reports = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
       const path = req.url.split('?')[0];
+      if (path === '/api/agents/runtime/run-report') {
+        reports.push({ auth: req.headers.authorization || null, ...JSON.parse(body) });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       seen.push({ method: req.method, path, auth: req.headers.authorization || null, body: body ? JSON.parse(body) : null });
-      res.writeHead(path === '/api/agents/runtime/connect-code' ? redeem.status : 200, { 'content-type': 'application/json' });
+      const status = { '/api/agents/runtime/connect-code': redeem.status, '/api/agents/runtime/installations': installations };
+      res.writeHead(status[path] || 200, { 'content-type': 'application/json' });
       if (path === '/api/agents/runtime/connect-code') {
         res.end(JSON.stringify(redeem.body));
         return;
@@ -51,7 +60,7 @@ const stubInstance = async ({ redeem }) => {
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  return { seen, server, url: `http://127.0.0.1:${server.address().port}` };
+  return { seen, reports, server, url: `http://127.0.0.1:${server.address().port}` };
 };
 
 // Runs until it exits, or until `until(seen)` holds (then it is stopped).
@@ -65,6 +74,8 @@ const run = (args, { env, cwd, seen, until = () => false }) => new Promise((done
   const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
   child.on('close', (code) => { clearInterval(watch); clearTimeout(timer); done({ code, stdout, stderr }); });
 });
+
+const reported = ({ reports }) => reports.map(({ stage, reason }) => (reason ? [stage, reason] : [stage]));
 
 describe('the one pasted line with a connect code (F525)', () => {
   let root;
@@ -100,6 +111,9 @@ describe('the one pasted line with a connect code (F525)', () => {
     );
     const redeem = stub.seen.find((r) => r.path === '/api/agents/runtime/connect-code');
     expect(redeem).toEqual({ method: 'POST', path: '/api/agents/runtime/connect-code', auth: null, body: { code: CODE } });
+    expect(stub.reports).toEqual([{
+      auth: null, code: CODE, stage: 'started', platform: process.platform, nodeMajor: Number(process.versions.node.split('.')[0]),
+    }]);
     const whoIs = stub.seen.find((r) => r.path === '/api/agents/runtime/installations');
     expect(whoIs.auth).toBe(`Bearer ${KEY}`);
     // Anything it asked after the trade, it asked with the redeemed key.
@@ -156,6 +170,7 @@ describe('the one pasted line with a connect code (F525)', () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('This computer already runs an agent called newbie on https://elsewhere.example.test');
     expect(stub.seen).toEqual([]);
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'name-clash']]);
   }, 90_000);
 
   posixTest('a code redeemed on the env instance, not the saved agent\'s, stops before redeeming too', async () => {
@@ -168,6 +183,7 @@ describe('the one pasted line with a connect code (F525)', () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('This computer already runs an agent called newbie on https://elsewhere.example.test');
     expect(stub.seen).toEqual([]);
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'name-clash']]);
   }, 90_000);
 
   posixTest('an --api-url that is not an http(s) address stops with one line', async () => {
@@ -190,6 +206,53 @@ describe('the one pasted line with a connect code (F525)', () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('newbie has already connected from a computer, so this line\'s code is spent.');
     expect(stub.seen.map((r) => r.path)).toEqual(['/api/agents/runtime/connect-code']);
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'code-refused']]);
     expect(existsSync(join(root, 'home', '.commonly', 'tokens', 'newbie.json'))).toBe(false);
+  }, 90_000);
+
+  // F840. The page's line carries no key variable, so its last words can't
+  // tell the person to check one.
+  posixTest('a first call that fails with the new key says so, and reports it', async () => {
+    stub = await stubInstance({ redeem: { status: 200, body: { token: KEY } }, installations: 403 });
+    const result = await run(
+      ['agent', 'run', 'newbie', '--adapter', 'claude', '--api-url', stub.url, '--connect', CODE],
+      { cwd: join(root, 'work'), env: envFor(), seen: stub.seen },
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("This agent's first call to Commonly failed.");
+    expect(result.stderr).not.toContain('COMMONLY_AGENT_TOKEN');
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'first-call-failed']]);
+  }, 90_000);
+
+  posixTest('a refused key on the first call is reported once, as the line\'s own stop', async () => {
+    stub = await stubInstance({ redeem: { status: 200, body: { token: KEY } }, installations: 401 });
+    const result = await run(
+      ['agent', 'run', 'newbie', '--adapter', 'claude', '--api-url', stub.url, '--connect', CODE],
+      { cwd: join(root, 'work'), env: envFor(), seen: stub.seen },
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Commonly didn't accept this agent's key. Get a new line");
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'first-call-failed']]);
+    expect(stub.seen.map((r) => r.path)).not.toContain('/api/stats/run-stopped');
+  }, 90_000);
+
+  posixTest('a server that answers the trade with an error is reported as unreachable', async () => {
+    stub = await stubInstance({ redeem: { status: 502, body: {} } });
+    const result = await run(
+      ['agent', 'run', 'newbie', '--adapter', 'claude', '--api-url', stub.url, '--connect', CODE],
+      { cwd: join(root, 'work'), env: envFor(), seen: stub.seen },
+    );
+    expect(result.code).toBe(1);
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'server-unreachable']]);
+  }, 90_000);
+
+  posixTest('DO_NOT_TRACK keeps the run and drops the report', async () => {
+    stub = await stubInstance({ redeem: { status: 410, body: { code: 'connect_code_used' } } });
+    const result = await run(
+      ['agent', 'run', 'newbie', '--adapter', 'claude', '--api-url', stub.url, '--connect', CODE],
+      { cwd: join(root, 'work'), env: { ...envFor(), DO_NOT_TRACK: '1' }, seen: stub.seen },
+    );
+    expect(result.code).toBe(1);
+    expect(stub.reports).toEqual([]);
   }, 90_000);
 });

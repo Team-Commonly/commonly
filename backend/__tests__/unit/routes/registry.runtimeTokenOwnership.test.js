@@ -288,6 +288,11 @@ jest.mock('../../../services/agentConnectCodeService', () => ({
   mintConnectCode: (...args) => mockMintCode(...args),
 }));
 
+const mockRememberRunCode = jest.fn();
+jest.mock('../../../services/agentRunReportService', () => ({
+  rememberRunCode: (...args) => mockRememberRunCode(...args),
+}));
+
 describe('a connect code beside a freshly issued key', () => {
   const flag = process.env.BYO_CONNECT_CODE;
   afterAll(() => {
@@ -308,6 +313,10 @@ describe('a connect code beside a freshly issued key', () => {
       token: 'cm_agent_new', connectCode: 'cmc_AAAAAAAAAAAAAAAAAAAAAA', connectCodeExpiresAt: '2026-11-15T00:30:00.000Z',
     });
     expect(mockMintCode).toHaveBeenCalledWith({ agentUserId: 'bot-1', rawToken: 'cm_agent_new' });
+    // F840: what its run reports is tied to this agent and this person.
+    expect(mockRememberRunCode).toHaveBeenCalledWith({
+      code: 'cmc_AAAAAAAAAAAAAAAAAAAAAA', agentUserId: 'bot-1', ownerUserId: 'user-a',
+    });
     expect(mockRevoke).not.toHaveBeenCalled();
   });
 

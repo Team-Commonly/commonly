@@ -8,7 +8,6 @@ import rateLimit from 'express-rate-limit';
 import { cloudflareIpRateLimitKeyGenerator } from '../middleware/ipRateLimit';
 import { createHash } from 'crypto';
 import type { Request } from 'express';
-import { RUN_REQUEST_MAX_LENGTH } from '../services/runRequestService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const express = require('express');
@@ -50,7 +49,7 @@ interface Res {
 
 // Pending approvals for a pod, from the ApprovalAction rows — NOT the card
 // messages. Chat messages retire under the 30-day PG retention window while
-// approval rows never expire, so "scroll up and find the card" is unreliable
+// approval rows outlive them, so "scroll up and find the card" is unreliable
 // by construction; this is the durable index the inspector renders. Read
 // gate = pod visibility (members); DECIDING stays owner-only in resolve.
 router.get('/pending', approvalResolveLimit, auth, async (req: AuthedReq & { query?: Record<string, string> }, res: Res) => {
@@ -109,8 +108,8 @@ router.post('/:approvalId/resolve', approvalResolveLimit, auth, async (req: Auth
     }
     const { argsDigest, narrowedTo } = (req.body || {}) as { argsDigest?: unknown; narrowedTo?: unknown };
     // F371: an owner may approve a run request as a narrower version of itself.
-    if (narrowedTo !== undefined && (typeof narrowedTo !== 'string' || narrowedTo.length > RUN_REQUEST_MAX_LENGTH)) {
-      return res.status(400).json({ error: `narrowedTo must be text of at most ${RUN_REQUEST_MAX_LENGTH} characters` });
+    if (narrowedTo !== undefined && typeof narrowedTo !== 'string') {
+      return res.status(400).json({ error: 'narrowedTo must be text' });
     }
     const result = await resolveApproval({
       approvalId, callerUserId, decision, reviewedArgsDigest: typeof argsDigest === 'string' ? argsDigest : null,

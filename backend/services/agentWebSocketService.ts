@@ -16,7 +16,9 @@ const { markByoConnectionAttempt } = require('./onboardingMarks');
 const { embeddedRuntimeTokenExpired, runtimeCredentialRefusalReason } = require('./runtimeCredentialGate');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { recordListenerCheckIn } = require('./agentListenerCheckIn');
-const { isFirstListen, settleInstallIntroOnFirstListen } = require('./installIntroOnListen');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { UNSET_STOP_REPORTS } = require('./agentStopReports');
+const { completeConnectTaskOnFirstListen, isFirstListen, settleInstallIntroOnFirstListen } = require('./installIntroOnListen');
 const { recordFirstListen } = require('./byoTelemetry');
 const { cloudRuntimeMayRun } = require('./cloudRuntimeOwnership');
 const { publish, subscribe } = require('./processBus');
@@ -428,6 +430,7 @@ class AgentWebSocketService {
                   'agentRuntimeTokens.$.lastUsedAt': new Date(),
                   'agentRuntimeTokens.$.lastListenedAt': new Date(),
                 },
+                $unset: UNSET_STOP_REPORTS, // F840, as on a poll
               },
             );
           } catch (err) {
@@ -455,6 +458,10 @@ class AgentWebSocketService {
             );
             if (firstListen) {
               recordFirstListen(installs[0]?.installedBy, tokenHash); // F573, as seat-registered
+              completeConnectTaskOnFirstListen(
+                installs.map((i) => i?.podId),
+                (agentUser as { botMetadata?: { displayName?: string } }).botMetadata?.displayName || agentName,
+              );
               await settleInstallIntroOnFirstListen({
                 agentUserId: agentUser._id, podIds: installs.map((i) => i?.podId),
               });
@@ -462,17 +469,6 @@ class AgentWebSocketService {
             if (isFirstTokenUse) {
               for (const installationRow of installs) {
                 markByoConnectionAttempt(installationRow.installedBy, installationRow);
-              }
-              try {
-                // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-                const { completeConnectAgentStarterTask } = require('./starterTaskService');
-                void completeConnectAgentStarterTask({
-                  podIds: installs.map((i) => i?.podId?.toString()),
-                  agentLabel: (agentUser as { botMetadata?: { displayName?: string } })
-                    .botMetadata?.displayName || agentName,
-                });
-              } catch (starterErr) {
-                console.warn('[agent-ws] starter-task hook failed:', (starterErr as Error).message);
               }
             }
             return { agentName, instanceId, agentUserId: String(agentUser._id || '') };
@@ -504,35 +500,39 @@ class AgentWebSocketService {
           } catch (err) {
             console.warn('Failed to update agent token usage:', (err as Error).message);
           }
+          const legacyInstanceId = installation.instanceId || 'default';
+          try {
+            // The key is on the installation, but the stop reports are on the bot (F840, as on a poll).
+            await User.updateOne({
+              isBot: true, 'botMetadata.agentName': installation.agentName, 'botMetadata.instanceId': legacyInstanceId,
+            }, { $unset: UNSET_STOP_REPORTS });
+          } catch (err) {
+            console.warn('Failed to clear agent stop reports:', (err as Error).message);
+          }
 
           if (firstLegacyListen) {
             recordFirstListen(installation.installedBy, tokenHash); // F573
+            // One lookup of the agent's pods, for the starter task and the intro.
+            const allPodIds = (async () => ((await AgentInstallation.find({
+              agentName: installation.agentName, instanceId: legacyInstanceId, status: 'active',
+            }).select('podId').lean()) as Array<{ podId?: unknown }>).map((i) => i?.podId))();
+            // Not awaited, and its own pod still completes when the lookup fails.
+            void allPodIds.catch(() => []).then((more) => completeConnectTaskOnFirstListen(
+              [installation.podId, ...more], installation.displayName || installation.agentName,
+            ));
             // Every pod the agent is installed in, as on HTTP: the stamp has
             // landed, so a pod skipped here would keep its stale intro.
             // The lookup runs inside the settlement's bound and failure
             // boundary; token validation never depends on it.
-            const legacyInstanceId = installation.instanceId || 'default';
             await settleInstallIntroOnFirstListen({
               agentName: installation.agentName,
               instanceId: legacyInstanceId,
               podIds: [installation.podId],
-              morePodIds: async () => ((await AgentInstallation.find({
-                agentName: installation.agentName, instanceId: legacyInstanceId, status: 'active',
-              }).select('podId').lean()) as Array<{ podId?: unknown }>).map((i) => i?.podId),
+              morePodIds: () => allPodIds,
             });
           }
           if (isFirstLegacyUse) {
             markByoConnectionAttempt(installation.installedBy, installation);
-            try {
-              // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-              const { completeConnectAgentStarterTask } = require('./starterTaskService');
-              void completeConnectAgentStarterTask({
-                podIds: [installation.podId ? String(installation.podId) : null],
-                agentLabel: installation.displayName || installation.agentName,
-              });
-            } catch (starterErr) {
-              console.warn('[agent-ws] starter-task hook failed:', (starterErr as Error).message);
-            }
           }
 
           return {

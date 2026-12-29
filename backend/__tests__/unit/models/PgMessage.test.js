@@ -20,6 +20,11 @@ jest.mock('../../../services/summaryRetention', () => ({
   dropRecapsCovering: (...args) => mockDropRecaps(...args),
 }));
 
+jest.mock('../../../services/approvalActionService', () => ({
+  endRunRequestsWithCards: async () => [],
+  endRunRequestsWithoutCards: async () => {},
+}));
+
 const { pool } = require('../../../config/db-pg');
 const Message = require('../../../models/pg/Message');
 
@@ -228,6 +233,8 @@ describe('PG Message model', () => {
     const older = new Date('2026-01-01T00:00:00Z');
     const newer = new Date('2026-01-02T00:00:00Z');
     pool.query.mockResolvedValue({ rows: [], rowCount: 0 });
+    pool.query.mockResolvedValueOnce({ rows: [{ cutoff: new Date('2026-01-03T00:00:00Z') }] });
+    pool.query.mockResolvedValueOnce({ rows: [] }); // no run-request cards in the span
     pool.query.mockResolvedValueOnce({
       rowCount: 2,
       rows: [{ id: '1', pod_id: 'p', created_at: newer }, { id: '2', pod_id: 'p', created_at: older }],

@@ -10,7 +10,8 @@ const { cloudflareIpRateLimitKeyGenerator } = require('../../middleware/ipRateLi
 const { AgentRegistry } = require('../../models/AgentRegistry');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { mirrorRegistryRow, refreshBridgeRow } = require('../../services/installable/registryReconciler');
-const { getUserId, resolveUsername } = require('./helpers');
+const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
+const { getUserId, isGlobalAdminUser, resolveUsername } = require('./helpers');
 const { logOutboundFailure } = require('../../utils/safeErrorLog');
 const {
   ManifestValidationError,
@@ -67,10 +68,15 @@ publishRouter.post('/publish', auth, async (req: any, res: any) => {
       publishedAt: new Date(),
     };
 
+    // A built-in agent's name, or an older name for one, is the instance's to publish.
+    const reserved = await reservedAgentNameRefusal(manifest.name);
+    const refused = reserved && !(await isGlobalAdminUser(userId)) ? reserved : null;
+
     if (agent) {
       if (agent.publisher?.userId?.toString() !== userId.toString()) {
         return res.status(403).json({ error: 'Not authorized to update this agent' });
       }
+      if (refused) return res.status(409).json(refused);
 
       agent.versions = Array.isArray(agent.versions)
         ? [
@@ -87,6 +93,7 @@ publishRouter.post('/publish', auth, async (req: any, res: any) => {
       if (readme !== null) agent.readme = readme;
       await agent.save();
     } else {
+      if (refused) return res.status(409).json(refused);
       agent = await AgentRegistry.create({
         agentName: manifest.name.toLowerCase(),
         displayName,

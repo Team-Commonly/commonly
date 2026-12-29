@@ -28,12 +28,15 @@ jest.mock('../../models/AgentRegistry', () => ({
   },
 }));
 
+const mockSweepRunReports = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../services/agentRunReportService', () => ({ sweepRunReports: (...args) => mockSweepRunReports(...args) }));
+
 const { pool } = require('../../config/db-pg');
 const Message = require('../../models/pg/Message');
 const PgRetentionRun = require('../../models/pg/PgRetentionRun');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const cron = require('node-cron');
-const { runMessageRetention, initPgRetention, retentionWindowDays } = require('../../services/pgRetentionService');
+const { runDailyRetention, runMessageRetention, initPgRetention, retentionWindowDays } = require('../../services/pgRetentionService');
 
 const GIB = 1024 * 1024 * 1024;
 
@@ -404,6 +407,23 @@ describe('pgRetentionService.runMessageRetention', () => {
   });
 });
 
+
+describe('pgRetentionService.runDailyRetention', () => {
+  // F840: chat cleanup that stops early must not keep reports past their 90 days.
+  it('sweeps the connect line\'s reports, chat cleanup skipped or not', async () => {
+    const saved = process.env.PG_MESSAGE_RETENTION_DAYS;
+    process.env.PG_MESSAGE_RETENTION_DAYS = 'not-a-number';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runDailyRetention();
+      expect(mockSweepRunReports).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+      if (saved === undefined) delete process.env.PG_MESSAGE_RETENTION_DAYS;
+      else process.env.PG_MESSAGE_RETENTION_DAYS = saved;
+    }
+  });
+});
 
 describe('pgRetentionService.initPgRetention', () => {
   beforeEach(() => {

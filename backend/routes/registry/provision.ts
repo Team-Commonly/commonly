@@ -41,6 +41,7 @@ const { hash: hashToken } = require('../../utils/secret');
 const { PRESET_DEFINITIONS, withCyclesDirective } = require('./presets');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
+const { isPlatformAgent } = require('../../services/agentNames');
 const { ownsRuntimeIdentity, runtimeCredentialRefusal } = require('../../services/runtimeIdentityOwnership');
 
 // Inlined per-route limiter on this DB-touching handler. The previous version
@@ -89,12 +90,8 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     }
     if (includeUserToken && !tokenScopesFor(scopes)) return res.status(400).json(UNKNOWN_TOKEN_SCOPES);
 
-    const resolvedType = AgentIdentityService.resolveAgentType(name);
-    if (resolvedType === 'commonly-bot') {
-      const isGlobalAdmin = await isGlobalAdminUser(userId);
-      if (!isGlobalAdmin) {
-        return res.status(403).json({ error: 'Global admin required to provision commonly-bot runtime' });
-      }
+    if (isPlatformAgent(name) && !(await isGlobalAdminUser(userId))) {
+      return res.status(403).json({ code: 'platform_agent', error: runtimeCredentialRefusal.platform_agent });
     }
 
     const pod = await Pod.findById(podId).lean();

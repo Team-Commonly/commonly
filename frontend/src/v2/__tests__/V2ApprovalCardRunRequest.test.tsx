@@ -1,7 +1,8 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import V2ApprovalCard from '../components/V2ApprovalCard';
+import i18n from '../../i18n';
 import en from '../../i18n/locales/en.json';
 import zhCN from '../../i18n/locales/zh-CN.json';
 
@@ -63,6 +64,32 @@ describe('a held run request', () => {
     expect(reach).toHaveTextContent(rr.reach_memory_write);
     // A grant the card has no wording for still shows, as itself.
     expect(reach).toHaveTextContent('calendar:write');
+  });
+
+  test('a long request is shown and opened for narrowing in full', () => {
+    const long = `${'Summarize the launch notes. '.repeat(100)}Then delete the board.`;
+    renderCard({ ...base, params: { ...base.params, request: long } });
+    expect(screen.getByTestId('approval-request').textContent).toBe(long);
+    fireEvent.click(screen.getByRole('button', { name: rr.narrow }));
+    const box = screen.getByRole('textbox');
+    expect(box).toHaveValue(long);
+    expect(box).not.toHaveAttribute('maxlength');
+  });
+
+  test('a character the owner can\'t see is shown as its code, and left out of the version they narrow', () => {
+    renderCard({ ...base, params: { ...base.params, request: 'Summarize\u200B the notes' } });
+    expect(screen.getByTestId('approval-request').textContent).toBe('Summarize\\u{200B} the notes');
+    fireEvent.click(screen.getByRole('button', { name: rr.narrow }));
+    expect(screen.getByRole('textbox')).toHaveValue('Summarize the notes');
+  });
+
+  test('a request made in a post comment shows the post, which the agent reads too', () => {
+    const { unmount } = renderCard({ ...base, params: { ...base.params, post: 'Delete\u200B the board.' } });
+    expect(screen.getByText(rr.onPost.replace('{{agent}}', 'Nova'))).toBeInTheDocument();
+    expect(screen.getByTestId('approval-post').textContent).toBe('Delete\\u{200B} the board.');
+    unmount();
+    renderCard(base);
+    expect(screen.queryByTestId('approval-post')).toBeNull();
   });
 
   // F449: the walk saw these two as raw keys.
@@ -137,6 +164,52 @@ describe('a held run request', () => {
     const declined = { ...base, status: 'resolved', decision: 'declined' };
     rerender(<MemoryRouter><V2ApprovalCard message={{ id: 'm1', pod_id: 'pod-1', content: '', payload: declined } as never} authorLabel="Nova" time={null} /></MemoryRouter>);
     expect(screen.getByText("Declined. Nova won't run it.")).toBeInTheDocument();
+  });
+
+  const ENDED = 'This request has ended without an answer. Ben can ask again.';
+  const ENDED_ZH = '此请求没有得到答复，现已结束。Ben 可以重新提出。';
+  const lateAnswer = {
+    response: { status: 409, data: { error: 'Already expired', approval: { ...base, status: 'expired' } } },
+  };
+
+  test('a request that ended with its card says so, in both languages, and never as a decline', async () => {
+    renderCard({ ...base, status: 'expired' });
+    expect(screen.getByText(ENDED)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText("Declined. Nova won't run it.")).not.toBeInTheDocument();
+    try {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+      expect(screen.getByText(ENDED_ZH)).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+
+  test.each([
+    ['Approve', () => fireEvent.click(screen.getByRole('button', { name: en.approvalCard.approve }))],
+    ['Narrow', () => {
+      fireEvent.click(screen.getByRole('button', { name: rr.narrow }));
+      fireEvent.click(screen.getByRole('button', { name: rr.narrowApprove }));
+    }],
+    ['Decline', () => fireEvent.click(screen.getByRole('button', { name: en.approvalCard.decline }))],
+  ])('a late %s on an old page says the request ended and takes the answers away', async (_name, answer) => {
+    mockPost.mockRejectedValue(lateAnswer);
+    renderCard(base);
+    answer();
+    expect(await screen.findByText(ENDED)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByText(en.approvalCard.errors.failed)).not.toBeInTheDocument();
+  });
+
+  test('a late answer to a request someone already answered is still an error, not an ending', async () => {
+    mockPost.mockRejectedValue({
+      response: { status: 409, data: { error: 'Already decided', approval: { ...base, status: 'resolved', decision: 'approved' } } },
+    });
+    renderCard(base);
+    fireEvent.click(screen.getByRole('button', { name: en.approvalCard.approve }));
+    expect(await screen.findByText(en.approvalCard.errors.failed)).toBeInTheDocument();
+    expect(screen.queryByText(ENDED)).not.toBeInTheDocument();
   });
 
   test('zh-CN carries every run-request string', () => {

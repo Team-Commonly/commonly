@@ -42,6 +42,7 @@ const FirstContactService = require('../../services/firstContactService');
 const HostedRuntime = require('../../services/hostedRuntimeService');
 const HostedEngine = require('../../services/hostedEngine');
 const { reservedAgentNameRefusal } = require('../../services/agentNameReservation');
+const { isOlderName } = require('../../services/agentNames');
 const { IDENTITY_COLLATION, PLACEHOLDER_AGENT_DESCRIPTION, installationIdentityFilter } = require('../../services/agentInstallationIdentity');
 const { normalizeAvatarUrl } = require('../../services/avatarService');
 const { referencesOthersPodUpload } = require('../../services/attachmentAccess');
@@ -419,7 +420,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const runsOutsideCommonly = requestedHost === 'byo' || (Boolean(runtimeAtRest)
       && !AgentIdentityService.isCloudRuntime({ runtimeType: runtimeAtRest, host: requestedHost }));
     const bindsAName = addition ? SELF_SERVE_RUNTIME_TYPES.includes(selfServeRuntimeType) : runsOutsideCommonly;
-    if (bindsAName && !isAdminInstaller) {
+    // An older name for a built-in agent is that agent, whatever runtime is asked for.
+    if ((bindsAName || isOlderName(safeAgentName)) && !isAdminInstaller) {
       const reserved = await reservedAgentNameRefusal(agentName);
       if (reserved) return res.status(409).json(reserved);
     }

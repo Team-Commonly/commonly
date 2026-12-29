@@ -67,8 +67,10 @@ const { deleteOwnAccount } = require('../../services/accountDeletionService');
 const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
-// 0048 (F788): the account deletion below also clears agent review setters.
-const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql', '0048_agent_reviews.sql']
+// 0048 (F788) and 0050 (F840): the account deletion below also clears agent
+// review setters and what the person's connect lines reported.
+const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql', '0048_agent_reviews.sql',
+  '0050_agent_run_reports.sql']
   .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 const SHA = 'b'.repeat(40);
 
@@ -91,6 +93,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
         CREATE TABLE users (_id VARCHAR(24) PRIMARY KEY, username VARCHAR(100), profile_picture TEXT,
           updated_at TIMESTAMPTZ);
         CREATE TABLE record_openings (id BIGSERIAL PRIMARY KEY, subject TEXT);
+        CREATE TABLE agent_turn_usage (pod_id TEXT, owner_user_id TEXT);
       `);
     }
     app = express();

@@ -89,6 +89,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
     // pg-mem only; with INTEGRATION_TEST the real migrations make both.
+    await mockPg.query('CREATE TABLE IF NOT EXISTS agent_turn_usage (pod_id TEXT NOT NULL, owner_user_id TEXT)');
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_reactions (id SERIAL PRIMARY KEY,
@@ -106,6 +107,7 @@ describe('account deletion takes the pods with nothing from anyone else (F718)',
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0050_agent_run_reports.sql'), 'utf8'));
     }
     app = express();
     app.use(express.json());

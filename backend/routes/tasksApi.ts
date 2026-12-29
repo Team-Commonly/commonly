@@ -1,5 +1,9 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
+import {
+  dependencyName, quotedTitle, rowKey, shownName, stuckDependencies, unfinishedDependencies,
+  type UnfinishedDependency, type WaitingRow,
+} from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
 import { compareTaskPriority, isTaskPriority } from '../utils/taskPriority';
 import { LIST_RECENT_UPDATES, LIST_ROW_HISTORY, trimTaskHistory } from '../utils/taskRowHistory';
@@ -389,7 +393,7 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
     const released = await updateTaskWithRevision(
       { podId: podObjectId, taskId, status: 'claimed', $or: [{ claimedByUserId: previous }, { claimedBy: previous }] },
       {
-        $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null },
+        $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null, claimedOverDep: null },
         $push: { updates: { text: `${author} released the outside agent's claim`, author, authorId: String(userId), createdAt: new Date() } },
       },
       { admitted: true },
@@ -701,7 +705,7 @@ router.post('/:podId', rateLimit({
             {
               $set: {
                 status: 'pending', assignee: assignee || null, claimedByUserId: null, claimedAt: null,
-                claimExpiresAt: null, notes: 'Reopened — the same source is active again.',
+                claimExpiresAt: null, claimedOverDep: null, notes: 'Reopened — the same source is active again.',
                 updatedAt: writeTime,
               },
               $push: { updates: { $each: history } },
@@ -1134,13 +1138,17 @@ type SettledRow = { status?: string; settledByUserId?: string | null; claimedBy?
 // send whatever the refusal names. The tool's own description has the how. An
 // agent that may reopen it, on a client too old to, hears that an update helps.
 const settledAnswer = async (
+  podId: string,
   taskId: string,
   row: SettledRow,
   { movesBack = false, mayReopen = false }: { movesBack?: boolean; mayReopen?: boolean } = {},
 ): Promise<Record<string, unknown>> => {
-  // A deleted account has no name left, only the id.
-  const named = async (id?: string | null) => {
-    const found = id ? await claimHolder(String(id)) : null;
+  // An older row can hold its agent's name instead of its id. A name that fits two
+  // agents is nobody's, and a deleted account has no name left, only the id.
+  const named = async (key?: string | null) => {
+    // The refusal still says to stop when the name can't be read.
+    const id = key ? await claimKeyUserId(podId, String(key)).catch(() => null) : null;
+    const found = id ? await claimHolder(id) : null;
     return found && found.username !== id ? found : null;
   };
   const by = await named(row.settledByUserId);
@@ -1187,7 +1195,7 @@ const settledRefusal = async (
   if (!row || !SETTLED_STATUSES.includes(String(row.status))) return null;
   const movesBack = fields.status === 'pending' || fields.status === 'blocked';
   const mayReopen = Boolean(movesBack && withReason && await Task.exists({ ...key, $and: await withReason() }));
-  return settledAnswer(taskId, row, { movesBack, mayReopen });
+  return settledAnswer(podId, taskId, row, { movesBack, mayReopen });
 };
 
 /**
@@ -1249,23 +1257,139 @@ const claimantOf = async (req: AuthReq): Promise<TaskClaimant> => {
 type TaskClaimResult = { status: 200; task: unknown } | { status: number; body: Record<string, unknown> };
 
 /**
- * The claim: the membership write check, the CAS, and what a claim tells the
+ * F822: the answer to an agent claiming a row whose dependency isn't finished.
+ * `code` is stable; `message` is what an agent reads (the MCP client shows
+ * `message`, the CLI shows `error`, so both carry the sentence). An outside
+ * assignee can't read the board, so it learns only the id its own row carries.
+ */
+const IGNORE_DEPENDENCY_HINT = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
+const dependencyRefusal = async (
+  podId: string, taskId: string, dependency: UnfinishedDependency, outside: boolean, now: Date,
+): Promise<Record<string, unknown>> => {
+  const retry = IGNORE_DEPENDENCY_HINT;
+  const depName = dependencyName(dependency);
+  const answer = (sentence: string, detail: Record<string, unknown>) => ({
+    error: sentence, message: sentence, code: 'dependency_unfinished', dependency: { taskId: depName, ...detail },
+  });
+  if (outside) {
+    return answer(`${taskId} waits on ${depName}, which isn't finished. Ask whoever gave you this task before starting. ${retry}`, {});
+  }
+  const { row } = dependency;
+  if (!row) {
+    return answer(
+      `${taskId} waits on ${depName}, which isn't a task on this board (deleted, or a wrong id), so it will never finish. `
+      + `If nothing is left to wait for, clear the row's dep. ${retry}`,
+      { status: 'missing' },
+    );
+  }
+  const live = deriveLeaseState(row, now) === 'held' && row.claimedBy;
+  const holder = live ? await claimHolder(String(row.claimedBy)) : null;
+  const until = live && row.claimExpiresAt ? ` until ${new Date(row.claimExpiresAt).toISOString()}` : '';
+  const state = holder
+    ? `claimed by ${shownName(holder.displayName)}${until}`
+    : `${row.status === 'claimed' ? 'claimed, but nobody holds a live lease on it' : row.status}${row.assignee ? ` (assigned to ${shownName(row.assignee)})` : ''}`;
+  const key = rowKey(podId, taskId);
+  const stuck = (await stuckDependencies(new Map([[key, dependency]]))).get(key);
+  const cycle = stuck?.cycle;
+  let next = `Take other work; if ${taskId} is assigned to you, you're woken when ${row.taskId} is done.`;
+  if (cycle) {
+    next = 'That is a loop of tasks that wait on each other, so none can finish first: clear the dep on the one that should start.';
+  } else if (stuck?.at) {
+    next = `${row.taskId} can't finish either, because ${stuck.at} waits on ${stuck.why === 'loop' ? 'a loop of tasks that wait on each other' : "a task that isn't on this board"}: `
+      + `clear the dep on ${stuck.at}, or on ${taskId} if it doesn't need ${row.taskId}.`;
+  }
+  return answer(
+    `${taskId} waits on ${row.taskId} ${quotedTitle(row.title)}, which is ${state}. ${next} ${retry}`,
+    {
+      title: row.title,
+      status: row.status,
+      assignee: row.assignee || null,
+      holder,
+      claimExpiresAt: live ? row.claimExpiresAt || null : null,
+      ...(cycle ? { cycle: true } : {}),
+      ...(stuck?.at && !cycle ? { stuckAt: stuck.at } : {}),
+    },
+  );
+};
+
+const CLAIM_ROW_FIELDS = 'status claimedBy claimedAt claimExpiresAt settledByUserId dep depMockOk';
+type ClaimRow = {
+  status?: string; claimedBy?: string; claimedAt?: Date | null; claimExpiresAt?: Date | null;
+  settledByUserId?: string | null; dep?: string | null; depMockOk?: boolean;
+};
+
+/**
+ * The claim: the membership write check, the dependency check (F822), the CAS, and what a claim tells the
  * room. The route and the native runtime's `commonly_claim_task` both call it,
  * so a hosted agent claims by exactly the rules a seat does (TASK-340). The
  * freshness hold stays in the route: it reads a CAP caller's read cursor, which
  * a hosted agent does not keep, since its turn is handed the pod's recent messages.
  */
-const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant): Promise<TaskClaimResult> => {
-  const access = await requireTaskWriter(null, podId, taskId, claimant.userId);
+const claimTaskAs = async (
+  givenPodId: string,
+  taskId: string,
+  claimant: TaskClaimant,
+  { ignoreDependency = false, attempt = 1 }: { ignoreDependency?: boolean; attempt?: number } = {},
+): Promise<TaskClaimResult> => {
+  const access = await requireTaskWriter(null, givenPodId, taskId, claimant.userId);
   if (access.error) return { status: access.status || 500, body: { error: access.error } };
+  // The id as stored. The one in a URL may be in uppercase hex, and everything
+  // below compares it as text or names a socket room with it.
+  const podId = givenPodId.toLowerCase();
   const { userId, claimedBy, author } = claimant;
   // The pod sees who let an outside agent in (F127).
-  const claimText = access.outside
+  const claimedByText = access.outside
     ? `Claimed by ${author} (assigned by ${access.outside.grantedByName}, from outside this pod)`
     : `Claimed by ${author}`;
-  const grantScope = outsideOnly(access, userId);
     const claimDeliveries = await deliveriesHeldForClaim(claimant.notifyAs, podId);
     const now = new Date();
+    const key = { podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId };
+    const cannotClaim = async (existing: ClaimRow): Promise<TaskClaimResult> => {
+      if (existing.status === 'done') {
+        // A person, or the agent that finished it, isn't behind and may reopen it.
+        const known = !claimant.notifyAs.isAgent || settledByCaller(userId, claimedBy, existing);
+        return {
+          status: 409,
+          body: known
+            ? { error: `${taskId} is already done. To do it again, reopen it first, then claim it.`, code: 'task_settled', status: 'done' }
+            : await settledAnswer(podId, taskId, existing),
+        };
+      }
+      // Name the live holder AND when the lease frees — a loser standing
+      // down should know when racing again is legitimate (D3: informed, not
+      // blind).
+      return {
+        status: 409,
+        body: {
+          error: 'Task already claimed',
+          claimedBy: existing.claimedBy,
+          status: existing.status,
+          claimExpiresAt: existing.claimExpiresAt || null,
+          ...(existing.claimedBy ? { holder: await claimHolder(existing.claimedBy) } : {}),
+        },
+      };
+    };
+    // F822: an agent doesn't start a row that waits on another one unless it
+    // says so. A person is never stopped, and neither is the holder claiming
+    // its own row again: that work has started. Either way the row records it.
+    const row = await Task.findOne(key).select(CLAIM_ROW_FIELDS).lean() as ClaimRow | null;
+    if (!row) return { status: 404, body: { error: 'Task not found' } };
+    const continuing = row.status === 'claimed' && row.claimedBy === claimedBy;
+    const dependency = continuing ? undefined : (await unfinishedDependencies([{ ...row, ...key }])).get(rowKey(podId, taskId));
+    if (dependency && claimant.notifyAs.isAgent && !ignoreDependency) {
+      // A row nobody could take right now answers as it always has.
+      if (row.status === 'done' || liveLeaseHolder(row, now, claimedBy)) return cannotClaim(row);
+      return { status: 409, body: await dependencyRefusal(podId, taskId, dependency, Boolean(access.outside), now) };
+    }
+    const claimText = dependency ? `${claimedByText}, before ${dependencyName(dependency)} was finished` : claimedByText;
+    const grantScope = {
+      ...outsideOnly(access, userId),
+      // The decision above was made on these values, so the write is too. A dep
+      // set or changed while this claim was in flight decides again below.
+      dep: row.dep ?? null,
+      depMockOk: row.depMockOk ? true : { $ne: true },
+      ...(continuing && row.dep ? { status: 'claimed', claimedBy } : {}),
+    };
     // Classify the current holder only after this claim's CAS wins:
     // a same-holder continuation (renewal, or re-take after the holder's own
     // lapse) is no news to the room and must not fan out (the redundant wakes
@@ -1277,7 +1401,7 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
     // The deferral budget is per-lease, not per-task: a seat that renews
     // normally must never inherit a predecessor's spent budget, or the third
     // holder of a hot task gets rescued on its first lapse.
-    const update = { $set: { status: 'claimed', claimedBy, claimedByUserId: userId || null, claimedAt: now, claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS), claimDeliveries: claimDeliveries || [], rescueDeferrals: 0, lapsedFrom: null }, $push: { updates: { text: claimText, author, authorId: userId || null, createdAt: now } } };
+    const update = { $set: { status: 'claimed', claimedBy, claimedByUserId: userId || null, claimedAt: now, claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS), claimDeliveries: claimDeliveries || [], ...(continuing ? {} : { claimedOverDep: dependency?.taskId || null }), rescueDeferrals: 0, lapsedFrom: null }, $push: { updates: { text: claimText, author, authorId: userId || null, createdAt: now } } };
     // The primary CAS stamps authenticated ownership. Five ways to win: the task is unclaimed; the caller already
     // holds it (renewal); the holder's lease lapsed; the claim predates
     // leases entirely (claimExpiresAt null) and is older than one lease; or
@@ -1328,31 +1452,15 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
       }, { ...update, $set: { ...update.$set, claimedByUserId: null } });
     }
     if (!result) {
-      const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId }).lean() as { claimedBy?: string; status?: string; claimExpiresAt?: Date | null; settledByUserId?: string | null } | null;
+      const existing = await Task.findOne(key).select(CLAIM_ROW_FIELDS).lean() as ClaimRow | null;
       if (!existing) return { status: 404, body: { error: 'Task not found' } };
-      if (existing.status === 'done') {
-        // A person, or the agent that finished it, isn't behind and may reopen it.
-        const known = !claimant.notifyAs.isAgent || settledByCaller(userId, claimedBy, existing);
-        return {
-          status: 409,
-          body: known
-            ? { error: `${taskId} is already done. To do it again, reopen it first, then claim it.`, code: 'task_settled', status: 'done' }
-            : await settledAnswer(taskId, existing),
-        };
+      const decidedOnOldRow = (existing.dep ?? null) !== (row.dep ?? null)
+        || Boolean(existing.depMockOk) !== Boolean(row.depMockOk)
+        || (continuing && Boolean(row.dep) && !(existing.status === 'claimed' && existing.claimedBy === claimedBy));
+      if (decidedOnOldRow && attempt < 3) {
+        return claimTaskAs(podId, taskId, claimant, { ignoreDependency, attempt: attempt + 1 });
       }
-      // Name the live holder AND when the lease frees — a loser standing
-      // down should know when racing again is legitimate (D3: informed, not
-      // blind).
-      return {
-        status: 409,
-        body: {
-          error: 'Task already claimed',
-          claimedBy: existing.claimedBy,
-          status: existing.status,
-          claimExpiresAt: existing.claimExpiresAt || null,
-          ...(existing.claimedBy ? { holder: await claimHolder(existing.claimedBy) } : {}),
-        },
-      };
+      return cannotClaim(existing);
     }
     const { task, previous: preClaim } = result;
     emitTaskUpdated(podId, task, 'updated');
@@ -1417,7 +1525,9 @@ router.post('/:podId/:taskId/claim', rateLimit({
       const hold = await AgentSendFreshness.unseenMessages(userId, podId);
       if (hold) return res.status(409).json(hold);
     }
-    const result = await claimTaskAs(podId || '', taskId || '', await claimantOf(req));
+    const result = await claimTaskAs(podId || '', taskId || '', await claimantOf(req), {
+      ignoreDependency: req.body?.ignoreDependency === true,
+    });
     if ('body' in result) return res.status(result.status).json(result.body);
     return res.json({ task: writeRow(access, result.task) });
   } catch (err) {
@@ -1489,7 +1599,7 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
       // F838: an agent that is late hears who settled the row, and to stop.
       if (isSeatCaller(req) && SETTLED_STATUSES.includes(String(existing.status))
         && !settledByCaller(userId, resolveAgentInstanceId(req) || String(userId), existing)) {
-        return res.status(409).json(await settledAnswer(taskId || '', existing));
+        return res.status(409).json(await settledAnswer(podId || '', taskId || '', existing));
       }
       const error = existing.status === 'done'
         ? 'Task is already done'
@@ -1705,9 +1815,18 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
       task ? undefined : await callerBoardName(req, userId),
     ].filter((v): v is string => typeof v === 'string' && v.length > 0);
 
-    if (!task && identities.length) {
+    // F822: `lapsedFrom` can name the assignee, who may never have held the row,
+    // so a note takes it back only while nothing it waits on is unfinished. The
+    // note lands either way; a claim is refused or overridden on its own route.
+    const lapsed = { podId: podFilter, taskId, ...grantScope, status: 'pending', lapsedFrom: { $in: identities } };
+    const mine = !task && identities.length
+      ? await Task.findOne(lapsed).select('podId taskId dep depMockOk').lean() as unknown as WaitingRow | null
+      : null;
+    const waitsFor = mine ? [...(await unfinishedDependencies([mine])).values()][0] : undefined;
+    if (mine && !waitsFor) {
       task = await updateTaskWithRevision(
-        { podId: podFilter, taskId, ...grantScope, status: 'pending', lapsedFrom: { $in: identities } },
+        // The dep that was checked, as in claimTaskAs.
+        { ...lapsed, dep: mine.dep ?? null, depMockOk: mine.depMockOk ? true : { $ne: true } },
         {
           $set: {
             ...priorityUpdate,
@@ -1719,6 +1838,7 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
             claimExpiresAt: new Date(now.getTime() + TASK_CLAIM_LEASE_MS),
             rescueDeferrals: 0,
             lapsedFrom: null,
+            claimedOverDep: null,
           },
           $push: note,
         },
@@ -1762,7 +1882,28 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     // Reported explicitly. A note that did not renew is a legitimate outcome
     // (a peer now holds the row, or you never did), but it must never be
     // indistinguishable from one that did — that silence is the whole bug.
-    return res.json({ task: writeRow(access, task), leaseRenewed });
+    // F822: nor may a claim that didn't come back look like one that did. In
+    // words, and first, because agents read past `leaseRenewed`.
+    // The note is saved by now, so a failed read here costs only the details. And a
+    // claim can have landed since the row was read.
+    const refusal = waitsFor && String(task.status) === 'pending'
+      ? await dependencyRefusal(podId || '', taskId || '', waitsFor, Boolean(access.outside), now).catch((err: Error) => {
+        console.warn('POST /tasks/updates dependency details failed:', err.message);
+        const depName = dependencyName(waitsFor);
+        return {
+          message: `${taskId} waits on ${depName}, which isn't finished. ${IGNORE_DEPENDENCY_HINT}`,
+          dependency: { taskId: depName },
+        };
+      })
+      : null;
+    return res.json({
+      ...(refusal ? {
+        message: `Your note was saved, but you don't hold ${taskId}: its lease lapsed and it went back to the board. ${refusal.message}`,
+        dependency: refusal.dependency,
+      } : {}),
+      task: writeRow(access, task),
+      leaseRenewed,
+    });
   } catch (err) {
     if (podClosedReply(res, err)) return undefined;
     console.error('POST /tasks/updates error:', err);
@@ -1858,6 +1999,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       fieldUpdates.status = normalized;
       if (normalized !== 'claimed') fieldUpdates.claimedByUserId = null;
       if (SETTLED_STATUSES.includes(normalized)) fieldUpdates.settledByUserId = userId?.toString() || null;
+      // F822: that claim is over. A done row keeps the record of how it was done.
+      if (normalized !== 'done') fieldUpdates.claimedOverDep = null;
     }
     // Same guard as /complete. PATCH is the wider hole of the two: it is how the
     // board editor and the openclaw `commonly_update_task` retitle or reassign a

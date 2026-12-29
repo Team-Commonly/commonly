@@ -72,11 +72,41 @@ const isLong = (text: string): boolean => (
 
 // Text an outsider may have written reaches this card through the model. A
 // bidi override, zero-width or tag character draws one thing and runs another,
-// so each is shown as its code point. Tab and the line breaks stay real.
-const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]|(?![\t\n\r])\p{Cc}/gu;
+// so each is shown as its code point, and so is every other character Unicode
+// says to draw as nothing (variation selectors, Hangul fillers). U+FE0F stays
+// real, because ordinary emoji carry it. So do tab and the line breaks.
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]|(?!\uFE0F)\p{Default_Ignorable_Code_Point}|(?![\t\n\r])\p{Cc}/gu;
 export const showInvisibles = (text: string): string => text.replace(
   INVISIBLE,
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
+);
+
+// A joiner changes how some text draws: between two letters of a script that
+// joins them (a Persian word), after such a letter (an older Malayalam final),
+// or between two emoji (a family). Anywhere else it draws nothing, and so does
+// U+FE0F away from the emoji or keycap it styles. A neighbour that is itself
+// invisible counts for nothing, because it is dropped too.
+const JOINING_SCRIPTS = ['Arab', 'Syrc', 'Mong', 'Nkoo', 'Deva', 'Beng', 'Guru', 'Gujr', 'Orya', 'Taml', 'Telu', 'Knda', 'Mlym', 'Sinh', 'Mymr', 'Khmr']
+  .map((script) => `\\p{scx=${script}}`).join('');
+const JOINING_LETTER = new RegExp(`(?!\\p{Default_Ignorable_Code_Point})(?=[\\p{L}\\p{M}])[${JOINING_SCRIPTS}]`, 'u');
+const PICTOGRAPH = /\p{Extended_Pictographic}/u;
+const SKIN_TONE = /\p{Emoji_Modifier}/u;
+const isDrawn = (char: string, at: number, text: string): boolean => {
+  // Whole characters, not an end-anchored pattern: V8 14 misses an emoji before `$`.
+  const [last = '', previous = ''] = Array.from(text.slice(Math.max(0, at - 4), at)).reverse();
+  const [next = ''] = Array.from(text.slice(at + 1, at + 3));
+  if (char === '\uFE0F') return PICTOGRAPH.test(last) || (/[0-9#*]/.test(last) && next === '\u20E3');
+  if (char === '\u200C') return JOINING_LETTER.test(last) && JOINING_LETTER.test(next);
+  if (char !== '\u200D') return false;
+  const afterEmoji = PICTOGRAPH.test(last === '\uFE0F' ? previous : last) || SKIN_TONE.test(last);
+  return JOINING_LETTER.test(last) || (afterEmoji && PICTOGRAPH.test(next));
+};
+
+const HIDEABLE = new RegExp(`${INVISIBLE.source}|\\uFE0F`, 'gu');
+/** The same text as it draws, for a box whose content is sent on: nothing in it is hidden. */
+export const withoutInvisibles = (text: string): string => text.replace(
+  HIDEABLE,
+  (char, at: number) => (isDrawn(char, at, text) ? char : ''),
 );
 
 const asText = (value: unknown): string => {

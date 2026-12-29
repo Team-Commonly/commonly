@@ -24,6 +24,7 @@ let seat;
 let pod;
 let requests;
 let upstreamStatus;
+let upstreamReason;
 const model = 'deepseek-v4-flash';
 const privateReason = 'provider-secret-and-prompt-must-not-appear-in-chat';
 
@@ -37,9 +38,9 @@ beforeAll(async () => {
     const body = JSON.parse(raw);
     requests.push(body);
     res.setHeader('Content-Type', 'application/json');
-    if (upstreamStatus >= 500 && body.disable_fallbacks) {
+    if (upstreamStatus >= 400 && body.disable_fallbacks) {
       res.writeHead(upstreamStatus);
-      res.end(JSON.stringify({ error: { message: privateReason } }));
+      res.end(JSON.stringify({ error: { message: upstreamReason } }));
     } else {
       res.end(JSON.stringify({ model: upstreamStatus >= 500 ? 'cloudflare/llama-3.1-8b' : model,
         choices: [{ message: { role: 'assistant', content: 'A model answer.' } }],
@@ -67,6 +68,7 @@ beforeEach(async () => {
   pod = await Pod.create({ name: 'Model failure test', type: 'team', createdBy: owner._id,
     members: [owner._id, seat._id], publicRead: false, joinPolicy: 'invite-only' });
   requests = [];
+  upstreamReason = privateReason;
   forgetStopLines();
   jest.spyOn(AgentMessageService, 'postMessage');
   mockEmit.mockClear();
@@ -89,6 +91,7 @@ test.each(['hosted', 'native'])('a %s 503 persists failure and posts the model w
   expect(saved.status).toBe('failed');
   expect(saved.errorMessage).toContain(model);
   expect(saved.errorMessage).toContain('HTTP 503');
+  expect(saved.errorCode).toBe('server_error');
   expect(saved.errorMessage).not.toContain(privateReason);
   expect(result.errorMessage).not.toContain(privateReason);
   expect(saved.turns).toHaveLength(0);
@@ -115,12 +118,21 @@ test.each(['hosted', 'native'])('a %s 503 persists failure and posts the model w
   }));
 });
 
+test('F853: a spent budget is saved as our limit, and the reply that said so is not kept', async () => {
+  upstreamStatus = 400;
+  upstreamReason = `Budget has been exceeded! ${privateReason}`;
+  const saved = await AgentRun.findById((await run()).runId).lean();
+  expect(saved).toMatchObject({ status: 'failed', errorKind: 'llm_error', errorCode: 'our_limit' });
+  expect(JSON.stringify(saved)).not.toMatch(/Budget|provider-secret/);
+});
+
 test('a healthy default posts its answer and persists a successful turn', async () => {
   upstreamStatus = 200;
   const result = await run();
   expect(result.status).toBe('succeeded');
   const saved = await AgentRun.findById(result.runId).lean();
   expect(saved.turns[0].model).toBe(model);
+  expect(saved).not.toHaveProperty('errorCode');
   expect(AgentMessageService.postMessage).toHaveBeenCalledWith(expect.objectContaining({ content: 'A model answer.' }));
   expect(requests).toHaveLength(1);
 });

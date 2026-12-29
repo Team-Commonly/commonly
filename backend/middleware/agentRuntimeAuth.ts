@@ -115,6 +115,22 @@ const checkOutsiderGrantRuntimeNarrowing = async (
   return false;
 };
 
+// The "Connect your first agent" card closes on an agent's first listen
+// (installIntroOnListen). A push webhook is sent its events and never listens,
+// so its first use of the key is the only sign it is connected.
+const completeConnectTaskForPushedAgent = (
+  installations: Array<{ config?: unknown }>, podIds: unknown[], agentLabel: string,
+): void => {
+  const isPushed = installations.some(({ config }) => {
+    const runtime = (config instanceof Map ? config.get('runtime') : (config as { runtime?: unknown })?.runtime);
+    return Boolean((runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl);
+  });
+  if (!isPushed) return;
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { completeConnectAgentStarterTask } = require('../services/starterTaskService');
+  void completeConnectAgentStarterTask({ podIds, agentLabel });
+};
+
 export default async function agentRuntimeAuth(req: Request, res: Response, next: NextFunction): Promise<void | Response> {
   try {
     const token = extractToken(req);
@@ -233,12 +249,9 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
         }
         // One row per token, not per installation: the seat is the token.
         void recordByoEvent(installations[0]?.installedBy, 'seat-registered', {}, seatRegisteredKey(tokenHash));
-        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-        const { completeConnectAgentStarterTask } = require('../services/starterTaskService');
-        void completeConnectAgentStarterTask({
-          podIds: installationPodIds,
-          agentLabel: agentUser.botMetadata?.displayName || agentName,
-        });
+        completeConnectTaskForPushedAgent(
+          installations, installationPodIds, agentUser.botMetadata?.displayName || agentName,
+        );
       }
       return next();
     }
@@ -349,12 +362,9 @@ export default async function agentRuntimeAuth(req: Request, res: Response, next
     if (isFirstLegacyTokenUse) {
       markByoConnectionAttempt(installation.installedBy, installation);
       void recordByoEvent(installation.installedBy, 'seat-registered', {}, seatRegisteredKey(tokenHash));
-      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-      const { completeConnectAgentStarterTask } = require('../services/starterTaskService');
-      void completeConnectAgentStarterTask({
-        podIds: req.agentAuthorizedPodIds,
-        agentLabel: installation.displayName || installation.agentName,
-      });
+      completeConnectTaskForPushedAgent(
+        [installation], req.agentAuthorizedPodIds, installation.displayName || installation.agentName,
+      );
     }
     return next();
   } catch (error) {

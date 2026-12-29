@@ -865,7 +865,8 @@ export const recordActionApproval = async (row: any, displayName?: string | null
       actorUserId: row?.agentUserId ? String(row.agentUserId) : undefined,
       detail: compact(runRequest ? row?.params?.request : row?.summary, 180),
       podName: pod?.name || 'Pod',
-      ...(row?.actionType === 'tool_call'
+      // The row is one cut line, so a request is approved on its card, which shows all of it.
+      ...(row?.actionType === 'tool_call' || runRequest
         ? { reviewOnCard: true, messageId: row?.messageId ? String(row.messageId) : undefined } : {}),
       emailRecipientId: owner, suppressEmail: options.suppressEmail,
     });

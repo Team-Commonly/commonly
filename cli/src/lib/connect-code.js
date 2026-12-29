@@ -26,7 +26,7 @@ export const connectCodeRefusalLine = (refusal, {
     case 'revoked':
       return `${name}'s key has been replaced, so this line no longer works. Get the new line from ${PAGE}.`;
     case 'rate_limited':
-      return 'Too many tries with this connect code. Wait a few minutes, then paste the line again.';
+      return `Too many tries with this connect code. Get a new line from ${PAGE}. If that one stops here too, wait ten minutes and paste it again.`;
     case 'no_fetch':
       return 'This Node is too old to connect: Commonly needs Node 22 or later. '
         + 'Install Node 22 from nodejs.org, then paste the line again.';

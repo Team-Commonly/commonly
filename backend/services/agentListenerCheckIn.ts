@@ -1,5 +1,6 @@
 import User from '../models/User';
 import { AgentInstallation } from '../models/AgentRegistry';
+import { UNSET_STOP_REPORTS } from './agentStopReports';
 
 /**
  * A listener check-in is the one signal that "mentions will wake this agent":
@@ -37,8 +38,12 @@ export function recordListenerCheckIn(agentUserId: unknown, tokenHash: unknown):
     if (agentUserId) {
       User.updateOne(
         { _id: agentUserId, 'agentRuntimeTokens.tokenHash': tokenHash },
-        { $set: { 'agentRuntimeTokens.$.lastListenedAt': at } },
-      ).catch(retryNextPoll);
+        // It connected, so why an earlier run stopped is done with (F840).
+        { $set: { 'agentRuntimeTokens.$.lastListenedAt': at }, $unset: UNSET_STOP_REPORTS },
+      ).then((result) => (
+        // A legacy key is only on the installation, but its reports are here.
+        result?.matchedCount === 0 ? User.updateOne({ _id: agentUserId }, { $unset: UNSET_STOP_REPORTS }) : undefined
+      )).catch(retryNextPoll);
     }
     AgentInstallation.updateMany(
       { 'runtimeTokens.tokenHash': tokenHash },

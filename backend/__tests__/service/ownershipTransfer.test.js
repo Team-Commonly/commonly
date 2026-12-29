@@ -1825,6 +1825,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('a profile edit by the last owner under an older name of the agent writes nothing after the handover', async () => {
+      // The one agent with an older name is the platform's, which nobody hands over; read as a person's here.
+      const platform = jest.spyOn(require('../../services/agentNames'), 'isPlatformAgent').mockReturnValue(false);
       const ana = await person('ana');
       const ben = await person('ben');
       const seat = await agent(ana, 'commonly-bot');
@@ -1857,6 +1859,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
           .send({ instanceId: 'default', instructions: 'from ana' });
       } finally {
         counts.mockRestore();
+        platform.mockRestore();
       }
       expect(accepted.status).toBe(200);
       expect(res.status).toBe(409);
@@ -3285,7 +3288,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
         const { select } = query;
         query.select = (fields, ...rest) => {
           const selected = select.call(query, fields, ...rest);
-          if (fields !== 'installedBy podId' || !snapshotRead || fired) return selected;
+          if (!String(fields).startsWith('installedBy podId') || !snapshotRead || fired) return selected;
           fired = true;
           const { lean } = selected;
           selected.lean = async (...a) => {
@@ -4673,6 +4676,8 @@ describe('handing an agent or a pod to another person (F659)', () => {
     });
 
     test('an alias and its name are one agent: a second offer under the other name waits', async () => {
+      // The one agent with an older name is the platform's, which nobody hands over; read as a person's here.
+      const platform = jest.spyOn(require('../../services/agentNames'), 'isPlatformAgent').mockReturnValue(false);
       const ana = await person('ana');
       const ben = await person('ben');
       const cy = await person('cy');
@@ -4685,6 +4690,7 @@ describe('handing an agent or a pod to another person (F659)', () => {
       expect(second.status).toBe(409);
       expect(second.body.error).toBe('transfer_pending');
       expect(first.body.transfer.agentName).toBe('commonly-bot');
+      platform.mockRestore();
     });
 
     test('an agent\'s accept carried on after its recipient asked to be deleted ends before the agent moves', async () => {

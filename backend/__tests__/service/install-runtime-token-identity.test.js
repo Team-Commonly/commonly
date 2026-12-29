@@ -947,6 +947,7 @@ describe('installing an in-process runtime on an identity that holds a token', (
       });
 
       it('clears a copy under the legacy alias when the canonical name is revoked', async () => {
+        await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
         const legacyToken = { tokenHash: 'legacy-copy', label: 'test', createdAt: new Date() };
         await inProcessRow('commonly-bot', { status: 'paused' });
         await inProcessRow('commonly-summarizer', { podId: privatePod._id, status: 'paused', runtimeTokens: [legacyToken] });
@@ -995,6 +996,7 @@ describe('installing an in-process runtime on an identity that holds a token', (
       });
 
       it('reaches the rows and the bot user of a legacy agent name', async () => {
+        await User.updateOne({ _id: owner._id }, { $set: { role: 'admin' } });
         const legacyToken = { tokenHash: 'legacy-copy', label: 'test', createdAt: new Date() };
         await inProcessRow('commonly-summarizer', { status: 'paused' });
         await inProcessRow('commonly-bot', { podId: privatePod._id, status: 'paused', runtimeTokens: [legacyToken] });

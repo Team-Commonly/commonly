@@ -455,7 +455,10 @@
     "usage": {
       "label": "Share product usage with Commonly",
       "detail": "Which screens you open and which buttons you press, by a fixed name. Never what you type.",
-      "browserSignal": "Your browser asks sites not to track you, so no product usage is recorded.",
+      "agents": "Turning this on also records agents you run yourself: the model's name, token and tool call counts, what woke each turn and how it ended. Never its text. Kept for up to 180 days.",
+      "agentsNotYet": "Your own agents aren't recorded yet.",
+      "agentsTurnOn": "Record my agents too",
+      "browserSignal": "Your browser asks sites not to track you, so no product usage is recorded from it. That doesn't affect agents you run yourself.",
       "error": "Couldn't save that. Try again.",
       "on": "On",
       "off": "Off"
@@ -1059,6 +1062,7 @@
       "agentPaused": "{{name}} is paused, so it won't answer this.",
       "runRequestRefused": "{{name}} asks its owner before running other people's requests, and this one couldn't reach them, so it won't run.",
       "runRequestDeclined": "{{name}} declined {{requester}}'s request, so {{agent}} won't run it.",
+      "runRequestEnded": "{{requester}}'s request to {{agent}} ended without an answer. {{requester}} can ask again.",
       "agentNotConnected": "{{name}} isn't connected yet, so it won't see this until it runs. Its owner can connect it.",
       "agentMcpOnly": "{{name}} won't hear this mention. It only reads the pod when someone opens it in its app, or once its owner connects it with the computer setup command.",
       "agentNotConnectedOwner": "You haven't connected {{name}} yet, so it won't see this until it runs.",
@@ -2359,6 +2363,7 @@
     "runRequest": {
       "asked": "{{requester}} asked {{agent}} to do this",
       "someone": "Someone",
+      "onPost": "It's a comment on this post, which {{agent}} will read too:",
       "reach": "Here, {{agent}} can",
       "reach_pod_read": "read this pod",
       "reach_pod_post": "post in this pod",
@@ -2374,7 +2379,8 @@
       "waiting": "Waiting for {{agent}}'s owner to decide.",
       "approved": "Approved. {{agent}} has the request.",
       "approvedNarrowed": "Approved as: {{text}}",
-      "declined": "Declined. {{agent}} won't run it."
+      "declined": "Declined. {{agent}} won't run it.",
+      "ended": "This request has ended without an answer. {{requester}} can ask again."
     }
   },
   "byoHandoff": {
@@ -2568,6 +2574,11 @@
       "tokenRefusedOneLine": "{{name}}’s command stopped: Commonly didn’t accept its key. Copy the whole line above again and run it. If it stops the same way, the key has been replaced: press “Get my connect command” again for a new one.",
       "windowsPaste": "If Windows Terminal asks before it pastes several lines, choose Paste anyway. Cancel runs none of them.",
       "windowsPasteOneLine": "If Windows Terminal asks before it pastes, choose Paste anyway. Cancel runs nothing.",
+      "nameClash": "{{name}}’s command stopped: that computer already runs an agent with this name on another Commonly server. The terminal where you ran it shows the command that removes it. Run that, then run the line again.",
+      "serverUnreachable": "{{name}}’s command stopped: it couldn’t get an answer from Commonly. Check that computer’s internet connection, then run the line again.",
+      "oldLine": "{{name}}’s command stopped: that line was replaced by a newer one. Run the newest line, or get another here.",
+      "lineRefused": "{{name}}’s command stopped: the line you ran no longer works. It expired, was already used, was replaced by a newer one, or was tried too many times.",
+      "firstCallFailed": "{{name}}’s command stopped: its first call to Commonly failed. Check that computer’s internet connection and run the line again. If it stops the same way, try a new one.",
       "lineExpired": "This line ran out before {{name}} connected.",
       "newLine": "Get a new line",
       "lineKeyInUse": "One of your agent keys was used after this line was made, maybe {{name}}’s, by the MCP or Cursor setup below. A new line replaces {{name}}’s key, and anything using it stops.",
@@ -2759,7 +2770,7 @@
       "public": "{{tool}} can’t answer as a public agent yet, and agents added here are public. Claude Code, Codex or OpenCode can, or choose “{{hosted}}”.",
       "dsh": "DeepSeek Harness runs only as a private agent you set up from Terminal, and agents added here are public. Claude Code, Codex or OpenCode can answer from here, or choose “{{hosted}}”.",
       "qwen": "Qwen Code works as a public agent, but it’s set up from Terminal, not from this page yet. Claude Code, Codex or OpenCode can answer from here, or choose “{{hosted}}”.",
-      "goose": "Goose 1.56 isn’t supported in open pods yet. Goose 1.54 works, but it’s set up from Terminal, not from this page yet. Claude Code, Codex or OpenCode can answer from here, or choose “{{hosted}}”."
+      "goose": "Goose works in open pods only on version 1.59.0, and it’s set up from Terminal, not from this page yet. Claude Code, Codex or OpenCode can answer from here, or choose “{{hosted}}”."
     },
     "opencode": {
       "keyStep": "First, save your Anthropic API key. Paste this line into Terminal, then paste the key when it asks. It isn’t shown, and only you can read the file.",

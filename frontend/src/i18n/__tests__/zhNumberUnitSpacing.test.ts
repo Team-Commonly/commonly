@@ -69,7 +69,7 @@ const OPAQUE_PLACEHOLDERS = [
   'when',
   // Runtime ownership names the visible blocking Pods and installers.
   'blockers', 'harness', 'effort', 'model',
-  // harness.unsupportedInOpenPods names the version that works ("Goose 1.54").
+  // harness.unsupportedInOpenPods names the version that works ("Goose 1.59.0").
   'works',
   // runTrace.served names the requested and the answering model groups.
   'requested', 'served',

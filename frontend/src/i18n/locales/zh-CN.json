@@ -451,8 +451,11 @@
     },
     "usage": {
       "label": "与 Commonly 分享产品使用情况",
-      "detail": "只记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
-      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录产品使用情况。",
+      "detail": "记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
+      "agents": "打开后，也会记录你自己运行的智能体：每轮的模型名称、token 数、工具调用次数、因何唤醒、结果如何。不记对话内容，最多保留180天。",
+      "agentsNotYet": "目前还没有记录你的智能体。",
+      "agentsTurnOn": "也记录我的智能体",
+      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录浏览器里的产品使用情况。这不影响你自己运行的智能体。",
       "error": "无法保存，请重试。",
       "on": "开",
       "off": "关"
@@ -1051,6 +1054,7 @@
       "agentPaused": "{{name}} 已暂停，不会回复这条消息。",
       "runRequestRefused": "{{name}} 处理别人的请求前要先问所有者，这条请求没能送到所有者那里，所以不会运行。",
       "runRequestDeclined": "{{name}} 拒绝了 {{requester}} 的请求，{{agent}} 不会运行它。",
+      "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -2340,6 +2344,7 @@
     "runRequest": {
       "asked": "{{requester}} 请 {{agent}} 做这件事",
       "someone": "有人",
+      "onPost": "这是对下面这篇帖子的评论，{{agent}} 也会读到这篇帖子：",
       "reach": "在这里，{{agent}} 可以",
       "reach_pod_read": "读取这个 Pod",
       "reach_pod_post": "在这个 Pod 发消息",
@@ -2355,7 +2360,8 @@
       "waiting": "等待 {{agent}} 的所有者决定。",
       "approved": "已批准，{{agent}} 已收到请求。",
       "approvedNarrowed": "已按此批准：{{text}}",
-      "declined": "已拒绝，{{agent}} 不会运行它。"
+      "declined": "已拒绝，{{agent}} 不会运行它。",
+      "ended": "此请求没有得到答复，现已结束。{{requester}} 可以重新提出。"
     }
   },
   "byoHandoff": {
@@ -2623,6 +2629,11 @@
       "tokenRefusedOneLine": "{{name}} 的命令停了：Commonly 没认它的密钥。把上面这一行完整地重新复制一遍再运行。如果还是这样停下，说明密钥已经换过了，再点一次“获取接入命令”拿个新的。",
       "windowsPaste": "如果 Windows 终端在粘贴多行文本前询问，请选择「仍然粘贴」（Paste anyway）。选「取消」则一行都不会运行。",
       "windowsPasteOneLine": "如果 Windows 终端在粘贴前询问，请选择「仍然粘贴」（Paste anyway）。选「取消」则什么都不会运行。",
+      "nameClash": "{{name}} 的命令停了：那台电脑上已经有一个同名智能体，连着另一个 Commonly 服务器。终端里已经给出了移除它的命令：先运行那条，再运行一遍这一行。",
+      "serverUnreachable": "{{name}} 的命令停了：没有收到 Commonly 的响应。检查一下那台电脑的网络，再运行一遍这一行。",
+      "oldLine": "{{name}} 的命令停了：你运行的那一行已经被新的一行替换。运行最新的那一行，或者在这里重新获取。",
+      "lineRefused": "{{name}} 的命令停了：你运行的那一行已经失效。可能是过期了、已经用过、被新的一行替换了，或者尝试次数太多。",
+      "firstCallFailed": "{{name}} 的命令停了：第一次连接 Commonly 没有成功。检查一下那台电脑的网络，再运行一遍这一行。如果还是这样停下，换一行新命令试试。",
       "lineExpired": "{{name}} 还没接入，这一行就已经失效了。",
       "newLine": "获取新命令",
       "lineKeyInUse": "这一行生成后，你名下有智能体的密钥被用过，可能就是 {{name}} 的，比如下方的 MCP 或 Cursor 配置在用。获取新命令会替换 {{name}} 的密钥，正在用它的连接都会断开。",
@@ -2814,7 +2825,7 @@
       "public": "{{tool}} 目前还不能作为公开智能体回复，而这里添加的智能体都是公开的。Claude Code、Codex 或 OpenCode 可以，也可以选择「{{hosted}}」。",
       "dsh": "DeepSeek Harness 只能作为私有智能体运行，需要在终端里设置，而这里添加的智能体都是公开的。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。",
       "qwen": "Qwen Code 可以作为公开智能体运行，但目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。",
-      "goose": "公开 Pod 暂不支持 Goose 1.56，可以改用 Goose 1.54，但目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。"
+      "goose": "公开 Pod 只支持 Goose 1.59.0，而且目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。"
     },
     "opencode": {
       "keyStep": "先保存你的 Anthropic API 密钥。把这一行粘贴到终端，提示时再粘贴密钥。密钥不会显示出来，文件也只有你能读。",

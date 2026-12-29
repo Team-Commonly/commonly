@@ -5,6 +5,7 @@ import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 import { createHash } from 'crypto';
 import { AccountDeletionError, deleteOwnAccount } from '../services/accountDeletionService';
 import { RUN_STOP_REASONS, runStopsFor } from '../services/byoTelemetry';
+import { latestRunStops } from '../services/agentRunReportService';
 import {
   cloudflareIpRateLimitKeyGenerator, presentedCredentialRateLimitKeyGenerator, authenticatedUserRateLimitKeyGenerator,
 } from '../middleware/ipRateLimit';
@@ -34,6 +35,7 @@ const {
 } = require('../controllers/userController');
 
 const { defaultUsageEvents, privacySignal } = require('../services/usageEvents');
+const { agentTurnUsageOn } = require('../services/turnUsageSetting');
 // eslint-disable-next-line global-require
 const emailReturns = require('../services/emailReturnService');
 const router: ReturnType<typeof express.Router> = express.Router();
@@ -307,6 +309,28 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
         console.warn('[agent-connection] run-stopped read failed:', err?.message);
       }
     }
+    // F840: the connect line's own last stop, reported against its code. Same
+    // shape and rules: the caller's own agents, until the agent listens.
+    try {
+      const stops = await latestRunStops(userId);
+      for (const agentUser of stops.size ? agentUsers || [] : []) {
+        const stop = stops.get(String(agentUser._id));
+        if (!stop) continue;
+        const key = `${String(agentUser.botMetadata?.agentName || '').trim().toLowerCase()}:${
+          String(agentUser.botMetadata?.instanceId || 'default').trim().toLowerCase()}`;
+        const identity = installationsByIdentity.get(key);
+        const listened = listenByIdentity.get(key);
+        if (!identity || (listened && listened >= stop.at)) continue;
+        runStopped.push({
+          agentName: (identity as any).agentName,
+          instanceId: (identity as any).instanceId,
+          reason: stop.reason,
+          at: stop.at.toISOString(),
+        });
+      }
+    } catch (err: any) {
+      console.warn('[agent-connection] run-report read failed:', err?.message);
+    }
 
     return res.json({
       // "Issued" is deliberately installation ownership, not pod membership
@@ -377,17 +401,21 @@ const usageSettingLimit = rateLimit({
   handler: (_req: unknown, res: any) => res.status(429).json({ msg: 'rate limit exceeded: too many usage setting requests' }),
 });
 
-const usageEventsState = (req: any, preference: unknown) => ({
-  usageEvents: preference === true || preference === false ? preference : defaultUsageEvents(req),
-  chosen: preference === true || preference === false,
-  browserSignal: privacySignal(req),
-});
+const usageEventsState = (req: any, preferences: { usageEvents?: unknown; agentTurnUsage?: unknown } | undefined) => {
+  const preference = preferences?.usageEvents;
+  return {
+    usageEvents: preference === true || preference === false ? preference : defaultUsageEvents(req),
+    chosen: preference === true || preference === false,
+    agentTurnUsage: agentTurnUsageOn(preferences),
+    browserSignal: privacySignal(req),
+  };
+};
 
 router.get('/me/usage-events', usageSettingLimit, auth, async (req: any, res: any) => {
   try {
     const user = await User.findById(req.userId).select('preferences isBot').lean();
     if (!user || user.isBot) return res.status(404).json({ msg: 'Not found' });
-    return res.json(usageEventsState(req, user.preferences?.usageEvents));
+    return res.json(usageEventsState(req, user.preferences));
   } catch (error) {
     console.warn('[users] usage setting read failed:', (error as Error).message);
     return res.status(500).json({ msg: 'Failed to read the setting' });
@@ -397,14 +425,26 @@ router.get('/me/usage-events', usageSettingLimit, auth, async (req: any, res: an
 router.put('/me/usage-events', usageSettingLimit, profileWriteIngressLimit, auth, profileWriteUserLimit, async (req: any, res: any) => {
   const value = req.body?.usageEvents;
   if (value !== true && value !== false) return res.status(400).json({ msg: 'usageEvents must be true or false' });
+  // Their agents' turns need a yes of their own, sent only by a page that asked
+  // for it: an older page still open says nothing about them. Off turns both off.
+  const agents = req.body?.agentTurnUsage;
+  if (agents !== undefined && agents !== true && agents !== false) {
+    return res.status(400).json({ msg: 'agentTurnUsage must be true or false' });
+  }
+  const agentTurnUsage = value ? agents : false;
   try {
     const updated = await User.findOneAndUpdate(
       { _id: req.userId, isBot: { $ne: true } },
-      { $set: { 'preferences.usageEvents': value } },
+      {
+        $set: {
+          'preferences.usageEvents': value,
+          ...(agentTurnUsage === undefined ? {} : { 'preferences.agentTurnUsage': agentTurnUsage }),
+        },
+      },
       { returnDocument: 'after', projection: { preferences: 1 } },
     ).lean();
     if (!updated) return res.status(404).json({ msg: 'Not found' });
-    return res.json(usageEventsState(req, updated.preferences?.usageEvents));
+    return res.json(usageEventsState(req, updated.preferences));
   } catch (error) {
     console.warn('[users] usage setting write failed:', (error as Error).message);
     return res.status(500).json({ msg: 'Failed to save the setting' });
@@ -419,7 +459,7 @@ router.put('/me/usage-events', usageSettingLimit, profileWriteIngressLimit, auth
 router.post('/me/email-return', usageSettingLimit, auth, async (req: any, res: any) => {
   try {
     const user = await User.findById(req.userId).select('preferences isBot').lean();
-    const state = user && !user.isBot ? usageEventsState(req, user.preferences?.usageEvents) : null;
+    const state = user && !user.isBot ? usageEventsState(req, user.preferences) : null;
     if (state?.usageEvents && !state.browserSignal) {
       await emailReturns.recordEmailReturn(req.userId, req.body?.tag);
     }

@@ -61,6 +61,8 @@ add(runtime, 'read', [
   'GET /memory/shared/:agentName/:instanceId?',
   // F646 read, not outward: no repo owner sees unauthenticated REST calls; refusing breaks the pods it's for.
   'GET /github/public-pr',
+  // Whether its owner agreed to have its turns' costs recorded.
+  'GET /turn-usage',
 ]);
 add(runtime, 'own_state', ['POST /events/:id/ack', 'POST /pods/:podId/skill-load']);
 // A lease renewal or hand-back of its own delivery (F189), the seat's own model
@@ -76,6 +78,8 @@ add(runtime, 'own_state', [
   'POST /listen-blocked',
   // How the calling seat's own last turn ended: harness, version, a code.
   'POST /turn-report',
+  // What that turn cost: counts for its owner, stored only for a member of the pod it names.
+  'POST /turn-usage',
 ]);
 add(runtime, 'pod_write', [
   'POST /pods/:podId/typing', 'POST /pods/:podId/messages', 'POST /pods/:podId/propose-action',

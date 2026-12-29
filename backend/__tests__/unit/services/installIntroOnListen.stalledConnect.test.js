@@ -14,7 +14,12 @@ jest.mock('../../../services/attentionItemService', () => ({
 }));
 
 const { snapshotPointer } = require('../../../services/installIntroCopy');
-const { settleInstallIntroOnFirstListen } = require('../../../services/installIntroOnListen');
+const mockCompleteStarter = jest.fn();
+jest.mock('../../../services/starterTaskService', () => ({
+  completeConnectAgentStarterTask: (...args) => mockCompleteStarter(...args),
+}));
+
+const { settleInstallIntroOnFirstListen, settleIntroOnRequestCheckIn } = require('../../../services/installIntroOnListen');
 
 // A never-connected intro as installs wrote it before F651, which stopped
 // posting one; rows like it stay in pods, and the first listen still settles them.
@@ -68,5 +73,28 @@ describe('first-listen rewrite beside the stalled-connect close (F666)', () => {
     mockResolve.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 20)); closed = true; });
     expect(await settleInstallIntroOnFirstListen({ agentUserId: AGENT_ID, podIds: [POD_ID] })).toBe(1);
     expect(closed).toBe(true);
+  });
+});
+
+// F840: "Connect your first agent" is done when the agent can first hear.
+describe('the connect starter task closes on the first listen', () => {
+  const request = (lastListenedAt) => ({
+    agentTokenHash: 'h1',
+    agentUser: { _id: AGENT_ID, botMetadata: { displayName: 'Runner' }, agentRuntimeTokens: [{ tokenHash: 'h1', lastListenedAt }] },
+    agentInstallation: { agentName: 'runner', instanceId: 'default', installedBy: 'u1' },
+    agentInstallations: [{ podId: POD_ID }],
+  });
+
+  it('closes it once the agent polls, and not again after that', async () => {
+    await settleIntroOnRequestCheckIn(request(undefined));
+    expect(mockCompleteStarter).toHaveBeenCalledWith({ podIds: [POD_ID], agentLabel: 'Runner' });
+    mockCompleteStarter.mockClear();
+    await settleIntroOnRequestCheckIn(request(new Date()));
+    expect(mockCompleteStarter).not.toHaveBeenCalled();
+  });
+
+  it('a starter-task failure never fails the check-in', async () => {
+    mockCompleteStarter.mockImplementationOnce(() => { throw new Error('mongo down'); });
+    await expect(settleIntroOnRequestCheckIn(request(undefined))).resolves.toBeUndefined();
   });
 });

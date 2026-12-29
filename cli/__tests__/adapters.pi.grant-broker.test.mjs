@@ -26,6 +26,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import pi, { TESTED_PI_VERSIONS, resolveMcpServers } from '../src/lib/adapters/pi.js';
+import { failureMessage } from '../src/lib/provider-text.js';
 import {
   GRANT_BROKER_PUBLIC_ONLY_REFUSAL, readServers, removeSpawnCredential,
 } from '../src/lib/adapters/pi-mcp-client.mjs';
@@ -341,7 +342,9 @@ describe('the bridge deletes the credential inside pi, before the session exists
     const { run } = spawnWith([
       (proc) => { proc.stderr.emit('data', Buffer.from('[commonly-pi-bridge] could not delete the credential\n')); },
     ], {}, { code: 1 });
-    await expect(run()).rejects.toThrow(/pi exited 1: .*could not delete the credential/);
+    const error = await run().catch((e) => e);
+    expect(error.message).toBe('pi exited with code 1 before it answered');
+    expect(failureMessage(error)).toMatch(/could not delete the credential/);
   });
 });
 

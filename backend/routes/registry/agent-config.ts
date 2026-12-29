@@ -873,9 +873,11 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           : await ownsIdentityCountingPaused(userId, name.toLowerCase(), normalizedInstanceId);
         // One of several owners can't speak for the agent, but a room on their
         // line is theirs to pay for: their pause or resume reaches those rooms
-        // and no others, or a paused owner keeps paying and a resumed room
+        // and no others (someone who put the platform's own agent in their pod
+        // included), or a paused owner keeps paying and a resumed room
         // never wakes.
-        const coOwner = ownership.failure === 'another_installer' && installationsToUpdate.length > 0;
+        const coOwner = ['another_installer', 'platform_agent'].includes(ownership.failure as string)
+          && installationsToUpdate.length > 0;
         let dmPodIds: unknown[] = [];
         if (ownership.owned) {
           dmPodIds = await setIdentityDmRowsStatus(name.toLowerCase(), normalizedInstanceId, status);
