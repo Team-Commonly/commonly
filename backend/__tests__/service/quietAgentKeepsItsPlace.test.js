@@ -878,6 +878,47 @@ describe('a quiet agent keeps its key and its place', () => {
     }
   });
 
+  test('an agent that reconnects while its key is checked still gets what was sent', async () => {
+    const token = await issueKey(await joinPod());
+    const credential = await AgentCredential.findOne({ tokenHash: hash(token) });
+    const answers = [];
+    jest.spyOn(AgentCredential, 'findOne').mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const replayed = [];
+    jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockImplementation(async (socket) => { replayed.push(socket); });
+    const got = (socket) => socket.emit.mock.calls.filter(([name]) => name === 'event').map(([, sent]) => sent._id);
+    let connect;
+    agentWebSocketService.init({
+      of: () => ({ use: () => {}, on: (event, handler) => { if (event === 'connection') connect = handler; } }),
+    });
+    const [first, second] = [0, 1].map(() => ({
+      agentName: AGENT, instanceId: 'default', agentKey: `${AGENT}:default`, tokenHash: hash(token),
+      subscribedPods: new Set(), join: jest.fn(), leave: jest.fn(), on: jest.fn(), emit: jest.fn(), disconnect: jest.fn(),
+    }));
+    const answered = async (n, socket) => {
+      answers[n](credential);
+      while (!replayed.includes(socket)) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => { setImmediate(resolve); });
+      }
+    };
+
+    try {
+      connect(first);
+      agentWebSocketService.pushEvent({
+        type: 'chat.mention', agentName: AGENT, instanceId: 'default', payload: {}, _id: 'claimed', deliveryId: 'nonce',
+      });
+      connect(second);
+      await answered(0, first);
+      expect([got(first), got(second)]).toEqual([[], []]);
+      await answered(1, second);
+      expect([got(first), got(second)]).toEqual([[], ['claimed']]);
+    } finally {
+      agentWebSocketService.connectedAgents.delete(`${AGENT}:default`);
+      agentWebSocketService.stopPingInterval();
+      agentWebSocketService.agentNamespace = null;
+    }
+  });
+
   test('a key from before the records is not recorded as made by someone else', async () => {
     const quiet = await joinPod();
     await recordKey('cm_agent_older');

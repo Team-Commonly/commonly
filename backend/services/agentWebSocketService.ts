@@ -61,7 +61,7 @@ interface ConnectedAgentData {
   socket: AgentSocket;
   lastPong: number;
   /** Set while the key is read again after the connect: the sends that wait for the answer. */
-  held?: Array<() => void>;
+  held?: Array<(to: AgentSocket) => void>;
 }
 
 interface AgentTokenInfo {
@@ -195,7 +195,8 @@ class AgentWebSocketService {
       this.connectedAgents.set(socket.agentKey, {
         socket,
         lastPong: Date.now(),
-        ...(socket.tokenHash ? { held: [] } : {}),
+        // A reconnect during the check takes over what the old socket was waiting for.
+        ...(socket.tokenHash ? { held: this.connectedAgents.get(socket.agentKey)?.held || [] } : {}),
       });
 
       socket.join(`agent:${socket.agentKey}`);
@@ -418,7 +419,7 @@ class AgentWebSocketService {
     if (connected?.socket === socket) {
       const held = connected.held || [];
       delete connected.held;
-      held.forEach((send) => send());
+      held.forEach((send) => send(socket));
     }
     await this.replayPendingEvents(socket);
   }
@@ -642,11 +643,11 @@ class AgentWebSocketService {
       // A socket whose key is still being read again gets it once the key holds.
       const emit = (sent: typeof wireEvent) => {
         const now = this.connectedAgents.get(agentKey);
-        const send = () => {
-          now?.socket.emit('event', { ...sent, payload: { ...sent.payload, deliveryId } });
+        const send = (to: AgentSocket) => {
+          to.emit('event', { ...sent, payload: { ...sent.payload, deliveryId } });
         };
         if (now?.held) now.held.push(send);
-        else send();
+        else if (now) send(now.socket);
       };
       // ADR-038 §9: a marked event goes out with its peer-work frame, built
       // now and never stored. An unmarked one is sent at once, as before.
