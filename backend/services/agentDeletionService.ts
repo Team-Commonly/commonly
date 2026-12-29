@@ -110,16 +110,17 @@ const installersIn = (bot: Bot, rows: Row[]): string[] => unique(
  * no pod, the installs it kept say who that was. With no owner on record, a
  * built-in or published agent is nobody's, even where only one person has it
  * installed: others had it before or will after, under the same identity. A
- * self-serve agent's registry entry is `ephemeral`; anything else is shared.
+ * self-serve agent's registry entry is `ephemeral`; anything else is shared,
+ * and so is one with no entry left, since a publisher can delete a listing.
  */
 const ownerOf = async ({ name, instance, bot }: Agent, rows: Row[]): Promise<string | null> => {
   if (bot.botMetadata?.ownerUserId) return String(bot.botMetadata.ownerUserId);
   const now = standing(rows).filter((row) => !isDmRow(row));
   const installers = installersIn(bot, now.length ? now : rows);
   if (installers.length !== 1) return null;
-  if (await AgentRegistry.exists({
-    agentName: { $in: AgentIdentityService.identityNames(name) }, ephemeral: { $ne: true },
-  })) return null;
+  const entries = await AgentRegistry.find({ agentName: { $in: AgentIdentityService.identityNames(name) } })
+    .select('ephemeral').lean() as Array<{ ephemeral?: boolean }>;
+  if (!entries.length || entries.some((entry) => entry.ephemeral !== true)) return null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { reservedAgentNameRefusal } = require('./agentNameReservation');
   if (instance === 'default' && await reservedAgentNameRefusal(name)) return null;

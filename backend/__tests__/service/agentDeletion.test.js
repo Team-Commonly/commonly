@@ -122,6 +122,12 @@ describe('an owner deletes their agent (F818)', () => {
     agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, installedBy: installer._id,
     version: '1.0.0', status, config: { runtime: { runtimeType: 'wrapper', adapter: 'claude' }, ...config },
   });
+  /** The unlisted entry an agent somebody connects themselves gets. */
+  const register = (owner) => AgentRegistry.create({
+    agentName: 'scout', displayName: 'Scout', description: 'Ana\'s agent', registry: 'private', ephemeral: true,
+    publisher: { userId: owner._id }, latestVersion: '1.0.0',
+    manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
+  });
   const waiting = (seat, pod, type = 'chat.mention') => AgentEvent.create({
     agentName: seat.name, instanceId: seat.instanceId, podId: pod._id, type, payload: { content: 'hi' },
   });
@@ -210,6 +216,7 @@ describe('an owner deletes their agent (F818)', () => {
 
     test('with no owner on record, the only person who installed it is its owner', async () => {
       const { ana, ben, seat } = await scene({ recorded: false });
+      await register(ana);
       expect((await remove(ben, seat)).status).toBe(403);
       expect((await remove(ana, seat)).status).toBe(200);
       expect(await statusesOf(seat)).toEqual(['uninstalled']);
@@ -243,6 +250,15 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await memoryOf(seat)).toBeTruthy();
       expect(await liveKeys(seat)).toBe(1);
       expect(await isMember(podA, seat)).toBe(true);
+    });
+
+    // A publisher can delete the listing, and what people shared under it stays.
+    test('a published agent whose listing was deleted is still nobody\'s to delete', async () => {
+      const { ana, seat } = await scene({ recorded: false });
+      expect((await look(ana, seat)).status).toBe(403);
+      expect((await remove(ana, seat, { clearMemory: true })).status).toBe(403);
+      expect(await memoryOf(seat)).toBeTruthy();
+      expect(await liveKeys(seat)).toBe(1);
     });
 
     test('an unknown agent is a 404', async () => {
@@ -458,6 +474,7 @@ describe('an owner deletes their agent (F818)', () => {
       const {
         ana, seat, podA, podB,
       } = await scene({ recorded: false });
+      await register(ana);
       jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementationOnce(async () => { throw new Error('mongo went away'); });
       expect((await remove(ana, seat)).status).toBe(500);
       expect((await remove(ana, seat)).status).toBe(200);
@@ -564,11 +581,6 @@ describe('an owner deletes their agent (F818)', () => {
   });
 
   describe('bringing it back under the same name', () => {
-    const register = (owner) => AgentRegistry.create({
-      agentName: 'scout', displayName: 'Scout', description: 'Ana\'s agent', registry: 'private', ephemeral: true,
-      publisher: { userId: owner._id }, latestVersion: '1.0.0',
-      manifest: { name: 'scout', version: '1.0.0', runtime: { type: 'standalone', connection: 'rest' } },
-    });
     const reinstall = (owner, pod) => request(app).post('/api/registry/install').set(as(owner)).send({
       agentName: 'scout', podId: String(pod._id), scopes: ['context:read'],
       config: { runtime: { runtimeType: 'webhook' } },

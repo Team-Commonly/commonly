@@ -75,6 +75,7 @@ jest.mock('../../../models/AgentTemplate', () => ({ find: jest.fn() }));
 jest.mock('../../../models/Activity', () => ({ create: jest.fn() }));
 jest.mock('../../../services/agentNameReservation', () => ({ reservedAgentNameRefusal: jest.fn().mockResolvedValue(null) }));
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   buildAgentUsername: jest.fn((agentName, instanceId = 'default') => (
     instanceId === 'default' ? agentName : `${agentName}-${instanceId}`
   )),

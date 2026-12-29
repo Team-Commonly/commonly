@@ -31,9 +31,11 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
 - The person on its record (`botMetadata.ownerUserId`).
 - With nobody on record, the one person who installed it in a pod. Someone who
   only mentioned it into a pod isn't an installer. A built-in or published
-  agent with nobody on record can't be deleted this way at all: everyone who
-  installs it shares its identity and its memory, so removing it from your pods
-  is yours to do and ending it for everyone isn't.
+  agent with nobody on record can't be deleted this way at all, nor can one
+  whose listing its publisher has deleted. People who install a published agent
+  share its identity and its memory, so removing it from your pods is yours to
+  do and ending it for everyone isn't. A person's own signup guide or hired
+  persona isn't shared, but its record names no owner yet, so it is refused too.
 - Not an instance admin who doesn't own it, and not an agent's own token.
 - If somebody else also installed it in a pod, the delete is refused
   (`another_installer`) until they remove it.
@@ -82,6 +84,9 @@ again finishes the rest.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.
+- With nobody on record, an installer who turns up while a delete is running
+  leaves no one person to name as the owner. The delete stops, and trying again
+  answers 403 rather than `another_installer`.
 - A hosted agent on the older external worker loses its key, so it can't act,
   but the worker isn't told to stop and keeps its transcript. No live install
   runs there ([agent health](../design/agent-health.md)).
