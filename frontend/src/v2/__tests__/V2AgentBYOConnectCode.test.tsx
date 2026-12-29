@@ -108,10 +108,10 @@ describe('BYO one-line connect', () => {
   });
 
   // F840: the line says why it stopped, against its own code.
-  const withStop = async (reason) => {
+  const withStop = async (reason, line = { token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }) => {
     jest.useFakeTimers();
     try {
-      await issueWithCode({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString() });
+      await issueWithCode(line);
       const agentName = listenBox().textContent.match(/agent run (\S+)/)[1];
       connection = {
         issued: true, connected: false,
@@ -126,6 +126,7 @@ describe('BYO one-line connect', () => {
     ['node-too-old', /Node/],
     ['name-clash', /already runs an agent with this name/],
     ['server-unreachable', /couldn.t get an answer from Commonly/],
+    ['old-line', /that was an older line\. Copy the one above/],
   ])('a line that stopped with %s says so where the page waits', async (reason, copy) => {
     await withStop(reason);
     expect(screen.getByTestId('byo-listen-harness-missing')).toHaveTextContent(copy);
@@ -139,10 +140,17 @@ describe('BYO one-line connect', () => {
     await withStop(reason);
     expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(copy);
     expect(screen.getByTestId('byo-line-new')).toBeEnabled();
-    expect(screen.queryByTestId('byo-listen-harness-missing')).not.toBeInTheDocument();
+    expect(screen.getByTestId('byo-line-expired')).toHaveClass('v2-byo__stopped');
+    expect(screen.queryByTestId('byo-listen-waiting')).not.toBeInTheDocument();
   });
 
   const expired = () => ({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() - 1000).toISOString() });
+
+  test('once the line has run out, a failed first call no longer says to run it again', async () => {
+    await withStop('first-call-failed', expired());
+    expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(/ran out before/i);
+    expect(screen.getByTestId('byo-line-expired')).not.toHaveTextContent(/run the line again/i);
+  });
 
   test('asking for a new line after the agent connected shows it connected, and its key is not replaced', async () => {
     await issueWithCode(expired());

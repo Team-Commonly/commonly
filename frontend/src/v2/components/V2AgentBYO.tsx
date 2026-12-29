@@ -187,7 +187,7 @@ const AGENT_KIND = 'agent' as const;
 // refused key. Codes only: an unknown one shows nothing.
 type RunStopReason = 'harness-missing' | 'harness-signed-out' | 'node-too-old'
   | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused' | 'harness-too-old'
-  | 'name-clash' | 'server-unreachable' | 'code-refused' | 'first-call-failed';
+  | 'name-clash' | 'server-unreachable' | 'code-refused' | 'first-call-failed' | 'old-line';
 const LISTEN_BLOCKED_SHOWN: ReadonlySet<string> = new Set([
   'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
@@ -201,9 +201,10 @@ const HARNESS_UPDATE_COMMAND: Readonly<Record<string, string>> = {
 const runStopShown = (row: { reason?: unknown; harness?: unknown }) => (
   row.reason !== 'harness-too-old' || (typeof row.harness === 'string' && Boolean(HARNESS_UPDATE_COMMAND[row.harness]))
 );
-// F840: the pasted line itself reports the last five, against its connect code.
+// F840: the pasted line itself reports these, against its connect code; the
+// server says 'old-line' for one refused after a newer line was made.
 const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set([
-  'token-refused', 'node-too-old', 'name-clash', 'server-unreachable', 'code-refused', 'first-call-failed',
+  'token-refused', 'node-too-old', 'name-clash', 'server-unreachable', 'code-refused', 'first-call-failed', 'old-line',
 ]);
 // The stops a new line fixes: their note carries the button that makes one.
 const NEW_LINE_COPY: Partial<Record<RunStopReason, string>> = {
@@ -221,6 +222,7 @@ const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
 const LINE_STOP_COPY: Partial<Record<RunStopReason, string>> = {
   'name-clash': 'agentByo.listen.nameClash',
   'server-unreachable': 'agentByo.listen.serverUnreachable',
+  'old-line': 'agentByo.listen.oldLine',
 };
 const HOSTED_STATUS_POLL_MS = 4000;
 const HOSTED_STATUS_MAX_TICKS = 15;
@@ -2374,7 +2376,9 @@ const V2AgentBYO: React.FC = () => {
   // code in the shape the line takes); otherwise of the four lines, as before.
   const oneLine = Boolean(listenSnippet) && !listenSnippet.includes('\n');
   // F840: this line's stop is one a new line fixes, so it shows beside that button.
+  // Once the line has run out, running it again can't help, so that note wins.
   const newLineCopy = oneLine && harnessMissingReport && harnessMissingReport.key === issued
+    && !(connectCodeExpired && harnessMissingReport.reason === 'first-call-failed')
     ? NEW_LINE_COPY[harnessMissingReport.reason] : undefined;
   const stoppedReport = harnessMissingReport?.key === issued && !NEW_LINE_COPY[harnessMissingReport.reason]
     ? harnessMissingReport : null;
@@ -3574,7 +3578,8 @@ const V2AgentBYO: React.FC = () => {
                 A new line replaces the key, so getNewLine checks first whether
                 the agent connected or a key is in use. */}
             {listenerAvailable && oneLine && (connectCodeExpired || newLineCopy) && listenState !== 'listening' && (
-              <p className="v2-byo__listen-note v2-byo__listen-note--stopped" role="status" data-testid="byo-line-expired">
+              <p className={newLineCopy ? 'v2-byo__stopped' : 'v2-byo__listen-note'} role="status" data-testid="byo-line-expired">
+                <span>
                 {lineCheck === 'inUse'
                   ? t('agentByo.listen.lineKeyInUse', { name: issued.agentName })
                   : t(newLineCopy || 'agentByo.listen.lineExpired', { name: issued.agentName })}{' '}
@@ -3588,6 +3593,7 @@ const V2AgentBYO: React.FC = () => {
                   {t(lineCheck === 'inUse' ? 'agentByo.listen.replaceKey' : 'agentByo.listen.newLine')}
                 </button>
                 {lineCheck === 'failed' && <> {t('agentByo.listen.lineCheckFailed', { name: issued.agentName })}</>}
+                </span>
               </p>
             )}
             {/* F773: on Windows the command leads and the rest folds here (the
@@ -3711,7 +3717,8 @@ const V2AgentBYO: React.FC = () => {
                 {setupOs === 'mac' && <>{' '}{t('agentByo.listen.planNoteKey')}</>}
               </p>
             )}
-            {!listenerAvailable ? null : listenState === 'listening' ? (
+            {/* A stopped line isn't being waited on: its note above has the next step. */}
+            {!listenerAvailable || (newLineCopy && listenState !== 'listening') ? null : listenState === 'listening' ? (
               <p className="v2-byo__live" data-testid="byo-listen-ok">
                 {t('agentByo.listen.verified', { name: issued.agentName })}
               </p>

@@ -179,6 +179,33 @@ describe('the run report', () => {
     expect((await read(stranger)).runStopped).toBeUndefined();
   });
 
+  // The page's "Get a new line" mints a second code for the same agent.
+  it('a stop on the old line goes once a new line is made, and the old line run again says it is the old one', async () => {
+    const owner = await person();
+    const { agent, code } = await agentOf(owner);
+    await report({ code, stage: 'stopped', reason: 'code-refused' });
+    await waitForRows(1);
+    expect((await read(owner)).runStopped).toHaveLength(1);
+    await new Promise((done) => { setTimeout(done, 5); });
+    const next = newCode();
+    await rememberRunCode({ code: next, agentUserId: agent._id, ownerUserId: owner._id });
+    expect((await read(owner)).runStopped).toBeUndefined();
+
+    await new Promise((done) => { setTimeout(done, 5); });
+    await report({ code, stage: 'stopped', reason: 'code-refused' });
+    await waitForRows(2);
+    expect((await read(owner)).runStopped).toMatchObject([{ reason: 'old-line' }]);
+    await new Promise((done) => { setTimeout(done, 5); });
+    await report({ code, stage: 'stopped', reason: 'node-too-old' });
+    await waitForRows(3);
+    expect((await read(owner)).runStopped).toMatchObject([{ reason: 'node-too-old' }]);
+
+    await new Promise((done) => { setTimeout(done, 5); });
+    await report({ code: next, stage: 'stopped', reason: 'code-refused' });
+    await waitForRows(4);
+    expect((await read(owner)).runStopped).toMatchObject([{ reason: 'code-refused' }]);
+  });
+
   it('allows one address 30 a minute', async () => {
     const statuses = [];
     for (let i = 0; i < 31; i += 1) {

@@ -224,6 +224,18 @@ describe('the one pasted line with a connect code (F525)', () => {
     expect(reported(stub)).toEqual([['started'], ['stopped', 'first-call-failed']]);
   }, 90_000);
 
+  posixTest('a refused key on the first call is reported once, as the line\'s own stop', async () => {
+    stub = await stubInstance({ redeem: { status: 200, body: { token: KEY } }, installations: 401 });
+    const result = await run(
+      ['agent', 'run', 'newbie', '--adapter', 'claude', '--api-url', stub.url, '--connect', CODE],
+      { cwd: join(root, 'work'), env: envFor(), seen: stub.seen },
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Commonly didn't accept this agent's key. Get a new line");
+    expect(reported(stub)).toEqual([['started'], ['stopped', 'first-call-failed']]);
+    expect(stub.seen.map((r) => r.path)).not.toContain('/api/stats/run-stopped');
+  }, 90_000);
+
   posixTest('a server that answers the trade with an error is reported as unreachable', async () => {
     stub = await stubInstance({ redeem: { status: 502, body: {} } });
     const result = await run(

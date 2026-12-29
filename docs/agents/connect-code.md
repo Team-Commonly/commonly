@@ -50,7 +50,7 @@ A run that stops before first contact used to leave nothing: an old Node, a refu
 - **It never holds the run up.** `started` isn't waited on. `stopped` goes out after the person has been told, and holds the exit for 2.5 seconds at most. A failed report prints nothing. `DO_NOT_TRACK` (any value but `0` or `false`) or `COMMONLY_TELEMETRY=0` turns it off. The CLI half is `cli/src/lib/run-report.js`.
 - **The answer is always 204**, sent before the code is looked up, so it doesn't say whether a code exists, whose it is or which agent it's for. More than 30 reports a minute from one address get a 429.
 - **Reports outlive the code.** `agent_connect_codes` drops a code when it expires, so the mint also writes `agent_run_codes`: the code's sha256, the agent's id and the minting person's id. It holds no key. Reports go in `agent_run_reports` (`0050_agent_run_reports.sql`), the newest 20 per code. Both are swept daily after 90 days and go with the person's account.
-- **The page shows it.** `GET /api/users/me/agent-connection` adds an agent's last report to `runStopped` when it is a stop, for the person who minted the code only, until the agent listens or a later run starts.
+- **The page shows it.** `GET /api/users/me/agent-connection` adds an agent's last report to `runStopped` when it is a stop, for the person who minted the code only, for 24 hours, until the agent listens or a later run starts. A stop from before the agent's newest line isn't shown. An older line refused after that shows as `old-line`, which points back at the newer one.
 
 What it can't say:
 - An instance that can't be reached at all can't be told so. `server-unreachable` arrives when the instance answers with an error, or was back by the time of the report.

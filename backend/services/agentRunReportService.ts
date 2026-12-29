@@ -58,18 +58,29 @@ export async function recordRunReport(code: string, report: store.RunReport): Pr
   await store.appendReport(hash(code), report, oldestKept(), KEEP_REPORTS);
 }
 
+// The stops that are about the line itself, not the computer it ran on.
+const LINE_REASONS: ReadonlySet<string> = new Set(['code-refused', 'first-call-failed']);
+
 /**
  * Each agent's latest report, where it is a stop: a run started since then
- * replaces it. Only reports on codes this person minted.
+ * replaces it. Only reports on codes this person minted. A stop from before
+ * the agent's newest line is over: the page shows the new line. An older line
+ * run after that (pasted from history) says so as `old-line`, since the newer
+ * one still works.
  */
 export async function latestRunStops(ownerUserId: unknown): Promise<Map<string, { reason: string; at: Date }>> {
   const rows = await store.reportsForOwner(String(ownerUserId), new Date(Date.now() - PAGE_WINDOW_MS), PAGE_LIMIT);
   const seen = new Set<string>();
   const stops = new Map<string, { reason: string; at: Date }>();
-  for (const row of rows) {
-    if (seen.has(row.agentUserId)) continue;
-    seen.add(row.agentUserId);
-    if (row.stage === 'stopped' && row.reason) stops.set(row.agentUserId, { reason: row.reason, at: row.at });
+  const latest = rows.filter((row) => !seen.has(row.agentUserId) && Boolean(seen.add(row.agentUserId)))
+    .filter((row) => row.stage === 'stopped' && row.reason);
+  const newest = await store.newestCodes(String(ownerUserId), latest.map((row) => row.agentUserId));
+  for (const row of latest) {
+    const line = newest.get(row.agentUserId);
+    const isNewest = line?.codeHash === row.codeHash;
+    if (!line || (!isNewest && row.at < line.createdAt)) continue;
+    const reason = !isNewest && LINE_REASONS.has(row.reason as string) ? 'old-line' : row.reason as string;
+    stops.set(row.agentUserId, { reason, at: row.at });
   }
   return stops;
 }

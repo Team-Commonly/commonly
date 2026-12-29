@@ -26,8 +26,10 @@ export async function rememberCode(
   const pool = loadPool();
   if (!pool) return;
   await pool.query(
-    'INSERT INTO agent_run_codes (code_hash, agent_user_id, owner_user_id) VALUES ($1, $2, $3) ON CONFLICT (code_hash) DO NOTHING',
-    [codeHash, agentUserId, ownerUserId],
+    // Our clock, not the database's: a report's `at` is compared with it.
+    `INSERT INTO agent_run_codes (code_hash, agent_user_id, owner_user_id, created_at)
+     VALUES ($1, $2, $3, $4) ON CONFLICT (code_hash) DO NOTHING`,
+    [codeHash, agentUserId, ownerUserId, new Date()],
   );
 }
 
@@ -68,20 +70,41 @@ export async function appendReport(codeHash: string, report: RunReport, since: D
 /** The person's own reports made after `since`, newest first. */
 export async function reportsForOwner(
   ownerUserId: string, since: Date, limit: number,
-): Promise<Array<RunReport & { agentUserId: string }>> {
+): Promise<Array<RunReport & { agentUserId: string; codeHash: string }>> {
   const pool = loadPool();
   if (!pool) return [];
   const { rows } = await pool.query(
-    `SELECT agent_user_id, stage, reason, at FROM agent_run_reports
+    `SELECT code_hash, agent_user_id, stage, reason, at FROM agent_run_reports
      WHERE owner_user_id = $1 AND at > $2 ORDER BY at DESC, id DESC LIMIT $3`,
     [ownerUserId, since, limit],
   );
   return rows.map((row) => ({
+    codeHash: row.code_hash,
     agentUserId: row.agent_user_id,
     stage: row.stage,
     ...(row.reason ? { reason: row.reason } : {}),
     at: new Date(row.at),
   }));
+}
+
+/** Each of these agents' newest code and when it was made. */
+export async function newestCodes(
+  ownerUserId: string, agentUserIds: string[],
+): Promise<Map<string, { codeHash: string; createdAt: Date }>> {
+  const pool = loadPool();
+  const newest = new Map<string, { codeHash: string; createdAt: Date }>();
+  if (!pool || !agentUserIds.length) return newest;
+  const { rows } = await pool.query(
+    `SELECT code_hash, agent_user_id, created_at FROM agent_run_codes
+     WHERE owner_user_id = $1 AND agent_user_id = ANY($2) ORDER BY created_at DESC`,
+    [ownerUserId, agentUserIds],
+  );
+  for (const row of rows) {
+    if (!newest.has(row.agent_user_id)) {
+      newest.set(row.agent_user_id, { codeHash: row.code_hash, createdAt: new Date(row.created_at) });
+    }
+  }
+  return newest;
 }
 
 export async function sweepBefore(cutoff: Date): Promise<void> {

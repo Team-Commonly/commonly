@@ -20,6 +20,13 @@ jest.mock('../../services/onboardingMarks', () => ({
   markByoConnectionAttempt: (...args) => mockMarkByoConnectionAttempt(...args),
 }));
 
+const mockCompleteOnFirstListen = jest.fn();
+jest.mock('../../services/installIntroOnListen', () => ({
+  ...jest.requireActual('../../services/installIntroOnListen'),
+  completeConnectTaskOnFirstListen: (...args) => mockCompleteOnFirstListen(...args),
+  settleInstallIntroOnFirstListen: jest.fn().mockResolvedValue(undefined),
+}));
+
 // ADR-026 Phase 0: WS validation consults the credential ledger first.
 // Default null = legacy token with no row (the fallback the older cases
 // exercise); the revoked-credential case overrides per test.
@@ -228,6 +235,33 @@ describe('agentWebSocketService', () => {
         'human-1',
         expect.objectContaining({ installedBy: 'human-1', podId: 'pod-123' }),
       );
+    });
+
+    // F840: the card closes when the agent first listens, on either token store.
+    it('a first listen closes the "Connect your first agent" card, a later one does not', async () => {
+      const userRow = (token) => ({
+        _id: 'user-1', isBot: true, username: 'my-byo-agent',
+        botMetadata: { agentName: 'my-byo-agent', instanceId: 'default', displayName: 'My agent' },
+        agentRuntimeTokens: [{ tokenHash: hash('cm_agent_first'), ...token }],
+      });
+      User.updateOne.mockResolvedValue({});
+      AgentInstallation.find.mockReturnValue({
+        select: () => ({ lean: async () => [{ podId: 'pod-123', installedBy: 'human-1' }] }),
+      });
+      User.findOne.mockResolvedValue(userRow({ lastUsedAt: new Date() }));
+      await agentWebSocketService.validateAgentToken('cm_agent_first');
+      expect(mockCompleteOnFirstListen.mock.calls).toEqual([[['pod-123'], 'My agent']]);
+      User.findOne.mockResolvedValue(userRow({ lastListenedAt: new Date() }));
+      await agentWebSocketService.validateAgentToken('cm_agent_first');
+      expect(mockCompleteOnFirstListen).toHaveBeenCalledTimes(1);
+
+      User.findOne.mockResolvedValue(null);
+      AgentInstallation.updateOne.mockResolvedValue({});
+      AgentInstallation.findOne.mockResolvedValue({
+        _id: 'inst-9', agentName: 'older', podId: 'pod-9', runtimeTokens: [{ tokenHash: hash('cm_agent_legacy') }],
+      });
+      await agentWebSocketService.validateAgentToken('cm_agent_legacy');
+      expect(mockCompleteOnFirstListen).toHaveBeenLastCalledWith(['pod-9'], 'older');
     });
 
     it('rejects a User-row token after the last installation is gone', async () => {

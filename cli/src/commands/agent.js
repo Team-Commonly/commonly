@@ -6975,7 +6975,7 @@ Docs:
           // F571: a refused key can't sign the listen-blocked report, so this
           // one goes keyless, by name and code only. An unreachable instance
           // hears nothing either way, so nothing is sent for it.
-          if (err.code === TOKEN_REFUSED_CODE) {
+          if (err.code === TOKEN_REFUSED_CODE && !firstCallFailed) {
             await reportRunStopped({ agentName: agentArg, reason: 'token-refused' });
           }
           process.exit(1);
