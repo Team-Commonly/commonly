@@ -42,6 +42,7 @@ const SYSTEM_NOTICE_KEYS: Record<string, string> = {
   'mention-unanswered': 'mentionUnanswered',
   'run-request-refused': 'runRequestRefused',
   'run-request-declined': 'runRequestDeclined',
+  'run-request-ended': 'runRequestEnded',
 };
 
 export const MessageMarkdownImage = ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {

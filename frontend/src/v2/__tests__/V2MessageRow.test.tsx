@@ -402,6 +402,29 @@ describe('V2MessageRow', () => {
     expect(line?.querySelector('button')).toBeNull();
   });
 
+  test('renders run-request-ended as a quiet line, in both languages', async () => {
+    render(
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: '49', pod_id: 'pod-1', user_id: 'agent-1',
+          content: 'stored server text', message_type: 'system',
+          created_at: '2026-12-28T10:00:00.000Z',
+          payload: {
+            kind: 'system-action', action: 'run-request-ended',
+            actorName: 'Nova', requesterName: 'Ben', agentLabel: 'Nova',
+          },
+          user: { username: 'nova', isBot: true },
+        }} />
+      </MemoryRouter>,
+    );
+    const line = screen.getByText("Ben's request to Nova ended without an answer. Ben can ask again.")
+      .closest('.v2-system-action-line');
+    expect(line).toHaveClass('v2-system-action-line--notice');
+    expect(screen.queryByText('stored server text')).not.toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    expect(screen.getByText('Ben 向 Nova 提出的请求一直没有答复，现已结束。Ben 可以重新提出。')).toBeInTheDocument();
+  });
+
   // F339: new people @mentioned their own never-connected agent, read "Its owner
   // can connect it", and left without connecting.
   const notConnected = (agentKey?: string) => ({
