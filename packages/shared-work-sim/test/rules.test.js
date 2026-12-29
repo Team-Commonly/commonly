@@ -944,9 +944,9 @@ test('H2: held news that a turn had read comes again only if that turn failed', 
  * A scheduled turn reads held news. While it runs, `acts` happens, and the news comes in a
  * second event. That one ends well, and then the first turn fails.
  */
-const sentAtOnce = (news, acts, first = () => {}) => rules(write((w) => {
+const sentAtOnce = (news, acts, first, scheduled = true) => rules(write((w) => {
   first(w);
-  w.add([3, 3], 'schedule', 'server', { to: 'a1' }, OK);
+  if (scheduled) w.add([3, 3], 'schedule', 'server', { to: 'a1' }, OK);
   w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', news)] });
   acts?.(w);
   w.add([4, 4], 'poll', 'a1', {}, { ok: true, events: [event('e2', 'd2', news)] });
@@ -977,6 +977,8 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
   for (const [rule, [news, first]] of [['H2', message], ['H2', task], ['D3', done]]) {
     for (const acts of [writes, makes]) assert.equal(sentAtOnce(news, acts, first).includes(rule), false, `${rule} ${acts.name}`);
     assert.ok(sentAtOnce(news, null, first).includes(rule), `${rule}, and nobody acted`);
+    // Only a scheduled turn may read news that is still held.
+    assert.ok(sentAtOnce(news, writes, first, false).includes(rule), `${rule}, and no scheduled turn`);
   }
 });
 

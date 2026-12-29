@@ -187,6 +187,17 @@ test('a new trouble has new waits, also when the last scheduled run was in an ol
   }
 });
 
+test('a new trouble has new waits, also for an agent whose old one ended with an outage', async () => {
+  // a0 made the hourly try for all of them. When a run of another agent has ended the
+  // outage, a0 keeps failing for a reason of its own.
+  const plan = scene(3, [], { turns: 160, trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', from: 2, to: 42 }, { agents: ['a0'], cause: 'odd', from: 42, to: 140 }] });
+  for (const one of plan.agents) one.everyMs = 4 * TURN;
+  for (const [turn, to] of [[42, 'a1'], [42, 'a0'], [42, 'a0'], [43, 'a0'], [43, 'a0']]) plan.steps[turn].writes.push({ from: 'person', to, kind: 'message' });
+  for (const options of [{}, { afterwards: 'none' }, { afterwards: 'before' }, { afterwards: 'waits' }]) {
+    assert.deepEqual((await judge(plan, options)).broken, [], JSON.stringify(options));
+  }
+});
+
 test('two outages close together are told one after the other, however late', async () => {
   const slips = ['a0', 'a1', 'a2'].map((agent) => [4, agent]);
   const plan = scene(4, slips, { trouble: [{ agents: ['a0', 'a1', 'a2', 'a3'], cause: 'timeout', service: 'm1', from: 6, to: 20 }] });
