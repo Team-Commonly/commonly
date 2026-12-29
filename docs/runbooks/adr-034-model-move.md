@@ -225,8 +225,9 @@ The sixteenth is `GithubGigDelivery` (table `github_gig_deliveries`, migration `
 pod, and **the first tombstone store** (below). Its claim uses the helper's `create`: a duplicate key on
 `deliveryId`, or on `bodyHash` (the sha256 of the signed raw body, so a replay under a new delivery id meets
 the same receipt), means the delivery was already claimed, and the route answers 204 without processing it.
-In `dual` and `pg-read` Mongo's unique indexes still decide, before any copy. When processing fails, the
-route releases the receipt so a redelivery can claim again; that release is the helper's
+In `dual` and `pg-read` Mongo's unique indexes still decide, before any copy. While an event isn't done, its
+receipt also holds `work`, which stays in Mongo in every mode. When processing keeps failing for about a day,
+the sweep releases the receipt so a redelivery can claim again; that release is the helper's
 `removeWhere({ deliveryId })`. The store passes `deletes: 'tombstone'` and
 `releaseKeys: { deliveryId: 'sentinel', bodyHash: 'unset' }` (`bodyHash`'s Mongo index is partial on
 `$type: 'string'`, so the field is removed rather than rewritten). The release marks the document (freeing
@@ -248,7 +249,7 @@ hashing copies with a NULL hash). Mongo has no TTL index (manual redelivery has 
 has Postgres. **Its backfill reset keeps tombstones:** `DELETE FROM github_gig_deliveries WHERE NOT
 pg_deleted`, never `TRUNCATE`. **Before its step 1, step 0 also counts, and each must be 0:**
 - documents carrying any field the schema does not declare (an aggregate over `$objectToArray` of each
-  document, keys outside `deliveryId`, `bodyHash`, `createdAt`, `_id` and `__v`). No code ever wrote one,
+  document, keys outside `deliveryId`, `bodyHash`, `work`, `createdAt`, `_id` and `__v`). No code ever wrote one,
   so a hit is a hand write to explain, and it would not be copied;
 - documents whose `bodyHash` is set and is not a string (`{ bodyHash: { $exists: true, $not: { $type:
   'string' } } }`). Mongo's partial index skips such a value, Postgres's would index its text, so the two
@@ -263,10 +264,11 @@ Also check both unique indexes exist (`getIndexes()` shows `deliveryId_1` with `
 Its watch must see, on staging by hand (a signed `pull_request` delivery to a bound test repository,
 redelivered from the App's settings) if no real delivery makes them in the hour: an insert (204, processed,
 one document and one live row); a dedupe 204 for a redelivery of the same `X-GitHub-Delivery` and for the
-same body under a new delivery id (not processed, no new document or row); and a failure delete followed by
-a redelivery that inserts (a 503 whose row becomes a tombstone with `pg_deleted`, then a 204 that is
+same body under a new delivery id (not processed, no new document or row); and a release followed by
+a redelivery that inserts (an event that fails, answered 202, with its `work.tries` set to 499 by hand, so the
+sweep's next failure turns its row into a tombstone with `pg_deleted`, then a 204 that is
 processed, with a new live row under the same `delivery_id`). Watch `mismatch`/`repair` lines for
-`model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] receipt release failed`, `repair`
+`model=GithubGigDelivery`, no rise in the route's 503s or in `[github-gig] sweep failed`, `repair`
 reporting `deleted` for any release whose tombstone write failed, and `--verify` with `missing`, `differs` and `extra` at 0 and `tombstones` grown by the releases since that baseline. Take the baseline from the first `--verify` after the reset that runs while no document of the model is marked (none with `pgDeleted: true` in its Mongo collection), and count only what happened after it. A reset keeps every tombstone, including any an earlier attempt left, so one written between the reset and that `--verify` is already in the baseline. A delete whose tombstone write failed stays marked until the repair job finishes it; taken while one is marked, the baseline would miss a tombstone that lands later with nothing since the baseline behind it.
 
 The seventeenth is `GithubGigBinding` (table `github_gig_bindings`, migration `0046`,
@@ -686,7 +688,8 @@ The other calls these models make are already covered by `findById`, `findOneWhe
   switch is stop-the-world for the same reason as `BillingEvent`'s: a `dual` replica and a `pg` replica could
   each claim one token-episode and both tell the installer.
 - **`GithubGigDelivery` cannot run in `pg` yet.** `claimGithubGigDelivery` and `releaseGithubGigDelivery`
-  refuse in `pg` before any write, and the route answers 503 before processing. In `mongo`, `dual` and
+  refuse in `pg` before any write, and the route answers 503 before processing. An event's `work` needs a
+  place in Postgres first. In `mongo`, `dual` and
   `pg-read` the lock is Mongo's two unique indexes. Before this model runs in `pg`, the claim needs `INSERT …
   ON CONFLICT DO NOTHING RETURNING id` with no conflict target, so a conflict on either `delivery_id` or the
   partial `body_hash` index reads as a duplicate (claimed when a row comes back), and the release a

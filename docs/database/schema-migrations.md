@@ -748,17 +748,21 @@ store. `STORE_MODE_GITHUB_GIG_DELIVERY` selects the store. Its one caller,
 `routes/webhooks/github.ts`, imports `repositories/githubGigDeliveryRepository`;
 ESLint fences the model. `0045` must be applied after `0044`, never before it.
 
-- `claimGithubGigDelivery(deliveryId, bodyHash)` takes the receipt: true, or
+- `claimGithubGigDelivery(deliveryId, bodyHash, work)` takes the receipt: true, or
   false on a duplicate key (a redelivery, or the same body under a new id).
-- `releaseGithubGigDelivery(deliveryId)` removes it after a failed processing,
-  so a redelivery can claim again.
+- `finishGithubGigDelivery(deliveryId)` drops `work`, what the event asked for, and
+  `takeUnfinishedGithubGigDelivery(startedBefore, now)` takes one that still has it.
+  Both use Mongo alone in every mode: `work` lasts seconds, and has no column.
+- `releaseGithubGigDelivery(deliveryId)` removes it after about a day of failed
+  tries, so a redelivery can claim again.
 
 In `mongo` each makes its pre-step-2 Mongoose call (`create`, then
 `deleteOne({ deliveryId })`). In `dual` and `pg-read` the claim is the helper's
 `create` (Mongo's unique indexes decide, before any copy) and the release is
 the helper's `removeWhere({ deliveryId })`, which leaves a tombstone row; the
 store passes `deletes: 'tombstone'` and `releaseKeys` for both keys. No caller
-reads the model. `pg` refuses both until step 4, before any write.
+reads the receipts. `pg` refuses the claim and the release until step 4, before any
+write.
 
 ## Seventeenth model: GithubGigBinding
 

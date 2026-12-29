@@ -6,6 +6,10 @@ import { onTaskClosed } from './roomGrantService';
 import { findGithubGigBinding } from '../repositories/githubGigBindingRepository';
 import { MERGE_EVIDENCE_TEXT } from './initiativeStatus';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { pool } = require('../config/db-pg');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MongoMessage = require('../models/Message');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -83,7 +87,10 @@ export const buildGithubGigCard = (eventType: string, payload: any, location: No
   return card;
 };
 
-export const completeTaskForMergedPull = async (podId: string, href: string): Promise<void> => {
+/** `receivedAt` is when the merge was, for a run that isn't its first. */
+export const completeTaskForMergedPull = async (
+  podId: string, href: string, receivedAt = new Date(),
+): Promise<void> => {
   const at = new Date();
   const closed: Array<{ task: Record<string, unknown>; owed: ReturnType<typeof oweWake> }> = [];
   // Every open task linked to the PR gets its own merge record: initiative
@@ -96,7 +103,13 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
       const owed = oweWake('updated', null, { status: 'claimed' }, true);
       // eslint-disable-next-line no-await-in-loop
       const task = await saveTask(
-        { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
+        {
+          podId: new Types.ObjectId(podId),
+          prUrl: href,
+          status: { $in: ['pending', 'claimed'] },
+          // One that this merge finished, and somebody reopened since, stays open.
+          updates: { $not: { $elemMatch: { text: MERGE_EVIDENCE_TEXT, createdAt: { $gte: receivedAt } } } },
+        },
         { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
           text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
         } } },
@@ -119,8 +132,23 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
   }
 };
 
-export const handleGithubGig = async ({ eventType, payload, podId, location }: {
+/** An earlier run posted this event's card, and stopped before it could say so. */
+const cardIsPosted = async (podId: string, deliveryId: string, receivedAt: Date): Promise<boolean> => {
+  // The database and this server each have a clock of their own.
+  const since = new Date(+receivedAt - 60 * 1000);
+  if (!process.env.PG_HOST) {
+    return Boolean(await MongoMessage.exists({ podId, createdAt: { $gte: since }, 'payload.deliveryId': deliveryId }));
+  }
+  const { rows } = await pool.query(
+    "SELECT 1 FROM messages WHERE pod_id = $1 AND created_at >= $2 AND payload->>'deliveryId' = $3 LIMIT 1",
+    [podId, since, deliveryId],
+  );
+  return rows.length > 0;
+};
+
+export const handleGithubGig = async ({ eventType, payload, podId, location, deliveryId, receivedAt }: {
   eventType: string; payload: any; podId: string; location: NonNullable<ReturnType<typeof githubLocation>>;
+  deliveryId: string; receivedAt: Date;
 }): Promise<void> => {
   if (!location || !podId) return;
   const card = buildGithubGigCard(eventType, payload, location);
@@ -128,8 +156,9 @@ export const handleGithubGig = async ({ eventType, payload, podId, location }: {
   if (eventType === 'pull_request' && payload.action === 'closed' && payload.pull_request?.merged === true) {
     // Complete first: the update is idempotent on status, so a later card
     // failure can be retried without re-completing the task.
-    await completeTaskForMergedPull(podId, `https://github.com/${location.owner}/${location.repo}/pull/${location.number}`);
+    await completeTaskForMergedPull(podId, `https://github.com/${location.owner}/${location.repo}/pull/${location.number}`, receivedAt);
   }
+  if (await cardIsPosted(podId, deliveryId, receivedAt)) return;
   const bot = await AgentIdentityService.getOrCreateAgentUser('commonly-bot');
   // `_postToTarget` is the system-card path: public agent posting applies a
   // consecutive-run cap and may suppress a stream of provider events. The
@@ -137,7 +166,7 @@ export const handleGithubGig = async ({ eventType, payload, podId, location }: {
   // context reads content, whereas humans render the literal card payload.
   await AgentMessageService._postToTarget({
     agentName: 'commonly-bot', agentUser: bot, podId,
-    displayName: 'GitHub', messageType: 'card', payload: card,
+    displayName: 'GitHub', messageType: 'card', payload: { ...card, deliveryId },
     content: '[GitHub activity]', metadata: { source: 'github-gig' },
     skipSummaryPersistence: true, noOutboundRelay: true,
   });

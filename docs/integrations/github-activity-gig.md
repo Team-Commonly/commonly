@@ -57,10 +57,19 @@ an empty 429.
 `X-GitHub-Delivery` is claimed atomically in a
 permanent `GithubGigDelivery` receipt only after a binding is found. GitHub
 supports manual redelivery after its automatic retry window, so the receipt
-has no 24-hour TTL. The route acknowledges only after processing succeeds. If
-processing fails it releases the receipt and returns 503 for GitHub to retry,
-logging only the delivery ID, event type and bound pod. A successful replay
-cannot post or complete a task twice.
+has no 24-hour TTL. A replay cannot post or complete a task twice.
+
+GitHub sends an event once and never comes back to one that failed. So the
+receipt keeps what the event asks for (`work`: event type, action, repository
+coordinates, merged flag and review state) from the write that claims it until it
+is done. The route does it at once and answers 204, or 202 when that failed. Then,
+or when the server stopped in between, `sweepGithubDeliveries`
+(`services/githubDeliveryService.ts`) does it within about three minutes, and every
+few minutes until it works. A run that repeats changes nothing: the task is already
+done, and the card carries the delivery ID and is looked for first. After about a
+day of failures the sweep logs `gave up on a delivery` and releases the receipt, so
+the event can be redelivered from the App's settings. Logs hold only the delivery
+ID, event type and bound pod.
 
 The card payload has a closed component catalog: Stack, Text, Badge,
 KeyValue, List (at most ten rows), and a Link restricted to HTTPS

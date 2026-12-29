@@ -907,6 +907,22 @@ class SchedulerService {
       { scheduled: false, timezone: 'UTC' },
     );
 
+    // GitHub sends an event once: what a failed run or a stopped server left of
+    // one is done here. Whoever takes a delivery has it, so replicas share it.
+    const githubDeliveryJob: CronJob = cron.schedule(
+      '* * * * *',
+      async () => {
+        try {
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          const { sweepGithubDeliveries } = require('./githubDeliveryService');
+          await sweepGithubDeliveries();
+        } catch (error) {
+          console.error('[github-gig] sweep failed:', error instanceof Error ? error.message : 'Unknown error');
+        }
+      },
+      { scheduled: false, timezone: 'UTC' },
+    );
+
     const spawnCredentialReapJob: CronJob = cron.schedule(
       '*/5 * * * *',
       async () => {
@@ -1035,6 +1051,7 @@ class SchedulerService {
       spawnCredentialReapJob,
       accountDeletionUploadJob,
       slackInboundRetryJob,
+      githubDeliveryJob,
       spendAlarmJob,
       ...(process.env.SYNTHETIC_ACCOUNT_PURGE === 'true' ? [syntheticAccountPurgeJob] : []),
       ...(process.env.AGENT_RUN_CONTENT_WINDOW === 'true' ? [runContentWindowJob] : []),

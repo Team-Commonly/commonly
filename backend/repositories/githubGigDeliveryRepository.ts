@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
-import GithubGigDelivery from '../models/GithubGigDelivery';
+import GithubGigDelivery, { type GithubDeliveryWork } from '../models/GithubGigDelivery';
 import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
+
+export type { GithubDeliveryWork };
 
 const NAME = 'GithubGigDelivery';
 
@@ -23,8 +25,8 @@ let store: DualStore | undefined;
  * config/migrations/0045_github_gig_deliveries.sql. Built on first use outside
  * mongo, so mongo mode loads nothing new.
  *
- * A tombstone store (`deletes: 'tombstone'`), because the route releases a
- * receipt when processing fails so GitHub's redelivery can claim again. The
+ * A tombstone store (`deletes: 'tombstone'`), because a receipt whose event
+ * kept failing is released, so a redelivery can claim again. The
  * release leaves the row as a tombstone at the delete's version with every
  * payload column NULL, so a late copy of the released receipt (a dual write,
  * repair or backfill) is refused by it, and the dead row holds neither key.
@@ -36,6 +38,9 @@ let store: DualStore | undefined;
  *
  * Every receipt's `_id` is minted by Mongo on its own create, which the store
  * enforces outside mongo, so no id is ever reused under its own tombstone.
+ *
+ * `work`, what the event still asks for, stays in Mongo: it is gone in seconds,
+ * and it is no part of the receipt.
  *
  * `toRow` only reads fields and maps a missing one to null, so it does not
  * throw after the claim's Mongo insert has committed.
@@ -79,7 +84,7 @@ const notYetInPg = (method: string) => new Error(`dual-store: ${NAME} ${method} 
  * Takes the replay receipt for one bound delivery: true when this call took
  * it, false when the delivery id or the signed body was already claimed (a
  * redelivery, or a replay under a new id, which must not be processed again).
- * Any other error propagates.
+ * Any other error propagates. `work` is saved in the same write.
  *
  * The lock is Mongo's two unique indexes (deliveryId, and bodyHash where it is
  * a string) in every mode that runs today. mongo makes the pre-step-2
@@ -90,12 +95,14 @@ const notYetInPg = (method: string) => new Error(`dual-store: ${NAME} ${method} 
  * pg refuses until step 4, before any write; the route answers 503 and GitHub
  * can redeliver once the mode is back.
  */
-export async function claimGithubGigDelivery(deliveryId: string, bodyHash: string): Promise<boolean> {
+export async function claimGithubGigDelivery(
+  deliveryId: string, bodyHash: string, work: GithubDeliveryWork,
+): Promise<boolean> {
   const mode = storeMode(NAME);
   if (mode === 'pg') throw notYetInPg('claimGithubGigDelivery');
   try {
-    if (mode === 'mongo') await GithubGigDelivery.create({ deliveryId, bodyHash });
-    else await githubGigDeliveryStore().create({ deliveryId, bodyHash });
+    if (mode === 'mongo') await GithubGigDelivery.create({ deliveryId, bodyHash, work });
+    else await githubGigDeliveryStore().create({ deliveryId, bodyHash, work });
     return true;
   } catch (error) {
     if (isDuplicateKey(error)) return false;
@@ -103,8 +110,29 @@ export async function claimGithubGigDelivery(deliveryId: string, bodyHash: strin
   }
 }
 
+/** The event is done. Its receipt stays. */
+export async function finishGithubGigDelivery(deliveryId: string): Promise<void> {
+  await GithubGigDelivery.updateOne({ deliveryId }, { $unset: { work: 1 } });
+}
+
 /**
- * Releases the receipt of a delivery whose processing failed, so a redelivery
+ * Takes the event that has waited longest since its last run began, if that was
+ * before `startedBefore`. A run that begins now is written in the same step, so
+ * no two callers take the same one. A released receipt waiting for its tombstone
+ * is nobody's work.
+ */
+export async function takeUnfinishedGithubGigDelivery(
+  startedBefore: Date, now: Date,
+): Promise<{ deliveryId: string; work: GithubDeliveryWork } | null> {
+  return GithubGigDelivery.findOneAndUpdate(
+    { 'work.startedAt': { $lt: startedBefore }, pgDeleted: { $ne: true } } as Record<string, unknown>,
+    { $set: { 'work.startedAt': now }, $inc: { 'work.tries': 1 } },
+    { sort: { 'work.startedAt': 1 }, returnDocument: 'after' },
+  ).select('deliveryId work').lean() as Promise<{ deliveryId: string; work: GithubDeliveryWork } | null>;
+}
+
+/**
+ * Releases the receipt of a delivery that kept failing, so a redelivery
  * can claim again. mongo makes the pre-step-2 `deleteOne({ deliveryId })`.
  * dual and pg-read make the helper's `removeWhere({ deliveryId })`: mark the
  * document deleted (freeing both keys in Mongo), write the row's tombstone,

@@ -16,9 +16,13 @@ jest.mock('../../config/db-pg', () => ({
   pool: { query: (...args) => mockDb.pool.query(...args) },
 }));
 
+const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { createRealPgSchema } = require('../utils/realPgSchema');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const GithubGigDelivery = require('../../models/GithubGigDelivery');
+const AgentIdentityService = require('../../services/agentIdentityService');
+const AgentMessageService = require('../../services/agentMessageService');
+const { handleGithubGig } = require('../../services/githubGigService');
 const {
   githubGigDeliveryStore, claimGithubGigDelivery, releaseGithubGigDelivery,
 } = require('../../repositories/githubGigDeliveryRepository');
@@ -166,5 +170,34 @@ real('GithubGigDelivery on real PostgreSQL (ADR-034 step 2)', () => {
     expect(await githubGigDeliveryStore().verify()).toMatchObject({
       mongo: 1, pg: 1, missing: 0, differs: 0, extra: 0, tombstones: 1,
     });
+  });
+
+  it('finds the card of its own event among the pod\'s messages, and posts it when there is none', async () => {
+    const POD = 'aaaaaaaaaaaaaaaaaaaaaa45';
+    const BOT = 'bbbbbbbbbbbbbbbbbbbbbb45';
+    await runPgMigrations(database.pool);
+    await database.pool.query("INSERT INTO users (_id, username, is_bot) VALUES ($1, 'commonly-bot', true)", [BOT]);
+    await database.pool.query("INSERT INTO pods (id, name, type, created_by) VALUES ($1, 'Merges', 'team', $2)", [POD, BOT]);
+    const posted = fakeDelivery();
+    await database.pool.query(
+      `INSERT INTO messages (pod_id, user_id, content, message_type, payload)
+        VALUES ($1, $2, '[GitHub activity]', 'card', $3), ($1, $2, 'hello', 'text', NULL)`,
+      [POD, BOT, JSON.stringify({ kind: 'gig-card', deliveryId: posted })],
+    );
+    jest.spyOn(AgentIdentityService, 'getOrCreateAgentUser').mockResolvedValue({ _id: BOT });
+    const post = jest.spyOn(AgentMessageService, '_postToTarget').mockResolvedValue({});
+    const run = (deliveryId) => handleGithubGig({
+      eventType: 'issues',
+      payload: { action: 'opened' },
+      podId: POD,
+      location: { installationId: '123', owner: 'example-org', repo: 'example-repo', number: '7' },
+      deliveryId,
+      receivedAt: new Date(),
+    });
+    await run(posted);
+    expect(post).not.toHaveBeenCalled();
+    const other = fakeDelivery();
+    await run(other);
+    expect(post.mock.calls.map(([{ payload }]) => payload.deliveryId)).toEqual([other]);
   });
 });
