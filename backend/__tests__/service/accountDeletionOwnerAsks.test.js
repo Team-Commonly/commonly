@@ -12,8 +12,10 @@ const path = require('path');
 const { newDb } = require('pg-mem');
 const { Types } = require('mongoose');
 const ownerAsks = require('../../repositories/ownerAskRepository');
+const AgentCredential = require('../../models/AgentCredential');
 const AttentionItem = require('../../models/AttentionItem');
 const AccountDeletion = require('../../models/AccountDeletion');
+const User = require('../../models/User');
 const { sweepAccountDeletions } = require('../../services/accountDeletionService');
 
 const pool = new (newDb().adapters.createPg().Pool)();
@@ -28,12 +30,12 @@ beforeAll(async () => {
   }
 });
 afterAll(closeMongoDb);
-beforeEach(clearMongoDb);
+beforeEach(async () => { await clearMongoDb(); await pool.query('DELETE FROM owner_asks'); });
 
-const ask = async (ownerUserId, askerUserId, text) => {
+const ask = async (ownerUserId, askerUserId, text, agentUserId = new Types.ObjectId()) => {
   const podId = new Types.ObjectId();
   const row = await ownerAsks.create({
-    podId: String(podId), agentUserId: String(new Types.ObjectId()), agentKey: 'nova:default',
+    podId: String(podId), agentUserId: String(agentUserId), agentKey: 'nova:default',
     ownerUserId: String(ownerUserId), askerUserId: String(askerUserId), askerIsAgent: false,
     source: { type: 'message', id: '41' }, threadRootId: null,
   }, { notice: false });
@@ -55,4 +57,35 @@ test('the asks they made and were given go, with the rows that quote them', asyn
 
   expect((await pool.query('SELECT id FROM owner_asks')).rows).toEqual([{ id: kept.id }]);
   expect((await AttentionItem.find({}).lean()).map((row) => row.detail)).toEqual(['between two others']);
+});
+
+test('the asks of their agents go too, on either side, and those of an agent they handed over stay', async () => {
+  const [gone, ana, ben] = [0, 1, 2].map(() => new Types.ObjectId());
+  await AccountDeletion.create({ _id: gone });
+  const bot = (name, ownerUserId) => User.create({
+    username: name, email: `${name}@agents.commonly.local`, password: 'Password123!', isBot: true,
+    botMetadata: { agentName: name, instanceId: 'default', ...(ownerUserId ? { ownerUserId: String(ownerUserId) } : {}) },
+  });
+  const key = (agent, ownerUserId, status) => AgentCredential.create({
+    tokenHash: `${agent.username}-${ownerUserId}`, kind: 'runtime', ownerUserId, agentUserId: agent._id, status,
+  });
+  const theirs = await bot('theirs', gone);
+  const byKey = await bot('by-key');
+  await key(byKey, gone, 'active');
+  const handedOver = await bot('handed-over', ana);
+  await key(handedOver, gone, 'revoked');
+  const rekeyed = await bot('rekeyed');
+  await key(rekeyed, gone, 'revoked');
+  await key(rekeyed, ana, 'active');
+  await ask(ana, theirs._id, 'their agent asked');
+  await ask(ana, byKey._id, 'their other agent asked');
+  await ask(ana, ben, 'asked of their agent under a former owner', theirs._id);
+  await ask(ana, handedOver._id, 'an agent handed over asked');
+  await ask(ana, ben, 'asked of an agent with a new key', rekeyed._id);
+
+  await sweepAccountDeletions();
+
+  expect((await AttentionItem.find({}).lean()).map((row) => row.detail).sort())
+    .toEqual(['an agent handed over asked', 'asked of an agent with a new key']);
+  expect((await pool.query('SELECT id FROM owner_asks')).rows).toHaveLength(2);
 });

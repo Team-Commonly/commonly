@@ -928,7 +928,9 @@ export const recordActionApproval = async (row: any, displayName?: string | null
  * Someone's request that the owner's agent refused because it takes requests
  * only from them (ownerAskService, which has checked they can read it). The item
  * keeps none of the request: getOpenQueue reads it from the message or task, so
- * it goes when that does. The email carries fixed words only. Throws; the caller logs.
+ * it goes when that does. The email carries fixed words only. An ask can come
+ * back after the owner sent it: the row that send closed makes way for a new one,
+ * dated now and with its own email. Throws; the caller logs.
  */
 export const recordOwnerAsk = async (input: {
   askId: unknown;
@@ -939,6 +941,9 @@ export const recordOwnerAsk = async (input: {
   askerName: string;
   agentName: string;
 }): Promise<void> => {
+  await AttentionItem.deleteMany({
+    recipientUserId: input.recipientUserId, 'source.type': 'owner_ask', 'source.id': sourceKey('owner_ask', input.askId), status: { $ne: 'open' },
+  });
   const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
     kind: 'handoff' as Kind,
     sourceType: 'owner_ask' as SourceType,

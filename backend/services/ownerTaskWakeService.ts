@@ -272,6 +272,12 @@ export function ownerTaskWakeText(
 const TASK_WAKE_FLAGS = ['boardWake', 'assignedTaskWake', 'leaseWarningTaskId'];
 const TASKS_ONLY_FROM = 'config.runtime.tasksOnlyFrom';
 
+/** The tasks an ordinary wake is about: the changed one, or the reminder's list (assignedTaskWakeService). */
+const tasksNamedIn = (payload: Row | undefined): Set<string> => new Set([
+  idOf(payload?.taskId),
+  ...[...String(payload?.content ?? '').matchAll(/^- (TASK-\d+): /gm)].map((match) => match[1]),
+].filter(Boolean));
+
 /**
  * What a seat's answer to an ordinary task wake shows. Nobody is named as
  * asking for one, so a seat that takes only its owner's tasks refuses it and any
@@ -281,7 +287,8 @@ const TASKS_ONLY_FROM = 'config.runtime.tasksOnlyFrom';
  *   - after a refusal, the tasks waiting for it that aren't its owner's own words
  *     say why nothing started. An edit to the task clears that
  *     (routes/tasksApi.ts). The owner's name stays out of pods strangers can read.
- * The owner is told about those tasks too, to ask for them themselves (ownerAskService).
+ * The owner is told about those tasks too, to ask for them themselves (ownerAskService),
+ * and again about one they asked for if the agent refuses a later wake that names it.
  */
 export async function noteTaskWakeAnswer(
   event: Row, agentUser: Row | null | undefined, credential: Row | null | undefined,
@@ -304,16 +311,19 @@ export async function noteTaskWakeAnswer(
       podId: event.podId as never,
       status: 'pending',
       assignee: new RegExp(`^${escapeRegExp(seat.boardName)}$`, 'i'),
-      'ownerOnlyAgent.agentUserId': { $ne: seat.agentUserId },
-    }).sort({ createdAt: -1 }).select(`${AUTHORSHIP_FIELDS} taskId createdByUserId`).lean() as Row[];
+    }).sort({ createdAt: -1 }).select(`${AUTHORSHIP_FIELDS} taskId createdByUserId ownerOnlyAgent`).lean() as Row[];
     const notOwners = rows.filter((row) => !ownerWroteTask(row, seat));
-    if (!notOwners.length) return;
+    const isMarked = (row: Row): boolean => idOf(row.ownerOnlyAgent?.agentUserId) === seat.agentUserId;
+    const fresh = notOwners.filter((row) => !isMarked(row));
+    const named = tasksNamedIn(event.payload);
+    const again = notOwners.filter((row) => isMarked(row) && named.has(row.taskId));
+    if (!fresh.length && !again.length) return;
     const [owner, pod] = await Promise.all([
       User.findById(seat.ownerUserId).select('username displayName').lean() as Promise<Row | null>,
       Pod.findById(event.podId as never).select('publicRead communityListed').lean() as Promise<Row | null>,
     ]);
     const open = !pod || pod.publicRead || pod.communityListed;
-    await Task.updateMany({ _id: { $in: notOwners.map((row) => row._id) } }, {
+    if (fresh.length) await Task.updateMany({ _id: { $in: fresh.map((row) => row._id) } }, {
       $set: {
         ownerOnlyAgent: {
           agentUserId: seat.agentUserId,
@@ -325,7 +335,7 @@ export async function noteTaskWakeAnswer(
       // Not a change to the task: it wakes nobody and offers it to nobody again.
     }, { timestamps: false });
     await askOwnerAboutTasks({
-      podId: event.podId, agent: agentUser as Row, ownerUserId: seat.ownerUserId, tasks: notOwners,
+      podId: event.podId, agent: agentUser as Row, ownerUserId: seat.ownerUserId, tasks: fresh, again, wokenAt: event.createdAt,
     });
   } catch (error) {
     console.warn('[owner-task] refusal not shown on the board:', (error as Error).message);

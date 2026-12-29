@@ -11,6 +11,9 @@ import axios from 'axios';
 import V2Thread from '../components/V2Thread';
 import { AuthContext } from '../../context/AuthContext';
 import i18n from '../../i18n';
+import {
+  askDraftText, hasOwnWords, quoteOf, withoutQuote,
+} from '../utils/ownerAskDraft';
 
 jest.mock('../../context/SocketContext', () => ({
   useSocket: () => ({ socket: null, connected: false }),
@@ -51,7 +54,7 @@ const DRAFT = {
   agent: { handle: 'nova', name: 'Nova' }, asker: { name: 'Ben', isAgent: false },
   source: { type: 'message', id: '1' }, request: 'nova summarize the launch notes\n\nThen post them.',
 };
-const QUOTE = 'Ben asked:\n> nova summarize the launch notes\n>\n> Then post them.';
+const QUOTE = '> Ben asked:\n> nova summarize the launch notes\n>\n> Then post them.';
 const NOTE = "Write what you want Nova to do. Ben's words stay below as a quote.";
 
 let draftAnswer;
@@ -227,12 +230,19 @@ describe('asking your own agent for someone else', () => {
     expect(box()).toHaveValue('');
   });
 
-  test('a request on a task opens outside any thread', async () => {
-    draftAnswer = () => Promise.resolve({ data: { ...DRAFT, threadRootId: null, replyToMessageId: null } });
+  test('a request on a task opens outside any thread, under the task and nobody\'s name', async () => {
+    draftAnswer = () => Promise.resolve({
+      data: {
+        ...DRAFT, threadRootId: null, replyToMessageId: null, source: { type: 'task', id: 'TASK-012' }, request: 'TASK-012: Fix it\nKeep it short.',
+      },
+    });
     const sendSpy = mount();
-    await openDraft();
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask it yourself' }));
+    const quote = '> From TASK-012:\n> TASK-012: Fix it\n> Keep it short.';
+    await waitFor(() => expect(box()).toHaveValue(`@nova \n\n${quote}`));
+    expect(screen.getByText('Write what you want Nova to do. The task stays below as a quote.')).toBeInTheDocument();
     expect(screen.queryByText('↳ replying in thread')).not.toBeInTheDocument();
-    const written = `@nova go\n\n${QUOTE}`;
+    const written = `@nova go\n\n${quote}`;
     type(written);
     fireEvent.click(send());
     await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(written, 'text', undefined, undefined, 'ask-1'));
@@ -252,8 +262,24 @@ describe('asking your own agent for someone else', () => {
     await act(async () => { await i18n.changeLanguage('zh-CN'); });
     mount();
     fireEvent.click(await screen.findByRole('button', { name: '我来问' }));
-    await waitFor(() => expect(box().value).toMatch(/^@nova \n\nBen 的原话：\n> nova summarize/));
+    await waitFor(() => expect(box().value).toMatch(/^@nova \n\n> Ben 的原话：\n> nova summarize/));
     expect(screen.getByText('写下你想让 Nova 做什么。Ben 的原话会作为引用保留在下面。')).toBeInTheDocument();
+  });
+
+  test('a task reads in Chinese', async () => {
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    draftAnswer = () => Promise.resolve({ data: { ...DRAFT, source: { type: 'task', id: 'TASK-012' } } });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: '我来问' }));
+    await waitFor(() => expect(box().value).toMatch(/^@nova \n\n> 来自 TASK-012：\n> nova summarize/));
+  });
+
+  test('a quote of the owner\'s own above the draft stays when it closes', async () => {
+    mount();
+    type('> an older line\nAbout this');
+    await openDraft();
+    fireEvent.keyDown(box(), { key: 'Escape' });
+    await waitFor(() => expect(box()).toHaveValue('> an older line\nAbout this'));
   });
 });
 
@@ -282,4 +308,17 @@ describe('the link to a request', () => {
     expect(box()).toHaveValue('');
     expect(screen.getByTestId('location')).not.toHaveTextContent('ask=');
   });
+});
+
+// The longest message the server takes, in both places a teammate controls.
+test.each(['@', '@a', ' ', '\n', 'a\n', '> ', '[[upload:', '@nova'])('a run of %j never holds up the page', (unit) => {
+  const run = unit.repeat(Math.ceil(95000 / unit.length));
+  const started = performance.now();
+  const quote = quoteOf(`${run.replace(/\n/g, ' ')} asked:`, run);
+  const draft = askDraftText({ before: '', handle: 'nova', quote });
+  expect(quote.split('\n').every((line) => line.startsWith('>'))).toBe(true);
+  expect(hasOwnWords(draft, 'nova')).toBe(false);
+  expect(hasOwnWords(draft.replace('@nova ', '@nova go'), 'nova')).toBe(true);
+  expect(withoutQuote(draft, { handle: 'nova', quote })).toBe('');
+  expect(performance.now() - started).toBeLessThan(500);
 });
