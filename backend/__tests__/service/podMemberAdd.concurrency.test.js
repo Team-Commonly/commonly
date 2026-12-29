@@ -293,7 +293,7 @@ describe('POST /api/registry/admin/agents/claude-code/session-token attach (F619
       .toEqual([String(owner._id), String(other._id), String(sessionBot._id)].sort());
   });
 
-  it('an attach that brings a paused row back clears a failed resume\'s stamp, so that resume\'s put-back misses it', async () => {
+  it('an attach that brings a paused row back replaces a failed resume\'s stamp, so that resume\'s put-back misses it', async () => {
     const pod = await Pod.create({ name: 'f659-attach-stamp', type: 'chat', createdBy: owner._id, members: [owner._id] });
     await AgentInstallation.collection.insertOne({
       agentName: 'claude-code', podId: pod._id, instanceId, status: 'paused', resumeOp: 'failed-resume',
@@ -306,7 +306,7 @@ describe('POST /api/registry/admin/agents/claude-code/session-token attach (F619
     const filter = { agentName: 'claude-code', podId: pod._id, instanceId };
     const row = await AgentInstallation.collection.findOne(filter);
     expect(row.status).toBe('active');
-    expect(row.resumeOp).toBeUndefined();
+    expect(row.resumeOp).not.toBe('failed-resume');
     await AgentInstallation.updateOne({ ...filter, resumeOp: { $eq: 'failed-resume' } }, { $set: { status: 'paused' } });
     expect((await AgentInstallation.collection.findOne(filter)).status).toBe('active');
   });

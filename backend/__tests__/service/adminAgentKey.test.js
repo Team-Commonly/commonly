@@ -457,6 +457,25 @@ describe('when an admin is given an agent\'s key', () => {
     expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual(before.map((m) => String(m._id)));
   });
 
+  it.each(['stale', 'paused', 'uninstalled'])('leaves a %s place a second session has since made active', async (status) => {
+    const agent = await bot('claude-code', undefined, 'twice');
+    const home = await pod([admin]);
+    await row(home, admin, { agentName: 'claude-code', instanceId: 'twice', status });
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    let second;
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      const before = await realUpsert(...args);
+      second = await attach(home, 'twice');
+      jest.spyOn(User, 'findOne').mockImplementationOnce(() => { throw new Error('store away'); });
+      return before;
+    });
+    expect((await attach(home, 'twice')).status).toBe(500);
+    expect(second.status).toBe(200);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('active');
+    expect((await Pod.findById(home._id).lean()).members.map(String)).toContain(String(agent._id));
+    expect((await User.findById(agent._id).lean()).agentRuntimeTokens).toHaveLength(1);
+  });
+
   it('leaves a paused place somebody resumed while a session\'s key was refused', async () => {
     const home = await pod([admin]);
     await row(home, admin, { agentName: 'claude-code', instanceId: 'resumed', status: 'paused' });

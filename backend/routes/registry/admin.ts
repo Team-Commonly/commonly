@@ -7,6 +7,8 @@ import {
 import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
 import { adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
+import { randomUUID } from 'crypto';
+
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -528,6 +530,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'stale',
     }).select('installedBy').lean() as { installedBy?: unknown } | null;
     if (quiet) await endKeysOthersMade('claude-code', instanceId, quiet.installedBy);
+    const attachOp = randomUUID();
     const rowBefore = await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
@@ -541,9 +544,9 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           scopes: ['context:read', 'messages:write', 'memory:read'],
           config: { runtime: { runtimeType: 'claude-code' } },
         },
-        $set: { status: 'active' },
-        // A failed resume's put-back matches its stamp; an attach clears it.
-        $unset: { resumeOp: 1 },
+        // This attach's own stamp, for its undo below. A failed resume's
+        // put-back matches its own, so it can't pause the row from here on.
+        $set: { status: 'active', resumeOp: attachOp },
       },
       { upsert: true, returnDocument: 'before' },
     );
@@ -568,8 +571,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       await revokeRuntimeTokenEverywhere(hash(rawToken));
       // Nor does a row this attach made active stay: it would refuse the other
       // person their own key. A quiet one is quiet again and a paused one paused.
-      // One that was active before is left, and so is one another admin has put
-      // their name on, or somebody has resumed, since.
+      // One that was active before is left, and so is one another attach, an
+      // install or a resume has made active since: each clears or replaces the stamp.
       const rested = rowBefore?.status === 'stale' || rowBefore?.status === 'paused';
       if (rowBefore?.status !== 'active') {
         const undone = await AgentInstallation.updateOne(
@@ -579,7 +582,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
             instanceId: { $eq: instanceId },
             status: 'active',
             installedBy: rested ? rowBefore.installedBy : attachingUserId,
-            resumeOp: { $in: [null] },
+            resumeOp: { $eq: attachOp },
           },
           { $set: { status: rested ? rowBefore.status : 'uninstalled' } },
         );
