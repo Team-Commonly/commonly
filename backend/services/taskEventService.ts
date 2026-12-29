@@ -27,6 +27,8 @@ const MAX_NAMED_ITEMS = 5;
 const MAX_ASSIGNED_ROWS = 5;
 // Wake reasons that mean the seat owns the row; see the board-wake fold.
 const OWNED_ROW_WAKE_REASONS = new Set(['assignee', 'claimant']);
+// F838: how many reopened rows one undrained wake names.
+const MAX_REOPENED_ROWS = 3;
 const FOUND_WORK_BATCH_INTERVAL_MS = 60 * 60 * 1000;
 type BoardTask = Record<string, unknown>;
 
@@ -310,7 +312,26 @@ export async function notifyPodAgents(
     const taskId = String(task.taskId || task.id || task._id || 'unknown');
     const title = String(task.title || '(untitled)').replace(/\s+/g, ' ');
 
-    const buildContent = (extraChanges: number, assignedRows: Array<Record<string, unknown>>): string => [
+    // F838: a row put back after someone finished or blocked it. Whoever did is
+    // told, with the history line, which says who put it back and why. Kept in the
+    // payload, because a later change that folds into the wake rewrites its text.
+    // With no record of who did (a merge closed it), its last holder is told.
+    const settledStatus = String(previousTask?.status);
+    const settlerKey = previousTask?.settledByUserId || previousTask?.claimedBy;
+    const reopenedRow = Boolean(settlerKey) && ['done', 'blocked'].includes(settledStatus)
+      && ['pending', 'blocked'].includes(String(task.status)) && String(task.status) !== settledStatus;
+    // Somebody else wrote the title and the reason, so neither may close the bracket
+    // and go on as if the server were speaking.
+    const quoted = (text: unknown, max: number) => String(text).replace(/\s+/g, ' ')
+      .replace(/\[/g, '(').replace(/\]/g, ')').slice(0, max);
+    const reopenedLine = `[${taskId} (${quoted(title, 80)}), ${previousTask?.settledByUserId
+      ? `which you marked ${settledStatus},` : `which you held last and was ${settledStatus},`} was put back to ${String(task.status)}. `
+      + `Its history says: ${quoted((task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
+
+    const buildContent = (
+      extraChanges: number, assignedRows: Array<Record<string, unknown>>, reopened: string[],
+    ): string => [
+      ...(reopened.length ? [...reopened, ''] : []),
       extraChanges > 0
         ? `[The board moved in this pod — ${extraChanges + 1} changes since your last wake, most recent: ${taskId} ${kind}.]`
         : `[The board moved in this pod — ${taskId} was ${kind}: ${title}.]`,
@@ -363,11 +384,13 @@ export async function notifyPodAgents(
       : null;
     let currentHolder: string | null = null;
     let previousHolder: string | null = null;
+    let settler: string | null = null;
     let dependentRows: BoardTask[] = [];
     let dependentHolders: Array<string | null> = [];
     try {
-      [currentHolder, previousHolder] = await Promise.all([
+      [currentHolder, previousHolder, settler] = await Promise.all([
         claimHolderKey(task.claimedBy), claimHolderKey(previousTask?.claimedBy),
+        reopenedRow ? claimHolderKey(settlerKey) : null,
       ]);
       if (String(task.status) === 'done' && previousTask && String(previousTask.status) !== 'done') {
         dependentRows = await Task.find(
@@ -391,11 +414,14 @@ export async function notifyPodAgents(
       if (actorKey && installKey === actorKey) return null;
       const agentName = install.agentName;
       const instanceId = install.instanceId || 'default';
+      const reopened = seatHoldsClaim(install, settler) ? [reopenedLine] : [];
       const wakeReason = install.digestOnlyWatcher ? null : (
         (seatMatchesAssignee(install, task.assignee) && 'assignee')
         || (seatHoldsClaim(install, currentHolder) && 'claimant')
         || (wakePreviousOwner && seatMatchesAssignee(install, previousTask?.assignee) && 'prevAssignee')
         || (wakePreviousOwner && seatHoldsClaim(install, previousHolder) && 'prevClaimant')
+        // Whoever settled the row is told even when a person puts it back.
+        || (reopened.length > 0 && 'prevClaimant')
         || (dependentRows.some((row) => seatMatchesAssignee(install, row.assignee)) && 'dependentAssignee')
         || (dependentHolders.some((holder) => seatHoldsClaim(install, holder)) && 'dependentClaimant')
       );
@@ -461,6 +487,7 @@ export async function notifyPodAgents(
           {
             $inc: { 'payload.boardChanges': 1 },
             ...(Object.keys(foldSet).length ? { $set: foldSet } : {}),
+            ...(reopened.length ? { $push: { 'payload.reopened': { $each: reopened, $slice: -MAX_REOPENED_ROWS } } } : {}),
           },
           { returnDocument: 'after' },
         );
@@ -470,11 +497,16 @@ export async function notifyPodAgents(
           // $inc because the summary line needs the POST-increment value.
           const extra = Number(folded.payload?.boardChanges || 1);
           const rewrite = await AgentEvent.updateOne(
-            { _id: folded._id, status: 'pending' },
-            { $set: { 'payload.content': buildContent(extra, assignedRows) } },
+            { _id: folded._id, status: 'pending', 'payload.boardChanges': extra },
+            { $set: { 'payload.content': buildContent(extra, assignedRows, folded.payload?.reopened || []) } },
           );
-          if (rewrite?.matchedCount === 0) return undefined;
-          return true;
+          if (rewrite?.matchedCount !== 0) return true;
+          // A change that folded in after this one writes the text for both. This
+          // one's would drop what the later one added.
+          const newer = await AgentEvent.exists({
+            _id: folded._id, status: 'pending', 'payload.boardChanges': { $gt: extra },
+          });
+          return newer ? true : undefined;
         }
 
         await AgentEventService.enqueue({
@@ -483,7 +515,7 @@ export async function notifyPodAgents(
           podId: normalizedPodId,
           type: eventType,
           payload: {
-            content: buildContent(0, assignedRows),
+            content: buildContent(0, assignedRows, reopened),
             // No messageId; ownership itself is the address.
             podId: normalizedPodId,
             boardWake: true,
@@ -491,6 +523,7 @@ export async function notifyPodAgents(
             wakeReason,
             taskId,
             taskKind: kind,
+            ...(reopened.length ? { reopened } : {}),
             // See choice 3: an unknown actor is priced as an agent.
             dmKind,
           },
@@ -693,7 +726,19 @@ export async function notifyFoundWork(
           { $set: { 'payload.content': content, 'payload.foundWorkAt': now } },
           { returnDocument: 'after' },
         );
-        if (folded) { woken += 1; return true; }
+        if (folded) {
+          // The list replaced the wake's text. What this seat is owed about a row
+          // that was put back stays in front of it (F838).
+          const reopened: string[] = folded.payload?.reopened || [];
+          if (reopened.length) {
+            await AgentEvent.updateOne(
+              { _id: folded._id, status: 'pending', 'payload.content': content },
+              { $set: { 'payload.content': [...reopened, '', content].join('\n') } },
+            );
+          }
+          woken += 1;
+          return true;
+        }
         await AgentEventService.enqueue({
           agentName,
           instanceId,

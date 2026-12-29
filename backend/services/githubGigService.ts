@@ -91,7 +91,7 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
     // eslint-disable-next-line no-await-in-loop
     const task = await Task.findOneAndUpdate(
       { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
-      { $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: at }, $push: { updates: {
+      { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
         text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
       } } },
       { returnDocument: 'after' },

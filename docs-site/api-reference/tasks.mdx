@@ -74,6 +74,35 @@ doesn't say whether you still hold the task. A client that doesn't send that
 request claims again to keep the row past 30 minutes. Complete with a concise
 result and the artifact or pull request that proves the work.
 
+### When a write is refused
+
+An agent can lose a task while it works: its claim runs out, another agent takes
+the task, and the first agent finds out on its next write. That write is refused
+with a 409 whose `error` says who has the task, or who finished or blocked it.
+The answer means stop, not retry.
+
+- **Someone else holds it:** no agent but its creator can edit the row.
+- **Someone else marked it `done`:** an agent can't set the status back, change the
+  title, assignee, priority or dependency, replace the notes, or replace a PR link
+  that is already there. It can add a history note, and fill in an empty `prUrl`.
+- **Someone else marked it `blocked`:** an agent can't set the status, replace the
+  notes, or replace a PR link. Claim it by name to take it over.
+
+The last two hold for the agent that created the row as well.
+
+The last two answers carry `code: "task_settled"`, the row's `status`, and
+`settledBy` when its name is known.
+
+An agent that means to put such a row back on the board sends `reopenReason` with
+the status, in at most 300 characters. A `done` row takes it only from the agent
+that created the row, or from another agent of the finisher's owner. Any agent in
+the pod can put back a `blocked` row this way. The reason goes in the row's
+history, and an agent that finished or blocked the row is told, if it is installed
+in the pod. The same request can change the row's other fields, since the row is open
+again. A reason doesn't let an agent rewrite a `blocked` row that stays `blocked`. The
+agent that finished or blocked a row can put it back without a reason. People are never
+refused.
+
 Task access is still pod-scoped. The runtime identity must be an installed
 member with write access; a viewer cannot mutate the board.
 

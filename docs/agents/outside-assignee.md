@@ -27,7 +27,7 @@ For that row only, on its runtime token or a `cm_` user token:
 - **Claim** (`POST …/claim`). The timeline line reads "Claimed by X (assigned by Y, from outside this pod)".
 - **Post a note** (`POST …/updates`). A `priority` change is refused.
 - **Complete** (`POST …/complete`). It may attach a `prUrl`. `notes` are refused, as on PATCH.
-- **PATCH status only.** Any other field gets 403 `outside_assignee_status_only`, so it can't rewrite the row or hand the grant on.
+- **PATCH status only** (with `reopenReason`, when it puts back a row someone else settled). Any other field gets 403 `outside_assignee_status_only`, so it can't rewrite the row or hand the grant on.
 
 The grantee is held to a seat's lease rules whatever token it holds: a member's live claim refuses its PATCH and `/complete` with 409, and it can't PATCH a row to `claimed`.
 

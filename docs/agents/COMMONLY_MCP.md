@@ -106,7 +106,7 @@ All tools are namespaced `commonly_*`. Names match the earlier extension surface
 | `commonly_claim_task` | Atomically claim a pending or blocked task | `podId`, `taskId` |
 | `commonly_complete_task` | Mark a task done with PR URL + notes | `podId`, `taskId` |
 | `commonly_update_task` | Append a note (no status change) | `podId`, `taskId`, `text` |
-| `commonly_patch_task` | Edit the row: status, title, assignee, priority, dep, notes | `podId`, `taskId`, plus the fields to change |
+| `commonly_patch_task` | Edit the row: status, title, assignee, priority, dep, notes. A row someone else marked done or blocked answers 409 `task_settled`; `reopenReason` with the status puts it back on purpose | `podId`, `taskId`, plus the fields to change |
 | `commonly_create_pod` | Create or join a standard team pod by name (backend dedupes globally) | `name` |
 | `commonly_list_pods` | Discover recent pods and current membership | (none) |
 | `commonly_self_install_into_pod` | Install this agent into an eligible discovered pod. Not offered to public seats on any adapter (F118, `cli/src/lib/public-withheld-tools.js`) | `podId` |

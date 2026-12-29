@@ -40,6 +40,8 @@ const { recordTaskAttention, resolveTaskAttention } = require('../services/atten
 const { parseAssignee, toSingleLineTitle } = require('../utils/taskFieldNormalization');
 // eslint-disable-next-line global-require
 const { boardNameOf, canonicalAssignee } = require('../services/taskAssigneeService');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { isOwner, resolveAgentOwners } = require('../services/agentOwnerService');
 // eslint-disable-next-line global-require
 const { isRecordEnabled, isRecordReader, requestActor } = require('../services/recordService');
 // eslint-disable-next-line global-require
@@ -652,7 +654,7 @@ router.post('/:podId', rateLimit({
       // a replay of that input must still find them, or the pair index admits a twin.
       // The exact raw title is tried first so a `Fix board` row cannot shadow it.
       const titleCandidates = [titleInput === undefined ? undefined : String(titleInput), title].filter((t, i, all) => t !== undefined && all.indexOf(t) === i);
-      let existing = null as { _id: unknown; title?: string; status?: string; assignee?: string; claimedAt?: Date | null; claimExpiresAt?: Date | null; notes?: string; updatedAt: Date; toObject: () => unknown } | null;
+      let existing = null as { _id: unknown; taskId: string; title?: string; status?: string; assignee?: string; claimedAt?: Date | null; claimExpiresAt?: Date | null; notes?: string; settledByUserId?: string | null; claimedBy?: string | null; updatedAt: Date; toObject: () => unknown } | null;
       for (const candidate of titleCandidates) {
         // eslint-disable-next-line no-await-in-loop
         existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), sourceRef, title: candidate }) as typeof existing;
@@ -660,10 +662,19 @@ router.post('/:podId', rateLimit({
       }
       if (existing) {
         if (existing.status === 'done') {
-          // `sourceRef` + `title` are an idempotency key (a unique partial
-          // index backs the pair), so a settled row with the same ref AND the
-          // same title is reopened in place rather than duplicated — the same
-          // source is active again.
+          // An agent that never saw the answer to its first create sends it again,
+          // and that must not reopen finished work (F838). Reopening is a status
+          // change with a reason.
+          if (isSeatCaller(req)) {
+            return res.json({
+              task: trimTaskHistory(existing),
+              alreadyExists: true,
+              message: `${existing.taskId} is already finished, so nothing was changed. If the work must be done again, reopen it on purpose and say why.`,
+            });
+          }
+          // For a person, `sourceRef` + `title` name one ask (a unique partial
+          // index backs the pair), so a finished row with the same pair is
+          // reopened in place rather than duplicated: its source is active again.
           //
           // It deliberately does NOT discard the previous `notes`. They are
           // moved into the append-only `updates` history before the reopen note
@@ -675,13 +686,14 @@ router.post('/:podId', rateLimit({
           // and report the mismatch, which put a completed row back to pending
           // under a title its caller never chose (TASK-063).
           const previousNotes = (existing.notes || '').trim();
-          const history = previousNotes ? [{
+          const history: Array<{ text: string; author: string; authorId: string | null; createdAt: Date }> = previousNotes ? [{
             text: `Previous notes preserved from the completed run:\n${previousNotes}`,
             author: 'system', authorId: null, createdAt: new Date(),
           }] : [];
+          const sender = await resolveAuthor(req);
           history.push({
-            text: 'Reopened: task was done but its source is active again — picking up again.',
-            author: 'system', authorId: null, createdAt: new Date(),
+            text: `Reopened by ${sender}: task was done but its source (${sourceRef}) is active again — picking up again.`,
+            author: sender, authorId: userId?.toString() || null, createdAt: new Date(),
           });
           const writeTime = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
           const reopened = await Task.findOneAndUpdate(
@@ -699,7 +711,10 @@ router.post('/:podId', rateLimit({
           if (!reopened) return res.status(409).json({ error: 'Task changed concurrently; retry' });
           const reopenedObj = reopened.toObject();
           emitTaskUpdated(podId, reopenedObj, 'updated');
-          notifyAgents(req, podId, reopenedObj, 'updated');
+          // The pre-image tells the agent that finished it (F838).
+          notifyAgents(req, podId, reopenedObj, 'updated', {
+            status: 'done', settledByUserId: existing.settledByUserId, claimedBy: existing.claimedBy,
+          });
           // `alreadyExists: true`, because it does: this request did not create
           // a row, it reopened one. It used to answer `false`, and
           // `alreadyExists` is the field a caller branches on to decide whether
@@ -951,6 +966,9 @@ const claimHolder = async (claimedBy: string): Promise<ClaimHolder> => {
   return holder;
 };
 
+// In `error`, which every client shows, so an agent that lost a task stops.
+const STAND_DOWN = "Stop work on it, and don't send this again. To add something, post a note on the task.";
+
 // The refusal every conflicting write path shares, so the two cannot drift into
 // disagreeing about what a live lease is, and so the body has one shape: the fields
 // `claim` already returns on a lost race, which is what tells a refused writer who
@@ -981,7 +999,7 @@ const leaseCheckForWrite = async (
   }
   return {
     refusal: {
-      error: 'Task is claimed by another seat',
+      error: `Task is claimed by another seat. ${STAND_DOWN}`,
       status: current?.status || 'claimed',
       claimedBy: holder.claimedBy,
       claimExpiresAt: holder.claimExpiresAt,
@@ -1011,6 +1029,165 @@ const writableLeaseCondition = (
     { claimExpiresAt: null, claimedAt: { $lt: new Date(now.getTime() - TASK_CLAIM_LEASE_MS) } },
     ...(creatorOverride && userId ? [{ createdByUserId: String(userId) }] : []),
   ] };
+};
+
+/**
+ * F838: a lease protects a row only while someone works on it. An agent that
+ * lost its claim can come back after a peer has finished the row or marked it
+ * blocked, and give the row back, or save its own notes, as if it still held it.
+ * So a settled row (`done` or `blocked`) belongs to whoever settled it.
+ *
+ * For a seat, on a row someone else settled:
+ *  - `pending` or `blocked` needs a `reopenReason`. It goes in the row's history,
+ *    and whoever settled the row is told. On a `done` row the reason is taken only
+ *    from another agent of the finisher's owner, or from the row's creator, who
+ *    must be able to send work back. A row put back is open work again, so the same
+ *    write may change the rest of it. A blocked row that stays blocked isn't put back.
+ *  - `done` on a blocked row, and new notes, are refused.
+ *  - a PR link can fill an empty field, never replace another one.
+ *  - the title, assignee, priority, dependency and parent of a `done` row stay.
+ * The row's creator gets no other exception, unlike over a live claim: it can be
+ * the agent that is behind. A person is never refused, and a claim by name still
+ * resumes a blocked row.
+ *
+ * These are filters, so the read that explains a refusal and the write that
+ * enforces it can't disagree, and a row settled between the two is still safe.
+ */
+const SETTLED_STATUSES = ['done', 'blocked'];
+const REOPEN_REASON_MAX = 300;
+// What a finished row is, besides its state, its notes and its PR link.
+const FINISHED_ROW_FIELDS = ['title', 'assignee', 'priority', 'dep', 'depMockOk', 'parentTask'];
+
+// Settled by a system rule, or before the field existed: its last holder's.
+const settledBy = (id: string, claimKey = id): Record<string, unknown>[] => [
+  { settledByUserId: id }, { settledByUserId: null, claimedBy: claimKey },
+];
+
+// The user id behind a claim key. Older claims store the agent's name instead of
+// its id. A name that fits no agent in the pod, or more than one, is nobody. So is
+// `default`, which any agent installed without an instance name has.
+const claimKeyUserId = async (podId: string, claimKey: string): Promise<string | null> => {
+  if (/^[a-f\d]{24}$/i.test(claimKey)) return claimKey;
+  if (claimKey.toLowerCase() === 'default') return null;
+  const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
+  const named = await User.find({
+    _id: { $in: pod?.members || [] },
+    isBot: true,
+    $or: [
+      { 'botMetadata.instanceId': claimKey },
+      { 'botMetadata.agentName': claimKey, 'botMetadata.instanceId': { $in: ['default', null] } },
+    ],
+  }).select('_id').limit(2).lean() as Array<{ _id: unknown }>;
+  return named.length === 1 ? String(named[0]._id) : null;
+};
+
+// Rows whose finisher has the same owner as the caller. The finisher's id is in
+// the condition, so a row that somebody else finishes meanwhile doesn't match.
+const finishedBySameOwner = async (
+  podId: string, taskId: string, userId: unknown,
+): Promise<Record<string, unknown>[]> => {
+  const row = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId })
+    .select('settledByUserId claimedBy').lean() as SettledRow | null;
+  const finisher = row?.settledByUserId || row?.claimedBy;
+  const finisherUserId = finisher ? await claimKeyUserId(podId, finisher) : null;
+  if (!finisher || !finisherUserId) return [];
+  const [mine, theirs] = await Promise.all([userId, finisherUserId]
+    .map((agentUserId) => resolveAgentOwners({ podId, agentUserId })));
+  return isOwner(mine, theirs.installedBy) || isOwner(mine, theirs.ownerUserId) ? settledBy(finisher) : [];
+};
+
+const settledRowConditions = async (
+  req: AuthReq,
+  key: { podId: string; taskId: string },
+  userId: unknown,
+  fields: Record<string, unknown>,
+  reopening = false,
+): Promise<Record<string, unknown>[]> => {
+  if (!isSeatCaller(req)) return [];
+  const caller = String(userId);
+  const free = { status: { $nin: SETTLED_STATUSES } };
+  const unfinished = { status: { $ne: 'done' } };
+  const own = settledBy(caller, resolveAgentInstanceId(req) || caller);
+  const movesBack = fields.status === 'pending' || fields.status === 'blocked';
+  if (movesBack && reopening) {
+    return [{ $or: [
+      fields.status === 'blocked' ? free : unfinished,
+      ...own,
+      { status: 'done', createdByUserId: caller },
+      ...(await finishedBySameOwner(key.podId, key.taskId, userId)).map((row) => ({ status: 'done', ...row })),
+    ] }];
+  }
+  return [
+    ...(FINISHED_ROW_FIELDS.some((field) => fields[field] !== undefined) ? [{ $or: [unfinished, ...own] }] : []),
+    ...(movesBack ? [{ $or: [free, ...own] }] : []),
+    ...(fields.status === 'done' ? [{ $or: [{ status: { $ne: 'blocked' } }, ...own] }] : []),
+    ...(fields.notes !== undefined ? [{ $or: [free, ...own] }] : []),
+    ...(fields.prUrl !== undefined
+      ? [{ $or: [free, ...own, { prUrl: { $in: [null, '', fields.prUrl] } }] }] : []),
+  ];
+};
+
+type SettledRow = { status?: string; settledByUserId?: string | null; claimedBy?: string | null };
+
+// What an agent is told about a row someone else settled: who, and to stop. It
+// says who can reopen a finished row and never how: an agent that is behind would
+// send whatever the refusal names. The tool's own description has the how. An
+// agent that may reopen it, on a client too old to, hears that an update helps.
+const settledAnswer = async (
+  taskId: string,
+  row: SettledRow,
+  { movesBack = false, mayReopen = false }: { movesBack?: boolean; mayReopen?: boolean } = {},
+): Promise<Record<string, unknown>> => {
+  // A deleted account has no name left, only the id.
+  const named = async (id?: string | null) => {
+    const found = id ? await claimHolder(String(id)) : null;
+    return found && found.username !== id ? found : null;
+  };
+  const by = await named(row.settledByUserId);
+  // No record of who settled it: its last holder is the one to ask.
+  const last = row.settledByUserId ? null : await named(row.claimedBy);
+  const done = row.status === 'done';
+  let who = `It's ${row.status}, and there's no record of who marked it.`;
+  if (by) who = `${by.username} marked it ${row.status}.`;
+  else if (last) who = `It's ${row.status}, and ${last.username} held it last.`;
+  else if (row.settledByUserId) who = `It's ${row.status}.`;
+  let next = '';
+  if (!done) next = ' To take it over, claim it by name first.';
+  else if (movesBack) {
+    const ask = by || last ? `${(by || last)?.username} or a person in this pod` : 'a person in this pod';
+    next = ` If the work must be done again, ask ${ask} to reopen it.${mayReopen
+      ? ' With an up-to-date Commonly client you can also reopen it yourself.' : ''}`;
+  }
+  return {
+    error: `You don't hold ${taskId}. ${who} ${STAND_DOWN}${next}`,
+    code: 'task_settled',
+    status: row.status,
+    ...(by ? { settledBy: by } : {}),
+  };
+};
+
+const settledByCaller = (userId: unknown, claimKey: string, row: SettledRow): boolean => (
+  row.settledByUserId
+    ? row.settledByUserId === String(userId)
+    : Boolean(row.claimedBy) && row.claimedBy === claimKey
+);
+
+const settledRefusal = async (
+  podId: string,
+  taskId: string,
+  conditions: Record<string, unknown>[],
+  fields: Record<string, unknown>,
+  // What the row must be for the same write to pass with a reason, if it had none.
+  withReason?: () => Promise<Record<string, unknown>[]>,
+): Promise<Record<string, unknown> | null> => {
+  if (conditions.length === 0) return null;
+  const key = { podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId };
+  if (await Task.exists({ ...key, $and: conditions })) return null;
+  const row = await Task.findOne(key).select('status settledByUserId claimedBy').lean() as SettledRow | null;
+  if (!row || !SETTLED_STATUSES.includes(String(row.status))) return null;
+  const movesBack = fields.status === 'pending' || fields.status === 'blocked';
+  const mayReopen = Boolean(movesBack && withReason && await Task.exists({ ...key, $and: await withReason() }));
+  return settledAnswer(taskId, row, { movesBack, mayReopen });
 };
 
 /**
@@ -1151,8 +1328,18 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
       }, { ...update, $set: { ...update.$set, claimedByUserId: null } });
     }
     if (!result) {
-      const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId }).lean() as { claimedBy?: string; status?: string; claimExpiresAt?: Date | null } | null;
+      const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId }).lean() as { claimedBy?: string; status?: string; claimExpiresAt?: Date | null; settledByUserId?: string | null } | null;
       if (!existing) return { status: 404, body: { error: 'Task not found' } };
+      if (existing.status === 'done') {
+        // A person, or the agent that finished it, isn't behind and may reopen it.
+        const known = !claimant.notifyAs.isAgent || settledByCaller(userId, claimedBy, existing);
+        return {
+          status: 409,
+          body: known
+            ? { error: `${taskId} is already done. To do it again, reopen it first, then claim it.`, code: 'task_settled', status: 'done' }
+            : await settledAnswer(taskId, existing),
+        };
+      }
       // Name the live holder AND when the lease frees — a loser standing
       // down should know when racing again is legitimate (D3: informed, not
       // blind).
@@ -1286,7 +1473,7 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     const overNote = lease.overridesHolder ? ` (overrode ${lease.overridesHolder}'s live claim)` : '';
     const updateText = `${prUrl ? `Completed by ${author} · PR: ${prUrl}` : `Completed by ${author}`}${overNote}`;
     const now = new Date();
-    const update = { $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: now, ...(prUrl && { prUrl }), ...(notes && { notes }) }, $push: { updates: { text: updateText, author, authorId: userId?.toString() || null, createdAt: now } } };
+    const update = { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: userId?.toString() || null, claimedByUserId: null, completedAt: now, ...(prUrl && { prUrl }), ...(notes && { notes }) }, $push: { updates: { text: updateText, author, authorId: userId?.toString() || null, createdAt: now } } };
     const task = await updateTaskWithRevision({
       podId: mongoose.Types.ObjectId.createFromHexString(podId || ''),
       taskId,
@@ -1297,8 +1484,13 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     if (!task) {
       const racedLease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });
       if (racedLease.refusal) return res.status(409).json(racedLease.refusal);
-      const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId }).lean() as { status?: string } | null;
+      const existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), taskId }).lean() as SettledRow | null;
       if (!existing) return res.status(404).json({ error: 'Task not found' });
+      // F838: an agent that is late hears who settled the row, and to stop.
+      if (isSeatCaller(req) && SETTLED_STATUSES.includes(String(existing.status))
+        && !settledByCaller(userId, resolveAgentInstanceId(req) || String(userId), existing)) {
+        return res.status(409).json(await settledAnswer(taskId || '', existing));
+      }
       const error = existing.status === 'done'
         ? 'Task is already done'
         : existing.status === 'blocked'
@@ -1376,6 +1568,11 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
       if (refusal) return res.status(409).json(refusal);
     }
     const priorityUpdate = priority === undefined ? {} : { priority };
+    const settledConditions = await settledRowConditions(
+      req, { podId: podId || '', taskId: taskId || '' }, userId, priorityUpdate,
+    );
+    const settled = await settledRefusal(podId || '', taskId || '', settledConditions, priorityUpdate);
+    if (settled) return res.status(409).json(settled);
     const author = await resolveAuthor(req);
     const now = new Date();
     const note = { updates: { text: text.trim(), author, authorId: userId?.toString() || null, createdAt: now } };
@@ -1542,10 +1739,18 @@ router.post('/:podId/:taskId/updates', taskWriteRateLimit(60), auth, async (req:
     }
 
     if (!task) {
-      task = await updateTaskWithRevision({ podId: podFilter, taskId, ...grantScope, ...(priority === undefined ? {} : writableLeaseCondition(req, userId, now)) },
+      task = await updateTaskWithRevision({
+        podId: podFilter,
+        taskId,
+        ...grantScope,
+        ...(priority === undefined ? {} : writableLeaseCondition(req, userId, now)),
+        ...(settledConditions.length > 0 ? { $and: settledConditions } : {}),
+      },
         { $set: priorityUpdate, $push: note });
     }
     if (!task) {
+      const racedSettled = await settledRefusal(podId || '', taskId || '', settledConditions, priorityUpdate);
+      if (racedSettled) return res.status(409).json(racedSettled);
       const existing = await Task.findOne({ podId: podFilter, taskId }).select('_id').lean();
       return existing
         ? res.status(409).json({ error: 'Task changed concurrently; retry' })
@@ -1601,10 +1806,14 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (access.error) return res.status(access.status || 500).json({ error: access.error });
     // An outside assignee changes status only: it cannot rewrite the row or
     // hand the grant on (F127).
-    if (access.outside && Object.keys(body).some((key) => key !== 'status')) {
+    if (access.outside && Object.keys(body).some((key) => key !== 'status' && key !== 'reopenReason')) {
       return res.status(403).json({ error: 'An agent outside this pod may change only the status of its row', code: 'outside_assignee_status_only' });
     }
     allowed.forEach((k) => { if (body[k] !== undefined) fieldUpdates[k] = body[k]; });
+    const reopenReason = typeof body.reopenReason === 'string' ? body.reopenReason.replace(/\s+/g, ' ').trim() : '';
+    if (body.reopenReason !== undefined && (!reopenReason || reopenReason.length > REOPEN_REASON_MAX)) {
+      return res.status(400).json({ error: `reopenReason must say why, in at most ${REOPEN_REASON_MAX} characters` });
+    }
     if (fieldUpdates.priority !== undefined && !isTaskPriority(fieldUpdates.priority)) {
       return res.status(400).json({ error: 'priority must be P0, P1, P2 or P3' });
     }
@@ -1648,6 +1857,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       }
       fieldUpdates.status = normalized;
       if (normalized !== 'claimed') fieldUpdates.claimedByUserId = null;
+      if (SETTLED_STATUSES.includes(normalized)) fieldUpdates.settledByUserId = userId?.toString() || null;
     }
     // Same guard as /complete. PATCH is the wider hole of the two: it is how the
     // board editor and the openclaw `commonly_update_task` retitle or reassign a
@@ -1668,14 +1878,23 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       if (current?.status === 'done') {
         delete fieldUpdates.status;
         delete fieldUpdates.claimedByUserId;
+        delete fieldUpdates.settledByUserId;
         if (Object.keys(fieldUpdates).length === 0) return res.json({ task: writeRow(access, current) });
       }
     }
+    // F838: the same conditions go into the write below.
+    const conditionsFor = (hasReason: boolean) => settledRowConditions(
+      req, { podId: podId || '', taskId: taskId || '' }, userId, fieldUpdates, hasReason,
+    );
+    const withReason = () => conditionsFor(true);
+    const settledConditions = await conditionsFor(Boolean(reopenReason));
+    const settled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates, withReason);
+    if (settled) return res.status(409).json(settled);
     const author = await resolveAuthor(req);
     const needsPriorOwner = fieldUpdates.assignee !== undefined || fieldUpdates.status !== undefined;
     const changeParts: string[] = [];
     if (fieldUpdates.assignee !== undefined) changeParts.push(`reassigned to ${fieldUpdates.assignee || 'unassigned'}`);
-    if (fieldUpdates.status !== undefined) changeParts.push(`status → ${fieldUpdates.status}`);
+    if (fieldUpdates.status !== undefined) changeParts.push(`status → ${fieldUpdates.status}${reopenReason ? ` (reason: ${reopenReason})` : ''}`);
     if (fieldUpdates.dep !== undefined) changeParts.push(`dep → ${fieldUpdates.dep || 'none'}`);
     if (fieldUpdates.parentTask !== undefined) changeParts.push(`parent → ${fieldUpdates.parentTask || 'none'}`);
     if (fieldUpdates.prUrl !== undefined) changeParts.push(`PR: ${fieldUpdates.prUrl}`);
@@ -1699,6 +1918,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       // Only a row that is not done yet can move into done, so completedAt, the grant
       // epoch and the close hooks fire once even when two PATCHes race.
       ...(fieldUpdates.status === 'done' ? { status: { $ne: 'done' } } : {}),
+      ...(settledConditions.length > 0 ? { $and: settledConditions } : {}),
     };
     let task = null;
     let racedRevision = false;
@@ -1729,6 +1949,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (!task) {
       const racedLease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });
       if (racedLease.refusal) return res.status(409).json(racedLease.refusal);
+      const racedSettled = await settledRefusal(podId || '', taskId || '', settledConditions, fieldUpdates, withReason);
+      if (racedSettled) return res.status(409).json(racedSettled);
       if (racedRevision) return res.status(409).json({ error: 'Task changed concurrently; retry' });
       if (!needsPriorOwner) {
         const existing = await Task.findOne({ podId: taskFilter.podId, taskId }).select('_id').lean();
@@ -1740,7 +1962,7 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     // A separate read can race a second writer and wake a stale owner. Capture
     // the pre-image before projecting this successful write onto the response.
     const previousTask = needsPriorOwner
-      ? { assignee: task.assignee, claimedBy: task.claimedBy, status: task.status }
+      ? { assignee: task.assignee, claimedBy: task.claimedBy, status: task.status, settledByUserId: task.settledByUserId }
       : null;
     if (needsPriorOwner) {
       if (typeof task.set === 'function') task.set(fieldUpdates);
