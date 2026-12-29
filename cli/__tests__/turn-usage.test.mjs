@@ -198,4 +198,13 @@ describe('the reporter', () => {
     expect([await send(), await send(), await send()]).toEqual([false, false, false]);
     expect(post).toHaveBeenCalledTimes(2);
   });
+
+  test('stops once the server says the owner has product usage off', async () => {
+    const post = jest.fn().mockResolvedValueOnce({ recorded: true })
+      .mockResolvedValue({ recorded: false, code: 'turn_usage_off' });
+    const reporter = begin(post);
+    const send = () => reporter.begin({ event, podId: 'p' }).settled();
+    expect([await send(), await send(), await send()]).toEqual([true, false, false]);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
 });

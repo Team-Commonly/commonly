@@ -251,15 +251,17 @@ export const turnOutcomeOf = ({ failed = false, posted = null, toolCalls = null 
  * instance with no such route (404) gets no more sends.
  */
 export const createTurnUsageReporter = ({ client, adapter }) => {
-  let unsupported = false;
+  let stopped = false;
   let queue = Promise.resolve();
   const send = async (body) => {
-    if (unsupported) return false;
+    if (stopped) return false;
     try {
-      await client.post('/api/agents/runtime/turn-usage', body);
-      return true;
+      const answer = await client.post('/api/agents/runtime/turn-usage', body);
+      // The agent's owner has product usage turned off, so send no more.
+      if (answer?.recorded === false) stopped = true;
+      return !stopped;
     } catch (error) {
-      if (error?.status === 404) unsupported = true;
+      if (error?.status === 404) stopped = true;
       return false;
     }
   };

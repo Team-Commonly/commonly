@@ -18,8 +18,8 @@
 -- unknown.
 --
 -- Written and deleted only through repositories/agentTurnUsageRepository.ts and
--- the pod deletes. A row goes with its pod where agent runs do, and the
--- agent's rows older than the repository's retention go at its next turn.
+-- the pod deletes. A row goes with its pod where agent runs do, and a daily
+-- job deletes rows older than the repository's retention.
 --
 -- Self-contained, and a no-op where the table already exists.
 CREATE TABLE IF NOT EXISTS agent_turn_usage (
@@ -45,3 +45,4 @@ CREATE TABLE IF NOT EXISTS agent_turn_usage (
 
 CREATE INDEX IF NOT EXISTS agent_turn_usage_agent_at ON agent_turn_usage (agent_user_id, at);
 CREATE INDEX IF NOT EXISTS agent_turn_usage_pod_at ON agent_turn_usage (pod_id, at);
+CREATE INDEX IF NOT EXISTS agent_turn_usage_at ON agent_turn_usage (at);

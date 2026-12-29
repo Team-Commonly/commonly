@@ -44,5 +44,14 @@ comparison has to say how many it skipped.
 - A send never holds up a turn and is never retried. A lost row is lost.
 - A 404 means the server predates the route, and the CLI stops sending until it
   restarts. So the route answers 403, not 404, for a pod the agent isn't in.
-- A row is dropped at that agent's next turn once it is 180 days old, and goes
-  with its pod wherever a pod's agent runs are deleted.
+- The agent owner's "Share product usage with Commonly" setting decides
+  (`backend/services/turnUsageSetting.ts`). The owner is the person on the
+  agent's record, else whoever installed it in that pod. An owner who never
+  chose gets the regional default, by the country the agent's computer connects
+  from. With no known owner, nothing is stored.
+- When it is off, the server stores nothing and answers
+  `{ recorded: false, code: 'turn_usage_off' }`, and the CLI stops sending until
+  it restarts. Turning the setting on takes effect at the agent's next start.
+- So the rows are a sample: agents whose owner has it off are missing.
+- A daily job deletes rows older than 180 days, and a row goes with its pod
+  wherever a pod's agent runs are deleted.

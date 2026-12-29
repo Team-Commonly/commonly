@@ -35,7 +35,7 @@ export interface AgentTurnUsage {
   outcome: (typeof TURN_USAGE_OUTCOMES)[number];
 }
 
-/** Stores one turn, and drops this agent's rows past the retention. */
+/** Stores one turn. */
 export const recordTurnUsage = async (turn: AgentTurnUsage, now: Date = new Date()): Promise<void> => {
   const pool = loadPool();
   if (!pool) {
@@ -50,8 +50,15 @@ export const recordTurnUsage = async (turn: AgentTurnUsage, now: Date = new Date
       turn.input, turn.cacheRead, turn.cacheWrite, turn.output, turn.requests, turn.toolCalls, turn.subagents,
       turn.compacted, turn.outcome, now],
   );
-  await pool.query(
-    'DELETE FROM agent_turn_usage WHERE agent_user_id = $1 AND at < $2',
-    [turn.agentUserId, new Date(now.getTime() - TURN_USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000)],
+};
+
+/** Drops every row past the retention, whether or not its agent still runs. Daily (schedulerService). */
+export const deleteExpiredTurnUsage = async (now: Date = new Date()): Promise<number> => {
+  const pool = loadPool();
+  if (!pool) return 0;
+  const result = await pool.query(
+    'DELETE FROM agent_turn_usage WHERE at < $1',
+    [new Date(now.getTime() - TURN_USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000)],
   );
+  return result.rowCount;
 };

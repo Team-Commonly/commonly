@@ -9,11 +9,17 @@ const path = require('path');
 let mockAgentUser;
 const mockExists = jest.fn();
 const mockDb = { pool: null };
+const mockOwners = jest.fn();
+let mockOwner;
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, res, next) => {
   if (mockAgentUser) req.agentUser = mockAgentUser;
   next();
 });
 jest.mock('../../../models/Pod', () => ({ exists: (...args) => mockExists(...args) }));
+jest.mock('../../../services/agentOwnerService', () => ({
+  ...jest.requireActual('../../../services/agentOwnerService'),
+  resolveAgentOwnersOrThrow: (...args) => mockOwners(...args),
+}));
 jest.mock('../../../config/db-pg', () => ({ get pool() { return mockDb.pool; } }));
 
 const app = express();
@@ -26,13 +32,20 @@ const TURN = {
   podId: POD, adapter: 'claude', model: 'claude-opus-5-5', wake: 'chat.mention', events: 1, resumed: true,
   input: 4, cacheRead: 9321, cacheWrite: 4249, output: 141, requests: 2, toolCalls: 1, subagents: false, compacted: true, outcome: 'posted',
 };
-const post = (body) => request(app).post('/api/agents/runtime/turn-usage').send(body);
+const User = require('../../../models/User');
+const { deleteExpiredTurnUsage } = require('../../../repositories/agentTurnUsageRepository');
+
+const post = (body, country = 'US') => request(app).post('/api/agents/runtime/turn-usage')
+  .set('CF-IPCountry', country).send(body);
 const rows = async () => (await mockDb.pool.query('SELECT * FROM agent_turn_usage ORDER BY id')).rows;
 
 describe('POST /api/agents/runtime/turn-usage', () => {
   beforeEach(async () => {
     mockAgentUser = { _id: 'seat-1' };
     mockExists.mockReset().mockResolvedValue({ _id: POD });
+    mockOwners.mockReset().mockResolvedValue({ ownerUserId: 'owner', installedBy: 'installer' });
+    mockOwner = { preferences: { usageEvents: true } };
+    jest.spyOn(User, 'findById').mockImplementation(() => ({ select: () => ({ lean: async () => mockOwner }) }));
     mockDb.pool = new (newDb().adapters.createPg().Pool)();
     await mockDb.pool.query(MIGRATION);
   });
@@ -95,15 +108,53 @@ describe('POST /api/agents/runtime/turn-usage', () => {
     expect((await post(TURN)).status).toBe(503);
   });
 
-  test('drops this agent\'s rows past the retention, and nobody else\'s', async () => {
+  const OFF = { recorded: false, code: 'turn_usage_off' };
+  test.each([
+    ['on', true, 'DE', true],
+    ['off', false, 'US', false],
+    ['never chosen, outside the opt-in region', undefined, 'US', true],
+    ['never chosen, in the EU', undefined, 'DE', false],
+    ['never chosen, in the UK', undefined, 'GB', false],
+    ['never chosen, country unknown', undefined, 'XX', false],
+  ])("follows the owner's product usage setting: %s", async (_name, usageEvents, country, stored) => {
+    mockOwner = { preferences: { usageEvents } };
+    const response = await post(TURN, country);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(stored ? { recorded: true } : OFF);
+    expect(await rows()).toHaveLength(stored ? 1 : 0);
+    expect(User.findById).toHaveBeenCalledWith('owner');
+  });
+
+  test('with no owner on record, the person who installed it here decides', async () => {
+    mockOwners.mockResolvedValue({ ownerUserId: null, installedBy: 'installer' });
+    expect((await post(TURN)).body).toEqual({ recorded: true });
+    expect(User.findById).toHaveBeenCalledWith('installer');
+  });
+
+  test('stores nothing for an agent with no known owner, or whose owner is gone', async () => {
+    mockOwners.mockResolvedValueOnce({ ownerUserId: null, installedBy: null });
+    expect((await post(TURN)).body).toEqual(OFF);
+    mockOwner = null;
+    expect((await post(TURN)).body).toEqual(OFF);
+    expect(await rows()).toEqual([]);
+  });
+
+  test('a failed owner read stores nothing and is not an "off"', async () => {
+    mockOwners.mockRejectedValue(new Error('mongo down'));
+    expect((await post(TURN)).status).toBe(503);
+    expect(await rows()).toEqual([]);
+  });
+
+  test('the daily cleanup drops rows past the retention, whichever agent they belong to', async () => {
     const old = `INSERT INTO agent_turn_usage (agent_user_id, pod_id, adapter, wake, events, resumed, outcome, at)
       VALUES ($1, $2, 'claude', 'heartbeat', 1, true, 'nothing', $3)`;
     const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     await mockDb.pool.query(old, ['seat-1', POD, daysAgo(181)]);
     await mockDb.pool.query(old, ['seat-1', POD, daysAgo(179)]);
-    await mockDb.pool.query(old, ['seat-2', POD, daysAgo(181)]);
-    expect((await post(TURN)).status).toBe(200);
-    expect((await rows()).map((row) => [row.agent_user_id, row.outcome]))
-      .toEqual([['seat-1', 'nothing'], ['seat-2', 'nothing'], ['seat-1', 'posted']]);
+    await mockDb.pool.query(old, ['stopped-seat', POD, daysAgo(181)]);
+    expect(await deleteExpiredTurnUsage()).toBe(2);
+    expect((await rows()).map((row) => row.agent_user_id)).toEqual(['seat-1']);
+    mockDb.pool = null;
+    expect(await deleteExpiredTurnUsage()).toBe(0);
   });
 });
