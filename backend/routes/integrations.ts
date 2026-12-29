@@ -262,7 +262,9 @@ type ManagedConnector = {
 // role doesn't open a personal pod (DMService.canViewPod), and an admin let in
 // by the role alone to a private pod is logged. It covers seeing which keys a
 // connector has, and ending one.
-async function canOperateIntegration(integration: ManagedConnector | null, userId: string): Promise<boolean> {
+async function canOperateIntegration(
+  integration: { createdBy?: { toString: () => string }; podId?: unknown } | null, userId: string,
+): Promise<boolean> {
   if (!await canDeleteIntegration(integration, userId)) return false;
   if (String(integration?.createdBy || '') === userId) return true;
   const pod = await Pod.findById(integration?.podId) as { _id?: unknown; type?: string; publicRead?: boolean } | null;
