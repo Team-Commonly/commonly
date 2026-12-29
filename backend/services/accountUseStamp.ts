@@ -24,7 +24,10 @@
  * An agent is never the owner, the owner's other agents included. `kernel` is
  * narrow: heartbeats, first contacts and kernel wakes that carry no task text.
  * Assigned-task, board and lease wakes carry text people write, strangers
- * included, so they are `unknown`.
+ * included, so they are `unknown`. One exception: a wake that names only tasks
+ * for its owner to have written (`payload.ownerTaskIds`, ownerTaskWakeService)
+ * is the owner's own request when they still are. Its text is built here, from
+ * those tasks as they are now, and quotes nobody else.
  *
  * `requesterSharesTeamPod` is computed only for an agent-room or agent-dm row
  * that some sender other than the owner wrote. It is true when every such
@@ -38,12 +41,15 @@
  * `User.find`, both lean and projected, whatever its length. A failure leaves
  * the whole page unstamped (older CLIs and the CLI fallback handle that) and
  * logs one line. A page holding such a DM row costs one `Pod.aggregate` more,
- * for the team-pod check. Nothing here touches enqueue, ack or storage.
+ * for the team-pod check, and a page holding an owner's task wake costs one
+ * `Task.find`, or two when a task there has a dependency. Nothing here touches
+ * enqueue, ack or storage.
  */
 import { Types } from 'mongoose';
 import Pod from '../models/Pod';
 import User from '../models/User';
 import { classifyRuntime } from './agentStateService';
+import { ownedSeatOf, ownerTaskWakeText, readOwnerTasks } from './ownerTaskWakeService';
 import { podVisibility, PodVisibility } from './podVisibility';
 import { describeError } from '../utils/safeErrorLog';
 
@@ -159,11 +165,15 @@ export const isByoSeat = (installations: Row[] | null | undefined): boolean => (
 // its owner). Null when the row is missing: an unresolved sender.
 type Sender = { id: string; kind: 'human' | 'agent' } | null;
 
+// `content` replaces the event's own text: an owner's task wake says what the
+// tasks say now.
+interface ServedStamp { accountUse: AccountUse; content?: string }
+
 const buildStamps = async (
   events: ServedEvent[],
   agentUser: Row | null | undefined,
   credential: Row | null | undefined,
-): Promise<AccountUse[]> => {
+): Promise<ServedStamp[]> => {
   // botMetadata.ownerUserId is written when a person installs an agent they run,
   // so an older account may have none; issuing a runtime key records the owner on the AgentCredential row, which agent auth
   // has already loaded (req.agentCredential), so the fallback costs no query.
@@ -188,7 +198,8 @@ const buildStamps = async (
     userFilter.push({ isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId });
   });
 
-  const [pods, users] = await Promise.all([
+  const seat = ownerUserId ? ownedSeatOf(agentUser, ownerUserId) : null;
+  const [pods, users, ownerTasks] = await Promise.all([
     podIds.size > 0
       ? Pod.find({ _id: { $in: [...podIds] } }).select('_id type publicRead communityListed joinPolicy').lean()
       : [],
@@ -197,7 +208,8 @@ const buildStamps = async (
         .select('_id username isBot botMetadata.agentName botMetadata.instanceId')
         .lean()
       : [],
-  ]) as [Row[], Row[]];
+    seat ? readOwnerTasks(events) : [],
+  ]) as [Row[], Row[], Row[]];
 
   const podById = new Map(pods.map((pod) => [String(pod._id), pod]));
   const userById = new Map(users.map((user) => [String(user._id), user]));
@@ -205,7 +217,8 @@ const buildStamps = async (
     .filter((user) => user.isBot === true && user.botMetadata?.agentName)
     .map((user) => [botKey(user.botMetadata.agentName, user.botMetadata.instanceId), user]));
 
-  const ownerName = ownerUserId ? (userById.get(ownerUserId)?.username ?? null) : null;
+  const owner = ownerUserId ? userById.get(ownerUserId) : undefined;
+  const ownerName = owner?.username ?? null;
 
   // A lean row has no schema defaults; no isBot is a person (User.isBot
   // defaults to false).
@@ -224,7 +237,16 @@ const buildStamps = async (
     };
     const noSenders: Sender[] = [];
 
-    // Task text with no proven author (v1) is unknown: not the owner, no ids.
+    const ownText = seat && owner && owner.isBot !== true && ownerName
+      ? ownerTaskWakeText(event, ownerTasks, seat, ownerName) : null;
+    if (ownText) {
+      return {
+        stamp: { ...base, requesterUserIds: [seat!.ownerUserId], requesterKind: 'human' as const },
+        nonOwner: noSenders,
+        content: ownText,
+      };
+    }
+    // Task text with no proven author is unknown: not the owner, no ids.
     if (isKernelWake(event) || isTaskTextWake(event)) {
       const requesterKind: RequesterKind = isKernelWake(event) ? 'kernel' : 'unknown';
       return { stamp: { ...base, requesterUserIds: [], requesterKind }, nonOwner: noSenders };
@@ -292,7 +314,7 @@ const buildStamps = async (
       stamp.requesterSharesTeamPod = nonOwner.every((sender) => sender !== null && sharedIds.has(sender.id));
     });
   }
-  return stamps.map(({ stamp }) => stamp);
+  return stamps.map(({ stamp, content }) => ({ accountUse: stamp, content }));
 };
 
 /**
@@ -314,7 +336,8 @@ export async function stampAccountUse<T extends ServedEvent>(
     // Assigned only once every stamp is built, so a failure stamps nothing.
     events.forEach((event, i) => {
       if (!event.payload || typeof event.payload !== 'object') event.payload = {};
-      (event.payload as Row).accountUse = stamps[i];
+      const { accountUse, content } = stamps[i];
+      Object.assign(event.payload as Row, { accountUse }, content === undefined ? {} : { content });
     });
   } catch (err) {
     console.warn('[account-use] stamp failed; page served unstamped:', describeError(err).message);

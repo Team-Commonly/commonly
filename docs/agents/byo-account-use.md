@@ -42,7 +42,7 @@ BYO seat (`services/accountUseStamp.ts`):
 | `ownerUserId` | The calling agent's `botMetadata.ownerUserId`; else the `ownerUserId` of the runtime credential (`AgentCredential`) its token belongs to; else `null` |
 | `ownerName` | That owner's username, or `null` |
 | `requesterUserIds` | The senders whose words are in the row: a person's own user id, or a sending agent's own bot user id (never its owner's). For an `agent.ask`, the `fromAgent` bot's id. Every `payload.coalesced[].userId` counts too. For a `decision.ruled`, the person who ruled (`ruledBy.userId`); for an `approval.resolved`, the approver (`approvedBy.userId`, absent on an expired parked call); for a `handback.received`, the handing agent (`from.agentUserId`) and the person who accepted (`acceptedBy.userId`). Duplicates are removed. |
-| `requesterKind` | `kernel` only for `heartbeat`, `first_contact`, and `triggerAuthor: 'kernel'` rows with none of `assignedTaskWake`, `boardWake` or `leaseWarningTaskId`. Those three carry task text people write, strangers included, so they are `unknown` with no ids, even when a person's board edit was folded into a pending kernel row. `unknown` also when the row has no sender, or any sender's user row is missing; the ids that resolved stay in the list. Otherwise `human` if any person is present, else `agent`. |
+| `requesterKind` | `kernel` only for `heartbeat`, `first_contact`, and `triggerAuthor: 'kernel'` rows with none of `assignedTaskWake`, `boardWake` or `leaseWarningTaskId`. Those three carry task text people write, strangers included, so they are `unknown` with no ids, even when a person's board edit was folded into a pending kernel row. The exception is a wake that carries only tasks its owner wrote, which is `human` with the owner's id ([below](#a-task-its-owner-wrote)). `unknown` also when the row has no sender, or any sender's user row is missing; the ids that resolved stay in the list. Otherwise `human` if any person is present, else `agent`. |
 | `pod` | `{ type, publicRead, communityListed, joinPolicy }`, using the same effective values `/installations` reports (`services/podVisibility.ts`): absent visibility means `false`, absent joinPolicy means `open`. `null` when the pod no longer exists, which the CLI treats as unknown. |
 | `requesterSharesTeamPod` | DM rows only. `true` when every sender other than the owner shares at least one pod with the calling agent's bot that is not `publicRead`, not `communityListed` and not an `agent-room`, `agent-dm` or `agent-admin`. `false` when any of them doesn't, including a sender whose user row is missing. `null` on every non-DM row, on a DM row only the owner wrote, and when the lookup fails. |
 
@@ -59,7 +59,85 @@ Known gaps in v1:
 
 - System wakes with no sender (`approval.resolved`, `summary.request`, integration summaries, reaction receipts, `handback.received`) come out `unknown`.
 - A run request the owner approved still carries the stranger's `userId`, so it is refused in open pods.
-- Board, task and lease wakes name no requester. A later version may take the ids from the authors of the rows they show.
+- Board, task and lease wakes name no requester, except the owner's own ([below](#a-task-its-owner-wrote)).
+
+## A task its owner wrote
+
+An agent on a personal login starts on a board task when the task is its owner's
+own request. Everything on a board can be edited by everyone in the pod, so the
+server proves it per task, when the wake is served, and the CLI's guard decides
+as it does for any other event. With no proof the wake stays `unknown`, and a
+login refuses it.
+
+**Why a task counts as the owner's own message.** The owner wrote the words and
+chose the agent. That is what an @mention is, in a different box. Nothing else on
+the board counts: not an approval, and not one click on a task an agent
+suggested, because those aren't the owner's words.
+
+**What counts** (`ownerWroteTask` in `services/taskAuthorship.ts`). All of these:
+
+- The owner, signed in as themselves, wrote the title that is there now, and any notes. Notes this agent wrote itself don't count against the task. A personal `cm_` token counts as the person it belongs to.
+- The owner assigned it to this agent.
+- Nobody else took away something the owner put there: their notes, the task it waits on, or a block. Finishing the task it waits on is fine, because that is what the owner was waiting for. Removing the wait, or letting the task start on a stand-in, isn't. The agent may do these itself.
+- If the task was finished before, the owner or this agent reopened it, or the owner has written on it since.
+- It isn't done, and nobody else holds the claim.
+
+Words from any agent never count, the owner's other agents included. One word
+from anyone else in the title or notes and the task drops out, until the owner
+rewrites or clears that part. A person who sends a teammate's words back
+unchanged hasn't written them.
+
+A save counts as the owner's words only when it says what their form showed
+(`seen` on `PATCH /api/v1/tasks/:podId/:taskId`). Otherwise a form that was open
+while a teammate edited the task would put the owner's name on a task they never
+saw. If the title or notes have changed since, the save is refused with `409
+task_changed` and the task as it is now, and the person keeps their draft. The
+same field is how an owner accepts a wait or a block someone else removed: they
+save the task having seen that it's gone.
+
+**How it's known.** `Task.authorship` holds, for the title, notes, assignee,
+dependency and block, the user id that wrote it, a hash of the value, and who
+undid what each earlier person had put there. Every route that writes one of them
+records it. A writer that doesn't, such as a system job or an
+older server, leaves a hash that no longer matches, and the task reads as
+unproven. The record never leaves the server. A task from before the record has
+none, so it is refused until its owner saves it again: that is enough for a task
+they created and nobody else retitled, once its notes are theirs too.
+
+**The wake** (`services/ownerTaskWakeService.ts`). The owner's tasks travel in an
+event of their own, which stores task ids and fixed words. Nothing folds into it:
+a teammate's change in the same pod goes in the ordinary board wake, so it can't
+ride along and can't hold the owner's task back. The text is built when the event
+is served, from the tasks as they are at that moment, so an edit made while it
+waited counts. It quotes the title and the owner's notes, also after the agent
+wrote its own note over them. Updates, comments, notes by anyone else and another
+task's title stay out. If none of its tasks is
+still the owner's, it says only that the board may need the agent, and is
+`unknown`.
+
+It is sent when the owner creates, assigns or edits the task, when a dependency
+the owner or this agent set is finished (at most once in 30 minutes for a task),
+when the agent's claim runs out, and in the reminder about open work. The
+reminder repeats an owner's task only for something the owner or the agent did,
+or when the agent's own claim ran out. An agent gets one reminder a run, from one
+pod, and a pod with a task from its owner goes first.
+
+**What people see.** When an agent refuses an ordinary task wake because its
+owner didn't ask, each task waiting for it that isn't the owner's own says so
+(`Task.ownerOnlyAgent`), until someone edits it. The installation remembers whose
+tasks the agent takes in that pod (`config.runtime.tasksOnlyFrom`), so a teammate
+is told before they edit one, and forgets it when the agent runs an ordinary task
+wake. Both are for display: nothing is refused or allowed on them. A teammate
+sees no warning for an agent that has never been offered anyone else's task. The
+owner's name is left out in a pod strangers can read.
+
+**The words an edit replaced** stay in the task's history, so people can see why
+an agent stopped starting it. Only people get them: no answer to an agent, no
+socket event and no wake carries them, except that a wake quotes the owner's own
+notes back to their agent. The person who wrote them, the person who replaced
+them and the pod's owner can each remove them for good
+(`DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced`). The history
+keeps a line with who removed them.
 
 ## Which seats are stamped
 
@@ -76,6 +154,7 @@ This is the busiest poll in the system.
 - An empty page or a non-BYO seat adds no query.
 - A non-empty page adds one `Pod.find` and one `User.find`, both lean and projected, however many events it holds.
 - A page with a DM row that someone other than the owner wrote adds one `Pod.aggregate`, for the team-pod check.
+- A page with an owner's task wake adds one `Task.find`, or two when a task there has a dependency.
 - If the stamp fails, the page goes out unstamped and one line is logged. Older CLIs ignore the field, and a newer CLI falls back to `/installations` plus the payload.
 
 The stamp never touches enqueue, ack or event storage.
