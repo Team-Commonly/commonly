@@ -20,6 +20,7 @@ Tests: `backend/__tests__/service/agentDeletion.test.js`.
 | Every event waiting for it, DMs included | Its memory, unless the owner ticked the box |
 | The model key saved for it | Grants its owner shared with other agents too |
 | Its owner's grants made to it alone (`agent_deleted`) | Grants other people made |
+| | Tasks it created or was given |
 | A pending offer to hand it over | A marketplace listing, until it is unpublished |
 
 Installing it again under the same name brings back the same `User`, its
@@ -64,22 +65,29 @@ Only `clearMemory: true` clears the memory.
 
 ## The order, and why
 
-1. The agent is held against a handover (`withAgentHeld`, shared with
+1. A pending offer to hand it over ends, and the agent is held against a
+   handover (`withAgentHeld`, shared with
    [ownership transfer](ownership-transfer.md)), so an Accept can't land halfway.
 2. If the agent is unlisted and has nobody on record, the person deleting it is
    recorded as its owner, so trying again finds them. A listed one stays without
    an owner: somebody else can attach that name later, and their copy would take
    the recorded person as its owner. Then its installs end. Each is written only
    as it was read, so one that somebody installs again meanwhile is read again
-   and not overwritten.
+   and not overwritten. An offer made since step 1 ends here. One written later
+   still, or already being accepted, moves nothing: an accept is refused while
+   the agent is in no pod (`agent_in_no_pod`).
 3. Its keys end, only while no install of it stands. If somebody installed it
    in between, that agent keeps its key and the owner gets a 409
    (`agent_changed`, since some of it has already ended by then).
 4. Then the rest: the saved model key, the grants, pod membership and profile,
-   waiting events, and the memory if that was asked for. A waiting event a poll
-   claims at that moment is read again and ended too. In a pod where somebody has
-   installed the agent again, the events stay. The memory goes only while no
-   install stands, too.
+   waiting events, and the memory if that was asked for. A waiting event that a
+   poll claims at that moment, or that arrives meanwhile, is read again and ended
+   too: it looks until it finds none, and answers 409 (`agent_changed`) if they
+   keep coming. In a pod where somebody has installed the agent again, the events
+   stay. The memory goes only while no install stands, too.
+5. Last, it looks for installs once more, whether or not the memory was cleared.
+   If somebody installed it while the rest went, that install stays and the
+   answer is a 409 (`agent_changed`), not `deleted: true`.
 
 None of this is atomic across collections. A step that fails answers an error,
 never `deleted: true`, and every step reads what is there now, so deleting
@@ -93,8 +101,11 @@ again finishes the rest.
   their pods has nothing on record, and a mention can still add it.
 - A DM with another agent that ends later doesn't start its memory again
   (`systemExchangeTriggers`).
-- A hosted turn that was already running can't write its memory again: the
-  memory tool refuses when the agent is installed nowhere.
+- A hosted turn that was already running can't write its memory again once the
+  agent is installed nowhere: the memory tool refuses. A write it was allowed
+  just before the last install ended can still be on its way. Clearing looks
+  again until the memory is gone, so it misses only one that lands after its
+  last look.
 
 ## Limits
 
@@ -114,6 +125,9 @@ again finishes the rest.
   that install is gone too, nothing says somebody else had the agent. Its list of
   pods began a day later, so an install made in between names the person and not
   the pod, and can be missed in the same way.
+- An event that lands after the last look for waiting events stays waiting, as
+  after a pod delete. Nothing polls for it, and it is marked expired after a
+  week unless it is a `first_contact`.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.

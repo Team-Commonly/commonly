@@ -156,6 +156,9 @@ describe('an owner deletes their agent (F818)', () => {
     .query({ instanceId: seat.instanceId }).set(as(user));
   const remove = (user, seat, body = {}, headers = {}) => request(app).post(`/api/registry/agents/${seat.name}/delete`)
     .set({ ...as(user), ...headers }).send({ instanceId: seat.instanceId, ...body });
+  const offer = (from, seat, to) => request(app).post('/api/ownership-transfers').set(as(from)).send({
+    kind: 'agent', agentName: seat.name, instanceId: seat.instanceId, toUserId: String(to._id),
+  });
   const rowsOf = (seat) => AgentInstallation.find({ agentName: seat.name, instanceId: seat.instanceId }).lean();
   const statusesOf = async (seat) => [...new Set((await rowsOf(seat)).map((row) => row.status))];
   const memoryOf = (seat) => AgentMemory.findOne({ agentName: seat.name, instanceId: seat.instanceId }).lean();
@@ -538,6 +541,56 @@ describe('an owner deletes their agent (F818)', () => {
       expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
     });
 
+    test('an offer made while it is being deleted ends too', async () => {
+      const { ana, ben, seat } = await scene();
+      const real = transferRepo.nextGeneration;
+      let offered;
+      // The first look for an offer has been and gone by the time the agent is held.
+      jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        offered = await offer(ana, seat, ben);
+        return real();
+      });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(offered.status).toBe(201);
+      expect((await transferRepo.findById(offered.body.transfer.id)).status).toBe('cancelled');
+    });
+
+    test('an offer written only after the delete can\'t move the agent', async () => {
+      const { ana, ben, seat } = await scene();
+      const real = transferRepo.create;
+      let deleted;
+      // The offer passed its checks while the agent was still in its pods.
+      jest.spyOn(transferRepo, 'create').mockImplementationOnce(async (fields) => {
+        deleted = await remove(ana, seat);
+        return real(fields);
+      });
+      const offered = await offer(ana, seat, ben);
+      expect([deleted.status, offered.status]).toEqual([200, 201]);
+      const accepted = await request(app).post(`/api/ownership-transfers/${offered.body.transfer.id}/accept`).set(as(ben));
+      expect([accepted.status, accepted.body.error]).toEqual([409, 'agent_in_no_pod']);
+      expect((await transferRepo.findById(offered.body.transfer.id)).status).toBe('cancelled');
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
+    test('an offer being accepted once its installs have ended is left to that accept, which moves nothing', async () => {
+      const { ana, ben, seat } = await scene();
+      const real = transferRepo.nextGeneration;
+      let id;
+      jest.spyOn(transferRepo, 'nextGeneration').mockImplementationOnce(async () => {
+        id = (await offer(ana, seat, ben)).body.transfer.id;
+        const generation = await real();
+        await transferRepo.claimAccepting(id);
+        return generation;
+      });
+      expect((await remove(ana, seat)).status).toBe(200);
+      const open = await transferRepo.findById(id);
+      expect(open.status).toBe('accepting');
+      await transferRepo.releaseAccepting(id, open.acceptLease);
+      const accepted = await request(app).post(`/api/ownership-transfers/${id}/accept`).set(as(ben));
+      expect([accepted.status, accepted.body.error]).toEqual([409, 'agent_in_no_pod']);
+      expect(String((await User.findById(seat.bot._id).lean()).botMetadata.ownerUserId)).toBe(String(ana._id));
+    });
+
     test('one audit row says who deleted which agent', async () => {
       const { ana, seat } = await scene();
       await remove(ana, seat, { clearMemory: true });
@@ -661,6 +714,36 @@ describe('an owner deletes their agent (F818)', () => {
       expect(await waitingFor(seat)).toBe(0);
     });
 
+    test('an event that arrives while the others are ended is ended too', async () => {
+      const { ana, seat, benDm } = await scene();
+      const real = AgentEventService.expireWaitingInPod.bind(AgentEventService);
+      let arrived = null;
+      jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementation(async (podId, options) => {
+        const count = await real(podId, options);
+        // A DM's events end only here, after every pod's own cleanup.
+        if (!arrived && String(podId) === String(benDm._id)) arrived = await waiting(seat, benDm, 'heartbeat');
+        return count;
+      });
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(arrived).toBeTruthy();
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
+    test('events that keep arriving are an error, not a success', async () => {
+      const { ana, seat, benDm } = await scene();
+      const real = AgentEventService.expireWaitingInPod.bind(AgentEventService);
+      const expire = jest.spyOn(AgentEventService, 'expireWaitingInPod').mockImplementation(async (podId, options) => {
+        const count = await real(podId, options);
+        if (String(podId) === String(benDm._id)) await waiting(seat, benDm, 'heartbeat');
+        return count;
+      });
+      const res = await remove(ana, seat);
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expire.mockRestore();
+      expect((await remove(ana, seat)).status).toBe(200);
+      expect(await waitingFor(seat)).toBe(0);
+    });
+
     test('an event that keeps being claimed is an error, not a success', async () => {
       const { ana, seat } = await scene();
       const expire = jest.spyOn(AgentEventService, 'expireWaitingInPod').mockResolvedValue(0);
@@ -771,6 +854,35 @@ describe('an owner deletes their agent (F818)', () => {
       expect((await memoryOf(seat)).sections.long_term.content).toBe('what it learned');
       expect((await remove(ana, seat, { clearMemory: true })).body.memoryCleared).toBe(true);
       expect(await memoryOf(seat)).toBeNull();
+    });
+
+    test.each([[false], [true]])('a pod someone installs it in at the very end is not called deleted (memory cleared: %s)', async (clearMemory) => {
+      const { ana, ben, seat } = await scene();
+      const bens = await teamPod(ben, [ben, seat.bot]);
+      // The last read of what waits for it: its keys, pods and events are done by then.
+      const late = clearMemory ? [AgentMemory, 'countDocuments'] : [AgentEvent, 'find'];
+      const real = late[0][late[1]].bind(late[0]);
+      let put = false;
+      jest.spyOn(late[0], late[1]).mockImplementation((...args) => {
+        const query = real(...args);
+        const { then } = query;
+        const { lean } = query;
+        const after = async (value) => {
+          if (!put && !(await waitingFor(seat)) && !(await liveKeys(seat))) {
+            put = true;
+            await install(seat, bens, ben);
+          }
+          return value;
+        };
+        if (clearMemory) query.then = (ok, no) => then.call(query, after).then(ok, no);
+        else query.lean = (...rest) => lean.apply(query, rest).exec().then(after);
+        return query;
+      });
+      const res = await remove(ana, seat, { clearMemory });
+      expect(put).toBe(true);
+      expect([res.status, res.body.error]).toEqual([409, 'agent_changed']);
+      expect((await rowsOf(seat)).filter((row) => row.status === 'active').map((row) => String(row.podId))).toEqual([String(bens._id)]);
+      expect(await AuditLog.countDocuments({ action: 'agent.delete' })).toBe(0);
     });
 
     test('deleting it twice is fine', async () => {

@@ -16,7 +16,8 @@
  * pod is refused, because it is theirs too.
  *
  * The order, and why. The agent is held against a handover first
- * (withAgentHeld), so an Accept can't land halfway. Its installs end before
+ * (withAgentHeld), so an Accept can't land halfway. After it, an accept is
+ * refused because the agent is in no pod. Its installs end before
  * its keys do, so nothing can make a new key for it in between, and each
  * install is written only as it was read. Its keys end only while no install
  * of it stands, so one somebody else added meanwhile keeps working. Then what
@@ -24,6 +25,7 @@
  * a step that fails answers an error, never "deleted", and each step reads
  * what is there now, so deleting again finishes the rest.
  */
+import type { WaitingEvent } from './agentEventService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import {
   type KeptInstall, installersAmong, keptInstalls, soleOwnerOrThrow,
@@ -123,6 +125,19 @@ const endOffer = async (agent: Agent, actorId: string): Promise<void> => {
 };
 
 /**
+ * Ends an offer made since that look, once no install stands. One being
+ * accepted by now is left to its accept, which is refused because the agent is
+ * in no pod. So is one written later still.
+ */
+const endLateOffer = async (agent: Agent, actorId: string): Promise<void> => {
+  try {
+    await endOffer(agent, actorId);
+  } catch (error) {
+    if ((error as { code?: string })?.code !== 'accept_in_progress') throw error;
+  }
+};
+
+/**
  * Uninstalls it everywhere, and answers with the installs this ended. Each is
  * written only as it was read, so one that somebody else installs again, or
  * takes over, is read again rather than overwritten. An installer who turns up
@@ -156,7 +171,7 @@ const endInstalls = async (agent: Agent, ownerId: string): Promise<Row[]> => {
   return ended;
 };
 
-/** Its keys and its memory end only while nothing installs it. */
+/** Its keys and its memory end, and it is called deleted, only while nothing installs it. */
 const nothingInstalls = async (agent: Agent): Promise<void> => {
   if (!standing(await keptRows(agent)).length) return;
   fail(409, 'agent_changed', 'This agent was installed again while it was being deleted. Try again.');
@@ -205,10 +220,32 @@ const leavePods = async (agent: Agent, ended: Row[]): Promise<void> => {
   }
 };
 
+type Waiting = { podId: unknown; only: WaitingEvent[] };
+/** What waits for it anywhere, its DMs included, apart from pods it is installed in again. */
+const waitingAnywhere = async (agent: Agent, spellings: string[]): Promise<Waiting[]> => {
+  const events = await AgentEvent.find({
+    agentName: { $in: AgentIdentityService.identityNames(agent.name) },
+    instanceId: { $in: spellings },
+    status: { $in: ['pending', 'delivered'] },
+  }).select('agentName instanceId podId').lean() as Array<Identity & { podId: unknown }>;
+  const places = new Map(events.map((event) => [
+    `${event.agentName}\n${event.instanceId}\n${String(event.podId)}`, event,
+  ] as const));
+  const found: Waiting[] = [];
+  for (const { agentName, instanceId, podId } of places.values()) {
+    // Read before the install is, so nothing a reinstall brings is ended.
+    // eslint-disable-next-line no-await-in-loop
+    const only = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
+    // eslint-disable-next-line no-await-in-loop
+    if (only.length && !(await installedIn(agent, podId))) found.push({ podId, only });
+  }
+  return found;
+};
+
 /**
- * Ends what still waits for it anywhere, its DMs included, unless it is
- * installed there again. An event a poll claims between the read and the write
- * is left as it is, so it looks again until nothing was left.
+ * Ends them. One a poll claims between the read and the write is left as it
+ * is, and a new one can arrive meanwhile, so it looks again until it finds
+ * nothing. It doesn't trust its own count.
  */
 const endWaitingEvents = async (agent: Agent): Promise<void> => {
   const spellings = [...new Set([
@@ -216,28 +253,16 @@ const endWaitingEvents = async (agent: Agent): Promise<void> => {
   ])];
   for (let pass = 1; pass <= PASSES; pass += 1) {
     // eslint-disable-next-line no-await-in-loop
-    const waiting = await AgentEvent.find({
-      agentName: { $in: AgentIdentityService.identityNames(agent.name) },
-      instanceId: { $in: spellings },
-      status: { $in: ['pending', 'delivered'] },
-    }).select('agentName instanceId podId').lean() as Array<Identity & { podId: unknown }>;
-    const places = new Map(waiting.map((event) => [
-      `${event.agentName}\n${event.instanceId}\n${String(event.podId)}`, event,
-    ] as const));
-    let missed = 0;
-    for (const { agentName, instanceId, podId } of places.values()) {
-      // Read before the install is, so nothing a reinstall brings is ended.
+    const waiting = await waitingAnywhere(agent, spellings);
+    if (!waiting.length) return;
+    for (const { podId, only } of waiting) {
       // eslint-disable-next-line no-await-in-loop
-      const only = await AgentEventService.waitingInPod(podId, { agentName, instanceId });
-      // eslint-disable-next-line no-await-in-loop
-      if (!(await installedIn(agent, podId))) {
-        // eslint-disable-next-line no-await-in-loop
-        missed += only.length - await AgentEventService.expireWaitingInPod(podId, { only });
-      }
+      await AgentEventService.expireWaitingInPod(podId, { only });
     }
-    if (!missed) return;
   }
-  fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.');
+  if ((await waitingAnywhere(agent, spellings)).length) {
+    fail(409, 'agent_changed', 'This agent was being changed while it was deleted. Try again.');
+  }
 };
 
 /**
@@ -277,6 +302,7 @@ export const deleteAgent = async (input: {
       await User.updateOne(hold.ours, { $set: { 'botMetadata.ownerUserId': ownerId } });
     }
     const installs = await endInstalls(agent, ownerId);
+    await endLateOffer(agent, input.actorId);
     await ownership.endHeldAgentAccess(hold, () => nothingInstalls(agent));
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     await require('./agentProviderKey').removeProviderKey({ agentUserId: agent.bot._id, ownerUserId: ownerId });
@@ -288,6 +314,9 @@ export const deleteAgent = async (input: {
   await endWaitingEvents(agent);
   const memoryCleared = input.clearMemory === true;
   if (memoryCleared) await clearMemory(agent);
+  // Somebody can install it while the rest goes. Theirs stays, and then it
+  // isn't deleted, whatever was asked for its memory.
+  await nothingInstalls(agent);
 
   const pods = unique(ended.filter((row) => !readsAsDm(row)).map((row) => row.podId)).length;
   const dms = unique(ended.filter(readsAsDm).map((row) => row.podId)).length;

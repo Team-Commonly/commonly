@@ -153,6 +153,39 @@ describe('an owner deletes their agent from its settings (F818)', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  test.each([
+    ['another_installer', 'Someone else added it to a pod too'],
+    ['accept_in_progress', 'Someone is accepting it from you right now'],
+  ])('a delete that stopped partway still says so when trying again is refused (%s), beside the reason', async (code, text) => {
+    client.get.mockResolvedValueOnce(answer()).mockResolvedValueOnce(answer({ pods: 1 }))
+      .mockResolvedValue(answer({ pods: 1, blocked: code }));
+    client.post.mockRejectedValueOnce(refusal(500, 'server_error')).mockRejectedValue(refusal(409, code));
+    render(row());
+    await screen.findByTestId('agent-delete');
+    press();
+    await accept();
+    expect(await screen.findByRole('alert')).toHaveTextContent('part of it may already be done');
+    press();
+    await accept();
+    expect(await screen.findByTestId('agent-delete-blocked')).toHaveTextContent(text);
+    await waitFor(() => expect(client.get).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole('alert')).toHaveTextContent('part of it may already be done');
+    expect(screen.getByTestId('agent-delete-blocked')).toHaveTextContent(text);
+    // They can finish it from here once the reason is gone.
+    expect(screen.getByRole('button', { name: 'Delete agent' })).toBeEnabled();
+  });
+
+  test('a delete stopped partway by somebody adding it says both', async () => {
+    client.get.mockResolvedValueOnce(answer()).mockResolvedValue(answer({ blocked: 'another_installer' }));
+    client.post.mockRejectedValue(refusal(409, 'agent_changed'));
+    render(row());
+    await screen.findByTestId('agent-delete');
+    press();
+    await accept();
+    expect(await screen.findByRole('alert')).toHaveTextContent('part of it may already be done');
+    expect(await screen.findByTestId('agent-delete-blocked')).toHaveTextContent('Someone else added it to a pod too');
+  });
+
   test('a delete that stopped partway still says so once the agent is not theirs to read', async () => {
     client.get.mockResolvedValueOnce(answer()).mockRejectedValue(refusal(403, 'not_owner'));
     client.post.mockRejectedValueOnce(refusal(500, 'server_error')).mockRejectedValue(refusal(403, 'not_owner'));

@@ -84,10 +84,11 @@ const V2AgentDeleteRow: React.FC<Props> = ({
       const { status, code } = refusalOf(error);
       const blocked = code === 'another_installer' || code === 'accept_in_progress' ? code : undefined;
       // The server refuses with these before it changes anything, as it does
-      // somebody who isn't the owner. Any other failure can come partway.
+      // somebody who isn't the owner. Any other failure can come partway, and a
+      // refusal after one undoes nothing of it.
       if (blocked) setPreview((read) => read && { ...read, blocked });
       const refused = Boolean(blocked) || status === 403 || status === 404;
-      setFailed(refused ? stoppedBefore && !blocked : true);
+      setFailed(refused ? stoppedBefore : true);
       setReload((n) => n + 1);
     } finally {
       if (keyRef.current === asked) setBusy(false);
@@ -96,6 +97,11 @@ const V2AgentDeleteRow: React.FC<Props> = ({
 
   const shown = preview?.key === key ? preview : null;
   if (!shown && unreadKey !== key) return null;
+  const blockedLine = (
+    <p data-testid="agent-delete-blocked">
+      {t(shown?.blocked === 'accept_in_progress' ? 'deleteAgent.acceptInProgress' : 'deleteAgent.anotherInstaller')}
+    </p>
+  );
 
   return (
     <details className="disc" data-testid="agent-delete">
@@ -110,11 +116,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
             <p role="alert" className="v2-agent-settings__error">{t('handOver.loadFailed')}</p>
             <button type="button" className="b b-s b-sm" onClick={() => setReload((n) => n + 1)}>{t('handOver.retry')}</button>
           </>
-        ) : shown.blocked && !failed ? (
-          <p data-testid="agent-delete-blocked">
-            {t(shown.blocked === 'accept_in_progress' ? 'deleteAgent.acceptInProgress' : 'deleteAgent.anotherInstaller')}
-          </p>
-        ) : (
+        ) : shown.blocked && !failed ? blockedLine : (
           <>
             <p>
               {t('deleteAgent.goes', {
@@ -131,6 +133,7 @@ const V2AgentDeleteRow: React.FC<Props> = ({
             </button>
           </>
         )}
+        {failed && shown?.blocked && blockedLine}
         {failed && <p role="alert" className="v2-agent-settings__error">{t('deleteAgent.failed')}</p>}
         {dialog}
       </div>

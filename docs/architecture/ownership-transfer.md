@@ -176,8 +176,9 @@ before then.
 The agent rules refuse with `another_installer` when someone other than the
 owner installed it in a pod (multi-installer agents are out of scope for v1;
 at accept, a pod row the recipient added after the offer counts too),
-`agent_in_no_pod`, `owner_not_in_every_pod`, `recipient_not_in_every_pod` (with
-a `pods` count), `recipient_not_eligible`, `transfer_pending` and `not_owner`.
+`agent_in_no_pod` (at accept too), `owner_not_in_every_pod`,
+`recipient_not_in_every_pod` (with a `pods` count), `recipient_not_eligible`,
+`transfer_pending` and `not_owner`.
 
 Why every pod: the new owner's runtime reads every pod the agent is in, so the
 recipient must be in each of them when they take it. It is a check at the
@@ -239,8 +240,9 @@ about the owner rather than "you" (F788).
    the handover on.
 2. The checks run again: the owner is still the one who offered it, nobody
    else installed it (the recipient included: their own row would lose its
-   keys below), and the recipient is in every pod it's in. A refusal here
-   cancels the offer, and nothing has moved.
+   keys below), it is still in a pod (its owner may have
+   [deleted it](agent-deletion.md) since), and the recipient is in every pod
+   it's in. A refusal here cancels the offer, and nothing has moved.
 3. The old owner's access ends, before the owner moves. Before each of these
    steps the run checks that it still holds the record and that the agent is
    still the old owner's. A run that outlived its lease stops

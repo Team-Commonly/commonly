@@ -955,6 +955,9 @@ const acceptAgent = async (transfer: Transfer) => {
     // no request from the recipient behind it, and their account may have
     // been suspended or set to be deleted since. A run past the move finishes.
     if (!(await livePerson(to))) return fail(409, 'recipient_not_eligible', 'The person this was offered to can no longer take it');
+    // Taken out of every pod since, or deleted by its owner (F818): there is
+    // nothing to hand over, as when an offer starts.
+    if (!podRows.length) return fail(409, 'agent_in_no_pod', 'This agent isn\'t in a pod any more');
     // The recipient isn't exempt: a pod row they added after the offer would
     // lose its keys and binding to the steps below.
     if (otherInstallers(bot, podRows, from).length) {
