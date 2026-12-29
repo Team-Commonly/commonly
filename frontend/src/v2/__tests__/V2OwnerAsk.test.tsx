@@ -141,11 +141,25 @@ describe('asking your own agent for someone else', () => {
     const written = `@nova please do this today\n\n${QUOTE}`;
     type(written);
     expect(send()).toBeEnabled();
+    ownedAsks = [{ ...ownedAsks[0], status: 'sent' }];
     fireEvent.keyDown(box(), { key: 'Enter' });
     await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(written, 'text', undefined, '1', 'ask-1'));
     await waitFor(() => expect(box()).toHaveValue(''));
     expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Ask it yourself' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Ask it yourself' })).not.toBeInTheDocument());
+  });
+
+  test('the button stays when the server doesn\'t count the message as the request', async () => {
+    mount();
+    await openDraft();
+    type(`Look at this, not for Nova\n\n${QUOTE}`);
+    const reads = () => axios.get.mock.calls.filter(([url]) => url.startsWith('/api/owner-asks?podId=')).length;
+    const before = reads();
+    fireEvent.click(send());
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    await act(async () => {});
+    expect(box()).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Ask it yourself' })).toBeEnabled();
   });
 
   test('words already typed stay above the quote', async () => {

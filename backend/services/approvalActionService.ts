@@ -1054,16 +1054,19 @@ const updateCardEverywhere = async (
 
 /**
  * The owner asked for a held request themselves, so its card ends: approving it
- * later would ask twice. A card already decided stays as it was decided.
+ * later would ask twice. A card already decided stays as it was decided. The
+ * row's copy of the words goes in the same write, and the card keeps its own.
  */
 export const endAskedRunRequest = async (approvalId: string): Promise<void> => {
-  const row = await ApprovalAction.findOneAndUpdate(
-    { _id: approvalId, actionType: 'run_request', status: 'flagged' },
-    { $set: { status: 'moot' } },
-    { returnDocument: 'after' },
+  const open = { _id: approvalId, actionType: 'run_request', status: 'flagged' };
+  const waiting = await ApprovalAction.findOne(open);
+  if (!waiting) return;
+  const ended = await ApprovalAction.findOneAndUpdate(
+    open, { $set: { ...withoutHeldWords(waiting), status: 'moot' } }, { returnDocument: 'after' },
   );
-  if (!row) return;
-  await updateCardEverywhere(row);
+  if (!ended) return;
+  ended.params = waiting.params;
+  await updateCardEverywhere(ended);
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   await require('./attentionItemService').resolveActioned('approval_action', approvalId);
 };
