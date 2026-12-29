@@ -253,6 +253,25 @@ describe('an agent that created a task', () => {
     expect(events[0].text).not.toContain('Bens');
   });
 
+  it('hears the later news when an earlier wake came back and is answered late', async () => {
+    const first = await create(asSeat(novaToken), { title: 'One' });
+    const second = await create(asSeat(novaToken), { title: 'Two' });
+    await finish(as(ben), first);
+    const [early] = await news();
+    // Handed out, not answered in time, so it waits again.
+    await AgentEvent.updateOne({ _id: early._id }, { $set: { status: 'pending', deliveredAt: null } });
+    await finish(as(ben), second);
+    await settled();
+    await request(app).post(`/api/agents/runtime/events/${early._id}/ack`).set(asSeat(novaToken))
+      .send({ result: { outcome: 'no_action', reason: 'nothing to add' }, deliveryId: early.payload.deliveryId }).expect(200);
+    expect((await AgentEvent.findById(early._id).lean()).status).toBe('acked');
+    const events = await news();
+    expect(events).toHaveLength(1);
+    expect(events[0].verdict).toBe('run');
+    expect(events[0].text).toContain('"Two" was finished.');
+    expect(events[0].text).not.toContain('"One"');
+  });
+
   it('is told once for a repeated change, and again when the task is finished again', async () => {
     const task = await create(asSeat(novaToken));
     await edit(as(ben), task, { status: 'blocked' });
