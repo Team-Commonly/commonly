@@ -9,7 +9,7 @@ import fs from 'fs';
 import path, { delimiter } from 'path';
 import { describe, expect, test } from '@jest/globals';
 
-import { withHomeBin } from '../src/lib/home-bin.js';
+import { daemonPathAdditions, withHomeBin } from '../src/lib/home-bin.js';
 
 const posixOnly = process.platform === 'win32' ? test.skip : test;
 
@@ -31,7 +31,26 @@ describe('withHomeBin', () => {
   });
 });
 
-posixOnly('a Codex in ~/.local/bin is reported installed by a daemon on the service PATH', async () => {
+describe('daemonPathAdditions', () => {
+  const home = '/Users/maya';
+
+  test('a Mac gets ~/.local/bin after what the service set', () => {
+    expect(daemonPathAdditions({ PATH: '/usr/bin' }, { platform: 'darwin', home }))
+      .toEqual({ PATH: ['/usr/bin', path.join(home, '.local', 'bin')].join(delimiter) });
+  });
+
+  // The sandbox there denies the folder that Codex's installer runs it from.
+  test('Linux and Windows get nothing', () => {
+    expect(daemonPathAdditions({ PATH: '/usr/bin' }, { platform: 'linux', home })).toEqual({});
+    expect(daemonPathAdditions({ PATH: 'C:\\bin' }, { platform: 'win32', home })).toEqual({});
+  });
+
+  test('an unset PATH stays unset, so the system default still applies', () => {
+    expect(daemonPathAdditions({}, { platform: 'darwin', home })).toEqual({});
+  });
+});
+
+posixOnly('a daemon on the service PATH reports a Codex in ~/.local/bin on a Mac, and not on Linux', async () => {
   // Under /tmp: macOS caps the daemon's socket path near 104 bytes.
   const home = fs.mkdtempSync('/tmp/cl-');
   const bin = path.join(home, '.local', 'bin');
@@ -83,7 +102,7 @@ posixOnly('a Codex in ~/.local/bin is reported installed by a daemon on the serv
       exited.then((code) => { throw new Error(`daemon exited ${code} before a heartbeat:\n${out}`); }),
     ]);
     expect(body.runtimeInventory.find((row) => row.harness === 'codex'))
-      .toMatchObject({ installed: true, version: '9.8.7' });
+      .toMatchObject(process.platform === 'darwin' ? { installed: true, version: '9.8.7' } : { installed: false });
   } finally {
     clearTimeout(guard);
     child.kill('SIGKILL');
