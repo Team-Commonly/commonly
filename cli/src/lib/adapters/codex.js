@@ -1104,6 +1104,36 @@ export const privateCodexHomeDenies = ({
   return denies;
 };
 
+// F829: OpenAI's own installer keeps Codex in `packages/standalone` of the
+// person's Codex home and links `~/.local/bin/codex` to it. Codex starts its
+// sandboxed helpers by running its own binary again, so with that home denied
+// whole every turn stopped at start ("sandbox-exec: execvp() of …/codex failed:
+// Operation not permitted", codex-cli 0.162.1 and 0.164.0). On a Mac the turn
+// may read that folder, which holds Codex's releases and nothing of the
+// person's, and starts Codex by its real path: a public profile can't read
+// ~/.local/bin, so it can't follow the link there. All releases, since an update
+// during the turn can add one. Found from the PATH the turn runs with, not from
+// HOME: the public tool check has a HOME of its own. Not on Linux, where a read
+// key inside a denied folder doesn't let bwrap run a program from it (F832).
+const STANDALONE_CODEX = /^(.+\/packages\/standalone)\/releases\/[^/]+\/(?:bin\/)?codex$/;
+export const standaloneCodex = ({ path, cwd, platform = process.platform }) => {
+  if (platform !== 'darwin' || !path) return null;
+  for (const dir of path.split(':')) {
+    const onPath = pathResolve(cwd, dir, 'codex');
+    let binary = null;
+    try {
+      accessSync(onPath, constants.X_OK);
+      binary = realpathSync(onPath);
+    } catch { /* not in this folder */ }
+    // Only the first `codex` counts: it is the one the turn would start.
+    if (binary) {
+      const match = STANDALONE_CODEX.exec(binary);
+      return match && { binary, folder: match[1] };
+    }
+  }
+  return null;
+};
+
 // What a commit writes, and nothing that runs code. Codex keeps a workspace's
 // `.git` read-only even inside a writable root, and only an explicit absolute
 // key opens it (measured with `codex sandbox` on 0.162.1: the same key inside
@@ -2460,7 +2490,8 @@ const runCodex = ({
   // On Windows `npm i -g @openai/codex` leaves a `codex.cmd`; it is read and
   // its target spawned directly, never through cmd.exe, because `args` can
   // carry pod content (#2141). Identity elsewhere.
-  // `command`: the microVM turn runs msb.exe by its full path, never a codex.
+  // `command`, a full path to run instead: msb.exe for a microVM turn, or a
+  // Mac's Codex from its own installer (standaloneCodex).
   const launch = command
     ? { command, args }
     : resolveLaunch('codex', args, { env: turn.env, ...commandResolution });
@@ -2888,6 +2919,9 @@ const codexAdapter = {
       // Windows caps a whole command line at 32,767 characters, so there the
       // prompt goes to standard input (`-`), for `exec` and `exec resume` alike.
       const promptOnStdin = isNativeWindows(ctx._platform || process.platform);
+      const standalone = standaloneCodex({
+        path: envValue(childEnv, 'PATH'), cwd: ctx.cwd || process.cwd(), platform: ctx._platform || process.platform,
+      });
       const args = buildArgs({
         sessionId,
         prompt: promptOnStdin ? '-' : fullPrompt,
@@ -2901,7 +2935,10 @@ const codexAdapter = {
         model: seatModel,
         effort: ctx.environment?.effort,
         commitAttributionEnv: ctx.commitAttributionEnv,
-        codexHelperReadPaths: publicCodexHome?.helperReadPaths || [],
+        codexHelperReadPaths: [
+          ...(publicCodexHome?.helperReadPaths || []),
+          ...(standalone ? [standalone.folder] : []),
+        ],
         modelBaseUrl,
         providerProxy,
         platform: ctx._platform || process.platform,
@@ -3012,6 +3049,7 @@ const codexAdapter = {
         // set (F201, as claude.js does for F197). `publicSandboxMode` is set
         // exactly when trust is `public`; workspace trust is refused above.
         confined: publicSandboxMode !== null,
+        command: standalone?.binary,
         commandResolution: ctx._commandResolution, // test seam only
       }).catch((err) => { throw releaseFailure || err; });
       if (releaseFailure) throw releaseFailure;
