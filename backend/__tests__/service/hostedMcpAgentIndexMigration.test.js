@@ -20,7 +20,7 @@ const keyFor = (agentId) => ({
   type: 'hosted-mcp',
   status: 'connected',
   createdBy: OWNER,
-  config: { entryId: 'latchkey', intake: 'operator_key', agentId },
+  config: { entryId: 'keyvendor', intake: 'operator_key', agentId },
 });
 
 const indexNames = async () => (await Integration.collection.indexes()).map((index) => index.name);

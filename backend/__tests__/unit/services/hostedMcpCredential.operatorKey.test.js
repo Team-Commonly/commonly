@@ -5,12 +5,12 @@
  */
 const { credentialFor, HostedMcpCredentialError } = require('../../../services/hostedMcpCredentialService');
 
-const KEY_ENTRY = { id: 'latchkey', credentialMode: 'operator_key' };
+const KEY_ENTRY = { id: 'keyvendor', credentialMode: 'operator_key' };
 const ROW = {
   _id: '68e1f2a4b5c6d7e8f9a0b1c2',
   status: 'connected',
   revokedAt: null,
-  config: { entryId: 'latchkey', agentId: 'a1', credentialRef: 'ref-key-1' },
+  config: { entryId: 'keyvendor', agentId: 'a1', credentialRef: 'ref-key-1' },
 };
 
 const deps = (overrides = {}) => {
@@ -46,7 +46,7 @@ describe('credentialFor on an operator-key entry', () => {
 
   it('refuses with reconnect_required when no key is stored', async () => {
     const d = deps();
-    const noKey = { ...ROW, config: { entryId: 'latchkey', agentId: 'a1' } };
+    const noKey = { ...ROW, config: { entryId: 'keyvendor', agentId: 'a1' } };
     await expect(credentialFor(noKey, d.overrides)).rejects.toMatchObject({
       code: 'reconnect_required',
     });

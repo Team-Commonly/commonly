@@ -145,12 +145,12 @@ const publicConnection = (integration: any) => ({
  */
 const toolEntriesFor = async (userId: string): Promise<{ entries: unknown[]; hiddenConnections: unknown[] }> => {
   const metas = toolInstallableMetas();
-  const allRows = (await Installable.find({
+  const catalogueRows = (await Installable.find({
     source: 'builtin',
     status: 'active',
     'components.type': 'mcp-server',
-  }).lean() as any[]).filter((row) => mcpComponentOf(row) && metas[row.installableId]);
-  if (!allRows.length) return { entries: [], hiddenConnections: [] };
+  }).lean() as any[]).filter((row) => mcpComponentOf(row));
+  const allRows = catalogueRows.filter((row) => metas[row.installableId]);
   const isHidden = (row: any): boolean => {
     const meta = metas[row.installableId];
     if (meta.connectionType !== 'hosted-mcp') return false;
@@ -163,11 +163,13 @@ const toolEntriesFor = async (userId: string): Promise<{ entries: unknown[]; hid
   // Both GitHub rows carry it: a member with no connection sees only the hosted one.
   const repositoryConnect = isGithubAppConfigured('connect')
     && rows.some((row) => metas[row.installableId].entryId === GITHUB_MCP_ENTRY_ID);
-  const hiddenRows = allRows.filter(isHidden);
-  const hiddenEntryIds = hiddenRows.map((row) => metas[row.installableId].entryId);
-  const hiddenIntegrations = hiddenEntryIds.length ? await Integration.find({
-    type: 'hosted-mcp', createdBy: userId, 'config.entryId': { $in: hiddenEntryIds },
-  }).lean() as any[] : [];
+  // Every hosted connection of theirs without a tile, asked that way round: an
+  // entry can be hidden, or its code can be gone while rows naming it live on
+  // (`connectionRemovalService`), and both still have to be seen to be removed.
+  const shownEntryIds = rows.map((row) => metas[row.installableId].entryId).filter(Boolean);
+  const hiddenIntegrations = await Integration.find({
+    type: 'hosted-mcp', createdBy: userId, 'config.entryId': { $nin: shownEntryIds },
+  }).lean() as any[];
   const connectionTypes = Array.from(new Set(rows.map((row) => metas[row.installableId].connectionType)));
   const connections = connectionTypes.length ? await Integration.find({
     type: { $in: connectionTypes },
@@ -178,10 +180,13 @@ const toolEntriesFor = async (userId: string): Promise<{ entries: unknown[]; hid
   return { hiddenConnections: hiddenIntegrations.map((integration) => ({
     connectionId: String(integration._id),
     entryId: String(integration.config?.entryId || ''),
-    label: hiddenRows.find((row) => metas[row.installableId].entryId === integration.config?.entryId)?.name
+    // A hosted entry's Installable id is its entry id (buildHostedMcpToolInstallable).
+    label: catalogueRows.find((row) => row.installableId === integration.config?.entryId)?.name
       || integration.config?.entryId || '',
     status: String(integration.status || ''),
-    revokePage: findHostedMcpEntry(HOSTED_MCP_ENTRIES, String(integration.config?.entryId || ''))?.revoke?.page || null,
+    // The entry's page while there is an entry, else the copy the connect step left.
+    revokePage: findHostedMcpEntry(HOSTED_MCP_ENTRIES, String(integration.config?.entryId || ''))?.revoke?.page
+      || integration.config?.revokePage || null,
   })), entries: rows.map((row) => {
     const meta = metas[row.installableId];
     const component = mcpComponentOf(row);
