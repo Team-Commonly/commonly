@@ -1,28 +1,39 @@
 // A small stand-in for the backend: just the routes the cases use, in memory.
 // It keeps every rule, except the ones named in `breaks`. With `killable`, one in
 // `landEvery` asked kills lands: before the request's own write nothing happens and nobody answers.
+// What is owed is still saved after a kill, as a repair outside the request, unless `breaks` has
+// 'repair'. `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
 const id = () => randomBytes(12).toString('hex');
 
-export async function standIn({ breaks = [], comesBackMs = 150, killable = false, landEvery = 2, load = 4 } = {}) {
+export async function standIn({ breaks = [], comesBackMs = 150, killable = false, landEvery = 2, load = 4, does = [], closesAgain = 200 } = {}) {
   const broken = new Set(breaks);
+  const how = new Set(does);
   // `failPolls` can be set at any time.
   const stack = { failPolls: false };
   const users = new Map(); const byToken = new Map(); const pods = new Map(); const events = [];
   // What each marked request did: its lines, and the wakes it saved.
   const marked = new Map();
   let current = null;
+  // The write log of both servers.
+  const written = [];
   const send = (agent, payload) => {
     const event = { _id: id(), to: agent, type: 'message.posted', payload, status: 'pending' };
     if (!agent) return;
+    current?.owed.push({ key: 'mongo:agentevents:insert', agent, undo: () => events.splice(events.indexOf(event), 1) });
     current?.wakes.push(agent);
     if (current && broken.has('setup wake')) return;
     events.push(event);
   };
+  const tell = (agent, { taskId, title }, what) => {
+    send(agent, how.has('combines') ? { content: `Several changes, one of them to "${title}"` } : { taskId, content: `${taskId} ${what}` });
+    if (how.has('lists later')) send(agent, { content: `Your open work: ${taskId}, TASK-99` });
+  };
+  const note = (who, text) => ({ text: how.has('other words') ? 'changed' : text, author: who.name, createdAt: new Date().toISOString() });
   const reopen = () => events.forEach((e) => {
-    if (e.status === 'delivered' && Date.now() - e.at > comesBackMs && !broken.has('comes back')) e.status = 'pending';
+    if (e.status === 'delivered' && Date.now() - e.at > comesBackMs && !broken.has('comes back')) e.status = broken.has('handed over again') ? 'stuck' : 'pending';
   });
   const routes = [
     ['POST', '/api/auth/register', (c) => { users.set(c.body.email, { id: id(), name: c.body.username }); return {}; }],
@@ -53,10 +64,11 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     })],
     ['POST', '/api/agents/runtime/events/:event/ack', (c) => {
       const event = events.find((e) => e._id === c.event);
+      if (event.status === 'closed' && closesAgain !== 200) return [closesAgain, {}];
+      if (how.has('ignores old') && event.payload.deliveryId !== c.body.deliveryId) return { success: true };
       if (event.status !== 'closed' && event.payload.deliveryId !== c.body.deliveryId && !broken.has('latest only')) return [409, { code: 'stale_delivery' }];
       if (broken.has('closing')) return [500, {}];
       event.status = 'closed';
-      if (broken.has('stuck') && c.marked) { event.status = 'stuck'; event.payload.deliveryId = null; }
       return { success: true };
     }],
     ['GET', '/api/v1/tasks/:pod', (c) => ({ tasks: pods.get(c.pod).tasks })],
@@ -64,17 +76,22 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       const pod = pods.get(c.pod);
       const task = {
         taskId: `TASK-${pod.tasks.length + 1}`, title: c.body.title, assignee: c.body.assignee, dep: c.body.dep,
-        status: 'pending', createdBy: c.who, updates: [{ text: `Created by ${c.who.name}` }],
+        status: 'pending', createdBy: c.who, updates: [note(c.who, `Created by ${c.who.name}`)],
       };
       pod.tasks.push(task);
-      if (!broken.has('task wake')) send(task.assignee, { taskId: task.taskId });
+      if (!broken.has('task wake')) tell(task.assignee, task, 'is yours');
       return { task };
     }],
     ['POST', '/api/v1/tasks/:pod/:task/claim', (c) => {
       const pod = pods.get(c.pod); const task = pod.tasks.find((t) => t.taskId === c.task);
       Object.assign(task, { status: 'claimed', claimedBy: c.who.id, claimExpiresAt: 'later', leaseState: 'held' });
-      task.updates.push({ text: `Claimed by ${c.who.name}` });
-      if (!broken.has('chat line')) pod.messages.push({ id: id(), messageType: 'system', content: `claimed ${task.taskId}` });
+      task.updates.push(note(c.who, `Claimed by ${c.who.name}`));
+      const lines = how.has('other words') ? [`${task.title} is taken`, `${task.title} has a holder`] : [`claimed ${task.taskId}`];
+      if (!broken.has('chat line')) lines.forEach((content) => {
+        const line = { id: id(), messageType: 'system', content };
+        pod.messages.push(line);
+        current?.owed.push({ key: 'pg:messages:insert', undo: () => pod.messages.splice(pod.messages.indexOf(line), 1) });
+      });
       return { task };
     }],
     ['POST', '/api/v1/tasks/:pod/:task/complete', (c) => change(c, { status: 'done', notes: broken.has('result') ? null : c.body.notes, completedAt: 'now' }, `Completed by ${c.who.name}`)],
@@ -90,7 +107,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     const had = task.assignee;
     Object.entries(fields).forEach(([k, v]) => { if (v !== undefined) task[k] = v; });
     task.leaseState = 'unleased';
-    task.updates.push({ text });
+    task.updates.push(note(c.who, text));
     const to = new Set([had, task.assignee]);
     if (task.status === 'done') pod.tasks.filter((t) => t.dep === task.taskId).forEach((t) => to.add(t.assignee));
     if (c.body.status || task.status === 'done') {
@@ -99,7 +116,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       }
     }
     to.delete(c.who.name);
-    if (!broken.has('task wake')) to.forEach((name) => { send(name, { taskId: task.taskId }); if (broken.has('told once')) send(name, { taskId: task.taskId }); });
+    if (!broken.has('task wake')) to.forEach((name) => { tell(name, task, `is ${task.status}`); if (broken.has('told once')) tell(name, task, `is ${task.status}`); });
     return { task };
   }
   function say(c) {
@@ -109,7 +126,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     pod.messages.push(message);
     const names = new Set([...c.body.content.matchAll(/@(\S+)/g)].map((m) => m[1]));
     if (replied) names.add(replied.author);
-    if (!broken.has('message wake')) names.forEach((name) => send(name, { messageId: message.id }));
+    if (!broken.has('message wake')) names.forEach((name) => send(name, how.has('combines') ? { messageId: 'another', coalesced: [{ messageId: message.id }] } : { messageId: message.id, content: message.content }));
     return message;
   }
   const match = (pattern, path) => {
@@ -118,22 +135,26 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     const found = {};
     return want.every((part, i) => (part.startsWith(':') ? (found[part.slice(1)] = have[i]) : part === have[i])) ? found : null;
   };
-  // Three writes per request. The own write is the last one for polls and closes, else the second.
-  const writesOf = (method, pattern) => {
+  // A request's writes: the sign-in's, its own, and what it owes. For polls and closes the own one is the last.
+  const firstWrites = (method, pattern) => {
     if (pattern.startsWith('/api/agents/runtime/events')) return ['mongo:users:update:1', 'mongo:agentcredentials:update:1', 'mongo:agentevents:update:1'];
-    const own = pattern.includes('messages') ? 'pg:messages:insert:1' : `mongo:tasks:${pattern === '/api/v1/tasks/:pod' ? 'insert' : 'update'}:1`;
-    return ['mongo:users:update:1', own, 'mongo:agentevents:insert:1'];
+    return ['mongo:users:update:1', pattern.includes('messages') ? 'pg:messages:insert:1' : `mongo:tasks:${pattern === '/api/v1/tasks/:pod' ? 'insert' : 'update'}:1`];
   };
   let asked = 0;
-  const cutOf = (at, method, pattern) => {
-    const keys = writesOf(method, pattern);
-    const done = keys.map((key) => ({ t: 'done', ok: true, key, changed: 1 }));
-    if (!at) return { lines: killable ? done : [] };
-    asked += 1;
-    if (!killable || asked % landEvery !== 1 % landEvery) return { lines: [] };
-    const n = at === 'before' ? 0 : at.startsWith('after:') ? keys.indexOf(at.slice(6)) + 1 : Number(/^done:(\d)/.exec(at)[1]);
-    const own = keys.findIndex((key) => !/users|agentcredentials/.test(key)) + 1;
-    return { lines: [...done.slice(0, n), { t: 'kill', at, done: n, load }], nothing: n < own };
+  const lands = () => { asked += 1; return killable && asked % landEvery === 1 % landEvery; };
+  const reach = (at, keys) => (at === 'before' ? 0 : at.startsWith('after:') ? keys.indexOf(at.slice(6)) + 1 : Math.min(keys.length, Number(/^done:(\d)/.exec(at)[1])));
+  /** Logs the writes of one request up to its kill, and those of the repair after it. */
+  const logWrites = (one, first, at, req) => {
+    const counts = {};
+    const lines = [...first.map((key) => ({ key })), ...one.owed.map(({ key, agent }) => { counts[key] = (counts[key] || 0) + 1; return { key: `${key}:${counts[key]}`, agent }; })]
+      .map((line) => ({ t: 'done', ok: true, changed: 1, ...line, req, ms: Date.now() }));
+    if (!at) { one.lines = lines; written.push(...lines); return; }
+    const n = reach(at, lines.map((line) => line.key));
+    const cut = { t: 'kill', at, done: n, load, req, ms: Date.now() + 1 };
+    one.lines = [...lines.slice(0, n), cut];
+    const late = one.owed.slice(Math.max(0, n - first.length));
+    if (broken.has('repair')) late.forEach(({ undo }) => undo());
+    written.push(...one.lines, ...(broken.has('repair') ? [] : late.map(({ key, agent }) => ({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: cut.ms + 1 }))));
   };
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
@@ -143,14 +164,18 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       const found = method === req.method && match(pattern, path);
       if (!found) continue;
       const id = req.headers['x-kill-id'];
-      if (id && !marked.has(id)) marked.set(id, { wakes: [], lines: [] });
+      if (id && !marked.has(id)) marked.set(id, { wakes: [], lines: [], owed: [] });
       current = id ? marked.get(id) : null;
-      if (current) {
-        const cut = cutOf(req.headers['x-kill-at'], method, pattern);
-        current.lines = cut.lines;
-        if (cut.nothing) { req.socket.destroy(); return; }
-      }
+      if (current) current.owed = [];
+      const first = firstWrites(method, pattern);
+      const at = req.headers['x-kill-at'];
+      const landed = at && lands();
+      const own = first.findIndex((key) => !/users|agentcredentials/.test(key)) + 1;
+      // A key that isn't one of the first is a later write.
+      const early = landed && (at.startsWith('after:') && !first.includes(at.slice(6)) ? false : reach(at, first) < own);
+      if (early) { logWrites(current, first, at, id); req.socket.destroy(); return; }
       const result = run({ ...found, marked: Boolean(id), body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}, who: byToken.get((req.headers.authorization || '').slice(7)) });
+      if (current && killable && (landed || !at)) logWrites(current, first, at, id);
       current = null;
       answer = Array.isArray(result) && typeof result[0] === 'number' ? result : [200, result];
       break;
@@ -161,6 +186,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
   const one = (name) => ({ name, base: `http://127.0.0.1:${server.address().port}`, alive: true, serving: true, startMs: [], child: { exited: new Promise(() => {}) }, ...kills });
   const kills = {
     quiet: async (id) => (killable ? marked.get(id)?.lines || [] : []),
+    log: () => written,
     linesOf: (id) => marked.get(id)?.lines || [],
     wakesSaved: async (id) => marked.get(id)?.wakes || [],
     died: async () => true,

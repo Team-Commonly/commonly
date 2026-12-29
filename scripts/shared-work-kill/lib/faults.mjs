@@ -16,7 +16,8 @@ export const faults = [
   { name: 'old delivery accepted', what: 'closing an old delivery is accepted', where: 'closing an event', rule: 'only the latest delivery counts', scope: (r) => r.part === 'the old delivery' },
   // Elsewhere, events left open by the setup would come back and look like a second wake.
   { name: 'close not saved', what: 'closing is answered with yes but not saved', where: 'closing an event', rule: 'closed, or it comes back', cases: (action) => action.keepsEvents },
-  // Today's server never tells the creator. So the check is turned round: tell
+  // Today's server saves the creator a quiet line that rides along with their next wake.
+  // That isn't a wake, so the rule is broken. So the check is turned round: tell
   // them from outside, and the rule must stop being reported as broken.
   {
     name: 'creator told', what: 'the creator is told from outside (the rule is broken without this)', where: 'saving an event, or what waits for a person', rule: 'the creator is told', mends: true,

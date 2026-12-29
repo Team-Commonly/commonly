@@ -4,7 +4,7 @@ import { ack, makeWorld, mark, poll, record, settle } from './world.mjs';
 import { call, newId, sleep } from './api.mjs';
 import { Load } from './load.mjs';
 import {
-  brokenByLoad, cutAfterEventOf, gapsOf, isReminder, LOAD_NEEDED, OWN_LAST, ownWrite, toldAndOnce, worthKilling,
+  atRisk, brokenByLoad, cutAfterEventOf, gapsOf, isReminder, LOAD_NEEDED, OWN_LAST, ownWrite, toldAndOnce, worthKilling,
 } from './judge.mjs';
 
 const BATCH = 24;
@@ -109,7 +109,7 @@ export class Runner {
       run.writes = await server.quiet(id);
       run.landed = false;
     }
-    if (!run.gap && !run.answer.ok && !run.action.mayRefuse) {
+    if (!run.gap && !run.answer.ok) {
       throw new Error(`"${run.action.name}" answered ${run.answer.status} without a kill: ${JSON.stringify(run.answer.json)?.slice(0, 300)}`);
     }
   }
@@ -154,7 +154,7 @@ export class Runner {
     const sure = (who, thing, result) => {
       if (result.verdict !== 'broken' || !who?.failedPolls) return result;
       this.unsure.push(`${run.action.name}: ${thing}: ${who.failedPolls} polls failed`);
-      return { ...result, verdict: null, missing: 'can\'t tell: polls failed' };
+      return { ...result, verdict: null, never: false, missing: 'can\'t tell: polls failed' };
     };
     const add = (rule, thing, result) => found.push({
       rule, part: thing, action: run.action.name, variant: run.variant, gap: run.label || run.gap, at: run.gap, required: run.required,
@@ -162,7 +162,11 @@ export class Runner {
       ...(run.action.request ? {} : { nothingToCut: true }),
       ...(whose ? { whose } : {}),
       ...result,
+      ...(result.never && result.missing ? { missing: `${result.missing} (not within ${this.waitMs / 1000} s)` } : {}),
     });
+    const cut = run.landed && saved ? run.writes.find((l) => l.t === 'kill') : undefined;
+    const lines = cut ? this.stack.servers.flatMap((s) => s.log()).filter((l) => l.ms >= run.sentAt) : [];
+    const riskOf = (item, verdict) => ({ atRisk: atRisk(lines, cut, item.owed, verdict !== 'broken'), ...(item.owed?.cantTell ? { cantTell: item.owed.cantTell } : {}) });
     if (!owed) {
       // Nothing was saved, so nothing is owed. Without a kill that is a fault of the case.
       if (!killed) throw new Error(`"${run.action.name}" saved nothing without a kill`);
@@ -170,13 +174,18 @@ export class Runner {
       return found;
     }
     for (const item of owed) {
-      if (item.type === 'state') { const { verdict, missing } = sure(item.missed, item.thing, item); add(item.rule, item.thing, { verdict, missing }); continue; }
-      const { told, once } = toldAndOnce(item.to.events, item.matches, { killed });
+      if (item.type === 'state') {
+        const { verdict, missing, never, doubt } = sure(item.missed, item.thing, item);
+        add(item.rule, item.thing, { verdict, missing, never, doubt, ...riskOf(item, verdict) });
+        continue;
+      }
+      const { told, once } = toldAndOnce(item.to.events, item.matches);
       const seen = sure(item.to, item.thing, told);
-      add(item.rule, item.thing, seen);
+      const risk = riskOf(item, told.verdict);
+      add(item.rule, item.thing, { ...seen, ...risk });
       const times = [...item.to.events.values()].filter(({ event }) => item.matches(event) && !isReminder(event)).map((entry) => entry.deliveries[0].at);
       if (times.length) this.slowestMs = Math.max(this.slowestMs, Math.min(...times) - run.observedAt);
-      add('told once', item.thing, seen === told ? once : { ...once, verdict: null, missing: seen.missing });
+      add('told once', item.thing, { ...(seen === told ? once : { ...once, verdict: null, missing: seen.missing }), ...risk });
     }
     return found;
   }

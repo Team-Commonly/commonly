@@ -1,30 +1,75 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aboutMessage, aboutTask, gapsOf, judgeWake, judgeWhole, summarize } from '../lib/judge.mjs';
+import * as judge from '../lib/judge.mjs';
+
+const { aboutMessage, aboutTask, gapsOf, judgeWhole, summarize, toldAndOnce } = judge;
 
 const received = (...events) => new Map(events.map((event, i) => [String(i), { event }]));
 const wake = (payload, extra = {}) => ({ type: 'message.posted', payload, ...extra });
-const about = aboutTask(['TASK-001']);
+const about = aboutTask(['TASK-001', 'kill test ab12']);
 
 test('one wake about the task is what was owed', () => {
-  assert.equal(judgeWake(received(wake({ taskId: 'TASK-001' })), about).verdict, 'kept');
-  assert.equal(judgeWake(received(wake({ content: 'finished: TASK-001, go on' })), about).verdict, 'kept');
+  for (const payload of [{ taskId: 'TASK-001' }, { content: 'finished: TASK-001, go on' }, { content: 'and "kill test ab12" too' }]) {
+    const { told, once } = toldAndOnce(received(wake(payload)), about);
+    assert.deepEqual([told.verdict, once.verdict], ['kept', 'kept']);
+  }
 });
 test('a digest, or a wake about another task, is not', () => {
   for (const event of [wake({ taskId: 'TASK-001', boardDigest: true }), wake({ taskId: 'TASK-001' }, { deliveryMode: 'digest' }), wake({ content: 'TASK-0011' })]) {
-    assert.equal(judgeWake(received(event), about).part, 'told');
+    assert.equal(toldAndOnce(received(event), about).told.verdict, 'broken');
   }
 });
 test('a reminder does not rescue a lost wake, and is no duplicate', () => {
   const reminder = wake({ content: 'TASK-001 is still open', assignedTaskWake: true });
-  assert.deepEqual(judgeWake(received(reminder), about), {
-    wakes: 0, reminders: 1, verdict: 'broken', part: 'told', missing: 'the wake never came; a reminder came later',
-  });
-  assert.deepEqual(judgeWake(received(reminder, wake({ taskId: 'TASK-001' })), about), { wakes: 1, reminders: 1, verdict: 'kept' });
+  const { told } = toldAndOnce(received(reminder), about);
+  assert.deepEqual([told.wakes, told.reminders, told.verdict, told.missing], [0, 1, 'broken', 'the wake never came, only a reminder']);
+  const both = toldAndOnce(received(reminder, wake({ taskId: 'TASK-001' })), about);
+  assert.deepEqual([both.told.verdict, both.once.verdict, both.once.reminders], ['kept', 'kept', 1]);
 });
-test('two different events for one message are a duplicate', () => {
-  const result = judgeWake(received(wake({ messageId: 7 }), wake({ messageId: '7' })), aboutMessage(7));
-  assert.equal(result.part, 'once');
+test('a wake can carry a message in several ways', () => {
+  const matches = aboutMessage([7], 'kill test ab12');
+  for (const payload of [{ messageId: 7 }, { messageId: '7' }, { messageId: '6', coalesced: [{ messageId: '7' }] }, { content: 'From @x, message 7: hi' }, { content: 'they said "kill test ab12"' }]) {
+    assert.ok(matches(wake(payload)), JSON.stringify(payload));
+  }
+  for (const payload of [{ messageId: '77' }, { content: '7 new messages' }, { coalesced: [{ messageId: '8' }] }]) assert.ok(!matches(wake(payload)), JSON.stringify(payload));
+});
+test('the same news under a second id is a duplicate; other words are not for the test to judge', () => {
+  const task = (...texts) => toldAndOnce(received(...texts.map((content) => wake({ taskId: 'TASK-001', content }))), about).once;
+  assert.deepEqual([task('a', 'a').verdict, task('a', 'a').missing], ['broken', 'the same news came under another event id']);
+  for (const once of [task('a', 'b'), task(undefined, undefined)]) assert.deepEqual([once.verdict, once.doubt], [null, true]);
+  // A message is one piece of news, whatever the wake says about it and whatever it was joined to.
+  const message = (...payloads) => toldAndOnce(received(...payloads.map(wake)), aboutMessage([7], 'x1')).once.verdict;
+  assert.equal(message({ messageId: 7, content: 'a' }, { messageId: '7', content: 'b' }), 'broken');
+  assert.equal(message({ messageId: 7 }, { messageId: '8', coalesced: [{ messageId: '7' }] }), 'broken');
+  assert.equal(message({ messageId: 7 }, { content: 'you missed "x1"' }), null);
+  assert.equal(message({ messageId: 7 }, { messageId: 7, assignedTaskWake: true }), 'kept');
+});
+test('at risk: after the change, before what it owes was saved', () => {
+  const { atRisk, eventFor, chatLine } = judge;
+  const line = (ms, key, extra = {}) => ({ t: 'done', ok: true, ms, key, req: 'r', ...extra });
+  const event = (ms, extra) => line(ms, 'mongo:agentevents:insert:1', extra);
+  const cut = { t: 'kill', ms: 10, req: 'r' };
+  const wakes = (lines, came = true) => atRisk(lines, cut, eventFor('b'), came);
+  assert.equal(wakes([event(20, { agent: 'b', req: null })]), true);
+  assert.equal(wakes([event(5, { agent: 'b' }), event(20, { agent: 'b' })]), false);
+  // Somebody else's event, or a quiet line, isn't the one that is owed.
+  assert.equal(wakes([event(5, { agent: 'c' }), event(6, { agent: 'b', digest: true }), event(20, { agent: 'b' })]), true);
+  // The log can't tell: an event without a name, one joined to a waiting one, or none seen at all.
+  assert.equal(wakes([event(5), event(20, { agent: 'b' })]), false);
+  assert.equal(wakes([line(5, 'mongo:agentevents:update:1', { agent: 'b', changed: 1 }), event(20, { agent: 'b' })]), false);
+  assert.equal(wakes([line(5, 'mongo:agentevents:update:1', { agent: 'b', changed: 0 }), event(20, { agent: 'b' })]), true);
+  assert.equal(wakes([line(5, 'mongo:agentevents:update:1', { req: null, changed: 1 }), event(20, { agent: 'b' })]), true);
+  assert.equal(wakes([]), false);
+  // Sent before the kill and not confirmed: still at risk, though it was saved after all.
+  const sent = { t: 'sent', n: 4, ms: 9, req: 'r', key: 'mongo:agentevents:insert:1', agent: 'b' };
+  assert.equal(wakes([sent]), true);
+  assert.equal(wakes([sent, event(9, { n: 4, agent: 'b' })]), false);
+  // It never came at all: then it surely wasn't saved.
+  assert.equal(wakes([], false), true);
+  // As in the run that started this: the line was saved before each kill.
+  assert.equal(atRisk([line(5, 'pg:messages:insert:1')], cut, chatLine, true), false);
+  assert.equal(atRisk([line(20, 'pg:messages:insert:1', { req: null })], cut, chatLine, true), true);
+  assert.equal(atRisk([event(20, { agent: 'b' })], undefined, eventFor('b'), true), false);
 });
 test('a half-saved change names what is missing', () => {
   assert.equal(judgeWhole({ status: true, result: false }).missing, 'saved without: result');
@@ -38,7 +83,7 @@ test('gaps come from both runs; a write seen once is optional', () => {
 
 const base = { rule: '10', part: 'told', action: 'create', variant: 'new' };
 const control = { ...base, gap: null, landed: false, verdict: 'kept' };
-const kill = (gap, verdict, landed = true, required = true) => ({ ...base, gap, landed, saved: gap !== 'before', verdict, required, missing: verdict === 'broken' ? 'lost' : undefined });
+const kill = (gap, verdict, landed = true, required = true) => ({ ...base, gap, landed, saved: gap !== 'before', atRisk: gap !== 'before', verdict, required, missing: verdict === 'broken' ? 'lost' : undefined });
 const verdictOf = (results, repeats = 1) => summarize(results, { repeats })[0];
 
 test('kept needs every gap reached', () => {
@@ -51,11 +96,24 @@ test('kept needs every gap reached', () => {
 test('kept needs a kill that put the rule at risk, in both modes', () => {
   // Every gap reached, every kill landed, all of them too early.
   for (const gap of ['before', 'random']) {
-    const row = verdictOf([control, { ...kill(gap, 'kept'), saved: false }]);
+    const row = verdictOf([control, { ...kill(gap, 'kept'), saved: false, atRisk: false }]);
     assert.deepEqual([row.verdict, row.killsLanded, row.killsSaved], ['not tested', 1, 0]);
     assert.match(row.missing, /after something was saved/);
   }
   assert.equal(verdictOf([control, { ...kill('before', 'broken'), saved: false }]).verdict, 'broken');
+});
+test('a kill after what is owed was saved proves nothing, in either mode', () => {
+  const late = { ...kill('after:a', 'kept'), atRisk: false };
+  for (const random of [false, true]) {
+    const [row] = summarize([control, late], { repeats: 1, random });
+    assert.deepEqual([row.verdict, row.killsSaved, row.killsAtRisk], ['not tested', 1, 0]);
+    const [good] = summarize([control, late, kill('after:a', 'kept')], { repeats: 1, random });
+    assert.deepEqual([good.verdict, good.killsAtRisk], [random ? 'nothing lost' : 'kept', 1]);
+  }
+});
+test('one run that can\'t be told keeps a rule from being called kept', () => {
+  const row = verdictOf([control, kill('after:a', 'kept'), { ...kill('after:a', null), doubt: true, missing: 'why' }]);
+  assert.deepEqual([row.verdict, row.missing, row.killsAtRisk], ['not tested', 'why', 1]);
 });
 test('a case that can\'t be cut at the right moment says why', () => {
   assert.equal(verdictOf([{ ...control, noKill: 'its own write comes last' }]).missing, 'its own write comes last');
@@ -79,11 +137,8 @@ test('broken without a kill says so, and its gaps are not tested', () => {
   assert.equal(row.gaps, 'not tested');
 });
 
-test('"once" is not claimed when no wake came and nothing was killed', async () => {
-  const { toldAndOnce } = await import('../lib/judge.mjs');
-  assert.equal(toldAndOnce(received(), about, { killed: false }).once.verdict, null);
-  const twice = toldAndOnce(received(wake({ taskId: 'TASK-001' }), wake({ taskId: 'TASK-001' })), about, { killed: true });
-  assert.deepEqual([twice.told.verdict, twice.once.verdict], ['kept', 'broken']);
+test('"once" is not claimed when no wake came, killed or not', () => {
+  assert.equal(toldAndOnce(received(), about, { killed: true }).once.verdict, null);
 });
 
 test('a person\'s activity: new items that name the task, once per place', async () => {
@@ -96,6 +151,7 @@ test('a person\'s activity: new items that name the task, once per place', async
   assert.deepEqual(verdicts([item('feed', '1', 'TASK-12 done')]), ['broken', null]);
   assert.deepEqual(verdicts([item('feed', '1', '"TASK-1" done'), item('waiting for you', '1', 'kill test ab12')]), ['kept', 'kept']);
   assert.deepEqual(verdicts([item('feed', '1', 'TASK-1 done'), item('feed', '2', 'TASK-1 done')]), ['kept', 'broken']);
+  assert.deepEqual(verdicts([item('feed', '1', 'TASK-1 done'), item('feed', '2', 'TASK-1 has news')]), ['kept', null]);
 });
 test('a case with nothing to cut is judged by its runs without a kill', () => {
   assert.equal(verdictOf([{ ...control, nothingToCut: true }]).verdict, 'kept (no kill in this case)');
@@ -142,9 +198,9 @@ test('the report says whose event came before the kill', async () => {
 
 test('the summary counts "kept" and "kept without a kill" apart, and shows failed polls', async () => {
   const { merge, toMarkdown } = await import('../lib/report.mjs');
-  const part = { mode: 'gaps', rows: [{ rule: 'a', verdict: 'kept', killsLanded: 5, killsSaved: 2 }, { rule: 'b', verdict: 'kept (no kill in this case)' }], polls: { sent: 10, failed: { 503: 1 } } };
+  const part = { mode: 'gaps', rows: [{ rule: 'a', verdict: 'kept', killsLanded: 5, killsSaved: 2, killsAtRisk: 1 }, { rule: 'b', verdict: 'kept (no kill in this case)' }], polls: { sent: 10, failed: { 503: 1 } } };
   const table = toMarkdown(merge([part, part], 2));
   assert.match(table, /^2 kept, 0 broken, 0 not tested, 2 kept without a kill/m);
-  assert.match(table, /\| \*\*kept\*\* \|  \| 5 \| 2 \|/);
+  assert.match(table, /\| \*\*kept\*\* \|  \| 5 \| 2 \| 1 \|/);
   assert.match(table, /20 polls while waiting; 2 with 503 failed/);
 });

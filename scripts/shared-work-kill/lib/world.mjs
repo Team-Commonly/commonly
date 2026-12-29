@@ -51,6 +51,8 @@ export function record(who, events, now = Date.now()) {
   for (const event of events || []) {
     const id = String(event._id);
     if (!who.events.has(id)) who.events.set(id, { id, event, deliveries: [] });
+    // More may have been joined to it since the last time.
+    who.events.get(id).event = event;
     who.events.get(id).deliveries.push({ at: now, deliveryId: event.payload?.deliveryId || null });
   }
 }

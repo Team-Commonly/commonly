@@ -56,7 +56,7 @@ function createTracker({ log, kill, armBackground = () => null }) {
     if (scope.killAt && scope.killAt.type === 'before' && scope.sent === 0) fire(scope, 'before');
     scope.sent += 1;
     const n = scope.sent;
-    log({ t: 'sent', req: scope.id, n, key, ...(write.tx ? { tx: true } : {}) });
+    log({ t: 'sent', req: scope.id, n, key, ...(write.tx ? { tx: true } : {}), ...(write.agent ? { agent: write.agent } : {}), ...(write.digest ? { digest: true } : {}) });
     return function finish({ ok = true, changed = null, agent = write.agent, digest = write.digest } = {}) {
       if (ok) scope.done += 1;
       log({ t: 'done', req: scope.id, n, key, ok, ...(changed === null ? {} : { changed }), ...(agent ? { agent } : {}), ...(digest ? { digest: true } : {}), order: scope.done });

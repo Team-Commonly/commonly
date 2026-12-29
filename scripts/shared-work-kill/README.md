@@ -7,7 +7,8 @@ them in the middle of an action and checks that whatever was owed still arrives.
 It runs in GitHub Actions only: **Shared work, kill test** (`shared-work-kill.yml`).
 
 - **By hand** (Run workflow): one mode with the full numbers, 3 kills per gap or 300
-  random kills. `only` limits it to actions whose name contains a text.
+  random kills. `only` limits it to actions whose name contains a text, and `wait` sets how
+  long it waits for what is owed.
 - **On a pull request that changes the test**: all modes with small numbers, 1 kill per
   gap and 40 random kills.
 
@@ -21,7 +22,8 @@ The test's own unit tests run anywhere, on Node 22:
 ## The modes
 - **gaps**: every action, killed in every gap between two of its writes.
 - **random**: random actions killed at random moments, while other people and agents keep
-  both servers busy. The seed in the report draws the same kills again.
+  both servers busy. The seed in the report draws the same kills again. Random kills can
+  show a loss, but they don't prove a rule.
 - **faults**: does the test notice? It breaks one rule at a time on purpose, in its own
   servers. Each fault must be caught by its own rule and no other. A missed one fails the job.
 
@@ -31,7 +33,7 @@ The test's own unit tests run anywhere, on Node 22:
 | create a task, or give it to another agent | the change is saved whole; the agent that gets it, and the one that had it, are woken |
 | finish a task | its result is saved with it; the agent whose task waited on it is woken; whoever created it is told |
 | release or block a task | the change is saved whole; the assigned agent is woken; whoever created it is told |
-| claim a task | the claim is saved whole, and its line is in the chat once |
+| claim a task | the claim is saved whole, and a line about it is in the chat |
 | a message names an agent, or a person answers one | the message is there and the agent is woken |
 | an agent asks for its events, and the answer is lost | the same event comes back |
 | an agent closes a delivery | it's closed, or it comes back; never neither |
@@ -41,32 +43,54 @@ An agent is told by one wake, a person by their activity page. Agent `a1` belong
 person who owns the space, `b1` and `b2` to another person. Results are read only through
 the API and through polls, never from the database.
 
+## What a correct server may do
+None of this is called broken. Where the test can't tell, it says "not tested" and why.
+
+- Send the wakes for several changes as one event. A task may be named by its id or title.
+- Send a later wake that also lists the task. Two wakes are one too many only if both carry
+  the same message or the same words.
+- Deliver the same event again, or remind an agent of an open task in a wake that says so.
+- Answer a repeated close with 200, 404, 409 or 410. What counts is whether the event comes back.
+- Repair later than the test waits. The row then says how long it waited, such as "not within 150 s".
+- Word its history and its chat lines in its own way, and write more than one line.
+- Save a quiet line for the creator that rides along with their next wake. It is allowed, but
+  it isn't a wake, so the creator still counts as not told.
+
+Two things it may not do:
+
+- Drop the wakes of a saved change because the sender got no answer and never asked again.
+- Send the same wake under another event id. Another id is another wake.
+
 ## Reading the result
 Three numbers come first, for gaps and random kills:
 
 1. **kills landed**: the server died where it was meant to. A random kill must also hit it
    between a request's first and last write, with at least 3 other requests open.
-2. **after something was saved**: the action's own change was saved before the kill. Only
-   these put anything at risk, so the random mode goes on until it has enough of them.
+2. **after something was saved**: the action's own change was saved before the kill. The
+   random mode goes on until it has enough of them.
 3. **lost something**: how many of the second number broke a rule, and the rate.
+
+Each rule also counts the **kills that put it at risk**: after the action's own change was
+saved, and before what it owes was. Both come from the log of writes. Where the log can't tell
+which write saves what is owed, the kill doesn't count for that rule. So "saved whole" and
+what a person sees can be shown broken by a kill, but not kept.
 
 Then each rule has a verdict:
 
-- **kept**: every kill landed, at least one came after something was saved, and what was
-  owed arrived each time.
+- **kept**: every kill landed, at least one put the rule at risk, and what was owed arrived each time.
+- **nothing lost**: the same for random kills, which don't prove a rule.
 - **kept (no kill in this case)**: the case is an agent's silence. It proves nothing about kills.
-- **broken**: something owed never came, came as two different events, or was saved by half.
+- **broken**: something owed never came, came twice under two ids, or was saved by half.
 - **broken (without a kill)**: it fails even when nothing is killed, so its kills say nothing.
-- **not tested**: a kill didn't land, all came too early, or nothing was seen. The random
+- **not tested**: a kill didn't land, none put the rule at risk, or the test can't tell. The random
   mode never tests polls and closes: their own write comes last. The gaps mode does.
 
 "Never came" means not within 150 s with both servers running again. The server's own
-times are shortened by its settings to fit in that. The same event delivered again is
-allowed. The server's reminder about open work is counted apart: it's no duplicate, and it
-doesn't make up for a lost wake.
+times are shortened by its settings to fit in that. A reminder about open work is counted
+apart: it doesn't make up for a lost wake.
 
-"Closed" is what the server answers when the same close is sent again. It answers the same
-for an event that it gave up on or deleted, so the test can't tell those apart.
+A delivery counts as closed if its close was answered with yes or saved, it can't be renewed,
+and it doesn't come back. The test can't tell that from an event the server gave up on or deleted.
 
 The job also fails if the setup's own wakes don't all arrive and close before the action,
 or if something owed is missing while that agent's polls failed.

@@ -3,15 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pace } from '../lib/api.mjs';
 import { actions } from '../lib/actions.mjs';
+import { summarize } from '../lib/judge.mjs';
 import { Runner } from '../lib/runner.mjs';
 import { standIn } from './stand-in.mjs';
 
 pace.factor = 0.02;
-async function brokenRules(breaks, cases = actions) {
-  const stack = await standIn({ breaks });
+async function brokenRules(breaks, cases = actions, how = {}) {
+  const stack = await standIn({ breaks, ...how });
   try {
     const found = await new Runner({ stack, waitMs: 3000, say() {} }).gaps(cases, { repeats: 1 });
-    return { found, broken: [...new Set(found.filter((f) => f.verdict === 'broken').map((f) => f.rule))].sort() };
+    return { found, rows: summarize(found, { repeats: 1 }), broken: [...new Set(found.filter((f) => f.verdict === 'broken').map((f) => f.rule))].sort() };
   } finally { stack.stop(); }
 }
 
@@ -28,7 +29,6 @@ for (const [breaks, rule, cases] of [
   ['message wake', ['saved message and its wake'], actions.filter((a) => !a.keepsEvents).map((a) => ({ ...a, variants: ['new agents'] }))],
   ['chat line', ['saved change and its line in the chat']],
   ['result', ['saved whole']],
-  ['told once', ['told once']],
   ['creator told', ['the creator is told']],
   ['comes back', ['an unanswered delivery comes back']],
   ['latest only', ['only the latest delivery counts']],
@@ -46,9 +46,76 @@ test('an event that was handed over once and never again has not come back', asy
 
 const only = (text) => actions.filter((a) => a.name.includes(text));
 
-test('a delivery that is stuck as waiting is neither closed nor back', async () => {
-  const { found } = await brokenRules(['stuck'], only('closes a delivery'));
-  assert.deepEqual(found.map((f) => [f.rule, f.verdict]), [['closed, or it comes back', 'broken'], ['closed, or it comes back', 'broken']]);
+// `how`: with every asked kill landing.
+const killed = { killable: true, landEvery: 1 };
+const quiet = async (how, cases) => {
+  const { found, rows } = await brokenRules([], cases, how);
+  assert.deepEqual(found.filter((f) => f.verdict === 'broken').map((f) => [f.action, f.rule, f.missing]), []);
+  return { found, rows };
+};
+
+test('a delivery that waits and is never handed over again is neither closed nor back', async () => {
+  const { found } = await brokenRules(['handed over again'], only('closes a delivery'), killed);
+  const at = (gap) => found.filter((f) => f.gap === gap).map((f) => f.verdict);
+  assert.deepEqual([at('before'), at('after:mongo:agentevents:update:1')], [['broken'], ['kept']]);
+  // Something was written, and the log doesn't show whether it was the close.
+  assert.deepEqual(at('after:mongo:users:update:1'), [null]);
+});
+
+for (const status of [200, 404, 409, 410]) {
+  test(`a repeated close may be answered with ${status}`, async () => {
+    const { rows } = await quiet({ ...killed, closesAgain: status }, only('closes a delivery'));
+    assert.deepEqual(rows.map((r) => [r.verdict, r.killsAtRisk]), [['kept', 1]]);
+  });
+}
+test('an old close that is answered with yes but closes nothing is not judged', async () => {
+  const { found } = await quiet({ does: ['ignores old'] }, only('goes silent'));
+  assert.equal(found.find((f) => f.part === 'the old delivery').verdict, null);
+});
+
+test('several changes may come as one wake, and a task may be named by its title', async () => {
+  const { found } = await quiet({ does: ['combines'] }, actions.filter((a) => !a.keepsEvents));
+  assert.ok(found.filter((f) => /its wake|creator is told/.test(f.rule)).every((f) => f.verdict === 'kept'));
+});
+
+test('a later wake that also lists the task is not called a second telling', async () => {
+  const { rows } = await quiet({ does: ['lists later'] }, only('create a task'));
+  const once = rows.filter((r) => r.rule === 'told once');
+  assert.ok(once.length && once.every((r) => r.verdict === 'not tested' && /can't tell/.test(r.missing)), JSON.stringify(once));
+  assert.ok(rows.filter((r) => /its wake/.test(r.rule)).every((r) => r.verdict !== 'not tested' || !/wakes/.test(r.missing)));
+});
+
+test('the same news under another event id is told twice', async () => {
+  const { rows } = await brokenRules(['told once'], only('release a task'));
+  const once = rows.filter((r) => r.rule === 'told once' && r.part !== 'the person who created it');
+  assert.ok(once.length && once.every((r) => /^broken/.test(r.verdict) && r.missing === 'the same news came under another event id'), JSON.stringify(once));
+});
+
+test('history and chat lines may use any words, and there may be more than one line', async () => {
+  const { found } = await quiet({ does: ['other words'] }, actions.filter((a) => !a.keepsEvents));
+  assert.ok(found.some((f) => f.rule === 'saved change and its line in the chat'));
+});
+
+test('a repair after the wait is reported with how long the test waited', async () => {
+  const { rows } = await brokenRules(['task wake', 'chat line'], [...only('create a task'), ...only('claim a task')]);
+  const broken = rows.filter((r) => /^broken/.test(r.verdict));
+  assert.ok(broken.length >= 2 && broken.every((r) => /\(not within 3 s\)$/.test(r.missing)), JSON.stringify(broken));
+});
+
+test('a wake that is saved later, outside the request, is at risk until its own insert', async () => {
+  const cases = only('create a task').map((a) => ({ ...a, variants: undefined }));
+  const { rows, found } = await quiet(killed, cases);
+  const wake = rows.find((r) => r.rule === 'saved change and its wake');
+  assert.deepEqual([wake.verdict, wake.killsLanded, wake.killsSaved, wake.killsAtRisk], ['kept', 4, 2, 1]);
+  assert.deepEqual(found.filter((f) => f.atRisk).map((f) => f.at), ['after:mongo:tasks:insert:1', 'after:mongo:tasks:insert:1']);
+  // Its change is saved in one write, so no kill can split it.
+  assert.equal(rows.find((r) => r.rule === 'saved whole').verdict, 'not tested');
+});
+
+test('without a repair the wake is lost, and "told once" isn\'t claimed', async () => {
+  const { rows } = await brokenRules(['repair'], only('create a task'), killed);
+  for (const r of rows.filter((x) => x.rule === 'saved change and its wake')) assert.deepEqual([r.verdict, r.killsAtRisk], ['broken', 1]);
+  for (const r of rows.filter((x) => x.rule === 'told once')) assert.deepEqual([r.verdict, r.missing], ['not tested', 'no wake came, so "once" was not seen']);
 });
 
 test('the setup fails when its own wake never comes, or can\'t be closed', async () => {
@@ -79,7 +146,7 @@ test('for polls and closes, saved means that their own write was confirmed', asy
       const saved = [...new Set(found.filter((f) => f.action === action && f.gap && f.landed && f.saved).map((f) => f.at))];
       const landed = new Set(found.filter((f) => f.action === action && f.gap && f.landed).map((f) => f.at));
       assert.equal(landed.size, 4);
-      assert.deepEqual(saved, action === 'claim a task' ? ['after:mongo:tasks:update:1', 'after:mongo:agentevents:insert:1'] : ['after:mongo:agentevents:update:1']);
+      assert.deepEqual(saved, action === 'claim a task' ? ['after:mongo:tasks:update:1', 'after:pg:messages:insert:1'] : ['after:mongo:agentevents:update:1']);
     }
   } finally { stack.stop(); }
 });

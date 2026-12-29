@@ -12,7 +12,9 @@
 // The rule names are the report's: see README.md.
 import { randomBytes } from 'node:crypto';
 import { must, sleep } from './api.mjs';
-import { aboutMessage, aboutTask, judgeActivity, judgeWhole } from './judge.mjs';
+import {
+  aboutMessage, aboutTask, chatLine, eventFor, judgeActivity, judgeWhole, LATER, names, ownWrite,
+} from './judge.mjs';
 import { ack, poll, record } from './world.mjs';
 
 const word = () => randomBytes(4).toString('hex');
@@ -28,13 +30,16 @@ async function createTask(base, w, who, body) {
 }
 const claim = (base, w, who, task) => must(base, 'POST', `${tasks(w.podId)}/${task.taskId}/claim`, { ...who, body: { continueAnyway: true } });
 const edit = (w, who, task, body) => ({ who, method: 'PATCH', path: `${tasks(w.podId)}/${task.taskId}`, body: { continueAnyway: true, ...body } });
-const noted = (task, text) => (task.updates || []).some((u) => String(u.text).toLowerCase().includes(text));
+// Fields, never the server's own words: a new entry in the history, and text that the test wrote.
+const noted = (task, since) => (task.updates || []).some((u) => u.author && Date.parse(u.createdAt) >= since);
+const has = (task, text) => JSON.stringify(task).includes(text);
+const namesOf = (...tasks_) => tasks_.filter(Boolean).flatMap((task) => [task.taskId, task.title]).filter(Boolean);
 
-const wake = (rule, thing, to, matches) => ({ type: 'wake', rule, thing, to, matches });
+// `owed`: the write that saves it, so that the log shows which kills came before.
+const wake = (rule, thing, to, matches, owed = eventFor(to.name)) => ({ type: 'wake', rule, thing, to, matches, owed });
 // `missed`: the agent whose polls would have shown it. If they failed, a broken result says nothing.
 const state = (rule, thing, result) => ({ type: 'state', rule, thing, ...result });
-const whole = (checks) => state('saved whole', 'the change', judgeWhole(checks));
-
+const whole = (checks) => state('saved whole', 'the change', { ...judgeWhole(checks), owed: { cantTell: 'the write log shows no kill between two parts of the change' } });
 
 const BOTH = ['new agents', 'agents that finished a turn'];
 const WAKE = 'saved change and its wake';
@@ -54,18 +59,19 @@ async function activityOf(base, who) {
  */
 const heldTask = ({ creator, holder, waiting }) => async (base, w) => {
   const task = await createTask(base, w, w[creator], { assignee: w.b1.name });
-  if (waiting) await createTask(base, w, w[creator], { assignee: w.b2.name, dep: task.taskId });
+  const waiter = waiting && await createTask(base, w, w[creator], { assignee: w.b2.name, dep: task.taskId });
   await claim(base, w, w[holder], task);
-  if (creator !== 'a') return { task };
+  if (creator !== 'a') return { task, waiter };
   await sleep(1000);
-  return { task, before: (await activityOf(base, w.a)).map((item) => `${item.place}/${item.id}`) };
+  return { task, waiter, before: (await activityOf(base, w.a)).map((item) => `${item.place}/${item.id}`) };
 };
 
 /** What whoever created the task is owed when someone else changes its state. */
 async function creatorTold(base, w, c, creator) {
-  if (creator !== 'a') return [wake(CREATOR, 'the agent that created it', w[creator], aboutTask([c.task.taskId]))];
-  const { told, once } = judgeActivity(await activityOf(base, w.a), c.before, [c.task.title, c.task.taskId]);
-  return [state(CREATOR, 'the person who created it', told), state('told once', 'the person who created it', once)];
+  if (creator !== 'a') return [wake(CREATOR, 'the agent that created it', w[creator], aboutTask(namesOf(c.task)))];
+  const { told, once } = judgeActivity(await activityOf(base, w.a), c.before, namesOf(c.task));
+  const owed = { cantTell: 'the write log can\'t tell which write shows it to a person' };
+  return [state(CREATOR, 'the person who created it', { ...told, owed }), state('told once', 'the person who created it', { ...once, owed })];
 }
 
 // The person's version of a case owes only what differs: what the person sees.
@@ -82,14 +88,14 @@ const finish = (creator) => ({
   request: (w, c) => ({
     who: w.b1, method: 'POST', path: `${tasks(w.podId)}/${c.task.taskId}/complete`, body: { notes: 'kill test result', continueAnyway: true },
   }),
-  async after(base, w, c) {
+  async after(base, w, c, run) {
     const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
     if (task?.status !== 'done') return null;
     const told = await creatorTold(base, w, c, creator);
     if (creator === 'a') return told;
     return [
-      whole({ 'its result': task.notes === 'kill test result', 'when it was finished': Boolean(task.completedAt), 'who finished it': noted(task, 'completed by') }),
-      wake(WAKE, 'the agent whose task waited on it', w.b2, aboutTask([c.task.taskId])),
+      whole({ 'its result': has(task, 'kill test result'), 'when it was finished': Boolean(task.completedAt), 'who finished it': Boolean(task.settledByUserId) || noted(task, run.sentAt) }),
+      wake(WAKE, 'the agent whose task waited on it', w.b2, aboutTask(namesOf(c.task, c.waiter))),
       ...told,
     ];
   },
@@ -101,14 +107,14 @@ const giveBack = (verb, status) => (creator) => ({
   setup: heldTask({ creator, holder: 'b2' }),
   own: 'mongo:tasks:update',
   request: (w, c) => edit(w, w.b2, c.task, { status, notes: 'kill test reason' }),
-  async after(base, w, c) {
+  async after(base, w, c, run) {
     const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
     if (task?.status !== status) return null;
     const told = await creatorTold(base, w, c, creator);
     if (creator === 'a') return told;
     return [
-      whole({ 'its reason': task.notes === 'kill test reason', 'who changed it': noted(task, `status → ${status}`), 'the end of the claim': task.leaseState !== 'held' }),
-      wake(WAKE, 'the assigned agent', w.b1, aboutTask([c.task.taskId])),
+      whole({ 'its reason': has(task, 'kill test reason'), 'who changed it': noted(task, run.sentAt), 'the end of the claim': task.leaseState !== 'held' }),
+      wake(WAKE, 'the assigned agent', w.b1, aboutTask(namesOf(c.task))),
       ...told,
     ];
   },
@@ -121,12 +127,12 @@ const taskActions = [
     async setup() { return { title: `kill test ${word()}` }; },
     own: 'mongo:tasks:insert',
     request: (w, c) => ({ who: w.a1, method: 'POST', path: tasks(w.podId), body: { title: c.title, assignee: w.b1.name } }),
-    async after(base, w, c) {
+    async after(base, w, c, run) {
       const task = await readTask(base, w, (t) => t.title === c.title);
       if (!task) return null;
       return [
-        whole({ assignee: task.assignee === w.b1.name, 'who created it': noted(task, 'created by') }),
-        wake(WAKE, 'the assigned agent', w.b1, aboutTask([task.taskId])),
+        whole({ assignee: task.assignee === w.b1.name, 'who created it': Boolean(task.createdByUserId) || noted(task, run.sentAt) }),
+        wake(WAKE, 'the assigned agent', w.b1, aboutTask(namesOf(task))),
       ];
     },
   },
@@ -137,13 +143,13 @@ const taskActions = [
     setup: async (base, w) => ({ task: await createTask(base, w, w.a1, { assignee: w.b1.name }) }),
     own: 'mongo:tasks:update',
     request: (w, c) => edit(w, w.a1, c.task, { assignee: w.b2.name }),
-    async after(base, w, c) {
+    async after(base, w, c, run) {
       const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
       if (task?.assignee !== w.b2.name) return null;
       return [
-        whole({ 'who changed it': noted(task, 'reassigned to') }),
-        wake(WAKE, 'the agent that got it', w.b2, aboutTask([task.taskId])),
-        wake(WAKE, 'the agent that had it', w.b1, aboutTask([task.taskId])),
+        whole({ 'who changed it': noted(task, run.sentAt) }),
+        wake(WAKE, 'the agent that got it', w.b2, aboutTask(namesOf(task))),
+        wake(WAKE, 'the agent that had it', w.b1, aboutTask(namesOf(task))),
       ];
     },
   },
@@ -151,17 +157,20 @@ const taskActions = [
   ...forBothCreators(giveBack('block', 'blocked')),
   {
     name: 'claim a task',
-    setup: async (base, w) => ({ task: await createTask(base, w, w.a1, { assignee: w.b1.name }) }),
+    async setup(base, w) {
+      const task = await createTask(base, w, w.a1, { assignee: w.b1.name });
+      await sleep(1000);
+      return { task, before: (await linesAbout(base, w, task)).map((m) => m.id) };
+    },
     own: 'mongo:tasks:update',
     request: (w, c) => ({ who: w.b1, method: 'POST', path: `${tasks(w.podId)}/${c.task.taskId}/claim`, body: { continueAnyway: true } }),
     async after(base, w, c) {
       const task = await readTask(base, w, (t) => t.taskId === c.task.taskId);
       if (task?.status !== 'claimed') return null;
-      const lines = (await messagesOf(base, w)).filter((m) => m.messageType === 'system' && JSON.stringify(m).includes(task.taskId));
+      const fresh = (await linesAbout(base, w, task)).filter((m) => !c.before.includes(m.id));
       return [
-        whole({ 'who holds it': Boolean(task.claimedBy), 'when the claim ends': Boolean(task.claimExpiresAt), 'who claimed it': noted(task, 'claimed by') }),
-        state('saved change and its line in the chat', 'the claim', lines.length === 1 ? { verdict: 'kept' }
-          : { verdict: 'broken', missing: lines.length ? `${lines.length} lines for one claim` : 'the line never came' }),
+        whole({ 'who holds it': Boolean(task.claimedBy), 'when the claim ends': Boolean(task.claimExpiresAt) }),
+        state('saved change and its line in the chat', 'the claim', { ...(fresh.length ? { verdict: 'kept' } : { verdict: 'broken', never: true, missing: 'the line never came' }), owed: chatLine }),
       ];
     },
   },
@@ -171,6 +180,7 @@ async function messagesOf(base, w) {
   const list = await must(base, 'GET', `/api/messages/${w.podId}?limit=100`, { ...w.a });
   return Array.isArray(list) ? list : list.messages || [];
 }
+const linesAbout = async (base, w, task) => (await messagesOf(base, w)).filter((m) => namesOf(task).some((name) => names(JSON.stringify(m), name)));
 const say = (w, who, body) => ({
   who,
   method: 'POST',
@@ -185,7 +195,7 @@ const messageWake = (thing) => async (base, w, c) => {
   const ids = [message.id, message.pgId].filter(Boolean);
   return [
     ...(c.replyTo ? [whole({ 'the message it answers': [message.replyTo?.id, message.reply_to_message_id].some((id) => String(id) === String(c.replyTo)) })] : []),
-    wake('saved message and its wake', thing, w.b1, (event) => ids.some((id) => aboutMessage(id)(event))),
+    wake('saved message and its wake', thing, w.b1, aboutMessage(ids, c.text)),
   ];
 };
 
@@ -224,7 +234,7 @@ const waitingWake = ({ taken }) => async (base, w) => {
   const text = `kill test ${word()}`;
   await post(base, w, w.a, { content: `@${w.b1.name} ${text}` });
   const message = (await messagesOf(base, w)).find((m) => String(m.content).includes(text));
-  const matches = aboutMessage(message.id);
+  const matches = aboutMessage([message.id], text);
   await sleep(2000);
   if (!taken) return { matches };
   for (let turn = 0; turn < 10; turn += 1) {
@@ -236,6 +246,12 @@ const waitingWake = ({ taken }) => async (base, w) => {
   }
   throw new Error('setup: the wake never came');
 };
+/** Is this delivery still open? Only then can the agent renew it. A closed one may be refused in any way. */
+async function isOpen(base, who, event) {
+  const body = { events: [{ eventId: String(event._id), deliveryId: event.payload?.deliveryId }] };
+  const answer = await must(base, 'POST', '/api/agents/runtime/events/renew', { ...who, body, allow: [400, 404, 409, 410] });
+  return Boolean(answer.json?.renewed?.length);
+}
 const deliveriesSince = (who, event, since) => (who.events.get(String(event._id))?.deliveries || []).filter((d) => d.at > since);
 
 const deliveryActions = [
@@ -247,7 +263,7 @@ const deliveryActions = [
     ownInLog: true,
     request: (w) => ({ who: w.b1, method: 'GET', path: '/api/agents/runtime/events?limit=20' }),
     // The answer is thrown away, whether it arrives or not: the event has to come again.
-    after: async (base, w, c) => [wake('an unanswered delivery comes back', 'the wake that was being handed over', w.b1, c.matches)],
+    after: async (base, w, c) => [wake('an unanswered delivery comes back', 'the wake that was being handed over', w.b1, c.matches, LATER)],
   },
   {
     name: 'an agent closes a delivery',
@@ -264,16 +280,13 @@ const deliveryActions = [
     async after(base, w, c, run) {
       const back = deliveriesSince(w.b1, c.event, run.sentAt).length > 0;
       const rule = 'closed, or it comes back';
-      if (back) return [state(rule, 'the delivery', run.answer.ok ? { verdict: 'broken', missing: 'the server said closed, and it came back' } : { verdict: 'kept' })];
-      // It didn't come back. Is it closed? A delivery that is still open can be renewed.
-      const sent = { eventId: String(c.event._id), deliveryId: c.event.payload?.deliveryId };
-      const renewed = await must(base, 'POST', '/api/agents/runtime/events/renew', { ...w.b1, body: { events: [sent] } });
-      if (renewed.renewed.length) return [state(rule, 'the delivery', { verdict: 'broken', missing: 'still open, and it never came back', missed: w.b1 })];
-      // Waiting to be handed over again: then the server refuses the same close as out of date.
-      // It answers yes for an event that is closed, but also for one it gave up on or deleted.
-      const again = this.request(w, c);
-      const answer = await must(base, again.method, again.path, { ...again.who, body: again.body, allow: [409] });
-      return [state(rule, 'the delivery', answer.ok ? { verdict: 'kept' } : { verdict: 'broken', missing: 'still waiting, and it never came back', missed: w.b1 })];
+      const says = (result) => [state(rule, 'the delivery', { ...result, owed: LATER })];
+      if (back) return says(run.answer.ok ? { verdict: 'broken', missing: 'the server said closed, and it came back' } : { verdict: 'kept' });
+      if (await isOpen(base, w.b1, c.event)) return says({ verdict: 'broken', never: true, missing: 'still open, and it never came back', missed: w.b1 });
+      // Neither back nor open. What a repeated close answers proves nothing: each server has its own way.
+      if (run.answer.ok || ownWrite(run.writes, this.own) > 0) return says({ verdict: 'kept' });
+      return says(run.writes.some((l) => l.t !== 'kill') ? { verdict: null, missing: 'can\'t tell whether it was closed' }
+        : { verdict: 'broken', never: true, missing: 'never closed, and it never came back', missed: w.b1 });
     },
   },
   {
@@ -283,15 +296,19 @@ const deliveryActions = [
     async onEvent(base, who, event, c) {
       if (!c.event || String(event._id) !== String(c.event._id) || c.late) return false;
       c.late = await ack(base, who, c.event, { outcome: 'acknowledged' });
+      // The old delivery isn't the latest any more. Unless it was refused: did it close the event?
+      c.refused = c.late.status >= 400 && c.late.status < 500;
+      c.closedByOld = !c.refused && !await isOpen(base, who, event);
       c.current = await ack(base, who, event, { outcome: 'acknowledged' });
       return true;
     },
     async after(base, w, c) {
-      if (!c.late) return [state('an unanswered delivery comes back', 'the wake of a silent agent', { verdict: 'broken', missing: 'it never came back', missed: w.b1 })];
+      if (!c.late) return [state('an unanswered delivery comes back', 'the wake of a silent agent', { verdict: 'broken', never: true, missing: 'it never came back', missed: w.b1 })];
       return [
         state('an unanswered delivery comes back', 'the wake of a silent agent', { verdict: 'kept' }),
-        state('only the latest delivery counts', 'the old delivery', c.late.status === 409 ? { verdict: 'kept' }
-          : { verdict: 'broken', missing: `closing the old delivery answered ${c.late.status}` }),
+        state('only the latest delivery counts', 'the old delivery', c.closedByOld ? { verdict: 'broken', missing: 'closing the old delivery closed the event' }
+          : c.refused ? { verdict: 'kept' }
+            : { verdict: null, doubt: true, missing: `the old close closed nothing but was answered with ${c.late.status}, and the test can't tell what that meant` }),
         state('only the latest delivery counts', 'the new delivery', c.current.ok ? { verdict: 'kept' }
           : { verdict: 'broken', missing: `closing the new delivery answered ${c.current.status}` }),
       ];

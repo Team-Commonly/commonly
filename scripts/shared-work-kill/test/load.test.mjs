@@ -89,7 +89,10 @@ test('random spends no kill on an action whose own write comes last, and says it
   const late = both.rows.filter((r) => r.action !== 'claim a task');
   assert.ok(late.length >= 2 && late.every((r) => r.verdict === 'not tested' && /own write comes last/.test(r.missing) && !r.killsLanded));
   const claims = both.rows.filter((r) => r.action === 'claim a task');
-  assert.ok(claims.every((r) => r.verdict === 'kept' && r.killsSaved >= 3), JSON.stringify(claims));
+  // Its line was saved after some of those kills. The change itself is one write, which no kill can split.
+  const line = claims.find((r) => r.rule === 'saved change and its line in the chat');
+  assert.ok(line.verdict === 'nothing lost' && line.killsSaved >= 3 && line.killsAtRisk > 0, JSON.stringify(claims));
+  assert.equal(claims.find((r) => r.rule === 'saved whole').verdict, 'not tested');
   const alone = await random({}, {}, cases);
   assert.deepEqual([alone.random.sent, /own write comes last/.test(alone.faulty)], [0, true]);
 });

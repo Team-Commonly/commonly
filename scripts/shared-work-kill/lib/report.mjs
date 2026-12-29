@@ -87,19 +87,21 @@ export function allModes(reports, expected, modes) {
   }).join('\n');
 }
 
-/** Every part of a random run draws from the same cases: one row per case, the worst verdict wins. */
+/**
+ * Every part of a random run draws from the same cases: one row per case, the worst verdict wins.
+ * A part that saw something it can't tell isn't made up for by the others.
+ */
 function joinRandom(rows) {
-  const worst = (r) => ['broken (without a kill)', 'broken', 'kept', 'not tested'].indexOf(r.verdict);
+  const worst = (r) => ['broken (without a kill)', 'broken', 'doubt', 'nothing lost', 'not tested'].indexOf(r.doubt ? 'doubt' : r.verdict);
   const joined = new Map();
   for (const row of rows) {
     const key = [row.rule, row.part, row.action, row.variant].join('/');
     const had = joined.get(key);
     if (!had) { joined.set(key, { ...row }); continue; }
-    const kills = (had.killsLanded || 0) + (row.killsLanded || 0);
-    const saved = (had.killsSaved || 0) + (row.killsSaved || 0);
+    const sum = (key) => (had[key] || 0) + (row[key] || 0);
     const brokenGaps = [...(had.brokenGaps || []), ...(row.brokenGaps || [])];
     joined.set(key, {
-      ...(worst(row) < worst(had) ? row : had), killsLanded: kills, killsSaved: saved, reminders: had.reminders + row.reminders, ...(brokenGaps.length ? { brokenGaps } : {}),
+      ...(worst(row) < worst(had) ? row : had), killsLanded: sum('killsLanded'), killsSaved: sum('killsSaved'), killsAtRisk: sum('killsAtRisk'), reminders: sum('reminders'), ...(brokenGaps.length ? { brokenGaps } : {}),
     });
   }
   return [...joined.values()];
@@ -117,13 +119,14 @@ export function toMarkdown(report) {
   if (report.random) lines.push(`${report.random.sent} random kills were sent. Only those that land between a request's first and last write, under load, are counted above. Seeds: ${report.random.seed}.`, '', loadLine(report.random), '');
   const count = (start) => report.rows.filter((r) => r.verdict.startsWith(start)).length;
   const quiet = count('kept (no kill');
-  lines.push(`${count('kept') - quiet} kept, ${count('broken')} broken, ${count('not tested')} not tested${quiet ? `, ${quiet} kept without a kill (the case has none)` : ''}. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
+  const good = report.random ? `${count('nothing lost')} with nothing lost` : `${count('kept') - quiet} kept`;
+  lines.push(`${good}, ${count('broken')} broken, ${count('not tested')} not tested${quiet ? `, ${quiet} kept without a kill (the case has none)` : ''}. A broken rule is a result about the server; it doesn't fail this job.${report.waitMs ? ` "Never came" means: not within ${report.waitMs / 1000} s, with both servers running and the server's own times shortened.` : ''}`, '');
   if (report.polls?.sent) lines.push(`The agents sent ${report.polls.sent} polls while waiting; ${countsOf(report.polls.failed) || 'none'} failed.`, '');
-  lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | after something was saved | reminders |', '|---|---|---|---|---|---|---|---|---|');
+  lines.push('| rule | what is owed | action | agents | result | what was missing, and where | kills landed | after something was saved | kills that put it at risk | reminders |', '|---|---|---|---|---|---|---|---|---|---|');
   for (const r of report.rows) {
     const where = [r.missing, r.brokenGaps && `at ${r.brokenGaps.join('; ')}`, r.gaps && `gaps: ${r.gaps}`,
       r.sometimesWritten && `write not always made: ${r.sometimesWritten.join('; ')}`].filter(Boolean).join('. ');
-    lines.push(`| ${[r.rule, r.part, r.action, r.variant, `**${r.verdict}**`, where, r.killsLanded ?? 0, r.killsSaved ?? 0, r.reminders].map(cell).join(' | ')} |`);
+    lines.push(`| ${[r.rule, r.part, r.action, r.variant, `**${r.verdict}**`, where, r.killsLanded ?? 0, r.killsSaved ?? 0, r.killsAtRisk ?? 0, r.reminders].map(cell).join(' | ')} |`);
   }
   return `${lines.join('\n')}\n`;
 }

@@ -29,6 +29,9 @@ on:
       seed:
         description: 'Random mode: the same seed draws the same kills'
         default: '1'
+      wait:
+        description: 'Seconds to wait for what is owed'
+        default: '150'
 
 permissions:
   contents: read
@@ -91,6 +94,7 @@ jobs:
           ONLY: ${{ inputs.only || '' }}
           KILLS: ${{ inputs.kills || '40' }}
           SEED: ${{ inputs.seed || '1' }}
+          WAIT: ${{ inputs.wait || '150' }}
           MONGO_URI: mongodb://127.0.0.1:27017/commonly?replicaSet=rs0
           PG_HOST: 127.0.0.1
           PG_USER: kill_test
@@ -98,7 +102,7 @@ jobs:
           PG_DATABASE: kill_test
           SHARD: ${{ matrix.shard }}/4
         run: |
-          node scripts/shared-work-kill/run.mjs --shard "$SHARD" --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --kills "$KILLS" --seed "$SEED" --out "$RUNNER_TEMP/kill-test"
+          node scripts/shared-work-kill/run.mjs --shard "$SHARD" --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --kills "$KILLS" --seed "$SEED" --wait "$WAIT" --out "$RUNNER_TEMP/kill-test"
       - name: Keep the report and the logs
         if: always()
         uses: actions/upload-artifact@v4

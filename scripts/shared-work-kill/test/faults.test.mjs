@@ -94,8 +94,15 @@ test('a missed fault is listed, and random parts add up', () => {
   const missed = { mode: 'faults', shard: '1/1', faulty: 'missed', rows: [], faults: [{ what: 'f', caught: false, problems: ['p'] }] };
   assert.match(toMarkdown(merge([missed], 1)), /\| f \|.*\*\*NO\*\*/);
   const part = (seed, verdict, kills, broken) => ({ mode: 'random', rows: [{ ...row('r', verdict), killsLanded: kills, reminders: 0, brokenGaps: broken }], random: { seed, sent: 5 } });
-  const all = merge([part(1, 'kept', 3), part(2, 'broken', 4, ['random (1 of 4)'])], 2);
+  const all = merge([part(1, 'nothing lost', 3), part(2, 'broken', 4, ['random (1 of 4)'])], 2);
   assert.deepEqual([all.rows.length, all.rows[0].verdict, all.rows[0].killsLanded, all.random.sent], [1, 'broken', 7, 10]);
+  const joined = (...rows) => merge(rows.map((r, i) => ({ mode: 'random', rows: [{ ...row('r'), reminders: 0, ...r }], random: { seed: i, sent: 1 } })), rows.length);
+  const good = joined({ verdict: 'not tested', killsAtRisk: 0 }, { verdict: 'nothing lost', killsAtRisk: 2 }, { verdict: 'nothing lost', killsAtRisk: 1 });
+  assert.deepEqual([good.rows[0].verdict, good.rows[0].killsAtRisk], ['nothing lost', 3]);
+  assert.match(toMarkdown(good), /^1 with nothing lost, 0 broken, 0 not tested\./m);
+  assert.doesNotMatch(toMarkdown(good), /kept/);
+  // What one part can't tell, the others can't make up for.
+  assert.equal(joined({ verdict: 'nothing lost', killsAtRisk: 2 }, { verdict: 'not tested', doubt: true, missing: 'm' }).rows[0].verdict, 'not tested');
 });
 
 test('a kill counts once however many rules it broke, not for what is always broken, and not before anything was saved', () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The kill test. See README.md.
-//   node run.mjs --mode gaps|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1]
+//   node run.mjs --mode gaps|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1] [--wait 150]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,8 @@ const { values: args } = parseArgs({
     shard: { type: 'string', default: '1/1' },
     kills: { type: 'string', default: '300' },
     seed: { type: 'string', default: '1' },
+    // Seconds to wait for what is owed, with both servers up.
+    wait: { type: 'string', default: '150' },
   },
 });
 const out = path.resolve(args.out);
@@ -39,7 +41,7 @@ const TIMES = {
   AGENT_EVENT_GC_CRON: '*/10 * * * * *',
   ASSIGNED_TASK_WAKE_DELAY_MS: '20000',
 };
-const WAIT_MS = 150_000;
+const WAIT_MS = Number(args.wait) * 1000;
 
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'development',
