@@ -546,6 +546,34 @@ DELETE FROM schema_migrations WHERE version = '0031_daemon_setup_codes.sql';
 Rolling forward again re-applies 0031 from scratch. Codes and reports are
 lost.
 
+## Postgres-only tables: connect line codes and reports (0050)
+
+`0050_agent_run_reports.sql` adds two tables for what `agent run --connect`
+reports (F840, [connect-code.md](../agents/connect-code.md#what-the-line-reports-f840)).
+New state, so no Mongo model and no store mode (ADR-034 D4).
+
+- `agent_run_codes`: `code_hash` (the primary key), `agent_user_id`,
+  `owner_user_id`, `created_at`. Indexes: `(created_at)` and `(owner_user_id)`.
+- `agent_run_reports`: `id` (`BIGSERIAL`), `code_hash`, `agent_user_id`,
+  `owner_user_id`, `stage`, `reason`, `platform`, `node_major`, `at`. Indexes:
+  `(code_hash, at, id)`, `(owner_user_id, at DESC)` and `(at)`.
+
+No foreign key: each table is swept of rows past 90 days by its own age, in the
+03:00 UTC retention job. Only `repositories/agentRunReportRepository.ts` reads
+and writes them. With no PostgreSQL, the mint and the page carry on without
+them and a report answers 204 and writes nothing. `0050` merges after `0049`.
+
+**Rollback across 0050.** As for 0031, an image without this file fails boot on
+the extra `schema_migrations` row. Before rolling back, run:
+
+```sql
+DROP TABLE IF EXISTS agent_run_reports;
+DROP TABLE IF EXISTS agent_run_codes;
+DELETE FROM schema_migrations WHERE version = '0050_agent_run_reports.sql';
+```
+
+Rolling forward again re-applies 0050 from scratch. Codes and reports are lost.
+
 For the next aggregate, expose its domain operations, keep Mongoose queries
 inside its repository, and return plain values. Do not expose `find`, `save`,
 `populate`, or a generic query builder. Extract without changing storage first,

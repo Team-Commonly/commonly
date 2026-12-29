@@ -17,6 +17,8 @@ import { cancelSubscriptionForDeletion } from './billingService';
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
+import { deleteRunReportsFor } from './agentRunReportService';
+import { clearStopReportsOfOwner } from './agentStopReports';
 import { deleteUiEventsFor } from './usageEvents';
 import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
 import {
@@ -524,6 +526,8 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => deleteOwnedUploads(userId),
         // An admin delete leaves these to this round.
         () => deleteByoEventsFor(userId),
+        () => deleteRunReportsFor(userId),
+        () => clearStopReportsOfOwner(userId),
         () => deleteUiEventsFor(userId),
         () => deleteTurnUsageFor(userId),
         // A receipt means the deletion was decided: billing preflight passed,
@@ -696,6 +700,8 @@ export const deleteOwnAccount = async (
   await deleteOpeningsFor(userId);
   // The privacy policy says deleting the account deletes these.
   await deleteByoEventsFor(userId);
+  await deleteRunReportsFor(userId);
+  await clearStopReportsOfOwner(userId);
   await deleteUiEventsFor(userId);
   await deleteTurnUsageFor(userId);
   await User.deleteOne({ _id: userId, isBot: { $ne: true }, role: { $ne: 'admin' } });

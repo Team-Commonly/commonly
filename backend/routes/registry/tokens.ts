@@ -347,6 +347,10 @@ export const revokeRuntimeTokensAfterLastUninstall = async (agentName: string, i
   }).collation(RUNTIME_INSTALLATION_COLLATION);
   if (activeCount) return;
   await revokeEveryIdentityToken(agentName, instance);
+  // F840: the User row stays, so why its last run stopped is cleared here.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { clearStopReports } = require('../../services/agentStopReports');
+  await clearStopReports(AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(agentName), instance));
 };
 
 /**

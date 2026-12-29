@@ -41,6 +41,8 @@ const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Message = require('../../models/Message');
 const AgentEvent = require('../../models/AgentEvent');
+const Task = require('../../models/Task');
+const { CONNECT_AGENT_SOURCE_REF } = require('../../services/starterTaskService');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const { composeInstallIntro } = require('../../routes/registry/helpers');
 const { snapshotPointer } = require('../../services/installIntroCopy');
@@ -217,9 +219,26 @@ describe('first listen rewrites a never-connected install intro (F576)', () => {
       podId: podB._id, userId: seat._id, content: NEVER, messageType: 'text', authorKind: 'kernel',
       payload: { kind: 'install-intro' },
     });
+    // F840: the starter card in each pod, and why an earlier run stopped.
+    await Task.deleteMany({});
+    await Task.create([pod, podB].map(({ _id }) => ({
+      podId: _id, taskId: 'TASK-001', taskNum: 1, title: 'Connect your first agent',
+      status: 'pending', sourceRef: CONNECT_AGENT_SOURCE_REF,
+    })));
+    await User.updateOne({ _id: seat._id }, {
+      $set: {
+        'botMetadata.listenBlocked': { reason: 'harness-signed-out', harness: 'claude', at: new Date() },
+        'botMetadata.harnessMissing': { harness: 'claude', at: new Date() },
+      },
+    });
     // eslint-disable-next-line global-require
     const ws = require('../../services/agentWebSocketService');
     expect(await ws.validateAgentToken(raw)).toMatchObject({ agentName: 'rivet' });
+    const kept = await User.findById(seat._id).lean();
+    expect([kept.botMetadata.listenBlocked, kept.botMetadata.harnessMissing]).toEqual([undefined, undefined]);
+    const open = () => Task.countDocuments({ sourceRef: CONNECT_AGENT_SOURCE_REF, status: { $ne: 'done' } });
+    for (let i = 0; i < 100 && await open(); i += 1) await new Promise((r) => { setTimeout(r, 50); }); // eslint-disable-line no-await-in-loop
+    expect(await open()).toBe(0);
     expect((await Message.findById(introA._id).lean()).content).toBe(LISTENING);
     expect((await Message.findById(introB._id).lean()).content).toBe(LISTENING);
     expect(mockEmits.map((e) => e.room).sort()).toEqual([`pod_${pod._id}`, `pod_${podB._id}`].sort());

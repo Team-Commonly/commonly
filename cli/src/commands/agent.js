@@ -225,6 +225,7 @@ import { buildReplyReceipt } from '../lib/reply-receipt.js';
 import { savedRuntimeControls, withSavedRuntimeControls, effortRefusedByDevice } from '../lib/seat-runtime-controls.js';
 import { CLI } from '../lib/cli-hint.js';
 import { reportRunStopped } from '../lib/run-stopped.js';
+import { createRunReporter, firstCallFailedLine, redeemStopReason } from '../lib/run-report.js';
 
 // F167: shared by attach, init and register.
 const NARROWING_FLAG_HELP = 'Install even when joining this pod would limit where the agent can write in its other pods '
@@ -645,6 +646,8 @@ export const bootstrapAgentRecordFromEnv = async ({
     // 401 alone, as adoptEnvToken reads it: a 403 comes from something in
     // front of the app, and a network failure means nothing reached it.
     if (err?.status === 401) resolveErr.code = TOKEN_REFUSED_CODE;
+    // The first call failed, not a later check on this computer (F840).
+    resolveErr.firstCall = true;
     throw resolveErr;
   }
 
@@ -6837,6 +6840,11 @@ Docs:
     .action(async (typedName, opts) => {
       // F706: a daemon seat started for this agent after this moment takes it over.
       const runStartedAt = Date.now();
+      // F840: the page's line says it started, before any check can stop it.
+      const runReport = createRunReporter({
+        code: opts.connect,
+        instanceUrl: () => opts.apiUrl || (process.env.COMMONLY_API_URL || '').trim() || resolveInstanceUrl(undefined),
+      });
       // F738: read before anything awaits or spawns; the watch arms below.
       const daemonPid = claimDaemonParent();
       // F306: the seat this run is. `name` is the local key (the token file,
@@ -6890,11 +6898,12 @@ Docs:
       const savedOrigin = (() => {
         try { return record?.instanceUrl ? new URL(record.instanceUrl).origin : null; } catch { return null; }
       })();
-      const refuseOtherInstance = (lineOrigin) => {
+      const refuseOtherInstance = async (lineOrigin) => {
         if (!savedOrigin || !lineOrigin || savedOrigin === lineOrigin) return;
         console.error(`${stamp()} [${name}] This computer already runs an agent called ${agentArg} on ${savedOrigin}, `
           + `and this line is for ${lineOrigin}. To use this line, remove that one first: `
           + `${CLI} agent detach ${name} --force, then paste the line again.`);
+        await runReport.stopped('name-clash');
         process.exit(1);
       };
       if (opts.apiUrl !== undefined) {
@@ -6910,7 +6919,7 @@ Docs:
         }
         // As typed, less a trailing slash, as the env path keeps it.
         const typedUrl = String(opts.apiUrl).trim().replace(/\/+$/, '');
-        refuseOtherInstance(apiUrl.origin);
+        await refuseOtherInstance(apiUrl.origin);
         process.env.COMMONLY_API_URL = typedUrl;
       }
       // F515: Node first, before anything uses the token: on a Node without
@@ -6928,12 +6937,13 @@ Docs:
             token: envToken,
           }), nodeOutcome.report);
         }
+        await runReport.stopped('node-too-old');
         process.exit(1);
       }
       let connectCodeKey = false;
       if (opts.connect !== undefined) {
         const instanceUrl = (process.env.COMMONLY_API_URL || '').trim() || resolveInstanceUrl(undefined);
-        refuseOtherInstance((() => {
+        await refuseOtherInstance((() => {
           try { return new URL(instanceUrl).origin; } catch { return null; }
         })());
         const redeemed = await redeemConnectCode({ code: String(opts.connect).trim(), instanceUrl });
@@ -6949,6 +6959,7 @@ Docs:
           console.error(`${stamp()} [${name}] ${connectCodeRefusalLine(redeemed.refusal, {
             name: agentArg, runName: name, instanceUrl, detail: redeemed.detail, status: redeemed.status,
           })}`);
+          await runReport.stopped(redeemStopReason(redeemed.refusal));
           process.exit(1);
         }
       }
@@ -6980,7 +6991,9 @@ Docs:
             allow,
           });
         } catch (err) {
-          console.error(`${stamp()} [${name}] ${err.message}`);
+          const firstCallFailed = connectCodeKey && err.firstCall === true;
+          console.error(`${stamp()} [${name}] ${firstCallFailed ? firstCallFailedLine({ refused: err.code === TOKEN_REFUSED_CODE }) : err.message}`);
+          if (firstCallFailed) await runReport.stopped('first-call-failed');
           // A Claude Code installed with npm is a .cmd shim Node cannot spawn,
           // so on Windows this is usually "installed but not runnable here".
           if (err.code === NO_AGENT_CLI_CODE && process.platform === 'win32') {
@@ -6989,7 +7002,7 @@ Docs:
           // F571: a refused key can't sign the listen-blocked report, so this
           // one goes keyless, by name and code only. An unreachable instance
           // hears nothing either way, so nothing is sent for it.
-          if (err.code === TOKEN_REFUSED_CODE) {
+          if (err.code === TOKEN_REFUSED_CODE && !firstCallFailed) {
             await reportRunStopped({ agentName: agentArg, reason: 'token-refused' });
           }
           process.exit(1);

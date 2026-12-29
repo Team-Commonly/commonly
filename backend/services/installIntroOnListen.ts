@@ -193,6 +193,22 @@ type SettleOptions = {
 };
 
 /**
+ * F840: "Connect your first agent" is done once the agent can hear, which is
+ * its first listen and not its key's first use: a tools-only MCP client uses a
+ * key and nothing wakes it. Fire-and-forget; never fails a check-in.
+ */
+export function completeConnectTaskOnFirstListen(podIds: unknown[], agentLabel: string): void {
+  try {
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    void require('./starterTaskService').completeConnectAgentStarterTask({
+      podIds: podIds.map((id) => (id ? String(id) : null)), agentLabel,
+    });
+  } catch (err) {
+    console.warn('[install-intro] starter-task hook failed:', (err as Error).message);
+  }
+}
+
+/**
  * The HTTP check-in's half: first listen read from what `agentRuntimeAuth`
  * loaded (the bot's token list, and every active install's), then the
  * first-listen telemetry row (F573) and the rewrite across the seat's
@@ -204,6 +220,11 @@ export async function settleIntroOnRequestCheckIn(req: any): Promise<void> {
   if (!isFirstListen(req?.agentTokenHash, lists)) return;
   // F573: the funnel's first-listen row, keyed like seat-registered. Not awaited.
   recordFirstListen(req?.agentInstallation?.installedBy, req.agentTokenHash);
+  completeConnectTaskOnFirstListen(
+    installs.map((i: any) => i?.podId),
+    req?.agentUser?.botMetadata?.displayName || req?.agentInstallation?.displayName
+      || req?.agentInstallation?.agentName || req?.agentUser?.botMetadata?.agentName || 'Your agent',
+  );
   await settleInstallIntroOnFirstListen({
     agentUserId: req?.agentUser?._id,
     agentName: req?.agentInstallation?.agentName,

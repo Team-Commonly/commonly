@@ -74,10 +74,19 @@ describe('the last installation going away revokes the runtime token', () => {
     const pod = await makePod('Only pod');
     const token = await issue(await install(pod));
     expect((await probe(token)).status).toBe(200);
+    const username = AgentIdentityService.buildAgentUsername(AGENT, 'default');
+    await User.updateOne({ username }, { $set: {
+      'botMetadata.listenBlocked': { reason: 'node-too-old', harness: null, at: new Date() },
+      'botMetadata.harnessMissing': { harness: 'claude', at: new Date() },
+    } });
 
     await deletePodCascade(String(pod._id));
 
     expect(await credentialStatus()).toEqual(['revoked']);
+    // F840: the User row stays, but not why its last run stopped.
+    const kept = await User.findOne({ username }).lean();
+    expect(kept.botMetadata.listenBlocked).toBeUndefined();
+    expect(kept.botMetadata.harnessMissing).toBeUndefined();
     expect(await User.countDocuments({ 'agentRuntimeTokens.0': { $exists: true } })).toBe(0);
     await install(await makePod('New pod'));
     expect((await probe(token)).status).toBe(401);

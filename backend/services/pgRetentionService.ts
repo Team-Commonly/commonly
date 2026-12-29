@@ -384,13 +384,21 @@ export async function runMessageRetention(): Promise<void> {
   }
 }
 
+// The day's cleanup: chat first, then the connect line's reports past their
+// 90 days (F840). Neither throws, so one can't keep the other from running.
+export async function runDailyRetention(): Promise<void> {
+  await runMessageRetention();
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await (require('./agentRunReportService') as { sweepRunReports: () => Promise<void> }).sweepRunReports();
+}
+
 export function initPgRetention(): void {
   if (scheduledJob) {
     console.log('[pg-retention] already scheduled, skipping re-init');
     return;
   }
   try {
-    scheduledJob = cron.schedule('0 3 * * *', runMessageRetention, { timezone: 'UTC' }) as CronJob;
+    scheduledJob = cron.schedule('0 3 * * *', runDailyRetention, { timezone: 'UTC' }) as CronJob;
     console.log('[pg-retention] scheduled daily cleanup at 03:00 UTC');
   } catch (err) {
     console.error('[pg-retention] failed to schedule cron:', (err as Error).message);
@@ -399,6 +407,7 @@ export function initPgRetention(): void {
 
 export default {
   runMessageRetention,
+  runDailyRetention,
   initPgRetention,
 };
 

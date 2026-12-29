@@ -293,6 +293,10 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
         // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
         const { mintConnectCode } = require('../../services/agentConnectCodeService');
         const minted = await mintConnectCode({ agentUserId: agentUser._id, rawToken: issued.token });
+        // F840: whose code this is, for what its run reports. Best effort.
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        const { rememberRunCode } = require('../../services/agentRunReportService');
+        await rememberRunCode({ code: minted.code, agentUserId: agentUser._id, ownerUserId: userId });
         return res.json({ ...issued, connectCode: minted.code, connectCodeExpiresAt: minted.expiresAt });
       } catch (error) {
         console.warn('Connect code mint failed:', (error as { code?: string; message?: string }).code || (error as Error).message);
