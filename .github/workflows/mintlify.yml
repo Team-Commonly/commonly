@@ -11,6 +11,11 @@ on:
     paths:
       - "docs-site/**"
 
+# A newer push to a PR replaces its run. Other runs each have their own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     name: Validate docs

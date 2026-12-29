@@ -173,8 +173,8 @@ messages are still only in MongoDB, so an instance that skipped the backfill sho
 in Mongo mid-copy; a self-host upgrade can take that window.
 
 The backfill skips two kinds of row and says how many of each: rows whose pod is gone
-(`orphanedPending`), and rows older than the message retention window in a pod that neither the Pro
-tier nor `PG_RETENTION_EXEMPT_POD_IDS` protects (`expiredPending`), which the nightly retention run would
+(`orphanedPending`), and rows older than the message retention window in a pod that
+`PG_RETENTION_EXEMPT_POD_IDS` does not list (`expiredPending`), which the nightly retention run would
 delete on arrival. Both stay in Mongo. The backfill applies the retention delete's own rule, read from
 the same settings and measured by the Postgres clock. **The step is done on an instance when a report-only run, without `--since`, shows
 `toCopy: 0`.** Measured on production 2026-11-02: 10,441 Mongo messages, none ever copied: 10,427 from before

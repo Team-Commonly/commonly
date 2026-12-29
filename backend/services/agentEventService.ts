@@ -10,6 +10,7 @@ import {
 } from './unansweredMentionService';
 import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
+import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import {
   JOINABLE_ROW_AGE_MS,
@@ -3485,6 +3486,18 @@ class AgentEventService {
       status: { $in: ['delivered', 'acked'] },
     });
     return Boolean(found);
+  }
+
+  // F820: acked by the agent's own mid-turn checkpoint, so the turn that keeps
+  // renewing it is still running. Any other ack is a turn that has ended.
+  static async isCheckpointed(eventId: string, agentName: string, instanceId: string): Promise<boolean> {
+    return Boolean(await AgentEvent.exists({
+      _id: eventId,
+      agentName: String(agentName).toLowerCase(),
+      instanceId: String(instanceId || 'default'),
+      status: 'acked',
+      'delivery.reason': CHECKPOINT_REASON,
+    }));
   }
 
   // ADR-012 §3: acknowledge is status-gated. Lifecycle:

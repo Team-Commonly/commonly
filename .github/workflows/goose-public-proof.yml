@@ -33,6 +33,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR replaces its run. Other runs each have their own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # Every version in TESTED_GOOSE_VERSIONS (cli/src/lib/adapters/goose.js) is
 # proven on both hosts. Each asset is pinned by the sha256 GitHub publishes for
 # its release asset; a version admitted without a row here is admitted unproven.

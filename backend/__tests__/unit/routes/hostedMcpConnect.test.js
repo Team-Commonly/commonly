@@ -415,9 +415,9 @@ describe('hosted-mcp connect: start', () => {
   it('refuses an operator-key entry before any client, discovery or row read', async () => {
     const entries = jest.requireMock('../../../integrations/hostedMcp/entries');
     entries.HOSTED_MCP_ENTRIES.push({
-      ...FIXTURE_ENTRY, id: 'latchkey', credentialMode: 'operator_key', client: undefined,
+      ...FIXTURE_ENTRY, id: 'keyvendor', credentialMode: 'operator_key', client: undefined,
     });
-    const res = await start('latchkey');
+    const res = await start('keyvendor');
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: 'unknown_entry' });
     expect(intake.discoverAuthorizationServer).not.toHaveBeenCalled();
