@@ -57,7 +57,7 @@ spec:
         command: ["/bin/sh", "-c"]
         args:
           - |
-            # v1.106.2 prunes SpendLogToolIndex with spend logs and refuses
+            # v1.106.2 and later prune SpendLogToolIndex with spend logs and refuse
             # interactive device login in proxy workers (upstream #39585).
             # Until upstream #48153 ships, wrap bare ChatGPT Responses input.
             # Resolve through the proxy's interpreter and strip CWD from sys.path:
