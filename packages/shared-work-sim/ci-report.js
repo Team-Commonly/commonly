@@ -4,8 +4,11 @@
  *   node ci-report.js <folder with the .ndjson results>
  *
  * A promise that the server breaks is a result. It fails only when a plant was
- * missed, or when something that should have run has no result. A plant whose code
- * isn't in the checkout is counted apart: it was neither caught nor missed.
+ * missed, when a promise has no plant that only it reports and isn't named as one
+ * without, or when something that should have run has no result. A plant whose code
+ * isn't in the checkout is counted apart: it was neither caught nor missed. But if
+ * the bug it stands for is no longer seen either, its code has probably come under
+ * another name, and that fails too.
  */
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +33,16 @@ function report(results) {
   if (!expected) problems.push('no seed was run on the code as it is');
   else if (runs.length < expected.count) problems.push(`${expected.count - runs.length} of ${expected.count} runs have no result`);
   if (runs.some((one) => !one.ok)) problems.push('in a run hardly any call worked');
+  const aloneFor = (rule) => plants.filter((one) => one.alone && one.rule === rule).map((one) => one.name);
+  const unproven = (planned?.every ? planned.rules : []).filter((rule) => !aloneFor(rule).length && !(planned.unproven || []).includes(rule));
+  if (unproven.length) problems.push(`no plant that only ${unproven.join(', ')} reported`);
+  // Fewer seeds may simply not have come across it.
+  const enough = runs.length >= 20;
+  const arrived = absent.filter(({ until }) => enough && until && !runs.some((run) => run.broken.some((one) => (
+    one.rule === until[0] && !one.apart && new RegExp(until[1]).test(one.text)))));
+  for (const { name, until } of arrived) {
+    problems.push(`${name} is not planted, yet ${until[0]} no longer reports what is there without its code: the code has probably come under another name, so say which in its \`needs\``);
+  }
   page.push(problems.length ? `**The test itself is at fault:** ${problems.join('; ')}.` : 'Every bug that was planted was noticed.', '');
   if (absent.length) page.push(`${absent.length} not planted: the code isn't here yet (${absent.map((one) => one.name).join(', ')}). That shows nothing about them.`, '');
 
@@ -52,14 +65,14 @@ function report(results) {
   for (const one of plants) {
     const result = one.type === 'standIn'
       ? `${one.ok ? 'clean' : '**not clean**'}: ${one.rules.join(', ')} ${one.before} times without it, ${one.after} with it`
-      : (one.ok && `${one.rule}${one.alone ? ', alone' : ', with other rules'}`) || '**missed**';
+      : (one.ok && `${one.rule}${one.alone ? ', alone' : `, with ${one.others.join(', ')}`}`) || '**missed**';
     page.push(`| ${one.name} | ${cell(one.says)} | ${result} | ${one.seed ?? ''} | ${one.step ?? ''} |`);
   }
   for (const one of absent) page.push(`| ${one.name} | ${cell(one.says)} | not planted: the code isn't here yet | | |`);
-  page.push('', '## Each promise', '', '| Promise | Plants that only it reported |', '|---|---|');
+  page.push('', '## Each promise', '', '| Promise | Plants that only it reported | Not tried: the code isn\'t here yet |', '|---|---|---|');
   for (const rule of planned?.rules || []) {
-    const alone = plants.filter((one) => one.alone && one.rule === rule).map((one) => one.name);
-    page.push(`| ${rule} | ${alone.join(', ') || 'none: not shown that the simulation can tell'} |`);
+    const waiting = absent.filter((one) => one.rules.includes(rule)).map((one) => `${one.name} (${cell(one.says)})`);
+    page.push(`| ${rule} | ${aloneFor(rule).join(', ') || 'none: not shown that the simulation can tell'} | ${waiting.join('; ')} |`);
   }
   return { page: `${page.join('\n')}\n`, problems };
 }

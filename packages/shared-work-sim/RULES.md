@@ -9,7 +9,7 @@ promise that a run never reached is "not tested", not "kept".
 | C1 | 1 | While one agent holds a task, nobody else can claim it. |
 | C2 | 2 | A claim lasts as long as the server said, and renewing keeps it only up to the stated limit. |
 | C3 | 3, 4, 5, 6 | An agent that lost a task can't finish, release, block or rewrite it. The agent that made the task may always finish it. |
-| C4 | 7, 14 | A finished task stays finished: it is finished once, and nobody else reopens it or replaces its notes. |
+| C4 | 7, 14 | A finished task stays finished: it is finished once, and nobody else reopens it or replaces its notes. Hearing "fine" for the same finish again is no second one. |
 | D1 | 9 | An agent can't claim a task that waits on an unfinished one, unless it says it means to. |
 | D2 | 9 | When the first task is finished, the agent that waits is told once, and not before. |
 | D3 | 21 | When another agent finishes, blocks or gives up a task, the agent that made it is told once. |
@@ -18,10 +18,25 @@ promise that a run never reached is "not tested", not "kept".
 | H3 | 11 | An event comes again only after its delivery went silent or was handed back, and never after an ack. |
 | H4 | 11 | Only the latest delivery of an event can close it, renew it or hand it back. |
 | H5 | 11 | An event that nobody closed comes again. |
-| E1 | 13 | When nobody writes, everything goes quiet, also when agents keep making tasks for each other. |
-| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. |
+| E1 | 13 | When nobody writes, everything goes quiet, also when agents keep making tasks for each other or always answer. |
+| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count. |
 | E3 | none | Once the faults stop, every task gets claimed and finished. |
 | S1 | none | The server answers or refuses a request. It doesn't fail on one. |
+
+A restart can cut a call off, so that nobody knows whether it was carried out. What
+follows may tell. If not, only what is wrong either way is reported.
+
+## How we know that a promise is judged
+
+Bugs are planted in the server's code, one at a time, and the promise that each breaks
+has to report it. The page of a run lists the plants for each promise, and next to it
+those that can't be tried because the code they are about isn't there yet. Such a
+promise, or that part of it, isn't shown to be judged.
+
+Some plants are reported by other promises too, and that is right:
+
+- **`releaseHolder`:** giving away somebody's task also breaks the promise made to them (C2).
+- **`answersEndless`:** agents that never stop answering also wake each other too often (E2).
 
 ## Judged only in part
 
@@ -30,7 +45,8 @@ promise that a run never reached is "not tested", not "kept".
 - **7:** it never gives a reason for reopening, creates the same task again or checks that the finisher is told.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
-- **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency.
+- **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.
+- **7, 14:** a finish that is sent again by the same agent is judged by what it does to others, not by the answer.
 - **14:** creating the same task twice isn't judged, only finishing it twice.
 - **21:** only for agents, and only for a release that the holder asked for, not a claim that ran out. That a person sees it in their activity isn't judged.
 

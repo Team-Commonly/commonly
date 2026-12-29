@@ -9,21 +9,50 @@ const planFor = (seed) => makePlan({
   seed, agents: 2 + (seed % 4), steps: 120, restarts: true, alwaysAnswer: seed % 5 === 0,
 });
 
-test('a correct server breaks no rule', async () => {
-  for (let seed = 1; seed <= 25; seed += 1) {
-    const { broken } = await simulate(planFor(seed), () => createReference());
-    assert.deepEqual(broken, [], `seed ${seed}`);
-  }
-});
+// Each of these is correct, and none may be blamed: neither for random steps, with
+// servers that restart, nor for agents that keep making tasks or answering.
+const CORRECT = [
+  {}, { reminds: true }, { finishAgain: true }, { heldUnsaid: true }, { personClears: true },
+  { reminds: true, finishAgain: true, heldUnsaid: true, personClears: true },
+];
+const LOOPS = [[2, { taskLoop: 'back' }], [4, { taskLoop: 'on' }], [5, { taskLoop: 'on' }],
+  [2, { talk: 'answers' }], [5, { talk: 'answers' }], [2, { talk: 'burst' }], [5, { talk: 'burst' }]];
+for (const [n, options] of CORRECT.entries()) {
+  // The first and the last run long enough for what is rare.
+  const seeds = Number(process.env.SEEDS) || (n % (CORRECT.length - 1) ? 60 : 300);
+  const name = Object.keys(options).join(', ') || 'plain';
+  test(`a correct server breaks no rule: ${name}`, async () => {
+    let cut = 0;
+    for (let seed = 1; seed <= seeds; seed += 1) {
+      const plan = makePlan({
+        seed, agents: 2 + (seed % 4), steps: 120, restarts: seed % 3 > 0, alwaysAnswer: seed % 5 === 0, agentTasks: seed % 4 > 0,
+      });
+      const { broken, history } = await simulate(plan, () => createReference(options));
+      assert.deepEqual(broken, [], `seed ${seed}`);
+      cut += history.filter((call) => call.answer.unknown).length;
+    }
+    assert.ok(cut > 100, `${cut} calls were cut off`);
+  });
+  test(`a correct server breaks no rule in a loop: ${name}`, async () => {
+    for (let seed = 1; seed <= 10; seed += 1) {
+      for (const [agents, more] of LOOPS) {
+        const { broken } = await simulate(makePlan({ seed, agents, steps: 0, ...more }), () => createReference(options));
+        assert.deepEqual(broken, [], `seed ${seed}, ${agents} agents, ${JSON.stringify(more)}`);
+      }
+    }
+  });
+}
 
-test('a correct server breaks no rule when agents make tasks too', async () => {
-  for (let seed = 1; seed <= 40; seed += 1) {
-    const plan = makePlan({
-      seed, agents: 2 + (seed % 4), steps: 120, agentTasks: true, taskLoop: [null, 'back', 'on'][seed % 3],
-    });
-    const { broken } = await simulate(plan, () => createReference());
-    assert.deepEqual(broken, [], `seed ${seed}`);
-  }
+test('E1 and E2 catch agents that answer each other without a limit', async () => {
+  const rulesFor = async (agents, talk, broken) => {
+    const plan = makePlan({ seed: 1, agents, steps: 0, talk });
+    return [...new Set((await simulate(plan, () => createReference({ broken }))).broken.map((one) => `${one.rule} ${one.text.replace(/\d+/g, '_')}`))];
+  };
+  const answers = await rulesFor(2, 'answers', 'talkFlood');
+  assert.ok(answers.includes('E1 agents that answer each other were still waking each other when the loop was cut off'), answers.join('\n'));
+  // One pair over its limit, and a ring with no pair over it.
+  const burst = await rulesFor(5, 'burst', 'flood');
+  assert.deepEqual(burst, ['E2 a_ woke a_ _ times in _ ms by messages alone', 'E2 agents woke each other _ times in _ ms by messages alone']);
 });
 
 for (const [agents, taskLoop] of [[2, 'back'], [5, 'on']]) {

@@ -3,7 +3,8 @@
  * at a time (utils/sharedWorkPlants.js), the same seeds run with it and without
  * it. A plant is caught when the promise it breaks reports something that no run
  * without it has reported. It counts as proof for that promise only if no other
- * promise reports anything new: those are printed as "alone". A plant whose code
+ * promise reports anything new: those are printed as "alone", and ci-report.js
+ * checks that every promise has one. A plant whose code
  * isn't in this checkout is reported as not planted, and never as caught.
  *
  *   npx jest -c jest.shared-work-plants.config.js
@@ -25,7 +26,7 @@ const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const {
   createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
 } = require('../utils/sharedWorkCommonlyAdapter');
-const { PLANTS, absent } = require('../utils/sharedWorkPlants');
+const { PLANTS, UNPROVEN, absent } = require('../utils/sharedWorkPlants');
 
 const first = Number(process.env.SHARED_WORK_FROM) || 1;
 const count = Number(process.env.SHARED_WORK_SEEDS) || 20;
@@ -35,10 +36,12 @@ const [shard, shards] = (process.env.SHARED_WORK_SHARD || '1/1').split('/').map(
 const names = all.filter((_, n) => n % shards === shard - 1);
 all.filter((name) => !PLANTS[name]).forEach((name) => { throw new Error(`no plant is called ${name}`); });
 
-/** What the seeds run: random steps, or only a loop of agents making tasks for each other. */
+/** What the seeds run: random steps, or only a loop of agents that wake each other. */
 const planOf = (seed, kind) => {
   if (kind === 'back') return makePlan({ seed, agents: 2, steps: 0, taskLoop: 'back' });
   if (kind === 'on') return makePlan({ seed, agents: 5, steps: 0, taskLoop: 'on' });
+  if (kind === 'answers') return makePlan({ seed, agents: 2, steps: 0, talk: 'answers' });
+  if (kind === 'burst') return makePlan({ seed, agents: 5, steps: 0, talk: 'burst' });
   return makePlan({ seed, agents: 2 + (seed % 4), steps, agentTasks: kind === 'agents' });
 };
 
@@ -49,13 +52,14 @@ describe('a bug planted in shared work', () => {
   let speak;
   const without = new Map(); // base, plan and seed -> what it reports
   const known = new Map(); // base and plan -> every kind of report from its runs so far
-  const alone = {}; // promise -> the plants that only it noticed
   // Two reports are the same when only their names, times and rounds differ.
   const kindOf = ({ rule, text }) => `${rule} ${text.replace(/TASK-\d+|\bperson\b|\ba\d\b|\b[0-9a-f]{24}\b|\d+/g, '_')}`;
   const say = (text) => process.stdout.write(`${text}\n`);
 
   beforeAll(async () => {
-    noteResult({ type: 'plants', names: all, rules: RULES });
+    noteResult({
+      type: 'plants', names: all, rules: RULES, unproven: UNPROVEN, every: !process.env.SHARED_WORK_PLANTS,
+    });
     await setupMongoDb();
     fakeTheClock();
     speak = hush();
@@ -98,9 +102,11 @@ describe('a bug planted in shared work', () => {
   const standIns = planted.filter((name) => PLANTS[name].keeps);
 
   (waiting.length ? test : test.skip).each(waiting.length ? waiting : ['none'])("%s is not planted: the code isn't here yet", (name) => {
-    const { says, rules } = PLANTS[name];
+    const { says, rules, until } = PLANTS[name];
     say(`${name} (${says}): not planted, the code isn't here yet`);
-    noteResult({ type: 'absent', name, says, rules });
+    noteResult({
+      type: 'absent', name, says, rules, until,
+    });
   });
 
   (bugs.length ? test : test.skip).each(bugs.length ? bugs : ['none'])('%s is caught', async (name) => {
@@ -113,14 +119,14 @@ describe('a bug planted in shared work', () => {
       const one = fresh.find((each) => rules.includes(each.rule) && like.test(each.text));
       const others = fresh.filter((each) => (one ? each.rule !== one.rule : true));
       also.push(...others.map((each) => `seed ${seed} round ${each.step}, ${each.rule}: ${shown(each)}`));
-      if (one && (!hit || !others.length)) hit = { seed, only: !others.length, ...one };
-      if (hit?.only) break;
+      if (one && (!hit || !others.length)) hit = { seed, others: [...new Set(others.map((each) => each.rule))], ...one };
+      if (hit && !hit.others.length) break;
     }
-    if (hit?.only) alone[hit.rule] = [...(alone[hit.rule] || []), name];
-    say(`${name} (${says}): ${hit ? `caught${hit.only ? ' alone' : ''}, seed ${hit.seed} round ${hit.step}, ${hit.rule}: ${hit.text}` : 'NOT CAUGHT'}\n${
+    const only = Boolean(hit) && !hit.others.length;
+    say(`${name} (${says}): ${hit ? `caught${only ? ' alone' : `, with ${hit.others}`}, seed ${hit.seed} round ${hit.step}, ${hit.rule}: ${hit.text}` : 'NOT CAUGHT'}\n${
       also.slice(0, 5).map((one) => `  other promises, ${one}\n`).join('')}`);
     noteResult({
-      type: 'plant', name, says, rules, ok: Boolean(hit), alone: Boolean(hit?.only), rule: hit?.rule, seed: hit?.seed, step: hit?.step,
+      type: 'plant', name, says, rules, ok: Boolean(hit), alone: only, others: hit?.others, rule: hit?.rule, seed: hit?.seed, step: hit?.step,
     });
     expect(hit).toBeTruthy();
   });
@@ -128,27 +134,26 @@ describe('a bug planted in shared work', () => {
   (standIns.length ? test : test.skip).each(standIns.length ? standIns : ['none'])('%s makes the reports go away', async (name) => {
     const { says, keeps: rules, plan } = PLANTS[name];
     const found = { before: 0, after: 0 };
+    const seen = new Set();
     const left = [];
     // A loop is the same for every seed but for the network, and slow while it's broken.
-    for (const seed of seeds.slice(0, plan === 'agents' ? 3 : 1)) {
+    const runs = [plan].flat().flatMap((kind) => seeds.slice(0, kind === 'agents' ? 3 : 1).map((seed) => [seed, kind]));
+    for (const [seed, kind] of runs) {
       const of = (broken) => broken.filter((one) => rules.includes(one.rule));
-      found.before += of((await runBase(seed, plan, null)).broken).length;
-      const after = of((await runBase(seed, plan, name)).broken);
+      const before = of((await runBase(seed, kind, null)).broken);
+      before.forEach((one) => seen.add(one.rule));
+      found.before += before.length;
+      const after = of((await runBase(seed, kind, name)).broken);
       found.after += after.length;
-      left.push(...after.map((one) => `seed ${seed} round ${one.step}, ${one.rule}: ${one.text}`));
+      left.push(...after.map((one) => `seed ${seed}, ${kind}, round ${one.step}, ${one.rule}: ${shown(one)}`));
     }
+    // Each of them has to be broken without it, or its going away shows nothing.
+    const unseen = rules.filter((rule) => !seen.has(rule));
     say(`${name} (${says}): ${rules} ${found.before} reports without it, ${found.after} with it\n${left.slice(0, 5).map((one) => `  ${one}\n`).join('')}`);
     noteResult({
-      type: 'standIn', name, says, rules, ok: found.before > 0 && !left.length, ...found,
+      type: 'standIn', name, says, rules, ok: !unseen.length && !left.length, ...found,
     });
-    expect(found.before).toBeGreaterThan(0);
+    expect(unseen).toEqual([]);
     expect(left).toEqual([]);
-  });
-
-  (names.length < Object.keys(PLANTS).length ? test.skip : test)('every promise has a plant that only it reports', () => {
-    say(RULES.map((rule) => `${rule}: ${(alone[rule] || ['none']).join(', ')}`).join('\n'));
-    // A promise whose only plants wait for their code can't have one yet.
-    const testable = new Set(bugs.flatMap((name) => PLANTS[name].rules));
-    expect(RULES.filter((rule) => testable.has(rule) && !alone[rule])).toEqual([]);
   });
 });

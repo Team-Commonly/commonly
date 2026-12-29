@@ -7,17 +7,20 @@
  * its name. An edit whose text is no longer in the source throws, so a plant
  * can't quietly stop being one. A plant whose `needs` isn't in the source yet is
  * left out instead, and reported as not planted.
+ *
+ * `node sharedWorkPlants.js` checks, with nothing installed, that every edit still
+ * finds its text. CI does that for each change to one of these source files.
  */
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const tsJest = require('ts-jest').default;
 
 const on = (...names) => `${JSON.stringify(names)}.includes((global as any).sharedWorkPlant)`;
 const TASKS = 'routes/tasksApi.ts';
 const RENEWAL = 'services/taskClaimRenewalService.ts';
 const EVENTS = 'services/agentEventService.ts';
 const WAKES = 'services/taskEventService.ts';
+const MENTIONS = 'services/agentMentionService.ts';
 const LIMIT = 'services/mentionDampingService.ts';
 const PARKED = 'services/parkedMentionService.ts';
 
@@ -30,12 +33,17 @@ const NO_REFUSAL = '{ refusal: null, overridesHolder: null }';
  *   like   what the report must say, where the promise covers more than this bug
  *   edits  [file, text, its replacement, which one if there are several]
  *   plan   'people': only people make tasks (the default). 'agents': agents do too.
- *          'back', 'on': the two loops of agents making tasks for each other
+ *          'back', 'on': the two loops of agents making tasks for each other.
+ *          'answers', 'burst': the two of agents writing to each other
  *   keeps  no bug, but a stand-in for a rule that the next plants need: with it, the
- *          reports of these promises must go away. Not code to ship.
+ *          reports of these promises must go away, in each of its `plan`s. Not code to ship.
  *   over   the stand-in that this bug is planted in
  *   needs  [file, words in it]: the code this plant is about. Without it there is
  *          nothing to plant a bug in, so the plant waits until the code is here
+ *   versions  [{ needs, edits }], where the same code may be in one place or another
+ *   until  [promise, words of its report]: what the simulation reports for as long as
+ *          the code isn't here. Once it no longer does, the code has probably come
+ *          under another name, and ci-report.js fails until `needs` says which
  * }
  */
 const PLANTS = {
@@ -199,17 +207,29 @@ const PLANTS = {
     keeps: ['D3'],
     rules: [],
     plan: 'agents',
-    edits: [[WAKES, '    const outcomes = await Promise.all(installs.map(', `    if (${on('tellMaker', 'tellMakerTwice', 'tellMakerDone')} && previousTask && previousTask.status !== task.status
+    edits: [[WAKES, '    const outcomes = await Promise.all(installs.map(', `    const overLimit = async (name: unknown, instance: unknown): Promise<boolean> => {
+      if (!actorKey || !${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')}) return false;
+      const recent = { podId: normalizedPodId, createdAt: { $gte: new Date(Date.now() - 300000) } };
+      const all = await AgentEvent.countDocuments({ ...recent, 'payload.wokenBy': { $exists: true } });
+      const pair = await AgentEvent.countDocuments({ ...recent, 'payload.wokenBy': actorKey, agentName: name, instanceId: instance });
+      return (pair >= 4 && !${on('taskPairLimit')}) || (all >= 12 && !${on('taskPodLimit')});
+    };
+    if (${on('tellMaker', 'tellMakerTwice', 'tellMakerDone', 'tellMakerWithin')} && previousTask && previousTask.status !== task.status
       && (task.status === 'done' || (task.status === 'blocked' && !${on('tellMakerDone')})
         || (task.status === 'pending' && previousTask.status === 'claimed' && !${on('tellMakerDone')}))) {
       const maker = await claimHolderKey(task.createdByUserId);
       if (maker && maker !== actorKey) {
         const [agentName, instanceId] = maker.split('::');
-        for (let n = ${on('tellMakerTwice')} ? 2 : 1; n; n -= 1) {
-          await AgentEventService.enqueue({
-            agentName, instanceId, podId: normalizedPodId, type: 'message.posted',
-            payload: { podId: normalizedPodId, content: \`[\${taskId} (\${title}), which you made, is now \${String(task.status)}.]\` },
-          });
+        const content = \`[\${taskId} (\${title}), which you made, is now \${String(task.status)}.]\`;
+        if (await overLimit(agentName, instanceId)) {
+          (global as any).sharedWorkKept = [...((global as any).sharedWorkKept || []), { podId: String(normalizedPodId), agentName, instanceId, content }];
+        } else {
+          for (let n = ${on('tellMakerTwice')} ? 2 : 1; n; n -= 1) {
+            await AgentEventService.enqueue({
+              agentName, instanceId, podId: normalizedPodId, type: 'message.posted',
+              payload: { podId: normalizedPodId, content, ...(${on('tellMakerWithin')} && actorKey ? { wokenBy: actorKey } : {}) },
+            });
+          }
         }
       }
     }
@@ -235,13 +255,8 @@ const PLANTS = {
     rules: [],
     plan: 'back',
     edits: [
-      [WAKES, '        const folded = await AgentEvent.findOneAndUpdate(', `        const wokenBy = ${on('taskLimit', 'taskPairLimit', 'taskPodLimit')} && kind === 'created' && actorKey ? actorKey : null;
-        if (wokenBy) {
-          const recent = { podId: normalizedPodId, createdAt: { $gte: new Date(Date.now() - 300000) } };
-          const all = await AgentEvent.countDocuments({ ...recent, 'payload.wokenBy': { $exists: true } });
-          const pair = await AgentEvent.countDocuments({ ...recent, 'payload.wokenBy': wokenBy, agentName, instanceId });
-          if ((pair >= 4 && !${on('taskPairLimit')}) || (all >= 12 && !${on('taskPodLimit')})) return true;
-        }
+      [WAKES, '        const folded = await AgentEvent.findOneAndUpdate(', `        const wokenBy = ${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')} && kind === 'created' && actorKey ? actorKey : null;
+        if (wokenBy && await overLimit(agentName, instanceId)) return true;
         const folded = await AgentEvent.findOneAndUpdate(`, 0],
       [WAKES, '            // See choice 3: an unknown actor is priced as an agent.', '            ...(wokenBy ? { wokenBy } : {}),\n            // See choice 3: an unknown actor is priced as an agent.'],
     ],
@@ -260,35 +275,67 @@ const PLANTS = {
     over: 'taskLimit',
     edits: [],
   },
+  tellMakerWithin: {
+    says: 'both of these at once: news of settled tasks counts toward the limits too, and past them it waits for the next turn',
+    keeps: ['D3', 'E1', 'E2'],
+    rules: [],
+    plan: ['agents', 'back'],
+    edits: [[EVENTS, '    const events = claimed.map((event) => {', `    const waiting = ((global as any).sharedWorkKept || []) as any[];
+    const turn = claimed.find((event) => event.deliveryMode !== 'digest') as any;
+    const forIt = (one: any) => one.podId === String(turn?.podId) && one.agentName === safeAgentName && one.instanceId === safeInstanceId;
+    if (${on('tellMakerWithin')} && turn && waiting.some(forIt)) {
+      turn.payload = { ...turn.payload, content: [turn.payload?.content || '', ...waiting.filter(forIt).map((one) => one.content)].join('\\n') };
+      (global as any).sharedWorkKept = waiting.filter((one) => !forIt(one));
+    }
+    const events = claimed.map((event) => {`]],
+  },
   dependency: {
     says: 'a claim no longer checks what the task waits on',
     rules: ['D1'],
     needs: [TASKS, 'ignoreDependency'],
+    until: ['D1', ''],
     edits: [[TASKS, 'if (dependency && claimant.notifyAs.isAgent && !ignoreDependency) {', `if (dependency && claimant.notifyAs.isAgent && !ignoreDependency && !(${on('dependency')})) {`]],
   },
   finishWake: {
     says: 'nobody is told that a finished task frees theirs',
     rules: ['D2'],
     needs: [WAKES, ' is done: '],
+    until: ['D2', 'was never told that'],
     edits: [[WAKES, "      if (String(task.status) === 'done' && previousTask", `      if (!(${on('finishWake')}) && String(task.status) === 'done' && previousTask`]],
   },
   pairLimit: {
     says: 'no limit on how often one agent wakes another',
     rules: ['E2'],
-    needs: [LIMIT, 'MENTION_LOOP_MAX'],
-    edits: [[LIMIT, 'else if (pair > MENTION_LOOP_MAX)', `else if (pair > MENTION_LOOP_MAX && !(${on('pairLimit')}))`]],
+    plan: 'burst',
+    versions: [{
+      needs: [MENTIONS, 'const isLoopDampened = async'],
+      edits: [[MENTIONS, 'if (count > MENTION_LOOP_MAX) {', `if (count > MENTION_LOOP_MAX && !(${on('pairLimit', 'answersEndless')})) {`, 1]],
+    }, {
+      needs: [LIMIT, 'MENTION_LOOP_MAX'],
+      edits: [[LIMIT, 'else if (pair > MENTION_LOOP_MAX)', `else if (pair > MENTION_LOOP_MAX && !(${on('pairLimit', 'answersEndless')}))`]],
+    }],
+  },
+  answersEndless: {
+    says: 'nothing stops agents that keep answering each other',
+    rules: ['E1'],
+    plan: 'answers',
+    versions: [{ needs: [MENTIONS, 'const isLoopDampened = async'], edits: [] }, { needs: [LIMIT, 'MENTION_LOOP_MAX'], edits: [] }],
   },
   podLimit: {
     says: 'no limit on how often agents in a pod wake each other',
     rules: ['E2'],
+    like: /^agents woke each other/,
+    plan: 'burst',
     needs: [LIMIT, 'POD_MENTION_CEILING'],
-    edits: [[LIMIT, 'if (pod + allowedHere >= POD_MENTION_CEILING)', `if (pod + allowedHere >= POD_MENTION_CEILING && !(${on('podLimit')}))`]],
+    until: ['E2', '^agents woke each other .* by messages alone'],
+    edits: [[LIMIT, 'if (pod + allowedHere >= POD_MENTION_CEILING)', `if (pod + allowedHere >= POD_MENTION_CEILING && !(${on('podLimit', 'answersEndless')}))`]],
   },
   heldForever: {
     says: 'a held mention is never sent on',
     rules: ['H1'],
     like: /held and never sent on$/,
     needs: [PARKED, 'releaseParkedMentions'],
+    until: ['H1', ''],
     edits: [[PARKED, '): Promise<void> => {\n  try {\n    const rows', `): Promise<void> => {\n  if (${on('heldForever')}) return;\n  try {\n    const rows`]],
   },
 };
@@ -303,11 +350,13 @@ const replaceNth = (text, find, into, nth, file) => {
 
 const BACKEND = path.join(__dirname, '../..');
 /** Whether the code that a plant is about is in this checkout. */
-const isHere = ({ needs }) => {
+const isHere = ({ needs, versions }) => {
+  if (versions) return versions.some(isHere);
   if (!needs) return true;
   const file = path.join(BACKEND, needs[0]);
   return fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(needs[1]);
 };
+for (const one of Object.values(PLANTS)) if (one.versions) one.edits = (one.versions.find(isHere) || one.versions[0]).edits;
 const absent = Object.keys(PLANTS).filter((name) => !isHere(PLANTS[name]));
 
 function plant(text, source) {
@@ -319,13 +368,47 @@ function plant(text, source) {
   return planted;
 }
 
+/** Tries every edit on the source as it is, and says which no longer finds its text. */
+function checkEdits() {
+  const wrong = [];
+  const planted = Object.entries(PLANTS).filter(([name]) => !absent.includes(name));
+  for (const [name, { edits }] of planted) {
+    for (const [file, find, into, nth] of edits) {
+      try {
+        replaceNth(fs.readFileSync(path.join(BACKEND, file), 'utf8'), find, into, nth, file);
+      } catch (error) {
+        wrong.push(`${name}: ${error.message}`);
+      }
+    }
+  }
+  // All together too: one edit must not take away the words of another.
+  for (const file of new Set(planted.flatMap(([, { edits }]) => edits.map((edit) => edit[0])))) {
+    try {
+      if (!wrong.length) plant(fs.readFileSync(path.join(BACKEND, file), 'utf8'), path.join(BACKEND, file));
+    } catch (error) {
+      wrong.push(`all together: ${error.message}`);
+    }
+  }
+  return wrong;
+}
+
+/**
+ * Promises that no plant has shown yet to be noticed by themselves. ci-report.js
+ * fails when one that isn't named here has no such plant.
+ */
+const UNPROVEN = ['D1', 'D2'];
+
 const SELF = fs.readFileSync(__filename, 'utf8');
 module.exports = {
   PLANTS,
+  UNPROVEN,
   absent,
+  checkEdits,
   plant,
   createTransformer: (options) => {
-    const real = tsJest.createTransformer(options);
+    // Loaded here, so that the check of the edits needs nothing installed.
+    // eslint-disable-next-line global-require
+    const real = require('ts-jest').default.createTransformer(options);
     return {
       process: (text, source, more) => real.process(plant(text, source), source, more),
       getCacheKey: (text, source, more) => crypto.createHash('sha256').update(SELF)
@@ -333,3 +416,11 @@ module.exports = {
     };
   },
 };
+
+if (require.main === module) {
+  const wrong = checkEdits();
+  if (absent.length) process.stdout.write(`Not planted, since the code isn't here yet: ${absent.join(', ')}\n`);
+  process.stdout.write(wrong.length ? `A planted bug no longer finds its text. Adjust its edit in backend/__tests__/utils/sharedWorkPlants.js:\n${wrong.map((one) => `  ${one}\n`).join('')}`
+    : 'Every planted bug still finds its text.\n');
+  if (wrong.length) process.exitCode = 1;
+}

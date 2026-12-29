@@ -54,15 +54,15 @@ const sortOut = (broken) => ({
   apart: Object.keys(COUNTED_APART).map((kind) => `${broken.filter((one) => one.kind === kind).length} ${kind}`).join(', '),
 });
 
-// CI prints the full text for promises and shapes about time, order and delivery.
-// For any other report it gives the rule and the round, enough to run it again.
+// CI prints the full text of these reports. The others are short on purpose:
+// replay the seed for the full history.
 const OPEN_RULES = ['C2', 'D1', 'D2', 'D3', 'H2', 'H3', 'H5', 'E1', 'E2', 'E3', 'S1'];
 const OPEN_SHAPES = [
   /was finished by .+, since .+ (released|blocked) it at step \d+$/,
   /^the hand-off .+ was (lost|held and never sent on)$/,
 ];
 const shown = ({ rule, kind, text }) => (!process.env.CI || OPEN_RULES.includes(rule) || kind in COUNTED_APART
-  || OPEN_SHAPES.some((shape) => shape.test(text)) ? text : 'run this seed locally for the details');
+  || OPEN_SHAPES.some((shape) => shape.test(text)) ? text : 'short on purpose; replay the seed for the full history');
 
 /** Adds a line for the job summary, which packages/shared-work-sim/ci-report.js writes. */
 const noteResult = (result) => {
@@ -245,7 +245,8 @@ async function createCommonly() {
     const handle = async (router, method, path, who, params = {}, body = {}) => {
       const { res, out } = makeRes();
       await getRouteHandler(router, path, method)(request(who, params, body), res);
-      if (out.status >= 400 && out.status !== 409) throw new Error(`${out.status} ${JSON.stringify(out.body)}`);
+      // Only this is a failure of the server. Anything else it says no with is a refusal.
+      if (out.status >= 500) throw new Error(`${out.status} ${JSON.stringify(out.body)}`);
       return out;
     };
     const onTask = (method, path, who, task, body) => (
@@ -254,13 +255,13 @@ async function createCommonly() {
     const onInbox = (path, who, deliveries) => handle(agentsRuntime, 'post', path, who, {}, {
       events: deliveries.map((one) => ({ eventId: one.event, deliveryId: one.delivery })),
     });
-    const refused = ({ body }) => {
+    const refused = ({ status, body = {} }) => {
       if (body.status === 'done') return { ok: false, reason: 'done' };
       if (body.code === 'dependency_unfinished') return { ok: false, reason: 'waiting' };
       if (body.status === 'blocked') return { ok: false, reason: 'blocked' };
       if (body.claimedBy) return { ok: false, reason: 'held', heldBy: worldName(body.claimedBy) };
       if (/changed concurrently/.test(body.error)) return { ok: false, reason: 'busy' };
-      throw new Error(`409 ${JSON.stringify(body)}`);
+      return { ok: false, reason: `${status} ${body.code || body.error || 'refused'}` };
     };
     // The agent acts on the text, so this reads the text and not the payload's own list.
     const finishedIn = (content) => [...String(content || '')
@@ -285,7 +286,7 @@ async function createCommonly() {
     // Several changes in one text name just the last, so nothing is said here.
     const newTasksIn = (content) => {
       const text = String(content || '');
-      if (text.startsWith('[Your assigned work is still open]')) return [];
+      if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/.test(text)) return [];
       const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
       return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
     };
@@ -297,6 +298,8 @@ async function createCommonly() {
         const out = await handle(tasksApi, 'post', '/:podId', who, { podId }, {
           title, dep: after || undefined, assignee: to ? nameOf(to) : undefined,
         });
+        // Whether it kept a wake back, it doesn't say.
+        if (out.status >= 400) return refused(out);
         titles.set(out.body.task.taskId, title);
         return { ok: true, task: out.body.task.taskId, held: [] };
       },
@@ -328,6 +331,7 @@ async function createCommonly() {
       },
       board: async (who) => {
         const out = await handle(tasksApi, 'get', '/:podId', who, { podId });
+        if (out.status >= 400) return refused(out);
         return {
           ok: true,
           tasks: out.body.tasks.map((row) => ({
@@ -341,6 +345,7 @@ async function createCommonly() {
       },
       poll: async (who) => {
         const out = await handle(agentsRuntime, 'get', '/events', who);
+        if (out.status >= 400) return refused(out);
         // A digest is background reading that rides along with a wake. It is not
         // a turn and hands nothing over, so the world never sees it.
         return {
@@ -361,18 +366,19 @@ async function createCommonly() {
       },
       renew: async (who, { deliveries }) => {
         const out = await onInbox('/events/renew', who, deliveries);
-        return { ok: true, renewed: out.body.renewed };
+        return out.status >= 400 ? refused(out) : { ok: true, renewed: out.body.renewed };
       },
       handBack: async (who, { deliveries }) => {
         const out = await onInbox('/events/release', who, deliveries);
-        return { ok: true, returned: out.body.released };
+        return out.status >= 400 ? refused(out) : { ok: true, returned: out.body.released };
       },
       ack: async (who, { event, delivery, checkpoint }) => {
         const out = await handle(agentsRuntime, 'post', '/events/:id/ack', who, { id: event }, {
           deliveryId: delivery,
           result: checkpoint ? { outcome: 'acknowledged', reason: 'handled-checkpoint' } : { outcome: 'posted' },
         });
-        return out.status === 200 ? { ok: true } : { ok: false, reason: 'replaced' };
+        if (out.status === 409) return { ok: false, reason: 'replaced' };
+        return out.status === 200 ? { ok: true } : refused(out);
       },
       // What the message routes run once the message is stored, and wait for.
       post: async (who, { to }) => {

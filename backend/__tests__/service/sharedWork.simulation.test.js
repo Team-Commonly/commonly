@@ -53,7 +53,7 @@ describe('shared work under faults', () => {
   const said = [];
 
   beforeAll(async () => {
-    noteResult({ type: 'runs', count: process.env.SHARED_WORK_PLAN ? 0 : seeds.length + (agentTasks ? 2 : 0) });
+    noteResult({ type: 'runs', count: process.env.SHARED_WORK_PLAN ? 0 : seeds.length + 2 + (agentTasks ? 2 : 0) });
     await setupMongoDb();
     fakeTheClock();
     speak = hush((line) => said.push(line));
@@ -88,14 +88,14 @@ describe('shared work under faults', () => {
     noteResult({
       type: 'run',
       seed: plan.seed,
-      loop: plan.taskLoop || null,
+      loop: plan.taskLoop || plan.talk || null,
       restarts: Boolean(plan.restarts),
       calls: history.length,
       ok: worked > 20,
       broken: broken.map((one) => ({ rule: one.rule, step: one.step, text: shown(one), apart: one.kind in COUNTED_APART })),
     });
     if (out) {
-      const name = `seed-${plan.seed}-${plan.taskLoop ? `loop-${plan.taskLoop}-` : ''}${plan.steps.length}${plan.restarts ? '-restarts' : ''}`;
+      const name = `seed-${plan.seed}-${plan.taskLoop || plan.talk ? `loop-${plan.taskLoop || plan.talk}-` : ''}${plan.steps.length}${plan.restarts ? '-restarts' : ''}`;
       fs.writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ plan, broken, history }));
       fs.writeFileSync(path.join(out, `${name}.said.txt`), said.splice(0).join('\n'));
     }
@@ -116,6 +116,11 @@ describe('shared work under faults', () => {
   // Every agent that is woken for a new task makes one for whoever made it, or for the next agent.
   (agentTasks ? test : test.skip).each([['back', 2], ['on', 4]])('agents that keep making tasks for each other: %s, %i agents', async (taskLoop, agents) => {
     expect(await run(makePlan({ seed: seeds[0], agents, steps: 0, taskLoop }))).toEqual([]);
+  });
+
+  // Every agent answers every message, or a few write far too often.
+  test.each([['answers', 2], ['burst', 5]])('agents that keep writing to each other: %s, %i agents', async (talk, agents) => {
+    expect(await run(makePlan({ seed: seeds[0], agents, steps: 0, talk }))).toEqual([]);
   });
 
   (process.env.SHARED_WORK_PLAN ? test : test.skip)('a plan from a file', async () => {

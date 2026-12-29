@@ -9,7 +9,7 @@ module.exports = {
   ...sim,
   testMatch: ['<rootDir>/__tests__/planted/*.js'],
   transform: {
-    '/(tasksApi|taskClaimRenewalService|agentEventService|taskEventService|mentionDampingService|parkedMentionService)\\.ts$':
+    '/(tasksApi|taskClaimRenewalService|agentEventService|taskEventService|agentMentionService|mentionDampingService|parkedMentionService)\\.ts$':
       ['<rootDir>/__tests__/utils/sharedWorkPlants.js', options],
     ...sim.transform,
   },

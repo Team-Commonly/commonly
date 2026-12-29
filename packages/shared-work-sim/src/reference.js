@@ -1,8 +1,16 @@
 /**
  * The smallest correct server: everything in memory, each change made in one go.
  * `broken` names one thing to do wrong, so a test can show the rules notice.
- * `reminds` is another correct server: it doesn't say that it kept the wake for a
- * new task back, and its timer names the task to its agent 6 minutes later.
+ *
+ * The others are correct servers too, which do as much by other ways:
+ *   reminds       it doesn't say that it kept the wake for a new task back, and its
+ *                 timer names the task to its agent 6 minutes later
+ *   finishAgain   it answers "fine" when an agent finishes again what it has finished
+ *   heldUnsaid    it doesn't say that it kept a wake back
+ *   personClears  a person who writes clears the count of the agents' wakes
+ *
+ * A call takes a moment to arrive and to be answered. A restart cuts off the open
+ * calls of its server, each before it took effect or after.
  */
 const { createRandom } = require('./random');
 
@@ -12,9 +20,13 @@ const LIMITS = {
   maxAnswers: 6, burst: { pair: 4, all: 12, ms: 5 * MINUTE }, handoffsKept: true, makerMayOverride: true,
 };
 
-function createReference({ broken = null, reminds = false } = {}) {
+function createReference({
+  broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false,
+} = {}) {
   let now = 0;
   let random;
+  let network;
+  const open = new Set(); // calls on their way: { server, cut }
   const tasks = new Map();
   const events = [];
   const messages = new Map();
@@ -45,7 +57,7 @@ function createReference({ broken = null, reminds = false } = {}) {
   const wakeWithin = (from, to, news) => {
     const recent = woke.filter((one) => one.at > now - LIMITS.burst.ms);
     const same = recent.filter((one) => one.from === from && one.to === to);
-    const flood = broken === 'flood' || (broken === 'taskFlood' && news.tasks);
+    const flood = ['flood', 'talkFlood'].includes(broken) || (broken === 'taskFlood' && news.tasks);
     if (from !== 'person' && !flood && (same.length >= LIMITS.burst.pair || recent.length >= LIMITS.burst.all)) {
       if (reminds && news.tasks) quietly.push({ id: news.tasks[0], to, at: now });
       else keep(to, news);
@@ -61,6 +73,7 @@ function createReference({ broken = null, reminds = false } = {}) {
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
+  const personWrites = (who) => { if (personClears && who === 'person') woke.length = 0; };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && event.state === 'delivered' && (event.delivery === one.delivery || broken === fault));
@@ -69,6 +82,7 @@ function createReference({ broken = null, reminds = false } = {}) {
 
   const ops = {
     createTask: (who, { after, to }) => {
+      personWrites(who);
       const id = newId('t');
       tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null });
       const woken = who === 'person' || !to || to === who || wakeWithin(who, to, { tasks: [id] });
@@ -119,10 +133,11 @@ function createReference({ broken = null, reminds = false } = {}) {
     complete: async (who, { task: id }) => {
       const task = tasks.get(id);
       const raced = broken === 'finishRace' && await lastHeldBy(who, task);
+      if (task.state === 'done' && finishAgain && task.finisher === who) return { ok: true, held: [] };
       if (task.state === 'done' && broken !== 'finishTwice') return no('done');
       const may = task.by === who || raced || (live(task) && task.holder === who);
       if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
-      Object.assign(task, { state: 'done', holder: null, notesBy: who });
+      Object.assign(task, { state: 'done', holder: null, notesBy: who, finisher: who });
       for (const next of tasks.values()) {
         if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
         if (next.state === 'claimed' && next.override) continue;
@@ -178,8 +193,9 @@ function createReference({ broken = null, reminds = false } = {}) {
       return { ok: true, returned: held.map((event) => event.id) };
     },
     post: (who, { to, replyTo }) => {
+      personWrites(who);
       const message = newId('m');
-      const depth = replyTo && broken !== 'endless' ? messages.get(replyTo) + 1 : 0;
+      const depth = replyTo && !['endless', 'talkFlood'].includes(broken) ? messages.get(replyTo) + 1 : 0;
       messages.set(message, depth);
       const handoff = { message, from: who };
       // Past the limit it waits for the agent's next turn instead of causing one.
@@ -211,18 +227,44 @@ function createReference({ broken = null, reminds = false } = {}) {
       }
       return { ok: true };
     },
-    restartServer: () => ({ ok: true }),
   };
 
   return {
     limits: {
       ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
     },
-    start: async ({ seed }) => { random = createRandom(seed); },
+    start: async ({ seed }) => {
+      random = createRandom(seed);
+      network = createRandom(seed + 5);
+    },
     stop: async () => {},
     advanceTime: async (ms) => { now += ms; },
     settle: async () => { for (let n = 0; n < 20; n += 1) await null; },
-    call: async (server, op, who, args) => ops[op](who, args),
+    call: async (server, op, who, args) => {
+      const moment = async (most) => { for (let n = network.int(most); n > 0; n -= 1) await null; };
+      if (op === 'restartServer') {
+        await moment(8);
+        for (const call of open) if (call.server === server) call.cut();
+        return { ok: true };
+      }
+      const call = { server };
+      const died = new Promise((resolve) => {
+        call.cut = () => { call.dead = true; resolve({ ok: false, unknown: true }); };
+      });
+      const work = async () => {
+        await moment(6);
+        if (call.dead) return null;
+        const answer = await ops[op](who, args);
+        await moment(6);
+        return heldUnsaid && ['createTask', 'complete', 'release', 'block'].includes(op) ? { ...answer, held: undefined } : answer;
+      };
+      open.add(call);
+      try {
+        return await Promise.race([work(), died]);
+      } finally {
+        open.delete(call);
+      }
+    },
   };
 }
 

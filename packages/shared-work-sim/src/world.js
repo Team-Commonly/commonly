@@ -41,7 +41,7 @@
  * its text names, and `newTasks` those it says were just made; it is left out
  * when the text can't tell. `held`, in the answer to createTask, complete, release or
  * block, lists the agents that this change should wake but doesn't wake yet.
- * A server that fails instead of refusing answers { ok: false, reason: 'error',
+ * A server that fails, and doesn't refuse, answers { ok: false, reason: 'error',
  * detail }, and one that asks the agent to send the same request again answers
  * with the reason 'busy'.
  *
@@ -91,11 +91,13 @@ const HIT_BY_RESTART = { claim: 1, complete: 1, renew: 1, ack: 1, poll: 1 };
  *
  * `agentTasks` lets agents make tasks too. `taskLoop` adds a stretch after the
  * steps in which every agent that is woken for a new task makes another one, for
- * the agent that made it ('back') or for the next agent ('on').
+ * the agent that made it ('back') or for the next agent ('on'). `talk` adds one of
+ * messages: every agent answers every message ('answers'), or, with no answers, one
+ * agent writes to another again and again, and later all write in a ring ('burst').
  */
 function makePlan({
   seed, agents, steps, restarts = false, alwaysAnswer = false, posts = true,
-  agentTasks = false, taskLoop = null,
+  agentTasks = false, taskLoop = null, talk = null,
 }) {
   const random = createRandom(seed);
   const meetings = createRandom(seed + 7919);
@@ -190,7 +192,7 @@ function makePlan({
     }
   }
   return {
-    seed, agents, alwaysAnswer, posts, maxOpen, ...(restarts ? { restarts } : {}), ...(taskLoop ? { taskLoop } : {}), steps: list,
+    seed, agents, alwaysAnswer, posts, maxOpen, ...(restarts ? { restarts } : {}), ...(taskLoop ? { taskLoop } : {}), ...(talk ? { talk } : {}), steps: list,
   };
 }
 
@@ -283,7 +285,7 @@ async function runPlan(plan, server) {
     },
     async poll(agent, act) {
       await send(act, 'poll', agent, agent, {}, (answer) => {
-        for (const event of answer.events) {
+        for (const event of answer.events || []) {
           agent.events.set(event.event, event.delivery);
           agent.handoffs.push(...event.handoffs);
         }
@@ -493,10 +495,47 @@ async function runPlan(plan, server) {
     history.push({ step, time, op: 'loopEnd', who: 'world', args: { quiet: quiet >= LOOP.quiet }, start: sequence += 1, end: sequence += 1, answer: { ok: true } });
   };
 
+  /**
+   * Agents that write to each other in short turns, with nobody else writing. Each
+   * reads its inbox and ends its turn at once, so no two messages share an event.
+   */
+  const runTalk = async () => {
+    faults = false;
+    let quiet = 0;
+    const turn = (wait, writes) => runStep(wait, async () => {
+      for (const [from, to] of writes) await record(0, 'post', agents[from].id, { to: agents[to].id, replyTo: null });
+      let woken = 0;
+      for (const agent of agents) {
+        const { events = [] } = await record(0, 'poll', agent.id, {});
+        woken += events.length;
+        for (const { message, from } of plan.talk === 'answers' ? events.flatMap((event) => event.handoffs) : []) {
+          if (from !== 'person') await record(0, 'post', agent.id, { to: from, replyTo: message });
+        }
+        for (const { event, delivery } of events) await record(0, 'ack', agent.id, { event, delivery, checkpoint: false });
+      }
+      quiet = woken ? 0 : quiet + 1;
+    });
+    if (plan.talk === 'answers') {
+      await turn(0, [[0, 1]]);
+      for (let n = 0; n < LOOP.most && quiet < LOOP.quiet; n += 1) await turn(LOOP.turn, []);
+    } else {
+      // More than one agent may wake another, and then, once that is long ago,
+      // more than all may wake each other, with no pair over its own limit.
+      for (let n = 0; n < 7; n += 1) await turn(LOOP.turn, [[0, 1]]);
+      const ring = agents.map((_, from) => [from, (from + 1) % agents.length]);
+      for (let n = 0; n < 4; n += 1) await turn(n ? LOOP.turn : 6 * MINUTE, ring);
+      for (let n = 0; n < LOOP.quiet; n += 1) await turn(LOOP.turn, []);
+    }
+    history.push({
+      step, time, op: 'loopEnd', who: 'world', args: { quiet: quiet >= LOOP.quiet, talk: plan.talk }, start: sequence += 1, end: sequence += 1, answer: { ok: true },
+    });
+  };
+
   await server.start({ agents: agents.map((agent) => agent.id), seed: plan.seed });
   try {
     for (const { wait, acts } of plan.steps) await runStep(wait, () => Promise.all(acts.map(perform)));
     if (plan.taskLoop) await runTaskLoop();
+    if (plan.talk) await runTalk();
 
     // The faults stop and people stop writing. Every agent now runs plain turns:
     // take what is in the inbox, do the work that can be done, finish the turn.

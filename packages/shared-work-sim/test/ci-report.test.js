@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { report } = require('../ci-report');
 
-const plants = { type: 'plants', names: ['one', 'fix'], rules: ['C1', 'D3'] };
+const plants = { type: 'plants', names: ['one', 'fix'], rules: ['C1', 'D3'], unproven: ['D3'], every: true };
 const one = {
   type: 'plant', name: 'one', says: 'a | b', rules: ['C1'], ok: true, alone: true, rule: 'C1', seed: 2, step: 5,
 };
@@ -33,9 +33,33 @@ test('a missed plant, a missing result and an empty run are problems', () => {
 
 test('a plant whose code is not here is counted apart, and never as caught or missed', () => {
   const absent = { type: 'absent', name: 'one', says: 'later', rules: ['C1'] };
-  const { page, problems } = report([plants, absent, fix, runs, run]);
+  const { page, problems } = report([{ ...plants, unproven: ['C1', 'D3'] }, absent, fix, runs, run]);
   assert.deepEqual(problems, []);
   assert.match(page, /1 not planted: the code isn't here yet \(one\)/);
   assert.match(page, /\| one \| later \| not planted: the code isn't here yet \|/);
-  assert.match(page, /\| C1 \| none/);
+  assert.match(page, /\| C1 \| none.* \| one \(later\) \|/);
+});
+
+test('a plant that other promises reported too names them', () => {
+  const { page } = report([{ ...plants, every: false }, { ...one, alone: false, others: ['C2', 'E3'] }, fix, runs, run]);
+  assert.match(page, /\| C1, with C2, E3 \| 2 \| 5 \|/);
+});
+
+test('a promise with no plant of its own is a problem, unless it is named as one', () => {
+  const problems = (more) => report([{ ...plants, ...more }, one, fix, runs, run]).problems;
+  assert.deepEqual(problems({ unproven: [] }), ['no plant that only D3 reported']);
+  assert.deepEqual(problems({ unproven: ['D3', 'C1'] }), []);
+  // Somebody asked for a few plants only.
+  assert.deepEqual(problems({ unproven: [], every: false }), []);
+});
+
+test('a plant that waits for its code is a problem once its bug is no longer seen', () => {
+  const absent = {
+    type: 'absent', name: 'one', says: 'later', rules: ['C1'], until: ['D3', 'told$'],
+  };
+  const problems = (count, text) => report([{ ...plants, unproven: ['C1', 'D3'] }, absent, fix, { ...runs, count },
+    ...Array.from({ length: count }, () => ({ ...run, broken: [{ rule: 'D3', step: 1, text }] }))]).problems;
+  assert.deepEqual(problems(20, 'never told'), []);
+  assert.match(problems(20, 'told twice')[0], /^one is not planted, yet D3 .* under another name/);
+  assert.deepEqual(problems(5, 'told twice'), []);
 });
