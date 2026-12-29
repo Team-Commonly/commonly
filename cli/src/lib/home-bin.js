@@ -21,3 +21,15 @@ export const withHomeBin = (input = process.env, home = homedir()) => {
   output[key] = entries.join(delimiter);
   return output;
 };
+
+/**
+ * What `daemon run` adds to its own environment (F829). macOS only: on Linux
+ * Codex runs its sandbox helper through its own binary, its installer keeps
+ * that under ~/.codex, and the sandbox denies ~/.codex, so every turn would
+ * fail there (measured on codex-cli 0.164.0, ubuntu-22.04). Reporting that
+ * copy as missing is the better answer. With no PATH set the system's default
+ * applies, and a PATH of one folder would replace it.
+ */
+export const daemonPathAdditions = (env = process.env, { platform = process.platform, home = homedir() } = {}) => (
+  platform === 'darwin' && env.PATH ? { PATH: withHomeBin({ PATH: env.PATH }, home).PATH } : {}
+);
