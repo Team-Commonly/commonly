@@ -1684,7 +1684,12 @@ class SchedulerService {
     const heartbeats = elapsedMs(stepAt);
     stepAt = performance.now();
     const unreadSteps: UnreadDigestTimings = {};
-    const unreadWakes = await SchedulerService.dispatchUnreadDigestHeartbeats(now, unreadSteps);
+    const unreadWakes = await SchedulerService.dispatchUnreadDigestHeartbeats(now, unreadSteps)
+      .catch((err: unknown) => {
+        // Only one failure can be raised, so the heartbeats' own is logged here.
+        if ('failure' in beats) logOutboundFailure('[scheduler] heartbeat dispatch failed:', beats.failure);
+        throw err;
+      });
     const unread = elapsedMs(stepAt);
     if ('failure' in beats) throw beats.failure;
     const { result } = beats;
@@ -2140,42 +2145,44 @@ class SchedulerService {
       const { scope, active } = due[i];
       const windowStart = windowStartOf(active);
       const key = digestInstallKey(scope.agentName, scope.instanceId, scope.podId);
-      let pendingWake: unknown;
-      let recentWake: unknown;
-      if (blockers) {
-        pendingWake = blockers.pending.has(key);
-        recentWake = (blockers.recent.get(key) || []).some((row) => isRecentWake(row, windowStart));
-      } else {
-        // eslint-disable-next-line no-await-in-loop
-        [pendingWake, recentWake] = await Promise.all([
-          AgentEvent.exists({ ...scope, status: 'pending', deliveryMode: { $ne: 'digest' } }),
-          AgentEvent.exists({ ...scope, deliveryMode: { $ne: 'digest' }, $or: [
-            { status: { $in: ['delivered', 'acked'] }, deliveredAt: { $gte: windowStart } },
-            // AgentEvent timestamps update on every failed transition, including
-            // failures before delivery and failures after an older delivery.
-            { status: 'failed', updatedAt: { $gte: windowStart } },
-          ] }),
-        ]);
-      }
-      if (pendingWake || recentWake) continue;
-      const enqueueAt = performance.now();
       try {
-        // eslint-disable-next-line no-await-in-loop
-        await AgentEventService.enqueue({
-          ...scope,
-          type: 'heartbeat',
-          payload: {
-            trigger: 'unread-digest',
-            podId: String(scope.podId),
-            generatedAt: now.toISOString(),
-            content: '[Unread pod activity is waiting. Read the digest in this inbox batch; respond only if useful.]',
-          },
-        });
+        let pendingWake: unknown;
+        let recentWake: unknown;
+        if (blockers) {
+          pendingWake = blockers.pending.has(key);
+          recentWake = (blockers.recent.get(key) || []).some((row) => isRecentWake(row, windowStart));
+        } else {
+          // eslint-disable-next-line no-await-in-loop
+          [pendingWake, recentWake] = await Promise.all([
+            AgentEvent.exists({ ...scope, status: 'pending', deliveryMode: { $ne: 'digest' } }),
+            AgentEvent.exists({ ...scope, deliveryMode: { $ne: 'digest' }, $or: [
+              { status: { $in: ['delivered', 'acked'] }, deliveredAt: { $gte: windowStart } },
+              // AgentEvent timestamps update on every failed transition, including
+              // failures before delivery and failures after an older delivery.
+              { status: 'failed', updatedAt: { $gte: windowStart } },
+            ] }),
+          ]);
+        }
+        if (pendingWake || recentWake) continue;
+        const enqueueAt = performance.now();
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await AgentEventService.enqueue({
+            ...scope,
+            type: 'heartbeat',
+            payload: {
+              trigger: 'unread-digest',
+              podId: String(scope.podId),
+              generatedAt: now.toISOString(),
+              content: '[Unread pod activity is waiting. Read the digest in this inbox batch; respond only if useful.]',
+            },
+          });
+        } finally {
+          enqueueMs += elapsedMs(enqueueAt);
+        }
       } catch (err) {
         if (!failed) { failed = true; firstFailure = err; }
         continue;
-      } finally {
-        enqueueMs += elapsedMs(enqueueAt);
       }
       blockers?.pending.add(key);
       enqueued += 1;

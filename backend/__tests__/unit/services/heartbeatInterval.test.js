@@ -16,6 +16,7 @@ const User = require('../../../models/User');
 const AgentEventService = require('../../../services/agentEventService');
 const { heartbeatIntervalMinutes, invalidMinutes } = require('../../../services/configMinutes');
 const { configWriteRefusal } = require('../../../services/configWriteGuard');
+const { dispatchSchedules } = require('../../../services/agentScheduleService');
 const SchedulerService = require('../../../services/schedulerService').constructor;
 
 const NOW = new Date('2026-08-21T08:00:00.000Z');
@@ -112,6 +113,44 @@ describe('a heartbeat interval must be a number', () => {
 
     await expect(SchedulerService.dispatchUnreadDigestHeartbeats(NOW)).rejects.toThrow('not queued');
     expect(woken()).toEqual(['first', 'last']);
+  });
+
+  it('logs the heartbeat failure when the unread pass fails too', async () => {
+    await beating('first', 60);
+    enqueue.mockRejectedValue(new Error('not queued'));
+    jest.spyOn(SchedulerService, 'dispatchUnreadDigestHeartbeats').mockRejectedValue(new Error('unread down'));
+
+    await expect(run()).rejects.toThrow('unread down');
+    expect(console.error.mock.calls.filter((line) => line.join(' ').includes('heartbeat dispatch failed'))).toHaveLength(1);
+  });
+
+  it('checking one group fails without stopping the wakes after it', async () => {
+    await unread('first', {});
+    await unread('last', {});
+    jest.spyOn(SchedulerService, 'findDigestWakeBlockers').mockRejectedValue(new Error('batch down'));
+    jest.spyOn(AgentEvent, 'exists').mockRejectedValueOnce(new Error('check down'));
+
+    await expect(SchedulerService.dispatchUnreadDigestHeartbeats(NOW)).rejects.toThrow('check down');
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds an unread wake when the runtime its other install holds can\'t be read', async () => {
+    await unread('two-pods', {});
+    await install('two-pods', { runtime: { runtimeType: NOT_A_NUMBER } });
+    await unread('reader', {});
+
+    expect(await SchedulerService.dispatchUnreadDigestHeartbeats(NOW)).toBe(1);
+    expect(woken()).toEqual(['reader']);
+  });
+
+  it('a daily job runs when the install before it can\'t be read', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const schedule = { enabled: true, time: '08:00', timezone: 'UTC', prompt: 'Post the count.' };
+    await install('odd-job', { schedule, runtime: { runtimeType: NOT_A_NUMBER } });
+    await install('daily', { schedule, runtime: { runtimeType: 'local-cli' } });
+
+    expect(await dispatchSchedules(NOW)).toBe(1);
+    expect(woken()).toEqual(['daily']);
   });
 
   it('the admin page and the settings page read it as the default', async () => {

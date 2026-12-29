@@ -1,8 +1,8 @@
 /**
  * The two waits an install's config holds, in minutes: how often its heartbeat
  * runs (`heartbeat.everyMinutes`) and how long its digest may sit unread
- * (`digestWake.afterMinutes`). Every reader and every route that takes a
- * config from a request uses this, so all of them mean the same by a number.
+ * (`digestWake.afterMinutes`). Every reader uses this, and so does each route
+ * that stores a whole config from a request, so a number means the same to all.
  */
 
 const DEFAULT_HEARTBEAT_MINUTES = 60;
