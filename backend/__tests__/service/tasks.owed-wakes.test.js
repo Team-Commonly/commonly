@@ -561,7 +561,7 @@ describe('a task change and the wake it owes (F846)', () => {
       expect(after.updates).toHaveLength(before.updates.length + 1);
       expect(after.updates.at(-1)).toMatchObject({ author: 'kernel-sweep', authorId: null });
       expect(after.updates.at(-1).text).toBe(
-        'Not every agent could be told about this change: "owed-owner updated: reassigned to rivet". '
+        'Not everyone could be told about this change: "owed-owner updated: reassigned to rivet". '
         + 'The server tried for a day and has stopped. Mention whoever should act on it.',
       );
       // It starts nothing: the task isn't news to its agents because of it.

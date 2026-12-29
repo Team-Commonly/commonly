@@ -205,6 +205,41 @@ describe('the verdict with the server stamp', () => {
     })).toBe('run');
   });
 
+  describe('news of tasks this agent created', () => {
+    const news = ({ proof, pod, outcomes = [{ id: 'w', taskId: 't', state: 'done' }], type = 'message.posted' } = {}) => {
+      const event = stamped({ type, requesters: [], kind: 'unknown', pod, extra: { createdTaskOutcomes: outcomes, dmKind: 'user-agent' } });
+      if (proof !== undefined) event.payload.accountUse.ownTaskOutcomes = proof;
+      return event;
+    };
+
+    test.each([TEAM, LISTED, PUBLIC])('runs in any pod when the server says this agent created every task in it', (pod) => {
+      expect(verdictOf(news({ proof: true, pod }))).toBe('run');
+      expect(verdictOf(news({ proof: true, pod, type: 'chat.mention' }))).toBe('run');
+    });
+
+    test('follows the ordinary rule without that proof', () => {
+      expect(verdictOf(news())).toBe('team');
+      expect(verdictOf(news({ proof: false }))).toBe('team');
+      expect(verdictOf(news({ proof: 'true' }))).toBe('team');
+      expect(verdictOf(news({ pod: PUBLIC }))).toBe('refuse');
+    });
+
+    test('does not run on a proof in the payload itself, or with no stamp', () => {
+      const claimed = news();
+      claimed.payload.ownTaskOutcomes = true;
+      expect(verdictOf(claimed)).toBe('team');
+      const unstamped = { ...news(), payload: { createdTaskOutcomes: [{}], ownTaskOutcomes: true } };
+      expect(accountUseVerdict({ event: unstamped, adapterName: 'claude', facts: factsFromStamp(unstamped) })).toBe('defer');
+    });
+
+    test('the proof clears nothing but that wake', () => {
+      const board = news({ proof: true, outcomes: undefined });
+      delete board.payload.createdTaskOutcomes;
+      board.payload.boardWake = true;
+      expect(verdictOf(board)).toBe('team');
+    });
+  });
+
   test('the requester the notice names is the first one who is not the owner', () => {
     expect(otherRequesterOf(factsFromStamp(stamped({ requesters: [OWNER, STRANGER] })))).toBe(STRANGER);
     expect(otherRequesterOf(factsFromStamp(stamped({ kind: 'unknown', requesters: [] })))).toBe('unknown');

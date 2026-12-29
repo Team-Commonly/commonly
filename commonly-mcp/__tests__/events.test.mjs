@@ -354,15 +354,16 @@ describe('events on', () => {
       { _id: 'm1', type: 'message.posted', podId: 'pod1', payload: { deliveryId: 'd-m1', content: 'hi' } },
       { _id: 'g1', ...mention('g1'), deliveryMode: 'digest' },
       mention('k1', { triggerAuthor: 'kernel', assignedTaskWake: true }),
+      mention('k2', { createdTaskOutcomes: [{ id: 'w', taskId: 't', state: 'done' }] }),
       mention('e1'),
     ]]);
     const peer = await rawPeer(on(api));
     peer.send('events/stream', { name: MENTION_EVENT });
-    await waitFor(() => api.calls.filter((c) => c.path.endsWith('/ack')).length === 5);
+    await waitFor(() => api.calls.filter((c) => c.path.endsWith('/ack')).length === 6);
     const events = peer.notifications('notifications/events/event');
     expect(events.map((e) => e.params.eventId)).toEqual(['e1']);
     const acks = api.calls.filter((c) => c.path.endsWith('/ack'));
-    for (const id of ['h1', 'm1', 'g1', 'k1']) {
+    for (const id of ['h1', 'm1', 'g1', 'k1', 'k2']) {
       const one = acks.find((c) => c.path === `${EVENTS_PATH}/${id}/ack`);
       expect(one.body.result.outcome).toBe('no_action');
       expect(one.body.result.reason).toMatch(/^events mode: /);

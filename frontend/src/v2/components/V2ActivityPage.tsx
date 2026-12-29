@@ -113,6 +113,25 @@ interface BoardItem {
   lastUpdate: { text: string; author: string; createdAt: string | null } | null;
 }
 
+/** What someone else did with a task this person created. */
+interface CreatedTaskItem {
+  id: string;
+  boardId: string;
+  title: string;
+  podId: string;
+  podName: string;
+  state: 'done' | 'blocked' | 'given_up';
+  at: string;
+}
+
+const CREATED_TASK_KEYS: Record<CreatedTaskItem['state'], string> = {
+  done: 'activity.movedForward.createdDone',
+  blocked: 'activity.movedForward.createdBlocked',
+  given_up: 'activity.movedForward.createdGivenUp',
+};
+// The board's own line for a change is written within the same request.
+const SAME_CHANGE_MS = 1000;
+
 interface ActivityRecap {
   pods: Array<{ id: string; name: string }>;
   // Account-level durable fact: once any attention item has existed, the
@@ -121,6 +140,7 @@ interface ActivityRecap {
   needsYou: NeedsYouItem[];
   agents: AgentRecap[];
   board: BoardItem[];
+  createdTasks?: CreatedTaskItem[];
 }
 
 interface QueueResponse {
@@ -1086,8 +1106,23 @@ const V2ActivityPage: React.FC = () => {
       text: plainLine(update.content),
       timestamp: update.timestamp,
     })));
+    const createdTasks = recap.createdTasks || [];
+    const isSameChange = (own: CreatedTaskItem, item: BoardItem) => own.boardId === item.id && Math.abs(
+      new Date(item.lastUpdate?.createdAt || item.updatedAt || 0).getTime() - new Date(own.at).getTime(),
+    ) <= SAME_CHANGE_MS;
+    createdTasks.forEach((own) => {
+      const name = recap.board.find((item) => item.lastUpdate && isSameChange(own, item))?.lastUpdate?.author;
+      add(own.podId, own.podName, {
+        id: `created:${own.id}`,
+        author: name ? t('activity.movedForward.yourTaskBy', { name }) : t('activity.movedForward.yourTask'),
+        text: t(CREATED_TASK_KEYS[own.state], { title: own.title }),
+        timestamp: own.at,
+      });
+    });
     recap.board.forEach((item) => {
       if (!item.lastUpdate) return;
+      // The line above already says this, so the change isn't listed twice.
+      if (createdTasks.some((own) => isSameChange(own, item))) return;
       add(item.podId, item.podName, {
         id: `board:${item.id}`,
         author: item.lastUpdate.author,
