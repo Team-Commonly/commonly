@@ -1,3 +1,4 @@
+import { inEurope } from './inEurope';
 import { browserSignal } from './usageEvents';
 
 /**
@@ -14,19 +15,6 @@ import { browserSignal } from './usageEvents';
  * keeps no new ref and counts no visit.
  */
 const KEY = 'commonly.firstTouchRef';
-
-/**
- * The browser's time zone is in the EU, the EEA or another European country, or
- * can't be read. Only for how a visitor found us: usage records don't use it,
- * because someone in Europe can switch those on. /signup-source.js repeats this
- * check; change both together.
- */
-export const inEurope = (): boolean => {
-  try {
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return !zone || /^(Europe\/|Atlantic\/(Canary|Madeira|Azores|Reykjavik)$|Africa\/Ceuta$|Asia\/(Nicosia|Famagusta)$|Arctic\/Longyearbyen$|America\/(Martinique|Guadeloupe|Cayenne|Marigot)$|Indian\/(Reunion|Mayotte)$|(Iceland|CET|EET|MET|WET)$)/.test(zone);
-  } catch { return true; }
-};
 const keepsNoSource = (): boolean => browserSignal() || inEurope();
 
 /** Captured by /signup-source.js on the first public page, including static guides. */

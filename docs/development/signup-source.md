@@ -12,8 +12,9 @@ generator removes the React bundle. The first stored touch wins even when it
 has no ref. A browser that sends Do Not Track or Global Privacy Control, or
 whose time zone is European or can't be read, stores nothing and loses what an
 earlier visit stored. A signed-in browser stores no new touch. The time zone is
-checked only here (`inEurope` in `firstTouch.ts`, repeated in the script), not for
-usage records, which someone in Europe can switch on. Previously saved `commonly.firstTouchRef` codes remain usable for
+checked only here (`inEurope.ts`, repeated in the script) and before a logged-out
+page count carries a ref, not for usage records, which someone in Europe can
+switch on. Previously saved `commonly.firstTouchRef` codes remain usable for
 older browsers. The old `onboarding.signupRef` is retained for Growth's readers.
 
 Only a short ref code, an HTTP(S) referrer **origin**, an optional app-relative

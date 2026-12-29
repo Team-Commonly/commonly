@@ -16,7 +16,7 @@
         || (segment.length >= 32 && /^[a-z0-9_.~+=-]+$/i.test(segment) && /[A-Z0-9_.~+=]/.test(segment));
     });
   }
-  // The same check as inEurope in src/v2/utils/firstTouch.ts; change both together.
+  // The same check as src/v2/utils/inEurope.ts; change both together.
   function inEurope() {
     try {
       var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;

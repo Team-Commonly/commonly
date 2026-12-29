@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { renderStaticPage, buildPageDefinitions } from './generate-seo-pages.mjs';
+import { renderStaticPage, buildPageDefinitions, publicHitScript } from './generate-seo-pages.mjs';
 
 const script = await readFile(new URL('../public/signup-source.js', import.meta.url), 'utf8');
 const key = 'commonly.signupSource.v1';
@@ -54,11 +54,12 @@ test('a European or unreadable time zone keeps nothing and drops an earlier touc
   assert.equal(visit(new Map(), 'https://commonly.me/?ref=x', '', {}, inZone('Asia/Tokyo')).ref, 'x');
 });
 
-test('the app uses the same time-zone list', async () => {
-  const app = await readFile(new URL('../src/v2/utils/firstTouch.ts', import.meta.url), 'utf8');
-  const list = (text) => text.match(/!zone \|\| (\/.*\/)\.test\(zone\)/)?.[1];
+test('the app and the static pages use the same time-zone list', async () => {
+  const app = await readFile(new URL('../src/v2/utils/inEurope.ts', import.meta.url), 'utf8');
+  const list = (text) => text.match(/!zone ?\|\| ?(\/.*?\/)\.test\(zone\)/)?.[1];
   assert.ok(list(script));
   assert.equal(list(app), list(script));
+  assert.equal(list(publicHitScript('')), list(script));
 });
 
 test('a signed-in browser keeps no new touch', () => {

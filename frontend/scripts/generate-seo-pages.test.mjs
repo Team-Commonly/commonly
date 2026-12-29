@@ -2782,6 +2782,28 @@ const clicksSent = (hrefs, { inHeader = false } = {}) => {
   return sent.filter((body) => body.name === 'cta-click').map((body) => body.value);
 };
 
+test('the public-hit script leaves the campaign code out in a European or unreadable time zone', () => {
+  const tagged = publicHitScript('https://api.example.test');
+  const script = tagged.slice(tagged.indexOf('>') + 1, tagged.lastIndexOf('</script>'));
+  const sent = (DateTimeFormat) => {
+    const bodies = [];
+    vm.runInNewContext(script, {
+      navigator: {}, window: {}, localStorage: { getItem: () => null }, Intl: { DateTimeFormat },
+      location: { hostname: 'commonly.me', search: '?ref=x', pathname: '/guides/' },
+      document: { addEventListener() {} },
+      fetch: (_url, init) => { bodies.push(JSON.parse(init.body)); return { catch: () => {} }; },
+    });
+    return bodies;
+  };
+  const inZone = (timeZone) => () => ({ resolvedOptions: () => ({ timeZone }) });
+  const plain = [{ name: 'page-view', page: '/guides/' }];
+  assert.deepEqual(sent(inZone('America/New_York')), [{ ...plain[0], ref: 'x' }]);
+  assert.deepEqual(sent(inZone('Europe/Berlin')), plain);
+  assert.deepEqual(sent(inZone('Atlantic/Canary')), plain);
+  assert.deepEqual(sent(inZone(undefined)), plain);
+  assert.deepEqual(sent(() => { throw Error('blocked'); }), plain);
+});
+
 test('the public-hit script counts a Discord link click, and still ignores other outside links', () => {
   assert.deepEqual(clicksSent(['https://discord.gg/NsS3fzsJDw', 'https://github.com/Team-Commonly/commonly', '/register']), ['discord', 'hero-start']);
   assert.deepEqual(clicksSent(['https://discord.gg/NsS3fzsJDw'], { inHeader: true }), ['discord']);

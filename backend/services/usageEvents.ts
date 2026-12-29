@@ -72,12 +72,15 @@ const APP_PAGES = new Set(['/register', '/login', '/invite/:token']);
 const REF_TAGS = new Set(['x', 'li', 'email', 'reddit', 'hn', 'gh', 'ph', 'docs']);
 
 // Where usage events are opt-in (ruling 11-10): the EU, the rest of
-// the EEA, and the UK. Cloudflare's XX (unknown) and T1 (Tor) get the same
+// the EEA, and the UK. The last row is EU territory with a code of
+// its own (Åland, Guadeloupe, Martinique, French Guiana, Réunion, Mayotte, Saint
+// Martin). Cloudflare's XX (unknown) and T1 (Tor) get the same
 // treatment, as does a request with no country at all: when we can't tell,
 // we ask first.
 const OPT_IN_COUNTRIES = new Set([
   'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV',
   'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'GB',
+  'AX', 'GP', 'MQ', 'GF', 'RE', 'YT', 'MF',
 ]);
 
 export const MAX_BATCH = 20;
