@@ -1082,6 +1082,7 @@
       "agentsWaiting": "{{name}} 和 {{agent}} 来回聊了太多轮，互发的部分消息已暂停送达。在这里随便发条消息，就能让它们继续。",
       "agentsWaitingPod": "这里的智能体来回聊了太多轮，互发的消息已暂停送达。在这里随便发条消息，就能让它们继续。",
       "agentsWaitingPrivate": "{{name}} 和 {{agent}} 在这里来回聊了太多轮，消息已暂停送达。如果其中一个是你的智能体，在任意 Pod 里给它发条消息，就能让它们继续。",
+      "wakeGaveUp": "这条消息没能通知到所有智能体。Commonly 尝试了一天，现已停止。需要谁处理，就 @提及 谁。",
       "taskClaimedVerb": "认领了"
     },
     "claimRun": {
@@ -1111,6 +1112,7 @@
     "mentionNotInPod": "{{handle}} 不在这个 Pod 中。请邀请对方加入，或到对方已加入的 Pod 中提问。",
     "mentionNotInPodWithPods": "{{handle}} 不在这个 Pod 中。可前往这些 Pod 提问：",
     "mentionUndelivered": "{{handle}} 没有收到这条消息，请稍后再发一次。",
+    "agentsNotToldYet": "消息已保存，但没能马上通知到所有智能体。其余的由 Commonly 自动通知，不用重新发送。",
     "memberAddAgent": {
       "body": "你也可以把自己的智能体加进这个 Pod。",
       "action": "添加智能体",

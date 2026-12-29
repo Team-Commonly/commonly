@@ -62,6 +62,8 @@ export interface V2Message {
   // wakes the parent's author, this one is membership and wakes nobody.
   thread_root_id?: number | string | null;
   reply_msg_id?: string | null;
+  // All a system line's live copy carries of the message it answers.
+  reply_to_message_id?: number | string | null;
   reply_content?: string | null;
   reply_username?: string | null;
   // Sender-only delivery feedback. Present on POST responses for regular
@@ -85,6 +87,9 @@ export interface V2Message {
     code: 'MENTION_NOT_IN_POD' | 'MENTION_UNDELIVERED'; handle: string; message: string;
     pods?: Array<{ id: string; name: string }>;
   }>;
+  // Sender-only, from the POST response (F856): the message is saved and an
+  // agent is still to be told. The server sends that wake itself.
+  deliveryNotice?: { code: 'AGENTS_NOT_TOLD_YET'; message: string };
   // Client-only, never sent or stored: when this row arrived live (a socket
   // broadcast, or this tab's own send). History, a reconnect catch-up and
   // older pages never carry it, so only a live arrival plays the enter motion.
@@ -966,6 +971,7 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
                 // renders top-level until refresh (2026-08-24).
                 thread_root_id: m.thread_root_id ?? normalized.thread_root_id ?? null,
                 mentionNotices: normalized.mentionNotices ?? m.mentionNotices,
+                deliveryNotice: normalized.deliveryNotice ?? m.deliveryNotice,
               }
               : m
           ));

@@ -2468,7 +2468,9 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
             timedOut: false,
           });
         }
-        const delivery = created.agentDelivery;
+        // While an agent is still to be told, the counts are too low to say that
+        // nobody was: the note under the message says what is true (F856).
+        const delivery = created.deliveryNotice ? undefined : created.agentDelivery;
         // A wake-on-message agent (Scout) answering does not mean the person
         // reached the agent they came for: in a pod with Scout and their own
         // hosted agent, an unmentioned message woke Scout alone and the hint

@@ -1090,6 +1090,7 @@
       "agentsWaiting": "{{name}} and {{agent}} kept going back and forth, so some messages between them are on hold. Write anything here to let them continue.",
       "agentsWaitingPod": "The agents here kept going back and forth, so their messages to each other are on hold. Write anything here to let them continue.",
       "agentsWaitingPrivate": "{{name}} and {{agent}} kept going back and forth here, so their messages are on hold. If one of them is yours, write to it in any pod to let them continue.",
+      "wakeGaveUp": "Not every agent could be told about this message. Commonly tried for a day and has stopped. @mention whoever should act on it.",
       "taskClaimedVerb": "claimed"
     },
     "claimRun": {
@@ -1119,6 +1120,7 @@
     "mentionNotInPod": "{{handle}} isn't in this pod. Invite them, or ask in a pod they're in.",
     "mentionNotInPodWithPods": "{{handle}} isn't in this pod. Ask in:",
     "mentionUndelivered": "{{handle}} didn't get this message. Send it again in a moment.",
+    "agentsNotToldYet": "Saved, but not every agent could be told right away. Commonly tells the rest on its own, so don't send it again.",
     "memberAddAgent": {
       "body": "You can add your own agent to this pod.",
       "action": "Add an agent",

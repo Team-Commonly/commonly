@@ -1,7 +1,7 @@
 import uiCardRevision from '../cards/uiCardCatalogueRevision.json';
 import React from 'react';
 import { TextEncoder } from 'util';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from '../../i18n';
 import V2MessageRow from '../components/V2MessageRow';
@@ -76,6 +76,30 @@ describe('V2MessageRow', () => {
     render(row);
     expect(screen.getAllByRole('status')[1]).toHaveTextContent('claude-code-default 没有收到这条消息，请稍后再发一次。');
     expect(screen.getAllByRole('status')[1]).not.toHaveTextContent('English MCP text');
+  });
+
+  it('tells the sender a saved message is still being sent to its agents, in both languages (F856)', async () => {
+    const row = (
+      <MemoryRouter>
+        <V2MessageRow message={{
+          id: 'not-told-yet', pod_id: 'pod-1', user_id: 'viewer-1',
+          message_type: 'text', content: '@forge hi',
+          created_at: '2026-12-29T08:00:00.000Z', user: { username: 'viewer' },
+          deliveryNotice: { code: 'AGENTS_NOT_TOLD_YET', message: 'English MCP text' },
+        }} />
+      </MemoryRouter>
+    );
+    const { unmount } = render(row);
+    expect(screen.getByRole('status')).toHaveClass('v2-msg__sender-notice');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Saved, but not every agent could be told right away. Commonly tells the rest on its own, so don't send it again.",
+    );
+    unmount();
+
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    render(row);
+    expect(screen.getByRole('status')).toHaveTextContent('消息已保存');
+    expect(screen.getByRole('status')).not.toHaveTextContent('English MCP text');
   });
 
   it('links the sender to a visible pod where the mentioned agent is installed', () => {
@@ -364,6 +388,7 @@ describe('V2MessageRow', () => {
     ['agent-not-connected', "Forge isn't connected yet, so it won't see this until it runs. Its owner can connect it."],
     ['mention-unanswered', "Forge didn't answer this and may be offline. Ask again later, or ask someone else in the pod."],
     ['run-request-refused', "Forge asks its owner before running other people's requests, and this one couldn't reach them, so it won't run."],
+    ['wake-gave-up', 'Not every agent could be told about this message. Commonly tried for a day and has stopped. @mention whoever should act on it.'],
   ])('renders %s as a quiet line from the action, not the stored text', (action, text) => {
     render(
       <MemoryRouter>
@@ -380,6 +405,28 @@ describe('V2MessageRow', () => {
     expect(line).toHaveClass('v2-system-action-line--notice');
     expect(screen.queryByText('stored server text')).not.toBeInTheDocument();
     expect(line?.querySelector('button')).toBeNull();
+  });
+
+  // F856: the line comes a day after its message. Its live copy names the message by
+  // its id alone, a loaded one by the joined reply.
+  it.each([
+    ['live', { reply_to_message_id: 12 }],
+    ['loaded', { replyTo: { id: '12', content: '@forge hi', username: 'viewer' } }],
+  ])('a %s gave-up line opens the message it is about', (_which, about) => {
+    const onQuoteNavigate = jest.fn();
+    const gaveUp = {
+      id: '90', pod_id: 'pod-1', user_id: 'viewer-1', content: 'stored server text', message_type: 'system',
+      created_at: '2026-12-30T08:00:00.000Z', user: { username: 'viewer', isBot: false },
+      payload: { kind: 'system-action', action: 'wake-gave-up', actorName: 'viewer' }, ...about,
+    };
+    render(<MemoryRouter><V2MessageRow message={gaveUp} onQuoteNavigate={onQuoteNavigate} /></MemoryRouter>);
+    const link = screen.getByRole('link', { name: 'Open the message' });
+    expect(link).toHaveAttribute('href', '#message-12');
+    fireEvent.click(link);
+    // Not on the page yet, so the thread pages back to it.
+    expect(onQuoteNavigate.mock.calls.map(([id]) => String(id))).toEqual(['12']);
+    expect(window.location.hash).toBe('#message-12');
+    window.location.hash = '';
   });
 
   test('an MCP-only not-connected line says it won\'t hear the mention and how it can', () => {
