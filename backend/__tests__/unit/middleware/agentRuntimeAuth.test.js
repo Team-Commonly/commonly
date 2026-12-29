@@ -125,6 +125,8 @@ describe('TASK-213 runtime token narrowing', () => {
     const installation = {
       _id: 'install-a', agentName: 'codex', instanceId: 'rivet',
       podId: { toString: () => 'pod-a' }, runtimeTokens: [{ tokenHash: 'hashed-token', lastUsedAt: new Date() }],
+      // A push webhook: the one kind whose first use closes the starter card (F840).
+      config: { runtime: { webhookUrl: 'https://hook.example.test' } },
     };
     mockInstallationFindOne.mockResolvedValue(installation);
     mockInstallationFind.mockResolvedValue([installation]);
@@ -173,6 +175,7 @@ describe('TASK-213 runtime token narrowing', () => {
     });
     mockInstallationFind.mockReturnValue({ lean: async () => [{
       podId: { toString: () => 'pod-a' }, installedBy: 'human-a', status: 'active',
+      config: { runtime: { webhookUrl: 'https://hook.example.test' } },
     }] });
     mockNarrowedPods.mockResolvedValue(new Set(['pod-a']));
     const req = buildReq('cm_agent_test');
@@ -492,12 +495,9 @@ describe('agentRuntimeAuth path 2 (install-bound token) — #66 fix', () => {
     expect(req.agentAuthorizedPodIds).toEqual(['pod-a', 'pod-b']);
     expect(req.agentInstallation).toBe(matchedInstall);
     expect(next).toHaveBeenCalled();
-    // The matched token had no lastUsedAt → first-ever use → the
-    // connect-agent starter task fires for every authorized pod (#916).
-    expect(mockCompleteStarterTask).toHaveBeenCalledWith({
-      podIds: ['pod-a', 'pod-b'],
-      agentLabel: 'codex',
-    });
+    // F840: a first use is not a first listen, so the connect-agent starter
+    // task stays open; installIntroOnListen closes it.
+    expect(mockCompleteStarterTask).not.toHaveBeenCalled();
     expect(mockMarkByoConnectionAttempt).toHaveBeenCalledWith('human-a', matchedInstall);
     // Backend-side seat-registered row, written once for the first use of the token.
     expect(mockRecordByoEvent).toHaveBeenCalledTimes(1);
@@ -648,7 +648,7 @@ describe('agentRuntimeAuth path 1 (User-row token) — first-use starter hook (#
     expect(next).not.toHaveBeenCalled();
   });
 
-  test('fires once, with the installation podIds and the display label', async () => {
+  test('records the first use, and leaves the starter task for the first listen', async () => {
     mockUserFindOne.mockResolvedValue(buildAgentUser(null));
     mockInstallationFind.mockReturnValue({
       lean: async () => [
@@ -666,15 +666,26 @@ describe('agentRuntimeAuth path 1 (User-row token) — first-use starter hook (#
     await agentRuntimeAuth(req, buildRes(), next);
 
     expect(next).toHaveBeenCalled();
-    expect(mockCompleteStarterTask).toHaveBeenCalledWith({
-      podIds: ['pod-workspace'],
-      agentLabel: 'My BYO Agent',
-    });
+    // F840: a polling seat is stored as a webhook with no address. Using its
+    // key (an MCP client does) doesn't make it one that can be woken.
+    expect(mockCompleteStarterTask).not.toHaveBeenCalled();
     expect(mockMarkByoConnectionAttempt).toHaveBeenCalledWith(
       'human-1',
       expect.objectContaining({ podId: expect.anything(), installedBy: 'human-1' }),
     );
     expect(mockRecordByoEvent).toHaveBeenCalledWith('human-1', 'seat-registered', {}, expect.stringMatching(/^seat-registered:[0-9a-f]{64}$/));
+  });
+
+  test('a push webhook, which never listens, closes the starter task on its key\'s first use (F840)', async () => {
+    mockUserFindOne.mockResolvedValue(buildAgentUser(undefined));
+    mockInstallationFind.mockReturnValue({
+      lean: async () => [{
+        podId: { toString: () => 'pod-workspace' }, status: 'active', installedBy: 'human-1',
+        config: { runtime: { host: 'byo', runtimeType: 'webhook', webhookUrl: 'https://hook.example.test' } },
+      }],
+    });
+    await agentRuntimeAuth(buildReq('cm_agent_test'), buildRes(), jest.fn());
+    expect(mockCompleteStarterTask).toHaveBeenCalledWith({ podIds: ['pod-workspace'], agentLabel: 'My BYO Agent' });
   });
 
   test('stamps lastUsedAt but never lastListenedAt — a tool call is not a listener check-in', async () => {

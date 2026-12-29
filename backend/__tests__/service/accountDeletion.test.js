@@ -91,6 +91,7 @@ describe('Self-serve account deletion', () => {
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0050_agent_run_reports.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
@@ -159,6 +160,28 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await reviews.getReview('agent-b')).toMatchObject({ reviewBy: '2099-02-02', setBy: null });
     await mockPg.query('DELETE FROM agent_reviews');
+  });
+
+  it('deletes what the person\'s connect lines reported on both delete paths, and nobody else\'s (F840)', async () => {
+    const reports = require('../../services/agentRunReportService');
+    const user = await makeUser();
+    const other = await makeUser();
+    const report = async (owner, letter) => {
+      const code = `cmc_${letter.repeat(22)}`;
+      await reports.rememberRunCode({ code, agentUserId: `agent-${letter}`, ownerUserId: owner._id });
+      await reports.recordRunReport(code, { stage: 'started', at: new Date() });
+    };
+    await report(user, 'a');
+    await report(other, 'b');
+    const owners = async () => Promise.all(['agent_run_codes', 'agent_run_reports'].map(async (table) => (
+      (await mockPg.query(`SELECT owner_user_id FROM ${table}`)).rows.map((row) => row.owner_user_id))));
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await owners()).toEqual([[String(other._id)], [String(other._id)]]);
+
+    const admin = await makeUser({ role: 'admin' });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await owners()).toEqual([[], []]);
   });
 
   it('takes the person\'s ids off record lines on both delete paths, and nobody else\'s (F265)', async () => {

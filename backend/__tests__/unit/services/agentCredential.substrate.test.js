@@ -312,7 +312,9 @@ describe('per-spawn child credentials (TASK-094)', () => {
     expect(res.body.message).toBe('Invalid agent token');
   });
 
-  it('a child does not fire the connect-agent starter task; a seat token still does', async () => {
+  // F840: the starter task closes on a first listen now (installIntroOnListen),
+  // so neither credential's use closes it for a seat that polls.
+  it('neither a child\'s use nor the seat token\'s fires the connect-agent starter task', async () => {
     const { completeConnectAgentStarterTask } = require('../../../services/starterTaskService');
     completeConnectAgentStarterTask.mockClear();
     const { raw, seat } = await makeSeat();
@@ -322,7 +324,7 @@ describe('per-spawn child credentials (TASK-094)', () => {
     expect(completeConnectAgentStarterTask).not.toHaveBeenCalled();
 
     await runAuth(raw);
-    expect(completeConnectAgentStarterTask).toHaveBeenCalledTimes(1);
+    expect(completeConnectAgentStarterTask).not.toHaveBeenCalled();
   });
 
   it('a revoked child stops authenticating, and the seat token is unaffected', async () => {

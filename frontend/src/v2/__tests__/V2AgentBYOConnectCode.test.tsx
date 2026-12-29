@@ -107,6 +107,41 @@ describe('BYO one-line connect', () => {
     expect(screen.queryByTestId('byo-line-expired')).not.toBeInTheDocument();
   });
 
+  // F840: the line says why it stopped, against its own code.
+  const withStop = async (reason) => {
+    jest.useFakeTimers();
+    try {
+      await issueWithCode({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString() });
+      const agentName = listenBox().textContent.match(/agent run (\S+)/)[1];
+      connection = {
+        issued: true, connected: false,
+        runStopped: [{ agentName, instanceId: 'default', reason, at: new Date(Date.now() + 1000).toISOString() }],
+      };
+      await act(async () => { jest.advanceTimersByTime(4000); });
+      await act(async () => {});
+    } finally { jest.useRealTimers(); }
+  };
+
+  test.each([
+    ['node-too-old', /Node/],
+    ['name-clash', /already runs an agent with this name/],
+    ['server-unreachable', /couldn.t get an answer from Commonly/],
+  ])('a line that stopped with %s says so where the page waits', async (reason, copy) => {
+    await withStop(reason);
+    expect(screen.getByTestId('byo-listen-harness-missing')).toHaveTextContent(copy);
+    expect(screen.queryByTestId('byo-line-expired')).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ['code-refused', /no longer works/],
+    ['first-call-failed', /first call to Commonly failed/],
+  ])('a line that stopped with %s offers a new line, and says it once', async (reason, copy) => {
+    await withStop(reason);
+    expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(copy);
+    expect(screen.getByTestId('byo-line-new')).toBeEnabled();
+    expect(screen.queryByTestId('byo-listen-harness-missing')).not.toBeInTheDocument();
+  });
+
   const expired = () => ({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() - 1000).toISOString() });
 
   test('asking for a new line after the agent connected shows it connected, and its key is not replaced', async () => {

@@ -39,6 +39,8 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
 - Authorized device-login and OAuth-login state rows for the human are removed.
   Owned `AgentCredential` records and their descendants are revoked; machine
   registrations are removed. Agent credentials owned by other humans remain.
+- What the person's connect lines reported (F840: `agent_run_codes` and
+  `agent_run_reports`) is deleted.
 - Active runtime installations made by the human are paused. Their records,
   independent agent `User` identities and pod memberships survive (ADR-001).
   So does each agent's memory, unless we can tell the agent only ever worked

@@ -4,14 +4,16 @@
  * The signup flow seeds three starter tasks (authController.
  * createDefaultWorkspacePod), identified by stable sourceRef keys. TASK-001
  * "Connect your first agent" describes an event the kernel can observe
- * directly: a BYO runtime token authenticating for the first time (#909's
- * verified-listening moment). Completing the card from that fact keeps the
+ * directly: a BYO agent listening for the first time (F840; until then it was
+ * the token's first use, which a tools-only MCP client also makes, and nothing
+ * can wake one of those). Completing the card from that fact keeps the
  * board honest — before this, the Guide would narrate "that's your first
  * starter task done" while the card sat in Pending forever.
  *
- * Caller contract: fire-and-forget from the token-auth first-use paths
- * (agentRuntimeAuth HTTP + agentWebSocketService WS), and from the native
- * hosted provision (routes/hosted.ts), where no token exists to be first-used
+ * Caller contract: fire-and-forget from the first-listen paths
+ * (installIntroOnListen for the poll, agentWebSocketService for WS), from the
+ * first use by a webhook agent, which is pushed to and never listens
+ * (agentRuntimeAuth), and from the native hosted provision (routes/hosted.ts), where no token exists to be first-used
  * and the agent is live once provisioned. Never throws; a board write must not
  * be able to fail an auth or provision request.
  *

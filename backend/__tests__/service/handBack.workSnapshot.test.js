@@ -67,8 +67,10 @@ const { deleteOwnAccount } = require('../../services/accountDeletionService');
 const { runPgMigrations } = require('../../config/run-pg-migrations');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
-// 0048 (F788): the account deletion below also clears agent review setters.
-const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql', '0048_agent_reviews.sql']
+// 0048 (F788) and 0050 (F840): the account deletion below also clears agent
+// review setters and what the person's connect lines reported.
+const MIGRATION = ['0029_hand_backs.sql', '0032_hand_back_overdue.sql', '0041_hand_back_work_snapshot.sql', '0048_agent_reviews.sql',
+  '0050_agent_run_reports.sql']
   .map((file) => fs.readFileSync(path.join(__dirname, '../../config/migrations', file), 'utf8')).join('\n');
 const SHA = 'b'.repeat(40);
 

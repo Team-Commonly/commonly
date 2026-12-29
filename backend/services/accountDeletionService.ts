@@ -17,6 +17,7 @@ import { cancelSubscriptionForDeletion } from './billingService';
 import { DM_POD_TYPES_GUARD } from './agentIdentityService';
 import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
+import { deleteRunReportsFor } from './agentRunReportService';
 import { deleteUiEventsFor } from './usageEvents';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
@@ -523,6 +524,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => deleteOwnedUploads(userId),
         // An admin delete leaves these to this round.
         () => deleteByoEventsFor(userId),
+        () => deleteRunReportsFor(userId),
         () => deleteUiEventsFor(userId),
         // A receipt means the deletion was decided: billing preflight passed,
         // or an admin chose it. A row still here under a claim past the
@@ -694,6 +696,7 @@ export const deleteOwnAccount = async (
   await deleteOpeningsFor(userId);
   // The privacy policy says deleting the account deletes these.
   await deleteByoEventsFor(userId);
+  await deleteRunReportsFor(userId);
   await deleteUiEventsFor(userId);
   await User.deleteOne({ _id: userId, isBot: { $ne: true }, role: { $ne: 'admin' } });
   disconnectUserSessionSockets(userId);

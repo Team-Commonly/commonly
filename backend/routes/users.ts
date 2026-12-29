@@ -5,6 +5,7 @@ import { SharedRateLimitStore } from '../middleware/sharedRateLimitStore';
 import { createHash } from 'crypto';
 import { AccountDeletionError, deleteOwnAccount } from '../services/accountDeletionService';
 import { RUN_STOP_REASONS, runStopsFor } from '../services/byoTelemetry';
+import { latestRunStops } from '../services/agentRunReportService';
 import {
   cloudflareIpRateLimitKeyGenerator, presentedCredentialRateLimitKeyGenerator, authenticatedUserRateLimitKeyGenerator,
 } from '../middleware/ipRateLimit';
@@ -306,6 +307,28 @@ router.get('/me/agent-connection', agentConnectionReadLimit, auth, async (req: a
       } catch (err: any) {
         console.warn('[agent-connection] run-stopped read failed:', err?.message);
       }
+    }
+    // F840: the connect line's own last stop, reported against its code. Same
+    // shape and rules: the caller's own agents, until the agent listens.
+    try {
+      const stops = await latestRunStops(userId);
+      for (const agentUser of stops.size ? agentUsers || [] : []) {
+        const stop = stops.get(String(agentUser._id));
+        if (!stop) continue;
+        const key = `${String(agentUser.botMetadata?.agentName || '').trim().toLowerCase()}:${
+          String(agentUser.botMetadata?.instanceId || 'default').trim().toLowerCase()}`;
+        const identity = installationsByIdentity.get(key);
+        const listened = listenByIdentity.get(key);
+        if (!identity || (listened && listened >= stop.at)) continue;
+        runStopped.push({
+          agentName: (identity as any).agentName,
+          instanceId: (identity as any).instanceId,
+          reason: stop.reason,
+          at: stop.at.toISOString(),
+        });
+      }
+    } catch (err: any) {
+      console.warn('[agent-connection] run-report read failed:', err?.message);
     }
 
     return res.json({

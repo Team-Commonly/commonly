@@ -186,7 +186,8 @@ const AGENT_KIND = 'agent' as const;
 // shows it. F457 and F515 sent the first three; F571 the sandbox stops and a
 // refused key. Codes only: an unknown one shows nothing.
 type RunStopReason = 'harness-missing' | 'harness-signed-out' | 'node-too-old'
-  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused' | 'harness-too-old';
+  | 'sandbox-unavailable' | 'unsandboxed-refused' | 'token-refused' | 'harness-too-old'
+  | 'name-clash' | 'server-unreachable' | 'code-refused' | 'first-call-failed';
 const LISTEN_BLOCKED_SHOWN: ReadonlySet<string> = new Set([
   'harness-signed-out', 'node-too-old', 'sandbox-unavailable', 'unsandboxed-refused', 'harness-too-old',
 ]);
@@ -200,13 +201,26 @@ const HARNESS_UPDATE_COMMAND: Readonly<Record<string, string>> = {
 const runStopShown = (row: { reason?: unknown; harness?: unknown }) => (
   row.reason !== 'harness-too-old' || (typeof row.harness === 'string' && Boolean(HARNESS_UPDATE_COMMAND[row.harness]))
 );
-const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set(['token-refused']);
+// F840: the pasted line itself reports the last five, against its connect code.
+const RUN_STOPPED_SHOWN: ReadonlySet<string> = new Set([
+  'token-refused', 'node-too-old', 'name-clash', 'server-unreachable', 'code-refused', 'first-call-failed',
+]);
+// The stops a new line fixes: their note carries the button that makes one.
+const NEW_LINE_COPY: Partial<Record<RunStopReason, string>> = {
+  'code-refused': 'agentByo.listen.lineRefused',
+  'first-call-failed': 'agentByo.listen.firstCallFailed',
+};
 // The stops whose copy names only the agent (each has a OneLine twin).
 const RUN_STOP_COPY: Partial<Record<RunStopReason, string>> = {
   'node-too-old': 'agentByo.listen.nodeTooOld',
   'sandbox-unavailable': 'agentByo.listen.sandboxUnavailable',
   'unsandboxed-refused': 'agentByo.listen.unsandboxedRefused',
   'token-refused': 'agentByo.listen.tokenRefused',
+};
+// F840: only the one-line form reports these, so their copy has no twin.
+const LINE_STOP_COPY: Partial<Record<RunStopReason, string>> = {
+  'name-clash': 'agentByo.listen.nameClash',
+  'server-unreachable': 'agentByo.listen.serverUnreachable',
 };
 const HOSTED_STATUS_POLL_MS = 4000;
 const HOSTED_STATUS_MAX_TICKS = 15;
@@ -2359,6 +2373,11 @@ const V2AgentBYO: React.FC = () => {
   // The page speaks of "the line" only when it shows one (the server issued a
   // code in the shape the line takes); otherwise of the four lines, as before.
   const oneLine = Boolean(listenSnippet) && !listenSnippet.includes('\n');
+  // F840: this line's stop is one a new line fixes, so it shows beside that button.
+  const newLineCopy = oneLine && harnessMissingReport && harnessMissingReport.key === issued
+    ? NEW_LINE_COPY[harnessMissingReport.reason] : undefined;
+  const stoppedReport = harnessMissingReport?.key === issued && !NEW_LINE_COPY[harnessMissingReport.reason]
+    ? harnessMissingReport : null;
   const lineCopy = (key: string) => (oneLine ? `${key}OneLine` : key);
   // Pasted into PowerShell, each line ends with a newline and runs, so without a
   // final one the last line, the one that starts the agent, sits at the prompt
@@ -3551,13 +3570,14 @@ const V2AgentBYO: React.FC = () => {
               </div>
             )}
             {/* The connect code ran out before the page saw the agent connect.
+                Or its run stopped in a way a new line fixes (F840).
                 A new line replaces the key, so getNewLine checks first whether
                 the agent connected or a key is in use. */}
-            {listenerAvailable && oneLine && connectCodeExpired && listenState !== 'listening' && (
+            {listenerAvailable && oneLine && (connectCodeExpired || newLineCopy) && listenState !== 'listening' && (
               <p className="v2-byo__listen-note v2-byo__listen-note--stopped" role="status" data-testid="byo-line-expired">
                 {lineCheck === 'inUse'
                   ? t('agentByo.listen.lineKeyInUse', { name: issued.agentName })
-                  : t('agentByo.listen.lineExpired', { name: issued.agentName })}{' '}
+                  : t(newLineCopy || 'agentByo.listen.lineExpired', { name: issued.agentName })}{' '}
                 <button
                   type="button"
                   className="v2-byo__link"
@@ -3696,28 +3716,30 @@ const V2AgentBYO: React.FC = () => {
                 {t('agentByo.listen.verified', { name: issued.agentName })}
               </p>
             ) : (
-              <p className={`v2-byo__listen-note${harnessMissingReport?.key === issued ? ' v2-byo__listen-note--stopped' : ''}`}
+              <p className={`v2-byo__listen-note${stoppedReport ? ' v2-byo__listen-note--stopped' : ''}`}
                 data-testid="byo-listen-waiting">
-                {harnessMissingReport?.key === issued
+                {stoppedReport
                   ? (
                     <span data-testid="byo-listen-harness-missing">
-                      {RUN_STOP_COPY[harnessMissingReport.reason]
-                        ? t(lineCopy(RUN_STOP_COPY[harnessMissingReport.reason] as string), { name: issued.agentName })
-                        : harnessMissingReport.reason === 'harness-too-old' && harnessMissingReport.harness
+                      {LINE_STOP_COPY[stoppedReport.reason]
+                        ? t(LINE_STOP_COPY[stoppedReport.reason] as string, { name: issued.agentName })
+                        : RUN_STOP_COPY[stoppedReport.reason]
+                        ? t(lineCopy(RUN_STOP_COPY[stoppedReport.reason] as string), { name: issued.agentName })
+                        : stoppedReport.reason === 'harness-too-old' && stoppedReport.harness
                           ? t(lineCopy('agentByo.listen.harnessTooOld'), {
                             name: issued.agentName,
-                            tool: harnessLabel(harnessCatalog, harnessMissingReport.harness),
-                            command: HARNESS_UPDATE_COMMAND[harnessMissingReport.harness],
+                            tool: harnessLabel(harnessCatalog, stoppedReport.harness),
+                            command: HARNESS_UPDATE_COMMAND[stoppedReport.harness],
                           })
-                        : harnessMissingReport.reason === 'harness-signed-out' && harnessMissingReport.harness
+                        : stoppedReport.reason === 'harness-signed-out' && stoppedReport.harness
                           ? t(lineCopy('agentByo.listen.harnessSignedOut'), {
                             name: issued.agentName,
-                            tool: harnessLabel(harnessCatalog, harnessMissingReport.harness),
-                            command: harnessMissingReport.harness === 'codex' ? 'codex login' : harnessMissingReport.harness,
+                            tool: harnessLabel(harnessCatalog, stoppedReport.harness),
+                            command: stoppedReport.harness === 'codex' ? 'codex login' : stoppedReport.harness,
                           })
-                          : harnessMissingReport.harness
+                          : stoppedReport.harness
                             ? t(lineCopy('agentByo.listen.harnessMissing'), {
-                              name: issued.agentName, tool: harnessLabel(harnessCatalog, harnessMissingReport.harness),
+                              name: issued.agentName, tool: harnessLabel(harnessCatalog, stoppedReport.harness),
                             })
                             : t(lineCopy('agentByo.listen.harnessMissingNone'), { name: issued.agentName })}
                     </span>
