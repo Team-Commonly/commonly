@@ -71,6 +71,7 @@ const INTENTIONAL_DIFFERENCES = {
     COMMONLY_PLATFORM_AGENTS: "not set by the chart; this site's own support agent",
     SENTRY_RELEASE: "the VM's image tag",
     PERSON_RECORDS_END_FROM: 'not set by the chart; when this deployment started ending records about a person',
+    AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM: 'not set by the chart; when this deployment started removing the text',
     COMMONLY_BOT_CONFIG_PATH: "not set by the chart (Kubernetes writes a ConfigMap); the image's default path, stated",
     REDIS_HOST: 'the redis service on the compose network',
     REDIS_PASSWORD: "the VM's redis password, from .env",

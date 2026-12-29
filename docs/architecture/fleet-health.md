@@ -26,7 +26,7 @@ Every number on the page comes from rows the kernel already writes. The page add
 ## Fields the page never reads
 
 Several of these rows hold text, so the read is an allowlist, not a projection that drops a few keys:
-- `AgentEvent.payload` carries message content until the event is deleted.
+- `AgentEvent.payload` carries message content until the event is deleted or, once expired, until its text is removed.
 - `delivery.reason` and `AgentRun.errorMessage` are free text.
 - `delivery.details` and tool-call `args`/`result` are mixed objects.
 

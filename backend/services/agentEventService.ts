@@ -28,6 +28,7 @@ import {
 import type { WakeKind } from './agentWakeLimit';
 import { seatKey } from './agentWakeLimitStore';
 import type { Seat } from './agentWakeLimitStore';
+import { clearsExpiredTextFrom, keepsExpiredTextPods } from './expiredEventText';
 import {
   JOINABLE_ROW_AGE_MS,
   LIVE_MENTION_LIMIT,
@@ -166,6 +167,12 @@ const UNANSWERED_LINE_RETRY_MS = 24 * 60 * 60 * 1000;
 // How long a server has its try at such a line to itself. Longer than any try takes.
 const UNANSWERED_LINE_TRY_MS = 10 * 60 * 1000;
 const LINE_MARKS = { unansweredLineFailedAt: 1, unansweredLineTryAt: 1 };
+// How long an expired row keeps its text. Longer than the retry above. The
+// decline hand-off (messageClaimHandoffService) can also start from an expired
+// row; once the text is gone it no longer finds that row.
+const EXPIRED_TEXT_KEPT_MS = 2 * UNANSWERED_LINE_RETRY_MS;
+// The fields of a row that can hold what somebody wrote, a task's title included.
+const EXPIRED_TEXT_FIELDS = ['payload', 'boardText', 'offer', 'error', 'delivery.reason', 'delivery.details'];
 const PERSON_WAITING_FILTER = {
   type: { $in: PERSON_WAITING_EVENT_TYPES },
   'payload.triggerAuthor': { $ne: 'kernel' },
@@ -355,6 +362,10 @@ interface GarbageCollectResult {
   deletedPending: number;
   // F381: pending events past the retention window, marked 'expired' in place.
   expiredPending: number;
+  // Expired rows whose text is past its keep: cleared this pass, or only
+  // counted because they predate AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM.
+  expiredTextCleared?: number;
+  expiredTextWaiting?: number;
   deletedDelivered: number;
   deletedFailed: number;
   totalDeleted: number;
@@ -1387,6 +1398,12 @@ class AgentEventService {
     ]) as Array<{ deletedCount?: number; modifiedCount?: number }>;
 
     const expiredPending = (pendingResult?.modifiedCount || 0) + expiredWithLine;
+    let expiredText: { cleared: number; waiting: number } = { cleared: 0, waiting: 0 };
+    try {
+      expiredText = await this.clearExpiredText();
+    } catch (err) {
+      console.warn('[agent-event] clearing expired text failed:', (err as Error).message);
+    }
     const deletedPending = 0;
     const deletedDelivered = (ackedResult?.deletedCount || 0) + (deliveredResult?.deletedCount || 0);
     const deletedFailed = failedResult?.deletedCount || 0;
@@ -1394,6 +1411,8 @@ class AgentEventService {
     return {
       deletedPending,
       expiredPending,
+      expiredTextCleared: expiredText.cleared,
+      expiredTextWaiting: expiredText.waiting,
       deletedDelivered,
       deletedFailed,
       totalDeleted: deletedDelivered + deletedFailed + foldedDigest,
@@ -1409,6 +1428,43 @@ class AgentEventService {
       rescuedPendingInProcess,
       closedPendingInProcess,
     };
+  }
+
+  /**
+   * Removes the text of rows that expired unclaimed. The row stays, so it is
+   * still counted; only the fields in EXPIRED_TEXT_FIELDS go. Age runs from
+   * `expiredAt`: a row can be days old when it expires. A row created before
+   * AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM is only counted, and one in a pod
+   * AGENT_EVENT_KEEP_EXPIRED_TEXT_PODS names is left out of both. An event its
+   * agent could still get is not `expired`, so it is never read here.
+   */
+  static async clearExpiredText(now: number = Date.now()): Promise<{ cleared: number; waiting: number }> {
+    const keptPods = keepsExpiredTextPods();
+    const expiredBefore = new Date(now - EXPIRED_TEXT_KEPT_MS);
+    const due = {
+      status: 'expired',
+      expiredAt: { $lt: expiredBefore },
+      ...(keptPods?.length ? { podId: { $nin: keptPods } } : {}),
+      // Its "didn't answer" line can still be tried, and is written from the payload.
+      $nor: [{ unansweredLineFailedAt: { $gte: new Date(now - UNANSWERED_LINE_RETRY_MS) } }],
+      $or: EXPIRED_TEXT_FIELDS.map((field) => ({ [field]: { $exists: true } })),
+    };
+    const from = clearsExpiredTextFrom();
+    if (!from || !keptPods) return { cleared: 0, waiting: await AgentEvent.countDocuments(due) };
+    // Not `$lt: from`: a row with no createdAt is counted too.
+    const waiting = await AgentEvent.countDocuments({ ...due, createdAt: { $not: { $gte: from } } });
+    const clearable = { ...due, createdAt: { $gte: from } };
+    if (!(await AgentEvent.exists(clearable))) return { cleared: 0, waiting };
+    // A wake that is still sent again reads in the payload who had it. Its tries are
+    // counted, not timed, so a server that was off can make them days later. When this
+    // can't be read it throws, and nothing is cleared.
+    const lookedUp = await this.stillLookedUp(expiredBefore);
+    const result = await AgentEvent.updateMany(
+      { ...clearable, ...(lookedUp.length ? { _id: { $nin: lookedUp } } : {}) },
+      { $unset: Object.fromEntries(EXPIRED_TEXT_FIELDS.map((field) => [field, 1])) },
+      { timestamps: false },
+    ) as { modifiedCount?: number };
+    return { cleared: result?.modifiedCount || 0, waiting };
   }
 
   /**

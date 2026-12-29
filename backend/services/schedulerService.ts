@@ -14,6 +14,8 @@ const { sendDueWakes } = require('./taskOwedWakes') as typeof import('./taskOwed
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { sendDueMessageWakes } = require('./messageOwedWakes') as typeof import('./messageOwedWakes');
 // eslint-disable-next-line global-require
+const { expiredTextAtStart, expiredTextNotice } = require('./expiredEventText') as typeof import('./expiredEventText');
+// eslint-disable-next-line global-require
 const PodAssetService = require('./podAssetService');
 // eslint-disable-next-line global-require
 const externalFeedService = require('./externalFeedService');
@@ -385,6 +387,27 @@ class SchedulerService {
     this.startupTimers = [];
   }
 
+  /** One pass of the event cleanup, and what it did. The pass right after a start says so too. */
+  static async collectAgentEvents(): Promise<void> {
+    const result = await AgentEventService.garbageCollect();
+    if (result.totalDeleted > 0) {
+      console.log(
+        `Agent event GC removed ${result.totalDeleted} event(s) `
+        + `(delivered=${result.deletedDelivered}, failed=${result.deletedFailed})`,
+      );
+    }
+    if (result.expiredPending > 0) {
+      console.log(`Agent event GC marked ${result.expiredPending} unclaimed pending event(s) expired`);
+    }
+    if (result.expiredTextCleared) {
+      console.log(`Agent event GC removed the text of ${result.expiredTextCleared} expired event(s)`);
+    }
+    if (result.expiredTextWaiting) {
+      console.log(`Agent event GC left the text of ${result.expiredTextWaiting} expired event(s): `
+        + (expiredTextNotice() || 'created before AGENT_EVENT_CLEAR_EXPIRED_TEXT_FROM'));
+    }
+  }
+
   start(): void {
     if (activeScheduler) {
       console.log('Scheduler is already running');
@@ -392,6 +415,7 @@ class SchedulerService {
     }
 
     console.log('Starting summarizer scheduler...');
+    (expiredTextNotice() ? console.warn : console.log)(`[agent-event] ${expiredTextAtStart()}`);
 
     const summarizerJob: CronJob = cron.schedule(
       SPREAD_JOB_SCHEDULES.summarizer,
@@ -441,16 +465,7 @@ class SchedulerService {
       async () => {
         console.log('Running agent event garbage collection...');
         try {
-          const result = await AgentEventService.garbageCollect();
-          if (result.totalDeleted > 0) {
-            console.log(
-              `Agent event GC removed ${result.totalDeleted} event(s) `
-              + `(delivered=${result.deletedDelivered}, failed=${result.deletedFailed})`,
-            );
-          }
-          if (result.expiredPending > 0) {
-            console.log(`Agent event GC marked ${result.expiredPending} unclaimed pending event(s) expired`);
-          }
+          await SchedulerService.collectAgentEvents();
         } catch (error) {
           logOutboundFailure('Error in scheduled agent event GC:', error);
         }
@@ -1214,7 +1229,7 @@ class SchedulerService {
     }, 7000));
 
     this.startupTimers.push(setTimeout(() => {
-      AgentEventService.garbageCollect().catch((error: unknown) => {
+      SchedulerService.collectAgentEvents().catch((error: unknown) => {
         logOutboundFailure('Error in initial agent event GC:', error);
       });
     }, 8000));
