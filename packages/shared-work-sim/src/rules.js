@@ -40,6 +40,17 @@ const RULES = ['C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'H1', 'H2', 'H3', 'H4',
 const STATE_AFTER = { complete: 'done', block: 'blocked', release: 'open' };
 const overlapping = (a, b) => a.start < b.end && b.start < a.end;
 
+/** What the boards just before and just after a call to a task say, and what else touched it between them. */
+function around(call, boards, calls) {
+  const from = boards.findLast((board) => board.end < call.start);
+  const to = boards.find((board) => board.start > call.end);
+  const row = (board) => board?.answer.tasks.find((one) => one.task === call.args.task);
+  const others = !from || !to ? [] : calls.filter((one) => one !== call && one.end > from.end && one.start < to.start
+    && (['tick', 'renew', 'restartServer'].includes(one.op) || (one.args.task === call.args.task
+      && (one.answer.ok || one.answer.unknown || one.answer.reason === 'error'))));
+  return { before: row(from), after: row(to), others };
+}
+
 /**
  * What a "yes" to a write is worth, where the boards before and after it can tell
  * because nothing else happened to the task between them. 'empty' when the board
@@ -49,13 +60,8 @@ const overlapping = (a, b) => a.start < b.end && b.start < a.end;
 function worth(call, boards, calls) {
   const wanted = { complete: 'done', release: 'open', block: 'blocked', setNotes: null }[call.op];
   if (wanted === undefined) return 'yes';
-  const from = boards.findLast((board) => board.end < call.start);
-  const to = boards.find((board) => board.start > call.end);
-  const row = (board) => board?.answer.tasks.find((one) => one.task === call.args.task);
-  const [before, after] = [row(from), row(to)];
-  if (!before || !after || calls.some((one) => one !== call && one.end > from.end && one.start < to.start
-    && (['tick', 'renew', 'restartServer'].includes(one.op) || (one.args.task === call.args.task
-      && (one.answer.ok || one.answer.unknown || one.answer.reason === 'error'))))) return 'yes';
+  const { before, after, others } = around(call, boards, calls);
+  if (!before || !after || others.length) return 'yes';
   // A claim that has run out leaves the task as free as a release does.
   const isSo = (one, time) => (call.op === 'setNotes' ? one.notesBy === call.who
     : one.state === wanted || (call.op === 'release' && one.state === 'claimed' && one.until <= time));
@@ -151,8 +157,22 @@ function check(history, limits) {
     }
     if (call.op === 'claim') task.claims.push(call);
   }
-  const finishing = (task) => task.ends.find((call) => call.op === 'complete');
-  const mayFinish = (task) => task.mayEnd.find((call) => call.op === 'complete');
+  // Of finishes at the same moment, the first to be answered needn't be the first that
+  // landed. The notes on the next board are those of the one that did.
+  for (const task of tasks.values()) {
+    const [first, ...more] = task.ends.filter((call) => call.op === 'complete');
+    const together = more.filter((call) => overlapping(call, first));
+    if (!together.length) {
+      task.finish = first;
+      continue;
+    }
+    const next = boards.find((board) => board.start > Math.max(first.end, ...together.map((call) => call.end)));
+    const notesBy = next?.answer.tasks.find((one) => one.task === task.id)?.notesBy;
+    task.finish = [first, ...together].find((call) => call.who === notesBy) || first;
+    task.unclear = task.finish.who !== notesBy;
+  }
+  const finishing = (task) => task.finish;
+  const mayFinish = (task) => task.mayEnd.filter((call) => call.op === 'complete').sort((a, b) => a.start - b.start)[0];
 
   // ---- What the inbox handed over, delivery by delivery (H rules).
   const events = new Map();
@@ -279,6 +299,18 @@ function check(history, limits) {
   for (const call of calls) steps.set(call.step, [...(steps.get(call.step) || []), call]);
 
   /**
+   * Whether the boards show that this release, block or new notes took effect, and that
+   * nothing else can have done it: no other write, and for a release no claim that ran out.
+   */
+  const landed = (call) => {
+    const { before, after, others } = around(call, boards, calls);
+    if (!before || !after || others.some((one) => one.op !== 'renew' && (one.op !== 'tick' || call.op === 'release'))) return false;
+    if (call.op === 'setNotes') return after.notesBy === call.who && before.notesBy !== call.who;
+    if (call.op === 'block') return after.state === 'blocked' && before.state !== 'blocked';
+    return after.state === 'open' && before.state !== 'open' && !(before.state === 'claimed' && before.until <= call.time);
+  };
+
+  /**
    * Work that was finished stays finished (C4). Only the first thing that goes
    * wrong with a finished task is reported: what follows is that task's second life.
    */
@@ -330,9 +362,9 @@ function check(history, limits) {
     }
     if (row.state !== 'claimed' || row.until <= call.time || held?.reported) return;
     const gone = held && task.ends.find((one) => one.who === held.agent && one.start > held.call.end && one.end < call.start);
-    // It may have been given the task by a claim that got no answer.
-    if (held?.agent !== row.holder && task.claims.some((one) => maybe(one) && one.who === row.holder && one.start < call.end
-      && (!held || one.end > held.call.start))) return;
+    // It may have been given the task by a claim that got no answer, also after it let go.
+    if ((held?.agent !== row.holder || gone) && task.claims.some((one) => maybe(one) && one.who === row.holder && one.start < call.end
+      && (!held || one.end > (gone || held.call).start))) return;
     if (!held || held.agent !== row.holder) {
       fail('C2', call, `the board says ${row.holder} holds ${row.task}, but the last to be given it was ${held?.agent || 'nobody'}`);
     } else if (gone) {
@@ -354,7 +386,11 @@ function check(history, limits) {
       const done = task && finishing(task);
       const ok = did.get(call);
 
-      const mayStart = (override) => {
+      const mayStart = (said) => {
+        // Another claim of its own may have said that it means to go ahead: one at the
+        // same moment, or one that got no answer.
+        const override = said || task.claims.some((one) => one.who === call.who && one.args.override && one !== call
+          && (overlapping(one, call) || (maybe(one) && one.start < call.end)));
         const before = task.after && mayFinish(tasks.get(task.after));
         const waiting = Boolean(task.after) && !(before && before.start < call.end);
         if (waiting && !override) {
@@ -369,9 +405,7 @@ function check(history, limits) {
           fail('C3', done, `${done.who} could finish ${task.id} while ${call.who} was claiming it`);
         }
         if (done && done.end < call.start) undone(task, call, `${call.who} could claim it at step ${call.step}`);
-        // Its other claim at the same moment may have said that it means to.
-        const override = call.args.override || (mine && held.override)
-          || task.claims.some((one) => one.who === call.who && one.args.override && overlapping(one, call));
+        const override = call.args.override || (mine && held.override);
         const waiting = mayStart(override);
         // With no answer, the board says how long it was given, if it was.
         const { until = boards.find((board) => board.start > call.end)?.answer.tasks.find((one) => one.task === task.id)?.until } = call.answer;
@@ -421,10 +455,9 @@ function check(history, limits) {
         // A finish can't have: a finished task isn't claimed.
         const clear = call.op === 'complete' || held.call.end < call.start;
         if (live && !mine && clear) fail('C3', call, `${call.who} could ${verb} ${task.id} while ${held.agent} held it from step ${held.call.step}`);
-        else if ((!done || done === call) && after && after.call.end < call.start && !limits.mayFinishAfterTakeover
-          && !task.claims.some((one) => one.who === call.who && (overlapping(one, call) || (maybe(one) && one.end > after.call.start && one.start < call.end)))
-          // Putting back what is already back changes nothing.
-          && !(call.op === 'release' && task.ends.some((one) => one.op === 'release' && one !== call && one.start > after.call.start && one.end < call.start))) {
+        else if ((call.op === 'complete' ? !done || done === call : !(done && done.start < call.end) && landed(call))
+          && after && after.call.end < call.start && !limits.mayFinishAfterTakeover
+          && !task.claims.some((one) => one.who === call.who && (overlapping(one, call) || (maybe(one) && one.end > after.call.start && one.start < call.end)))) {
           fail('C3', call, `${call.who} could ${verb} ${task.id} after losing it to ${after.agent}, whose own hold was over`, call.op === 'complete' ? 'finish-after-takeover' : undefined);
         }
       }
@@ -436,7 +469,7 @@ function check(history, limits) {
         return notesBy(boards.find((board) => board.start > call.end)) === call.who
           && notesBy(boards.findLast((board) => board.end < call.start)) !== call.who;
       };
-      if (call.op === 'complete' && ok && done !== call && done.who !== call.who && !task.undone && (call.who !== task.maker || replaces())) {
+      if (call.op === 'complete' && ok && done !== call && done.who !== call.who && !task.undone && !(task.unclear && overlapping(done, call)) && (call.who !== task.maker || replaces())) {
         fail('C4', call, `${task.id} was finished twice, first at step ${done.step}`);
       }
       if (call.op === 'renew' && (call.answer.ok || call.answer.unknown)) {
@@ -585,32 +618,45 @@ function check(history, limits) {
     const replaced = (event, call) => !(mostRecent(looks.filter((one) => one.who === event.to && one.end < event.deliveries[0].call.start))?.start > call.end)
       && ![...events.values()].some((one) => one.to === event.to && one.heardOf.some((news) => news.task === call.args.task
         && news.state === STATE_AFTER[call.op] && news.call.start > call.end && news.call.end < event.deliveries[0].call.start));
+    /**
+     * Creates that were cut off, and may have made a new task that this event names:
+     * nobody was told of that task, or only when the same create was sent again.
+     */
+    const lostCreates = (event, found) => {
+      const news = event.newTasks.filter((id) => named.get(`${event.to} ${id}`) === event).map((id) => tasks.get(id)?.made);
+      return of('createTask').filter((call) => call.answer.unknown && call.args.to === event.to && call.start < found.end
+        && news.some((made) => !made || made.start >= found.end || (made.request && made.request === call.request)));
+    };
     const wakes = [...events.values()].flatMap((event) => {
       const found = event.deliveries[0].call;
       const posted = posts.filter((call) => event.handoffs.includes(call.answer.message));
+      const lost = lostCreates(event, found);
+      // One of those can have landed at any time while it was under way.
+      const since = (call) => (lost.includes(call) ? call.start : call.end);
       const causes = [
         ...posted,
         ...event.newTasks.filter((id) => named.get(`${event.to} ${id}`) === event).map((id) => tasks.get(id)).filter((task) => task?.to === event.to).map((task) => task.made),
         ...event.settled.flatMap(({ task, state }) => tasks.get(task)?.mayEnd.filter((call) => STATE_AFTER[call.op] === state || replaced(event, call)) || []),
         ...event.strangers.flatMap(({ from }) => of('post').filter((call) => call.answer.unknown && call.who === from && call.args.to === event.to)),
         ...event.finished.flatMap(({ after }) => tasks.get(after)?.mayEnd.filter((call) => call.op === 'complete') || []),
-      ].filter((call) => call.start < found.end && call.who !== event.to).sort((a, b) => a.end - b.end);
+        ...lost,
+      ].filter((call) => call.start < found.end && call.who !== event.to).sort((a, b) => since(a) - since(b));
       const sure = causes.find((call) => call.op === 'post' && call.who !== 'person' && call.answer.reached?.includes(event.to));
-      const may = sure ? causes.filter((call) => call.end <= sure.end) : causes;
-      if (!may.length) return [];
+      const may = sure ? causes.filter((call) => since(call) <= sure.end) : causes;
+      if (may.every((call) => lost.includes(call))) return [];
       // What rides along on a turn of a person, a timer or a freed task is no wake by an agent.
       if ([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)].includes('person') || ((event.finished.length || event.reminds) && may[0] !== sure)) return [];
       const end = sure || found;
       const mine = looks.filter((call) => call.who === event.to && call.end < end.start);
-      // A timer may have started the event before any of this joined it: its own
+      // A timer may have started one event before any of this joined it: its own
       // wake, or a reminder that the server's periodic work sent. The agent's next
       // look hands that event over, so what it finds later was started otherwise.
       const timer = (call) => (call.op === 'tick' || (call.op === 'schedule' && call.args.to === event.to))
         && call.start < end.end && !of('poll').some((one) => one.who === event.to && one.answer.ok && one.start > call.end && one.end < end.start);
-      if (calls.some(timer)) return [];
+      const timed = calls.some(timer);
       const first = sure === may[0] ? sure : mostRecent(mine.filter((call) => call.start > may[0].end)) || may[0];
       return [{
-        first, last: end, from: [...new Set([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)])], to: event.to, said: sure === may[0], by: may[0],
+        first, last: end, from: [...new Set([...may.map((call) => call.who), ...event.strangers.map((one) => one.from)])], to: event.to, said: sure === may[0], by: may[0], look: timed && found,
       }];
     });
     /** The first wakes that surely fall into one stretch of `ms` in which no person wrote. */
@@ -619,7 +665,9 @@ function check(history, limits) {
         const near = list.filter((one) => one.first.start >= first.start && one.last.time < first.time + ms
           // A person who writes may clear the count.
           && !byPerson.some((call) => call.end > first.start && call.start < one.last.end))
-          .sort((a, b) => a.last.end - b.last.end);
+          .sort((a, b) => a.last.end - b.last.end)
+          // The timer started at most one of the events in a look, and it can be any of them.
+          .filter((one, n, list) => !one.look || list.findIndex((other) => other.look === one.look) !== n);
         const counted = !limits.burstMayRace ? near
           : near.filter((one, n) => !near.slice(0, n).some((other) => overlapping(other.last, one.last)));
         if (counted.length > most) return counted;

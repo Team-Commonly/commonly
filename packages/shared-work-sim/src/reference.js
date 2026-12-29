@@ -103,6 +103,9 @@ function createReference({
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
   const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
+  /** A careless server only looks whether somebody else holds the task now. */
+  const lostBefore = (who, task) => broken === 'lateWrites' && !live(task) && task.state !== 'done'
+    && task.last !== who && task.past?.includes(who);
   const finishedTask = (id) => !id || tasks.get(id).state === 'done';
 
   const ops = {
@@ -131,7 +134,7 @@ function createReference({
       // A turn is every event the agent has in hand, and those it has checkpointed.
       const turn = events.filter((event) => event.to === who && (event.state === 'delivered' || event.checkpoint)).map((event) => event.id);
       Object.assign(task, {
-        state: 'claimed', holder: who, last: who, claimedAt: now, until: now + LIMITS.leaseMs, turn, override: override || (again && task.override),
+        state: 'claimed', holder: who, last: who, past: [...(task.past || []), who], claimedAt: now, until: now + LIMITS.leaseMs, turn, override: override || (again && task.override),
       });
       return { ok: true, until: task.until, claimedAt: now };
     },
@@ -145,7 +148,7 @@ function createReference({
       const task = tasks.get(id);
       const raced = broken === 'releaseRace' && await lastHeldBy(who, task);
       const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed');
-      if ((!live(task) || task.holder !== who) && !free && !raced) {
+      if ((!live(task) || task.holder !== who) && !free && !raced && !lostBefore(who, task)) {
         const isOpen = task.state === 'open' || (task.state === 'claimed' && !live(task));
         return (already && isOpen) || broken === 'saysYes' ? { ok: true, held: [] } : no('not held', { heldBy: task.holder });
       }
@@ -155,13 +158,13 @@ function createReference({
     block: (who, { task: id }) => {
       const task = tasks.get(id);
       if (already && task.state === 'blocked') return { ok: true, held: [] };
-      if ((!live(task) || task.holder !== who) && !(broken === 'blocksDone' && task.state === 'done')) return no('not held', { heldBy: task.holder });
+      if ((!live(task) || task.holder !== who) && !(broken === 'blocksDone' && task.state === 'done') && !lostBefore(who, task)) return no('not held', { heldBy: task.holder });
       Object.assign(task, { state: 'blocked', holder: null, until: 0 });
       return { ok: true, held: tellMaker(who, task, 'blocked') };
     },
     setNotes: (who, { task: id }) => {
       const task = tasks.get(id);
-      const may = task.state === 'done' ? task.last === who || broken === 'rewritesDone' : live(task) && task.holder === who;
+      const may = task.state === 'done' ? task.last === who || broken === 'rewritesDone' : (live(task) && task.holder === who) || lostBefore(who, task);
       if (!may) return no('not held', { heldBy: task.holder });
       task.notesBy = who;
       return { ok: true };

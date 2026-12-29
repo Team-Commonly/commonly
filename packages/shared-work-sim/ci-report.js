@@ -8,7 +8,8 @@
  * without, or when something that should have run has no result. A plant whose code
  * isn't in the checkout is counted apart: it was neither caught nor missed. But if
  * the bug it stands for is no longer seen either, its code has probably come under
- * another name, and that fails too.
+ * another name, and that fails too. So does a shape that is still counted apart when
+ * no run shows it: the code that rules it out has probably come.
  */
 const fs = require('fs');
 const path = require('path');
@@ -42,6 +43,11 @@ function report(results) {
     one.rule === until[0] && !one.apart && new RegExp(until[1]).test(one.text)))));
   for (const { name, until } of arrived) {
     problems.push(`${name} is not planted, yet ${until[0]} no longer reports what is there without its code: the code has probably come under another name, so say which in its \`needs\``);
+  }
+  for (const kind of enough ? expected?.apart || [] : []) {
+    if (!runs.some((run) => run.broken.some((one) => one.apart && one.kind === kind))) {
+      problems.push(`${kind} is counted apart, yet none of ${runs.length} runs shows it: what rules it out has probably come, so take it off the list`);
+    }
   }
   page.push(problems.length ? `**The test itself is at fault:** ${problems.join('; ')}.` : 'Every bug that was planted was noticed.', '');
   if (absent.length) page.push(`${absent.length} not planted: the code isn't here yet (${absent.map((one) => one.name).join(', ')}). That shows nothing about them.`, '');

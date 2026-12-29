@@ -53,7 +53,9 @@ describe('shared work under faults', () => {
   const said = [];
 
   beforeAll(async () => {
-    noteResult({ type: 'runs', count: process.env.SHARED_WORK_PLAN ? 0 : seeds.length + 2 + (agentTasks ? 2 : 0) });
+    noteResult({
+      type: 'runs', count: process.env.SHARED_WORK_PLAN ? 0 : seeds.length + 2 + (agentTasks ? 2 : 0), apart: Object.keys(COUNTED_APART),
+    });
     await setupMongoDb();
     fakeTheClock();
     speak = hush((line) => said.push(line));
@@ -92,7 +94,9 @@ describe('shared work under faults', () => {
       restarts: Boolean(plan.restarts),
       calls: history.length,
       ok: worked > 20,
-      broken: broken.map((one) => ({ rule: one.rule, step: one.step, text: shown(one), apart: one.kind in COUNTED_APART })),
+      broken: broken.map((one) => ({
+        rule: one.rule, step: one.step, text: shown(one), kind: one.kind, apart: one.kind in COUNTED_APART,
+      })),
     });
     if (out) {
       const name = `seed-${plan.seed}-${plan.taskLoop || plan.talk ? `loop-${plan.taskLoop || plan.talk}-` : ''}${plan.steps.length}${plan.restarts ? '-restarts' : ''}`;

@@ -53,6 +53,17 @@ test('a promise with no plant of its own is a problem, unless it is named as one
   assert.deepEqual(problems({ unproven: [], every: false }), []);
 });
 
+test('a shape that is counted apart is a problem once no run shows it', () => {
+  const problems = (count, broken) => report([plants, one, fix, { ...runs, count, apart: ['late'] },
+    ...Array.from({ length: count }, () => ({ ...run, broken }))]).problems;
+  const late = { rule: 'C3', step: 1, text: 'late' };
+  assert.deepEqual(problems(20, [{ ...late, kind: 'late', apart: true }]), []);
+  assert.match(problems(20, [late])[0], /^late is counted apart, yet none of 20 runs shows it/);
+  assert.match(problems(20, [{ ...late, kind: 'other', apart: true }])[0], /^late is counted apart/);
+  // Too few to tell.
+  assert.deepEqual(problems(19, []), []);
+});
+
 test('a plant that waits for its code is a problem once its bug is no longer seen', () => {
   const absent = {
     type: 'absent', name: 'one', says: 'later', rules: ['C1'], until: ['D3', 'told$'],

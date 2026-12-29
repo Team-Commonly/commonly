@@ -47,6 +47,14 @@ for (const [n, options] of CORRECT.entries()) {
   });
 }
 
+test('a correct server breaks no rule where calls overlap in rare ways', async () => {
+  // Two copies of a claim both cut off, and a finish answered after a later one.
+  for (const [seed, options] of [[650, {}], [713, { finishAgain: true }]]) {
+    const plan = makePlan({ seed, agents: 2 + (seed % 4), steps: 120, restarts: true, agentTasks: true });
+    assert.deepEqual((await simulate(plan, () => createReference(options))).broken, [], `seed ${seed}`);
+  }
+});
+
 test('E1 and E2 catch agents that answer each other without a limit', async () => {
   const rulesFor = async (agents, talk, broken) => {
     const plan = makePlan({ seed: 1, agents, steps: 0, talk });

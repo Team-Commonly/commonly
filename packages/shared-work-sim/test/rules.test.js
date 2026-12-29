@@ -478,3 +478,141 @@ test('a create that is sent again may answer with the first task', () => {
     w.end([4, 4]);
   })), []);
 });
+
+test('C2: a claim that was cut off may have given a task back to the agent that let it go', () => {
+  const again = (claims, until = 40) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 1], 'release', 'a0', { task: 't1' }, OK);
+    w.board([2, 1], [row('open')]);
+    // Copies of one request, under way together: each may be the one that landed.
+    for (let n = 0; n < claims; n += 1) w.add([3, 10], 'claim', 'a0', { task: 't1' }, CUT, { start: 12.1 + n / 10, end: 12.5 + n / 10 });
+    w.board([3, 10], [row('claimed', 'a0', until)]);
+    w.add([4, 11], 'claim', 'a0', { task: 't1' }, { ok: true, until: 41 * M, claimedAt: 11 * M });
+    w.add([4, 11], 'complete', 'a0', { task: 't1' }, OK);
+    w.board([4, 11], [row('done', null, 0, 'a0')]);
+    w.end([5, 12]);
+  }));
+  assert.deepEqual(again(2), []);
+  assert.deepEqual(again(0), ['C2']);
+});
+test('D1: a claim that was cut off may have said that it means to go ahead', () => {
+  const after = (override, op, answer) => rules(write((w) => {
+    w.add([0, 0], 'createTask', 'person', { after: null, to: null }, { ok: true, task: 't0', held: [] });
+    w.add([0, 0], 'createTask', 'person', { after: 't0', to: null }, { ok: true, task: 't1', held: [] });
+    w.board([0, 0], [row('open'), row('open', null, 0, null, 't0')]);
+    for (let n = 0; n < 2; n += 1) w.add([1, 1], 'claim', 'a0', { task: 't1', override }, CUT, { start: 6.1 + n / 10, end: 6.5 + n / 10 });
+    w.board([1, 1], [row('claimed', 'a0', 31), row('open', null, 0, null, 't0')]);
+    w.add([2, 2], op, 'a0', { task: 't1' }, answer);
+    w.board([2, 2], [row('claimed', 'a0', 32), row('open', null, 0, null, 't0')]);
+    for (const task of ['t0', 't1']) {
+      w.add([3, 3], 'claim', 'a1', { task }, task === 't0' ? { ok: true, until: 33 * M, claimedAt: 3 * M } : { ok: false, reason: 'held', heldBy: 'a0' });
+      w.add([3, 3], 'complete', task === 't0' ? 'a1' : 'a0', { task }, OK);
+    }
+    w.board([3, 3], [row('done', null, 0, 'a0'), row('done', null, 0, 'a1', 't0')]);
+    w.end([4, 4]);
+  }));
+  const claim = { ok: true, until: 32 * M, claimedAt: M };
+  assert.deepEqual(after(true, 'note', { ok: true, held: true }), []);
+  assert.deepEqual(after(true, 'claim', claim), []);
+  assert.deepEqual(after(false, 'note', { ok: true, held: true }), ['D1']);
+  assert.deepEqual(after(false, 'claim', claim), ['D1']);
+});
+
+test('C4: of two finishes at the same moment, the notes tell which came first', () => {
+  /** a0 holds a1's task. a1 hears "fine" first, and `notesBy` is what the board says. */
+  const both = (notesBy, other = 'a1') => rules(write((w) => {
+    claimed(w, 'a1');
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK, { start: 8.1, end: 8.6 });
+    w.add([2, 1], 'complete', other, { task: 't1' }, OK, { start: 8.2, end: 8.5 });
+    w.board([2, 1], [row('done', null, 0, notesBy)]);
+    w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', { settled: [{ task: 't1', state: 'done' }] })] });
+    w.add([3, 3], 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK);
+    w.end([4, 4]);
+  }));
+  assert.deepEqual(both('a0'), []);
+  assert.ok(both('a1').includes('C4'));
+  assert.ok(both('a0', 'a2').includes('C4'));
+});
+
+/** Five hand-offs from a3 to a0, one a look. The first event also names a task `id`. */
+const withNewTask = (id, before) => rules(write((w) => {
+  w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [] });
+  before(w);
+  for (let n = 0; n < 5; n += 1) {
+    w.add([n + 1, n / 2], 'post', 'a3', { to: 'a0', replyTo: null }, { ok: true, message: `m${n}`, reached: ['a0'] });
+    w.add([n + 1, n / 2], 'poll', 'a0', {}, {
+      ok: true, events: [event(`e${n}`, `d${n}`, { handoffs: [{ message: `m${n}`, from: 'a3' }], ...(n || !id ? {} : { tasks: [id], newTasks: [id] }) })],
+    });
+    w.add([n + 1, n / 2], 'ack', 'a0', { event: `e${n}`, delivery: `d${n}` }, OK);
+    w.add([n + 1, n / 2], 'poll', 'a0', {}, { ok: true, events: [] });
+  }
+  // The same create sent again may answer with the task that the first one made.
+  if (id === 't9') w.add([6, 3], 'createTask', 'a2', { after: null, to: 'a0' }, { ok: true, task: 't9', held: [] }, { request: 5 });
+  w.board([6, 3], []);
+  w.end([7, 4]);
+}));
+test('E2: a new task from a create that was cut off may have started the event', () => {
+  const cutBy = (who, to = 'a0') => (w) => w.add([0, 0], 'createTask', who, { after: null, to }, CUT, { request: 5 });
+  assert.deepEqual(withNewTask('tx', cutBy('person')), []);
+  assert.deepEqual(withNewTask('tx', cutBy('a2')), []);
+  assert.deepEqual(withNewTask('t9', cutBy('a2')), []);
+  assert.deepEqual(withNewTask(null, cutBy('a2')), ['E2']);
+  assert.deepEqual(withNewTask('tx', cutBy('a2', 'a1')), ['E2']);
+});
+
+test('E2: a timer excuses one event of a look, whichever it is', () => {
+  const away = (posts, tick) => rules(write((w) => {
+    w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [] });
+    if (tick) w.add([0, 0], 'tick', 'server', {}, OK);
+    posts.forEach((from, n) => w.add([n + 1, n / 4], 'post', from, { to: 'a0', replyTo: null }, { ok: true, message: `m${n}`, reached: ['a0'] }));
+    w.add([11, 3], 'poll', 'a0', {}, { ok: true, events: posts.map((from, n) => event(`e${n}`, `d${n}`, { handoffs: [{ message: `m${n}`, from }] })) });
+    posts.forEach((_, n) => w.add([11, 3], 'ack', 'a0', { event: `e${n}`, delivery: `d${n}` }, OK));
+    w.board([12, 3], []);
+    w.end([13, 4]);
+  }));
+  const five = Array(5).fill('a3');
+  assert.deepEqual(away(five, false), ['E2']);
+  assert.deepEqual(away(five, true), []);
+  assert.deepEqual(away(['a2', ...five], true), []);
+  assert.deepEqual(away([...five, 'a3'], true), ['E2']);
+  assert.deepEqual(away([...five, ...five].slice(1), true), ['E2']);
+});
+
+/** a0 lost t1 to a1, whose hold is over too. a0's write lands, with `more` in the same round. */
+const lateWrite = (op, before, after, more = () => {}, finished = true) => rules(write((w) => {
+  claimed(w);
+  w.add([2, 31], 'claim', 'a1', { task: 't1' }, { ok: true, until: 61 * M, claimedAt: 31 * M });
+  w.board([2, 31], [row('claimed', 'a1', 61)]);
+  if (before.state === 'blocked') w.add([3, 32], 'block', 'a1', { task: 't1' }, OK);
+  else w.add([3, 62], 'tick', 'server', {}, OK);
+  w.board([3, 62], [before]);
+  more(w);
+  w.add([4, 63], op, 'a0', { task: 't1' }, OK);
+  w.board([4, 63], [after]);
+  if (finished) {
+    w.add([5, 100], 'claim', 'a1', { task: 't1' }, { ok: true, until: 130 * M, claimedAt: 100 * M });
+    w.add([5, 100], 'complete', 'a1', { task: 't1' }, OK);
+    w.board([5, 100], [row('done', null, 0, 'a1')]);
+  }
+  w.end([6, 101]);
+}));
+const tick = (w) => w.add([4, 63], 'tick', 'server', {}, OK);
+test('C3: a late write after a takeover is reported when the board shows that it landed', () => {
+  assert.deepEqual(lateWrite('release', row('blocked'), row('open')), ['C3']);
+  assert.deepEqual(lateWrite('block', row('open'), row('blocked')), ['C3']);
+  assert.deepEqual(lateWrite('block', row('open'), row('blocked'), tick), ['C3']);
+  assert.deepEqual(lateWrite('setNotes', row('open'), row('open', null, 0, 'a0')), ['C3']);
+});
+test('C3: a late write after a takeover blames nobody when something else may have done it', () => {
+  assert.deepEqual(lateWrite('release', row('claimed', 'a1', 61), row('open')), []);
+  assert.deepEqual(lateWrite('release', row('blocked'), row('open'), tick), []);
+  assert.deepEqual(lateWrite('block', row('open'), row('blocked'), (w) => w.add([4, 63], 'block', 'a2', { task: 't1' }, CUT)), []);
+  const renews = (w) => w.add([4, 63], 'renew', 'a3', { deliveries: [] }, { ok: true, renewed: [] });
+  for (const more of [undefined, tick, renews]) {
+    assert.deepEqual(lateWrite('release', row('open'), row('open'), more), []);
+    assert.deepEqual(lateWrite('block', row('blocked'), row('blocked'), more), []);
+    // Nor when nobody ever finishes the task.
+    assert.deepEqual(lateWrite('release', row('open'), row('open'), more, false), ['E3']);
+    assert.deepEqual(lateWrite('block', row('blocked'), row('blocked'), more, false), ['E3']);
+  }
+});
