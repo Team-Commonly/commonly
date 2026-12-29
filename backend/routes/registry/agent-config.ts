@@ -66,6 +66,7 @@ const { runtimeControlRefusal } = require('../../services/runtimeControlValidati
 const { configRunsInProcess, hostedEngineInEffect, readHostedConfig } = require('../../services/hostedEngine');
 const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { isHostedInstallation, resumeCapRefusal } = require('../../services/hostedRuntimeService');
+const { endKeysOthersMade, podsAgentIsIn } = require('../../services/quietInstallationService');
 
 /** A profile this request was to write changed since it read it (writeProfiles). */
 class ProfileChanged extends Error {}
@@ -658,8 +659,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (goneBefore.some(({ previous }: any) => String(previous.podId) === String(podId))) {
       return res.status(409).json(installerGone);
     }
-    const keptPaused = new Set(goneBefore.map(({ previous }: any) => String(previous._id)));
-    const keptPausedPodIds = new Set(goneBefore.map(({ previous }: any) => String(previous.podId)));
+    // A quiet row in another pod keeps its status too once a person has taken
+    // the agent out of that pod: resuming the agent here must not put it back.
+    const quietElsewhere = !status ? [] : installationsToUpdate.filter((entry: any) => (
+      entry.status === 'stale' && String(entry.podId) !== String(podId)));
+    const stillIn = quietElsewhere.length
+      ? await podsAgentIsIn(name.toLowerCase(), normalizedInstanceId, quietElsewhere.map((entry: any) => entry.podId))
+      : new Set<string>();
+    const rowsKept = [
+      ...goneBefore.map(({ previous }: any) => previous),
+      ...quietElsewhere.filter((entry: any) => !stillIn.has(String(entry.podId))),
+    ];
+    const keptPaused = new Set(rowsKept.map((row: any) => String(row._id)));
+    const keptPausedPodIds = new Set(rowsKept.map((row: any) => String(row.podId)));
     const rowsResuming = rowsAsked.filter(({ previous }: any) => !keptPaused.has(String(previous._id)));
     const resumingIds = new Set<string>(rowsResuming.map(({ previous }: any) => String(previous._id)));
     // The hosted cap counts only the rows that will resume: a row kept paused
@@ -746,6 +758,16 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       return res.status(404).json({ error: 'Agent identity not found' });
     }
     const effectiveDisplayName = renamedIdentity?.displayName;
+    // Before the rows are active, so no call reaches them with a key that ends here.
+    // Pausing a quiet row counts too: a resume or an install later finds it paused
+    // and can't tell that it was quiet.
+    const quietInstallers = new Set<string>(!['active', 'paused'].includes(status) ? [] : installationsToUpdate
+      .filter((entry: any) => entry.status === 'stale' && !keptPaused.has(String(entry._id)))
+      .map((entry: any) => String(entry.installedBy)));
+    for (const installer of quietInstallers) {
+      // eslint-disable-next-line no-await-in-loop
+      await endKeysOthersMade(name.toLowerCase(), normalizedInstanceId, installer);
+    }
     try {
       // A save that fails partway puts back every row this request resumed
       // before the error goes on: those rows skipped the late installer check

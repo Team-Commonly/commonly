@@ -15,6 +15,7 @@ const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const AgentEventService = require('../../services/agentEventService');
+const { endKeysOthersMade } = require('../../services/quietInstallationService');
 const { retireHostedRoomRows } = require('../../services/hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const { hash, randomSecret } = require('../../utils/secret');
@@ -302,7 +303,7 @@ const finishUninstall = async (row: UninstalledRow) => {
   const instanceId = row.instanceId || 'default';
   await retireHostedRoomRows(row.agentName, instanceId, row.installedBy);
   await retireDmRowsWithAgent(row.agentName, instanceId, row.podId);
-  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId);
+  await revokeRuntimeTokensAfterLastUninstall(row.agentName, instanceId, { leftPodId: row.podId });
   await takeAgentOutOfPod(row.agentName, instanceId, row.podId);
 };
 
@@ -320,7 +321,9 @@ adminRouter.delete('/admin/installations/:installationId', auth, adminAuth, asyn
 
     if (installation.status === 'uninstalled') {
       // A legacy row has no instanceId; it belongs to the default instance.
-      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default');
+      await revokeRuntimeTokensAfterLastUninstall(installation.agentName, installation.instanceId || 'default', {
+        leftPodId: installation.retiredWithAgentAt ? undefined : installation.podId,
+      });
       // A cleanup that failed partway (a read that rejected) leaves the row
       // uninstalled with the profile or membership still in the pod, and its
       // retry lands here. The pod step reads the current row first, so a
@@ -520,6 +523,11 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         { $set: { installedBy: attachingUserId } },
       );
     }
+    // Waking a quiet place ends the keys other people made, as an install does.
+    const quiet = await AgentInstallation.findOne({
+      agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'stale',
+    }).select('installedBy').lean() as { installedBy?: unknown } | null;
+    if (quiet) await endKeysOthersMade('claude-code', instanceId, quiet.installedBy);
     const rowBefore = await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
@@ -560,18 +568,20 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!stillTheirs.allowed) {
       await revokeRuntimeTokenEverywhere(hash(rawToken));
       // Nor does a row this attach made active stay: it would refuse the other
-      // person their own key. One that was active or paused before is left,
-      // and so is one another admin has put their name on since.
-      if (!rowBefore || rowBefore.status === 'uninstalled') {
+      // person their own key. A quiet one is quiet again. One that was active or
+      // paused before is left, and so is one another admin has put their name on
+      // since.
+      const wasQuiet = rowBefore?.status === 'stale';
+      if (!rowBefore || wasQuiet || rowBefore.status === 'uninstalled') {
         const undone = await AgentInstallation.updateOne(
           {
             agentName: 'claude-code',
             podId: pod._id,
             instanceId: { $eq: instanceId },
             status: 'active',
-            installedBy: attachingUserId,
+            installedBy: wasQuiet ? rowBefore.installedBy : attachingUserId,
           },
-          { $set: { status: 'uninstalled' } },
+          { $set: { status: wasQuiet ? 'stale' : 'uninstalled' } },
         );
         // It puts the agent back when another attach came in since the write above.
         if (joinedNow && undone.modifiedCount) await takeAgentOutOfPod('claude-code', instanceId, pod._id);

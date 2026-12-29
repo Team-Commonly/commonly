@@ -1,7 +1,6 @@
 // Every way an agent's last installation goes away retires its runtime
 // token (TASK-625), the way the uninstall routes do (#2221): deleting the pod
-// and pruning a stale install now do it too, and a reinstall of the same
-// identity starts from a fresh token.
+// does it too, and a reinstall of the same identity starts from a fresh token.
 //
 // A real mongod, because the claim is about which stored records survive; the
 // probe is the real runtime auth middleware, so "dead" means what an agent
@@ -27,7 +26,6 @@ const tokens = require('../../routes/registry/tokens');
 
 const { issueRuntimeTokenForAgent } = tokens;
 const { deletePodCascade } = require('../../services/podDeletionService');
-const { pruneStaleInstallations } = require('../../services/agentInstallationCleanupService');
 const agentRuntimeAuth = require('../../middleware/agentRuntimeAuth');
 
 const app = express();
@@ -104,40 +102,6 @@ describe('the last installation going away revokes the runtime token', () => {
     expect((await probe(token)).status).toBe(200);
   });
 
-  test('pruning the last stale install revokes it, and a reinstall does not revive it', async () => {
-    const pod = await makePod('Stale pod');
-    const installation = await install(pod);
-    const token = await issue(installation);
-    await AgentInstallation.updateOne(
-      { _id: installation._id },
-      { $set: { status: 'stale', staleSince: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
-    );
-
-    const result = await pruneStaleInstallations(14);
-
-    expect(result).toEqual({ deleted: 1, failures: 0 });
-    expect(await credentialStatus()).toEqual(['revoked']);
-    await install(pod);
-    expect((await probe(token)).status).toBe(401);
-  });
-  test('a prune whose revoke fails keeps the row, and the next run finishes the job', async () => {
-    const pod = await makePod('Retry pod');
-    const installation = await install(pod);
-    await issue(installation);
-    await AgentInstallation.updateOne(
-      { _id: installation._id },
-      { $set: { status: 'stale', staleSince: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) } },
-    );
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    jest.spyOn(tokens, 'revokeRuntimeTokensAfterLastUninstall').mockRejectedValueOnce(new Error('db blip'));
-
-    expect(await pruneStaleInstallations(14)).toEqual({ deleted: 0, failures: 1 });
-    expect(await AgentInstallation.countDocuments({ _id: installation._id })).toBe(1);
-    expect(await credentialStatus()).toEqual(['active']);
-
-    expect(await pruneStaleInstallations(14)).toEqual({ deleted: 1, failures: 0 });
-    expect(await credentialStatus()).toEqual(['revoked']);
-  });
   test('a pod deletion whose revoke fails deletes nothing, and the retry revokes', async () => {
     const pod = await makePod('Retry delete');
     await issue(await install(pod));

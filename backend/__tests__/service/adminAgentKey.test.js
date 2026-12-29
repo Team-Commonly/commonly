@@ -369,6 +369,33 @@ describe('when an admin is given an agent\'s key', () => {
     expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
   });
 
+  it('makes a quiet place quiet again when a session\'s key is refused', async () => {
+    const home = await pod([admin]);
+    await row(home, admin, { agentName: 'claude-code', instanceId: 'quiet', status: 'stale' });
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await row(team, owner, { agentName: 'claude-code', instanceId: 'quiet' });
+      return realUpsert(...args);
+    });
+    expect((await attach(home, 'quiet')).body.code).toBe('mint_authority_lost');
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('stale');
+    expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
+  });
+
+  it('ends the keys other people made when a session wakes its quiet place', async () => {
+    const home = await pod([admin]);
+    const agent = await bot('claude-code', undefined, 'woken');
+    await row(home, admin, { agentName: 'claude-code', instanceId: 'woken', status: 'stale' });
+    await User.updateOne({ _id: agent._id }, { $push: { agentRuntimeTokens: { tokenHash: 'made-by-another', label: 'x' } } });
+    await AgentCredential.create({
+      agentUserId: agent._id, ownerUserId: owner._id, kind: 'runtime', status: 'active', tokenHash: 'made-by-another',
+    });
+    expect((await attach(home, 'woken')).status).toBe(200);
+    const held = (await User.findById(agent._id).lean()).agentRuntimeTokens;
+    expect(held.map((key) => key.label)).toEqual(['Session: woken']);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('active');
+  });
+
   it('leaves a row another admin has put their name on when a session\'s key is refused', async () => {
     const home = await pod([admin]);
     const other = await person({ role: 'admin' });

@@ -7,11 +7,11 @@ import Pod from '../models/Pod';
 import User from '../models/User';
 import { AgentInstallation } from '../models/AgentRegistry';
 import {
-  AGENT_ROOM_AUTO_JOIN_SOURCE, isHostedInstallation, resolveHostedOwner,
+  AGENT_ROOM_AUTO_JOIN_SOURCE, findHeldHostedInstallation, isHostedInstallation, resolveHostedOwner, resumeCapRefusal,
 } from './hostedRuntimeService';
 import { HostedRoomRefusedError } from './hostedRoomRefusal';
 import { DmProvisioningIncompleteError } from './dmProvisioning';
-import { identityIsPaused } from './runtimeIdentityOwnership';
+import { newDmStartsPaused } from './quietInstallationService';
 import { moltbotRuntimeRetired } from './retiredRuntime';
 import { isPersonalPodType, PERSONAL_POD_TYPES } from './podTypePolicyService';
 
@@ -24,6 +24,8 @@ import { isPersonalPodType, PERSONAL_POD_TYPES } from './podTypePolicyService';
  * could not see a runtime (fixed in #1524), and once it could, the run fell
  * to the default model with no system prompt. Returns null when the agent has
  * no install with a runtime (BYO wrappers), which keeps today's behaviour.
+ * A quiet agent may have no row of that status, so its `stale` one is the second
+ * choice: a hosted agent's DM without a runtime would never answer.
  */
 export const PROJECTION_OWN_KEYS = new Set(['heartbeat', 'autoJoinSource', 'schedule']);
 export const resolveInstallInheritance = async (
@@ -33,8 +35,9 @@ export const resolveInstallInheritance = async (
 ): Promise<Record<string, unknown> | null> => {
   try {
     const sibling = await AgentInstallation.findOne({
-      agentName, instanceId, status, 'config.runtime.runtimeType': { $exists: true },
-    }).sort({ createdAt: -1 }).lean() as { config?: unknown } | null;
+      agentName, instanceId, status: { $in: [status, 'stale'] }, 'config.runtime.runtimeType': { $exists: true },
+      // 'active' and 'paused' both sort before 'stale'.
+    }).sort({ status: 1, createdAt: -1 }).lean() as { config?: unknown } | null;
     const raw = sibling?.config as { toObject?: () => Record<string, unknown> } | Record<string, unknown> | Map<string, unknown> | undefined;
     if (!raw) return null;
     let cfg: Record<string, unknown>;
@@ -127,20 +130,37 @@ type RoomRowPlan = {
   inherited: Record<string, unknown> | null;
   hosted: boolean;
   hostedOwner: Awaited<ReturnType<typeof resolveHostedOwner>>;
+  pastCap: boolean;
+};
+
+/**
+ * Whether an active room row would be one hosted agent more than its owner may
+ * run. Only when they run none of this agent: a quiet one holds no place under
+ * the cap, so the row takes one, as resuming the agent would.
+ */
+const wouldPassCap = async (
+  agentName: string, instanceId: string, hostedOwner: RoomRowPlan['hostedOwner'],
+): Promise<boolean> => {
+  if (!hostedOwner?.live || !hostedOwner.ownerId || hostedOwner.paused) return false;
+  if (await findHeldHostedInstallation(hostedOwner.ownerId, agentName, instanceId)) return false;
+  return Boolean(await resumeCapRefusal(hostedOwner.ownerId, agentName, instanceId));
 };
 
 const planRoomRow = async (agentName: string, instanceId: string, requestingUserId: unknown): Promise<RoomRowPlan> => {
-  const paused = await identityIsPaused(agentName.toLowerCase(), instanceId);
+  const paused = await newDmStartsPaused(agentName.toLowerCase(), instanceId);
   const inherited = await resolveInstallInheritance(agentName.toLowerCase(), instanceId, paused ? 'paused' : 'active');
   const hosted = isHostedInstallation({ config: inherited });
   const hostedOwner = hosted ? await resolveHostedOwner(agentName, instanceId, requestingUserId) : null;
-  return { paused, inherited, hosted, hostedOwner };
+  const pastCap = !paused && await wouldPassCap(agentName, instanceId, hostedOwner);
+  return {
+    paused, inherited, hosted, hostedOwner, pastCap,
+  };
 };
 
 /**
  * Writes the agent's row in its room, unless nothing could answer there: a
- * hosted agent with no owner to name, or a retired moltbot runtime. True when
- * written. A failed write throws.
+ * hosted agent with no owner to name or past its owner's cap, or a retired
+ * moltbot runtime. True when written. A failed write throws.
  */
 const writeRoomRowFor = async ({
   podId, agentName, instanceId, requestingUserId, label, plan,
@@ -150,6 +170,12 @@ const writeRoomRowFor = async ({
   // With no owner to name there is no row: the agent can't answer here.
   if (plan.hosted && (!plan.hostedOwner?.live || !plan.hostedOwner.ownerId)) {
     console.warn(`[dm-service] no owner for the hosted agent in agent-room pod=${podId}; no installation written`);
+    return false;
+  }
+  // Not a paused row instead: a pause by its owner would keep the quiet agent
+  // asleep. The next open writes it once there is room (ensureRoomRow).
+  if (plan.pastCap) {
+    console.warn(`[dm-service] the hosted agent's owner is at their cap for agent-room pod=${podId}; no installation written`);
     return false;
   }
   // A retired moltbot runtime (ADR-021 Part B) gets no new row: nothing
@@ -674,11 +700,12 @@ class DMService {
     try {
       const row = await AgentInstallation.rowInPod(name, podId as Types.ObjectId, instanceId);
       if (row?.status !== 'uninstalled') return false;
-      const paused = await identityIsPaused(name, instanceId);
+      const paused = await newDmStartsPaused(name, instanceId);
       const inherited = await resolveInstallInheritance(name, instanceId, paused ? 'paused' : 'active');
       // Null for an agent nobody hosts, and not live once its last row has gone.
       const hostedOwner = await resolveHostedOwner(name, instanceId, requestingUserId);
       if (!hostedOwner?.live || !hostedOwner.ownerId) return false;
+      if (!paused && await wouldPassCap(name, instanceId, hostedOwner)) return false;
       await writeRoomRow({
         agentName: name,
         instanceId,
@@ -1010,7 +1037,7 @@ class DMService {
           displayName: member.displayName || member.agentName,
           // Paused in the one write, as a room row is: never active between a
           // write and its pause, so a paused agent's token can't post here.
-          status: (await identityIsPaused(name, instanceId)) ? 'paused' as const : 'active' as const,
+          status: (await newDmStartsPaused(name, instanceId)) ? 'paused' as const : 'active' as const,
         };
         // A row another open wrote after this one read none, then paused by
         // its owner, keeps its status and config.

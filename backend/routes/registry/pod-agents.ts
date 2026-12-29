@@ -130,8 +130,9 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         if (uninstalledRow) {
           const installedName = await installedHere();
           if (installedName) return installedUnderOtherName(installedName);
-          await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
-          if (!uninstalledRow.retiredWithAgentAt) await takeAgentOutOfPod(name, instanceId, podId);
+          const stays = Boolean(uninstalledRow.retiredWithAgentAt);
+          await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: stays ? undefined : podId });
+          if (!stays) await takeAgentOutOfPod(name, instanceId, podId);
           return res.json({ success: true, alreadyUninstalled: true });
         }
         return res.status(404).json({ error: 'Agent not installed in this pod' });
@@ -178,7 +179,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
         { $unset: { retiredWithAgentAt: 1 } }).collation(IDENTITY_COLLATION);
       if (agentUser) {
         // Older uninstall paths could leave a bearer on an orphaned User row.
-        await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+        await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: podId });
         try {
           await AgentIdentityService.removeAgentFromPod(username, podId);
         } catch (identityError: unknown) {
@@ -198,7 +199,7 @@ podAgentsRouter.delete('/agents/:name/pods/:podId', auth, async (req: any, res: 
     await AgentInstallation.uninstall(name, podId, instanceId);
     await retireHostedRoomRows(name, instanceId, installation.installedBy);
     await retireDmRowsWithAgent(name, instanceId, podId);
-    await revokeRuntimeTokensAfterLastUninstall(name, instanceId);
+    await revokeRuntimeTokensAfterLastUninstall(name, instanceId, { leftPodId: podId });
     // The profile and membership, fenced so a reinstall that lands meanwhile
     // keeps both (F725).
     await takeAgentOutOfPod(name, instanceId, podId);

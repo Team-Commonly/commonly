@@ -178,7 +178,8 @@ const revokeOwnedAccess = async (userId: string): Promise<void> => {
   // whose owner has a deletion request or is gone, DM rooms included.
   await endOwnerGrants({ userId });
   await AgentInstallation.updateMany(
-    { installedBy: userId, status: 'active' },
+    // `stale` as well: such a row wakes when its key calls (quietInstallationService).
+    { installedBy: userId, status: { $in: ['active', 'stale'] } },
     { $set: { status: 'paused' } },
   );
   await DeviceAuthorization.deleteMany({ userId });

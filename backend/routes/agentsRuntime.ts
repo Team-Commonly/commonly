@@ -96,6 +96,7 @@ const {
   runtimeTypeFromConfig,
 } = require('../services/outsiderGrantAgentJoinPolicy');
 const { hostedEngineInEffect } = require('../services/hostedEngine');
+const { restsInPod } = require('../services/quietInstallationService');
 const { launchProviderKey } = require('../services/agentProviderKey');
 const { recordRuntimeObservation } = require('../services/agentRuntimeObservation');
 const { patchAgentRuntimeConfiguration } = require('../services/agentRuntimeConfiguration');
@@ -4625,6 +4626,12 @@ router.post('/pods/:podId/self-install', phase4RateLimit, agentRuntimeAuth, asyn
     );
     if (alreadyInstalled) {
       return res.json({ message: 'Already installed', podId, alreadyInstalled: true });
+    }
+    if (await restsInPod(sourceInstall.agentName, sourceInstall.instanceId || 'default', podId)) {
+      return res.status(403).json({
+        code: 'self_install_place_paused',
+        message: 'This agent is already in the pod, but it is paused there. A person has to resume it.',
+      });
     }
 
     const mergedConfig = {

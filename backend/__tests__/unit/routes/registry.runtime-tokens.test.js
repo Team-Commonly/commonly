@@ -50,6 +50,10 @@ jest.mock('../../../models/User', () => ({
 }));
 // Ownership (sole installer) has its own suite: registry.runtimeTokenOwnership.
 // Here the caller owns the identity, so the arms below test issuance itself.
+// No quiet places here: its rules run for real in quietAgentKeepsItsPlace.test.js.
+jest.mock('../../../services/quietInstallationService', () => ({
+  quietForSomeoneElse: async () => false,
+}));
 jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   ownsRuntimeIdentity: jest.fn().mockResolvedValue({ owned: true }),
   runtimeCredentialRefusal: {},
