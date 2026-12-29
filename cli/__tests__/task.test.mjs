@@ -217,6 +217,27 @@ describe('update', () => {
     expect(api.calls[0]).toMatchObject({ method: 'PATCH', path: `/api/v1/tasks/${POD}/TASK-669`, body: { status: 'blocked' } });
   });
 
+  test('--reopen goes out with the status, and is refused without one', async () => {
+    const api = fakeApi(() => ({ json: { task: row({ status: 'pending' }) } }));
+    await runTaskUpdate('669', { pod: POD, status: 'pending', reopen: 'the tests never ran' }, depsFor(api.fetchImpl, sink()));
+    expect(api.calls[0].body).toEqual({ status: 'pending', reopenReason: 'the tests never ran' });
+
+    const out = sink();
+    expect(await runTaskUpdate('669', { pod: POD, title: 'x', reopen: 'why' }, depsFor(api.fetchImpl, out))).toBe(1);
+    expect(api.calls).toHaveLength(1);
+    expect(out.errors[0]).toMatch(/^refusing: --reopen goes with --status/);
+  });
+
+  // F838: the task went to someone else, so asking again can't help.
+  test('the answer that a peer settled the row is one line, after one request', async () => {
+    const error = "You don't hold TASK-669. bee marked it done. Stop work on it, and don't send this again.";
+    const api = fakeApi(() => ({ status: 409, json: { error, code: 'task_settled', status: 'done' } }));
+    const out = sink();
+    expect(await runTaskUpdate('669', { pod: POD, status: 'pending' }, depsFor(api.fetchImpl, out))).toBe(1);
+    expect(api.calls).toHaveLength(1);
+    expect(out.errors).toEqual([`Failed (HTTP 409): ${error}`]);
+  });
+
   test('an empty --assignee is sent as an empty string, which the server stores as unassigned', async () => {
     const api = fakeApi(() => ({ json: { task: row({ assignee: null }) } }));
     await runTaskUpdate('669', { pod: POD, assignee: '' }, depsFor(api.fetchImpl, sink()));

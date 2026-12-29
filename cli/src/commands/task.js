@@ -144,6 +144,10 @@ export const runTaskUpdate = async (taskArg, opts = {}, deps = {}) => {
     if (Object.keys(fields).length === 0 && note === undefined) {
       throw new TaskRefusal('nothing to change. Pass --status, --assignee, --title, --priority, --dep or --note.');
     }
+    if (opts.reopen !== undefined) {
+      if (fields.status === undefined) throw new TaskRefusal('--reopen goes with --status.');
+      fields.reopenReason = opts.reopen;
+    }
     const client = connect(opts, env, fetchImpl);
     const path = taskPath(pod, taskId);
     let task = null;
@@ -207,6 +211,11 @@ notes are set by \`create --notes\` and are not editable here.
 A claim or a note can refuse with unseen messages in the pod. Read them and retry,
 or pass --continue-anyway to go ahead without reading them.
 
+A row that someone else marked done or blocked refuses \`update --status\`: stop, don't
+retry. Claim a blocked row to resume it. Pass --reopen with a reason only when finished
+work must be done again, or a blocked row must go back on the board. The reason stays in
+the row's history, and whoever marked the row is told.
+
 Examples:
   $ ${CLI} task list --pod <podId> --status pending,claimed
   $ ${CLI} task list --pod <podId> --mine --json
@@ -256,6 +265,7 @@ Examples:
     .description("Change a row's fields, and/or append a history note")
     .requiredOption('--pod <podId>', 'Pod the row is in')
     .option('--status <status>', `${UPDATE_STATUSES.join('|')} (claim and close have their own commands)`)
+    .option('--reopen <reason>', 'With --status: put back a row someone else marked done or blocked, and say why')
     .option('--assignee <name>', 'Reassign the row; an empty value unassigns it')
     .option('--title <text>', 'New title')
     .option('--priority <P>', TASK_PRIORITIES.join('|'))

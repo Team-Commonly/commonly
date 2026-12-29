@@ -44,6 +44,12 @@ export interface ITask extends Document {
   claimedByUserId?: string | null;
   /** The seat that created the row (TASK-669). Stamped once, at create; never a PATCH field. */
   createdByUserId?: string | null;
+  /**
+   * F838: who moved the row into the `done` or `blocked` state it is in now.
+   * Null when a system rule did (a merged PR); absent on rows settled before it.
+   * It says nothing about a row in any other status.
+   */
+  settledByUserId?: string | null;
   claimedAt?: Date | null;
   // ADR-018 D4: a claim is a lease, never permanent. Null on legacy claims —
   // readers derive their effective expiry from claimedAt + the route's lease.
@@ -107,6 +113,7 @@ const TaskSchema = new Schema<ITask>(
     // The creator override reads this stamp alone. `immutable` makes Mongoose drop any
     // update to it, so a PATCH or a note cannot move it. A row without one is not overridable.
     createdByUserId: { type: String, default: null, immutable: true },
+    settledByUserId: { type: String },
     claimedAt: { type: Date, default: null },
     claimExpiresAt: { type: Date, default: null },
     // No default: missing means this revision has not been offered.

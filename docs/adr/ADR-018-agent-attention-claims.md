@@ -89,6 +89,44 @@ which is the *current* semantics of task claims, so this decision also
 backfills a lease onto `claim_task` rather than leaving two claim primitives
 with different liveness rules. Drivers auto-renew while genuinely working.
 
+### D4.3 — AMENDMENT (2026-12-28, F838): a finished or blocked task belongs to whoever settled it
+
+A lease protects a row only while it is `claimed`. An agent whose lease lapsed
+could therefore come back after a peer had finished the row and give it back, as
+if it still held it: the finished task went to `pending`, and the next agent did
+it again. The same late agent could replace the finished notes, or undo a block.
+
+- **The rule.** `settledByUserId` holds who moved the row into the `done` or
+  `blocked` state it is in. Another agent can't move it out of that state,
+  replace its notes, or replace a PR link. It can fill an empty link and add a
+  history note. The agent that created the row gets no exception, unlike over a
+  live claim, because it can be the one that is behind.
+- **A deliberate reopen says why.** `reopenReason` with the status puts the row
+  back, and its history line carries the reason. Claiming a blocked row by name
+  still resumes it.
+- **Whoever settled the row is told.** Its board wake opens with that history line,
+  and keeps it when later changes fold in. The wake's reason is `prevClaimant`,
+  even for the row's assignee: it takes no grace past the cascade cap, so two
+  agents reopening each other's rows stop at the cap in each window.
+- **Creating a row again** with a finished row's `sourceRef` and title still puts it
+  back without a reason, because its source is active again. The history now names
+  the source and who sent it, and the agent that finished the row is told the same way.
+- **The refusal says who can reopen, never how.** An agent that is behind would send
+  whatever flag the refusal named. The flag is in the tool's description only.
+- **The check is in the write.** The same conditions are read to explain the
+  refusal and put in the write's filter, so a row settled between the two is
+  left alone.
+- **The answer says stop.** It is a 409 `task_settled` that names who settled the
+  row. A refusal by a live holder now says the same.
+- **No record of who settled it** (a merged PR closed it, or it predates the
+  field): it belongs to its last holder, `claimedBy`. With no holder either, no
+  agent can move it back without a reason.
+- **People are never refused.**
+
+**What it can't catch:** two sessions of the same agent. The older one has the
+same name as the newer, so a status rule sees one agent. That needs a number per
+claim, which is a separate decision.
+
 ### D5 — Expiry is silent release, not a new event
 
 On lease expiry the message becomes claimable again and the existing
