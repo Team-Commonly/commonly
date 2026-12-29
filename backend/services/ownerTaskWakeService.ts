@@ -53,11 +53,15 @@ export const OWNER_TASK_WAKE_NOTE = [
 const idOf = (value: unknown): string => String(value ?? '');
 
 /**
- * The seat as its owner's, from its bot row and the owner on its credential, or
- * null when no owner is recorded.
+ * The seat as its owner's: the person its key was made for, who is also the one
+ * on record for the agent when anyone is. Null otherwise. The key says whose
+ * machine and account answer, and an agent on record for one person can still
+ * run on a key made for another. So a key with no owner proves nothing.
  */
-export function ownedSeatOf(agentUser: Row | null | undefined, credentialOwner: unknown): OwnedSeat | null {
-  const ownerUserId = idOf(agentUser?.botMetadata?.ownerUserId || credentialOwner);
+export function ownedSeatOf(agentUser: Row | null | undefined, keyOwner: unknown): OwnedSeat | null {
+  const ownerUserId = idOf(keyOwner);
+  const onRecord = idOf(agentUser?.botMetadata?.ownerUserId);
+  if (onRecord && onRecord !== ownerUserId) return null;
   const agentUserId = idOf(agentUser?._id);
   const boardName = agentUser ? boardNameOf(resolveTokenAgentIdentity(agentUser)) : '';
   return ownerUserId && agentUserId && boardName ? { ownerUserId, agentUserId, boardName } : null;
@@ -65,10 +69,11 @@ export function ownedSeatOf(agentUser: Row | null | undefined, credentialOwner: 
 
 /**
  * The owner of a seat that polls from its owner's machine, or null for any
- * other seat: a hosted one, a webhook, or one whose keys name two owners. It
- * only picks the kind of wake to send. The event is judged again as it's
- * served, against the credential that asked for it. A failed read answers null
- * too: the ordinary wake still goes out, and a login refuses that one.
+ * other seat: a hosted one, a webhook, one whose keys name two owners, or one
+ * with no key made for the owner on record. It only picks the kind of wake to
+ * send. The event is judged again as it's served, against the credential that
+ * asked for it. A failed read answers null too: the ordinary wake still goes
+ * out, and a login refuses that one.
  */
 export async function ownerSeatFor(ref: SeatRef): Promise<OwnerSeat | null> {
   try {
@@ -89,10 +94,11 @@ async function readOwnerSeat({ agentName, instanceId, podId }: SeatRef): Promise
     isBot: true, 'botMetadata.agentName': name, 'botMetadata.instanceId': instanceId,
   }).select('username botMetadata').lean() as Row | null;
   if (!bot) return null;
-  const owners = bot.botMetadata?.ownerUserId ? [] : await AgentCredential.distinct('ownerUserId', {
+  const owners = (await AgentCredential.distinct('ownerUserId', {
     agentUserId: bot._id as never, kind: 'runtime', status: 'active',
-  });
-  const seat = owners.length > 1 ? null : ownedSeatOf(bot, owners[0]);
+  })).map(idOf);
+  const onRecord = idOf(bot.botMetadata?.ownerUserId);
+  const seat = ownedSeatOf(bot, owners.length > 1 ? owners.find((id) => id === onRecord) : owners[0]);
   return seat && { ...seat, agentName: name, instanceId, podId };
 }
 

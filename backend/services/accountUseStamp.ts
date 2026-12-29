@@ -198,7 +198,7 @@ const buildStamps = async (
     userFilter.push({ isBot: true, 'botMetadata.agentName': agentName, 'botMetadata.instanceId': instanceId });
   });
 
-  const seat = ownerUserId ? ownedSeatOf(agentUser, ownerUserId) : null;
+  const seat = ownedSeatOf(agentUser, credential?.ownerUserId);
   const [pods, users, ownerTasks] = await Promise.all([
     podIds.size > 0
       ? Pod.find({ _id: { $in: [...podIds] } }).select('_id type publicRead communityListed joinPolicy').lean()

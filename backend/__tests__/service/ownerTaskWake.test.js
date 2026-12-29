@@ -40,9 +40,11 @@ const request = require('supertest');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
 } = require('../utils/testUtils');
+const { hash } = require('../../utils/secret');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const Task = require('../../models/Task');
+const AgentCredential = require('../../models/AgentCredential');
 const AgentEvent = require('../../models/AgentEvent');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const { bindSocketIO, notifyLeaseWarning } = require('../../services/taskEventService');
@@ -409,6 +411,55 @@ describe("someone else's words", () => {
     await create(as(ana));
     await User.updateOne({ _id: ana._id }, { $set: { isBot: true } });
     expect(started(await poll())).toHaveLength(0);
+  });
+
+  const onRecord = (owner) => User.updateOne({ _id: nova._id }, { $set: { 'botMetadata.ownerUserId': String(owner._id) } });
+
+  it('starts it for the owner on record, on a key made for them', async () => {
+    await onRecord(ana);
+    await create(as(ana));
+    expect(started(await poll())).toHaveLength(1);
+  });
+
+  it('starts it on their own key only when someone else has one too', async () => {
+    const bensKey = 'cm_agent_made_for_ben';
+    const tokenHash = hash(bensKey);
+    await User.updateOne({ _id: nova._id }, { $push: { agentRuntimeTokens: { tokenHash, label: 'key', createdAt: new Date() } } });
+    await AgentCredential.create({ tokenHash, kind: 'runtime', ownerUserId: ben._id, agentUserId: nova._id });
+    // Nothing on record says which of the two it belongs to.
+    await create(as(ana));
+    expect(started(await poll())).toHaveLength(0);
+    await clear();
+    await onRecord(ana);
+    await create(as(ana), { title: 'Fix the header' });
+    expect(await poll(bensKey)).toMatchObject([{ verdict: 'team', payload: { ownerTaskIds: [expect.any(String)] } }]);
+    await clear();
+    await create(as(ana), { title: 'Fix the footer' });
+    expect(started(await poll())).toHaveLength(1);
+  });
+
+  it('does not count when the key was made for someone other than the owner on record', async () => {
+    await create(as(ana));
+    await settled();
+    await onRecord(ben);
+    // Waiting since before the record named Ben.
+    expect(await poll()).toMatchObject([{ verdict: 'team', payload: { ownerTaskIds: [expect.any(String)] } }]);
+    await clear();
+    await create(as(ana), { title: 'Fix the header' });
+    await create(as(ben), { title: 'Fix the footer' });
+    const events = await poll();
+    expect(events.length).toBeGreaterThan(0);
+    expect(started(events)).toHaveLength(0);
+    expect(events.filter((event) => event.payload.ownerTaskIds)).toEqual([]);
+  });
+
+  it('does not count when nothing says who the key was made for', async () => {
+    await onRecord(ana);
+    await create(as(ana));
+    await AgentCredential.deleteMany({ agentUserId: nova._id });
+    const events = await poll();
+    expect(events.length).toBeGreaterThan(0);
+    expect(started(events)).toHaveLength(0);
   });
 });
 

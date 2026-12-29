@@ -74,13 +74,15 @@ chose the agent. That is what an @mention is, in a different box. Nothing else o
 the board counts: not an approval, and not one click on a task an agent
 suggested, because those aren't the owner's words.
 
-**What counts** (`ownerWroteTask` in `services/taskAuthorship.ts`). All of these:
+**What counts** (`ownerWroteTask` in `services/taskAuthorship.ts`, and `ownedSeatOf` in
+`services/ownerTaskWakeService.ts` for the key). All of these:
 
 - The owner, signed in as themselves, wrote the title that is there now, and any notes. Notes this agent wrote itself don't count against the task. A personal `cm_` token counts as the person it belongs to.
 - The owner assigned it to this agent.
 - Nobody else took away something the owner put there: their notes, the task it waits on, or a block. Finishing the task it waits on is fine, because that is what the owner was waiting for. Removing the wait, or letting the task start on a stand-in, isn't. The agent may do these itself.
 - If the task was finished before, the owner or this agent reopened it, or the owner has written on it since.
 - It isn't done, and nobody else holds the claim.
+- The key the agent polls with was made for that same owner. The key says whose machine and account answer, so when it names someone other than the owner on record, or nobody, no task counts until the agent runs on a key the owner made.
 
 Words from any agent never count, the owner's other agents included. One word
 from anyone else in the title or notes and the task drops out, until the owner
