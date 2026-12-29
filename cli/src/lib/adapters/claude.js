@@ -53,6 +53,7 @@ import { describeTurnReap, markTurn, turnReapEnabled } from '@commonlyai/seats/t
  */
 
 import { requireSeatModel, seatModelRequired } from './seat-model.js';
+import { HOOKS_FOLDER_CHANGED, HOOKS_FOLDER_REMOVED } from '../spawn-retry.js';
 import { buildReplyReceipt, claudeRunStats, REPLY_RECEIPT_ENV } from '../reply-receipt.js';
 import { claudeTurnUsage } from '../turn-usage.js';
 import { spawn as childSpawn, spawnSync } from 'child_process';
@@ -1057,7 +1058,9 @@ const runClaude = ({
       stdio: ['ignore', 'pipe', 'pipe', ...passFds],
     }, { ownGroup });
   } finally {
-    closeHeldPaths(passFds);
+    // Emptied as they close, so the caller's own cleanup never closes a
+    // number the host has reused since.
+    closeHeldPaths(passFds.splice(0));
   }
   observeSpawn(proc, onSpawn, controls);
   let stdout = '';
@@ -1674,6 +1677,54 @@ const holdBindSources = (realpath, { write, fdPath }) => {
   return { passFds, bindFds };
 };
 
+// F793: the repository's git hooks folder is bound read-only so its hooks run
+// in the jail. It is mounted from the folder `agent run`'s key check compared
+// (ctx.originalHooksSource, seat-key-file.js checkTurnHooks), never from the
+// hooks path again: that path can be a link retargeted after the check, onto
+// the key file's folder. Where bwrap takes descriptors the folder is held open
+// and checked as F211 holds the workspace, and must be the very folder that was
+// checked (ctx.originalHooksIdentity), so a swap in the startup window moves
+// nothing; elsewhere the checked folder is the bind source. A caller with
+// no check behind it gets the folder's real path now.
+export { HOOKS_FOLDER_CHANGED, HOOKS_FOLDER_REMOVED };
+const holdHooksFolder = (held, ctx, hooksPath, { bindFd }) => {
+  if (!hooksPath) return [];
+  let source = ctx.originalHooksSource || hooksPath;
+  if (!ctx.originalHooksSource) {
+    try {
+      source = realpathSync(hooksPath);
+    } catch {
+      // Bound as given; bwrap refuses a source that isn't there.
+    }
+  }
+  if (!bindFd) return [{ path: hooksPath, source }];
+  try {
+    held.passFds.push(openHeldPath(source, {
+      directory: true,
+      ...(ctx.originalHooksSource ? { identity: ctx.originalHooksIdentity ?? null } : {}),
+      ...(ctx._fdPath ? { fdPath: ctx._fdPath } : {}),
+    }));
+  } catch (error) {
+    closeHeldPaths(held.passFds);
+    // The check only passes a folder that was there, so a missing one was
+    // removed in between, and the next attempt finds no folder and runs. Its
+    // own code makes it a runtime retry before any text is read (spawn-retry.js
+    // classifySpawnFailure), and it leaves out ENOENT, which a missing binary
+    // carries and which holds a retry behind the 15-minute configuration circuit.
+    const removed = error?.code === 'ENOENT';
+    throw Object.assign(
+      new Error(removed
+        ? `refusing this turn: the git hooks folder ${source} was removed after it was checked, `
+          + 'before the sandbox could hold it'
+        : `refusing this turn: the git hooks folder ${source} changed after it was checked, `
+          + `before the sandbox could hold it (${error?.code || 'unreadable'})`, { cause: error }),
+      { code: removed ? HOOKS_FOLDER_REMOVED : HOOKS_FOLDER_CHANGED },
+    );
+  }
+  // stdio is 0-2, so the Nth held descriptor is the child's fd N + 2.
+  return [{ path: hooksPath, source, fd: held.passFds.length + 2 }];
+};
+
 const prepareArgv = async (innerArgv, ctx) => {
   const env = ctx.environment;
   const claudeEnv = withClaudePath(ctx.claudeEnv);
@@ -1941,6 +1992,7 @@ const prepareArgv = async (innerArgv, ctx) => {
     const held = bwrap?.bindFd && ctx.workspaceRealpath
       ? holdBindSources(ctx.workspaceRealpath, { write: grants.includes('write'), fdPath: ctx._fdPath })
       : { passFds: [], bindFds: {} };
+    const hooksBinds = holdHooksFolder(held, ctx, originalHooksPath, { bindFd: Boolean(bwrap?.bindFd) });
     let wrapped;
     try {
       wrapped = wrapArgvWithBwrap([claudeBin, ...innerArgv], env, {
@@ -1962,11 +2014,12 @@ const prepareArgv = async (innerArgv, ctx) => {
         // login there. The state preparation made both real directories.
         writablePaths: [statePath, join(statePath, '.claude'), join(statePath, 'tmp')],
         readOnlyPaths: [
-          ctx.mcpConfigDir, commitHooksPath, originalHooksPath,
+          ctx.mcpConfigDir, commitHooksPath,
           ...(ctx.mcpReadDirectories || []),
           ...(ctx.workspaceGit?.readDirectories || []),
           ...(ctx.workspaceGit?.readPaths || []),
         ].filter(Boolean),
+        readOnlyBinds: hooksBinds,
         // The binaries the jail runs: claude (a user-local install is outside
         // the default binds, and its link points into a versions folder), the
         // node that runs the stdio MCP servers, and the git the history tool runs.
@@ -2178,6 +2231,9 @@ export default {
       // A delete that failed at arm time ends the turn before Claude starts.
       if (credentialRelease.error) throw credentialRelease.error;
     };
+    // Each attempt's bind descriptors. runClaude empties a list it takes; the
+    // finally below closes what a failure before that left open.
+    const heldFds = [];
     let providerProxy = null;
     // A login seat's gateway, when the host names one: config, not a secret.
     let publicLoginBaseUrl = null;
@@ -2455,6 +2511,7 @@ export default {
       const {
         cmd, args, env, childHome, passFds, keychainReadOnly,
       } = await prepareArgv(baseArgs, spawnCtx);
+      heldFds.push(passFds || []);
       armRelease();
       const stdout = await runClaude({
         cmd,
@@ -2553,6 +2610,7 @@ export default {
           restoreCredentialFile(mcpConfig.credential, ctx.runtimeToken);
         }
         const retry = await prepareArgv(retryBase, retryCtx);
+        heldFds.push(retry.passFds || []);
         if (credentialRelease) armRelease();
         const stdout = await runClaude({
           cmd: retry.cmd,
@@ -2605,6 +2663,7 @@ export default {
       }
       throw err;
     } finally {
+      for (const fds of heldFds) closeHeldPaths(fds);
       credentialRelease?.stop();
       await Promise.all(readyFiles.map(({ path }) => rm(path, { force: true }).catch(() => {})));
       if (ownReadyDir) await rm(ownReadyDir, { recursive: true, force: true }).catch(() => {});

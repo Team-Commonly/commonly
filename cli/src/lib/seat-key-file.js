@@ -1,4 +1,6 @@
-import { constants as fsConstants, mkdirSync, realpathSync } from 'node:fs';
+import {
+  constants as fsConstants, lstatSync, mkdirSync, realpathSync,
+} from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import {
@@ -9,6 +11,7 @@ import { resolveProviderKeyFile } from './provider-proxy.js';
 import { claudeJailBinaryFolders } from './adapters/claude.js';
 import { resolveOriginalHooksPath } from './commit-attribution.js';
 import { publicClaudeStateRoot } from './sandbox/seatbelt.js';
+import { fileIdentity } from './sandbox/bind-fd.js';
 
 /**
  * A Claude Code or Codex agent's own API key, kept in a file (F784).
@@ -135,12 +138,27 @@ export const confinedClaudeReads = (adapterName, environment, {
  * is mode 0600, so none of this applies there. A folder that can't be resolved
  * is compared as given.
  */
-export const keyInsideTurnHooks = ({
+export const keyInsideTurnHooks = (args) => {
+  const { folder, holdsKey } = checkTurnHooks(args);
+  return holdsKey ? folder : null;
+};
+
+/**
+ * The check above, with the folder it compared: `folder` is the hooks folder
+ * this turn's jail binds, resolved once to its real path (or as given, when it
+ * can't be resolved), null when the turn binds none; `holdsKey` says whether the
+ * seat's key file is inside it. `agent run` hands the same `folder` to the
+ * adapter, which mounts exactly that folder (F793): a link on the hooks path
+ * retargeted after this check can't move the mount onto the key's folder.
+ * `identity` is that folder's device and inode, so a different folder put at
+ * the same path afterwards is refused; absent when it couldn't be read.
+ */
+export const checkTurnHooks = ({
   keyFile, adapterName, environment, hooksPath, platform = process.platform, realpath = realpathSync,
 }) => {
-  if (!keyFile || typeof hooksPath !== 'string' || !isAbsolute(hooksPath)) return null;
+  if (typeof hooksPath !== 'string' || !isAbsolute(hooksPath)) return { folder: null, holdsKey: false };
   if (platform !== 'linux' || !confinedClaudeReads(adapterName, environment, { platform, binaryFolders: () => [] })) {
-    return null;
+    return { folder: null, holdsKey: false };
   }
   let folder = hooksPath;
   try {
@@ -148,10 +166,25 @@ export const keyInsideTurnHooks = ({
   } catch {
     // Compared as given.
   }
+  let identity;
+  try {
+    // lstat: a link put at the resolved path is not the folder compared.
+    identity = fileIdentity(lstatSync(folder, { bigint: true }));
+  } catch {
+    // Gone since git named it; the adapter refuses whatever is there later.
+  }
+  if (!keyFile) return { folder, identity, holdsKey: false };
   const inside = relative(folder, keyFile);
   const outside = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside);
-  return outside ? null : folder;
+  return { folder, identity, holdsKey: !outside };
 };
+
+/**
+ * What a turn whose hooks folder holds the key is acked with: a setup fault,
+ * never retried. Kept with the pod line it is told with (turn-failure-notice
+ * can't import this file: the Claude adapter this file reads imports it).
+ */
+export { KEY_IN_HOOKS_REASON } from './turn-failure-notice.js';
 
 /**
  * The key file's real path, after the checks a provider key file gets: an
