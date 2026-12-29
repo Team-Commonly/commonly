@@ -1334,7 +1334,7 @@ class SchedulerService {
           try {
             await PodAssetService.createIntegrationSummaryAsset({ integration, summary });
           } catch (assetError) {
-            console.error(`Failed to persist pod asset for integration ${integration._id}:`, assetError);
+            console.error(`Failed to persist pod asset for integration ${integration._id}:`, (assetError as Error).message);
           }
 
           const installations: Array<{ instanceId?: string }> = await AgentInstallation.find({
@@ -1362,20 +1362,6 @@ class SchedulerService {
               })
             )),
           );
-
-          if (integration.type === 'discord') {
-            // eslint-disable-next-line global-require
-            const { recordDiscordSummary } = require('../repositories/discordSummaryHistoryRepository');
-            await recordDiscordSummary({
-              integrationId: integration._id,
-              summaryType: 'hourly',
-              content: (summary as Record<string, unknown>).content,
-              messageCount: (summary as Record<string, unknown>).messageCount,
-              timeRange: (summary as Record<string, unknown>).timeRange,
-              postedToCommonly: false,
-              postedToDiscord: false,
-            });
-          }
 
           await Integration.findByIdAndUpdate(integration._id, {
             'config.messageBuffer': [],

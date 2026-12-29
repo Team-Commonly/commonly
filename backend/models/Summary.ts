@@ -30,6 +30,7 @@ interface ISummary extends Document {
     emailedAt?: Date;
     stalledMarks?: Array<{ episodeId: string; fields: string[]; line?: string }>;
     quotes?: Array<{ line: string; messageId: string; userId: string }>;
+    connectedChat?: boolean;
   };
   analytics: {
     timeline: Array<{
@@ -122,6 +123,8 @@ const summarySchema = new Schema<ISummary>({
       }, { _id: false })],
       default: undefined,
     },
+    // It summarizes a connected chat, and goes by its age (services/connectedChatSummaries.ts).
+    connectedChat: { type: Boolean },
   },
   analytics: {
     timeline: [

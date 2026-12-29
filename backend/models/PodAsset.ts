@@ -76,6 +76,8 @@ const PodAssetSchema = new Schema<IPodAsset>(
 
 PodAssetSchema.index({ podId: 1, createdAt: -1 });
 PodAssetSchema.index({ podId: 1, tags: 1, createdAt: -1 });
+// The nightly sweep looks for old summaries of connected chats in every pod.
+PodAssetSchema.index({ createdAt: 1 }, { partialFilterExpression: { 'metadata.connectedChat': true } });
 PodAssetSchema.index(
   { title: 'text', content: 'text', tags: 'text' },
   { weights: { title: 5, tags: 4, content: 1 } },

@@ -146,8 +146,8 @@ function createGroupMeProvider(integration: { _id: unknown; config?: Record<stri
           if (botId && text.startsWith('!')) {
             console.log('GroupMe command received', {
               integrationId: integration._id,
-              command,
-              text,
+              // Any word after a "!" lands here, so only a command's own name is logged.
+              command: Object.values(GROUPME_COMMANDS).find((known) => known === command) ?? 'unknown',
               hasBotId: !!botId,
             });
 

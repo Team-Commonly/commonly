@@ -45,6 +45,7 @@ interface ChatSummaryInput {
     topUsers?: string[];
     totalItems?: number;
     podName?: string;
+    connectedChat?: boolean;
   };
 }
 
@@ -256,6 +257,7 @@ class PodAssetService {
         topUsers: summary?.metadata?.topUsers || [],
         podName: summary?.metadata?.podName || null,
         read: read && { from: read.from, to: read.to },
+        ...(summary?.metadata?.connectedChat ? { connectedChat: true } : {}),
       },
       createdByType: 'system',
       status: 'active',
@@ -298,6 +300,7 @@ class PodAssetService {
         timeRange: summary?.timeRange || null,
         messageCount: summary?.messageCount || 0,
         summaryType: summary?.summaryType || null,
+        connectedChat: true,
       },
       createdByType: 'system',
       status: 'active',

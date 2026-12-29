@@ -72,6 +72,23 @@ describe('GroupMe provider commands', () => {
     expect(res.sendStatus).toHaveBeenCalledWith(200);
   });
 
+  it.each([
+    ['!summary of the board', '!summary'],
+    ['!hunter2 is the staging password', 'unknown'],
+  ])('logs which command came, never what was written: %s', async (text, command) => {
+    Integration.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({ ...integration, config: { ...integration.config, messageBuffer: [] } }),
+    });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    await createGroupMeProvider(integration).getWebhookHandlers().events({
+      body: { text, group_id: 'group-1', sender_type: 'user', name: 'Sam', user_id: 'user-1' },
+    }, buildRes());
+    const lines = log.mock.calls;
+    log.mockRestore();
+    expect(lines).toContainEqual(['GroupMe command received', { integrationId: 'integration-1', command, hasBotId: true }]);
+    expect(JSON.stringify(lines)).not.toContain(text);
+  });
+
   it('posts summary to pod and acknowledges in GroupMe', async () => {
     const latest = {
       ...integration,

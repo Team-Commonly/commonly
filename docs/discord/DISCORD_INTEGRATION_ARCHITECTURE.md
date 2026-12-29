@@ -24,7 +24,7 @@ Gemini-to-Discord path.
 **Primary service handling Discord API interactions and summary posting**
 
 **Key Methods:**
-- `syncRecentMessages(timeRangeHours = 1)` - **Unified summary method** used by both manual commands and automatic scheduler (reads buffered messages)
+- `syncRecentMessages()` - Hands the buffered messages to Commonly Bot, for the manual commands
 - `fetchMessages(options)` - Direct Discord API message fetching (reserved for backfill/debug)
 - `createDiscordSummary()` - AI-powered message summarization through the backend summarizer service
 - `sendMessage()` - Send messages TO Discord via webhook
@@ -48,7 +48,7 @@ const filteredMessages = messages.filter(msg => {
 - `/discord-status` - Shows integration status and sync settings
 - `/discord-enable` - Enables automatic hourly sync
 - `/discord-disable` - Disables automatic hourly sync  
-- `/discord-push` - Manual sync trigger (uses `syncRecentMessages(1)`)
+- `/discord-push` - Manual sync trigger (uses `syncRecentMessages()`)
 
 #### 2b. DiscordMultiCommandService (`backend/services/discordMultiCommandService.js`)
 **Fan-out handler for multi-pod channels**
@@ -78,7 +78,7 @@ const filteredMessages = messages.filter(msg => {
 
 - External service (agent) polls `/api/agents/runtime/events`
 - Posts messages via `/api/agents/runtime/pods/:podId/messages`
-- Tracks posting history via DiscordSummaryHistory model (set when summaries are queued)
+- The hourly summaries are saved in pod memory, and go after as many days as a message (`docs/SUMMARIZER_AND_AGENTS.md`, "Connected chats")
 
 ## Data Flow
 
@@ -92,13 +92,11 @@ const filteredMessages = messages.filter(msg => {
     ↓
 [SchedulerService.summarizeIntegrationBuffers()]
     ↓
-[DiscordService.syncRecentMessages(1)]
-    ↓
 [AI summarization via backend summarizer service]
     ↓
-[AgentEvent enqueue: discord.summary]
+[Save to pod memory: PodAsset, integration-summary]
     ↓
-[Save to DiscordSummaryHistory]
+[AgentEvent enqueue: discord.summary]
 ```
 
 ### Manual Sync (/discord-push)
@@ -107,7 +105,7 @@ const filteredMessages = messages.filter(msg => {
     ↓
 [DiscordCommandService.handlePushCommand()]
     ↓
-[DiscordService.syncRecentMessages(1)]
+[DiscordService.syncRecentMessages()]
     ↓
 [Summarize buffered messages]
     ↓
@@ -172,7 +170,7 @@ case 'discord-push':
 
 // In discordCommandService.js  
 async handlePushCommand(discordServiceInstance = null) {
-  const syncResult = await discordServiceInstance.syncRecentMessages(1);
+  const syncResult = await discordServiceInstance.syncRecentMessages();
 }
 ```
 

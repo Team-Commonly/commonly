@@ -108,10 +108,10 @@ function createDiscordProvider(integration: IntegrationDoc): DiscordProvider {
       return [];
     },
 
-    async syncRecent({ hours = 1 } = {}): Promise<unknown> {
+    async syncRecent(): Promise<unknown> {
       const service = new DiscordService(integration._id);
       await service.initialize();
-      return service.syncRecentMessages(hours);
+      return service.syncRecentMessages();
     },
 
     async health(): Promise<{ ok: boolean; error?: string }> {

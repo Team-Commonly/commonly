@@ -26,8 +26,8 @@ of an agent's computer and its bound browser target, whose owner-keyed writes us
 `STORE_MODE_BILLING_EVENT`), the Stripe webhook idempotency marker, whose claim uses the helper's `create`
 (a duplicate key means the event was already claimed) and whose outcome record uses `updateWhere`.
 The eighth is `DiscordSummaryHistory` (table
-`discord_summary_histories`, migration `0023`, `STORE_MODE_DISCORD_SUMMARY_HISTORY`), the record of each
-Discord summary queued for Commonly Bot, which is insert-only and uses the helper's `create`.
+`discord_summary_histories`, migration `0023`, `STORE_MODE_DISCORD_SUMMARY_HISTORY`), a second record of each
+Discord summary queued for Commonly Bot, which nothing writes any more.
 The ninth is `NeedsYouEmail` (table `needs_you_emails`, migration `0024`, `STORE_MODE_NEEDS_YOU_EMAIL`),
 one needs-you email per attention item, whose claim uses the helper's `create` (a duplicate key on
 `attentionItemId` means the item was already claimed), whose status changes use `update`, whose first-click
@@ -793,15 +793,9 @@ The other calls these models make are already covered by `findById`, `findOneWhe
      does nothing in `pg`. Now no Mongo-only claim is left uncopied.
   3. Only then start replicas in `pg`. Never run a `dual` or `pg-read` replica alongside a `pg` one for
      this model.
-- **`DiscordSummaryHistory` cannot run in `pg` yet.** `recordDiscordSummary` refuses in `pg` before any
-  write. The helper's pg-only `create` would insert the row (the model is insert-only, keyed by a fresh
-  ObjectId, with no unique index besides `_id`), but it builds the row from `new Model(doc)` without
-  `save()`, so it runs no schema validation and sets no `updatedAt`. Before this model runs in `pg`, its
-  insert needs to validate the document first (`validate()` on the new document) and set `updatedAt` (the
-  schema default already sets `createdAt`),
-  tested on real Postgres. Until then, don't set it to `pg`: both writers would fail after they have
-  queued the summary for Commonly Bot, the Discord sync would report a failure, and the scheduler would
-  leave the buffer uncleared, so the same messages would be summarized again on the next run.
+- **`DiscordSummaryHistory` never needs `pg`.** Nothing writes it any more, and nothing but
+  `clear-old-pod-memory.js chats` reads it. That script deletes the old rows from both databases, whatever
+  the mode. Then the model, its store, `STORE_MODE_DISCORD_SUMMARY_HISTORY` and the table can be removed.
 - **`NeedsYouEmail` cannot run in `pg` yet.** `claimNeedsYouEmail` and `setNeedsYouEmailStatus` refuse in
   `pg` before any write, and `markNeedsYouClicked` and `markIncludedInDigest` go through the helper's
   `updateWhere` and `updateManyWhere`, which throw `not supported in pg mode until step 4`. In `mongo`, `dual`

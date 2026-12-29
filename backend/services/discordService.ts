@@ -9,7 +9,6 @@ const Integration = require('../models/Integration');
 // eslint-disable-next-line global-require
 const DiscordCommandService = require('./discordCommandService');
 // eslint-disable-next-line global-require
-const summarizerService = require('./summarizerService');
 // eslint-disable-next-line global-require
 const config = require('../config/discord');
 // eslint-disable-next-line global-require
@@ -88,10 +87,6 @@ interface BufferedMessage {
   content?: string;
   timestamp?: string | number;
   [key: string]: unknown;
-}
-
-interface SyncOptions {
-  summaryType?: string;
 }
 
 interface SyncResult {
@@ -630,8 +625,6 @@ class DiscordService {
       }
 
       await (discordIntegration as unknown as { save: () => Promise<void> }).save();
-
-      await this.triggerSummarization();
     } catch (error) {
       logOutboundFailure('Error handling message creation:', error);
     }
@@ -683,7 +676,7 @@ class DiscordService {
     }
   }
 
-  async syncRecentMessages(timeRangeHours = 1, options: SyncOptions = {}): Promise<SyncResult> {
+  async syncRecentMessages(): Promise<SyncResult> {
     try {
       if (!(this.integration as IntegrationDoc)?.config?.webhookListenerEnabled) {
         throw new Error('Discord sync not enabled for this integration');
@@ -691,8 +684,6 @@ class DiscordService {
 
       const integration = await Integration.findById(this.integrationId).lean() as IntegrationDoc | null;
       const buffer = integration?.config?.messageBuffer || [];
-      const summaryType =
-        options.summaryType || (timeRangeHours === 1 ? 'hourly' : 'manual');
 
       if (!buffer.length) {
         return {
@@ -768,30 +759,16 @@ class DiscordService {
         )),
       );
 
-      {
-        // eslint-disable-next-line global-require
-        const { recordDiscordSummary } = require('../repositories/discordSummaryHistoryRepository');
-        await recordDiscordSummary({
-          integrationId: (this.integration as IntegrationDoc)._id,
-          summaryType,
-          content: (discordSummary as Record<string, unknown>).content,
-          messageCount: recentMessages.length,
-          timeRange,
-          postedToCommonly: false,
-          postedToDiscord: false,
-        });
+      await Integration.findByIdAndUpdate(this.integrationId, {
+        'config.messageBuffer': [],
+        'config.lastSummaryAt': new Date(),
+      });
 
-        await Integration.findByIdAndUpdate(this.integrationId, {
-          'config.messageBuffer': [],
-          'config.lastSummaryAt': new Date(),
-        });
-
-        return {
-          success: true,
-          messageCount: recentMessages.length,
-          content: `Queued ${recentMessages.length} Discord message(s) for Commonly Bot.`,
-        };
-      }
+      return {
+        success: true,
+        messageCount: recentMessages.length,
+        content: `Queued ${recentMessages.length} Discord message(s) for Commonly Bot.`,
+      };
     } catch (error) {
       const err = error as { message?: string };
       logOutboundFailure('Error syncing Discord messages:', error);
@@ -800,31 +777,6 @@ class DiscordService {
         messageCount: 0,
         content: `Failed to sync Discord messages: ${err.message}`,
       };
-    }
-  }
-
-  async triggerSummarization(): Promise<void> {
-    try {
-      const discordIntegration = this.integration as unknown as {
-        recentMessages?: Array<{ author: string; content: string }>;
-      };
-      const { recentMessages } = discordIntegration;
-
-      if (recentMessages && recentMessages.length >= 10) {
-        const messageTexts = recentMessages
-          .slice(-10)
-          .map((msg) => `${msg.author}: ${msg.content}`)
-          .join('\n');
-
-        const summary = await summarizerService.summarizeText(messageTexts, {
-          source: 'discord',
-          integrationId: this.integrationId,
-        });
-
-        console.log('Discord summary generated:', summary);
-      }
-    } catch (error) {
-      logOutboundFailure('Error triggering summarization:', error);
     }
   }
 
