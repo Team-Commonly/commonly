@@ -244,15 +244,16 @@ describe('the owner hears when their agent is down (F783)', () => {
       await noteOfflineMention({
         podId: String(pod._id), agentName: 'ada-agent', instanceId: 'default', senderId: String(asker._id), messageId: 'm1',
       });
-      for (let i = 0; i < 50 && !(await rowsFor(owner._id)).length; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await settle();
-      }
+      // The email goes out last, a few reads after the row is saved.
+      const emails = () => mockSend.mock.calls.map(([email]) => email)
+        .filter((email) => String(email.recipientUserId) === String(owner._id));
+      // eslint-disable-next-line no-await-in-loop
+      for (let i = 0; i < 50 && !emails().length; i += 1) await settle();
       const [row] = await rowsFor(owner._id);
       expect(row.detail).toBe('Ben is waiting on Ada Agent in Launch room, and it has stopped checking in. '
         + 'Check that the computer it runs on is turned on and online.');
       expect(renderRowEn(row)).toEqual(storedKeyedFields(row));
-      expect(mockSend.mock.calls[0][0].notice).toEqual(EMAIL_NOTICE.darkPlaced);
+      expect(emails().map((email) => email.notice)).toEqual([EMAIL_NOTICE.darkPlaced]);
       expect(EMAIL_NOTICE.darkPlaced.line).not.toMatch(/command|start it/i);
     });
 

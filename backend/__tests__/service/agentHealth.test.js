@@ -274,6 +274,21 @@ describe('GET /api/agents/health', () => {
         online: false, lastSeenAt: listened[0].lastListenedAt.toISOString(),
       });
     });
+
+    it('goes by its report when that is the later one, on either token store', async () => {
+      const reportedAt = new Date(Date.now() - 10_000);
+      await AgentRuntimeObservation.updateOne({ agentUserId: placedBot._id }, { $set: { lastSeenAt: reportedAt } });
+      const listened = tokens(60 * 60 * 1000);
+      const byReport = { online: true, lastSeenAt: reportedAt.toISOString() };
+
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: [] } });
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: listened } });
+      expect((await row()).liveness).toMatchObject(byReport);
+
+      await AgentInstallation.updateOne({ agentName: 'heron-placed' }, { $set: { runtimeTokens: [] } });
+      await User.updateOne({ _id: placedBot._id }, { $set: { agentRuntimeTokens: listened } });
+      expect((await row()).liveness).toMatchObject(byReport);
+    });
   });
 
   it('never lists another pod\'s agent, an uninstalled one, or a co-member\'s agent-dm', async () => {
