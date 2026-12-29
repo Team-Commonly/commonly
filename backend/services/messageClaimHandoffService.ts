@@ -28,7 +28,7 @@ import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
 import {
-  EMPTY_TURN_REASON, HEARD_FIRST, heardAsListener, heardItFirst, unansweredBecause, type UnnamedVia,
+  CANT_RUN_REASONS, EMPTY_TURN_REASON, HEARD_FIRST, heardAsListener, heardItFirst, unansweredBecause, type UnnamedVia,
 } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
@@ -333,22 +333,38 @@ async function passUnnamedOn({
   return row ? (await passRowOn(row, reason, declinedBy, label)).queued : false;
 }
 
-/** Another agent woke on this message, and has it still or answered it. */
+/**
+ * Another agent woke on this message, or was asked by one that did, and has it
+ * still or answered it. One this agent passed it to is passRowOn's to find.
+ */
 const withAnotherAgent = async (row: UnnamedRow, messageId: string): Promise<boolean> => Boolean(await AgentEvent.exists({
   _id: { $ne: row._id },
   podId: row.podId,
   'payload.messageId': messageId,
-  'payload.claimHandoff': { $exists: false },
+  'payload.claimHandoff.from': { $ne: identityKey(row.agentName, row.instanceId) },
   deliveryMode: { $ne: 'digest' },
   $or: [{ status: { $in: ['pending', 'delivered'] } }, { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } }],
 }));
 
+/** Its turn is over and nothing came of it: whoever is asked next can claim the message. */
+const recordTurnEnded = async (row: UnnamedRow, messageId: string): Promise<string[]> => {
+  try {
+    return await MessageClaimService.recordPassedOn({
+      messageId, podId: String(row.podId), agentName: String(row.agentName || ''), instanceId: row.instanceId, turnEnded: true,
+    }) || [];
+  } catch (err) {
+    console.warn('[unnamed-message] ended turn not recorded on the claim:', (err as Error).message);
+    return [];
+  }
+};
+
 /**
  * F842: an agent that has a message from the channel couldn't answer it, as far as
  * its event says (unansweredBecause). The one that heard it first may never have
- * claimed it: an SDK or webhook agent doesn't have to. Any other is judged when it
- * let its claim go, or its turn ran and printed nothing, unless another agent it
- * woke with has the message. True when somebody else has it now.
+ * claimed it: an SDK or webhook agent doesn't have to. Any other is judged when an
+ * agent let the claim go, itself included, when it can't run at all, or when its
+ * turn ran and printed nothing. Then nobody is asked while another agent has the
+ * message, or after one answered. True when somebody else has it now.
  */
 async function passFailedOn(
   row: UnnamedRow, reason: 'failed' | 'not-picked-up', delivery: UnnamedRow['delivery'] = row.delivery,
@@ -359,18 +375,24 @@ async function passFailedOn(
   if ((await MessageClaimService.holder(messageId))?.claimed) return false;
   const letGoBy = await MessageClaimService.letGoBy(messageId);
   const letGo = letGoBy.includes(self);
-  if (!heardItFirst(row.payload)) {
+  // An agent that can't run, and says so in the pod, refuses its claim, when it has
+  // one, and settles the event as an error. That line isn't an answer.
+  const cantRun = delivery?.outcome === 'error' && (letGo || CANT_RUN_REASONS.includes(String(delivery.reason)));
+  const heardWithOthers = !heardItFirst(row.payload);
+  if (heardWithOthers) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { ownAgentFirstOn } = require('./unnamedListenerService') as typeof import('./unnamedListenerService');
-    if (!ownAgentFirstOn() || !(letGo || delivery?.reason === EMPTY_TURN_REASON)
-      || await withAnotherAgent(row, messageId)) return false;
+    if (!ownAgentFirstOn()) return false;
+    if (!letGoBy.length && !cantRun && delivery?.reason !== EMPTY_TURN_REASON) return false;
   }
-  // An agent that can't run, and says so in the pod, refuses its claim and settles
-  // the event as an error. That line isn't an answer.
-  if (!(letGo && delivery?.outcome === 'error') && await alreadyAnswered(row)) return false;
+  if (!cantRun && await alreadyAnswered(row)) return false;
   // Not after a turn that failed, or a reply that was held: there was more to say.
   if (delivery?.outcome === 'no_action' && await reactedTo(row)) return false;
-  return (await passRowOn(row, reason, letGoBy)).queued;
+  // Before the others are looked at: when one of them fails next, this one has had
+  // its turn.
+  const hadIt = letGo ? letGoBy : [...letGoBy, ...await recordTurnEnded(row, messageId)];
+  if (heardWithOthers && await withAnotherAgent(row, messageId)) return false;
+  return (await passRowOn(row, reason, hadIt)).queued;
 }
 
 /** An agent on someone's computer that is checking in takes a wake within seconds. */

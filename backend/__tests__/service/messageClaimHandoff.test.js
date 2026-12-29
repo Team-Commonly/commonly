@@ -155,6 +155,75 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
     expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: true });
   });
 
+  describe('two agents that were named', () => {
+    const as = (agentName) => ({ messageId, podId: String(podId), agentName });
+    const empty = { outcome: 'no_action', reason: 'empty-output' };
+    const signedOut = { outcome: 'error', reason: 'claude-signed-out' };
+    const handedOn = async () => (await AgentEvent.find({ 'payload.claimHandoff': { $exists: true } }).lean())
+      .map((event) => event.agentName);
+    const settle = async (event, delivery) => {
+      await AgentEvent.updateOne({ _id: event._id }, { $set: { status: 'acked', delivery } });
+      return MessageClaimHandoffService.passFailedOn(event.toObject(), 'failed', delivery);
+    };
+    let ana;
+    let rex;
+    beforeEach(async () => {
+      await seedCohort(['seat-b', 'seat-c'], {});
+      await AgentEvent.updateMany({}, { $set: { deliveryMode: 'digest' } });
+      [ana, rex] = await Promise.all(['ana', 'rex'].map((agentName) => AgentEvent.create({
+        agentName, instanceId: 'default', podId, type: 'chat.mention', payload: { ...sourcePayload(agentName, {}), wakeOnMessage: false },
+      })));
+    });
+
+    // The first refusal keeps the claim's row, so the second agent's finished claim
+    // stays on it, and would turn away whoever is asked next.
+    test('one can\'t run, then the other prints nothing: the next one is asked, and can claim it', async () => {
+      await MessageClaimService.claim(as('ana'));
+      await MessageClaimHandoffService.release({
+        messageId, agentName: 'ana', outcome: 'refused', reason: 'delivery-refused',
+      });
+      expect(await settle(ana, signedOut)).toBe(false);
+      await MessageClaimService.claim(as('rex'));
+      expect(await MessageClaimHandoffService.release({ messageId, agentName: 'rex', outcome: 'completed' }))
+        .toMatchObject({ released: true, state: 'completed' });
+      expect(await settle(rex, empty)).toBe(true);
+
+      expect(await handedOn()).toEqual(['seat-b']);
+      expect(await MessageClaimService.claim(as('seat-b')))
+        .toMatchObject({ claimed: true, declinedBy: ['ana:default', 'rex:default'] });
+    });
+
+    test('one prints nothing, then the other fails without a claim: the next one is asked', async () => {
+      await MessageClaimService.claim(as('ana'));
+      await MessageClaimHandoffService.release({ messageId, agentName: 'ana', outcome: 'completed' });
+      expect(await settle(ana, empty)).toBe(false);
+      expect(await handedOn()).toEqual([]);
+      expect(await settle(rex, { outcome: 'error', reason: 'crashed' })).toBe(true);
+      expect(await handedOn()).toEqual(['seat-b']);
+    });
+
+    test('one\'s model refused it and the next has it: the other\'s empty turn asks nobody more', async () => {
+      await MessageClaimService.claim(as('ana'));
+      await MessageClaimHandoffService.release({
+        messageId, agentName: 'ana', outcome: 'refused', reason: 'upstream-refused', status: 429,
+      });
+      expect(await handedOn()).toEqual(['seat-b']);
+      await settle(ana, { outcome: 'no_action', reason: 'upstream-refused-429' });
+      expect(await settle(rex, empty)).toBe(false);
+      expect(await handedOn()).toEqual(['seat-b']);
+    });
+
+    test('one answered: the other\'s empty turn asks nobody, and takes nothing back', async () => {
+      await MessageClaimService.recordPassedOn(as('seat-c'));
+      await MessageClaimService.claim(as('ana'));
+      await MessageClaimService.release({ messageId, agentName: 'ana', outcome: 'completed' });
+      await AgentEvent.updateOne({ _id: ana._id }, { $set: { status: 'acked', delivery: { outcome: 'posted' } } });
+      expect(await settle(rex, empty)).toBe(false);
+      expect(await handedOn()).toEqual([]);
+      expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: false, claimedBy: 'ana', state: 'completed' });
+    });
+  });
+
   // F842: seat-a took the message, its computer slept, and seat-b was asked.
   describe('an agent that comes back after its message was passed on', () => {
     const as = (agentName) => ({ messageId, podId: String(podId), agentName });
@@ -192,6 +261,17 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
       await finish('seat-b');
       await MessageClaimService.recordPassedOn(as('seat-a'));
       expect(await MessageClaimService.claim(as('seat-a'))).toMatchObject({ claimed: false, state: 'completed' });
+    });
+
+    test('its own finished claim is taken back only once its turn has ended', async () => {
+      await MessageClaimService.recordPassedOn(as('seat-b'));
+      await MessageClaimService.claim(as('seat-a'));
+      await finish('seat-a');
+      expect(await MessageClaimService.recordPassedOn(as('seat-a'))).toEqual([]);
+      expect(await MessageClaimService.claim(as('seat-c'))).toMatchObject({ claimed: false, state: 'completed' });
+      expect(await MessageClaimService.recordPassedOn({ ...as('seat-a'), turnEnded: true }))
+        .toEqual(['seat-b:default', 'seat-a:default']);
+      expect(await MessageClaimService.claim(as('seat-c'))).toMatchObject({ claimed: true });
     });
 
     test('recorded twice, it is listed once', async () => {
