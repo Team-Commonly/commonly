@@ -21,8 +21,8 @@ mockDbPg.pool = pool;
 
 beforeAll(async () => {
   await setupMongoDb();
-  // What a sweep writes for the account: its hand-backs, review dates and asks.
-  for (const file of ['0029_hand_backs', '0041_hand_back_work_snapshot', '0048_agent_reviews', '0051_owner_asks']) {
+  // What a sweep writes for the account: its hand-backs, review dates, turn usage and asks.
+  for (const file of ['0029_hand_backs', '0041_hand_back_work_snapshot', '0048_agent_reviews', '0049_agent_turn_usage', '0051_owner_asks']) {
     // eslint-disable-next-line no-await-in-loop
     await pool.query(fs.readFileSync(path.join(__dirname, `../../config/migrations/${file}.sql`), 'utf8'));
   }

@@ -208,13 +208,26 @@ agent's request keeps the `request-not-taken` line above, at most once a day,
 which then carries `askId`. The email has fixed words: no names, nothing from the
 request. Within the hour, further requests make no ask.
 
+**Where the words are.** Nowhere but in the message, comment or task itself. The
+Activity item stores a title and no request text. The text is read when Activity
+is served, so once the message is deleted or passes the message window the item
+closes and nothing shows it. A held request is read from its message or comment
+too, never from the card's row, which drops its copy once the request is over.
+The card in the pod still shows it, like any card that asks first.
+
+**A task's ask follows the refusal.** The board says a task was refused until its
+words, assignee or status change. The ask goes by the same record: while the
+agent isn't refusing the task as it is now, the list and Activity leave it out,
+the draft answers 409, and the task's row has no `canAskAgent`. If the agent
+refuses it again, the same ask is back.
+
 **The routes** (`routes/ownerAsks.ts`), for people only:
 
 | Route | What it does |
 |---|---|
 | `GET /api/owner-asks?podId=` | The caller's own asks in a pod they are in |
-| `GET /api/owner-asks/:id/draft` | The whole request as it is now. 404 unless the caller owns the ask and is still a member; 410 `request_gone` once the message or task is deleted |
-| `POST /api/owner-asks/task` | The same draft for a task assigned to the caller's agent, from the board. It tells nobody |
+| `GET /api/owner-asks/:id/draft` | The whole request as it is now. 404 unless the caller owns the ask and is still a member; 410 `request_gone` once the message, comment or task is deleted; 409 `not_waiting` for a task the agent isn't refusing now |
+| `POST /api/owner-asks/task` | The same draft for a task assigned to the caller's agent, from the board, when the agent refused it (409 `not_waiting` otherwise). It tells nobody |
 
 **The quote wakes nobody.** The draft drops the `@` from every handle that
 reaches an agent or a person in the pod, by the map mentions are routed with.
@@ -227,11 +240,14 @@ the message is stored, the ask becomes `sent` only if the author is the ask's
 owner, it is the same pod, the ask is open, and the message mentions the agent
 outside its `>` lines. Then the line's payload gets `sent: true`, the Activity
 item closes, and a held request's card ends as `moot`. A wrong id changes nothing
-and never fails or delays the message.
+and never fails the message. The answer to a message that carries an ask waits up
+to a second for this, so a page that reads the list next sees `sent`. The page
+takes its button away only when the list says so.
 
 **An agent that asks first** ([ask-before-others.md](./ask-before-others.md)).
-When its CLI reports a login, approving someone else's request can't run it, so
-the card carries `ownerMustAsk`, `askId` and `ownerName`. The server still takes an Approve,
+When its CLI reports a login (`reportedAccount.kind`, nothing else: a refusal
+alone doesn't say it, since a person's own session and a bridge refuse on a key
+too), approving someone else's request can't run it, so the card carries `ownerMustAsk`, `askId` and `ownerName`. The server still takes an Approve,
 because that report is unverified and the CLI decides.
 
 ## Which seats are stamped

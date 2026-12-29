@@ -13,6 +13,7 @@
  */
 import AgentCredential from '../models/AgentCredential';
 import Pod from '../models/Pod';
+import Post from '../models/Post';
 import Task from '../models/Task';
 import User from '../models/User';
 import * as ownerAsks from '../repositories/ownerAskRepository';
@@ -86,6 +87,31 @@ const readMessage = async (id: string): Promise<{
     content: String(row.content || ''),
     threadRootId: row.thread_root_id ? String(row.thread_root_id) : null,
   };
+};
+
+const numericId = (value: unknown): string | null => (/^\d+$/.test(String(value ?? '')) ? String(value) : null);
+
+/**
+ * A held request's words, from the message or comment it was made in. Its row
+ * names that and is never read for the words: they leave the row once the
+ * request is decided. Null when the message or comment is gone.
+ */
+const readHeldRequest = async (
+  approvalId: unknown, podId: string, askerUserId: string,
+): Promise<{ text: string; messageId: string | null } | null> => {
+  const held = await ApprovalAction.findById(approvalId).select('heldEvent').lean() as Row | null;
+  const { messageId, thread } = held?.heldEvent?.payload || {};
+  const id = numericId(messageId);
+  if (id) {
+    const message = await readMessage(id);
+    return message?.podId === podId && message.userId === askerUserId ? { text: message.content, messageId: id } : null;
+  }
+  const { postId, commentId } = (thread || {}) as { postId?: unknown; commentId?: unknown };
+  if (!isId(String(postId)) || !isId(String(commentId))) return null;
+  const post = await Post.findOne({ _id: postId, podId, 'comments._id': commentId } as never)
+    .select('comments.$').lean() as unknown as Row | null;
+  const comment = post?.comments?.[0];
+  return comment && String(comment.userId) === askerUserId ? { text: String(comment.text), messageId: null } : null;
 };
 
 /** `notice`: the owner is told about this one, so it counts against the hour. */
@@ -254,6 +280,7 @@ export async function askForRunRequest({ approvalId, podId, agentName, instanceI
     ]);
     if (!agent || !asker || !pod || !mayAskIn(pod, ownerUserId) || String(asker._id) === ownerUserId) return null;
     if (await loginOwnerOf(agent) !== ownerUserId) return null;
+    if (!await readHeldRequest(approvalId, String(pod._id), String(asker._id))) return null;
     const ask = await createAsk({
       agent, ownerUserId, asker, podId: pod._id,
       source: { type: 'run_request', id: String(approvalId) }, threadRootId: threadRootId ? String(threadRootId) : null,
@@ -301,8 +328,6 @@ const handlesIn = async (pod: Row, senderId: string): Promise<{ map: Map<string,
   return { map, names };
 };
 
-const numericId = (value: unknown): string | null => (/^\d+$/.test(String(value ?? '')) ? String(value) : null);
-
 /** The request as it is now, or null when it was deleted. `waiting`: false for a task the agent isn't refusing now. */
 const readRequest = async (ask: Ask): Promise<{ text: string; messageId: string | null; waiting: boolean } | null> => {
   if (ask.source.type === 'task') {
@@ -311,13 +336,8 @@ const readRequest = async (ask: Ask): Promise<{ text: string; messageId: string 
     return task && { text: taskRequest(task), messageId: null, waiting: refusedBy(task, ask.agentUserId) };
   }
   if (ask.source.type === 'run_request') {
-    const held = await ApprovalAction.findById(ask.source.id).select('params heldEvent').lean() as Row | null;
-    if (!held) return null;
-    const messageId = numericId(held.heldEvent?.payload?.messageId);
-    const there = messageId ? await readMessage(messageId) : null;
-    // The card keeps its own copy. Once the message is gone, that copy isn't handed out here.
-    if (messageId && there?.podId !== String(ask.podId)) return null;
-    return { text: String(held.params?.request || ''), messageId, waiting: true };
+    const held = await readHeldRequest(ask.source.id, String(ask.podId), String(ask.askerUserId));
+    return held && { ...held, waiting: true };
   }
   const message = await readMessage(ask.source.id);
   if (!message || message.podId !== String(ask.podId) || message.userId !== String(ask.askerUserId)) return null;
