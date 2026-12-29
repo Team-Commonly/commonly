@@ -21,6 +21,7 @@ import { deleteRunReportsFor } from './agentRunReportService';
 import { clearStopReportsOfOwner } from './agentStopReports';
 import { deleteUiEventsFor } from './usageEvents';
 import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
+import { deleteDigestsOf } from './digestQuotes';
 import { removeRecapCopies } from './recapCopies';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
@@ -349,12 +350,13 @@ const anonymizeChatAuthor = async (userId: string): Promise<void> => {
 
 // F819: the clean-ups keep each pod's last chat recap, so one naming this
 // person would no longer age out. The recaps of the pods they wrote in go; the
-// next hourly summary reads their messages under the anonymous author.
+// next hourly summary reads their messages under the anonymous author. Their own
+// digests go too, and the lines that quote them in other people's.
 // A summary run that read the old name can still save after that, so a later
 // sweep takes, once, what was saved within RECAP_LATE_RUN_MS of the first pass:
 // far longer than the model calls a run makes.
 const RECAP_LATE_RUN_MS = 60 * 60 * 1000;
-const deleteRecapsOfTheirPods = async (userId: string, nameGone: boolean): Promise<void> => {
+const deleteRecapsAndDigestsOf = async (userId: string, nameGone: boolean): Promise<void> => {
   const receipt = await AccountDeletion.findById(userId).select('recapsDeletedAt recapsSweptAt').lean();
   if (receipt?.recapsSweptAt) return;
   const lateUntil = receipt?.recapsDeletedAt
@@ -370,6 +372,7 @@ const deleteRecapsOfTheirPods = async (userId: string, nameGone: boolean): Promi
     await Summary.deleteMany({ type: 'chats', ...theirs });
     await removeRecapCopies(theirs);
   }
+  await deleteDigestsOf(userId);
   // A pass counts only once the name is gone: until then a run can still read it.
   if (!nameGone) return;
   await AccountDeletion.updateOne({ _id: userId },
@@ -519,7 +522,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => deleteMemoryOnlyTheyUsed(userId),
         () => anonymizeChatAuthor(userId).then(() => { nameGone = true; }),
         // After the anonymising, so a recap written next names no one.
-        () => deleteRecapsOfTheirPods(userId, nameGone),
+        () => deleteRecapsAndDigestsOf(userId, nameGone),
         // Receipts stay, so this round also catches a late line: an agent that
         // outlives its owner keeps botMetadata.ownerUserId, and that must stay,
         // because without it the next caller is stamped as the agent's owner.
@@ -693,7 +696,7 @@ export const deleteOwnAccount = async (
   await anonymizeChatAuthor(userId);
   // A failure here leaves the recaps to the sweep.
   try {
-    await deleteRecapsOfTheirPods(userId, true);
+    await deleteRecapsAndDigestsOf(userId, true);
   } catch (error) {
     console.warn('[account-deletion] pod recaps not deleted yet:', (error as Error)?.name || 'Error');
   }

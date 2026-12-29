@@ -75,6 +75,7 @@ The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the
   - `PG_RETENTION_EXEMPT_POD_IDS` and a server without a message limit keep the copies as long as the messages. Deleting an account removes these copies with the recaps.
   - Nothing retries a copy that was missed because MongoDB was away: it goes when a message near it goes, or with the script below, which leaves `PG_RETENTION_EXEMPT_POD_IDS` alone.
 - **While a recap is being written**: after it's stored, the server checks that every message it was written from is still there and unchanged. If not, or if it can't tell, the recap and its copy are removed and the next run writes new ones. This covers the bot and the server's own summaries. Another agent's recap is checked only by the rules above, when a message changes later.
+- **Daily digests** follow the same rule line by line: `docs/runbooks/daily-digest.md`.
 - **Left from before**: `node dist/scripts/clear-old-pod-memory.js recaps` counts the copies whose messages had already gone, and `skills` the skills a model wrote from chat. Both delete only with `--delete=<count>`.
 - **Failed check**: that pod is skipped for the hour and one line is logged.
 - **By hand** (`/trigger`, `/debug`, `/pod/:podId/refresh`, an @mention) always runs.

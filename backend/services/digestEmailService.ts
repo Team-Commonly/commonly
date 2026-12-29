@@ -262,20 +262,25 @@ class DigestEmailService {
         // acknowledgement we can coordinate with MongoDB, so at-most-once is
         // the safer failure mode: a crash can drop one digest, but can never
         // deliver the same digest twice on a retry or concurrent cron run.
+        // The claim also reads the digest again: a line goes when the message it
+        // quotes is deleted (digestQuotes), and the run may have started long ago.
         const emailedAt = new Date();
-        const claim = await Summary.updateOne(
-          { _id: summary._id, 'metadata.emailedAt': { $exists: false } },
+        const claimed: DigestSummary | null = await Summary.findOneAndUpdate(
+          {
+            _id: summary._id,
+            'metadata.emailedAt': { $exists: false },
+            ...(heldAsks.length ? {} : { 'metadata.totalItems': { $gt: 0 } }),
+          },
           { $set: { 'metadata.emailedAt': emailedAt } },
+          { returnDocument: 'after' },
         );
-        const claimed = Number(claim?.modifiedCount ?? claim?.nModified ?? 0) === 1;
         if (!claimed) {
           result.skipped += 1;
           continue;
         }
-        if (summary.metadata) summary.metadata.emailedAt = emailedAt;
 
         const sendId = emailReturns.newSendId();
-        const bodies = buildEmailBodies(summary, unsubscribeToken, heldAsks, sendId);
+        const bodies = buildEmailBodies(claimed, unsubscribeToken, heldAsks, sendId);
         const sent = await sendEmail({
           to: user.email,
           subject: bodies.subject,
@@ -319,7 +324,7 @@ class DigestEmailService {
         // failing must not undo the delivery or the others.
         const shown = new Map<string, number>();
         for (const item of bodies.items) shown.set(item, (shown.get(item) || 0) + 1);
-        for (const mark of summary.metadata?.stalledMarks || []) {
+        for (const mark of claimed.metadata?.stalledMarks || []) {
           // Keyed the way the digest stores it, as a bullet, so a name that
           // itself starts with "- " still matches its shown item.
           const key = mark.line ? cleanMarkdownLine(`- ${mark.line}`) : '';

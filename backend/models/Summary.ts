@@ -29,6 +29,7 @@ interface ISummary extends Document {
     eventId?: string;
     emailedAt?: Date;
     stalledMarks?: Array<{ episodeId: string; fields: string[]; line?: string }>;
+    quotes?: Array<{ line: string; messageId: string; userId: string }>;
   };
   analytics: {
     timeline: Array<{
@@ -112,6 +113,15 @@ const summarySchema = new Schema<ISummary>({
       }, { _id: false })],
       default: undefined,
     },
+    // The digest lines that quote a chat message (services/digestQuotes.ts).
+    quotes: {
+      type: [new Schema({
+        line: { type: String, required: true },
+        messageId: { type: String, required: true },
+        userId: { type: String, required: true },
+      }, { _id: false })],
+      default: undefined,
+    },
   },
   analytics: {
     timeline: [
@@ -189,6 +199,8 @@ summarySchema.index({ type: 1, createdAt: -1 });
 summarySchema.index({ type: 1, podId: 1, createdAt: -1 });
 summarySchema.index({ 'timeRange.start': 1, 'timeRange.end': 1 });
 summarySchema.index({ type: 1, 'metadata.userId': 1, createdAt: -1 });
+// Every deleted or edited message looks for the digests that quote it.
+summarySchema.index({ 'metadata.quotes.messageId': 1 }, { sparse: true });
 // One scheduled digest per person per day, even when two scheduler runs of one
 // hour overlap (a roll, or a partitioned worker beside its replacement).
 const DIGEST_KEY_FIELDS = { 'metadata.digestKey': 1 as const };

@@ -1,5 +1,6 @@
 import { escapeRegExp } from '../utils/escape';
 import { textRef, type AttentionText, type AttentionTextRef } from './attentionText';
+import { dropDigestQuotes } from './digestQuotes';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -1508,8 +1509,9 @@ const quoting = (messageIds: unknown[]): Record<string, unknown> | null => {
 /**
  * Messages were deleted, by a person or by the daily clean-up (`aged`): the
  * words the inbox copied from them go too, from closed items as well, and open
- * items close. The item stays, with who wrote, when, and its link. A message
- * that moved here from Mongo is known by either id, so callers pass both.
+ * items close. The item stays, with who wrote, when, and its link. Digest lines
+ * that quote them go as well. A message that moved here from Mongo is known by
+ * either id, so callers pass both.
  *
  * Never throws: the messages are already gone. What a failure leaves behind,
  * scripts/inbox-deleted-messages counts and clears.
@@ -1528,12 +1530,14 @@ export const dropMessageExcerpts = async (
     console.warn('[attention] a deleted message keeps its inbox text:', (error as Error).message);
   }
   await resolveMany('message', messageIds);
+  await dropDigestQuotes(messageIds);
 };
 
 /**
  * A message was edited: its inbox items show what it says now, closed items
- * included, so words someone took out don't stay there. An edit that lands
- * after the delete changes nothing. Never throws, as above.
+ * included, so words someone took out don't stay there. A digest is a record of
+ * its day, so a line that quotes the message goes. An edit that lands after the
+ * delete changes nothing. Never throws, as above.
  */
 export const updateMessageExcerpts = async (messageIds: unknown[], content: unknown): Promise<void> => {
   const items = quoting(messageIds);
@@ -1547,6 +1551,7 @@ export const updateMessageExcerpts = async (messageIds: unknown[], content: unkn
   } catch (error) {
     console.warn('[attention] an edited message keeps its old inbox text:', (error as Error).message);
   }
+  await dropDigestQuotes(messageIds);
 };
 
 // `${podId}:${messageId}` keys for messages that already have a decision row

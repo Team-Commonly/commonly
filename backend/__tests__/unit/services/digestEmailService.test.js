@@ -13,6 +13,7 @@ const SystemSetting = require('../../../models/SystemSetting');
 const AttentionItem = require('../../../models/AttentionItem');
 const NeedsYouEmail = require('../../../models/NeedsYouEmail');
 const Pod = require('../../../models/Pod');
+const { dropDigestQuotes } = require('../../../services/digestQuotes');
 const {
   setupMongoDb,
   closeMongoDb,
@@ -153,6 +154,64 @@ describe('digestEmailService', () => {
     await digestEmailService.sendDigestEmails([runEntry(await createDigest(user))]);
     expect(noted).not.toHaveBeenCalled();
     noted.mockRestore();
+  });
+
+  describe('a message it quotes is deleted after the run began', () => {
+    const GONE = '- ben in Launch: the staging password is hunter2';
+    const quoting = async (user, content) => {
+      const digest = await createDigest(user, content.split('\n').length, content);
+      await Summary.updateOne({ _id: digest._id }, {
+        $set: { 'metadata.quotes': [{ line: GONE.slice(2), messageId: '7', userId: 'ben' }] },
+      });
+      return digest;
+    };
+    /** The run has read the digests, and is reading the first person's row. */
+    const deleteMidRun = () => {
+      const findById = User.findById.bind(User);
+      jest.spyOn(User, 'findById').mockImplementationOnce((id) => ({
+        select: async (fields) => {
+          await dropDigestQuotes(['7']);
+          return findById(id).select(fields);
+        },
+      }));
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('emails the digest without that line', async () => {
+      const digest = await quoting(await createUser(), `- A useful update\n${GONE}`);
+      deleteMidRun();
+      expect(await digestEmailService.sendDigestEmails([runEntry(digest)])).toMatchObject({ sent: 1 });
+      const [email] = mockSendEmail.mock.calls[0];
+      expect(email.textBody).toContain('- A useful update');
+      expect(JSON.stringify(email)).not.toContain('hunter2');
+    });
+
+    it('sends nothing when that was the only line, and does not call it sent', async () => {
+      const digest = await quoting(await createUser(), GONE);
+      deleteMidRun();
+      expect(await digestEmailService.sendDigestEmails([runEntry(digest)])).toMatchObject({ sent: 0, skipped: 1, failed: 0 });
+      expect(mockSendEmail).not.toHaveBeenCalled();
+      expect((await Summary.findById(digest._id)).metadata.emailedAt).toBeUndefined();
+    });
+
+    it('still sends what waits on the person when that was the only line', async () => {
+      const user = await createUser();
+      const pod = await Pod.create({ name: 'Research', type: 'chat', createdBy: user._id, members: [user._id] });
+      const ask = await AttentionItem.create({
+        recipientUserId: user._id, podId: pod._id, kind: 'blocked',
+        source: { type: 'message', id: 'blocked-2' }, title: 'Scout needs a key', podName: 'Research', status: 'open',
+      });
+      await NeedsYouEmail.create({
+        attentionItemId: ask._id, recipientUserId: user._id, clickToken: 'd'.repeat(48), status: 'overflow',
+      });
+      const digest = await quoting(user, GONE);
+      deleteMidRun();
+      expect(await digestEmailService.sendDigestEmails([runEntry(digest)])).toMatchObject({ sent: 1 });
+      const [email] = mockSendEmail.mock.calls[0];
+      expect(email.textBody).toContain('An item needs your attention on Commonly');
+      expect(email.textBody).toContain('The messages in this digest were deleted or changed.');
+      expect(JSON.stringify(email)).not.toContain('hunter2');
+    });
   });
 
   it('carries held needs-you asks into the next digest once', async () => {

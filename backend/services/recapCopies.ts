@@ -3,6 +3,8 @@
  * and agents search it long after the recap itself is cleaned up. A copy goes when
  * a message it may quote is deleted or edited, so nothing said there outlives it.
  */
+import { unchangedSince, usesPostgres } from './messagesUnchanged';
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pool } = require('../config/db-pg');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -29,9 +31,6 @@ export const CHAT_COPY = { type: 'summary', sourceType: 'chat-summary', 'metadat
 const COPY_UNDER_RULE = { ...CHAT_COPY, 'metadata.read': { $exists: true } };
 
 const RECAP_AGENT = 'commonly-bot';
-// An edit this much older than a read may still be newer: the database and this
-// server each have a clock of their own.
-const CLOCKS_APART_MS = 5000;
 
 /** What a recap was written from: its first and last message, and when the first read began. */
 export interface RecapRead { from: Date | null; to: Date | null; ids: string[]; at: Date }
@@ -41,8 +40,6 @@ type Copy = {
   createdAt: Date;
   metadata?: { read: { from: Date | null; to: Date | null } | null; timeRange?: { start?: Date; end?: Date } | null };
 };
-
-const usesPostgres = (): boolean => Boolean(pool && process.env.PG_HOST);
 
 // The bot reads, saves its recap and only then acks, so a run that is still going
 // has its request open. A request that timed out waits as pending again.
@@ -94,32 +91,6 @@ export async function recapRead(agent: Agent, podId: unknown): Promise<RecapRead
   };
 }
 
-const unchangedSince = async ({ ids, at }: RecapRead): Promise<number> => {
-  const before = new Date(+at - CLOCKS_APART_MS);
-  if (!usesPostgres()) {
-    return MongoMessage.countDocuments({
-      _id: { $in: ids },
-      // A new message's two times are stamped a moment apart.
-      $or: [
-        { updatedAt: { $not: { $gt: before } } },
-        { $expr: { $lt: [{ $subtract: ['$updatedAt', '$createdAt'] }, 1000] } },
-      ],
-    });
-  }
-  // A message kept its MongoDB id when it moved to Postgres, and is served under it.
-  const numbered = ids.filter((id) => /^\d+$/.test(id));
-  const moved = ids.filter((id) => !/^\d+$/.test(id));
-  // Only then: not every server has an index on that column.
-  const orMoved = moved.length ? 'OR legacy_mongo_id = ANY($3::text[])' : '';
-  const { rows } = await pool.query(
-    `SELECT COUNT(*)::int AS n FROM messages
-      WHERE (id = ANY($1::int[]) ${orMoved})
-        AND (updated_at IS NULL OR updated_at <= $2 OR updated_at = created_at)`,
-    [numbered.map(Number), before, ...(moved.length ? [moved] : [])],
-  );
-  return rows[0].n;
-};
-
 /** Deletes the pod memory that matches, and its text in the pod's search index. */
 export async function removePodMemory(match: Record<string, unknown>): Promise<number> {
   const rows: Array<{ _id: unknown; podId: unknown }> = await PodAsset.find(match).select('podId').lean();
@@ -142,8 +113,8 @@ export async function forgetStaleRecap(
   podId: unknown, summary: { _id?: unknown }, read: RecapRead | null,
 ): Promise<boolean> {
   if (!read?.ids.length) return false;
-  const unchanged = await unchangedSince(read).catch(() => -1);
-  if (unchanged === read.ids.length) return false;
+  const unchanged = await unchangedSince(read.ids, read.at).catch(() => []);
+  if (unchanged.length === read.ids.length) return false;
   await Summary.deleteOne({ _id: summary._id });
   await removeRecapCopies({ podId, 'sourceRef.summaryId': summary._id });
   return true;

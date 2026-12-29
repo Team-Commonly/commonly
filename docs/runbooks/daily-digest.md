@@ -19,6 +19,30 @@ Content comes from the activity recap and is limited to the recipient's own
 private pods. Only digests with at least one line are emailed, and only to
 verified users who haven't turned the digest off.
 
+## A line goes when the message it quotes does
+
+"Ben in Launch: can you try it?" quotes a chat message. The digest keeps which
+message each such line is from and who wrote it (`metadata.quotes`,
+`services/digestQuotes.ts`).
+
+- **Deleted, edited or aged out:** the line goes from every digest that has it.
+  `metadata.totalItems` counts what's left. A digest with no line left stays,
+  saying "The messages in this digest were deleted or changed.", so nobody gets
+  a second one that day. It's emailed only when something else is waiting on the
+  person.
+- **While the digest is being made:** once it's saved, the server checks that
+  each quoted message is still there and unchanged. If one isn't, or it can't
+  tell, the line goes.
+- **An account is deleted:** the person's own digests go, and the lines quoting
+  them in other people's.
+- **Emails already sent** can't be taken back.
+- **Digests from before this** have no `metadata.quotes` and keep their lines
+  until they're removed.
+
+Digests are removed after 29 days, a day sooner than other summaries, because a
+digest can quote a message a day older than itself. If a change fails, the log
+says `a deleted or edited message keeps its digest line`.
+
 ## Stop all digest email, in seconds
 
 Sending is controlled by one `system_settings` row. A missing row means

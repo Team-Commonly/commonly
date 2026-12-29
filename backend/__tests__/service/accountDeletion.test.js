@@ -410,6 +410,39 @@ describe('Self-serve account deletion', () => {
     expect(await PodAsset.countDocuments({ _id: { $in: [note._id, before._id] } })).toBe(2);
   });
 
+  it('removes their digests, and the lines that quote them from anyone else\'s', async () => {
+    const Summary = require('../../models/Summary');
+    // The user wrote nothing that's left, so there is no pod to look in.
+    const [user, other, stays] = [await makeUser(), await makeUser(), await makeUser()];
+    const line = (author) => `${author.username} in Launch: hello`;
+    const digest = (owner, quoted) => Summary.create({
+      type: 'daily-digest',
+      title: 't',
+      content: ['Waiting on you: Approve it', ...quoted.map(line)].map((text) => `- ${text}`).join('\n'),
+      timeRange: { start: new Date(), end: new Date() },
+      metadata: {
+        totalItems: 1 + quoted.length,
+        userId: String(owner._id),
+        quotes: quoted.map((author, i) => ({ line: line(author), messageId: String(i + 1), userId: String(author._id) })),
+      },
+    });
+    const [own, others] = await Promise.all([digest(user, [other]), digest(other, [user, stays])]);
+    const expectWithout = async ({ _id }) => expect(await Summary.findById(_id).lean()).toMatchObject({
+      content: `- Waiting on you: Approve it\n- ${line(stays)}`,
+      metadata: { totalItems: 2, quotes: [{ line: line(stays), messageId: '2', userId: String(stays._id) }] },
+    });
+
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await Summary.exists({ _id: own._id })).toBeNull();
+    await expectWithout(others);
+
+    // One saved by a run that had already read the name goes an hour on.
+    const late = await digest(other, [user, stays]);
+    await AccountDeletion.updateOne({ _id: user._id }, { $set: { recapsDeletedAt: new Date(Date.now() - 3600000) } });
+    await sweepAccountDeletions();
+    await expectWithout(late);
+  });
+
   it('counts a recap pass only once the name is gone (F819)', async () => {
     const mongoose = require('mongoose');
     const Summary = require('../../models/Summary');
