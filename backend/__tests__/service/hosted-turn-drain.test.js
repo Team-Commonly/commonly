@@ -10,7 +10,8 @@ const { setupMongoDb, clearMongoDb, closeMongoDb, waitFor } = require('../utils/
 const podId = new mongoose.Types.ObjectId();
 const install = { agentName: 'clerk', instanceId: 'default', runtimeType: 'internal', podId };
 const input = { agentName: 'clerk', podId, type: 'test.long-turn', payload: { content: 'work' } };
-const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+const held = [];
+const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); held.push(resolve); return { promise, resolve }; };
 const success = { status: 'succeeded', runId: 'run-long', totalTurns: 1 };
 beforeAll(setupMongoDb);
 beforeEach(async () => {
@@ -21,7 +22,15 @@ beforeEach(async () => {
   jest.clearAllMocks(); await clearMongoDb();
   jest.spyOn(Service, 'resolveInProcessInstallation').mockResolvedValue(install);
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(async () => {
+  jest.restoreAllMocks();
+  // A test that failed partway leaves turns held or queued. End them here, or
+  // they call the next test's runAgent and fail that one too.
+  Service.inProcessDraining = true;
+  runAgent.mockReset().mockResolvedValue(success);
+  held.splice(0).forEach((resolve) => resolve(success));
+  await waitFor(() => Service.inProcessWork.size === 0);
+});
 afterAll(closeMongoDb);
 
 test('fake long turn is acked before drain resolves; new native events stay pending', async () => {
@@ -236,17 +245,19 @@ describe('one agent answers one pod a turn at a time', () => {
   test('a turn queued past the stuck threshold keeps its delivery: no re-run, no spent attempts', async () => {
     Service.inProcessLaneRefreshMs = 20;
     const first = deferred(); runAgent.mockReturnValueOnce(first.promise).mockResolvedValue(success);
-    const running = await Service.enqueue(input); await waitFor(() => runAgent.mock.calls.length === 1);
+    await Service.enqueue(input); await waitFor(() => runAgent.mock.calls.length === 1);
     const waiting = await Service.enqueue(input);
-    // Three sweep passes, each with a threshold the waiter's original claim is
-    // past. The turn ahead stands for one that has only just started.
+    // Three sweep passes. Before each one the waiter's claim is set an hour
+    // back, and its own refresh has to bring it forward again. The threshold is
+    // ten minutes, so a slow write can't make a fresh claim look stale.
     for (let pass = 0; pass < 3; pass += 1) {
+      const longAgo = new Date(Date.now() - 60 * 60000);
       // eslint-disable-next-line no-await-in-loop
-      await settle();
+      await AgentEvent.updateOne({ _id: waiting._id }, { $set: { deliveredAt: longAgo } });
       // eslint-disable-next-line no-await-in-loop
-      await AgentEvent.updateOne({ _id: running._id }, { $set: { deliveredAt: new Date() } });
+      await waitFor(async () => (await AgentEvent.findById(waiting._id).lean()).deliveredAt > longAgo);
       // eslint-disable-next-line no-await-in-loop
-      const result = await Service.redispatchStuckInProcess(new Date(Date.now() - 40), 3);
+      const result = await Service.redispatchStuckInProcess(new Date(Date.now() - 10 * 60000), 3);
       expect(result).toEqual({ redispatched: 0, acked: 0 });
     }
     expect(await AgentEvent.findById(waiting._id).lean()).toMatchObject({ status: 'delivered', attempts: 1 });
