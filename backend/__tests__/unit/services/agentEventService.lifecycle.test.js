@@ -675,6 +675,20 @@ describe('driver paths reach a terminal state', () => {
       acknowledge.mockRestore();
     });
 
+    // F842: nobody has the message, so the check for quiet turns has to see it.
+    test('a silent turn that passed its message to nobody settles with that said', async () => {
+      AgentEvent.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: () => Promise.resolve([]) }) }) });
+      runAgent.mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 1, notPassedOn: true });
+      const acknowledge = jest.spyOn(AgentEventService, 'acknowledge').mockResolvedValue({});
+      await enqueueNative();
+      expect(acknowledge).toHaveBeenCalledWith(
+        'evt-n', 'clerk', 'default',
+        { outcome: 'acknowledged', reason: 'native-runtime-completed', notPassedOn: true },
+        null, 'native',
+      );
+      acknowledge.mockRestore();
+    });
+
     // F705: a cap the owner set, or the per-user daily ceiling, stops the run on
     // purpose and tells the person so. That is a decision, not a fault: it ends
     // as no_action with the stop's kind, the way the floor cap does.

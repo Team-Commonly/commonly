@@ -147,7 +147,7 @@ async function enqueueNextDeclineHandoff({
 
 type UnnamedRow = {
   _id: unknown; agentName?: string; instanceId?: string; podId?: unknown; createdAt?: unknown; attempts?: number;
-  payload?: Record<string, unknown>; delivery?: { outcome?: string };
+  payload?: Record<string, unknown>; delivery?: { outcome?: string; reason?: string };
 };
 
 /**
@@ -304,8 +304,10 @@ async function passUnnamedOn({
 async function passDeclinedOn(row: UnnamedRow, reason: 'silent' | 'failed'): Promise<boolean> {
   // Whoever holds the message is answering it, another turn of this agent too.
   if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) return false;
+  // A reply that was held or left out was more than the reaction it came with.
+  const hadAnAnswer = row.delivery?.outcome === 'skipped' && row.delivery.reason !== 'silent_or_empty';
   // passRowOn asks this about a silent turn. A turn can also fail after its answer.
-  if (reason === 'failed' ? await alreadyAnswered(row) : await reactedTo(row)) return false;
+  if (reason === 'failed' ? await alreadyAnswered(row) : !hadAnAnswer && await reactedTo(row)) return false;
   return (await passRowOn(row, reason, [identityKey(row.agentName, row.instanceId)])).queued;
 }
 

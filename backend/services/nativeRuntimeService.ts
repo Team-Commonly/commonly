@@ -107,6 +107,8 @@ export interface NativeRunResult {
   errorMessage?: string;
   /** Why a succeeded run did nothing, when the kernel stopped it. */
   noActionReason?: string;
+  /** F842: it alone heard the message, said nothing, and nobody else has it yet. */
+  notPassedOn?: true;
 }
 
 // --- tuning constants ------------------------------------------------------
@@ -4609,6 +4611,13 @@ export async function runAgent(
     }
   }
 
+  const completedSilently = run.status === 'succeeded'
+    && !finalMessage
+    && !postedViaTool;
+  // Before the run is saved as finished: a finished run is never run again, so a
+  // server that stopped in between would leave the message with nobody.
+  const notPassedOn = completedSilently && heardItFirst(trigger.payload) && !await passOn('silent');
+
   run.completedAt = new Date();
   try {
     await run.save();
@@ -4660,10 +4669,6 @@ export async function runAgent(
     }
   }
 
-  const completedSilently = run.status === 'succeeded'
-    && !finalMessage
-    && !postedViaTool;
-  if (completedSilently) await passOn('silent');
   const claimOutcome = run.status === 'succeeded'
     ? (trigger.type === 'message.posted'
       && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true
@@ -4683,6 +4688,7 @@ export async function runAgent(
     errorMessage: run.errorMessage,
     ...(dispatchCtx.floorHeld && !postedViaTool && run.status !== 'failed'
       ? { noActionReason: 'consecutive_run_cap' } : {}),
+    ...(notPassedOn ? { notPassedOn } : {}),
   };
 }
 
