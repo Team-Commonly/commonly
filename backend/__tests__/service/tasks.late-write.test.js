@@ -69,8 +69,9 @@ describe('a late write from an agent that lost the task', () => {
   const wakeFor = async (name, ready = () => true) => {
     for (let tries = 0; tries < 100; tries += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const wake = await AgentEvent.findOne({ agentName: name, status: 'pending', 'payload.boardWake': true }).lean();
-      if (wake && ready(wake.payload)) return wake.payload;
+      const wakes = await AgentEvent.find({ agentName: name, status: 'pending', 'payload.boardWake': true }).lean();
+      const wake = wakes.find(({ payload }) => ready(payload));
+      if (wake) return wake.payload;
       // eslint-disable-next-line no-await-in-loop
       await new Promise((resolve) => { setTimeout(resolve, 50); });
     }
