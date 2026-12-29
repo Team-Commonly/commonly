@@ -3,6 +3,7 @@
 import { ack, makeWorld, mark, poll, record, settle } from './world.mjs';
 import { call, newId, sleep } from './api.mjs';
 import { Load } from './load.mjs';
+import { HOURS } from './ageing.mjs';
 import {
   atRisk, brokenByLoad, cutAfterEventOf, gapsOf, isReminder, LOAD_NEEDED, OWN_LAST, ownWrite, toldAndOnce, worthKilling,
 } from './judge.mjs';
@@ -84,6 +85,8 @@ export class Runner {
       return;
     }
     const request = run.action.request(run.world, run.context);
+    // With `off`, nobody else may pay what is owed before the time has passed.
+    if (run.off) await this.stack.servers.find((s) => s !== server).stop();
     run.sentAt = Date.now();
     const answering = call(server.base, request.method, request.path, {
       ...request.who, body: request.body, killId: id, killAt: run.gap || undefined,
@@ -104,7 +107,9 @@ export class Runner {
         run.landed = between && run.load >= LOAD_NEEDED;
         run.tooQuiet = between && !run.landed;
       }
-      if (!server.alive) { this.kills += 1; await server.start(); }
+      if (run.off && run.landed) { await server.stop(); await run.off(); }
+      if (!server.alive) this.kills += 1;
+      for (const one of this.stack.servers) if (!one.alive) await one.start();
     } else {
       run.writes = await server.quiet(id);
       run.landed = false;
@@ -141,7 +146,8 @@ export class Runner {
 
   async judge(run) {
     const found = [];
-    const owed = await run.action.after(this.up, run.world, run.context, run);
+    let owed = await run.action.after(this.up, run.world, run.context, run);
+    if (run.wakesOnly) owed = owed?.filter((item) => item.type === 'wake');
     const killed = Boolean(run.gap);
     const nameOf = (agent) => {
       const role = ['a1', 'b1', 'b2'].find((key) => run.world[key].name === agent) || 'an agent outside the case';
@@ -239,6 +245,30 @@ export class Runner {
       // Only the last try of a kill that never lands is reported.
       results.push(...(attempt === TRIES ? found : found.filter((f) => f.landed)));
       plans = attempt === TRIES ? [] : missed.map(({ action, variant, gap, required, owes, server }) => ({ action, variant, gap, required, owes, server }));
+    }
+    return results;
+  }
+
+  /**
+   * The servers are off for 25 hours while they owe a wake. One case at a time,
+   * since a server that is up for the next one would pay what this one owes.
+   * `off` lets the time pass.
+   */
+  async outage(actions, { repeats, off }) {
+    const { jobs, web } = this.stack;
+    const controls = casesOf(actions.filter((a) => !a.keepsEvents)).map((c) => ({ ...c, wakesOnly: true, server: web }));
+    const results = await this.batch(controls);
+    for (const { action, variant, writes, found } of controls) {
+      const own = writes.filter((l) => l.t === 'done' && l.ok)[ownWrite(writes, action.own) - 1];
+      if (!own || !worthKilling(found)) continue;
+      const gap = `after:${own.key}`;
+      for (let n = 0; n < repeats; n += 1) {
+        for (let attempt = 0; attempt <= TRIES; attempt += 1) {
+          const plans = [{ action, variant, wakesOnly: true, off, gap, label: `${gap}, then off for ${HOURS} hours`, required: true, owes: owesOf(found), server: n % 2 ? web : jobs }];
+          const one = await this.batch(plans);
+          if (plans[0].landed || attempt === TRIES) { results.push(...one); break; }
+        }
+      }
     }
     return results;
   }

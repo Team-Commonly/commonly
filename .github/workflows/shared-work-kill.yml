@@ -15,7 +15,7 @@ on:
       mode:
         description: 'What to run'
         type: choice
-        options: [gaps, faults, random]
+        options: [gaps, outage, faults, random]
         default: gaps
       repeats:
         description: 'Kills per gap'
@@ -65,9 +65,9 @@ jobs:
       max-parallel: 4
       matrix:
         # A pull request that changes the test runs every mode with small numbers: every
-        # gap once, 40 random kills, all planted faults. The full numbers are the defaults
+        # gap once, each outage once, 40 random kills, all planted faults. The full numbers are the defaults
         # of a manual start, one mode at a time. A full part should take under an hour.
-        mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","faults","random"]') }}
+        mode: ${{ fromJSON(inputs.mode && format('["{0}"]', inputs.mode) || '["gaps","outage","faults","random"]') }}
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
@@ -129,5 +129,5 @@ jobs:
         with:
           path: ${{ runner.temp }}/parts
       - env:
-          MODES: ${{ inputs.mode || 'gaps,faults,random' }}
+          MODES: ${{ inputs.mode || 'gaps,outage,faults,random' }}
         run: node scripts/shared-work-kill/merge.mjs "$RUNNER_TEMP/parts" 4 "$MODES"

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The kill test. See README.md.
-//   node run.mjs --mode gaps|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1] [--wait 150]
+//   node run.mjs --mode gaps|outage|faults|random --out <dir> [--repeats 3] [--only <text>] [--shard 1/4] [--kills 300] [--seed 1] [--wait 150]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { checkArgs } from './lib/args.mjs';
 import { startStack } from './lib/stack.mjs';
 import { actions } from './lib/actions.mjs';
+import { age } from './lib/ageing.mjs';
 import { Runner } from './lib/runner.mjs';
 import { faults, judgeFault, judgeNoKill, judgeNoLoad, judgeTooEarly } from './lib/faults.mjs';
 import { randomReport, summarize } from './lib/judge.mjs';
@@ -82,6 +83,11 @@ async function withServers(name, fault, work) {
 const modes = {
   async gaps({ repeats }) {
     report.results = await withServers('main', null, (runner) => runner.gaps(mine(named), { repeats }));
+    report.rows = summarize(report.results, { repeats });
+  },
+  async outage({ repeats }) {
+    const off = () => age({ backendDir: path.resolve(here, '../../backend'), env, say });
+    report.results = await withServers('main', null, (runner) => runner.outage(mine(named), { repeats, off }));
     report.rows = summarize(report.results, { repeats });
   },
   async random({ kills }) {

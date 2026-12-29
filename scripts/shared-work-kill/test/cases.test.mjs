@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { pace } from '../lib/api.mjs';
 import { actions } from '../lib/actions.mjs';
 import { summarize } from '../lib/judge.mjs';
+import { HOURS } from '../lib/ageing.mjs';
 import { Runner } from '../lib/runner.mjs';
 import { standIn } from './stand-in.mjs';
 
@@ -166,4 +167,35 @@ test('random kills go on until enough have landed, the same for the same seed', 
     } finally { stack.stop(); }
   }
   assert.deepEqual(runs[0], runs[1]);
+});
+
+/** The case with the 25 hours, and what the servers were doing when the time passed. */
+async function outage(breaks, cases) {
+  const stack = await standIn({ breaks, ...killed });
+  const up = [];
+  const off = async () => { up.push(...stack.servers.filter((s) => s.alive).map((s) => s.name)); stack.pass(HOURS); };
+  try {
+    const found = await new Runner({ stack, waitMs: 3000, say: () => {} }).outage(cases, { repeats: 1, off });
+    assert.ok(stack.servers.every((s) => s.alive));
+    assert.deepEqual(up, [], 'a server was up while the time passed');
+    return summarize(found, { repeats: 1 });
+  } finally { stack.stop(); }
+}
+
+test('a wake that is owed while the server is off for 25 hours must still come', async () => {
+  const rows = await outage([], actions);
+  const wakes = rows.filter((r) => r.rule !== 'told once');
+  assert.ok(new Set(wakes.map((r) => r.action)).size >= 7, JSON.stringify(wakes.map((r) => r.action)));
+  assert.deepEqual(rows.filter((r) => r.verdict !== 'kept' || r.killsAtRisk !== 1), []);
+  assert.ok(!rows.some((r) => ['saved whole', 'closed, or it comes back'].includes(r.rule)));
+});
+
+test('a server that gives up on what it owes after 24 hours is caught by this case, and by no other', async () => {
+  const cases = [...only('release a task'), ...only('a person\'s message')];
+  const { rows } = await brokenRules(['gives up'], cases, killed);
+  assert.ok(rows.some((r) => r.verdict === 'kept'));
+  assert.deepEqual(rows.filter((r) => /^broken/.test(r.verdict)), []);
+  const off = (await outage(['gives up'], cases)).filter((r) => r.rule !== 'told once');
+  assert.ok(off.length >= 3 && off.every((r) => r.verdict === 'broken' && r.killsAtRisk === 1), JSON.stringify(off));
+  assert.match(off[0].brokenGaps[0], /^after:.*, then off for 25 hours \(1 of 1\)$/);
 });

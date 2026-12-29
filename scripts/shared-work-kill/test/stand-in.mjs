@@ -1,8 +1,9 @@
 // A small stand-in for the backend: just the routes the cases use, in memory.
 // It keeps every rule, except the ones named in `breaks`. With `killable`, one in
 // `landEvery` asked kills lands: before the request's own write nothing happens and nobody answers.
-// What is owed is still saved after a kill, as a repair outside the request, unless `breaks` has
-// 'repair'. `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
+// What is owed is still saved after a kill, as a repair outside the request at the next request,
+// unless `breaks` has 'repair'. With 'gives up' only for 24 hours; `pass` lets hours go by.
+// `does` names other correct ways to behave, `closesAgain` what a repeated close answers.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
@@ -22,7 +23,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
   const send = (agent, payload) => {
     const event = { _id: id(), to: agent, type: 'message.posted', payload, status: 'pending' };
     if (!agent) return;
-    current?.owed.push({ key: 'mongo:agentevents:insert', agent, undo: () => events.splice(events.indexOf(event), 1) });
+    current?.owed.push({ key: 'mongo:agentevents:insert', agent, undo: () => events.splice(events.indexOf(event), 1), redo: () => events.push(event) });
     current?.wakes.push(agent);
     if (current && broken.has('setup wake')) return;
     events.push(event);
@@ -90,7 +91,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
       if (!broken.has('chat line')) lines.forEach((content) => {
         const line = { id: id(), messageType: 'system', content };
         pod.messages.push(line);
-        current?.owed.push({ key: 'pg:messages:insert', undo: () => pod.messages.splice(pod.messages.indexOf(line), 1) });
+        current?.owed.push({ key: 'pg:messages:insert', undo: () => pod.messages.splice(pod.messages.indexOf(line), 1), redo: () => pod.messages.push(line) });
       });
       return { task };
     }],
@@ -152,13 +153,22 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     const n = reach(at, lines.map((line) => line.key));
     const cut = { t: 'kill', at, done: n, load, req, ms: Date.now() + 1 };
     one.lines = [...lines.slice(0, n), cut];
-    const late = one.owed.slice(Math.max(0, n - first.length));
-    if (broken.has('repair')) late.forEach(({ undo }) => undo());
-    written.push(...one.lines, ...(broken.has('repair') ? [] : late.map(({ key, agent }) => ({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: cut.ms + 1 }))));
+    written.push(...one.lines);
+    for (const thing of one.owed.slice(Math.max(0, n - first.length))) { thing.undo(); owing.push({ ...thing, at: cut.ms }); }
   };
+  const owing = [];
+  const repair = () => {
+    for (const { key, agent, redo, at } of owing.splice(0)) {
+      if (broken.has('repair') || (broken.has('gives up') && Date.now() - at > 24 * 3600_000)) continue;
+      redo();
+      written.push({ t: 'done', ok: true, changed: 1, key: `${key}:1`, agent, req: null, ms: Math.max(Date.now(), at + 1) });
+    }
+  };
+  stack.pass = (hours) => owing.forEach((thing) => { thing.at -= hours * 3600_000; });
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const path = req.url.split('?')[0];
+    repair();
     let answer = [404, { error: `no route ${req.method} ${path}` }];
     for (const [method, pattern, run] of routes) {
       const found = method === req.method && match(pattern, path);
@@ -183,7 +193,7 @@ export async function standIn({ breaks = [], comesBackMs = 150, killable = false
     res.writeHead(answer[0], { 'content-type': 'application/json' }).end(JSON.stringify(answer[1]));
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  const one = (name) => ({ name, base: `http://127.0.0.1:${server.address().port}`, alive: true, serving: true, startMs: [], child: { exited: new Promise(() => {}) }, ...kills });
+  const one = (name) => ({ name, base: `http://127.0.0.1:${server.address().port}`, alive: true, serving: true, startMs: [], async stop() { this.alive = false; }, async start() { this.alive = true; }, child: { exited: new Promise(() => {}) }, ...kills });
   const kills = {
     quiet: async (id) => (killable ? marked.get(id)?.lines || [] : []),
     log: () => written,

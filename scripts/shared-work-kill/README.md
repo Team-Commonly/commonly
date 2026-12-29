@@ -21,6 +21,9 @@ The test's own unit tests run anywhere, on Node 22:
 
 ## The modes
 - **gaps**: every action, killed in every gap between two of its writes.
+- **outage**: every action that owes a wake, killed right after its own write. Then the
+  servers are off for 25 hours, and both start again. It has its own table, so the
+  numbers of the gaps stay comparable.
 - **random**: random actions killed at random moments, while other people and agents keep
   both servers busy. The seed in the report draws the same kills again. Random kills can
   show a loss, but they don't prove a rule.
@@ -98,12 +101,27 @@ or if something owed is missing while that agent's polls failed.
 The report names the write before each kill. The server also saves events for agents that
 aren't owed a wake, so a kill after "an event" can still come before the one that was owed.
 
+## The 25 hours
+Nobody waits for them. While both servers are off, every date in MongoDB and every timestamp
+in Postgres is set 25 hours back, by type and not by name, so a field that is added later ages
+too. Claim ends and expiry times age like the rest. No field is left out: the keys of the test's
+people and agents last longer than that. A mark in each database shows that its time moved, or
+the job fails. Not moved: dates kept as text or numbers, calendar days without a time, the time
+inside an id, and Redis, where today's server keeps only rate limits and its message bus.
+
+The other server is stopped before the action, so that nobody pays what is owed too early.
+
+No fault is planted for this in the real servers yet: a kill at this moment loses the wake on
+today's server, so there is nothing that it could give up on later. The unit tests plant it in
+their fake backend: a server that gives up after 24 hours is caught here and nowhere else.
+
 ## Changing it
 - `lib/actions.mjs`: the actions, the write that saves each, and what is owed for it.
 - `preload/`: loaded into the backend with `node --require`. It logs each write (never its
   content) and kills the process right after the write that a request's `x-kill-at` header
   names. The backend's code has no marks for this and never loads these files.
 - `preload/faults.cjs`: the planted faults.
+- `lib/ageing.mjs`: lets the 25 hours pass.
 - `lib/load.mjs`: the background traffic of the random mode. It stays below the server's
   limits and is never judged. Cases also run without a kill, with and without it: if the
   load itself breaks a rule, or doesn't run, the job fails.
