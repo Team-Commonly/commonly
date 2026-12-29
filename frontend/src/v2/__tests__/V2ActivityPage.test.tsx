@@ -1001,6 +1001,25 @@ describe('V2ActivityPage', () => {
     historyCalls.forEach(([, config]) => expect(config?.params).not.toHaveProperty('include'));
   });
 
+  test("a decision whose reply was deleted says so in the reader's language", async () => {
+    const gone = 'This message was deleted.';
+    const items = [
+      { ...handBackQueue.items[0], id: 'with-reason', ruling: { value: 'Refuse', byName: 'Bob', reason: gone } },
+      { ...handBackQueue.items[0], id: 'own-words', ruling: { value: gone, byName: 'Bob' } },
+    ];
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [], count: 0, composePodId: 'pod-1' } });
+      if (url === '/api/activity/decision-history') return Promise.resolve({ data: { items, count: 2 } });
+      return Promise.resolve({ data: recap });
+    });
+    renderPage();
+    expect(await screen.findByText('Bob ruled: Refuse. This message was deleted.')).toBeInTheDocument();
+    expect(screen.getByText('Bob ruled: This message was deleted.')).toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    expect(screen.getByText('Bob 已裁定：Refuse。这条消息已被删除。')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(gone);
+  });
+
   test('a ruling that lost to another tab shows the standing reason', async () => {
     serveHandBackQueue();
     mockPost.mockRejectedValue({

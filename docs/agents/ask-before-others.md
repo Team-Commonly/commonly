@@ -57,10 +57,20 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   card stays until a later run can. A request as old as the window whose card is
   already gone ends in the same run (`endRunRequestsWithoutCards`). A late click
   on an open page gets a 409 with the ended card.
+- **Deleting the message takes the request back.** When somebody deletes the
+  message by hand, on either route (`messageDeletionService`),
+  `approvalActionService.takeBackDeletedRequests` ends a request that still waits:
+  status `expired`, no decision, the inbox item closed, nothing delivered, and a
+  `run-request-deleted` line saying so. The words leave the row, the inbox item
+  and the card, which says the message was deleted. An answer and a deletion use
+  the same filter, so exactly one of them wins. If the owner answered first, the
+  answer and its run stand, and only the words go. The daily clean-up of old
+  messages never does this. A request made in a post comment has no message, so
+  nothing takes it back.
 - **The copy goes with the request.** To deliver the request later, its row
   stores the message and its event (`params`, `heldEvent`). When the request is
-  declined, ends with its card, or never gets a card, the write that closes it
-  removes them. When it's approved, they go once the run is in the event queue,
+  declined, ends with its card or its message, or never gets a card, the write
+  that closes it removes them. When it's approved, they go once the run is in the event queue,
   which stores the words itself and is the only thing a retry reads. An approval
   keeps them if its run couldn't be queued, or if the save that records the run
   failed. What stays on the row: who asked, which message and thread (or post and
@@ -71,7 +81,8 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   waits. They go when it's answered or ends, and the item keeps who asked and
   when.
 - **Where the words can still be.** The card in chat is a message like any other
-  and keeps its text for as long as it lasts. A queued event that no agent ever
+  and keeps its text for as long as it lasts, unless the message that made the
+  request is deleted. A queued event that no agent ever
   collects keeps its text.
 - **Requests that finished with a copy still on the row.** A late answer and the
   clean-up both skip them. In `backend`,

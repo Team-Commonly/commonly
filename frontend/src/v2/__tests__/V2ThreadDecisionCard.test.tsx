@@ -144,6 +144,55 @@ describe('V2Thread decision cards', () => {
     expect(screen.queryByTestId('decision-card')).not.toBeInTheDocument();
   });
 
+  describe('the reply that answered a card', () => {
+    const GONE = 'This message was deleted.';
+    const reply = {
+      id: '43', pod_id: 'pod-1', user_id: 'human-1', user: { username: 'lily', isBot: false },
+      content: 'after lunch', message_type: 'text', created_at: '2026-09-05T12:01:00.000Z', thread_root_id: '42',
+    };
+    const placeholder = {
+      ...reply, content: GONE, message_type: 'system', payload: { kind: 'system-action', action: 'message-deleted' },
+    };
+    const page = (messages) => (
+      <AuthContext.Provider value={auth}>
+        <MemoryRouter><V2Thread detail={{ ...detail, messages: [...detail.messages, ...messages] }} /></MemoryRouter>
+      </AuthContext.Provider>
+    );
+    let ruling;
+    beforeEach(() => {
+      ruling = { value: 'after lunch', by: 'lily', byName: 'Lily', messageId: '43', at: '2026-09-05T12:01:00.000Z' };
+      mockGet.mockImplementation((url) => {
+        if (url === '/api/activity/decision-queue') return Promise.resolve({ data: { items: [] } });
+        if (url === '/api/activity/decision-history') {
+          return Promise.resolve({ data: { items: [{
+            id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42', title: 'Pick one',
+            options: [{ label: 'Ship' }, { label: 'Hold' }], status: 'ruled', ruling,
+          }] } });
+        }
+        return Promise.resolve({ data: {} });
+      });
+    });
+
+    test('takes its words from the open page when it is deleted, without waiting for the next poll', async () => {
+      const { rerender } = render(page([reply]));
+      expect(await screen.findByTestId('decision-ruling-row')).toHaveTextContent('after lunch');
+      ruling = { ...ruling, value: GONE };
+      rerender(page([]));
+      await waitFor(() => expect(screen.getByTestId('decision-ruling-row')).toHaveTextContent(GONE));
+      expect(document.body.textContent).not.toContain('after lunch');
+      expect(screen.getByTestId('decision-ruling-row')).toHaveTextContent('Lily');
+    });
+
+    test('shows what was chosen when the deleted reply left its place behind', async () => {
+      ruling = { ...ruling, value: 'Hold', reason: GONE };
+      render(page([placeholder]));
+      const row = await screen.findByTestId('decision-ruling-row');
+      expect(row).toHaveTextContent(`Hold: ${GONE}`);
+      expect(row).toHaveTextContent('Lily');
+      expect(row).toHaveTextContent('ruled');
+    });
+  });
+
   test('keeps a settled card visible when a later history refresh fails', async () => {
     const settled = {
       id: 'decision-42', kind: 'decision', podId: 'pod-1', messageId: '42',

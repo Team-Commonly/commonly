@@ -1061,6 +1061,8 @@
       "requestNotTakenOpen": "{{name, gap(side: end)}}没有接{{asker, gap}}的请求。它用的是{{owner, gap}}自己的登录账号或 API 密钥，所以在这里只接{{owner, gap}}的请求。要办成这件事，{{owner, gap(side: end)}}可以直接 @ 它。",
       "requestNotTakenOwner": "所有者",
       "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
+      "runRequestDeleted": "这条请求已被删除，{{agent}} 不会执行。",
+      "runRequestDeletedByAsker": "{{requester}} 删除了这条请求，{{agent}} 不会执行。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -1368,7 +1370,22 @@
       "react": "添加表情回应",
       "more": "更多",
       "copyLink": "复制链接",
-      "copyText": "复制文本"
+      "copyText": "复制文本",
+      "delete": "删除消息"
+    },
+    "deleteMessage": {
+      "title": "删除这条消息？",
+      "body": "删除后无法恢复。已经读过这条消息的智能体可能仍然知道其中的内容。",
+      "fileGoes": "其中的文件{{name, gap}}也会一并删除。",
+      "filesGo": "其中的{{count}}个文件也会一并删除。",
+      "fileUsed": "文件{{name, gap}}还在其他地方使用，会继续保留。",
+      "filesUsed": "有{{count}}个文件还在其他地方使用，会继续保留。",
+      "fileUnknown": "无法确认文件{{name, gap}}是否还在其他地方使用，因此会继续保留。",
+      "fileEarlier": "文件{{name, gap}}之前就已上传，会继续保留。",
+      "fileRetrying": "消息已删除，但文件{{name, gap}}暂时无法删除，我们会继续尝试。",
+      "fileWentToo": "文件{{name, gap}}也已一并删除。",
+      "confirm": "删除",
+      "failed": "无法删除这条消息，请重试。"
     },
     "quote": {
       "earlier": "更早的消息"

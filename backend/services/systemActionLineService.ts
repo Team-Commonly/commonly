@@ -294,13 +294,15 @@ export async function emitRunRequestDeclinedLine(line: RunRequestDeclinedLine): 
 }
 
 /**
- * F371. A request nobody answered before its card aged out. The message it is
- * about is older than the card, so it or its thread may already be gone, and a
+ * F371. A request nobody answered before its card aged out, or whose message was
+ * deleted. The message it is about, or its thread, may already be gone, and a
  * reference to a deleted row is refused: the line points only at what is left.
  */
 interface RunRequestEndedLine extends SystemLineActor {
   requesterName: string;
   agentLabel: string;
+  /** Set when the message was deleted: by the person who asked, or by someone else. */
+  deletedByAsker?: boolean;
   messageId: string | number | null;
   threadRootId?: string | number | null;
 }
@@ -315,14 +317,18 @@ export async function emitRunRequestEndedLine(line: RunRequestEndedLine): Promis
     [pgMessageId(line.threadRootId), pgMessageId(line.messageId)],
   );
   const left = (id: unknown) => (rows.some((row) => String(row.id) === String(id)) ? String(id) : null);
-  const content = `${line.requesterName}'s request to ${line.agentLabel} ended without an answer. `
+  const deleted = line.deletedByAsker !== undefined;
+  const ended = `${line.requesterName}'s request to ${line.agentLabel} ended without an answer. `
     + `${line.requesterName} can ask again.`;
-  await insertSystemLine(line, content, {
+  const deletion = `${line.deletedByAsker ? `${line.requesterName} deleted this request` : 'This request was deleted'}, `
+    + `so ${line.agentLabel} won't run it.`;
+  await insertSystemLine(line, deleted ? deletion : ended, {
     kind: 'system-action',
-    action: 'run-request-ended',
+    action: deleted ? 'run-request-deleted' : 'run-request-ended',
     actorName: line.agentLabel,
     requesterName: line.requesterName,
     agentLabel: line.agentLabel,
+    ...(deleted ? { byAsker: line.deletedByAsker } : {}),
   }, { threadRootId: left(line.threadRootId), replyToMessageId: left(line.messageId) });
 }
 

@@ -11,6 +11,7 @@
  * scope as the other wake settings, and off unless the owner turns it on.
  * Fails closed: once the owner asked, a request that can't be held is not run.
  */
+import { messageStillThere } from './deletedMessage';
 import { emitRunRequestDeclinedLine, emitRunRequestEndedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -147,6 +148,24 @@ export const withoutHeldWords = (
   };
 };
 
+/**
+ * A message deleted while its request was being held had no request to take back
+ * yet, or one with no card, so this looks once both exist. Never fatal: a request
+ * that can't be checked stays with its owner.
+ */
+const takeBackIfDeleted = async ({ podId, payload }: HeldEvent): Promise<void> => {
+  const { messageId } = payload;
+  if (!messageId) return;
+  try {
+    if (await messageStillThere(messageId)) return;
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const { takeBackDeletedRequests, noteDeletedRequests } = require('./approvalActionService');
+    await noteDeletedRequests(await takeBackDeletedRequests({ podId, messageIds: [messageId], deletedBy: null }));
+  } catch (error) {
+    console.warn('[run-request] could not check for a deleted message:', (error as Error).message);
+  }
+};
+
 export const holdRunRequest = async ({
   install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
 }: {
@@ -237,6 +256,7 @@ export const holdRunRequest = async ({
   } catch (error) {
     console.warn('[run-request] the card posted, but its follow-up failed:', (error as Error).message);
   }
+  await takeBackIfDeleted(event);
   return true;
 };
 
@@ -349,13 +369,13 @@ export const noteRunRequestDeclined = async (
 };
 
 /**
- * Tells the person who asked that their request ended with its card, unanswered.
- * Nobody decided, so it is the agent's line, as the refusal is. Never fatal: the
- * request is already closed.
+ * Tells the person who asked that their request ended unanswered, with its card or
+ * with the message that made it. Nobody decided, so it is the agent's line, as the
+ * refusal is. Never fatal: the request is already closed.
  */
 export const noteRunRequestEnded = async (
   row: { podId: unknown; agentName: string; instanceId?: string; params?: Record<string, unknown>;
-    heldEvent?: { payload?: Record<string, unknown> } },
+    heldEvent?: { payload?: Record<string, unknown> }; askDeletedAt?: Date; askDeletedByAsker?: boolean },
   agentLabel: string,
 ): Promise<void> => {
   try {
@@ -371,6 +391,7 @@ export const noteRunRequestEnded = async (
       actorIsBot: true,
       requesterName: String(row.params?.requesterName || 'Someone'),
       agentLabel,
+      ...(row.askDeletedAt ? { deletedByAsker: row.askDeletedByAsker === true } : {}),
       messageId: (held.messageId as string | undefined) ?? null,
       threadRootId: (held.threadRootId as string | undefined) ?? null,
     });

@@ -207,13 +207,20 @@ describe('PG Message model', () => {
     );
   });
 
-  it('delete runs delete query', async () => {
+  // What is left of the row in each case is checked on a real Postgres, in
+  // service/deleteMessage.pg.test.js.
+  it('empties a message before it tries to remove the row, and does neither twice', async () => {
     pool.query.mockResolvedValueOnce({ rows: [{ id: '1' }] });
-    await Message.delete('1');
-    expect(pool.query).toHaveBeenCalledWith(
-      expect.stringContaining('DELETE FROM messages'),
-      ['1'],
-    );
+    expect(await Message.delete('1')).toEqual({ id: '1' });
+    const [emptied, removed] = pool.query.mock.calls;
+    expect(emptied[0]).toContain('UPDATE messages');
+    expect(emptied[1]).toEqual(expect.arrayContaining(['1', 'This message was deleted.']));
+    expect(removed[0]).toContain('DELETE FROM messages');
+
+    pool.query.mockClear();
+    pool.query.mockResolvedValueOnce({ rows: [] });
+    expect(await Message.delete('1')).toBeUndefined();
+    expect(pool.query).toHaveBeenCalledTimes(1);
   });
 
   // F819: every Postgres edit and delete passes through the model.
