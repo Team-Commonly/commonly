@@ -91,7 +91,7 @@ describe('recording it from the poll', () => {
   test.each(['user', 'installation'])('kept on every installation of the agent, whose key is on the %s row', async (where) => {
     const agent = await seat(BYO, { pods: 2, where });
     await poll(agent, { reportedAccount: 'login', accountGuard: '1' });
-    await until(async () => await reportOf(agent, 0) && await reportOf(agent, 1));
+    await until(async () => (await Promise.all([reportOf(agent, 0), reportOf(agent, 1)])).every(Boolean));
     expect(await reportOf(agent, 1)).toEqual({ kind: 'login', guard: true, at: expect.any(Date) });
     expect((await rowOf(agent)).config.runtime).toMatchObject(BYO);
   });
@@ -176,7 +176,7 @@ test('admins see how many agents polled in the last day without saying they have
   const gone = await seat();
   await poll(old);
   await poll(current, { reportedAccount: 'login', accountGuard: '1' });
-  await until(async () => await reportOf(old, 1) && await reportOf(current));
+  await until(async () => (await Promise.all([reportOf(old, 1), reportOf(current)])).every(Boolean));
   await setReport(gone, { kind: null, guard: false, at: new Date(Date.now() - 25 * 60 * MINUTE) });
 
   const admin = await person({ role: 'admin' });
