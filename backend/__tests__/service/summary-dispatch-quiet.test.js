@@ -193,6 +193,20 @@ describe('F819 hourly pod summary dispatch', () => {
       expect(await titles()).toEqual(['last']);
     });
 
+    it('keeps the recap the check reads, under a newer one another agent posted', async () => {
+      const { podId } = await install();
+      await say(podId, ago(50));
+      await summarise(podId, ago(60), { title: 'older' });
+      await summarise(podId, ago(40), { title: 'bot' });
+      await summarise(podId, ago(30), { title: 'agent', metadata: { source: 'agent' } });
+
+      await SummarizerService.garbageCollectForDigest();
+      await SummarizerService.cleanOldSummaries(1);
+      expect(await titles()).toEqual(['agent', 'bot']);
+      await SchedulerService.dispatchPodSummaryRequests();
+      expect(AgentEventService.enqueue).not.toHaveBeenCalled();
+    });
+
     it('does not let an empty hour replace the recap or mark messages read', async () => {
       const { podId } = await install();
       await summarise(podId, ago(60), { title: 'recap' });

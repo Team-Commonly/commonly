@@ -240,13 +240,14 @@ Make it engaging, informative, and personal. Use markdown formatting.`
 class GarbageCollector {
   static async garbageCollectForDigest() {
     // Keep summaries from last 24 hours for daily digest
-    // Remove older summaries (except daily digests, and each pod's last chat
-    // recap: see ../SUMMARIZER_AND_AGENTS.md#quiet-pods)
+    // Remove older summaries (except daily digests, and the chat recaps a
+    // quiet pod keeps: see ../SUMMARIZER_AND_AGENTS.md#quiet-pods)
     const cutoffDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
     
     return await Summary.deleteMany({ 
       createdAt: { $lt: cutoffDate },
-      type: { $ne: 'daily-digest' }
+      type: { $ne: 'daily-digest' },
+      _id: { $nin: await newestRecapIds() } // services/summaryRetention.ts
     });
   }
 }

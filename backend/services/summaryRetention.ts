@@ -13,14 +13,34 @@ export const EMPTY_RECAP = { title: 'Quiet Hour', 'metadata.totalItems': 0 };
 // (persistSummaryFromAgentMessage): an hour before saving, whatever was read.
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
-/** The newest chat recap of each pod, grouped in the database. */
+// The summaries that say how far the bot has read (summaryFreshness): its own
+// pod summaries and the on-demand fallback (no source), not one another agent
+// posted, and not an empty hour.
+export const BOT_RECAP = {
+  type: 'chats',
+  'metadata.source': { $in: ['pod', null] },
+  $nor: [EMPTY_RECAP],
+};
+
+/**
+ * The chat recaps the clean-ups keep, grouped in the database: each pod's
+ * newest, and its newest BOT_RECAP. Without the second, a newer post by another
+ * agent would leave the pod no covered mark, and it would be woken again.
+ */
 export async function newestRecapIds(): Promise<unknown[]> {
-  const rows: Array<{ newest: unknown }> = await Summary.aggregate([
-    { $match: { type: 'chats', podId: { $ne: null }, $nor: [EMPTY_RECAP] } },
-    { $sort: { podId: 1, createdAt: -1 } },
-    { $group: { _id: '$podId', newest: { $first: '$_id' } } },
+  const newestPerPod = async (match: Record<string, unknown>): Promise<unknown[]> => {
+    const rows: Array<{ newest: unknown }> = await Summary.aggregate([
+      { $match: { ...match, podId: { $ne: null } } },
+      { $sort: { podId: 1, createdAt: -1 } },
+      { $group: { _id: '$podId', newest: { $first: '$_id' } } },
+    ]);
+    return rows.map((row) => row.newest);
+  };
+  const [shown, read] = await Promise.all([
+    newestPerPod({ type: 'chats', $nor: [EMPTY_RECAP] }),
+    newestPerPod(BOT_RECAP),
   ]);
-  return rows.map((row) => row.newest);
+  return [...shown, ...read];
 }
 
 /**

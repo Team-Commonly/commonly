@@ -260,9 +260,13 @@ describe('Self-serve account deletion', () => {
       'INSERT INTO messages (id, pod_id, user_id, content) VALUES ($1, $2, $3, $4)',
       [id, podId, String(author._id), 'hello'],
     );
-    await wrote('m1', theirs, user);
-    await wrote('m2', swept, other);
-    await wrote('m3', elsewhere, stays);
+    // messages.pod_id references pods, and messages.id is a number, on real Postgres.
+    await Promise.all([theirs, swept, elsewhere].map((podId) => mockPg.query(
+      'INSERT INTO pods (id,name,type,created_by) VALUES ($1,$2,$3,$4)', [podId, 'p', 'chat', String(stays._id)],
+    )));
+    await wrote('1', theirs, user);
+    await wrote('2', swept, other);
+    await wrote('3', elsewhere, stays);
     const recap = (podId) => Summary.create({
       type: 'chats', podId, title: 't', content: 'c', timeRange: { start: new Date(), end: new Date() },
     });
@@ -289,6 +293,42 @@ describe('Self-serve account deletion', () => {
     await recap(theirs);
     await sweepAccountDeletions();
     expect(await has(theirs)).toBe(true);
+  });
+
+  it('counts a recap pass only once the name is gone (F819)', async () => {
+    const mongoose = require('mongoose');
+    const Summary = require('../../models/Summary');
+    const admin = await makeUser({ role: 'admin' });
+    const user = await makeUser();
+    const podId = String(new mongoose.Types.ObjectId());
+    await mockPg.query('INSERT INTO pods (id,name,type,created_by) VALUES ($1,$2,$3,$4)',
+      [podId, 'p', 'chat', String(admin._id)]);
+    await mockPg.query('INSERT INTO messages (id,pod_id,user_id,content) VALUES ($1,$2,$3,$4)',
+      ['1', podId, String(user._id), 'hello']);
+    const recap = () => Summary.create({
+      type: 'chats', podId, title: 't', content: 'c', timeRange: { start: new Date(), end: new Date() },
+    });
+    const stamped = async () => (await AccountDeletion.findById(user._id).lean()).recapsDeletedAt;
+    await request(app).delete(`/api/admin/users/${user._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+
+    const real = mockPg.query.bind(mockPg);
+    const down = jest.spyOn(mockPg, 'query').mockImplementation((sql, params) => (
+      /^\s*UPDATE users SET username/.test(sql) ? Promise.reject(new Error('pg down')) : real(sql, params)
+    ));
+    const logs = ['warn', 'error'].map((level) => jest.spyOn(console, level).mockImplementation(() => {}));
+    try {
+      await recap();
+      await expect(sweepAccountDeletions()).rejects.toThrow('cleanup failed');
+      expect(await Summary.exists({ podId })).toBeNull();
+      expect(await stamped()).toBeFalsy();
+    } finally {
+      [down, ...logs].forEach((spy) => spy.mockRestore());
+    }
+
+    await recap();
+    await sweepAccountDeletions();
+    expect(await Summary.exists({ podId })).toBeNull();
+    expect(await stamped()).toBeTruthy();
   });
 
   it('deletes own bytes and legacy uploads, revokes credentials, preserves agents and other users', async () => {
