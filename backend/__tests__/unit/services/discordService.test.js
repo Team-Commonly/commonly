@@ -42,6 +42,7 @@ const axios = require('axios');
 const DiscordService = require('../../../services/discordService');
 const Integration = require('../../../models/Integration');
 const DiscordIntegration = require('../../../models/DiscordIntegration');
+const DiscordSummaryHistory = require('../../../models/DiscordSummaryHistory');
 const connectorSecrets = require('../../../services/connectorSecrets');
 const DiscordCommandService = require('../../../services/discordCommandService');
 const AgentEventService = require('../../../services/agentEventService');
@@ -311,7 +312,7 @@ describe('DiscordService', () => {
         }),
       });
 
-      const result = await discordService.syncRecentMessages(1);
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(true);
       expect(result.messageCount).toBe(2);
@@ -322,12 +323,14 @@ describe('DiscordService', () => {
           type: 'discord.summary',
         }),
       );
+      // The bot posts it from the event. No second record outlives it.
+      expect(DiscordSummaryHistory).not.toHaveBeenCalled();
     });
 
     it('should return early when sync is disabled', async () => {
       discordService.integration.config.webhookListenerEnabled = false;
 
-      const result = await discordService.syncRecentMessages(1);
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(false);
       expect(result.content).toContain('Discord sync not enabled');
@@ -344,7 +347,7 @@ describe('DiscordService', () => {
         }),
       });
 
-      const result = await discordService.syncRecentMessages(1);
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(true);
       expect(result.messageCount).toBe(0);
@@ -371,7 +374,7 @@ describe('DiscordService', () => {
       });
       AgentEventService.enqueue.mockRejectedValue(new Error('Failed to enqueue'));
 
-      const result = await discordService.syncRecentMessages(1);
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(false);
       expect(result.content).toContain('Failed to sync Discord messages');
@@ -401,7 +404,7 @@ describe('DiscordService', () => {
         }),
       });
 
-      const result = await discordService.syncRecentMessages(1); // 1 hour range
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(true);
       expect(result.messageCount).toBe(2);
@@ -427,7 +430,7 @@ describe('DiscordService', () => {
         lean: jest.fn().mockRejectedValue(new Error('DB error')),
       });
 
-      const result = await discordService.syncRecentMessages(1);
+      const result = await discordService.syncRecentMessages();
 
       expect(result.success).toBe(false);
       expect(result.content).toContain('Failed to sync Discord messages');

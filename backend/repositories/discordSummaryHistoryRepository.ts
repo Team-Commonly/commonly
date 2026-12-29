@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import DiscordSummaryHistory from '../models/DiscordSummaryHistory';
-import { createDualStore, pgTableAdapter, storeMode, type DualStore } from './dualStore';
+import { createDualStore, pgTableAdapter, type DualStore } from './dualStore';
 
 const NAME = 'DiscordSummaryHistory';
 
@@ -33,10 +33,10 @@ let store: DualStore | undefined;
  * config/migrations/0023_discord_summary_histories.sql. Built on first use
  * outside mongo, so mongo mode loads nothing new.
  *
- * The model is insert-only and nothing reads it, so the store declares no
- * filterColumns. `toRow` only reads fields and maps a missing one to null; a
- * throw (a stored date that is not a date) is a failed copy for repair, never
- * a failed insert, because the helper maps inside the copy's try.
+ * Nothing writes or reads these any more: the text of a connected chat isn't
+ * kept past the messages (services/connectedChatSummaries.ts). The store stays
+ * for the rows from before, until scripts/clear-old-pod-memory has taken them.
+ * `toRow` only reads fields and maps a missing one to null.
  */
 export function discordSummaryHistoryStore(): DualStore {
   store ??= createDualStore({
@@ -87,39 +87,29 @@ export function discordSummaryHistoryStore(): DualStore {
   return store;
 }
 
-export interface DiscordSummaryFields {
-  integrationId: unknown;
-  summaryType: string;
-  content: unknown;
-  messageCount: unknown;
-  timeRange: unknown;
-  postedToCommonly?: boolean;
-  postedToDiscord?: boolean;
+interface OldSummary { id: string; integrationId: string; content: string }
+
+/** Every summary saved before `before`, in either database. */
+export async function discordSummariesBefore(before: Date): Promise<OldSummary[]> {
+  const [docs, { rows }] = await Promise.all([
+    DiscordSummaryHistory.find({ createdAt: { $lt: before } }).select('integrationId content').lean(),
+    lazyPool.query('SELECT id, integration_id, content FROM discord_summary_histories WHERE created_at < $1', [before]),
+  ]);
+  const found = [
+    ...docs.map((doc) => ({ id: String(doc._id), integrationId: String(doc.integrationId), content: doc.content })),
+    ...(rows as Array<{ id: string; integration_id: string; content: string }>)
+      .map((row) => ({ id: row.id, integrationId: String(row.integration_id), content: row.content })),
+  ];
+  return [...new Map(found.map((row) => [row.id, row])).values()];
 }
 
 /**
- * Records one Discord summary queued for Commonly Bot. Resolves when stored;
- * rejects as `save()` does (a ValidationError for a missing field), so each
- * caller's error handling is unchanged.
- *
- * mongo makes the pre-step-2 `new DiscordSummaryHistory(fields).save()`, with
- * no Postgres call. dual and pg-read insert through the helper's `create`,
- * which is `Model.create` (the same validation, defaults and timestamps) with
- * the version and the marker; a copy that fails after the insert never fails
- * the caller, and the marker stays for `repair`. pg refuses until step 4,
- * before any write: the helper's pg-only `create` builds the row from
- * `new Model(doc)` without `save()`, so it runs no validation and sets no
- * updatedAt.
+ * Deletes them from both databases, whatever the store's mode, and says how many
+ * went. The store itself refuses a delete outside mongo, because a copy still on
+ * its way would bring the row back. Nothing writes or copies these any more.
  */
-export async function recordDiscordSummary(fields: DiscordSummaryFields): Promise<void> {
-  const mode = storeMode(NAME);
-  if (mode === 'pg') {
-    throw new Error(`dual-store: ${NAME} recordDiscordSummary is not supported in pg mode`
-      + ' until step 4 (docs/runbooks/adr-034-model-move.md)');
-  }
-  if (mode === 'mongo') {
-    await new DiscordSummaryHistory(fields).save();
-    return;
-  }
-  await discordSummaryHistoryStore().create(fields as unknown as Record<string, unknown>);
+export async function removeDiscordSummaries(ids: string[]): Promise<number> {
+  await DiscordSummaryHistory.deleteMany({ _id: { $in: ids } });
+  await lazyPool.query('DELETE FROM discord_summary_histories WHERE id = ANY($1)', [ids]);
+  return ids.length;
 }

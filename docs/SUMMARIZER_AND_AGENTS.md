@@ -76,12 +76,23 @@ The scheduled-hourly run asks `services/summaryFreshness.ts` before it wakes the
   - Nothing retries a copy that was missed because MongoDB was away: it goes when a message near it goes, or with the script below, which leaves `PG_RETENTION_EXEMPT_POD_IDS` alone.
 - **While a recap is being written**: after it's stored, the server checks that every message it was written from is still there and unchanged. If not, or if it can't tell, the recap and its copy are removed and the next run writes new ones. This covers the bot and the server's own summaries. Another agent's recap is checked only by the rules above, when a message changes later.
 - **Daily digests** follow the same rule line by line: `docs/runbooks/daily-digest.md`.
-- **Left from before**: `node dist/scripts/clear-old-pod-memory.js recaps` counts the copies whose messages had already gone, and `skills` the skills a model wrote from chat. Both delete only with `--delete=<count>`.
+- **Left from before**: `node dist/scripts/clear-old-pod-memory.js recaps` counts the copies whose messages had already gone, and `skills` the skills a model wrote from chat. Both delete only with `--delete=<count>`. `chats` is below.
 - **Failed check**: that pod is skipped for the hour and one line is logged.
 - **By hand** (`/trigger`, `/debug`, `/pod/:podId/refresh`, an @mention) always runs.
 - **Log**: `Pod summary dispatch: N sent, N skipped with no new message, N skipped on a failed check`.
 - **Not seen as new**: edits, deletes and reactions don't wake the bot by themselves (an edit or delete does by removing the recap, above). Nor is a message committed late with a timestamp at or before the newest one the bot read.
 - **Both context reads** by the bot use `skillMode=none`, so they never rewrite pod skills.
+
+### Connected chats
+
+The hourly summary of a connected chat (Discord, Slack, Telegram, GroupMe, X, Instagram) is saved in pod memory. One that somebody asks for, with `/discord-push` or `!summary`, is posted by the bot and saved as a recap with its copy. What they quote was never a message of the pod, so no message takes them along. `services/connectedChatSummaries.ts` does it by age:
+
+- **Which**: the server marks each with `metadata.connectedChat`, going by the bot's event, not by what the bot says about itself.
+- **When**: with the nightly message clean-up (`pgRetentionService`), after as many whole days as a message may stay (`PG_MESSAGE_RETENTION_DAYS`, 30 by default). `PG_RETENTION_EXEMPT_POD_IDS` doesn't cover them, since the people they quote are outside the pod. A server without a message limit keeps them. A run that fails is logged, and the next night's takes them.
+- **With the pod**: deleting it takes them all, like the rest of its memory (`podDeletionService`).
+- **The post in chat** is a message, and goes by the message rules.
+- **No second record**: Discord's summaries are no longer saved in `DiscordSummaryHistory` as well. Nothing read it.
+- **Left from before**: `node dist/scripts/clear-old-pod-memory.js chats` counts what was saved before the mark and is older than a message may get, with Discord's second record in both databases. It deletes only with `--delete=<count>`.
 
 ---
 

@@ -398,9 +398,7 @@ class DiscordCommandService {
         return { success: false, content: SUMMARY_COOLING };
       }
 
-      const syncResult = await (discordServiceInstance as { syncRecentMessages: (n: number, opts: unknown) => Promise<SyncResult> }).syncRecentMessages(1, {
-        summaryType: 'manual',
-      });
+      const syncResult = await (discordServiceInstance as { syncRecentMessages: () => Promise<SyncResult> }).syncRecentMessages();
 
       if (syncResult.success && (syncResult.messageCount || 0) > 0) {
         return {

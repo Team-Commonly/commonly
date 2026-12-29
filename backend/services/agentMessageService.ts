@@ -5,6 +5,7 @@ import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './me
 import { JUST_ACKED_MS } from './agentAnswerService';
 import { reopenIfClosed } from './agentRoomCloseService';
 import { contentWithCardOutcome } from './approvalCardOutcome';
+import { givesConnectedChat } from './connectedChatSummaries';
 import { forgetStaleRecap, isOverRecapRequest, recapRead } from './recapCopies';
 
 // eslint-disable-next-line global-require
@@ -1460,6 +1461,7 @@ class AgentMessageService {
         source: structured.source || 'agent',
         sources: structured.source ? [structured.source] : [],
         eventId: structured.eventId || undefined,
+        connectedChat: givesConnectedChat(event) || undefined,
       },
     });
 

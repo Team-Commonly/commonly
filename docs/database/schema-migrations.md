@@ -236,8 +236,8 @@ step 4, before any write.
 
 ## Eighth model: DiscordSummaryHistory
 
-`DiscordSummaryHistory` (one row per Discord summary queued for Commonly Bot)
-follows the same template; the seventh, `BillingEvent`, takes `0022`. Its
+`DiscordSummaryHistory` (a second record of each Discord summary queued for
+Commonly Bot, until nothing wrote it any more) follows the same template; the seventh, `BillingEvent`, takes `0022`. Its
 table is `discord_summary_histories` (`0023`): the Mongo `_id` (hex) as `id`,
 `integration_id` (hex), `summary_type`, `content`, `message_count`, the
 embedded `timeRange` as a JSONB `time_range` of ISO strings, the nullable
@@ -245,18 +245,16 @@ embedded `timeRange` as a JSONB `time_range` of ISO strings, the nullable
 `updated_at`. Indexes mirror Mongo's `{ integrationId, createdAt }` and
 `summaryType`; Mongo's index on the whole `timeRange` subdocument has no
 counterpart, and nothing reads the model at all.
-`STORE_MODE_DISCORD_SUMMARY_HISTORY` selects the store. Its two writers,
-`services/discordService.ts` (`syncRecentMessages`) and
-`services/schedulerService.ts` (`summarizeIntegrationBuffers`), call
-`recordDiscordSummary(fields)` from `repositories/discordSummaryHistoryRepository`;
-ESLint fences the model.
+`STORE_MODE_DISCORD_SUMMARY_HISTORY` selects the store; ESLint fences the model.
 
-The model is insert-only. In `mongo` the write is the pre-step-2
-`new DiscordSummaryHistory(fields).save()`, with no Postgres call. In `dual`
-and `pg-read` it is the helper's `create`, which is `Model.create` (so the same
-validation, defaults and timestamps) with the version and the marker; a copy
-that fails after the insert still resolves, with the marker left for `repair`.
-`pg` refuses before any write until step 4.
+Nothing writes it either, so that the text of a connected chat isn't kept past
+the messages (`docs/SUMMARIZER_AND_AGENTS.md`, "Connected chats"). The rows from
+before are in both databases on a server that ran in `dual`. `node
+dist/scripts/clear-old-pod-memory.js chats` counts them and deletes them from
+both, through `discordSummariesBefore` and `removeDiscordSummaries` in
+`repositories/discordSummaryHistoryRepository`. Until then the store stays
+registered, so `verify`, `backfill` and `repair` still cover them. Once they are
+gone, the model, the store, its variable and the table can go too.
 
 ## Ninth model: NeedsYouEmail
 

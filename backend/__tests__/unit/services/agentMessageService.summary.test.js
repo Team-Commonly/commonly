@@ -8,6 +8,7 @@ const PodAssetService = require('../../../services/podAssetService');
 const socketConfig = require('../../../config/socket');
 const DMService = require('../../../services/dmService');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
+const AgentEvent = require('../../../models/AgentEvent');
 const User = require('../../../models/User');
 const Pod = require('../../../models/Pod');
 
@@ -136,6 +137,34 @@ describe('AgentMessageService summary persistence', () => {
       content: 'Top updates',
     }));
     expect(result.summary).toEqual({ id: 'sum-1', type: 'chats' });
+  });
+
+  it.each([
+    ['discord.summary', true],
+    ['integration.summary', true],
+    ['summary.request', undefined],
+  ])('marks the summary of a connected chat by the event it answers: %s', async (type, connectedChat) => {
+    Summary.findOne.mockResolvedValue(null);
+    Summary.create.mockImplementation(async (doc) => ({ _id: 'sum-1', ...doc }));
+    const eventId = '665f00000000000000000001';
+    const event = { type, status: 'delivered', payload: { summary: { content: 'Top updates' } } };
+    AgentEvent.findOne.mockImplementation((query) => ({
+      sort: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(query._id === eventId ? event : null),
+    }));
+
+    await AgentMessageService.postMessage({
+      agentName: 'commonly-bot',
+      podId: 'pod-1',
+      content: '[BOT_MESSAGE]{"type":"integration-summary","summary":"Top updates","messageCount":4}',
+      metadata: { eventId, summaryType: 'chats', source: 'integration' },
+    });
+
+    expect(Summary.create.mock.calls[0][0].metadata.connectedChat).toBe(connectedChat);
+    expect(PodAssetService.createChatSummaryAsset).toHaveBeenCalledWith(expect.objectContaining({
+      summary: expect.objectContaining({ metadata: expect.objectContaining({ connectedChat }) }),
+    }));
   });
 
   it('skips duplicate summary persistence for same eventId', async () => {

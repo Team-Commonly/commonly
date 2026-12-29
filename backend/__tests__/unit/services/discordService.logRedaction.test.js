@@ -64,3 +64,16 @@ describe('discordService failure logging (F627)', () => {
     expectNoSecrets(text);
   });
 });
+
+it('logs that a summary was written, without its text', async () => {
+  const summarizeText = jest.spyOn(require('../../../services/summarizerService'), 'summarizeText')
+    .mockResolvedValue('Ben said hello');
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  const service = new DiscordService('integration123');
+  service.integration = { recentMessages: Array(10).fill({ author: 'ben', content: 'hello' }) };
+  await service.triggerSummarization();
+  const lines = log.mock.calls;
+  log.mockRestore();
+  expect(summarizeText).toHaveBeenCalledTimes(1);
+  expect(lines).toEqual([['Discord summary generated']]);
+});

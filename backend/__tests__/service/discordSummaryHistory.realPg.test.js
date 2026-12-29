@@ -2,7 +2,7 @@
 /**
  * ADR-034 step 2 for DiscordSummaryHistory on real PostgreSQL: migration 0023,
  * and dual inserts through the real pgTableAdapter SQL (time_range as JSONB),
- * with verify finding both stores equal.
+ * with verify finding both stores equal. Then taking the old rows out of both.
  */
 const fs = require('fs');
 const path = require('path');
@@ -17,7 +17,7 @@ const { createRealPgSchema } = require('../utils/realPgSchema');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const DiscordSummaryHistory = require('../../models/DiscordSummaryHistory');
 const {
-  discordSummaryHistoryStore, recordDiscordSummary,
+  discordSummariesBefore, discordSummaryHistoryStore, removeDiscordSummaries,
 } = require('../../repositories/discordSummaryHistoryRepository');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
@@ -66,7 +66,7 @@ real('DiscordSummaryHistory on real PostgreSQL (ADR-034 step 2)', () => {
   it('dual: each insert lands once in both stores, and verify finds them equal', async () => {
     process.env[ENV] = 'dual';
     const integrationId = new Types.ObjectId();
-    await recordDiscordSummary({
+    await discordSummaryHistoryStore().create({
       integrationId,
       summaryType: 'hourly',
       content: 'A test summary of a test pod.',
@@ -75,7 +75,7 @@ real('DiscordSummaryHistory on real PostgreSQL (ADR-034 step 2)', () => {
       postedToCommonly: false,
       postedToDiscord: false,
     });
-    await recordDiscordSummary({
+    await discordSummaryHistoryStore().create({
       integrationId,
       summaryType: 'manual',
       content: 'A second test summary.',
@@ -111,5 +111,31 @@ real('DiscordSummaryHistory on real PostgreSQL (ADR-034 step 2)', () => {
     process.env[ENV] = 'pg-read';
     const { pgVersion, pgPending, __v, ...lean } = docs[0];
     expect(await discordSummaryHistoryStore().findById(docs[0]._id)).toEqual(lean);
+  });
+
+  it.each(['mongo', 'dual', 'pg-read'])('%s: finds the old rows of both databases once, and takes them from both', async (mode) => {
+    process.env[ENV] = 'dual';
+    const [cutoff, old, recent] = ['2026-06-01', '2026-01-02', '2026-06-02'].map((day) => new Date(day));
+    const save = (content, createdAt) => discordSummaryHistoryStore().create({
+      integrationId: new Types.ObjectId(), summaryType: 'hourly', content, messageCount: 1, timeRange: { start: START, end: END }, createdAt,
+    });
+    await save('in both', old);
+    await save('recent', recent);
+    // What a run leaves that stopped between the two databases, and the other way round.
+    const onlyPostgres = await save('only in Postgres', old);
+    await DiscordSummaryHistory.deleteOne({ _id: onlyPostgres._id });
+    const onlyMongo = await save('only in Mongo', old);
+    await database.pool.query('DELETE FROM discord_summary_histories WHERE id = $1', [String(onlyMongo._id)]);
+
+    process.env[ENV] = mode;
+    const found = await discordSummariesBefore(cutoff);
+    expect(found.map((row) => row.content).sort()).toEqual(['in both', 'only in Mongo', 'only in Postgres']);
+    expect(found.every((row) => Types.ObjectId.isValid(row.integrationId))).toBe(true);
+
+    expect(await removeDiscordSummaries(found.map((row) => row.id))).toBe(3);
+    expect((await DiscordSummaryHistory.find({}).lean()).map((row) => row.content)).toEqual(['recent']);
+    const { rows } = await database.pool.query('SELECT content FROM discord_summary_histories');
+    expect(rows).toEqual([{ content: 'recent' }]);
+    expect(await discordSummariesBefore(cutoff)).toEqual([]);
   });
 });

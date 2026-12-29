@@ -385,11 +385,15 @@ export async function runMessageRetention(): Promise<void> {
 }
 
 // The day's cleanup: chat first, then the connect line's reports past their
-// 90 days (F840). Neither throws, so one can't keep the other from running.
+// 90 days (F840), then summaries of connected chats as old as a message may get.
+// None throws, so one can't keep the others from running.
 export async function runDailyRetention(): Promise<void> {
   await runMessageRetention();
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   await (require('./agentRunReportService') as { sweepRunReports: () => Promise<void> }).sweepRunReports();
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await (require('./connectedChatSummaries') as { sweepConnectedChatSummaries: (days: number) => Promise<void> })
+    .sweepConnectedChatSummaries(retentionWindowDays());
 }
 
 export function initPgRetention(): void {

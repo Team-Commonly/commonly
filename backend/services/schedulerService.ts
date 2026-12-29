@@ -1363,20 +1363,6 @@ class SchedulerService {
             )),
           );
 
-          if (integration.type === 'discord') {
-            // eslint-disable-next-line global-require
-            const { recordDiscordSummary } = require('../repositories/discordSummaryHistoryRepository');
-            await recordDiscordSummary({
-              integrationId: integration._id,
-              summaryType: 'hourly',
-              content: (summary as Record<string, unknown>).content,
-              messageCount: (summary as Record<string, unknown>).messageCount,
-              timeRange: (summary as Record<string, unknown>).timeRange,
-              postedToCommonly: false,
-              postedToDiscord: false,
-            });
-          }
-
           await Integration.findByIdAndUpdate(integration._id, {
             'config.messageBuffer': [],
             'config.lastSummaryAt': new Date(),

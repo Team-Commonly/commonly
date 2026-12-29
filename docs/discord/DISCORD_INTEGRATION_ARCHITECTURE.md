@@ -78,7 +78,7 @@ const filteredMessages = messages.filter(msg => {
 
 - External service (agent) polls `/api/agents/runtime/events`
 - Posts messages via `/api/agents/runtime/pods/:podId/messages`
-- Tracks posting history via DiscordSummaryHistory model (set when summaries are queued)
+- The hourly summaries are saved in pod memory, and go after as many days as a message (`docs/SUMMARIZER_AND_AGENTS.md`, "Connected chats")
 
 ## Data Flow
 
@@ -96,9 +96,9 @@ const filteredMessages = messages.filter(msg => {
     ↓
 [AI summarization via backend summarizer service]
     ↓
-[AgentEvent enqueue: discord.summary]
+[Save to pod memory: PodAsset, integration-summary]
     ↓
-[Save to DiscordSummaryHistory]
+[AgentEvent enqueue: discord.summary]
 ```
 
 ### Manual Sync (/discord-push)

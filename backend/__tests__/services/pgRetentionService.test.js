@@ -30,6 +30,10 @@ jest.mock('../../models/AgentRegistry', () => ({
 
 const mockSweepRunReports = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../services/agentRunReportService', () => ({ sweepRunReports: (...args) => mockSweepRunReports(...args) }));
+const mockSweepConnectedChats = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../services/connectedChatSummaries', () => ({
+  sweepConnectedChatSummaries: (...args) => mockSweepConnectedChats(...args),
+}));
 
 const { pool } = require('../../config/db-pg');
 const Message = require('../../models/pg/Message');
@@ -417,8 +421,24 @@ describe('pgRetentionService.runDailyRetention', () => {
     try {
       await runDailyRetention();
       expect(mockSweepRunReports).toHaveBeenCalledTimes(1);
+      // It has no limit to go by then, and leaves everything.
+      expect(mockSweepConnectedChats).toHaveBeenLastCalledWith(NaN);
     } finally {
       warn.mockRestore();
+      if (saved === undefined) delete process.env.PG_MESSAGE_RETENTION_DAYS;
+      else process.env.PG_MESSAGE_RETENTION_DAYS = saved;
+    }
+  });
+});
+
+describe("the day's clean-up of connected chats", () => {
+  it('uses the same number of days as messages, in whole days', async () => {
+    const saved = process.env.PG_MESSAGE_RETENTION_DAYS;
+    process.env.PG_MESSAGE_RETENTION_DAYS = '14.5';
+    try {
+      await runDailyRetention();
+      expect(mockSweepConnectedChats).toHaveBeenLastCalledWith(14);
+    } finally {
       if (saved === undefined) delete process.env.PG_MESSAGE_RETENTION_DAYS;
       else process.env.PG_MESSAGE_RETENTION_DAYS = saved;
     }
