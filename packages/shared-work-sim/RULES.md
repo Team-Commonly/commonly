@@ -20,7 +20,7 @@ promise that a run never reached is "not tested", not "kept".
 | H5 | 11 | An event that nobody closed comes again. |
 | H6 | 11 | An event that comes again holds no news that it didn't hold before. What comes later goes in a new event. |
 | E1 | 13 | When nobody writes, everything goes quiet, also when agents keep making tasks for each other or always answer. |
-| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count, and neither does a turn that a timer started. |
+| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count, and neither does a turn that a timer started. Such a turn isn't a person's either: it clears no count. |
 | E3 | none | Once the faults stop, every task gets claimed and finished. |
 | S1 | none | The server answers or refuses a request. It doesn't fail on one, and it doesn't say a plain yes to a write that it didn't carry out. |
 

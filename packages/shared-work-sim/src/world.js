@@ -531,7 +531,8 @@ async function runPlan(plan, server) {
   const runTalk = async () => {
     faults = false;
     let quiet = 0;
-    const turn = (wait, writes) => runStep(wait, async () => {
+    const turn = (wait, writes, timer = null) => runStep(wait, async () => {
+      if (timer) await record(0, 'schedule', 'server', { to: timer.id });
       for (const [from, to] of writes) await record(0, 'post', agents[from].id, { to: agents[to].id, replyTo: null });
       let woken = 0;
       for (const agent of agents) {
@@ -550,7 +551,8 @@ async function runPlan(plan, server) {
     } else {
       // More than one agent may wake another, and then, once that is long ago,
       // more than all may wake each other, with no pair over its own limit.
-      for (let n = 0; n < 7; n += 1) await turn(LOOP.turn, [[0, 1]]);
+      // The server's timer wakes the last agent in the middle: that is no person.
+      for (let n = 0; n < 7; n += 1) await turn(LOOP.turn, [[0, 1]], n === 4 && agents.at(-1));
       const ring = agents.map((_, from) => [from, (from + 1) % agents.length]);
       for (let n = 0; n < 4; n += 1) await turn(n ? LOOP.turn : 6 * MINUTE, ring);
       for (let n = 0; n < LOOP.quiet; n += 1) await turn(LOOP.turn, []);

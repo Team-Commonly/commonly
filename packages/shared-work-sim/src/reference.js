@@ -252,6 +252,7 @@ function createReference({
       return { ok: true, message, reached: [to], held: [], refused: [] };
     },
     schedule: (who, { to }) => {
+      if (broken === 'timerIsPerson') woke.length = 0;
       wake(to, {});
       return { ok: true };
     },

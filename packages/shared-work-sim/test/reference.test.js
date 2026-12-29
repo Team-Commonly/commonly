@@ -65,6 +65,8 @@ test('E1 and E2 catch agents that answer each other without a limit', async () =
   // One pair over its limit, and a ring with no pair over it.
   const burst = await rulesFor(5, 'burst', 'flood');
   assert.deepEqual(burst, ['E2 a_ woke a_ _ times in _ ms by messages alone', 'E2 agents woke each other _ times in _ ms by messages alone']);
+  // A scheduled run clears no count, whoever it is for.
+  for (const agents of [2, 5]) assert.deepEqual(await rulesFor(agents, 'burst', 'timerIsPerson'), ['E2 a_ woke a_ _ times in _ ms by messages alone'], `${agents} agents`);
 });
 
 for (const [agents, taskLoop] of [[2, 'back'], [5, 'on']]) {
