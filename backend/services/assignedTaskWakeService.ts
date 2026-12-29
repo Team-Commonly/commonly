@@ -315,7 +315,8 @@ function owns(row: Row, install: Installation, principalId: string | null): bool
   const instance = normalized(install.instanceId || 'default');
   const alias = instance === 'default' ? name : instance;
   const holder = normalized(row.claimedBy);
-  if (row.status === 'claimed') {
+  // A person's Start names no holder, so the row is still its assignee's to claim (F841).
+  if (row.status === 'claimed' && holder) {
     // A stale assignment never wakes a different seat from the live claimant.
     return (principalId !== null && holder === principalId) || holder === alias;
   }
