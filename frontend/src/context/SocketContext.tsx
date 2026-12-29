@@ -3,6 +3,13 @@ import { io, Socket } from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import axios from 'axios';
 import getApiBaseUrl from '../utils/apiBaseUrl';
+import { notifyAttentionChanged } from '../v2/hooks/useV2PodAttention';
+
+// A live "needs you" change waits this long, so a burst is one read.
+const ATTENTION_SETTLE_MS = 250;
+// And live reads keep this far apart. One change costs the Activity page four
+// requests, and the server allows 60 a minute for everyone behind one address.
+const ATTENTION_MIN_GAP_MS = 10_000;
 
 interface SocketContextValue {
   socket: Socket | null;
@@ -85,7 +92,26 @@ export const SocketProvider: React.FC<SocketProviderProps> = ({ children }) => {
         randomizationFactor: 0.5,
       });
 
+      let attentionTimer: ReturnType<typeof setTimeout> | undefined;
+      let lastAttentionRead = -Infinity;
+      const attentionChanged = (): void => {
+        // The waiting read will see this change too.
+        if (attentionTimer) return;
+        const wait = Math.max(ATTENTION_SETTLE_MS, lastAttentionRead + ATTENTION_MIN_GAP_MS - Date.now());
+        attentionTimer = setTimeout(() => {
+          attentionTimer = undefined;
+          lastAttentionRead = Date.now();
+          notifyAttentionChanged();
+        }, wait);
+      };
+      newSocket.on('attentionChanged', attentionChanged);
+      // Changes sent while the socket was down never arrive. The page reads on
+      // load, so a first connect that simply works needs no second read.
+      let missedAttention = false;
+
       newSocket.on('connect', () => {
+        if (missedAttention) attentionChanged();
+        missedAttention = false;
         // A reconnect drops server-side rooms even when React never observed
         // a render between disconnect and connect. Restore every live owner.
         joinedPodsRef.current.clear();
@@ -99,11 +125,13 @@ export const SocketProvider: React.FC<SocketProviderProps> = ({ children }) => {
       });
       newSocket.on('connect_error', (error: Error) => {
         console.error('Socket connection error:', error.message);
+        missedAttention = true;
         joinedPodsRef.current.clear();
         setConnected(false);
       });
       newSocket.on('disconnect', (reason: string) => {
         console.log('Socket disconnected, reason:', reason);
+        missedAttention = true;
         // Socket.IO drops all server-side rooms on disconnect. Forget local
         // ownership too so the next connected effect emits a fresh join.
         joinedPodsRef.current.clear();
@@ -129,6 +157,7 @@ export const SocketProvider: React.FC<SocketProviderProps> = ({ children }) => {
 
       setSocket(newSocket);
       return () => {
+        clearTimeout(attentionTimer);
         document.removeEventListener('visibilitychange', onVisible);
         window.removeEventListener('online', reconnectNow);
         window.removeEventListener('focus', reconnectNow);

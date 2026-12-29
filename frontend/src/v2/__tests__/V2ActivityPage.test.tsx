@@ -1858,6 +1858,24 @@ describe('V2ActivityPage', () => {
     expect(composer).toHaveValue('');
   });
 
+  test('a refresh that lands while someone types leaves the caret and the draft alone', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reply' }));
+    const composer = await screen.findByRole('textbox', { name: 'Reply in thread…' });
+    composer.focus();
+    fireEvent.change(composer, { target: { value: 'half a thou' } });
+    const arrival = { ...decisionQueue.items[0], id: 'mention-2', attentionItemId: 'attention-2', title: 'A new ask' };
+    mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue'
+      ? { ...decisionQueue, items: [arrival, ...decisionQueue.items], count: 3, countsByPod: { 'pod-1': 3 } } : recap }));
+
+    await act(async () => { window.dispatchEvent(new Event(ATTENTION_CHANGED)); });
+    expect(await screen.findByText('A new ask')).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => { window.requestAnimationFrame(resolve); }); });
+
+    expect(composer).toHaveFocus();
+    expect(composer).toHaveValue('half a thou');
+  });
+
   test('renders the uncapped count, not the displayed card count', async () => {
     mockGet.mockImplementation((url: string) => Promise.resolve({ data: url === '/api/activity/decision-queue'
       ? { ...decisionQueue, count: 91, countsByPod: { 'pod-1': 91 } } : recap }));

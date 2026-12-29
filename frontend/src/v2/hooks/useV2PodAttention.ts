@@ -48,12 +48,10 @@ export const useV2PodAttention = (enabled = true) => {
       setCount(data.count);
       setCountByPod(data.countsByPod);
     } catch {
-      // Attention is additive UI. A transient read failure must not invent a
-      // stale count or block the pod surface; the next refresh retries it.
-      if (request !== generation.current) return;
-      setItems([]);
-      setCount(null);
-      setCountByPod({});
+      // Attention is additive UI, so a failed read never blocks the pod
+      // surface. The last good answer stays: clearing it would look the same
+      // as nothing waiting. Before any good read the count stays unknown. The
+      // next refresh retries.
     }
   }, [enabled]);
 
