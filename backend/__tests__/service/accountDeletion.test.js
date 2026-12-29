@@ -280,6 +280,15 @@ describe('Self-serve account deletion', () => {
     await recap(theirs);
     await sweepAccountDeletions();
     expect(await has(theirs)).toBe(true);
+
+    // Unless it was saved by a run that may have read the name: an hour on, one
+    // more pass takes what was saved inside that hour, and only that pass.
+    await AccountDeletion.updateOne({ _id: user._id }, { $set: { recapsDeletedAt: new Date(Date.now() - 3600000) } });
+    await sweepAccountDeletions();
+    expect(await has(theirs)).toBe(false);
+    await recap(theirs);
+    await sweepAccountDeletions();
+    expect(await has(theirs)).toBe(true);
   });
 
   it('deletes own bytes and legacy uploads, revokes credentials, preserves agents and other users', async () => {

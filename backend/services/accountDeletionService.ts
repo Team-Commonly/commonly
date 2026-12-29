@@ -346,15 +346,28 @@ const anonymizeChatAuthor = async (userId: string): Promise<void> => {
 // F819: the clean-ups keep each pod's last chat recap, so one naming this
 // person would no longer age out. The recaps of the pods they wrote in go; the
 // next hourly summary reads their messages under the anonymous author.
+// A summary run that read the old name can still save after that, so a later
+// sweep takes, once, what was saved within RECAP_LATE_RUN_MS of the first pass:
+// far longer than the model calls a run makes.
+const RECAP_LATE_RUN_MS = 60 * 60 * 1000;
 const deleteRecapsOfTheirPods = async (userId: string): Promise<void> => {
-  if (await AccountDeletion.exists({ _id: userId, recapsDeletedAt: { $exists: true } })) return;
+  const receipt = await AccountDeletion.findById(userId).select('recapsDeletedAt recapsSweptAt').lean();
+  if (receipt?.recapsSweptAt) return;
+  const lateUntil = receipt?.recapsDeletedAt
+    ? new Date(receipt.recapsDeletedAt.getTime() + RECAP_LATE_RUN_MS) : null;
+  if (lateUntil && lateUntil.getTime() > Date.now()) return;
   const wrote: unknown[] = pool
     ? (await pool.query('SELECT DISTINCT pod_id FROM messages WHERE user_id = $1', [userId]))
       .rows.map((row: { pod_id: string }) => row.pod_id)
     : await Message.distinct('podId', { userId });
   const podIds = wrote.map(String).filter((id) => Types.ObjectId.isValid(id));
-  if (podIds.length) await Summary.deleteMany({ type: 'chats', podId: { $in: podIds } });
-  await AccountDeletion.updateOne({ _id: userId }, { $set: { recapsDeletedAt: new Date() } });
+  if (podIds.length) {
+    await Summary.deleteMany({
+      type: 'chats', podId: { $in: podIds }, ...(lateUntil ? { createdAt: { $lte: lateUntil } } : {}),
+    });
+  }
+  await AccountDeletion.updateOne({ _id: userId },
+    { $set: lateUntil ? { recapsSweptAt: new Date() } : { recapsDeletedAt: new Date() } });
 };
 
 const deleteOwnedUploads = async (userId: string): Promise<void> => {

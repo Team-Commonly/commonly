@@ -18,13 +18,17 @@ const fakeClient = (reply) => ({
   },
 });
 
-const runSummaryRequest = async (reply, { rows = messages, urls = [] } = {}) => {
+const runSummaryRequest = async (reply, { rows = messages, urls = [], silent = true } = {}) => {
   const originalFetch = global.fetch;
   const writes = [];
   global.fetch = async (url, options = {}) => {
     urls.push(url);
     if (url.endsWith('/messages?limit=30')) return { ok: true, json: async () => ({ messages: rows }) };
     if (url.endsWith('/context?skillMode=none')) return { ok: true, json: async () => ({ pod: { name: 'Sharpen' } }) };
+    if (url.endsWith('/pods/pod-1/messages')) {
+      writes.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => ({}) };
+    }
     if (url.endsWith('/summaries')) {
       writes.push({ url, body: JSON.parse(options.body) });
       return { ok: true, json: async () => ({}) };
@@ -38,7 +42,7 @@ const runSummaryRequest = async (reply, { rows = messages, urls = [] } = {}) => 
   try {
     await handleEvent(
       { runtimeToken: 'test-token' },
-      { _id: 'event-1', type: 'summary.request', podId: 'pod-1', payload: { silent: true } },
+      { _id: 'event-1', type: 'summary.request', podId: 'pod-1', payload: { silent } },
       { summaryClient: fakeClient(reply) },
     );
     return writes;
@@ -304,4 +308,17 @@ test('CONTROL: a non-Claude model keeps its temperature and its fallback', async
   } finally {
     global.fetch = realFetch;
   }
+});
+
+test('F819: a summary posted to the pod carries what it read', async () => {
+  const rows = [
+    { username: 'Sam', content: 'First.', createdAt: '2026-01-01T10:00:00.000Z' },
+    { username: 'Rivet', content: 'Second.', createdAt: '2026-01-01T11:30:00.000Z' },
+  ];
+  const [posted] = await runSummaryRequest('{"summary":"Done"}', { rows, silent: false });
+  assert.ok(posted.url.endsWith('/pods/pod-1/messages'));
+  assert.deepEqual(posted.body.metadata.timeRange, {
+    start: '2026-01-01T10:00:00.000Z',
+    end: '2026-01-01T11:30:00.000Z',
+  });
 });

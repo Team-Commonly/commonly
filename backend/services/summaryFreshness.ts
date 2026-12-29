@@ -30,10 +30,11 @@ export async function summaryBotUserIds(): Promise<Set<string>> {
   return new Set(bots.map((bot) => String(bot._id)));
 }
 
-// How far the bot has read: the newest message the pod's last summary covered
-// (its timeRange.end), not when it was saved, so a message posted while the
-// model was writing still counts. The clean-ups keep that summary
-// (summaryRetention).
+// How far the bot has read: the pod's last summary's timeRange.end. The bot
+// sends the newest message it read there, so one posted while the model was
+// writing still counts. A summary stored without a timeRange (an older bot)
+// ends when it was saved, and doesn't count such a message. The clean-ups keep
+// that summary (summaryRetention).
 async function coveredThrough(podId: unknown): Promise<Date | null> {
   const latest: { timeRange?: { end?: Date }; createdAt: Date } | null = await Summary.findOne({
     type: 'chats',

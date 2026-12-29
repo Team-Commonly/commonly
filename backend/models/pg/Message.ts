@@ -749,17 +749,19 @@ class Message {
     const { resolveMany } = require('../../services/attentionItemService');
     await resolveMany('message', (result.rows || []).map((row) => row.id));
 
-    // F819: once per pod, from the oldest message it lost.
-    const lost = new Map<string, Date>();
+    // F819: once per pod, with the span of what it lost.
+    const lost = new Map<string, { oldest: Date; newest: Date }>();
     ((result.rows || []) as unknown as Array<{ pod_id: string; created_at: Date }>).forEach((row) => {
-      const oldest = lost.get(row.pod_id);
-      if (!oldest || row.created_at < oldest) lost.set(row.pod_id, row.created_at);
+      const span = lost.get(row.pod_id) || { oldest: row.created_at, newest: row.created_at };
+      if (row.created_at < span.oldest) span.oldest = row.created_at;
+      if (row.created_at > span.newest) span.newest = row.created_at;
+      lost.set(row.pod_id, span);
     });
     // eslint-disable-next-line global-require
     const { dropRecapsCovering } = require('../../services/summaryRetention');
-    for (const [podId, at] of lost) {
+    for (const [podId, span] of lost) {
       // eslint-disable-next-line no-await-in-loop
-      await dropRecapsCovering(podId, at);
+      await dropRecapsCovering(podId, span.oldest, span.newest);
     }
 
     // Repair before returning. Deleting a thread root orphans everything below

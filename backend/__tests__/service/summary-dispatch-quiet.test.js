@@ -312,6 +312,42 @@ describe('F819 hourly pod summary dispatch', () => {
       expect(AgentEventService.enqueue).not.toHaveBeenCalled();
     });
 
+    it('takes the recap that read an intro the first listen rewrites', async () => {
+      const { podId } = await install();
+      const agentId = new mongoose.Types.ObjectId();
+      const { snapshotPointer } = require('../../services/installIntroCopy');
+      await say(podId, ago(3), {
+        userId: agentId,
+        authorKind: 'kernel',
+        payload: { kind: 'install-intro' },
+        content: "Hi all — I'm Rivet. As I post this, nothing is running me yet, so mentioning me won't "
+          + 'reach anyone. Whoever installed me can start me with `npx x agent run rivet` on the machine '
+          + `where I should live — then @rivet will get through. ${snapshotPointer('rivet')}`,
+      });
+      await summarise(podId, ago(2), { content: 'Rivet says nothing is running it' });
+      const { settleInstallIntroOnFirstListen } = require('../../services/installIntroOnListen');
+
+      await expect(settleInstallIntroOnFirstListen({ agentUserId: agentId, podIds: [podId] })).resolves.toBe(1);
+      expect(await Summary.countDocuments({ podId })).toBe(0);
+    });
+
+    it('keeps, after a retention delete, only a recap that started later', async () => {
+      const { podId } = await install();
+      const { dropRecapsCovering } = require('../../services/summaryRetention');
+      const window = (title, startHours, endHours) => summarise(podId, ago(endHours), {
+        title, timeRange: { start: ago(startHours), end: ago(endHours) },
+      });
+      await window('read the expired', 800, 2);
+      await window('started later', 20, 2);
+      await summarise(podId, ago(2), { title: 'default hour' });
+
+      await dropRecapsCovering(podId, ago(900), ago(720));
+      expect((await Summary.find({ podId }).lean()).map((row) => row.title)).toEqual(['started later']);
+      // A delete or edit still goes by the end alone.
+      await dropRecapsCovering(podId, ago(720));
+      expect(await Summary.countDocuments({ podId })).toBe(0);
+    });
+
     it('is still deleted when the recap cannot be', async () => {
       const { podId } = await install();
       const message = await say(podId, ago(3));
