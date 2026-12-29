@@ -1024,8 +1024,8 @@ export const buildPageDefinitions = ({ landing, compare, useCases, guides = {}, 
   // homepage and its canonical. Their own page keeps the app and gives
   // crawlers (and Google's OAuth review) the same words (F396).
   const legalPages = legal ? [
-    ['/privacy/', 'Privacy', 'How Commonly Software LLC stores, uses and deletes your data on commonly.me.', legal.privacy],
-    ['/terms/', 'Terms', 'The terms for using commonly.me, run by Commonly Software LLC.', legal.terms],
+    ['/privacy/', 'Privacy', 'How commonly.me stores, uses and deletes your data.', legal.privacy],
+    ['/terms/', 'Terms', 'The terms for using commonly.me, run by the maintainers of the open-source project.', legal.terms],
   ].map(([path, title, description, sections]) => ({
     path,
     outputPath: `${path.slice(1)}index.html`,
@@ -1033,7 +1033,7 @@ export const buildPageDefinitions = ({ landing, compare, useCases, guides = {}, 
     description,
     content: renderLegal(title, sections, siteLinks),
     // V2LegalPage.tsx's last change on main when this was written.
-    dateModified: '2026-11-09',
+    dateModified: '2026-12-29',
     schema: webPage(title, description, path),
   })) : [];
 
@@ -1075,7 +1075,9 @@ export const renderAppShell = (template) => {
 // pricing or Discord click, sent to our own API with no cookie, no stored key and no
 // identifier. It does nothing for a signed-in visitor (the app sends their
 // events), or when Do Not Track or Global Privacy Control is on. The server
-// keeps a day's total per page and campaign code, and nothing else.
+// keeps a day's total per page and campaign code, and nothing else. In a
+// European time zone the code is left out (the list in src/v2/utils/inEurope.ts).
+const europeZones = String.raw`/^(Europe\/|Atlantic\/(Canary|Madeira|Azores|Reykjavik)$|Africa\/Ceuta$|Asia\/(Nicosia|Famagusta)$|Arctic\/Longyearbyen$|America\/(Martinique|Guadeloupe|Cayenne|Marigot)$|Indian\/(Reunion|Mayotte)$|(Iceland|CET|EET|MET|WET)$)/`;
 const publicHitBody = `
 var n=navigator;if(n.doNotTrack==='1'||window.doNotTrack==='1'||n.globalPrivacyControl)return;
 try{if(localStorage.getItem('token'))return}catch(e){}
@@ -1083,6 +1085,7 @@ var api=__API__,h=location.hostname;
 if(!api){if(h==='localhost'||h==='127.0.0.1')api='http://localhost:5000';else return}
 var ps=location.search.replace(/^\\?/,'').split('&'),ref='';
 for(var k=0;k<ps.length;k++){if(ps[k].indexOf('ref=')===0){try{ref=decodeURIComponent(ps[k].slice(4))}catch(e){ref=''}break}}
+try{var zone=Intl.DateTimeFormat().resolvedOptions().timeZone;if(!zone||${europeZones}.test(zone))ref=''}catch(e){ref=''}
 var page=location.pathname;
 var send=function(name,value){var b={name:name,page:page};if(ref)b.ref=ref;if(value)b.value=value;
 fetch(api+'/api/stats/public-hit',{method:'POST',keepalive:true,credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).catch(function(){})};

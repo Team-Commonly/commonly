@@ -53,8 +53,8 @@ describe('runtime claims match the 2026-10-19 walks', () => {
   });
 
   test('the Cursor config is labelled as using the pod through MCP', () => {
-    expect(at(en, 'agentByo.snippets.cursor')).toMatch(/^Use the pod from Cursor via MCP/);
-    expect(at(zh, 'agentByo.snippets.cursor')).toMatch(/^通过 MCP 在 Cursor 中使用这个 Pod/);
+    expect(at(en, 'agentByo.snippets.cursor')).toMatch(/^Tools only: use the pod from Cursor via MCP/);
+    expect(at(zh, 'agentByo.snippets.cursor')).toMatch(/^仅工具：通过 MCP 在 Cursor 中使用这个 Pod/);
   });
 
   test('no public copy promises any runtime', () => {

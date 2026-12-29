@@ -57,6 +57,7 @@ const {
   ownsRuntimeIdentity,
   runtimeCredentialRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { onUnconfinedHost } = require('../../services/seatGrantConfinement');
 const {
   revokeEveryIdentityToken,
@@ -93,7 +94,7 @@ const credentialRefusal = async (
   }
   const check = await ownsRuntimeIdentity(userId, String(agentName).toLowerCase(), instanceId);
   if (check.owned) return null;
-  return { code: check.failure, error: runtimeCredentialRefusal[check.failure] };
+  return ownershipRefusal(check.failure, runtimeCredentialRefusal, agentName, userId);
 };
 
 /**
@@ -439,7 +440,9 @@ agentTokensRouter.delete('/pods/:podId/agents/:name/host-unconfined', tokenRoute
     }
     if (!isGlobalAdmin) {
       const check = await ownsIdentityCountingPaused(userId, installation.agentName, instanceId);
-      if (!check.owned) return res.status(403).json({ code: check.failure, error: runtimeCredentialRefusal[check.failure] });
+      if (!check.owned) {
+        return res.status(403).json(await ownershipRefusal(check.failure, runtimeCredentialRefusal, installation.agentName, userId));
+      }
     }
 
     const agentUsername = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);
@@ -719,7 +722,9 @@ agentTokensRouter.delete('/pods/:podId/agents/:name/tokens', tokenRouteLimit, au
     if (!isGlobalAdmin) {
       // The revoke clears every name the identity goes by, and the check covers the same names.
       const check = await ownsIdentityCountingPaused(userId, agentName, instanceId);
-      if (!check.owned) return res.status(403).json({ code: check.failure, error: runtimeCredentialRefusal[check.failure] });
+      if (!check.owned) {
+        return res.status(403).json(await ownershipRefusal(check.failure, runtimeCredentialRefusal, agentName, userId));
+      }
     }
 
     const agentUsername = AgentIdentityService.buildAgentUsername(AgentIdentityService.resolveAgentType(name), instanceId);

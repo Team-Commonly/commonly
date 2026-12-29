@@ -48,17 +48,19 @@ const authValue = {
 const machineRow = { id: 'm1', machineId: 'mach-a', name: 'Sam’s MacBook', status: 'online', agentStates: [] };
 
 let machines = [];
+let hostingConfigured = false;
 const machineReads = () => axios.get.mock.calls.filter(([url]) => url === '/api/machines').length;
 
 beforeEach(() => {
   jest.useFakeTimers();
   machines = [];
+  hostingConfigured = false;
   window.history.pushState({}, '', '/v2/agents/byo');
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: jest.fn().mockResolvedValue(undefined) } });
   axios.get.mockImplementation((url) => {
     if (url.startsWith('/api/registry/agents/next-free-name?')) return Promise.resolve({ data: { name: 'agent' } });
     if (url.startsWith('/api/hosted/availability')) {
-      return Promise.resolve({ data: { configured: false, caps: { agentsPerUser: 1, turnsPerDay: 200 } } });
+      return Promise.resolve({ data: { configured: hostingConfigured, caps: { agentsPerUser: 1, turnsPerDay: 200 } } });
     }
     if (url === '/api/pods') return Promise.resolve({ data: [{ _id: 'p1', name: 'Workspace', type: 'chat', createdBy: { _id: 'u1' } }] });
     if (url === '/api/machines') return Promise.resolve({ data: { machines, offlineAfterMs: 90000 } });
@@ -141,6 +143,16 @@ test('when nothing arrives in four minutes, it says what usually stops setup', a
   expect(quiet).toHaveTextContent('Nothing has arrived from that computer yet');
   expect(quiet).toHaveTextContent('npx: command not found');
   expect(quiet).toHaveTextContent('Node 22 or newer');
+});
+
+// F847: three people stopped at the sign-in link the line prints.
+test('a minute after the copy, the line under it says to finish signing in', async () => {
+  renderPage();
+  await copySetupLine();
+  await advance(59_000);
+  expect(screen.getByTestId('byo-add-computer-watch')).not.toHaveTextContent('Finish signing in');
+  await advance(1_500);
+  expect(screen.getByTestId('byo-add-computer-watch')).toHaveTextContent('Finish signing in, then run it again.');
 });
 
 // An update of a registered computer skips login and register, so no new
@@ -317,4 +329,32 @@ describe('the setup watch, at its edges', () => {
     await advance(5000);
     expect(screen.queryByTestId('byo-add-computer')).toBeNull();
   });
+});
+
+test('before an agent is issued, a copied setup line keeps "Run it here instead" beside it until the computer connects', async () => {
+  hostingConfigured = true;
+  renderPage();
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId('byo-mode-byo'));
+  await act(async () => {});
+  expect(screen.queryByTestId('byo-add-computer-hosted')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByTestId('byo-add-computer').querySelector('button.v2-byo__copy')); });
+  await act(async () => { jest.advanceTimersByTime(61000); });
+  const here = screen.getByTestId('byo-add-computer-hosted');
+  expect(here).toHaveTextContent('Run it here instead');
+  fireEvent.click(here);
+  expect(screen.getByTestId('byo-mode-hosted')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the setup way out goes once the computer connects', async () => {
+  hostingConfigured = true;
+  renderPage();
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId('byo-mode-byo'));
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByTestId('byo-add-computer').querySelector('button.v2-byo__copy')); });
+  expect(screen.getByTestId('byo-add-computer-hosted')).toBeInTheDocument();
+  machines = [machineRow];
+  await act(async () => { jest.advanceTimersByTime(30000); });
+  expect(screen.queryByTestId('byo-add-computer-hosted')).toBeNull();
 });

@@ -19,6 +19,7 @@ const Pod = require('../../models/Pod');
 const PodAsset = require('../../models/PodAsset');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
 const ContextAssemblerService = require('../../services/contextAssemblerService');
+const PodSkillService = require('../../services/podSkillService');
 
 jest.mock('../../services/agentEventService', () => {
   const actual = jest.requireActual('../../services/agentEventService');
@@ -112,6 +113,75 @@ describe('pod MEMORY.md in the CAP context read', () => {
     await AgentInstallation.deleteMany({});
     await User.updateMany({ isBot: true }, { $set: { agentRuntimeTokens: [] } });
     pod = await Pod.create({ name: 'Memory pod', type: 'chat', createdBy: owner._id, members: [owner._id] });
+  });
+
+  // F823: a plain read used to rewrite the pod's generated skills with a model call.
+  describe('a read that names no skillMode', () => {
+    let available;
+    let synthesize;
+
+    beforeEach(async () => {
+      available = jest.spyOn(PodSkillService, 'isAvailable').mockReturnValue(true);
+      synthesize = jest.spyOn(PodSkillService, 'synthesizeSkills').mockResolvedValue({ skills: [], warnings: [] });
+      await PodAsset.create([
+        {
+          podId: pod._id, type: 'skill', title: 'Skill: deploys', content: 'how we deploy', status: 'active',
+          sourceType: 'imported-skill', metadata: { scope: 'pod', skillKey: 'deploys' },
+        },
+        {
+          podId: pod._id, type: 'skill', title: 'Skill: guess', content: 'a generated one', status: 'active',
+          sourceType: 'llm-skill', metadata: { scope: 'pod', skillKey: 'guess' },
+        },
+      ]);
+      await ContextAssemblerService.writeMemory(pod._id, {
+        target: 'skill', title: 'Skill: triage', content: 'how we triage',
+      });
+    });
+
+    afterEach(() => {
+      available.mockRestore();
+      synthesize.mockRestore();
+    });
+
+    test('returns the installed and saved skills and generates none', async () => {
+      const token = await installAndIssueToken('alice');
+
+      const res = await readContext(token, { skillMode: undefined, task: 'deploy the site' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.skillModeUsed).toBe('none');
+      expect(res.body.skills.map((skill) => skill.title)).toEqual(['Skill: deploys', 'Skill: triage']);
+      expect(synthesize).not.toHaveBeenCalled();
+      // The generated one is left alone.
+      expect(await PodAsset.countDocuments({ podId: pod._id, type: 'skill' })).toBe(3);
+    });
+
+    test('the bot route does the same', async () => {
+      await installAndIssueToken('alice');
+      const bot = await User.findOne({ isBot: true, 'botMetadata.agentName': 'alice' });
+      const { token: botToken } = await User.mintApiTokenIfAbsent(bot._id, { apiTokenScopes: ['agent:context:read'] });
+
+      const res = await request(app).get(`/api/agents/runtime/bot/pods/${pod._id}/context`)
+        .query({ task: 'deploy the site' })
+        .set('Authorization', `Bearer ${botToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.skillModeUsed).toBe('none');
+      expect(res.body.skills.map((skill) => skill.title)).toEqual(['Skill: deploys', 'Skill: triage']);
+      expect(synthesize).not.toHaveBeenCalled();
+    });
+
+    test('skillMode=llm still generates, and returns all three', async () => {
+      const token = await installAndIssueToken('alice');
+
+      const res = await readContext(token, { skillMode: 'llm', task: 'deploy the site' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.skillModeUsed).toBe('llm');
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(res.body.skills.map((skill) => skill.title).sort())
+        .toEqual(['Skill: deploys', 'Skill: guess', 'Skill: triage']);
+    });
   });
 
   test('an old MEMORY.md stays in every agent\'s context after more than a page of newer assets', async () => {

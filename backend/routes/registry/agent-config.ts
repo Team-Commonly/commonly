@@ -40,6 +40,7 @@ const {
   takeBackInstallation,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
 const { configWriteRefusal, keepingJoinSource, runtimeKeepingType } = require('../../services/configWriteGuard');
 
@@ -328,7 +329,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
-        return res.status(403).json({ code: ownership.failure, error: webhookUrlRefusal[ownership.failure] });
+        return res.status(403).json(await ownershipRefusal(ownership.failure, webhookUrlRefusal, name, userId));
       }
     }
 
@@ -898,7 +899,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
         // and no others (someone who put the platform's own agent in their pod
         // included), or a paused owner keeps paying and a resumed room
         // never wakes.
-        const coOwner = ['another_installer', 'platform_agent'].includes(ownership.failure as string)
+        const coOwner = ['another_installer', 'held_before', 'platform_agent'].includes(ownership.failure as string)
           && installationsToUpdate.length > 0;
         let dmPodIds: unknown[] = [];
         if (ownership.owned) {

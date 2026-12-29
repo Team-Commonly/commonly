@@ -38,6 +38,10 @@ const { dispatchSchedules } = require('./agentScheduleService') as {
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { hasUnsummarisedMessages, summaryBotUserIds } = require('./summaryFreshness') as
   typeof import('./summaryFreshness');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { hasNewsSince } = require('./heartbeatNews') as typeof import('./heartbeatNews');
+// eslint-disable-next-line global-require
+const { wakeWorked } = require('./wakeOutcome') as typeof import('./wakeOutcome');
 // eslint-disable-next-line global-require
 const PodCurationService = require('./podCurationService');
 // eslint-disable-next-line global-require
@@ -67,10 +71,14 @@ interface CronJob {
 }
 
 interface InstallationDoc {
+  _id?: unknown;
   agentName: string;
   instanceId?: string;
   podId?: unknown;
+  heartbeatCheckedAt?: Date | null;
   config?: {
+    /** Skip a scheduled heartbeat when the pod has nothing new (services/heartbeatNews). */
+    heartbeatOnlyWhenNew?: boolean;
     heartbeat?: {
       enabled?: boolean;
       global?: boolean;
@@ -107,6 +115,26 @@ interface HeartbeatActivityHint {
   lastMessageAt: string | null;
   lastPostAt: string | null;
   generatedAt: string;
+}
+
+/**
+ * A message is stamped when its transaction starts, so one still being saved
+ * during a quiet check can carry an earlier time than the check. The next
+ * check looks this far back. It repeats nothing: the check found this stretch
+ * empty, so a message in it now is one nobody has seen.
+ */
+const NEWS_COMMIT_GRACE_MS = 60 * 1000;
+
+interface DueHeartbeat {
+  installation: InstallationDoc;
+  isGlobal: boolean;
+  /** This install skips a scheduled run when its pod has nothing new. */
+  onlyWhenNew: boolean;
+  /**
+   * Its last run or check. Unset when there is none on record, or when the last
+   * run didn't work: that run saw nothing, so this one goes out either way.
+   */
+  newsSince?: Date;
 }
 
 interface DispatchHeartbeatsOptions {
@@ -177,6 +205,8 @@ interface DispatchHeartbeatsResult {
   skippedByInterval: number;
   /** Seats skipped because their previous heartbeat is still undelivered. */
   skippedPending?: number;
+  /** Seats skipped because their pod has nothing new (`heartbeatOnlyWhenNew`). */
+  skippedQuiet?: number;
 }
 
 interface ScheduledDispatchHeartbeatsResult extends DispatchHeartbeatsResult {
@@ -2143,7 +2173,7 @@ class SchedulerService {
     const installations: InstallationDoc[] = await AgentInstallation.find({
       status: 'active',
       'config.heartbeat.enabled': true,
-    }).select('agentName instanceId podId config.autonomy config.heartbeat').lean();
+    }).select('agentName instanceId podId heartbeatCheckedAt config.autonomy config.heartbeat config.heartbeatOnlyWhenNew').lean();
     timings.installs = elapsedMs(stepAt);
 
     if (!installations.length) {
@@ -2151,6 +2181,8 @@ class SchedulerService {
     }
 
     const lastHeartbeatByKey = new Map<string, Date>();
+    // The last heartbeats that didn't work, for `heartbeatOnlyWhenNew`.
+    const failedHeartbeats = new Set<Date>();
     stepAt = performance.now();
     if (respectIntervals) {
       // Only the opted-in agents' heartbeats can decide anything below. Both
@@ -2162,19 +2194,26 @@ class SchedulerService {
       const latestHeartbeats: Array<{
         _id: { agentName?: string; instanceId?: string; podId?: string };
         lastCreatedAt: Date;
+        last?: { status?: string; outcome?: string; reason?: string };
       }> = await AgentEvent.aggregate([
         { $match: { type: 'heartbeat', agentName: { $in: agentNames } } },
         {
           $group: {
             _id: { agentName: '$agentName', instanceId: '$instanceId', podId: '$podId' },
             lastCreatedAt: { $max: '$createdAt' },
+            // Documents compare field by field, so this is the newest row's.
+            last: { $max: {
+              at: '$createdAt', status: '$status', outcome: '$delivery.outcome', reason: '$delivery.reason',
+            } },
           },
         },
       ]);
       latestHeartbeats.forEach((row) => {
         const key = `${row?._id?.agentName || ''}:${row?._id?.instanceId || 'default'}:${row?._id?.podId || ''}`;
         if (key && row?.lastCreatedAt) {
-          lastHeartbeatByKey.set(key, new Date(row.lastCreatedAt));
+          const at = new Date(row.lastCreatedAt);
+          lastHeartbeatByKey.set(key, at);
+          if (row.last && !wakeWorked(row.last)) failedHeartbeats.add(at);
         }
       });
     }
@@ -2216,7 +2255,7 @@ class SchedulerService {
     // activity hint) for those. A minute where nothing is due now ends here.
     let checked = 0;
     let skippedByInterval = 0;
-    const due: Array<{ installation: InstallationDoc; isGlobal: boolean }> = [];
+    const due: DueHeartbeat[] = [];
     stepAt = performance.now();
     const nowMinutes = Math.floor(now.getTime() / 60000);
     for (let i = 0; i < toProcess.length; i += 1) {
@@ -2234,14 +2273,34 @@ class SchedulerService {
       if (installation?.config?.autonomy?.enabled === false) continue;
       checked += 1;
 
+      // Only a scheduled run can be skipped for a quiet pod, and only for an
+      // agent that runs per pod: a global one picks its pod from many.
+      const onlyWhenNew = respectIntervals && installation?.config?.heartbeatOnlyWhenNew === true
+        && (!isGlobal || installation?.config?.heartbeat?.fixedPod === true);
+      let newsSince: Date | undefined;
+
       if (respectIntervals) {
         const { agentName, podId, instanceId = 'default' } = installation || {};
         const key = isGlobal
           ? `${agentName}:${instanceId}`
           : `${agentName}:${instanceId}:${String(podId)}`;
-        const lastCreatedAt = isGlobal
+        let lastCreatedAt = isGlobal
           ? lastHeartbeatByAgentKey.get(key)
           : lastHeartbeatByKey.get(key);
+        if (onlyWhenNew) {
+          // What the agent has seen of this pod: a global agent's heartbeat in
+          // another pod says nothing about this one.
+          const lastRun = lastHeartbeatByKey.get(`${agentName}:${instanceId}:${String(podId)}`);
+          const seen = lastRun ? [lastRun.getTime()] : [];
+          // A check that found nothing counts as this interval's run. The mark
+          // is on the install because the event rows are cleaned up.
+          if (installation.heartbeatCheckedAt) {
+            const checkedAt = new Date(installation.heartbeatCheckedAt);
+            if (!lastCreatedAt || checkedAt > lastCreatedAt) lastCreatedAt = checkedAt;
+            seen.push(checkedAt.getTime() - NEWS_COMMIT_GRACE_MS);
+          }
+          if (seen.length && !(lastRun && failedHeartbeats.has(lastRun))) newsSince = new Date(Math.max(...seen));
+        }
         const intervalMinutes = SchedulerService.resolveHeartbeatIntervalMinutes(installation);
 
         if (lastCreatedAt) {
@@ -2260,7 +2319,7 @@ class SchedulerService {
           }
         }
       }
-      due.push({ installation, isGlobal });
+      due.push({ installation, isGlobal, onlyWhenNew, newsSince });
     }
     const dueCheckMs = elapsedMs(stepAt);
 
@@ -2355,8 +2414,8 @@ class SchedulerService {
     timings.globalPick = elapsedMs(stepAt);
 
     const enqueueOne = async (
-      { installation, isGlobal }: { installation: InstallationDoc; isGlobal: boolean },
-    ): Promise<{ enqueued: number; skippedPending?: number }> => {
+      { installation, isGlobal, onlyWhenNew, newsSince }: DueHeartbeat,
+    ): Promise<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> => {
       const {
         agentName,
         podId,
@@ -2380,6 +2439,25 @@ class SchedulerService {
         status: 'pending',
       });
       if (alreadyPending) return { enqueued: 0, skippedPending: 1 };
+
+      // Unset: no earlier run or check on record, or the last run didn't work.
+      if (onlyWhenNew && newsSince) {
+        // When the check fails the run goes out: one too many beats one missed.
+        let news = true;
+        try {
+          news = await hasNewsSince({ agentName, instanceId, podId: heartbeatPodId }, newsSince);
+        } catch (error) {
+          logOutboundFailure(`Heartbeat news check failed for ${agentName} in pod ${String(heartbeatPodId)}:`, error);
+        }
+        if (!news) {
+          await AgentInstallation.updateOne(
+            { _id: installation._id },
+            { $max: { heartbeatCheckedAt: now } },
+            { timestamps: false },
+          );
+          return { enqueued: 0, skippedQuiet: 1 };
+        }
+      }
 
       const activityHint = await SchedulerService.buildHeartbeatActivityHint({ podId: heartbeatPodId, now });
 
@@ -2416,7 +2494,7 @@ class SchedulerService {
     // A seat that fails never stops the seats after it: every chunk is
     // attempted, as when one Promise.all started them all, and the first
     // failure is raised only once all of them have run.
-    const results: Array<{ enqueued: number; skippedPending?: number }> = [];
+    const results: Array<{ enqueued: number; skippedPending?: number; skippedQuiet?: number }> = [];
     let firstFailure: unknown;
     let failed = false;
     stepAt = performance.now();
@@ -2433,6 +2511,7 @@ class SchedulerService {
     if (failed) throw firstFailure;
     const enqueued = results.reduce((sum, r) => sum + r.enqueued, 0);
     const skippedPending = results.reduce((sum, r) => sum + (r.skippedPending || 0), 0);
+    const skippedQuiet = results.reduce((sum, r) => sum + (r.skippedQuiet || 0), 0);
     timings.perInstall = dueCheckMs + elapsedMs(stepAt);
     timings.checked = checked;
 
@@ -2441,6 +2520,7 @@ class SchedulerService {
       enqueued,
       skippedByInterval,
       skippedPending,
+      skippedQuiet,
     };
   }
 }

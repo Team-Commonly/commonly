@@ -100,6 +100,12 @@ describe('BYO one-line connect', () => {
     await issueWithCode({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() - 1000).toISOString() });
     const notice = await screen.findByTestId('byo-line-expired');
     expect(notice).toHaveTextContent(/ran out before/i);
+    // F847: one action. The dead line, its Copy button and the waiting line are gone.
+    const block = screen.getByTestId('byo-listen');
+    expect(block.querySelector('.v2-byo__command')).toBeNull();
+    expect(screen.getByTestId('byo-issued-result')).not.toHaveTextContent(/run this in terminal|command above/i);
+    expect(within(block).getAllByRole('button')).toEqual([screen.getByTestId('byo-line-new')]);
+    expect(screen.queryByTestId('byo-listen-waiting')).not.toBeInTheDocument();
     axios.post.mockResolvedValueOnce({ data: { token: 'cm_agent_new', connectCode: CODE2, connectCodeExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString() } });
     fireEvent.click(screen.getByTestId('byo-line-new'));
     await waitFor(() => expect(listenBox().textContent).toContain(`--connect ${CODE2}`));
@@ -112,7 +118,7 @@ describe('BYO one-line connect', () => {
     jest.useFakeTimers();
     try {
       await issueWithCode(line);
-      const agentName = listenBox().textContent.match(/agent run (\S+)/)[1];
+      const agentName = screen.getByText(/your connect command for/i).querySelector('code').textContent;
       connection = {
         issued: true, connected: false,
         runStopped: [{ agentName, instanceId: 'default', reason, at: new Date(Date.now() + 1000).toISOString() }],
@@ -142,6 +148,8 @@ describe('BYO one-line connect', () => {
     expect(screen.getByTestId('byo-line-new')).toBeEnabled();
     expect(screen.getByTestId('byo-line-expired')).toHaveClass('v2-byo__stopped');
     expect(screen.queryByTestId('byo-listen-waiting')).not.toBeInTheDocument();
+    // F847: a refused line is over, so only the new line is offered; the others may still work.
+    expect(screen.getByTestId('byo-listen').querySelectorAll('.v2-byo__command')).toHaveLength(reason === 'code-refused' ? 0 : 1);
   });
 
   const expired = () => ({ token: 'cm_agent_test_token', connectCode: CODE, connectCodeExpiresAt: new Date(Date.now() - 1000).toISOString() });
@@ -231,7 +239,9 @@ describe('BYO after the watch window', () => {
     await issueWithCode(tokenData);
     const name = agentName();
     await minutes(past);
-    expect(screen.getByTestId('byo-listen-waiting')).toHaveTextContent(/still no check-in/i);
+    // A code line has run out by then, so its block shows the new line instead.
+    if (tokenData.connectCode) expect(screen.getByTestId('byo-line-expired')).toHaveTextContent(/ran out before/i);
+    else expect(screen.getByTestId('byo-listen-waiting')).toHaveTextContent(/still no check-in/i);
     connection = { connected: true, connectedAgent: { agentName: name }, lastUsedAt: new Date().toISOString() };
     await minutes(1);
     await waitFor(() => expect(screen.getByTestId('byo-listen-ok')).toBeInTheDocument());

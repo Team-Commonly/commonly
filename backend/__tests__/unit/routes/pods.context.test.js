@@ -83,6 +83,15 @@ describe('GET /api/pods/:id/context', () => {
     );
   });
 
+  it('leaves the skill mode to the service when the request names none (F823)', async () => {
+    PodContextService.getPodContext.mockResolvedValue({ skills: [] });
+
+    const res = await request(app).get('/api/pods/pod-1/context');
+
+    expect(res.status).toBe(200);
+    expect(PodContextService.getPodContext.mock.calls[0][0].skillMode).toBeUndefined();
+  });
+
   it('maps service errors with status codes', async () => {
     PodContextService.getPodContext.mockRejectedValue({
       status: 403,

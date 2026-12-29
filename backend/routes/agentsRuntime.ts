@@ -38,6 +38,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
+import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -2218,6 +2219,8 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
         event: acked, agentUser, installations: req.agentInstallations, credential: req.agentCredential,
       });
     }
+    // The board says whose tasks this agent takes, and why one didn't start. Never fails the ack.
+    if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,
@@ -2280,7 +2283,7 @@ router.get(
         assetLimit: parseLimit(req.query.assetLimit, 12, 40),
         tagLimit: parseLimit(req.query.tagLimit, 16, 40),
         skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
         skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       });
 
@@ -2627,7 +2630,7 @@ router.get('/pods/:podId/context', phase4RateLimit, agentRuntimeAuth, async (req
       assetLimit: parseLimit(req.query.assetLimit, 12, 40),
       tagLimit: parseLimit(req.query.tagLimit, 16, 40),
       skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
       skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       maxContextTokens,
     });

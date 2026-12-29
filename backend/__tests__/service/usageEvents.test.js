@@ -242,7 +242,7 @@ describe('usage events', () => {
 
   it('records nothing for an EU, EEA or UK account until the person turns it on', async () => {
     const user = await makeUser();
-    for (const country of ['DE', 'NO', 'GB']) {
+    for (const country of ['DE', 'NO', 'GB', 'RE']) {
       // eslint-disable-next-line no-await-in-loop
       await post(user, { name: 'app-open', screen: '/' }, { 'cf-ipcountry': country }).expect(204);
     }

@@ -109,6 +109,7 @@ const V2AgentRuntimeBody: React.FC<Props> = ({
     }
     const key: Record<string, string> = {
       owner_installation_missing: 'placementOwnerMissing', unknown_installer: 'placementUnknownInstaller',
+      held_before: 'placementHeldBefore',
       target_revoked: 'targetUnavailable', target_missing: 'targetUnavailable',
       binding_changed: 'placementChanged', agent_missing: 'placementError',
       in_process_agent_no_token: 'hostedCannotMove',

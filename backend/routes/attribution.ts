@@ -13,6 +13,8 @@ const AttributionVisit = require('../models/AttributionVisit');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { cleanSignupRef } = require('../utils/signupRef');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { privacySignal } = require('../services/usageEvents');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { campaignRefs } = require('../services/attributionCampaignRefs');
 
 const { VISIT_REFS_PER_DAY, OTHER_REF } = AttributionVisit;
@@ -53,7 +55,8 @@ const visitRateLimit = rateLimit({
 
 router.post('/attribution/visit', visitRateLimit, async (req: any, res: any) => {
   const ref = cleanSignupRef(req.body?.ref);
-  if (!ref) return res.status(204).end();
+  // Do Not Track or Global Privacy Control: not counted, as on /stats/public-hit.
+  if (!ref || privacySignal(req)) return res.status(204).end();
   try {
     const day = new Date().toISOString().slice(0, 10);
     await AttributionVisit.updateOne(

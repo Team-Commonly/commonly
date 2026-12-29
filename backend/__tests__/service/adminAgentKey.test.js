@@ -97,6 +97,13 @@ describe('when an admin is given an agent\'s key', () => {
       expect(await check()).toEqual({ allowed: false, failure: 'owned_by_another' });
     });
 
+    it('reads the owner on an account from before agents were marked', async () => {
+      const agent = await bot(NAME, owner._id);
+      await User.collection.updateOne({ _id: agent._id }, { $unset: { isBot: 1 } });
+      await row(await pod([admin]), admin);
+      expect(await check()).toEqual({ allowed: false, failure: 'owned_by_another' });
+    });
+
     it.each(['active', 'paused'])('refuses an unowned agent somebody else has installed, %s', async (status) => {
       await bot();
       await row(await pod([admin]), admin);

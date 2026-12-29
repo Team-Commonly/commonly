@@ -61,6 +61,7 @@ const renderRegister = (login = jest.fn().mockResolvedValue({}), entry = '/v2/re
 };
 
 describe('V2Register', () => {
+  afterEach(() => { jest.restoreAllMocks(); });
   beforeEach(() => {
     jest.clearAllMocks();
     axios.get.mockImplementation((url) => (
@@ -130,6 +131,10 @@ describe('V2Register', () => {
   });
 
   it('sends the first-touch ref with the signup', async () => {
+    // A European zone keeps no source, so the test can't run on the machine's own.
+    jest.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+      resolvedOptions: () => ({ timeZone: 'America/New_York' }),
+    } as unknown as Intl.DateTimeFormat);
     localStorage.setItem('commonly.firstTouchRef', JSON.stringify({ ref: 'x' }));
     localStorage.setItem('commonly.signupSource.v1', JSON.stringify({ landingPath: '/guides/start', ref: 'x' }));
     renderRegister();
