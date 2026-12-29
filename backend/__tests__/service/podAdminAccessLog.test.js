@@ -212,10 +212,10 @@ describe('what the admin role opens', () => {
     const summary = (pod, word) => Summary.create({
       type: 'chats',
       podId: pod._id,
-      title: 'summary',
-      content: 'summary',
+      // Said twice, as the extractor wants.
+      title: word,
+      content: word,
       timeRange: { start: new Date(Date.now() - 1000), end: new Date() },
-      analytics: { keywords: { main_topics: [{ keyword: word, frequency: 3, sentiment: 'neutral', context: word }] } },
     });
     await Promise.all([summary(room, 'roomword'), summary(team, 'teamword'), summary(open, 'openword')]);
 

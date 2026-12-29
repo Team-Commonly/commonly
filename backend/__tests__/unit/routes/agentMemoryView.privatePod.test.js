@@ -58,6 +58,7 @@ jest.mock('../../../services/agentMemoryService', () => ({
 }));
 
 const { Types } = require('mongoose');
+const DMService = require('../../../services/dmService');
 const agentMemoryViewRouter = require('../../../routes/agentMemoryView');
 
 const leanOf = (val) => ({
@@ -165,6 +166,8 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
 
   test('leaves a non-member\'s personal pods out of an admin\'s list', async () => {
     mockUserFindById.mockReturnValue(leanOf({ role: 'admin' }));
+    // The two direct chats it is asked about, neither of them the admin's.
+    DMService.canViewPod.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
     mockInstallFind.mockReturnValue(leanOf([
       { podId: oid(ROOM_POD) },
       { podId: oid(ADMIN_POD) },
@@ -197,6 +200,7 @@ describe('GET /api/agent-memory/:agentName/:instanceId private pod redaction (#4
     expect(JSON.stringify(res.body)).not.toContain(ADMIN_POD);
     expect(JSON.stringify(res.body)).not.toContain('Scout <> Helper');
     expect(res.body.pods[0].name).toBe('Team Beta');
+    expect(DMService.canViewPod.mock.calls.map(([, pod]) => pod.type)).toEqual(['agent-room', 'agent-dm']);
   });
 
   test('an owner keeps an agent-admin row they installed after leaving it, without its lastMessage', async () => {
