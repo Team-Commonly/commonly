@@ -2239,7 +2239,20 @@
       "more": "More",
       "watcherCount": "{{count}} following",
       "openInChat": "Open in chat",
-      "agentFor": "{{name}}, for {{owner}}"
+      "agentFor": "{{name}}, for {{owner}}",
+      "edit": "Edit",
+      "notes": "Notes",
+      "save": "Save",
+      "finished": "This task is finished. Reopen it to edit it.",
+      "oldText": "Show old text"
+    },
+    "agent": {
+      "onlyFromOwner": "{{agent}} takes tasks only from its owner, {{owner}}.",
+      "onlyFromOwnerUnnamed": "{{agent}} takes tasks only from its owner.",
+      "editOrAsk": "Edit this task or ask {{agent}} yourself to start it.",
+      "working": "{{name}} is working on this.",
+      "willWait": "{{agent}} will wait for {{owner}} after this change.",
+      "ownWords": "{{agent}} starts only on words you wrote. Rewrite or clear what others wrote."
     },
     "form": {
       "title": "Title",

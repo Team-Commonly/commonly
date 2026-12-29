@@ -8,6 +8,8 @@ import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
 import { carriesAgentMarkers, isReservedAgentEmail } from './agentIdentityService';
 import { formatBoardPodLine } from './boardPodCue';
+import { ownerSeatFor, queueOwnerTaskWake, type OwnerSeat } from './ownerTaskWakeService';
+import { AUTHORSHIP_FIELDS, dependencySetBySeat, ownerWroteTask, type TaskAuthorship } from './taskAuthorship';
 import { releaseWake, reserveWake } from '../repositories/agentTaskWakeStateRepository';
 import {
   clearRowWakeStamps, countRowOutcome, findRowWakeStates, recordRowWakes, resetRowWake, stopRowWake, unstopRowWake,
@@ -31,9 +33,13 @@ type Installation = { agentName: string; instanceId: string; podId: Types.Object
 type Row = {
   _id: Types.ObjectId; podId: Types.ObjectId; taskId: string; title: string; status: string;
   assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean;
+  lapsedFrom?: string | null; authorship?: TaskAuthorship;
   source?: string; updates?: Array<{ authorId?: string | null; author?: string | null; createdAt?: Date }>;
-  // When the row's dep was completed, set by actionableRows for a done dep.
-  depDoneAt?: Date | null;
+  // When the row became ready with no update by anyone: its dep was completed
+  // (actionableRows), or its claim ran out (ownersRow).
+  readyAt?: Date | null;
+  // The owner's own request to this seat, as ownersRow left it.
+  fromOwner?: boolean;
 };
 type RowState = {
   _id: string; lastWakeAt?: Date | null; lastWakeEventId?: Types.ObjectId | null; countedEventId?: Types.ObjectId | null;
@@ -102,7 +108,7 @@ const kernelActor = (): string => require('./kernelWorkSweepService').KERNEL_ACT
 const changedSince = (row: Row, since: Date, principalId: string): boolean => (row.updates || [])
   .some((update) => update.createdAt && new Date(update.createdAt) > since
     && (update.authorId ? String(update.authorId) !== principalId : update.author !== kernelActor()))
-  || Boolean(row.depDoneAt && new Date(row.depDoneAt) > since);
+  || Boolean(row.readyAt && new Date(row.readyAt) > since);
 
 // The last wake on this row is counted, and its run completed: it saw the row.
 const seenByCompletedRun = (state: RowState): boolean => Boolean(state.lastWakeAt)
@@ -191,11 +197,13 @@ async function stopRow(row: Row, state: RowState, install: Installation, princip
 // move have not been answered yet.
 const BLOCKED_LINE = /status → blocked/;
 
-async function movedOnSince(install: Installation, principalId: string, since: Date): Promise<boolean> {
+// `by` keeps it to rows one of these accounts has worked on.
+async function movedOnSince(install: Installation, principalId: string, since: Date, by?: string[]): Promise<boolean> {
   const instance = normalized(install.instanceId || 'default');
   const alias = exactIgnoringCase(instance === 'default' ? normalized(install.agentName) : instance);
   return Boolean(await Task.exists({
     podId: install.podId,
+    ...(by ? { 'updates.authorId': { $in: by } } : {}),
     $and: [
       { $or: [{ assignee: alias }, { claimedBy: principalId }, { claimedBy: alias }] },
       { $or: [
@@ -216,7 +224,7 @@ async function movedOnSince(install: Installation, principalId: string, since: D
 // fails is retried until STOP_AFTER_FAILURES consecutive runs fail; a person
 // updating the row, or a run that succeeds, starts the count again.
 async function wakeableRows(
-  owned: Row[], install: Installation, principalId: string, seat: string, now: Date,
+  owned: Row[], install: Installation, principalId: string, seat: string, now: Date, ownerSeat: OwnerSeat | null,
 ): Promise<Row[]> {
   const states = await findRowWakeStates(owned.map((row) => rowKey(seat, row))) as RowState[];
   await countOutcomes(states);
@@ -227,10 +235,11 @@ async function wakeableRows(
     if (!actedSince.has(since.getTime())) actedSince.set(since.getTime(), humanActedInPodSince(install.podId, since));
     return actedSince.get(since.getTime()) as Promise<boolean>;
   };
-  const movedOn = new Map<number, Promise<boolean>>();
-  const seatMovedOnSince = (since: Date): Promise<boolean> => {
-    if (!movedOn.has(since.getTime())) movedOn.set(since.getTime(), movedOnSince(install, principalId, since));
-    return movedOn.get(since.getTime()) as Promise<boolean>;
+  const movedOn = new Map<string, Promise<boolean>>();
+  const seatMovedOnSince = (since: Date, by?: string[]): Promise<boolean> => {
+    const asked = `${since.getTime()}|${by || ''}`;
+    if (!movedOn.has(asked)) movedOn.set(asked, movedOnSince(install, principalId, since, by));
+    return movedOn.get(asked) as Promise<boolean>;
   };
   const wakeable: Row[] = [];
   for (const row of owned) {
@@ -266,7 +275,9 @@ async function wakeableRows(
     if (seenByCompletedRun(state)) {
       const since = new Date(state.lastWakeAt as Date);
       // eslint-disable-next-line no-await-in-loop
-      if (!changedSince(row, since, principalId) && !await seatMovedOnSince(since)) {
+      if (!changedSince(row, since, principalId) && !await seatMovedOnSince(since,
+        // eslint-disable-next-line no-await-in-loop
+        row.fromOwner && ownerSeat ? [principalId, ownerSeat.ownerUserId] : undefined)) {
         logSkip(install, [row], 'unchanged', now);
         continue;
       }
@@ -316,7 +327,23 @@ async function actionableRows(rows: Row[]): Promise<Row[]> {
     .map((row) => [`${row.podId}:${row.taskId}`, (row as { completedAt?: Date | null }).completedAt ?? null]));
   return rows.filter((row) => !row.dep || row.depMockOk || doneAt.has(`${row.podId}:${row.dep}`))
     .map((row) => (row.dep && doneAt.has(`${row.podId}:${row.dep}`)
-      ? { ...row, depDoneAt: doneAt.get(`${row.podId}:${row.dep}`) } : row));
+      ? { ...row, readyAt: doneAt.get(`${row.podId}:${row.dep}`) } : row));
+}
+
+// A task the agent's owner wrote for it wakes it again only for what the owner
+// or the agent did, or when its claim ran out. A teammate's update must not
+// restart a run the owner pays for.
+function ownersRow(row: Row, seat: OwnerSeat): Row {
+  const lapsedAt = row.status === 'pending' && row.lapsedFrom
+    ? [...(row.updates || [])].reverse().find((update) => update.author === kernelActor())?.createdAt : null;
+  const times = [dependencySetBySeat(row, seat) ? row.readyAt : null, lapsedAt]
+    .filter((at): at is Date => Boolean(at)).map((at) => new Date(at).getTime());
+  return {
+    ...row,
+    fromOwner: true,
+    updates: (row.updates || []).filter((update) => String(update.authorId) === seat.ownerUserId),
+    readyAt: times.length ? new Date(Math.max(...times)) : null,
+  };
 }
 
 export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eligible: number; woken: number }> {
@@ -325,9 +352,11 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
     $or: [
       { assignee: { $type: 'string', $ne: '' } },
       { status: 'claimed', claimedBy: { $type: 'string', $ne: '' } },
+      // The claim sweep empties the assignee. An owner's assignment outlasts that.
+      { status: 'pending', assignee: null, lapsedFrom: { $type: 'string' }, 'authorship.title.by': { $type: 'string' } },
     ],
   })
-    .select('_id podId taskId title status assignee claimedBy dep depMockOk source '
+    .select(`_id podId taskId depMockOk source ${AUTHORSHIP_FIELDS} `
       + 'updates.authorId updates.author updates.createdAt')
     .lean() as Row[];
   const rows = await actionableRows(open);
@@ -354,12 +383,19 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       if (named.length) logSkip(install, named, 'no-principal', now);
       continue;
     }
-    const assigned = rows.filter((row) => String(row.podId) === String(install.podId)
-      && owns(row, install, principalId));
+    const here = rows.filter((row) => String(row.podId) === String(install.podId));
+    // Only a task with a recorded author can be its owner's.
+    // eslint-disable-next-line no-await-in-loop
+    const ownerSeat = here.some((row) => row.authorship?.title?.by) ? await ownerSeatFor({
+      agentName: install.agentName, instanceId: install.instanceId, podId: String(install.podId),
+    }) : null;
+    const fromOwner = (row: Row): boolean => Boolean(ownerSeat) && ownerWroteTask(row, ownerSeat as OwnerSeat);
+    const assigned = here.filter((row) => fromOwner(row) || owns(row, install, principalId))
+      .map((row) => (fromOwner(row) ? ownersRow(row, ownerSeat as OwnerSeat) : row));
     if (!assigned.length) continue;
     visited.add(key);
     // eslint-disable-next-line no-await-in-loop
-    const owned = await wakeableRows(assigned, install, principalId, key, now);
+    const owned = await wakeableRows(assigned, install, principalId, key, now, ownerSeat);
     if (!owned.length) continue;
     // Historical webhook rows lost their reasons. Silent completions require
     // durable writer provenance, independent of mutable runtime configuration.
@@ -425,22 +461,26 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       // Recheck the actual rows and installation before crossing enqueue.
       // eslint-disable-next-line no-await-in-loop
       const [currentRows, active, busy, newest] = await Promise.all([
-        Task.find({ _id: { $in: owned.map((row) => row._id) }, status: { $in: ['pending', 'claimed'] } }).lean(),
+        Task.find({ _id: { $in: owned.map((row) => row._id) }, status: { $in: ['pending', 'claimed'] } })
+          .select('+authorship').lean(),
         AgentInstallation.exists({ ...install, status: 'active' }),
         hasOtherWork(install.agentName, install.instanceId),
         AgentEvent.findOne(completionFilter).sort({ 'delivery.updatedAt': -1 }).select('_id').lean(),
       ]);
       // eslint-disable-next-line no-await-in-loop
-      const current = await actionableRows((currentRows as Row[]).filter((row) => owns(row, install, principalId)));
+      const current = await actionableRows((currentRows as Row[])
+        .filter((row) => fromOwner(row) || owns(row, install, principalId)));
       if (!active || busy || !current.length || String(newest?._id) !== String(last._id)) {
         // eslint-disable-next-line no-await-in-loop
         await releaseWake(key, now);
         logSkip(install, owned, 'recheck', now);
         continue;
       }
-      const shown = current.slice(0, 5);
-      const shownKeys = shown.map((row) => rowKey(key, row));
-      const recordRows = (stamp: RowWakeStamp) => recordRowWakes(shownKeys, stamp);
+      // The owner's own tasks travel alone, so nobody else's words come with them.
+      const theirs = current.filter(fromOwner).slice(0, 5);
+      const shown = current.filter((row) => !fromOwner(row)).slice(0, 5);
+      const shownKeys = [...theirs, ...shown].map((row) => rowKey(key, row));
+      const recordRows = (stamp: RowWakeStamp, keys = shownKeys) => recordRowWakes(keys, stamp);
       // Recorded before the wake is queued: a wake the stop rule cannot see
       // must not happen. On failure the slot is returned below and nothing queues.
       try {
@@ -456,8 +496,24 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
       const AgentEventService = require('./agentEventService');
       enqueueStarted = true;
+      const linkWake = async (wake: { _id?: unknown } | null, linked: Row[]) => {
+        const link = () => recordRows(
+          { lastWakeEventId: (wake?._id ?? null) as Types.ObjectId | null }, linked.map((row) => rowKey(key, row)),
+        );
+        try {
+          await link().catch(link);
+        } catch (stateError) {
+          // The rows already carry lastWakeAt, so a self-set row still waits for a
+          // person. Only this one run's outcome goes uncounted toward the stop.
+          console.error('[assigned-task-wake] wake not linked to rows:', key, (stateError as Error).message);
+        }
+      };
+      if (theirs.length) {
+        // eslint-disable-next-line no-await-in-loop
+        await linkWake(await queueOwnerTaskWake(ownerSeat as OwnerSeat, theirs.map((row) => row._id)), theirs);
+      }
       // eslint-disable-next-line no-await-in-loop
-      const wake = await AgentEventService.enqueue({
+      const wake = shown.length ? await AgentEventService.enqueue({
         agentName: install.agentName, instanceId: install.instanceId, podId: String(install.podId),
         type: 'chat.mention',
         payload: {
@@ -469,17 +525,10 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
             + 'Post only an action or a materially useful result.\n'
             + formatBoardPodLine(String(install.podId)),
         },
-      });
+      }) : null;
       woken += 1;
-      const linkWake = () => recordRows({ lastWakeEventId: wake?._id ?? null });
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        await linkWake().catch(linkWake);
-      } catch (stateError) {
-        // The rows already carry lastWakeAt, so a self-set row still waits for a
-        // person. Only this one run's outcome goes uncounted toward the stop.
-        console.error('[assigned-task-wake] wake not linked to rows:', key, (stateError as Error).message);
-      }
+      // eslint-disable-next-line no-await-in-loop
+      if (shown.length) await linkWake(wake, shown);
     } catch (error) {
       // reserveWake answers a lost race with false; a duplicate key that still
       // escapes it (dual's insert retried once and lost again) is the same loss.

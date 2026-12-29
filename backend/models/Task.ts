@@ -1,4 +1,5 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
+import type { TaskAuthorship } from '../services/taskAuthorship';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -17,6 +18,8 @@ export interface ITaskUpdate {
   text: string;
   author: string;
   authorId?: string | null;
+  /** The title and notes this change replaced (services/taskAuthorship.ts). */
+  replaced?: { title?: string; notes?: string };
   createdAt: Date;
 }
 
@@ -55,6 +58,15 @@ export interface ITask extends Document {
   // A live turn renewing one of them renews the lease (taskClaimRenewalService).
   // Never selected by default: the nonces are the holder's, not the pod's.
   claimDeliveries?: string[];
+  // Who wrote the title, notes, assignee and dep, and who opened the row
+  // (services/taskAuthorship.ts). Never selected by default: a reader that
+  // needs the proof asks for it, and no response carries it.
+  authorship?: TaskAuthorship;
+  // The assigned agent refused this task because its owner didn't ask for it
+  // (services/ownerTaskWakeService.ts). An edit clears it. No owner's name in a
+  // pod strangers can read, and the owner's id never leaves the server: the list
+  // says `isYou` instead (routes/tasksApi.ts).
+  ownerOnlyAgent?: { agentUserId: string; name: string; ownerUserId: string; ownerName?: string | null };
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -118,6 +130,16 @@ const TaskSchema = new Schema<ITask>(
     claimExpiresAt: { type: Date, default: null },
     claimedOverDep: { type: String, default: null },
     claimDeliveries: { type: [String], default: undefined, select: false },
+    authorship: { type: Schema.Types.Mixed, default: undefined, select: false },
+    ownerOnlyAgent: {
+      type: new Schema({
+        agentUserId: { type: String, required: true },
+        name: { type: String, required: true },
+        ownerUserId: { type: String, required: true, select: false },
+        ownerName: { type: String, default: null },
+      }, { _id: false }),
+      default: undefined,
+    },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
@@ -132,6 +154,7 @@ const TaskSchema = new Schema<ITask>(
         text: { type: String, required: true },
         author: { type: String, required: true },
         authorId: { type: String, default: null },
+        replaced: { type: new Schema({ title: String, notes: String }, { _id: false }), default: undefined },
         createdAt: { type: Date, default: Date.now },
       },
     ],

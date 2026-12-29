@@ -5,6 +5,8 @@ import {
   type UnfinishedDependency, type WaitingRow,
 } from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
+import type { ITask } from '../models/Task';
+import { AUTHORSHIP_CHANGE_FIELDS, authorshipOnChange, authorshipOnCreate, replacedWords } from '../services/taskAuthorship';
 import { compareTaskPriority, isTaskPriority } from '../utils/taskPriority';
 import { LIST_RECENT_UPDATES, LIST_ROW_HISTORY, trimTaskHistory } from '../utils/taskRowHistory';
 import { createHash } from 'crypto';
@@ -200,6 +202,28 @@ const updateTaskWithRevision = async (
   update: Record<string, unknown>,
   options: { admitted?: boolean } = {},
 ) => (await updateTaskWithRevisionSnapshot(filter, update, options))?.task || null;
+
+// The authorship entries for a change and the words it replaces
+// (services/taskAuthorship.ts), read against the row as it is now. A write that
+// lands in between can't make the record name the wrong person: it then no longer
+// matches the stored text.
+const recordAuthorship = async (
+  req: AuthReq, podId: string, taskId: string, changes: Record<string, unknown>,
+): Promise<{
+  authorship: Record<string, unknown>;
+  replaced?: { title?: string; notes?: string };
+  current: Record<string, any> | null;
+}> => {
+  const { userId, isAgent } = actorOf(req);
+  const current = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId), taskId })
+    .select(AUTHORSHIP_CHANGE_FIELDS).lean() as Record<string, any> | null;
+  if (!current) return { authorship: {}, current };
+  return {
+    authorship: authorshipOnChange(current, changes, userId, { isPerson: !isAgent }),
+    replaced: replacedWords(current, changes, userId, { isPerson: !isAgent }),
+    current,
+  };
+};
 
 const taskWriteRateLimitKey = (req: Request): string => {
   const authHeader = resolveDualAuthCredential(req).token;
@@ -475,6 +499,14 @@ const writeRow = (access: { outside?: unknown } | null | undefined, task: unknow
   access?.outside ? task : trimTaskHistory(task)
 );
 
+// Why a waiting task didn't start, for this reader: whose agent it is by name,
+// and whether it is theirs. Nobody gets an agent owner's id.
+const ownerOnlyView = (row: Record<string, unknown>, userId: unknown): Record<string, unknown> => {
+  const said = row.ownerOnlyAgent as ITask['ownerOnlyAgent'];
+  if (!said) return {};
+  return { ownerOnlyAgent: { name: said.name, ownerName: said.ownerName ?? null, isYou: said.ownerUserId === String(userId) } };
+};
+
 router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
@@ -537,7 +569,7 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
       { $sort: { taskNum: 1 } },
       { $set: LIST_ROW_HISTORY },
       // An aggregation reads past the schema's `select: false` (F820).
-      { $unset: 'claimDeliveries' },
+      { $unset: ['claimDeliveries', 'authorship'] },
     ]);
     // One `now` for the whole page: derived per row, two rows either side of a
     // tick boundary could otherwise report lease states that never coexisted.
@@ -549,6 +581,7 @@ router.get('/:podId', taskReadIpRateLimit, auth, async (req: AuthReq, res: Res) 
       permissions,
       tasks: tasks.sort(compareTaskPriority).map((task: Record<string, unknown>) => ({
         ...task,
+        ...ownerOnlyView(task, userId),
         leaseState: deriveLeaseState(task, now),
         claimedByMe: Boolean(caller) && task.claimedBy === caller,
       })),
@@ -695,6 +728,9 @@ router.post('/:podId', rateLimit({
                 status: 'pending', assignee: assignee || null, claimedByUserId: null, claimedAt: null,
                 claimExpiresAt: null, claimedOverDep: null, notes: 'Reopened — the same source is active again.',
                 updatedAt: writeTime,
+                // The server chose these words and the caller only replayed a
+                // source, so nobody is recorded as having written or assigned them.
+                ...authorshipOnChange(existing, { status: 'pending', assignee: assignee || null, notes: 'Reopened — the same source is active again.' }, null),
               },
               $push: { updates: { $each: history } },
             },
@@ -729,7 +765,12 @@ router.post('/:podId', rateLimit({
       : source || 'human';
     let task;
     try {
-      task = await Task.create({ podId, taskNum, taskId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate] });
+      task = await Task.create({ podId, taskNum, taskId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate],
+        // A source ref marks a task the caller was offered (a suggested first
+        // task, a message turned into one), so its title isn't their own words.
+        authorship: authorshipOnCreate({ title, assignee, dep }, userId, { suggested: Boolean(sourceRef) }) });
+      // `select: false` covers reads, not the document a create returns.
+      task.authorship = undefined;
     } catch (createErr) {
       const duplicate = createErr as {
         code?: number;
@@ -1389,7 +1430,9 @@ router.post('/:podId/:taskId/complete', taskWriteRateLimit(30), auth, async (req
     const overNote = lease.overridesHolder ? ` (overrode ${lease.overridesHolder}'s live claim)` : '';
     const updateText = `${prUrl ? `Completed by ${author} · PR: ${prUrl}` : `Completed by ${author}`}${overNote}`;
     const now = new Date();
-    const update = { $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: now, ...(prUrl && { prUrl }), ...(notes && { notes }) }, $push: { updates: { text: updateText, author, authorId: userId?.toString() || null, createdAt: now } } };
+    const { authorship, replaced } = notes
+      ? await recordAuthorship(req, podId || '', taskId || '', { notes }) : { authorship: {}, replaced: undefined };
+    const update = { $inc: { grantEpoch: 1 }, $set: { status: 'done', claimedByUserId: null, completedAt: now, ...(prUrl && { prUrl }), ...(notes && { notes }), ...authorship }, $push: { updates: { text: updateText, author, authorId: userId?.toString() || null, ...(replaced && { replaced }), createdAt: now } } };
     const task = await updateTaskWithRevision({
       podId: mongoose.Types.ObjectId.createFromHexString(podId || ''),
       taskId,
@@ -1796,34 +1839,49 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
         if (Object.keys(fieldUpdates).length === 0) return res.json({ task: writeRow(access, current) });
       }
     }
+    const { authorship, replaced, current: before } = await recordAuthorship(req, podId || '', taskId || '', fieldUpdates);
+    const rewrites = (['title', 'notes'] as const).filter((part) => fieldUpdates[part] !== undefined);
+    // A person edits an open task. A finished one is reopened first, so its words
+    // stay what the finished work was asked for. An agent may still add its writeup.
+    const editsOpenTask = rewrites.length > 0 && fieldUpdates.status === undefined && !isSeatCaller(req);
+    const finishedReply = { error: 'This task is finished. Reopen it to edit it.', code: 'task_finished', status: 'done' };
+    if (editsOpenTask && before?.status === 'done') return res.status(409).json(finishedReply);
     const author = await resolveAuthor(req);
     const needsPriorOwner = fieldUpdates.assignee !== undefined || fieldUpdates.status !== undefined;
     const changeParts: string[] = [];
+    // A form sends every field back, so one left alone isn't a change to record.
+    const sameWords = (part: 'title' | 'notes') => Boolean(before) && (fieldUpdates[part] ?? '') === (before?.[part] ?? '');
     if (fieldUpdates.assignee !== undefined) changeParts.push(`reassigned to ${fieldUpdates.assignee || 'unassigned'}`);
     if (fieldUpdates.status !== undefined) changeParts.push(`status → ${fieldUpdates.status}`);
     if (fieldUpdates.dep !== undefined) changeParts.push(`dep → ${fieldUpdates.dep || 'none'}`);
     if (fieldUpdates.parentTask !== undefined) changeParts.push(`parent → ${fieldUpdates.parentTask || 'none'}`);
     if (fieldUpdates.prUrl !== undefined) changeParts.push(`PR: ${fieldUpdates.prUrl}`);
-    if (fieldUpdates.notes !== undefined) changeParts.push('notes updated');
+    if (fieldUpdates.notes !== undefined && !sameWords('notes')) changeParts.push('notes updated');
     if (fieldUpdates.priority !== undefined) changeParts.push(`priority → ${fieldUpdates.priority}`);
-    if (fieldUpdates.title !== undefined) changeParts.push('title updated');
+    if (fieldUpdates.title !== undefined && !sameWords('title')) changeParts.push('title updated');
     if (lease.overridesHolder) changeParts.push(`overrode ${lease.overridesHolder}'s live claim`);
     let writeTime = needsPriorOwner ? new Date() : null;
     // A done row carries its completion time, as `complete` writes it (CodeRabbit, #3089).
     if (fieldUpdates.status === 'done') fieldUpdates.completedAt = writeTime;
     const update: Record<string, unknown> = {
-      $set: writeTime ? { ...fieldUpdates, updatedAt: writeTime } : fieldUpdates,
+      $set: { ...fieldUpdates, ...authorship, ...(writeTime ? { updatedAt: writeTime } : {}) },
     };
     if (fieldUpdates.status === 'done') update.$inc = { grantEpoch: 1 };
-    if (changeParts.length > 0) update.$push = { updates: { text: `${author} updated: ${changeParts.join(', ')}`, author, authorId: userId?.toString() || null, createdAt: new Date() } };
-    const taskFilter = {
+    // The agent's refusal was about the task as it was. If it refuses again, its ack says so again.
+    if (['title', 'notes', 'assignee', 'status'].some((field) => fieldUpdates[field] !== undefined)) {
+      update.$unset = { ownerOnlyAgent: 1 };
+    }
+    if (changeParts.length > 0) update.$push = { updates: { text: `${author} updated: ${changeParts.join(', ')}`, author, authorId: userId?.toString() || null, ...(replaced && { replaced }), createdAt: new Date() } };
+    const taskFilter: Record<string, unknown> = {
       podId: mongoose.Types.ObjectId.createFromHexString(podId || ''),
       taskId,
       ...outsideOnly(access, userId),
       ...writableLeaseCondition(req, userId, new Date(), { creatorOverride: true }),
       // Only a row that is not done yet can move into done, so completedAt, the grant
       // epoch and the close hooks fire once even when two PATCHes race.
-      ...(fieldUpdates.status === 'done' ? { status: { $ne: 'done' } } : {}),
+      ...(fieldUpdates.status === 'done' || editsOpenTask ? { status: { $ne: 'done' } } : {}),
+      // The history keeps the words this replaces, so they must be the ones it read.
+      ...Object.fromEntries(rewrites.map((part) => [part, before?.[part] ?? null])),
     };
     let task = null;
     let racedRevision = false;
@@ -1854,11 +1912,9 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
     if (!task) {
       const racedLease = await leaseCheckForWrite(podId || '', taskId || '', req, userId, { creatorOverride: true });
       if (racedLease.refusal) return res.status(409).json(racedLease.refusal);
-      if (racedRevision) return res.status(409).json({ error: 'Task changed concurrently; retry' });
-      if (!needsPriorOwner) {
-        const existing = await Task.findOne({ podId: taskFilter.podId, taskId }).select('_id').lean();
-        if (existing) return res.status(409).json({ error: 'Task changed concurrently; retry' });
-      }
+      const existing = await Task.findOne({ podId: taskFilter.podId, taskId }).select('status').lean() as { status?: string } | null;
+      if (existing?.status === 'done' && editsOpenTask) return res.status(409).json(finishedReply);
+      if (racedRevision || (existing && !needsPriorOwner)) return res.status(409).json({ error: 'Task changed concurrently; retry' });
       return res.status(404).json({ error: 'Task not found' });
     }
     // For ownership/status writes, the atomic update returns its pre-image.

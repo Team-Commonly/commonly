@@ -2220,7 +2220,20 @@
       "more": "更多",
       "watcherCount": "{{count}}人关注",
       "openInChat": "在对话中打开",
-      "agentFor": "{{owner}} 的 {{name}}"
+      "agentFor": "{{owner}} 的 {{name}}",
+      "edit": "编辑",
+      "notes": "备注",
+      "save": "保存",
+      "finished": "任务已完成，重新打开后才能编辑。",
+      "oldText": "查看修改前的内容"
+    },
+    "agent": {
+      "onlyFromOwner": "{{agent}} 只接受其所有者 {{owner}} 的任务。",
+      "onlyFromOwnerUnnamed": "{{agent}} 只接受其所有者的任务。",
+      "editOrAsk": "请编辑此任务，或直接让 {{agent}} 开始。",
+      "working": "{{name}} 正在处理此任务。",
+      "willWait": "保存后，{{agent}} 会等 {{owner}}，不会直接开始。",
+      "ownWords": "任务内容全部由你撰写，{{agent}} 才会开始。请改写或清空别人写的部分。"
     },
     "form": {
       "title": "标题",
