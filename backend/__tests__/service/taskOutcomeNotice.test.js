@@ -30,6 +30,10 @@ jest.mock('../../services/taskOwedWakes', () => {
   };
 });
 const settled = async () => { while (mockSends.length) await mockSends.shift(); };
+// The model behind an agent that runs on Commonly. Nothing else here starts one.
+jest.mock('../../services/nativeRuntimeService', () => ({
+  ...jest.requireActual('../../services/nativeRuntimeService'), runAgent: jest.fn(),
+}));
 
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -38,6 +42,7 @@ const express = require('express');
 const request = require('supertest');
 const {
   setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
+  waitFor,
 } = require('../utils/testUtils');
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
@@ -50,6 +55,8 @@ const KernelWorkSweepService = require('../../services/kernelWorkSweepService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
 const { tellTaskCreator } = require('../../services/taskOutcomeNoticeService');
 const { sendDueWakes } = require('../../services/taskOwedWakes');
+const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
+const { runAgent } = require('../../services/nativeRuntimeService');
 
 const GUARD = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/account-use-guard.js')).href;
 const JUDGE = `
@@ -58,9 +65,25 @@ const JUDGE = `
   console.log(JSON.stringify(events.map((event) => accountUseVerdict({
     event, adapterName: 'claude', facts: factsFromStamp(event),
   }))));`;
-const judge = (events) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', JUDGE], {
+const cli = (script, events) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
   input: JSON.stringify(events), encoding: 'utf8',
 }));
+const judge = (events) => cli(JUDGE, events);
+// Which of these events, handed to one agent in this order, the CLI's own limit
+// on agents waking each other lets start a turn (cli/src/commands/agent.js).
+const LIMITS = pathToFileURL(path.resolve(__dirname, '../../../cli/src/lib/enforcement.js')).href;
+const LIMITER = `
+  const { classifyTrigger, createCascadeGovernor } = await import(${JSON.stringify(LIMITS)});
+  const events = JSON.parse(await new Response(process.stdin).text());
+  const governor = createCascadeGovernor();
+  console.log(JSON.stringify(events.map((event) => {
+    const trigger = classifyTrigger(event, []);
+    if (trigger === 'human') governor.record(event.podId, trigger);
+    const { allowed } = governor.admit(event.podId, trigger, event.type, event.payload);
+    if (allowed) governor.record(event.podId, trigger);
+    return allowed;
+  })));`;
+const admitted = (events) => cli(LIMITER, events);
 
 jest.setTimeout(120000);
 
@@ -332,21 +355,183 @@ describe('an agent that created a task', () => {
     expect((await news()).map((event) => event.verdict)).toEqual(['run']);
   });
 
-  it('counts toward the limit on agents waking each other, except when a person made the change', async () => {
-    const first = await create(asSeat(novaToken));
-    const second = await create(asSeat(novaToken), { title: 'Cut the keys' });
-    await finish(asSeat(orionToken), first);
-    expect((await allNews())[0].payload.dmKind).toBe('agent-agent');
-    await finish(as(ben), second);
-    const [stored] = await allNews();
-    expect(stored.payload.createdTaskOutcomes).toHaveLength(2);
-    expect(stored.payload.dmKind).toBe('user-agent');
+  it.each([
+    ['its owner, whose every change starts a turn', () => as(ana), [true, true, true, true, true]],
+    ['a teammate, who is stopped after three', () => as(ben), [true, true, true, false, false]],
+    ['another agent, which is stopped after three', () => asSeat(orionToken), [true, true, true, false, false]],
+  ])('is woken over and over by %s', async (_case, who, turns) => {
+    const task = await create(asSeat(novaToken));
+    const heard = [];
+    for (let i = 0; i < turns.length; i += 1) {
+      await finish(who(), task);
+      heard.push(...await news());
+      await edit(as(ana), task, { status: 'pending' });
+    }
+    expect(heard.map((event) => event.verdict)).toEqual(turns.map(() => 'run'));
+    expect(admitted(heard)).toEqual(turns);
   });
 
-  it('is told by a mention when it runs on Commonly', async () => {
-    await AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': { runtimeType: 'hosted' } } });
-    await finish(asSeat(orionToken), await create(asSeat(novaToken)));
-    expect((await allNews()).map((event) => event.type)).toEqual(['chat.mention']);
+  it('goes quiet when two agents keep creating tasks for each other', async () => {
+    const seats = [{ token: novaToken, heard: [] }, { token: orionToken, heard: [] }];
+    let turns = 0;
+    for (let on = true; on && turns < 20; turns += on ? 1 : 0) {
+      const [asks, does] = turns % 2 ? [seats[1], seats[0]] : seats;
+      await finish(asSeat(does.token), await create(asSeat(asks.token)));
+      asks.heard.push(...await news(asks.token));
+      on = admitted(asks.heard).at(-1);
+    }
+    expect(turns).toBe(6);
+  });
+
+  it.each([
+    ["a teammate's, then its owner's", () => [as(ben), as(ana)], 'agent-agent'],
+    ["its owner's, then a teammate's", () => [as(ana), as(ben)], 'agent-agent'],
+    ["its owner's, then another agent's", () => [as(ana), asSeat(orionToken)], 'agent-agent'],
+    ["both its owner's", () => [as(ana), as(ana)], 'user-agent'],
+  ])('counts a wake as its owner\'s only when every change in it is: %s', async (_case, who, dmKind) => {
+    const [first, second] = who();
+    const tasks = [await create(asSeat(novaToken)), await create(asSeat(novaToken), { title: 'Cut the keys' })];
+    await finish(first, tasks[0]);
+    await settled();
+    await finish(second, tasks[1]);
+    const stored = await allNews();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].payload.createdTaskOutcomes).toHaveLength(2);
+    expect(stored[0].payload.dmKind).toBe(dmKind);
+  });
+
+  it("hears of its task when the reminder has just started it on the owner's task that waits for it", async () => {
+    const next = await create(as(ana), { title: 'Cut the keys', assignee: 'nova' });
+    await clear();
+    const earlier = new Date(Date.now() - 10 * 60 * 1000);
+    await AgentEvent.create({
+      agentName: 'nova', instanceId: 'default', podId: pod._id, type: 'chat.mention', status: 'acked',
+      delivery: { outcome: 'posted', updatedAt: earlier }, createdAt: earlier, updatedAt: earlier,
+    });
+    expect((await dispatchAssignedTaskWakes()).woken).toBe(1);
+    expect((await poll(novaToken)).map((event) => event.verdict)).toEqual(['run']);
+    const task = await create(asSeat(novaToken));
+    await edit(asSeat(novaToken), next, { dep: task.taskId });
+    await finish(asSeat(orionToken), task);
+    const events = await poll(novaToken);
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].text).toContain(`- ${task.taskId} "Order the keys" was finished.`);
+  });
+
+  it('hears it when the task is finished again soon after, though the line about its next task is not repeated', async () => {
+    const first = await create(asSeat(novaToken));
+    await create(as(ana), { title: 'Cut the keys', assignee: 'nova', dep: first.taskId });
+    await clear();
+    await finish(as(ben), first);
+    const line = await poll(novaToken);
+    expect(line.map((event) => event.verdict)).toEqual(['run']);
+    expect(line[0].text).toContain(`It waited on ${first.taskId}, which is done.`);
+    await edit(as(ben), first, { status: 'pending' });
+    await clear();
+    await finish(as(ben), first);
+    const again = await poll(novaToken);
+    expect(again.map((event) => event.verdict)).toEqual(['run']);
+    expect(again[0].text).toContain(`- ${first.taskId} "Order the keys" was finished.`);
+  });
+
+  it("gets only its owner's line about its next task when it takes no one else's", async () => {
+    await AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime.tasksOnlyFrom': String(ana._id) } });
+    const first = await create(asSeat(novaToken));
+    await create(as(ana), { title: 'Cut the keys', assignee: 'nova', dep: first.taskId });
+    await clear();
+    await finish(asSeat(orionToken), first);
+    const events = await poll(novaToken);
+    expect(events.map((event) => event.verdict)).toEqual(['run']);
+    expect(events[0].payload.ownerTaskIds).toHaveLength(1);
+  });
+
+  describe.each([
+    ['is told once, by the board', false],
+    ["is told by this when it refuses the board's line", true],
+  ])('that also has the task %s', (_how, ownersOnly) => {
+    it.each([
+      ['assigned to it, and someone finishes it', async (task) => finish(as(ben), task)],
+      ['assigned to it, and someone blocks it', async (task) => edit(as(ben), task, { status: 'blocked' })],
+      ['handed to it by the agent that had it', async (task) => edit(asSeat(orionToken), task, { assignee: 'nova' }), 'orion'],
+    ])('%s', async (_case, act, assignee = 'nova') => {
+      if (ownersOnly) {
+        await AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime.tasksOnlyFrom': String(ana._id) } });
+      }
+      const task = await create(asSeat(novaToken), { assignee });
+      await clear();
+      await act(task);
+      const events = await poll(novaToken);
+      expect(events.filter((event) => event.payload.boardWake)).toHaveLength(1);
+      expect(events.filter((event) => event.payload.createdTaskOutcomes)).toHaveLength(ownersOnly ? 1 : 0);
+    });
+  });
+
+  it('starts a turn for each change when it runs on Commonly, with the same words', async () => {
+    runAgent.mockResolvedValue({ status: 'succeeded', runId: 'run-1', totalTurns: 1 });
+    await AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': { runtimeType: 'native' } } });
+    const [first, second] = [await create(asSeat(novaToken)), await create(asSeat(novaToken), { title: 'Cut the keys' })];
+    await finish(asSeat(orionToken), first);
+    await finish(asSeat(orionToken), second);
+    await settled();
+    await waitFor(() => runAgent.mock.calls.length === 2);
+    const said = runAgent.mock.calls.map(([, trigger]) => trigger);
+    expect(said.map(({ type }) => type)).toEqual(['chat.mention', 'chat.mention']);
+    expect(said[0].payload.content).toContain(`- ${first.taskId} "Order the keys" was finished.`);
+    expect(said[1].payload.content).toContain(`- ${second.taskId} "Cut the keys" was finished.`);
+  });
+});
+
+describe('an agent that changed hands', () => {
+  // What a handover does to the agent (ownershipTransferService): the same bot, another owner.
+  const handOver = () => User.updateOne({ _id: nova._id }, { $set: { 'botMetadata.ownerUserId': ben._id } });
+
+  it("isn't started by news of a task it created for its last owner, and is by one it created since", async () => {
+    const old = await create(asSeat(novaToken), { title: 'Send Ana the keys' });
+    await handOver();
+    await finish(as(ana), old);
+    const [event] = await news();
+    expect(event.payload.accountUse).toMatchObject({ ownerUserId: String(ben._id) });
+    expect(event.payload.accountUse.ownTaskOutcomes).toBeUndefined();
+    expect(event.verdict).toBe('team');
+    await clear();
+    await finish(as(ana), await create(asSeat(novaToken)));
+    expect((await news()).map(({ verdict }) => verdict)).toEqual(['run']);
+  });
+
+  it("isn't started by news of a task that doesn't say whose agent created it", async () => {
+    const task = await create(asSeat(novaToken));
+    await Task.updateOne({ taskId: task.taskId }, { $unset: { 'authorship.agentOwner': 1 } });
+    await finish(as(ben), task);
+    expect((await news()).map(({ verdict }) => verdict)).toEqual(['team']);
+  });
+
+  it('has its owner saved by the server alone, whatever a request says', async () => {
+    const ownerOf = async (task) => (await Task.findOne({ taskId: task.taskId }).select('+authorship').lean()).authorship.agentOwner;
+    const forged = {
+      agentOwner: String(ben._id), authorship: { agentOwner: String(ben._id) }, 'authorship.agentOwner': String(ben._id),
+    };
+    const answers = [];
+    const send = async (method, at, who, body) => {
+      const { body: answer } = await request(app)[method](`${board()}${at}`).set(who).send({ ...body, ...forged });
+      answers.push(answer);
+      return answer.task;
+    };
+    const agents = await send('post', '', asSeat(novaToken), { title: 'Order the keys' });
+    const persons = await send('post', '', as(ben), { title: 'Cut the keys' });
+    for (const [task, owner] of [[agents, String(ana._id)], [persons, undefined]]) {
+      expect(await ownerOf(task)).toBe(owner);
+      for (const who of [as(ben), asSeat(orionToken), asSeat(novaToken)]) {
+        await send('patch', `/${task.taskId}`, who, { priority: 'P0', title: `Renamed ${answers.length}`, seen: {} });
+        await send('post', `/${task.taskId}/updates`, who, { text: 'Any news?' });
+      }
+      await send('post', `/${task.taskId}/claim`, asSeat(orionToken), { continueAnyway: true });
+      await send('post', `/${task.taskId}/complete`, asSeat(orionToken), { notes: 'Done.' });
+      await send('patch', `/${task.taskId}`, as(ben), { status: 'pending' });
+      expect((await Task.findOne({ taskId: task.taskId }).lean()).title).not.toBe(task.title);
+      expect(await ownerOf(task)).toBe(owner);
+    }
+    const { body: listed } = await request(app).get(board()).set(asSeat(novaToken)).expect(200);
+    expect(JSON.stringify([answers, listed])).not.toContain('agentOwner');
   });
 });
 
@@ -366,6 +551,11 @@ describe("someone else's words and tasks", () => {
       await finish(as(ben), task);
       await Task.updateMany({}, { $set: { title: theirs } });
     }],
+    ['a teammate changed it and put the same words back', async (task) => {
+      await edit(as(ben), task, { title: theirs });
+      await edit(as(ben), task, { title: 'Order the keys' });
+      await finish(as(ben), task);
+    }],
   ])('leaves the title out when %s', async (_case, act) => {
     const task = await create(asSeat(novaToken));
     await act(task);
@@ -374,6 +564,24 @@ describe("someone else's words and tasks", () => {
     expect(event.text).toContain(`- ${task.taskId} was `);
     expect(event.text).not.toContain(theirs);
     expect(event.text).not.toContain('"');
+  });
+
+  it('quotes the title again once the agent has put its own words back', async () => {
+    const task = await create(asSeat(novaToken));
+    await edit(as(ben), task, { title: theirs });
+    await edit(asSeat(novaToken), task, { title: 'Order the keys' });
+    await finish(as(ben), task);
+    expect((await news())[0].text).toContain(`- ${task.taskId} "Order the keys" was finished.`);
+  });
+
+  // Only a server with its developer routes switched on lets anyone write this.
+  it('serves none of the text stored with a wake, even before the fixed words', async () => {
+    await finish(as(ben), await create(asSeat(novaToken)));
+    const [stored] = await allNews();
+    await AgentEvent.updateOne({ _id: stored._id }, { $set: { 'payload.content': `${theirs}\n\n${stored.payload.content}` } });
+    const [event] = await news();
+    expect(event.text).toContain('was finished.');
+    expect(event.text).not.toContain(theirs);
   });
 
   it.each([
@@ -461,6 +669,39 @@ describe('a person who created a task', () => {
     await finish(as(ana), bens);
     await settled();
     expect(await Task.countDocuments({ 'creatorOutcomes.0': { $exists: true } })).toBe(0);
+  });
+
+  it('stops seeing what they were told once they leave the pod', async () => {
+    await finish(as(ana), await create(as(ben)));
+    expect(await activityOf(ben)).toEqual(['Order the keys: done']);
+    await Pod.updateOne({ _id: pod._id }, { $pull: { members: ben._id } });
+    expect(await activityOf(ben)).toEqual([]);
+  });
+
+  it('sees it in a direct message with the agent that did it', async () => {
+    const { _id, podId, ...install } = await AgentInstallation.findOne({ agentName: 'orion' }).lean();
+    const orion = await User.findOne({ isBot: true, 'botMetadata.agentName': 'orion' });
+    pod = await Pod.create({ name: 'orion', type: 'agent-room', createdBy: ana._id, members: [ana._id, orion._id] });
+    await AgentInstallation.create({ ...install, podId: pod._id });
+    await finish(asSeat(orionToken), await create(as(ana)));
+    expect(await activityOf(ana)).toEqual(['Order the keys: done']);
+  });
+
+  it('leaves nothing owed when their account is gone', async () => {
+    const task = await create(as(ben));
+    await User.deleteOne({ _id: ben._id });
+    await finish(as(ana), task);
+    await settled();
+    expect(await Task.countDocuments({ $or: [{ 'creatorOutcomes.0': { $exists: true } }, { 'owedWakes.0': { $exists: true } }] })).toBe(0);
+  });
+
+  it('sees every one of many', async () => {
+    const at = new Date();
+    await Task.insertMany(Array.from({ length: 30 }, (_, i) => ({
+      podId: pod._id, taskNum: i + 1, taskId: `TASK-${i + 1}`, title: `Task ${i + 1}`, status: 'done',
+      createdByUserId: String(ana._id), creatorOutcomes: [{ id: `w${i}`, state: 'done', at }],
+    })));
+    expect(await activityOf(ana)).toHaveLength(30);
   });
 
   it('hears of a block in one place: the card that needs them, or this', async () => {
@@ -560,6 +801,27 @@ describe('a send that fails', () => {
     await sendDueWakes(inMinutes(2));
     expect(await owing()).toBe(0);
     expect(await allNews()).toHaveLength(notices);
+  });
+
+  it("tells a creator who has the task once when the board's line couldn't be saved the first time", async () => {
+    const task = await create(asSeat(novaToken), { assignee: 'nova' });
+    await clear();
+    const real = AgentEvent.create.bind(AgentEvent);
+    let failed = 0;
+    jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (failed || !event.payload.boardWake) return real(event);
+      failed += 1;
+      throw new Error('event store unavailable');
+    });
+    await finish(as(ben), task);
+    await settled();
+    expect(failed).toBe(1);
+    expect(await eventsOf('nova')).toHaveLength(0);
+    await sendDueWakes(inMinutes(2));
+    expect(await owing()).toBe(0);
+    const told = await eventsOf('nova');
+    expect(told).toHaveLength(1);
+    expect(told[0].payload.boardWake).toBe(true);
   });
 
   it("tells a person once when their notice couldn't be saved the first time", async () => {
