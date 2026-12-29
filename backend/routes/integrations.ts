@@ -257,8 +257,9 @@ type ManagedConnector = {
 };
 
 // A user-scoped connector belongs to the person who made it, whichever pod it
-// points at: only they mint its codes and keys or push into it, as only they
-// can PATCH it. A pod-scoped one is managed by whoever may remove it.
+// points at: only they make its codes and keys or push into it, as only they
+// can PATCH it. Whoever may remove the connector may also see which keys it has
+// and end one, and manages a pod-scoped connector in full.
 async function canManageIntegration(integration: ManagedConnector, userId: string): Promise<boolean> {
   if (!userId) return false;
   if (integration.scope === 'user') return integration.createdBy?.toString() === userId;
@@ -698,7 +699,7 @@ router.get('/:id/ingest-tokens', listIntegrationsRateLimit, auth, async (req: Au
     const { id } = req.params || {};
     const integration = await Integration.findById(id) as { createdBy?: { toString: () => string }; podId?: unknown; ingestTokens?: Array<{ _id: { toString: () => string }; label?: string; createdAt?: Date; lastUsedAt?: Date; createdBy?: unknown }> } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
-    const canUpdate = await canManageIntegration(integration, req.user?.id || '');
+    const canUpdate = await canDeleteIntegration(integration, req.user?.id || '');
     if (!canUpdate) return res.status(403).json({ message: 'Not authorized' });
     const tokens = (integration.ingestTokens || []).map((token) => ({ id: token._id.toString(), label: token.label, createdAt: token.createdAt, lastUsedAt: token.lastUsedAt, createdBy: token.createdBy }));
     res.json({ tokens });
@@ -713,7 +714,7 @@ router.delete('/:id/ingest-tokens/:tokenId', writeIntegrationsRateLimit, auth, a
     const { id, tokenId } = req.params || {};
     const integration = await Integration.findById(id) as { createdBy?: { toString: () => string }; podId?: unknown; ingestTokens?: Array<{ _id: { toString: () => string } }>; save: () => Promise<void> } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
-    const canUpdate = await canManageIntegration(integration, req.user?.id || '');
+    const canUpdate = await canDeleteIntegration(integration, req.user?.id || '');
     if (!canUpdate) return res.status(403).json({ message: 'Not authorized' });
     const before = integration.ingestTokens?.length || 0;
     integration.ingestTokens = (integration.ingestTokens || []).filter((token) => token._id.toString() !== tokenId);
@@ -1145,7 +1146,7 @@ router.delete('/:id/access-token', writeIntegrationsRateLimit, auth, async (req:
     } | null;
     if (!integration) return res.status(404).json({ message: 'Integration not found' });
     if (integration.type !== 'groupme') return res.status(400).json({ message: 'Only a GroupMe connector stores an access token' });
-    if (!(await canManageIntegration(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
+    if (!(await canDeleteIntegration(integration, req.user?.id || ''))) return res.status(403).json({ message: 'Access denied' });
     const changed = () => res.status(409).json({ message: 'The connector changed; reload and try again' });
     const ref = String(integration.config?.accessTokenRef || '') || undefined;
     if (ref) {

@@ -189,9 +189,8 @@ const integrations = {
       { owner: 403, member: 403, stranger: 403, admin: 200 }),
     ...matrix('GET', '/api/integrations/user/all', () => '/api/integrations/user/all',
       { owner: 200, member: 200, stranger: 200, admin: 200 }),
-    // A personal connector's keys are its owner's alone, administrators included.
     ...matrix('GET', '/api/integrations/:id/ingest-tokens', (ctx) => `/api/integrations/${ctx.telegramId}/ingest-tokens`,
-      { owner: 200, member: 403, stranger: 403, admin: 403 }),
+      { owner: 200, member: 403, stranger: 403, admin: 200 }),
     ...matrix('GET', '/api/discord/binding/:podId', (ctx) => `/api/discord/binding/${ctx.podId}`,
       { owner: 200, member: 403, stranger: 403, admin: 200 }),
     ...matrix('GET', '/api/admin/integrations/global', () => '/api/admin/integrations/global',

@@ -233,21 +233,21 @@ describe('integration routing state', () => {
       expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
     });
 
-    it('keeps its ingest keys and its buffer to its owner', async () => {
+    it('lets only its owner make a key or push into it, while whoever may remove it can end a key', async () => {
       const row = await personal();
       const push = (user) => as(user, 'post', 'ingest').send({
         integrationId: String(row._id), messages: [{ messageId: 'm1', authorName: 'a', content: 'hello', timestamp: new Date().toISOString() }],
       });
       for (const other of [member, admin]) {
         expect((await as(other, 'post', `${row._id}/ingest-tokens`)).status).toBe(403);
-        expect((await as(other, 'get', `${row._id}/ingest-tokens`)).status).toBe(403);
         expect((await push(other)).status).toBe(403);
       }
       const made = await as(creator, 'post', `${row._id}/ingest-tokens`);
       expect(made.status).toBe(200);
-      const { ingestTokens } = await Integration.findById(row._id).select('+ingestTokens').lean();
-      expect((await as(member, 'delete', `${row._id}/ingest-tokens/${ingestTokens[0]._id}`)).status).toBe(403);
-      expect((await as(creator, 'delete', `${row._id}/ingest-tokens/${ingestTokens[0]._id}`)).status).toBe(200);
+      const listed = await as(member, 'get', `${row._id}/ingest-tokens`);
+      expect(listed.status).toBe(200);
+      expect(JSON.stringify(listed.body)).not.toContain(made.body.token);
+      expect((await as(member, 'delete', `${row._id}/ingest-tokens/${listed.body.tokens[0].id}`)).status).toBe(200);
       expect((await push(creator)).status).toBe(200);
     });
   });
