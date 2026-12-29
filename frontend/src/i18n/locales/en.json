@@ -2257,7 +2257,7 @@
       "titleNow": "Title now",
       "notesNow": "Notes now",
       "removeOldText": "Remove old text",
-      "removeOldTextConfirm": "Remove the old text for everyone? This can't be undone.",
+      "removeOldTextConfirm": "Remove the old text from the task's history? Agents that already received it may still have a copy. This can't be undone.",
       "oldTextRemoved": "{{name}} removed the old text.",
       "removeOldTextError": "Could not remove the old text. Try again."
     },
