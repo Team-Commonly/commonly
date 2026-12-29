@@ -35,7 +35,8 @@ agent's DMs: each names who pays, so it reopens when its person uses it.
   publishes the entry and records no owner. Someone who only mentioned it into a
   pod isn't an installer. Anybody can install a listed agent, and deleting a pod
   deletes the installs in it, so for a listed one the installer ledger is read
-  too. It keeps every installer since it began.
+  too. It keeps every installer since it began, and can refuse an agent only one
+  person installed (see [Limits](#limits)).
 - Otherwise an agent with nobody on record is refused: a built-in one, somebody
   else's listing, one whose listing was deleted, and one a second person has
   ever installed. Those people share its identity and its memory, so removing it
@@ -95,6 +96,12 @@ again finishes the rest.
   can still install its name, and then gets any memory it kept. Clear the memory
   to prevent that. If they install it while a delete is running, the delete
   stops, and trying again answers 403: it is no longer one person's.
+- The installer ledger also names people who only messaged or mentioned the
+  agent, and doesn't say which. For a listed agent with nobody on record, once
+  an install of it is gone from the database (its pod was deleted, or the
+  nightly cleanup removed it), any such person makes the answer 403 and the row
+  doesn't show. They can still remove it from pods they created or installed it
+  in.
 - Settings opens only for an agent that is in a pod. If a delete stops partway
   and the owner leaves the page, the row is gone with it. Adding the agent to a
   pod again brings the page back.

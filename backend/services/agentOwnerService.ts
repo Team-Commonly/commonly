@@ -199,10 +199,14 @@ export type SoleOwner = { ownerId: string; from: 'record' | 'unlisted' | 'listed
  * took it out again used the same memory.
  *
  * Anybody can install a listed agent, and its rows can be gone by now, so that
- * one also asks the installer ledger, which outlives them. The ledger doesn't
- * say who installed it where. So somebody else it names is passed over only
- * when they have a row, which then shows a DM or a mention, and every pod the
- * ledger lists still has one too.
+ * one also asks the installer ledger, which outlives them. The ledger names
+ * people who only messaged or mentioned it too, and doesn't say who installed
+ * it where. So somebody else it names is passed over only when they still have
+ * a row (a DM or a mention, or they'd be counted above) and every pod the
+ * ledger lists has one. That refuses some agents only one person installed.
+ * It can miss somebody whose own install row was overwritten since: the owner
+ * put the agent back over it and they also have a DM or mention row, or a
+ * mention brought it back. Nor can it see installs from before the ledger.
  *
  * A failed read throws, so an error is never taken for "nobody".
  */
