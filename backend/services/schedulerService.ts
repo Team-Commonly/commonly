@@ -446,6 +446,13 @@ class SchedulerService {
         } catch (error) {
           logOutboundFailure('Error in scheduled cleanup:', error);
         }
+        try {
+          // The privacy page's 180 days for self-run agents' turn usage.
+          // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+          await require('../repositories/agentTurnUsageRepository').deleteExpiredTurnUsage();
+        } catch (error) {
+          logOutboundFailure('[turn-usage] cleanup failed:', error);
+        }
       },
       { scheduled: false, timezone: 'UTC' },
     );

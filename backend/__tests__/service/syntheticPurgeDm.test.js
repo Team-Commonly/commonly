@@ -38,6 +38,7 @@ describe('Synthetic purge DM preservation', () => {
     await pool.query('CREATE TABLE messages (pod_id varchar(24))');
     await pool.query('CREATE TABLE record_openings (subject varchar(128))');
     await pool.query('CREATE TABLE message_claims (pod_id varchar(24))');
+    await pool.query('CREATE TABLE agent_turn_usage (pod_id TEXT)');
   });
   afterEach(async () => { await clearMongoDb(); await pool.end();
     if (adminPool) { await adminPool.query(`DROP SCHEMA ${schema} CASCADE`); await adminPool.end(); adminPool = null; } });

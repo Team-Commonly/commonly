@@ -91,6 +91,7 @@ describe('a hand-back keeps the work its agent was observed doing (F765)', () =>
         CREATE TABLE users (_id VARCHAR(24) PRIMARY KEY, username VARCHAR(100), profile_picture TEXT,
           updated_at TIMESTAMPTZ);
         CREATE TABLE record_openings (id BIGSERIAL PRIMARY KEY, subject TEXT);
+        CREATE TABLE agent_turn_usage (pod_id TEXT, owner_user_id TEXT);
       `);
     }
     app = express();

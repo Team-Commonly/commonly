@@ -64,6 +64,7 @@ import {
   readUpstreamRefusal,
   spawnCredentials,
 } from '../upstream-refusal.js';
+import { howItEnded, withholdProviderText } from '../provider-text.js';
 import { buildMemoryPreamble } from '../memory-bridge.js';
 import {
   effectiveSandboxTrust, normalizeSandboxTrust, refuseWorkspaceTrust, validateEnvironmentSpec,
@@ -77,6 +78,7 @@ import { seatbeltSystemReadRoots, wrapArgvWithSeatbelt } from '../sandbox/seatbe
 import { keyFileReadableRoot, resolveProviderKeyFile, startProviderProxy } from '../provider-proxy.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { promptTokens } from '../session-recycle.js';
+import { piRequest, sumRequests } from '../turn-usage.js';
 
 const DEFAULT_TIMEOUT_MS = (() => {
   const fallback = 15 * 60 * 1000;
@@ -615,11 +617,14 @@ export const buildArgs = ({
  * an `error` or `length` stop doesn't count; the continuation's message decides.
  * `lastError` is that last message's `errorMessage`, pi's cause for an `error`
  * stop (`Provider finish_reason: content_filter`, `fetch failed`). It is raw
- * provider text, so only adapterFailure's scrub may carry it anywhere.
+ * provider text, so an error may carry it only withheld (provider-text.js).
  */
 export const extractReply = (stdout) => {
   let text = '';
   let usage = null;
+  const requests = [];
+  let toolCalls = 0;
+  let compacted = false;
   let sawAssistant = false;
   let finished = false;
   let lastStop = null;
@@ -634,15 +639,20 @@ export const extractReply = (stdout) => {
       if (parts.length) { text = parts.join('\n').trim(); sawAssistant = true; }
       // F404: the last request's prompt, input counted apart from the cache.
       if (event.message.usage && typeof event.message.usage === 'object') usage = event.message.usage;
+      requests.push(piRequest(event.message.usage));
+      toolCalls += (event.message.content || []).filter((c) => c?.type === 'toolCall').length;
       lastStop = event.message.stopReason;
       lastError = typeof event.message.errorMessage === 'string' ? event.message.errorMessage : undefined;
       finished = false;
     }
+    if (event?.type === 'compaction_start' || event?.type === 'compaction_end') compacted = true;
     if (event?.type === 'agent_end') finished = event.willRetry !== true && lastStop === 'stop';
     if (event?.type === 'error') errors.push(String(event.message || event.error || 'error'));
   }
   return {
     text, sawAssistant, finished, lastStop, lastError, errors, contextTokens: usage ? promptTokens(usage) : null,
+    // Like Claude Code's, a compaction's own request is on no message.
+    turnUsage: { ...sumRequests(requests), toolCalls, compacted: compacted || (finished ? false : null) },
   };
 };
 
@@ -662,16 +672,15 @@ const stoppedTurnFailure = (reply, {
   const killed = Boolean(signal) || code === 143 || code === 129 || code === 130;
   const cleanExit = code === 0;
   const upstream = killed ? null : reply.upstream;
-  const failure = adapterFailure(
-    'pi',
-    reply.errors.join(' | ')
-      || (cleanExit ? describeUpstreamRefusal(upstream) : '')
-      || (killed || cleanExit ? '' : stderr.trim().slice(-600))
-      || upstream?.detail
-      || (killed || reply.lastStop !== 'error' ? '' : reply.lastError)
-      || 'the turn stopped before it finished',
-    { credentials, exitCode: code, limit: 600 },
-  );
+  const said = reply.errors.join(' | ')
+    || (cleanExit ? describeUpstreamRefusal(upstream) : '')
+    || (killed || cleanExit ? '' : stderr.trim().slice(-600))
+    || upstream?.detail
+    || (killed || reply.lastStop !== 'error' ? '' : reply.lastError);
+  const stopped = 'the turn stopped before it finished';
+  const read = adapterFailure('pi', said || stopped, { credentials, exitCode: code, limit: 600 });
+  const status = upstream && cleanExit ? upstream.status : read.upstreamStatus ?? upstream?.status;
+  const failure = withholdProviderText(read, `pi ${howItEnded(code, signal)}${status ? ` (upstream ${status})` : ''}: ${stopped}`);
   // upstreamStatus moves with it: a turn report names that one (F748).
   if (upstream && cleanExit) {
     failure.status = upstream.status;
@@ -683,7 +692,7 @@ const stoppedTurnFailure = (reply, {
   // A cut-off with no error on the stream came from outside (F293): the
   // timeout and a hook's kill return before this is built.
   // The text above drops stderr on a kill, so a status stderr named is read here.
-  const ownCause = reply.errors.length || failure.status !== undefined || failure.providerCode !== undefined
+  const ownCause = reply.errors.length || failure.status !== undefined || read.providerCode !== undefined
     || namesFailureCause(stderr, { credentials });
   return ownCause ? failure : markExternalSignal(failure, { code, signal });
 };
@@ -779,7 +788,11 @@ const runPi = ({
         }));
       }
       const tail = (reply.errors.join(' | ') || stderr).trim().slice(-600);
-      const exited = new Error(`pi exited ${code}: ${tail}`);
+      const { status } = adapterFailure('pi', tail, { credentials });
+      const exited = withholdProviderText(
+        new Error(`pi exited ${code}: ${tail}`),
+        `pi ${howItEnded(code, signal)}${status ? ` (upstream ${status})` : ''} before it answered`,
+      );
       // A status stderr named (a 429, say) is a cause too, so it keeps its class.
       const ownCause = reply.errors.length || namesFailureCause(tail, { credentials });
       return reject(ownCause ? exited : markExternalSignal(exited, { code, signal }));
@@ -1088,6 +1101,7 @@ export default {
         newSessionId: sessionId,
         // F404: the F392 ceiling and cold rule read this; null keeps resuming.
         contextTokens: reply.contextTokens ?? null,
+        turnUsage: reply.turnUsage,
         upstream: reply.upstream ?? null,
         ...(reply.failure ? { failure: reply.failure } : {}),
       };

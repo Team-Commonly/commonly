@@ -247,7 +247,7 @@ describe('usage events', () => {
       await post(user, { name: 'app-open', screen: '/' }, { 'cf-ipcountry': country }).expect(204);
     }
     expect(await rows().countDocuments()).toBe(0);
-    expect((await setting(user, { 'cf-ipcountry': 'FR' })).body).toEqual({ usageEvents: false, chosen: false, browserSignal: false });
+    expect((await setting(user, { 'cf-ipcountry': 'FR' })).body).toEqual({ usageEvents: false, chosen: false, agentTurnUsage: false, browserSignal: false });
     await choose(user, true).expect(200);
     await post(user, { name: 'app-open', screen: '/' }, { 'cf-ipcountry': 'DE' }).expect(204);
     expect(await rows().countDocuments()).toBe(1);
@@ -263,7 +263,7 @@ describe('usage events', () => {
 
   it('records by default elsewhere, and the switch turns it off', async () => {
     const user = await makeUser();
-    expect((await setting(user, { 'cf-ipcountry': 'US' })).body).toEqual({ usageEvents: true, chosen: false, browserSignal: false });
+    expect((await setting(user, { 'cf-ipcountry': 'US' })).body).toEqual({ usageEvents: true, chosen: false, agentTurnUsage: false, browserSignal: false });
     await post(user, { name: 'app-open', screen: '/' }).expect(204);
     expect(await rows().countDocuments()).toBe(1);
     const off = await choose(user, false);
@@ -282,6 +282,23 @@ describe('usage events', () => {
     await hit({ name: 'page-view', page: '/' }, { 'sec-gpc': '1' }).expect(204);
     expect(await counts().countDocuments()).toBe(0);
     expect((await setting(user, { 'sec-gpc': '1' })).body.browserSignal).toBe(true);
+  });
+
+  it("keeps a yes to agents apart from the switch, and turns both off together", async () => {
+    const user = await makeUser();
+    const save = (body) => request(app).put('/api/users/me/usage-events').set('CF-IPCountry', 'US')
+      .set('Authorization', `Bearer ${issueSessionToken(user)}`).send(body);
+    const saved = async () => (await User.findById(user._id).lean()).preferences;
+    // A page from before agents were asked about turns the switch on: no yes.
+    expect((await save({ usageEvents: true })).body).toMatchObject({ usageEvents: true, chosen: true, agentTurnUsage: false });
+    expect((await saved()).agentTurnUsage).toBeUndefined();
+    expect((await save({ usageEvents: true, agentTurnUsage: true })).body.agentTurnUsage).toBe(true);
+    expect(await saved()).toMatchObject({ usageEvents: true, agentTurnUsage: true });
+    // Off from any page takes the agents' yes with it, and on again doesn't bring it back.
+    expect((await save({ usageEvents: false })).body.agentTurnUsage).toBe(false);
+    expect(await saved()).toMatchObject({ usageEvents: false, agentTurnUsage: false });
+    expect((await save({ usageEvents: true })).body.agentTurnUsage).toBe(false);
+    expect((await save({ usageEvents: true, agentTurnUsage: 'yes' })).status).toBe(400);
   });
 
   it('rejects a switch value that is not a boolean', async () => {

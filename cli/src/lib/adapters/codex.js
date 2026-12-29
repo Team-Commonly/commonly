@@ -114,6 +114,7 @@ import {
 } from './codex-tool-probe.js';
 import { resolveLaunch, resolveMcpCommand, resolveWindowsCommandWithReason } from '../windows-command.js';
 import { codexContextTokens, codexHomeFor, codexRolloutPath } from '../session-recycle.js';
+import { CODEX_TOOL_ITEMS, codexRolloutTurnUsage } from '../turn-usage.js';
 
 // Default timeout for a single codex spawn (exec mode).
 //
@@ -1728,6 +1729,7 @@ const makeEventParser = () => {
   let threadId = null;
   let turnFailedMessage = null;
   let turnCompleted = false;
+  let toolCalls = 0;
 
   const consumeLine = (raw) => {
     const line = raw.trim();
@@ -1738,6 +1740,8 @@ const makeEventParser = () => {
         threadId = evt.thread_id;
       } else if (evt.type === 'turn.completed') {
         turnCompleted = true;
+      } else if (evt.type === 'item.completed' && CODEX_TOOL_ITEMS.has(evt.item?.type)) {
+        toolCalls += 1;
       } else if (evt.type === 'turn.failed') {
         // Capture the most recent — codex may emit multiple before exit.
         turnFailedMessage = evt.error?.message || 'codex turn failed';
@@ -1768,6 +1772,7 @@ const makeEventParser = () => {
     get threadId() { return threadId; },
     get turnFailedMessage() { return turnFailedMessage; },
     get turnCompleted() { return turnCompleted; },
+    get toolCalls() { return toolCalls; },
   };
 };
 
@@ -2411,6 +2416,8 @@ const runMicrovmTurn = async ({
       // folders on the host, which this mode keeps to the checked paths above.
       return {
         text, newSessionId, contextTokens: null, ...(Object.keys(stats).length ? { stats } : {}),
+        // The turn's tokens are in that rollout too, so they stay unknown.
+        turnUsage: { toolCalls: ran.toolCalls },
       };
     } finally {
       // After a kill the HOME is left as it is; otherwise it is cleaned once no
@@ -2503,7 +2510,7 @@ const runCodex = ({
       if (signal) failure.killed = true;
       return reject(failure);
     }
-    resolve({ threadId: events.threadId, turnCompleted: events.turnCompleted });
+    resolve({ threadId: events.threadId, turnCompleted: events.turnCompleted, toolCalls: events.toolCalls });
   });
 });
 
@@ -2976,6 +2983,7 @@ const codexAdapter = {
       const turnCredentials = [
         ...spawnCredentials(ctx, CODEX_PROVIDER_KEY_ENVS), route?.key, providerProxy?.token,
       ].filter(Boolean);
+      const launchedAt = Date.now();
       const ran = await runCodex({
         args,
         cwd: ctx.cwd,
@@ -3034,7 +3042,16 @@ const codexAdapter = {
       const stats = { ...(seatModel ? { model: String(seatModel) } : {}),
         ...(typeof effort === 'string' && effort ? { effort } : {}) };
       return {
-        text, newSessionId, contextTokens, ...(Object.keys(stats).length ? { stats } : {}),
+        text,
+        newSessionId,
+        contextTokens,
+        ...(Object.keys(stats).length ? { stats } : {}),
+        turnUsage: {
+          ...(newSessionId ? codexRolloutTurnUsage({
+            codexHome: codexHomeFor(childEnv), sessionId: newSessionId, sinceMs: launchedAt,
+          }) : null),
+          toolCalls: ran.toolCalls,
+        },
       };
     } finally {
       credentialRelease?.stop();

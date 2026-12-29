@@ -93,6 +93,8 @@ describe('Self-serve account deletion', () => {
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
+      // A person's turn usage rows go with their account.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0049_agent_turn_usage.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
@@ -189,6 +191,33 @@ describe('Self-serve account deletion', () => {
     await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
     await sweepAccountDeletions();
     expect(await left(other)).toEqual(gone);
+  });
+
+  it('deletes their own agents\' turn usage on both delete paths, in a pod that stays, and nobody else\'s', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const pod = await Pod.create({ name: 'Stays', createdBy: other._id, members: [user._id, other._id] });
+    const add = (owner) => mockPg.query(
+      `INSERT INTO agent_turn_usage (pod_id, owner_user_id, agent_user_id, adapter, wake, events, resumed, outcome)
+       VALUES ($1, $2, 'seat', 'claude', 'chat.mention', 1, true, 'posted')`,
+      [String(pod._id), String(owner._id)],
+    );
+    const owners = async () => (await mockPg.query('SELECT owner_user_id FROM agent_turn_usage')).rows.map((row) => row.owner_user_id);
+    await add(user); await add(other);
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await Pod.exists({ _id: pod._id })).toBeTruthy();
+    expect(await owners()).toEqual([String(other._id)]);
+    // A turn already past its check when the account went is caught by the sweep.
+    await add(user);
+    await sweepAccountDeletions();
+    expect(await owners()).toEqual([String(other._id)]);
+
+    const admin = await makeUser({ role: 'admin' });
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: admin._id } });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await Pod.exists({ _id: pod._id })).toBeTruthy();
+    expect(await owners()).toEqual([]);
   });
 
   // F788: the setter's id leaves the agent review dates they set; the dates stay.

@@ -116,7 +116,7 @@ export interface V2Message {
     mcpOnly?: boolean;
     /** On an install intro the agent's first listen rewrote: 'listening' (F576). */
     introState?: string;
-    /** On a run-request-declined line: who asked, and the agent's label (F449). */
+    /** On a run-request-declined or -ended line: who asked, and the agent's label (F449). */
     requesterName?: string;
     agentLabel?: string;
     taskId?: string;

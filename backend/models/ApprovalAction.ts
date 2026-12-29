@@ -15,7 +15,9 @@ import type { CallerConfinement } from './ToolCall';
  *     and execution happens at most once (executedAt set exactly when the
  *     approved action ran)
  *   - expiresAt is advisory AGE for legacy actions; tool_call actions close
- *     as `expired` and scrub their envelope when the deadline passes.
+ *     as `expired` and scrub their envelope when the deadline passes. A
+ *     run_request ignores it and closes as `expired`, with no decision, when
+ *     retention takes its card or finds it gone.
  *   - a closed tool_call's side effects are retried by the sweep, which never
  *     runs the call: a retry has neither the path nor the scrubbed arguments.
  *

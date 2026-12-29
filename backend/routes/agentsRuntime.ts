@@ -61,6 +61,9 @@ const Activity = require('../models/Activity');
 const User = require('../models/User');
 const Post = require('../models/Post');
 const Pod = require('../models/Pod');
+const { recordTurnUsage, TURN_USAGE_OUTCOMES } = require('../repositories/agentTurnUsageRepository');
+// eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+const { turnUsageOwner } = require('../services/turnUsageSetting');
 const PodAsset = require('../models/PodAsset');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const { declaresSeat } = require('../services/seatEnvironmentProjection');
@@ -766,6 +769,86 @@ router.post('/turn-report', phase4RateLimit, agentRuntimeAuth, async (req: any, 
   } catch (error) {
     console.error('Turn report failed:', (error as Error).message);
     return res.status(503).json({ code: 'turn_report_unavailable' });
+  }
+});
+
+// One turn's cost, sent by the CLI for every agent it runs (cli/src/lib/turn-usage.js),
+// stored by repositories/agentTurnUsageRepository. Counts, and four short words
+// checked here: the adapter, a model id, the event type and a fixed outcome.
+// Never text. A count the harness didn't give is null, never zero.
+const TURN_USAGE_KEYS = 'adapter,cacheRead,cacheWrite,compacted,events,input,model,outcome,output,podId,requests,resumed,subagents,toolCalls,wake';
+const TURN_USAGE_MAX_COUNT = 2_000_000_000;
+const TURN_USAGE_ADAPTER = /^[a-z][a-z0-9-]{0,31}$/;
+const TURN_USAGE_WAKE = /^[a-z][a-z0-9._-]{0,39}$/;
+const TURN_USAGE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,99}$/;
+const TURN_USAGE_POD = /^[a-f0-9]{24}$/i;
+const matches = (value: unknown, pattern: RegExp) => typeof value === 'string' && pattern.test(value);
+
+// May this agent's turns in this pod be recorded? The CLI asks before it sends
+// any numbers, and names only the pod. A failure is never a yes.
+router.get('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const { podId } = req.query;
+  if (!matches(podId, TURN_USAGE_POD)) return res.status(400).json({ code: 'invalid_turn_usage' });
+  if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
+  try {
+    if (!(await Pod.exists({ _id: { $eq: podId }, members: req.agentUser._id }))) {
+      return res.status(403).json({ code: 'not_a_pod_member' });
+    }
+    return res.json({ recording: Boolean(await turnUsageOwner(req.agentUser, podId)) });
+  } catch (error) {
+    console.error('Turn usage setting read failed:', (error as Error).message);
+    return res.status(503).json({ code: 'turn_usage_unavailable' });
+  }
+});
+
+router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, res: any) => {
+  const body = req.body || {};
+  const valid = Object.keys(body).sort().join(',') === TURN_USAGE_KEYS
+    && matches(body.podId, TURN_USAGE_POD)
+    && matches(body.adapter, TURN_USAGE_ADAPTER)
+    && (body.model === null || matches(body.model, TURN_USAGE_MODEL))
+    && matches(body.wake, TURN_USAGE_WAKE)
+    && Number.isInteger(body.events) && body.events >= 1 && body.events <= 10_000
+    && typeof body.resumed === 'boolean'
+    && ['input', 'cacheRead', 'cacheWrite', 'output', 'requests', 'toolCalls']
+      .every((key) => nullOrIntegerIn(body[key], 0, TURN_USAGE_MAX_COUNT))
+    && ['subagents', 'compacted'].every((key) => body[key] === null || typeof body[key] === 'boolean')
+    && (TURN_USAGE_OUTCOMES as readonly unknown[]).includes(body.outcome);
+  if (!valid) return res.status(400).json({ code: 'invalid_turn_usage' });
+  if (!req.agentUser?._id) return res.status(401).json({ code: 'agent_identity_required' });
+  try {
+    // A row counts toward its pod's numbers, so only a member may add one. 403,
+    // not 404: the CLI reads a 404 as a server without this route.
+    if (!(await Pod.exists({ _id: { $eq: body.podId }, members: req.agentUser._id }))) {
+      return res.status(403).json({ code: 'not_a_pod_member' });
+    }
+    // Asked again here: the owner may have turned it off since. `recorded: false` tells
+    // the CLI to stop sending until it restarts.
+    const ownerUserId = await turnUsageOwner(req.agentUser, body.podId);
+    if (!ownerUserId) return res.json({ recorded: false, code: 'turn_usage_off' });
+    await recordTurnUsage({
+      ownerUserId,
+      agentUserId: String(req.agentUser._id),
+      podId: body.podId.toLowerCase(),
+      adapter: body.adapter,
+      model: body.model,
+      wake: body.wake,
+      events: body.events,
+      resumed: body.resumed,
+      input: body.input,
+      cacheRead: body.cacheRead,
+      cacheWrite: body.cacheWrite,
+      output: body.output,
+      requests: body.requests,
+      toolCalls: body.toolCalls,
+      subagents: body.subagents,
+      compacted: body.compacted,
+      outcome: body.outcome,
+    });
+    return res.json({ recorded: true });
+  } catch (error) {
+    console.error('Turn usage failed:', (error as Error).message);
+    return res.status(503).json({ code: 'turn_usage_unavailable' });
   }
 });
 

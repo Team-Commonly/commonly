@@ -19,6 +19,7 @@ import { deleteOpeningsFor } from '../repositories/recordChainRepository';
 import { deleteByoEventsFor } from './byoTelemetry';
 import { deleteUiEventsFor } from './usageEvents';
 import { deleteInvitationRequestsOf, deletePersonRecords } from './personRecordRetention';
+import { deleteTurnUsageFor } from '../repositories/agentTurnUsageRepository';
 import {
   candidatePodIdsOf, deleteSoloPod, soloCloseWindow, soloPodSettle, soloVerdictById,
 } from './soloPodService';
@@ -527,6 +528,7 @@ export const sweepAccountDeletions = async (): Promise<void> => {
         () => deletePersonRecords(userId),
         () => deleteByoEventsFor(userId),
         () => deleteUiEventsFor(userId),
+        () => deleteTurnUsageFor(userId),
         // A receipt means the deletion was decided: billing preflight passed,
         // or an admin chose it. A row still here under a claim past the
         // preflight lease is a delete that died before its last step. Finish
@@ -713,6 +715,7 @@ export const deleteOwnAccount = async (
     console.warn('[account-deletion] records about them not deleted yet:', (error as Error)?.name || 'Error');
   }
   await deleteInvitationRequestsOf(user.email);
+  await deleteTurnUsageFor(userId);
   await User.deleteOne({ _id: userId, isBot: { $ne: true }, role: { $ne: 'admin' } });
   disconnectUserSessionSockets(userId);
 };

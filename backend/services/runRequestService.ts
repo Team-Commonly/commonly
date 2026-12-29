@@ -11,7 +11,7 @@
  * scope as the other wake settings, and off unless the owner turns it on.
  * Fails closed: once the owner asked, a request that can't be held is not run.
  */
-import { emitRunRequestDeclinedLine, emitRunRequestRefusedLine } from './systemActionLineService';
+import { emitRunRequestDeclinedLine, emitRunRequestEndedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ApprovalAction = require('../models/ApprovalAction');
@@ -319,9 +319,40 @@ export const noteRunRequestDeclined = async (
   }
 };
 
+/**
+ * Tells the person who asked that their request ended with its card, unanswered.
+ * Nobody decided, so it is the agent's line, as the refusal is. Never fatal: the
+ * request is already closed.
+ */
+export const noteRunRequestEnded = async (
+  row: { podId: unknown; agentName: string; instanceId?: string; params?: Record<string, unknown>;
+    heldEvent?: { payload?: Record<string, unknown> } },
+  agentLabel: string,
+): Promise<void> => {
+  try {
+    const agent = await User.findOne({
+      isBot: true, 'botMetadata.agentName': row.agentName, 'botMetadata.instanceId': row.instanceId || 'default',
+    }).select('_id username profilePicture').lean() as { _id?: unknown; username?: string; profilePicture?: string } | null;
+    const held = row.heldEvent?.payload || {};
+    await emitRunRequestEndedLine({
+      podId: String(row.podId),
+      actorUserId: String(agent?._id || ''),
+      actorUsername: agent?.username || row.agentName,
+      actorAvatarUrl: agent?.profilePicture || null,
+      actorIsBot: true,
+      requesterName: String(row.params?.requesterName || 'Someone'),
+      agentLabel,
+      messageId: (held.messageId as string | undefined) ?? null,
+      threadRootId: (held.threadRootId as string | undefined) ?? null,
+    });
+  } catch (error) {
+    console.warn('[run-request] ended note failed:', (error as Error).message);
+  }
+};
+
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestRefused,
+  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

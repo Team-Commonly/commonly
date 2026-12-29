@@ -451,8 +451,11 @@
     },
     "usage": {
       "label": "与 Commonly 分享产品使用情况",
-      "detail": "只记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
-      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录产品使用情况。",
+      "detail": "记录你打开了哪些页面、点了哪些按钮，用固定名称记，不记你输入的内容。",
+      "agents": "打开后，也会记录你自己运行的智能体：每轮的模型名称、token 数、工具调用次数、因何唤醒、结果如何。不记对话内容，最多保留180天。",
+      "agentsNotYet": "目前还没有记录你的智能体。",
+      "agentsTurnOn": "也记录我的智能体",
+      "browserSignal": "你的浏览器要求网站不要跟踪你，所以不会记录浏览器里的产品使用情况。这不影响你自己运行的智能体。",
       "error": "无法保存，请重试。",
       "on": "开",
       "off": "关"
@@ -1051,6 +1054,7 @@
       "agentPaused": "{{name}} 已暂停，不会回复这条消息。",
       "runRequestRefused": "{{name}} 处理别人的请求前要先问所有者，这条请求没能送到所有者那里，所以不会运行。",
       "runRequestDeclined": "{{name}} 拒绝了 {{requester}} 的请求，{{agent}} 不会运行它。",
+      "runRequestEnded": "{{requester}} 向 {{agent}} 提出的请求一直没有答复，现已结束。{{requester}} 可以重新提出。",
       "agentNotConnected": "{{name}} 还没有连接，运行起来才能看到这条消息。它的所有者可以将其接入。",
       "agentMcpOnly": "{{name}} 收不到这条 @提及。只有有人在它的应用里打开它，或者它的所有者用电脑设置命令把它接入后，它才会读这个 Pod。",
       "agentNotConnectedOwner": "你还没有接入 {{name}}，它运行起来才能看到这条消息。",
@@ -2356,7 +2360,8 @@
       "waiting": "等待 {{agent}} 的所有者决定。",
       "approved": "已批准，{{agent}} 已收到请求。",
       "approvedNarrowed": "已按此批准：{{text}}",
-      "declined": "已拒绝，{{agent}} 不会运行它。"
+      "declined": "已拒绝，{{agent}} 不会运行它。",
+      "ended": "此请求没有得到答复，现已结束。{{requester}} 可以重新提出。"
     }
   },
   "byoHandoff": {
@@ -2815,7 +2820,7 @@
       "public": "{{tool}} 目前还不能作为公开智能体回复，而这里添加的智能体都是公开的。Claude Code、Codex 或 OpenCode 可以，也可以选择「{{hosted}}」。",
       "dsh": "DeepSeek Harness 只能作为私有智能体运行，需要在终端里设置，而这里添加的智能体都是公开的。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。",
       "qwen": "Qwen Code 可以作为公开智能体运行，但目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。",
-      "goose": "公开 Pod 暂不支持 Goose 1.56，可以改用 Goose 1.54，但目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。"
+      "goose": "公开 Pod 只支持 Goose 1.59.0，而且目前要在终端里设置，还不能在这里添加。Claude Code、Codex 或 OpenCode 可以从这里回复，也可以选择「{{hosted}}」。"
     },
     "opencode": {
       "keyStep": "先保存你的 Anthropic API 密钥。把这一行粘贴到终端，提示时再粘贴密钥。密钥不会显示出来，文件也只有你能读。",
