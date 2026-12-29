@@ -770,8 +770,8 @@ handled.
   fifth wait nothing goes on until someone acts. That is the rule, and 60 is the number to revisit first.
 - The text kept on a held row is dropped after the queue's retention (`AGENT_EVENT_DELIVERED_RETENTION_HOURS`, a week).
   The row stays, and its text is read again from the message.
-- If the count can't be read, the wake is held, not let through. The sender is told five minutes. It goes out with the
-  next minute's pass that can read the count, if there is room.
+- If the count can't be read, the wake is held, not let through, and the sender is told that the server couldn't count.
+  It goes out with the next minute's pass that can read the count, if there is room.
 - If the counts can't be cleared when a person acts, that server tries again at once and then every minute. A restart
   before that succeeds forgets it, and the next thing a person does there clears them.
 - A turn that carries the work into another pod starts at zero there.

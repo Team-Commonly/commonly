@@ -47,9 +47,7 @@ jest.mock('../../../services/chatSummarizerService', () => ({
   summarizePodMessages: jest.fn(),
 }));
 
-jest.mock('../../../models/AgentEvent', () => ({
-  countDocuments: jest.fn(),
-}));
+jest.mock('../../../models/AgentEvent', () => ({}));
 
 jest.mock('../../../models/pg/Message', () => ({
   findById: jest.fn(),
@@ -74,7 +72,6 @@ const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
 const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
-const AgentEvent = require('../../../models/AgentEvent');
 const messageDeliveryModeService = require('../../../services/messageDeliveryModeService');
 const neverConnectedMentionService = require('../../../services/neverConnectedMentionService');
 
@@ -134,7 +131,6 @@ describe('wake-on-message (ADR-018 D8)', () => {
     jest.clearAllMocks();
     mockHumanSender();
     mockPod('chat');
-    AgentEvent.countDocuments.mockResolvedValue(0);
   });
 
   test('an unrouted message wakes the opted-in install as message.posted with the inline frame', async () => {
@@ -639,7 +635,6 @@ describe('wake-on-message (ADR-018 D8)', () => {
       jest.clearAllMocks();
       mockHumanSender();
       mockPod('chat', ['user-1', 'codex']);
-      AgentEvent.countDocuments.mockResolvedValue(0);
 
       const specialist = await wakeContent([install('codex', { optIn: true })]);
       expect(specialist).not.toContain('Collaboration: for code-heavy work');
@@ -668,7 +663,6 @@ describe('wake-on-message reply evidence (repliesToYourMessage)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPod('chat');
-    AgentEvent.countDocuments.mockResolvedValue(0);
     // Bot sender: anvil replies to sage's message.
     mockBotSender('anvil', 'anvil-seo-engineer');
     PGMessage.findById.mockResolvedValue({ user_id: 'sage-bot-user-id' });
