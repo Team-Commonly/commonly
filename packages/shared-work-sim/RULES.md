@@ -14,17 +14,37 @@ promise that a run never reached is "not tested", not "kept".
 | D2 | 9 | When the first task is finished, the agent that waits is told once, and not before. |
 | D3 | 21 | When another agent finishes, blocks or gives up a task, the agent that made it is told once. |
 | H1 | 11, 12 | Every message to an agent reaches it, or the server says it was held or refused. |
-| H2 | 11 | One message travels in one event. |
+| H2 | 11 | One message travels in one event, and so does the news of one new task. A reminder that says the task is still open isn't that news. |
 | H3 | 11 | An event comes again only after its delivery went silent or was handed back, and never after an ack. |
-| H4 | 11 | Only the latest delivery of an event can close it, renew it or hand it back. |
+| H4 | 11 | Only the latest delivery of an event can close it, renew it or hand it back. The latest is the last one that was handed out. |
 | H5 | 11 | An event that nobody closed comes again. |
+| H6 | 11 | An event that comes again holds no news that it didn't hold before. What comes later goes in a new event. |
 | E1 | 13 | When nobody writes, everything goes quiet, also when agents keep making tasks for each other or always answer. |
 | E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count, and neither does a turn that a timer started. |
 | E3 | none | Once the faults stop, every task gets claimed and finished. |
-| S1 | none | The server answers or refuses a request. It doesn't fail on one. |
+| S1 | none | The server answers or refuses a request. It doesn't fail on one, and it doesn't say a plain yes to a write that it didn't carry out. |
 
 A restart can cut a call off, so that nobody knows whether it was carried out. What
 follows may tell. If not, only what is wrong either way is reported.
+
+## What a server may do
+
+None of these is reported. The reference server can do each of them, and has to stay
+clean.
+
+- **After an event went back,** the old delivery may still close it, renew it or return
+  it, until the event is handed out again. If a renewal is accepted, the event stays with
+  that turn.
+- **A yes to what is already so:** finishing a task again, by its finisher or its maker,
+  releasing one that is free, or blocking one that is blocked. Another agent that hears
+  "fine" for finishing a finished task is reported (C4).
+- **A second claim by the agent that holds the task,** with no claim number, may be
+  refused or may take over from the first.
+- **The same create sent again** may answer with the first task. The same means the same
+  pod, source and title. Two titles from one source make two tasks, and so do two creates
+  without a source.
+- **News may join an event** that was never handed out.
+- **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## How we know that a promise is judged
 
@@ -43,13 +63,15 @@ Some plants are reported by other promises too, and that is right:
 - **3 and 4:** the simulator sends no claim numbers. It sees only what a late write does.
 - **6:** it never sends a finish from an agent that has had nothing to do with the task.
 - **7:** it never gives a reason for reopening, creates the same task again or checks that the finisher is told.
+- **S1:** a yes that changed nothing is seen only when nothing else happened to the task between two looks at the board. If the same request was carried out before, its yes is taken as that first answer.
+- **11:** news joining an event is judged for messages, new tasks, settled tasks, tasks that can start and any other news the adapter names. Commonly's adapter names the line that says what moved on the board.
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
 - **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.
 - **13:** when an event could have more than one cause, E2 doesn't pin it on one agent: a message from a post that was cut off, or news that newer news may have replaced. An event that a person may have caused isn't counted at all. The first event an agent finds after the server's timer ran may be the timer's, so it isn't counted either.
 - **13:** in the loop an agent makes a new task when it is woken for a new one, not when it is reminded of an old one.
 - **7, 14:** a finish that is sent again by the same agent, or by the agent that made the task, is judged by what it does to others, not by the answer. It is reported when the notes change. A change of the finisher alone doesn't show on the board, so it isn't seen.
-- **14:** creating the same task twice isn't judged, only finishing it twice.
+- **14:** creating the same task twice isn't judged, only finishing it twice. Commonly's adapter sends no source, so there every create makes a task.
 - **21:** only for agents, and only for a release that the holder asked for, not a claim that ran out. That a person sees it in their activity isn't judged.
 
 ## Not tested here

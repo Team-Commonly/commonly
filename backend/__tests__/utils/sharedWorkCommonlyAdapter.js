@@ -14,6 +14,7 @@
  */
 const { AsyncLocalStorage } = require('async_hooks');
 const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
 const { Server } = require('mongodb/lib/sdam/server');
 const { createRandom } = require('../../../packages/shared-work-sim/src/random');
@@ -40,14 +41,19 @@ const LIMITS = {
   // None of the things a server may ask to be forgiven (rules.js) is set here.
 };
 
+/** Task news joins only a wake that was never handed out, once this is in its code. */
+const joinsOnlyNew = /\battempts: 0\b/.test(fs.readFileSync(path.join(__dirname, '../../services/taskEventService.ts'), 'utf8'));
+
 /**
- * Two shapes that a server can rule out only with claim numbers, which the
- * simulator doesn't send. They are counted apart, by the name rules.js gives
- * them, and don't fail a run. Print them with every result.
+ * Shapes that are counted apart, by the name rules.js gives them, and don't fail a
+ * run. Print them with every result. A server can rule out the first two only with
+ * claim numbers, which the simulator doesn't send. The third is judged like any
+ * other as soon as the code that rules it out is here.
  */
 const COUNTED_APART = {
   'repeated-release': 'an agent finishes a task, then a release or block that it first sent before that undoes the finish',
   'finish-after-takeover': 'an agent finishes a task that another agent claimed after it, once that claim is over too',
+  ...(joinsOnlyNew ? {} : { 'task-news-in-an-old-event': 'news of a task joins an event that was handed out before and went back' }),
 };
 const sortOut = (broken) => ({
   rest: broken.filter(({ kind }) => !(kind in COUNTED_APART)),
@@ -56,7 +62,7 @@ const sortOut = (broken) => ({
 
 // CI prints the full text of these reports. The others are short on purpose:
 // replay the seed for the full history.
-const OPEN_RULES = ['C2', 'D1', 'D2', 'D3', 'H2', 'H3', 'H5', 'E1', 'E2', 'E3', 'S1'];
+const OPEN_RULES = ['C2', 'D1', 'D2', 'D3', 'H2', 'H3', 'H5', 'H6', 'E1', 'E2', 'E3', 'S1'];
 const OPEN_SHAPES = [
   /was finished by .+, since .+ (released|blocked) it at step \d+$/,
   /^the hand-off .+ was (lost|held and never sent on)$/,
@@ -77,6 +83,9 @@ const newTasksIn = (content) => {
   const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
   return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
 };
+
+/** The line that says what moved on the board. It changes when another change joins the event. */
+const boardNewsIn = (content) => String(content || '').match(/^\[The board moved in this pod — .*\]$/m) || [];
 
 /** The wakes that a report counted, one on each line. */
 const counted = ({ wakes = [] }) => [...new Set(wakes)].map((one) => {
@@ -372,6 +381,7 @@ async function createCommonly() {
             settled: settledIn(payload.content),
             tasks: tasksIn(payload.content),
             newTasks: newTasksIn(payload.content),
+            news: boardNewsIn(payload.content),
           })),
         };
       },
@@ -506,5 +516,5 @@ const hush = (keep = () => {}) => {
 };
 
 module.exports = {
-  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, newTasksIn, noteResult, shown, sortOut,
+  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, boardNewsIn, newTasksIn, noteResult, shown, sortOut,
 };

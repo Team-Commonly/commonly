@@ -1,4 +1,4 @@
-const { newTasksIn } = require('../utils/sharedWorkCommonlyAdapter');
+const { boardNewsIn, newTasksIn } = require('../utils/sharedWorkCommonlyAdapter');
 
 describe('which tasks a text says are new, for the shared-work simulation', () => {
   const reminder = '[Your assigned work is still open]\n\n- TASK-013: errand 13 of a2';
@@ -17,5 +17,11 @@ describe('which tasks a text says are new, for the shared-work simulation', () =
 
   it('says nothing when the text covers several changes', () => {
     expect(newTasksIn('[The board moved in this pod — 3 changes since your last wake, most recent: TASK-002 created.]')).toBeUndefined();
+  });
+
+  it('reads the line about the board alone, which changes when another change joins', () => {
+    const one = '[The board moved in this pod — TASK-002 was created: errand.]';
+    expect([...boardNewsIn(`${memory}\n\n${one}\n- TASK-001 — [P2] errand`)]).toEqual([one]);
+    expect([...boardNewsIn(reminder)]).toEqual([]);
   });
 });

@@ -15,7 +15,7 @@
  * 'person'. The ops and what they answer (always with `ok`; when it is false,
  * `reason`, and `heldBy` when another agent holds the task):
  *
- *   createTask { after, to }             { task, held }
+ *   createTask { after, to, source, title }  { task, held }
  *   claim      { task, override }        { until, claimedAt }, in ms of the clock
  *   note       { task }                  { held }   progress on a task
  *   release    { task }              the task is open again
@@ -24,7 +24,7 @@
  *   complete   { task }
  *   board      {}                        { tasks: [{ task, state, holder, until, notesBy }] }
  *   poll       {}                        { events: [{ event, delivery, handoffs, finished,
- *                                                     settled, tasks, newTasks }] }
+ *                                                     settled, tasks, newTasks, news }] }
  *   renew      { deliveries }            { renewed: [event] }
  *   ack        { event, delivery, checkpoint }
  *   handBack   { deliveries }            { returned: [event] }
@@ -34,13 +34,16 @@
  *   restartServer                        kills what that server is doing; its open
  *                                        calls answer { ok: false, unknown: true }
  *
+ * A create may name the source it comes from and a title. When the same create comes
+ * again the server may answer with the first task. An adapter may leave both out.
  * A poll hands over everything that waits for the agent.
  * `deliveries` is [{ event, delivery }]. An event's `handoffs` are the messages
  * it hands to this agent; `finished` is [{ task, after }], "your task `task` can
  * start, because `after` is done". `settled` is [{ task, state }], "the task you
  * made is now `state`": done, blocked or open. `tasks` are the ids of all tasks
  * its text names, and `newTasks` those it says were just made; it is left out
- * when the text can't tell. `held`, in the answer to createTask, complete, release or
+ * when the text can't tell. `news`, which may be left out, is any other news in the
+ * text, each in words that stay the same when it comes again. `held`, in the answer to createTask, complete, release or
  * block, lists the agents that this change should wake but doesn't wake yet.
  * A server that fails, and doesn't refuse, answers { ok: false, reason: 'error',
  * detail }, and one that asks the agent to send the same request again answers
@@ -104,6 +107,7 @@ function makePlan({
   const random = createRandom(seed);
   const meetings = createRandom(seed + 7919);
   const scenes = createRandom(seed + 104729);
+  const returns = createRandom(seed + 15485863);
   const agentOps = agentTasks ? { ...AGENT_OPS, ...TASK_OPS } : AGENT_OPS;
   // Fewer open tasks make the agents compete for the same one.
   const maxOpen = 1 + random.int(8);
@@ -182,6 +186,18 @@ function makePlan({
         { wait: 60000, acts: [scene(who, 'late', { what: 'handBack' })] },
       );
     }
+    // More comes from the same person while an event that went back waits.
+    if (posts && n % 40 === 33) {
+      const who = returns.int(agents);
+      for (const [by, op] of [['person', 'post'], [who, 'poll'], [who, 'handBack'], ['person', 'post'], [who, 'poll']]) {
+        list.push({
+          wait: 20000,
+          acts: [{
+            server: returns.int(2), delay: 0, who: by, op, pick: returns.int(1000), net: 'ok', ...(op === 'post' ? { to: who } : {}),
+          }],
+        });
+      }
+    }
     // An agent gives up another's task, and the maker looks before anyone takes it.
     if (agentTasks && n % 20 === 12) {
       const maker = scenes.int(agents);
@@ -226,7 +242,7 @@ async function runPlan(plan, server) {
     entry.end = sequence += 1;
     history.push(entry);
     // The board shows a task to everyone, even if its maker never got the answer.
-    if (op === 'createTask' && entry.answer.ok) tasks.push({ id: entry.answer.task, by: who, to: args.to });
+    if (op === 'createTask' && entry.answer.ok && !tasks.some((one) => one.id === entry.answer.task)) tasks.push({ id: entry.answer.task, by: who, to: args.to });
     return entry.answer;
   };
   const gotAnswer = (answer) => !answer.unknown && !['error', 'busy'].includes(answer.reason);
@@ -274,7 +290,10 @@ async function runPlan(plan, server) {
       if (tooManyOpen() && !act.anyway) return;
       const others = agents.filter((one) => one !== agent);
       const to = act.to % 6 ? pickFrom(others, { pick: act.to }).id : null;
-      await send(act, 'createTask', agent, agent, { after: waitsOn(act), to }, () => {});
+      // Some come from a source, which can lead to more than one task. A create that is
+      // sent again is the same one, with the same title.
+      const from = act.pick % 2 ? { source: `s${act.pick % 5}`, title: `errand ${sequence}` } : {};
+      await send(act, 'createTask', agent, agent, { after: waitsOn(act), to, ...from }, () => {});
     },
     /** Closes a task it made, whoever holds it. */
     async closeOwn(agent, act) {

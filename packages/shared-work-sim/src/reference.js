@@ -8,8 +8,14 @@
  *                 as many minutes as `reminds` says
  *   finishAgain   it answers "fine", and changes nothing, when a finished task is
  *                 finished again by its finisher or by the agent that made it
- *   folds         news joins an event that still waits for its agent, and wakes
+ *   folds         news joins an event that was never handed out, and wakes
  *                 nobody; with 'newest', it replaces older news of the same task
+ *   closesLate    a delivery can still close, renew or return its event after the event
+ *                 went back, until the event is handed out again
+ *   already       it answers "fine", and changes nothing, when a task that is open is
+ *                 released, or one that is blocked is blocked
+ *   claimOnce     it refuses a claim by the agent that holds the task already
+ *   sameCreate    a create with the source and title of an earlier one gets that task
  *   heldUnsaid    it doesn't say that it kept a wake back
  *   personClears  a person who writes clears the count of the agents' wakes
  *
@@ -26,6 +32,7 @@ const LIMITS = {
 
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
+  closesLate = false, already = false, claimOnce = false, sameCreate = false,
 } = {}) {
   let now = 0;
   let random;
@@ -34,6 +41,7 @@ function createReference({
   const tasks = new Map();
   const events = [];
   const messages = new Map();
+  const created = new Map(); // source and title -> the task they made
   const kept = new Map(); // agent -> { handoffs, settled, tasks } waiting for its next turn
   const quietly = []; // { id, to, at }: tasks whose agent will be reminded
   const woke = []; // { from, to, at }: the times one agent woke another
@@ -63,7 +71,9 @@ function createReference({
   };
   /** Wakes `to`, or keeps the news for its next turn when agents have woken each other too often. */
   const wakeWithin = (from, to, news) => {
-    const waiting = folds && events.find((event) => event.to === to && event.state === 'waiting');
+    // An event that was handed out before may be closed by a turn that never read this.
+    const waiting = (folds || (broken === 'joinsOld' && !news.tasks))
+      && events.find((event) => event.to === to && event.state === 'waiting' && (broken === 'joinsOld' ? event.count : !event.count));
     if (waiting) {
       const replaced = (old) => folds === 'newest' && news.settled?.some((one) => one.task === old.task);
       waiting.settled = waiting.settled.filter((old) => !replaced(old));
@@ -91,16 +101,22 @@ function createReference({
   const personWrites = (who) => { if (personClears && who === 'person') woke.length = 0; };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
-    && event.state === 'delivered' && (event.delivery === one.delivery || broken === fault));
+    && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
   const givenUp = (event) => broken === 'givesUp' && event.count >= 2;
   const finishedTask = (id) => !id || tasks.get(id).state === 'done';
 
   const ops = {
-    createTask: (who, { after, to }) => {
+    createTask: (who, {
+      after, to, source, title,
+    }) => {
       personWrites(who);
+      const same = source && `${source} ${title}`;
+      if (sameCreate && created.has(same)) return { ok: true, task: created.get(same), held: [] };
       const id = newId('t');
+      if (same) created.set(same, id);
       tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null });
       const woken = who === 'person' || !to || to === who || wakeWithin(who, to, { tasks: [id], newTasks: [id] });
+      if (broken === 'taskTwice' && to) wake(to, { tasks: [id] });
       return { ok: true, task: id, held: woken ? [] : [to] };
     },
     claim: async (who, { task: id, override }) => {
@@ -108,6 +124,7 @@ function createReference({
       if (task.state === 'done') return no('done');
       if (broken === 'stuck' && task.state === 'claimed' && !live(task)) return no('held', { heldBy: task.holder });
       if (live(task) && task.holder !== who) return no('held', { heldBy: task.holder });
+      if (live(task) && claimOnce) return no('held', { heldBy: who });
       const again = task.state === 'claimed' && task.holder === who;
       if (!finishedTask(task.after) && !override && !again && broken !== 'dependency') return no('waiting', { after: task.after });
       if (broken === 'claimRace') await gap();
@@ -128,12 +145,16 @@ function createReference({
       const task = tasks.get(id);
       const raced = broken === 'releaseRace' && await lastHeldBy(who, task);
       const free = (broken === 'loserReleases' && task.state === 'claimed') || (broken === 'reopens' && task.state !== 'claimed');
-      if ((!live(task) || task.holder !== who) && !free && !raced) return no('not held', { heldBy: task.holder });
+      if ((!live(task) || task.holder !== who) && !free && !raced) {
+        const isOpen = task.state === 'open' || (task.state === 'claimed' && !live(task));
+        return (already && isOpen) || broken === 'saysYes' ? { ok: true, held: [] } : no('not held', { heldBy: task.holder });
+      }
       Object.assign(task, { state: 'open', holder: null, until: 0 });
       return { ok: true, held: tellMaker(who, task, 'open') };
     },
     block: (who, { task: id }) => {
       const task = tasks.get(id);
+      if (already && task.state === 'blocked') return { ok: true, held: [] };
       if ((!live(task) || task.holder !== who) && !(broken === 'blocksDone' && task.state === 'done')) return no('not held', { heldBy: task.holder });
       Object.assign(task, { state: 'blocked', holder: null, until: 0 });
       return { ok: true, held: tellMaker(who, task, 'blocked') };
@@ -165,8 +186,9 @@ function createReference({
     poll: async (who) => {
       const page = events.filter((event) => event.to === who && event.state === 'waiting');
       if (broken === 'pollRace') await gap();
-      if (page.length && broken !== 'keepsHeld') {
-        for (const [key, list] of Object.entries(kept.get(who) || {})) page[0][key].push(...list);
+      const fresh = page.find((event) => !event.count);
+      if (fresh && broken !== 'keepsHeld') {
+        for (const [key, list] of Object.entries(kept.get(who) || {})) fresh[key].push(...list);
         kept.delete(who);
       }
       return {
@@ -188,7 +210,8 @@ function createReference({
     },
     renew: (who, { deliveries }) => {
       const renewed = deliveries.filter((one) => mine(who, one)).map((one) => one.event);
-      for (const event of events) if (renewed.includes(event.id)) event.at = now;
+      // One that had gone back is in this turn's hands again.
+      for (const event of events) if (renewed.includes(event.id)) Object.assign(event, { at: now, state: 'delivered' });
       const running = new Set([...renewed, ...deliveries.map((one) => one.event)
         .filter((id) => events.some((event) => event.id === id && event.to === who && event.checkpoint))]);
       for (const task of tasks.values()) {

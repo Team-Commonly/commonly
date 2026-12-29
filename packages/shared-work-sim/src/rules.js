@@ -35,20 +35,47 @@
  * while nobody took it isn't one.
  */
 /** Every promise a run judges; RULES.md says each in words. */
-const RULES = ['C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'H1', 'H2', 'H3', 'H4', 'H5', 'E1', 'E2', 'E3', 'S1'];
+const RULES = ['C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'E1', 'E2', 'E3', 'S1'];
 
 const STATE_AFTER = { complete: 'done', block: 'blocked', release: 'open' };
 const overlapping = (a, b) => a.start < b.end && b.start < a.end;
 
 /**
- * What became of a call: 'yes', 'no', or 'maybe'. A call that a restart cut off has
+ * What a "yes" to a write is worth, where the boards before and after it can tell
+ * because nothing else happened to the task between them. 'empty' when the board
+ * doesn't show what was asked for, 'no' when it was so already and nothing changed.
+ * A request that was carried out before may be answered with that first "yes".
+ */
+function worth(call, boards, calls) {
+  const wanted = { complete: 'done', release: 'open', block: 'blocked', setNotes: null }[call.op];
+  if (wanted === undefined) return 'yes';
+  const from = boards.findLast((board) => board.end < call.start);
+  const to = boards.find((board) => board.start > call.end);
+  const row = (board) => board?.answer.tasks.find((one) => one.task === call.args.task);
+  const [before, after] = [row(from), row(to)];
+  if (!before || !after || calls.some((one) => one !== call && one.end > from.end && one.start < to.start
+    && (['tick', 'renew', 'restartServer'].includes(one.op) || (one.args.task === call.args.task
+      && (one.answer.ok || one.answer.unknown || one.answer.reason === 'error'))))) return 'yes';
+  // A claim that has run out leaves the task as free as a release does.
+  const isSo = (one, time) => (call.op === 'setNotes' ? one.notesBy === call.who
+    : one.state === wanted || (call.op === 'release' && one.state === 'claimed' && one.until <= time));
+  if (!isSo(after, call.time)) {
+    return calls.some((one) => one !== call && call.request && one.request === call.request && one.start < call.start
+      && (one.answer.ok || one.answer.unknown)) ? 'no' : 'empty';
+  }
+  return ['release', 'block'].includes(call.op) && isSo(before, call.time) && before.state === after.state ? 'no' : 'yes';
+}
+
+/**
+ * What became of a call: 'yes', 'no', 'maybe', or 'empty' for a "yes" that the board
+ * shows was not carried out. A call that a restart cut off has
  * no answer, and it may have been carried out. The boards before and after its step
  * settle that only when nothing else in the step could have made, or undone, the
  * change. Otherwise it stays 'maybe', and nothing is blamed that is right in one of
  * the two readings.
  */
 function outcomeOf(call, boards, calls) {
-  if (!call.answer.unknown) return call.answer.ok ? 'yes' : 'no';
+  if (!call.answer.unknown) return call.answer.ok ? worth(call, boards, calls) : 'no';
   const rowOf = (board) => board?.answer.tasks?.find((one) => one.task === call.args.task);
   const shows = {
     complete: (row) => row.state === 'done',
@@ -93,6 +120,12 @@ function check(history, limits) {
   // What the board shows once a step is over. An agent may look in the middle of one.
   const boards = of('board').filter((call) => call.who === 'person' && call.answer.ok);
   const outcome = new Map(calls.map((call) => [call, outcomeOf(call, boards, calls)]));
+  for (const [call, what] of outcome) {
+    if (what !== 'empty') continue;
+    outcome.set(call, 'no');
+    const { state, holder } = boards.find((board) => board.start > call.end).answer.tasks.find((one) => one.task === call.args.task);
+    fail('S1', call, `${call.who} got a yes to ${call.op} ${call.args.task}, but it was not carried out: the board says ${state} by ${holder}`);
+  }
   /** It was carried out, whichever way a cut answer is read. */
   const did = { get: (call) => outcome.get(call) === 'yes' };
   const maybe = (call) => outcome.get(call) === 'maybe';
@@ -103,7 +136,8 @@ function check(history, limits) {
 
   const tasks = new Map();
   for (const call of of('createTask')) {
-    if (call.answer.ok) tasks.set(call.answer.task, {
+    // The same create sent again may get the first task.
+    if (call.answer.ok && !tasks.has(call.answer.task)) tasks.set(call.answer.task, {
       id: call.answer.task, ...call.args, made: call, maker: call.who, ends: [], mayEnd: [], claims: [], holders: [], changes: [],
     });
   }
@@ -152,6 +186,23 @@ function check(history, limits) {
       else if (previous && call.time - lastSign(previous, call) < limits.redeliverMs && !handedBack(event.id, previous.id, call)) {
         fail('H3', call, `${call.who} got ${item.event} twice while the first delivery was still in hand`);
       }
+      // The turn that it first went to may still close it, and never saw what joined since.
+      if (previous?.call.end < call.start) {
+        const told = (kind, one) => (kind === 'finished' ? `that ${one.task} can start` : `that ${one.task} is ${one.state}`);
+        const more = [
+          ...item.handoffs.filter((one) => !event.handoffs.includes(one.message)).map((one) => one.message),
+          ...item.finished.filter((one) => !event.finished.some((old) => old.task === one.task && old.after === one.after)).map((one) => told('finished', one)),
+          ...(item.settled || []).filter((one) => !event.settled.some((old) => old.task === one.task && old.state === one.state)).map((one) => told('settled', one)),
+          ...(item.newTasks || []).filter((id) => !event.newTasks.includes(id)).map((id) => `the new task ${id}`),
+          ...(item.news || []).filter((one) => !event.news.includes(one)),
+        ];
+        const messages = item.handoffs.some((one) => more.includes(one.message));
+        if (more.length) {
+          fail('H6', call, `${item.event} was handed to ${call.who} before, and now also holds ${more.join(', ')}`, messages ? undefined : 'task-news-in-an-old-event');
+        }
+      }
+      event.news = [...(event.news || []), ...(item.news || [])];
+      if (item.newTasks) event.made = [...new Set([...(event.made || []), ...item.newTasks])];
       // Its text says that it is about old tasks: a reminder, or news of a claim.
       if (!previous) event.reminds = item.newTasks?.length === 0 && item.tasks.some((id) => !(item.settled || []).some((one) => one.task === id));
       event.deliveries.push({ event: item.event, id: item.delivery, time: call.time, call });
@@ -168,6 +219,12 @@ function check(history, limits) {
       event.newTasks.push(...(item.newTasks || item.tasks || []).filter((id) => !event.newTasks.includes(id)));
       event.tasks.push(...(item.tasks || []).filter((id) => !event.tasks.includes(id)));
     }
+  }
+  // One new task is one event's news. A reminder of it says that the task isn't new.
+  for (const id of tasks.keys()) {
+    const saying = [...events.values()].filter((event) => event.made?.includes(id));
+    const again = saying.find((event, n) => saying.slice(0, n).some((one) => one.to === event.to));
+    if (again) fail('H2', again.deliveries[0].call, `${again.to} was told of the new task ${id} in ${saying.filter((one) => one.to === again.to).length} events`);
   }
   // The server may answer "fine" for an event it has given up on: nothing is left to end or to keep.
   const givenUp = (event, ack) => {
@@ -312,7 +369,9 @@ function check(history, limits) {
           fail('C3', done, `${done.who} could finish ${task.id} while ${call.who} was claiming it`);
         }
         if (done && done.end < call.start) undone(task, call, `${call.who} could claim it at step ${call.step}`);
-        const override = call.args.override || (mine && held.override);
+        // Its other claim at the same moment may have said that it means to.
+        const override = call.args.override || (mine && held.override)
+          || task.claims.some((one) => one.who === call.who && one.args.override && overlapping(one, call));
         const waiting = mayStart(override);
         // With no answer, the board says how long it was given, if it was.
         const { until = boards.find((board) => board.start > call.end)?.answer.tasks.find((one) => one.task === task.id)?.until } = call.answer;

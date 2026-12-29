@@ -170,6 +170,28 @@ const PLANTS = {
     rules: ['H1'],
     edits: [[EVENTS, "{ $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },", `${on('joinLost')} ? { $set: { updatedAt: new Date() } } : { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },`]],
   },
+  joinOld: {
+    says: 'a message joins a waiting event that was handed out before',
+    rules: ['H6'],
+    edits: [[EVENTS, '              attempts: 0,\n', `              ...(${on('joinOld')} ? {} : { attempts: 0 }),\n`]],
+  },
+  newTaskTwice: {
+    says: 'the wake for a new task is sent twice',
+    rules: ['H2'],
+    like: /was told of the new task/,
+    edits: [[WAKES, '        await AgentEventService.enqueue({\n          agentName,\n          instanceId,\n          podId: normalizedPodId,\n          type: eventType,', `        for (let n = ${on('newTaskTwice')} && kind === 'created' ? 2 : 1; n; n -= 1) await AgentEventService.enqueue({
+          agentName,
+          instanceId,
+          podId: normalizedPodId,
+          type: eventType,`]],
+  },
+  yesAnyway: {
+    says: 'an agent that lost its task gets a plain yes to a release, a block or new notes, and nothing is changed',
+    rules: ['S1', 'C3'],
+    like: /got a yes to| while /,
+    edits: [[TASKS, '    if (lease.refusal) return res.status(409).json(lease.refusal);', `    if (lease.refusal && ${on('yesAnyway')}) return res.json({ task: {} });
+    if (lease.refusal) return res.status(409).json(lease.refusal);`, 1]],
+  },
   finishTwice: {
     says: 'a finished task can be finished again',
     rules: ['C4'],
@@ -281,7 +303,8 @@ const PLANTS = {
     rules: [],
     plan: ['agents', 'back', 'on'],
     edits: [[EVENTS, '    const events = claimed.map((event) => {', `    const waiting = ((global as any).sharedWorkKept || []) as any[];
-    const turn = claimed.find((event) => event.deliveryMode !== 'digest') as any;
+    // Only an event that is handed out for the first time: an earlier turn could close another.
+    const turn = claimed.find((event) => event.deliveryMode !== 'digest' && !((event as any).attempts > 1)) as any;
     const forIt = (one: any) => one.podId === String(turn?.podId) && one.agentName === safeAgentName && one.instanceId === safeInstanceId;
     if (${on('tellMakerWithin')} && turn && waiting.some(forIt)) {
       turn.payload = { ...turn.payload, content: [turn.payload?.content || '', ...waiting.filter(forIt).map((one) => one.content)].join('\\n') };
