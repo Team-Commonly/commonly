@@ -2272,7 +2272,7 @@ router.get(
         assetLimit: parseLimit(req.query.assetLimit, 12, 40),
         tagLimit: parseLimit(req.query.tagLimit, 16, 40),
         skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+        skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
         skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       });
 
@@ -2619,7 +2619,7 @@ router.get('/pods/:podId/context', phase4RateLimit, agentRuntimeAuth, async (req
       assetLimit: parseLimit(req.query.assetLimit, 12, 40),
       tagLimit: parseLimit(req.query.tagLimit, 16, 40),
       skillLimit: parseLimit(req.query.skillLimit, 6, 12),
-      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : 'llm',
+      skillMode: typeof req.query.skillMode === 'string' ? req.query.skillMode.toLowerCase() : undefined,
       skillRefreshHours: parseLimit(req.query.skillRefreshHours, 6, 72),
       maxContextTokens,
     });

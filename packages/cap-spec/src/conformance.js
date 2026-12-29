@@ -230,6 +230,8 @@ const PROBES = [
     method: 'GET',
     path: `${BASE}/pods/{podId}/context`,
     needsPod: true,
+    // `none` is the default since CAP 1.3.0. The check still sends it: on an
+    // older server a read that names no mode calls that server's model.
     query: () => ({
       summaryLimit: '1', assetLimit: '1', tagLimit: '1', skillLimit: '1', skillMode: 'none',
     }),
