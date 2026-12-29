@@ -705,7 +705,18 @@ const onlySafeControls = (environment: any): boolean => Boolean(environment && t
 const declaresEnvironment = (environment: any): boolean => environment !== undefined
   && (!onlySafeControls(environment) || ('sandbox' in environment && !environment.sandbox));
 
+/**
+ * Whether a failed write of an installation may still have landed. A missed
+ * filter, a refused value, a duplicate and an active row all say it didn't;
+ * any other failure can be a lost answer.
+ */
+const writeMayHaveLanded = (error: any): boolean => (
+  !['DocumentNotFoundError', 'VersionError', 'ValidationError'].includes(error?.name)
+  && error?.code !== 11000 && error?.message !== 'Agent already installed'
+);
+
 module.exports = {
+  writeMayHaveLanded,
   declaresEnvironment,
   onlySafeControls,
   parseVerifiedFilter,

@@ -20,6 +20,7 @@ const {
   userHasPodAccess,
   buildAgentProfileId,
   declaresEnvironment,
+  writeMayHaveLanded,
   onlySafeControls,
 } = require('./helpers');
 const {
@@ -799,8 +800,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
           }
         }));
-        // These say nothing was written; any other failure doesn't.
-        answerLost = !['DocumentNotFoundError', 'VersionError', 'ValidationError'].includes(saveError?.name);
+        answerLost = writeMayHaveLanded(saveError);
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({

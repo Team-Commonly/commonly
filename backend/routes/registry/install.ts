@@ -64,6 +64,7 @@ const {
   composeInstallIntro,
   installIntroPlan,
   declaresEnvironment,
+  writeMayHaveLanded,
 } = require('./helpers');
 const {
   AUTO_GRANTED_INTEGRATION_SCOPES,
@@ -1190,7 +1191,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     const previousRow = installsInProcess
       ? await AgentInstallation.rowInPod(agentName, podId, normalizedInstanceId)
       : null;
-    const installation = await AgentInstallation.install(agentName, podId, {
+    const installation = await Promise.resolve(AgentInstallation.install(agentName, podId, {
       version: version || agent.latestVersion,
       config: installConfig,
       scopes: grantedScopes,
@@ -1202,6 +1203,12 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
+    })).catch(async (error: unknown) => {
+      // Logged as well when the row may hold the change and its answer was lost.
+      if (keyNotTheirs && writeMayHaveLanded(error)) {
+        await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+      }
+      throw error;
     });
     if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
     if (installsInProcess && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)) {

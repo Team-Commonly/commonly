@@ -478,6 +478,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // The DM refusal above ran before the identity; this one holds for the
     // read below (an identity that left the DM in between).
     const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
+    let joinedNow = false;
     if (!isMember) {
       if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
         return res.status(403).json({ error: DM_ATTACH_REFUSED });
@@ -502,6 +503,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         if (!nowMember) return res.status(403).json({ error: DM_ATTACH_REFUSED });
         // Someone else added the agent meanwhile and mirrored their own add.
       } else {
+        joinedNow = true;
         // F183: best-effort PG mirror write; never fails the attach.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         await require('../../services/pgMirrorWrite').mirrorMemberAdded(String(pod._id), String(agentUser._id));
@@ -518,7 +520,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         { $set: { installedBy: attachingUserId } },
       );
     }
-    await AgentInstallation.findOneAndUpdate(
+    const rowBefore = await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
         $setOnInsert: {
@@ -535,7 +537,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         // A failed resume's put-back matches its stamp; an attach clears it.
         $unset: { resumeOp: 1 },
       },
-      { upsert: true, returnDocument: 'after' },
+      { upsert: true, returnDocument: 'before' },
     );
     await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
@@ -557,6 +559,15 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       .catch((error: unknown) => ({ allowed: false as const, error }));
     if (!stillTheirs.allowed) {
       await revokeRuntimeTokenEverywhere(hash(rawToken));
+      // Nor does a row this attach made active stay: it would refuse the other
+      // person their own key. One that was active or paused before is left.
+      if (!rowBefore || rowBefore.status === 'uninstalled') {
+        await AgentInstallation.updateOne(
+          { agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'active' },
+          { $set: { status: 'uninstalled' } },
+        );
+        if (joinedNow) await AgentIdentityService.removeAgentFromPod('claude-code', pod._id, instanceId);
+      }
       if ('error' in stillTheirs) throw stillTheirs.error;
       return res.status(409).json({
         code: 'mint_authority_lost', error: 'This agent changed hands while its key was being made. Reload and try again.',

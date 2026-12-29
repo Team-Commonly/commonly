@@ -259,7 +259,9 @@ describe('when an admin is given an agent\'s key', () => {
       const res = await set({ version: 1, mcp: [{ name: 'tool', transport: 'stdio', command: ['run-this'] }] });
       expect([res.status, res.body.code]).toEqual([403, 'owned_by_another']);
       expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeUndefined();
-      expect((await set({ sandbox: null })).body.code).toBe('owned_by_another');
+      const emptied = await set({ sandbox: null });
+      expect([emptied.status, emptied.body.code]).toEqual([403, 'owned_by_another']);
+      expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeUndefined();
       expect((await set({ model: 'claude-haiku' })).status).toBe(200);
     });
 
@@ -306,8 +308,19 @@ describe('when an admin is given an agent\'s key', () => {
       expect([kept.status, kept.config.environment]).toEqual(['paused', undefined]);
       expect(await logged()).toEqual([]);
       await User.deleteOne({ _id: owner._id });
+      // An install whose save applied and lost its answer is logged too.
+      const realSave = AgentInstallation.prototype.save;
+      const save = jest.spyOn(AgentInstallation.prototype, 'save').mockImplementationOnce(async function saveOnce(...args) {
+        await realSave.apply(this, args);
+        throw new Error('connection closed');
+      });
+      expect((await install()).status).toBe(500);
+      save.mockRestore();
+      expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeDefined();
+      expect(await logged()).toHaveLength(1);
+      await AgentInstallation.updateOne({ podId: team._id }, { $set: { status: 'paused' } });
       expect((await install()).status).toBe(200);
-      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`]);
+      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`, `${NAME}:default`]);
     });
 
     it('take back a key made while somebody else installed the agent', async () => {
@@ -349,6 +362,10 @@ describe('when an admin is given an agent\'s key', () => {
     expect([res.status, res.body.code, res.body.token]).toEqual([409, 'mint_authority_lost', undefined]);
     expect(await keys('claude-code-raced')).toBe(0);
     expect(await logged()).toEqual([]);
+    // Nothing of the refused attach stands in the other person's way.
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('uninstalled');
+    expect((await AgentInstallation.findOne({ podId: team._id }).lean()).status).toBe('active');
+    expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
   });
 
   it('logs a key for a Claude Code session that has an account and no rows left', async () => {
