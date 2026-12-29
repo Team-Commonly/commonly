@@ -39,10 +39,12 @@ const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 
 
 /**
  * What an agent still carries of outages until it has a run that works: when each of them
- * first began (`down`: cause -> time), the earliest start that a server may count from
- * (`mayFrom`), and, once one is over, which it was and when the agent failed again (`after`).
+ * first began (`down`: cause -> time), when the last one began that it may be left out of,
+ * as it failed for that cause only long before (`beside`), the earliest start that a server
+ * may count from (`mayFrom`), and, once one is over, which it was and when the agent failed
+ * again (`after`).
  */
-const clean = () => ({ down: new Map(), mayFrom: null, after: null });
+const clean = () => ({ down: new Map(), beside: null, mayFrom: null, after: null });
 
 function checkAs({ exact, checksClear }, history, { agents }, limits) {
   const { failures, waitsMs, outage, outageLastsMs, retryMs, backMs, soonMs, skipsQuiet, giveUpMs = soonMs } = limits;
@@ -211,9 +213,10 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
           one.since = now.time;
           if (one.ended === null || now.time - one.ended > soonMs) one.began = now.time;
           for (const id of one.members) {
-            state.get(id).plain = 0;
-            isIn(state.get(id), one);
+            const each = state.get(id);
+            Object.assign(each, { plain: 0, beside: one.since, mayFrom: each.mayFrom ?? one.began });
           }
+          for (const { id } of one.recent) isIn(state.get(id), one);
           for (const { id } of one.recent) if (outageAt(state.get(id)) === one) state.get(id).inIt = true;
           one.starts.push({ time: now.time, ids: one.recent.map(({ id }) => id) });
           // It was over for a moment only. The admins may hear both, or neither.
@@ -225,8 +228,8 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
         if (agent.steady >= failures) agent.keepsAt ??= now.time;
         // A run that failed outside an outage is what the owner has to hear of. After one, it
         // may be the same trouble still, unless it's a cause that the owner can mend.
-        if (agent.plain >= failures && !agent.told && one.since === null && (!agent.down.size || mendable(agent))) agent.owedSince ??= now.time;
-        else if (agent.down.size && !mendable(agent)) agent.owedSince = null;
+        if (agent.plain >= failures && !agent.told && one.since === null && (agent.mayFrom === null || mendable(agent))) agent.owedSince ??= now.time;
+        else if (agent.mayFrom !== null && !mendable(agent)) agent.owedSince = null;
       }
       if (scheduled) agent.scheduled = { time: now.time, row: agent.sureScheduled };
       look();
@@ -312,9 +315,10 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
       // long as the last check worked, the time doesn't run. If the outage was over in
       // between, but never for this agent, its owner hears at its next failed run, once that
       // time has passed since the first start. After two outages with two causes it may be
-      // the start of the later one.
-      const first = agent.down.size ? Math.max(...agent.down.values()) : Infinity;
-      const never = agent.row >= failures && !mendable(agent) && agent.lastTry - first >= outageLastsMs && (agent.owner || !down);
+      // the start of the later one. The admins know of an outage while it lasts, so of an
+      // agent that nobody owns they hear once it has failed again after the end.
+      const first = agent.down.size ? Math.max(...agent.down.values()) : agent.beside ?? Infinity;
+      const never = agent.row >= failures && !mendable(agent) && agent.lastTry - first >= outageLastsMs && (agent.owner || (!down && agent.after?.from !== null));
       if (!never && !(down && lasts(at) && agent.keepsAt !== null)) agent.unsaid = null;
       else if ((agent.owner || never) && !agent.told && !(down && at.eased)) agent.unsaid = (agent.unsaid ?? -TURN) + TURN;
       if (late(agent.owedSince) || agent.unsaid > soonMs) {

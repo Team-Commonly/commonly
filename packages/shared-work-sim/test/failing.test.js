@@ -24,7 +24,7 @@ const CORRECT = [
   { slow: true }, { patient: true }, { tellsPersonEarly: true }, { pauses: true }, { late: true }, { slow: true, namesAll: true, patient: true },
   { afterwards: 'none' }, { afterwards: 'before' }, { afterwards: 'waits' }, { afterwards: 'none', checks: true, late: true }, { afterwards: 'before', pauses: true, slow: true }, { afterwards: 'waits', checks: 'often', patient: true },
   { strictly: true }, { idle: true }, { calm: true }, { namesAll: 'again' }, { idle: true, onlyIts: true, pauses: true }, { calm: true, checks: true, strictly: true }, { namesAll: 'again', late: true, onlyIts: true },
-  { checksPass: true, checks: 'often' }, { afterwards: 'none', afterCheck: true, checks: true }, { afterwards: 'before', afterCheck: true, pauses: true, patient: true }, { afterwards: 'waits', afterCheck: true, checks: 'often', late: true }, { aDay: true, afterwards: 'none', late: true }, { aDay: true, onlyIts: true, slow: true, calm: true },
+  { checksPass: true, checks: 'often' }, { afterwards: 'none', afterCheck: true, checks: true }, { afterwards: 'before', afterCheck: true, pauses: true, patient: true }, { afterwards: 'waits', afterCheck: true, checks: 'often', late: true }, { aDay: true, afterwards: 'none', late: true }, { aDay: true, onlyIts: true, calm: true }, { aDay: true, slow: true },
   {
     skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, onlyIts: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
   },
@@ -306,6 +306,37 @@ test('the owner hears of such an agent at its first failed run after a day, and 
   assert.deepEqual(watch([3, 80, 104]), [], 'it has failed four times');
   assert.deepEqual(watch([3, 4, 5, 6, 80, 104], [toOwner]), []);
   assert.deepEqual(watch([3, 4, 5, 6, 80, 104]).map((one) => [one.rule, one.turn]), [['F3', 107]]);
+});
+test('the admins hear of an agent that nobody owns once it has failed again after a long outage, and not when the outage ends', () => {
+  // The outage lasts from turn 2 to turn 101, which is more than a day. a0 fails in it until turn 100.
+  const plan = scene(4, []);
+  for (const one of plan.agents) one.everyMs = 0;
+  plan.agents[0].owner = null;
+  const toAdmins = (says) => ({ op: 'told', to: 'admins', cause: 'down', service: 'm1', says });
+  const ofIt = (turn) => [turn, { op: 'told', to: 'admins', agents: ['a0'], says: 'failing' }];
+  const watch = (...more) => written(plan, 112, [
+    ...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, toAdmins('failing')], ...[3, 4, 5, 6, 100].map((turn) => [turn, failed('a0')]),
+    [101, { ...failed('a1'), result: { ok: true } }], [101, toAdmins('working')], ...more,
+  ]);
+  assert.deepEqual(watch(), [], 'it has not failed since the outage was over');
+  assert.deepEqual(watch([104, failed('a0')], ofIt(105)), []);
+  assert.deepEqual(watch([104, failed('a0')]).map((one) => [one.rule, one.turn]), [['F3', 107]]);
+  const [tooSoon] = watch(ofIt(102));
+  assert.equal(tooSoon?.rule, 'F3');
+  assert.match(tooSoon.text, /^the admins were told that a0 keeps failing, .* although the outage is over and it has not failed since$/);
+});
+test('an agent that failed only long before an outage need not have been in it, and its day may start with the next one', () => {
+  // a3 fails at turn 2, the outage of the others lasts from 20 to 21, and all four are in the one from 40.
+  const plan = scene(4, []);
+  for (const one of plan.agents) one.everyMs = 0;
+  const toAdmins = (says) => ({ op: 'told', to: 'admins', cause: 'down', service: 'm1', says });
+  const watch = (...more) => written(plan, 130, [
+    [2, failed('a3')], ...['a0', 'a1', 'a2'].map((id) => [20, failed(id)]), [20, toAdmins('failing')],
+    [21, { ...failed('a0'), result: { ok: true } }], [21, toAdmins('working')],
+    ...['a0', 'a1', 'a2', 'a3'].map((id) => [40, failed(id)]), [40, toAdmins('failing')], ...[41, 42, 43, 117].map((turn) => [turn, failed('a3')]), ...more,
+  ]);
+  assert.deepEqual(watch(), []);
+  assert.deepEqual(watch([118, { op: 'told', to: 'owner', agents: ['a3'], says: 'failing' }]), []);
 });
 test('one notice has to name only those that kept failing, for that cause, before it was written', async () => {
   // One owner has six agents. a0 to a2 are in an outage for a day, and a3 to a5 fail for another cause.
