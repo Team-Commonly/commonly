@@ -1058,6 +1058,8 @@
       "button": "Ask it yourself",
       "heading": "{{asker}} asked:",
       "note": "Write what you want {{agent}} to do. {{asker}}'s words stay below as a quote.",
+      "taskHeading": "From {{task}}:",
+      "taskNote": "Write what you want {{agent}} to do. The task stays below as a quote.",
       "sent": "You've already sent this request to {{agent}}.",
       "gone": "This request was deleted.",
       "failed": "Couldn't open this request."

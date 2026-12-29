@@ -105,8 +105,11 @@ interface EnqueueMentionsOptions {
   // A server-owned structured response already handled the input. Preserve
   // addressed @mentions without a second welcome, adjacent, or ambient wake.
   onlyExplicitMentions?: boolean;
-  // The `>` lines are someone else's words: a task they name wakes nobody.
-  quotedLinesAddressNobody?: boolean;
+  // Set when the message quotes a request its author is asking themselves
+  // (ownerAskService): the text without the quote. Only the agents and people
+  // these words @mention are addressed. Everyone else, thread authors and
+  // wake-on-message opt-ins included, gets a digest at most.
+  ownWords?: string;
   message: {
     content?: string;
     text?: string;
@@ -2000,7 +2003,7 @@ const followMentionedThreadUsers = async (
  */
 const enqueueWakeOnMessage = async ({
   podId, message, rawContent, userId, username, source, installations, sender, excludeKeys, authorFrame, resolvedBotUserIds,
-  replyToMessageId = null, addressedElsewhere = false, answerExcludeNames, quotedLinesAddressNobody = false,
+  replyToMessageId = null, addressedElsewhere = false, mentionsOnly = false, answerExcludeNames,
 }: {
   podId: string;
   message: EnqueueMentionsOptions['message'];
@@ -2020,7 +2023,9 @@ const enqueueWakeOnMessage = async ({
   addressedElsewhere?: boolean;
   // F390: agents part B leaves out (the greeter a welcome wake just reached).
   answerExcludeNames?: string[];
-  quotedLinesAddressNobody?: boolean;
+  // Being the thread's author or a task's holder addresses nobody here: the
+  // mentions above were all of it.
+  mentionsOnly?: boolean;
 }): Promise<string[]> => {
   const woken: string[] = [];
   const senderKey = sender?.isBot
@@ -2080,14 +2085,14 @@ const enqueueWakeOnMessage = async ({
   // narrowing and the reply-evidence stamp share this (a suite pins the
   // single User.find).
   let cachedBotUserIds: Map<string, string> | undefined = resolvedBotUserIds;
-  const needsOwnershipIds = Boolean(threadRootId) || /\bTASK-\d+\b|#\d+\b/i.test(rawContent);
+  const needsOwnershipIds = !mentionsOnly && (Boolean(threadRootId) || /\bTASK-\d+\b|#\d+\b/i.test(rawContent));
   let addressedTargets: Set<string>;
   try {
     if (needsOwnershipIds) cachedBotUserIds = cachedBotUserIds ?? await resolveBotUserIds(targets);
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { addressedMessageTargets } = require('./messageDeliveryModeService');
-    addressedTargets = await addressedMessageTargets({
-      podId, content: quotedLinesAddressNobody ? withoutQuotedLines(rawContent) : rawContent, threadRootId, targets,
+    addressedTargets = mentionsOnly ? new Set() : await addressedMessageTargets({
+      podId, content: rawContent, threadRootId, targets,
       botUserIds: cachedBotUserIds ?? new Map<string, string>(),
     });
   } catch (error) {
@@ -2277,7 +2282,7 @@ const enqueueMentions = async ({
   suppressImplicitReply = false,
   suppressImplicitReplyTarget,
   onlyExplicitMentions = false,
-  quotedLinesAddressNobody = false,
+  ownWords,
 }: EnqueueMentionsOptions): Promise<EnqueueResult> => {
   const rawContent = message?.content || message?.text || '';
   const source = message?.source || 'chat';
@@ -2303,7 +2308,8 @@ const enqueueMentions = async ({
   // the four-case matrix (chat-vs-thread × specialist-vs-not). Each
   // enqueue site below passes its own `targetAgentName` so the cue
   // composition is correct for that target's runtime.
-  const rawMentions = extractMentions(rawContent);
+  const rawMentions = extractMentions(ownWords ?? rawContent);
+  const mentionsOnly = ownWords !== undefined;
   if (!podId) {
     return {
       enqueued: [], implicit: [], skipped: [], woken: [],
@@ -2315,7 +2321,10 @@ const enqueueMentions = async ({
   // "Routed" means the message already names its recipient — an @mention, or
   // a reply that the #703 path resolves. Everything else reaches nobody, and
   // for a member's FIRST message in a pod that is the #834 gap.
-  const isRouted = rawMentions.length > 0 || !!replyToMessageId;
+  // A message that is its author asking someone else's request again is about
+  // that request even when it names nobody, so it starts no welcome and answers
+  // no question.
+  const isRouted = mentionsOnly || rawMentions.length > 0 || !!replyToMessageId;
 
   // Sender identity is resolved BEFORE the unrouted early-return below,
   // because the welcome wake has to know whether the sender is human. It was
@@ -2519,7 +2528,7 @@ const enqueueMentions = async ({
     try {
       woken = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: adjacentKeys, authorFrame, replyToMessageId,
-        answerExcludeNames: welcomeWoke, quotedLinesAddressNobody,
+        answerExcludeNames: welcomeWoke,
       });
     } catch (error) {
       // The message is already persisted — a wake failure must never turn a
@@ -3036,7 +3045,7 @@ const enqueueMentions = async ({
   // does not repeat an @mention. Bot replies are deliberately excluded: if
   // A's reply to B implicitly notified B (and vice versa), two agents could
   // ping-pong forever despite the existing self-mention guard.
-  if (!onlyExplicitMentions && replyToMessageId && sender?.isBot === false) {
+  if (!onlyExplicitMentions && !mentionsOnly && replyToMessageId && sender?.isBot === false) {
     try {
       const target = await resolveImplicitReplyTarget(replyToMessageId, message, installations);
       if (target && !enqueuedIdentityKeys.has(identityKey(target))) {
@@ -3113,7 +3122,7 @@ const enqueueMentions = async ({
   // A mention held for its owner (F371) will be answered once approved, so it
   // counts as an agent that can answer.
   const heldForOwner = skipped.some((entry) => entry.endsWith(':held-for-owner'));
-  if (sender?.isBot === false && deliveredAgentMentionTargets.size > 0 && !heldForOwner) {
+  if (sender?.isBot === false && deliveredAgentMentionTargets.size > 0 && !heldForOwner && !mentionsOnly) {
     const mentioned = [...deliveredAgentMentionTargets.values()];
     if (!mentioned.some((target) => target.agentName.toLowerCase() === HOST_AGENT_NAME)) {
       try {
@@ -3158,11 +3167,11 @@ const enqueueMentions = async ({
     try {
       woken = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: enqueuedIdentityKeys, authorFrame, resolvedBotUserIds, replyToMessageId,
-        quotedLinesAddressNobody,
+        mentionsOnly,
         // Explicit @mentions only: a reply edge to one agent is addressing
         // too, but it has always left the room's opt-ins their ambient turn.
-        addressedElsewhere: sender?.isBot === false
-          && [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key)),
+        addressedElsewhere: mentionsOnly || (sender?.isBot === false
+          && [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key))),
       });
     } catch (error) {
       console.warn('[wake-on-message] fan-out failed:', (error as Error).message);
