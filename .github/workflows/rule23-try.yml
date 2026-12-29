@@ -1,0 +1,19 @@
+name: Rule 23 try
+# Scratch: runs only on this branch, which is never merged.
+on:
+  push:
+    branches: [research/rule23-try-old]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - run: cd backend && npm ci --include=dev --no-audit --no-fund
+      - run: SEEDS=3000 node scripts/rule23/sim.js
+      - if: always() && endsWith(github.ref_name, 'new')
+        run: N=150 bash scripts/rule23/faults.sh
