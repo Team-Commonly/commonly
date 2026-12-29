@@ -151,11 +151,16 @@ router.get('/funnel', adminReadLimiter, auth, adminAuth, async (req: any, res: a
 // Daemon machines by platform and by CLI version, and per platform how many
 // had an agent answer a person (an @mention or a DM). Counts only. A
 // foreground `commonly agent run` registers no machine, so it is not counted.
+// `agentsWithoutAccountGuard` counts agents, not machines, foreground ones
+// included: own-machine agents that polled in the last day without saying they
+// keep the owner-only rule (services/reportedAccount.ts).
 router.get('/machines', adminReadLimiter, auth, adminAuth, async (_req: any, res: any) => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
     const { readMachinePlatformStats } = require('../../services/machineService');
-    return res.json(await readMachinePlatformStats());
+    const { countAgentsWithoutAccountGuard } = require('../../services/reportedAccount');
+    const [stats, agentsWithoutAccountGuard] = await Promise.all([readMachinePlatformStats(), countAgentsWithoutAccountGuard()]);
+    return res.json({ ...stats, agentsWithoutAccountGuard });
   } catch (error) {
     console.error('[machine-stats] read failed:', (error as Error).message);
     return res.status(503).json({ error: 'machine_stats_unavailable' });

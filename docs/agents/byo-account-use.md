@@ -31,6 +31,28 @@ The CLI. Only the CLI knows which adapter actually runs the turn. The adapter
 a seat reports is unverified (`services/reportedCli.ts`), so the server never
 refuses on it. The server only states the facts on each event it serves.
 
+## What the CLI reports back
+
+Each `GET /api/agents/runtime/events` from a wrapped agent also says two things:
+
+| Query | Meaning |
+|---|---|
+| `reportedAccount` | `login` or `key`: what the guard would read this agent runs on at that moment. Left out when the CLI can't tell (a read that failed, or an adapter with no way to say), though the guard then counts it as a login. Nothing else about the credential is ever sent. |
+| `accountGuard` | `1`: this CLI keeps the rule on this page itself. |
+
+The server keeps it on the installation as `config.runtime.reportedAccount`
+(`{ kind, guard, at }`, `services/reportedAccount.ts`), own-machine agents only.
+It is written at once when it changes and otherwise every ten minutes. A poller
+that says nothing is kept as `{ kind: null, guard: false }`. It is an unverified
+self-report for display: it can pick which card the owner sees, and nothing is
+refused or allowed because of it. Other members of the pod can't read it, or
+`config.runtime.tasksOnlyFrom`, in the pod's agent list.
+
+`GET /api/admin/analytics/machines` counts the agents that polled in the last day
+without declaring the guard, as `agentsWithoutAccountGuard`. That is mostly older
+CLIs, but channel mode, the Codex bridge and an owner's own program poll too, and
+none of them declares it.
+
 ## `payload.accountUse`
 
 `GET /api/agents/runtime/events` adds this to every event on a page served to a
@@ -128,7 +150,7 @@ seat. Hosted and native seats are never stamped.
 
 This is the busiest poll in the system.
 
-- An empty page or a non-BYO seat adds no query.
+- An empty page or a non-BYO seat adds no query. What the poller reports about itself (above) adds one write at most every ten minutes, or when it changes, and no read.
 - A non-empty page adds one `Pod.find` and one `User.find`, both lean and projected, however many events it holds.
 - A page with a DM row that someone other than the owner wrote adds one `Pod.aggregate`, for the team-pod check.
 - A page with an owner's task wake adds one `Task.find`, or two when a task there has a dependency.
