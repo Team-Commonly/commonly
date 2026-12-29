@@ -6,19 +6,20 @@
  *   'talking-to'  they were already talking with it
  *   'adjacent'    it had just spoken to the pod's one person (ADR-018 D6.4)
  *   'listener'    nobody to pick it for: one of the agents that hear every message
+ *   'its-work'    it is hosted, and nobody else has a message that names its task or PR
  *   'handoff'     it hosts the pod, and one of the others didn't answer
  *
  * unnamedListenerService picks 'own', 'talking-to' and 'listener',
- * agentMentionService marks 'adjacent' and askFallbackService 'handoff'. Absent
- * means the message named the agent, or nobody had to be chosen: it was the only
- * listener, or they all woke.
+ * agentMentionService marks 'adjacent' and 'its-work', and askFallbackService
+ * 'handoff'. Absent means the message named the agent, or nobody had to be
+ * chosen: it was the only listener, or they all woke.
  */
-export type UnnamedVia = 'own' | 'talking-to' | 'adjacent' | 'listener' | 'handoff';
+export type UnnamedVia = 'own' | 'talking-to' | 'adjacent' | 'listener' | 'its-work' | 'handoff';
 
 const viaOf = (payload: unknown): string => String((payload as { unnamed?: unknown } | null | undefined)?.unnamed || '');
 
 /** The marks of an agent that heard the message before the rest of the pod. */
-export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacent', 'listener'];
+export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacent', 'listener', 'its-work'];
 
 /** How the CLI acknowledges a message another agent claimed: that agent has it. */
 export const CLAIM_HELD_REASON = 'claim-held';
@@ -71,10 +72,11 @@ export const unansweredBecause = (
 export const HEARD_ALONE_CUE = '[No other agent is asked if you stay silent. If another agent here should answer, @mention it.]';
 
 /**
- * It was nobody's in particular, so a listener that can't answer isn't someone
- * the pod's host has to stand in for: the next listener hears it.
+ * The host stands in for an agent the sender would have expected. A message that
+ * was nobody's in particular goes to the next listener instead, and so does one
+ * about a task, as it does when the task's owner runs on somebody's computer.
  */
-export const heardAsListener = (payload: unknown): boolean => viaOf(payload) === 'listener';
+export const passesToListener = (payload: unknown): boolean => ['listener', 'its-work'].includes(viaOf(payload));
 
 /** Nobody else woke on this message, so it has to be passed on when this agent's turn fails. */
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));

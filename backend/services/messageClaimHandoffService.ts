@@ -16,8 +16,9 @@
  * it as a digest. When that agent doesn't take it or its turn fails, the pod's
  * host is asked first, then the same chain of listeners as before. A message that
  * was nobody's in particular went to one listener, so it skips the host and goes
- * to the next. The next listener is watched like the first one, and its event
- * carries who was asked already, because an agent needn't claim a message.
+ * to the next, and so does one about a hosted agent's own task or PR. The next
+ * listener is watched like the first one, and its event carries who was asked
+ * already, because an agent needn't claim a message.
  *
  * An agent that ran and chose to say nothing ends it there: in the channel its
  * silence is the answer, or "ok, thanks" would start every agent in the pod one
@@ -28,7 +29,7 @@ import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
 import {
-  CANT_RUN_REASONS, EMPTY_TURN_REASON, HEARD_FIRST, heardAsListener, heardItFirst, unansweredBecause, type UnnamedVia,
+  CANT_RUN_REASONS, EMPTY_TURN_REASON, HEARD_FIRST, heardItFirst, passesToListener, unansweredBecause, type UnnamedVia,
 } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
@@ -235,6 +236,7 @@ const passRowOn = async (
   const next = {
     messageId: String(payload.messageId), podId, from, declinedBy: [...new Set([...askedBefore, ...declinedBy, from])],
   };
+  let hostFailed = false;
   try {
     /* eslint-disable global-require, @typescript-eslint/no-require-imports */
     const { handOffToHost, HOST_AGENT_NAME } = require('./askFallbackService') as typeof import('./askFallbackService');
@@ -252,7 +254,7 @@ const passRowOn = async (
       ],
     })) return { queued: true, agentName: HOST_AGENT_NAME };
     // Nor is a message this agent was named in, or that everybody heard, the host's.
-    if (heardAsListener(payload) || !heardItFirst(payload)) return await enqueueNextDeclineHandoff(next);
+    if (passesToListener(payload) || !heardItFirst(payload)) return await enqueueNextDeclineHandoff(next);
     const [sender, pod, agent] = await Promise.all([
       User.findById(payload.userId).select('isBot botMetadata').lean() as Promise<{ isBot?: boolean; botMetadata?: unknown } | null>,
       Pod.findById(podId).select('members').lean() as Promise<{ members?: unknown[] } | null>,
@@ -276,9 +278,12 @@ const passRowOn = async (
       return { queued: true, agentName: host, instanceId: hostInstance };
     }
   } catch (err) {
+    hostFailed = true;
     console.warn('[unnamed-message] host not asked, trying the other listeners:', (err as Error).message);
   }
-  return enqueueNextDeclineHandoff(next);
+  const result = await enqueueNextDeclineHandoff(next);
+  // Nobody was asked, but somebody could be: not the same as nobody being left.
+  return hostFailed && !result.queued ? { queued: false, reason: 'enqueue_failed' } : result;
 };
 
 /** In a thread every listener that follows it woke on the message. */
@@ -370,7 +375,8 @@ const recordTurnEnded = async (row: UnnamedRow, messageId: string): Promise<stri
  * agent let the claim go, itself included, when it can't run at all, or when its
  * turn ran and printed nothing. Then nobody is asked while another agent has the
  * message, or after one answered or chose to say nothing. True when somebody else
- * has it now.
+ * has it now. Throws when somebody could be asked but the event couldn't be saved,
+ * so that false always means nobody else is to be asked.
  */
 async function passFailedOn(
   row: UnnamedRow, reason: 'failed' | 'not-picked-up', delivery: UnnamedRow['delivery'] = row.delivery,
@@ -398,7 +404,9 @@ async function passFailedOn(
   // its turn.
   const hadIt = letGo ? letGoBy : [...letGoBy, ...await recordTurnEnded(row, messageId)];
   if (heardWithOthers && await withAnotherAgent(row, messageId)) return false;
-  return (await passRowOn(row, reason, hadIt)).queued;
+  const result = await passRowOn(row, reason, hadIt);
+  if (result.reason === 'enqueue_failed') throw new Error('the next agent could not be asked');
+  return result.queued;
 }
 
 /** An agent on someone's computer that is checking in takes a wake within seconds. */
@@ -463,7 +471,10 @@ const passWaitingOn = async (now: Date): Promise<{ due: number; passedOn: number
 /**
  * A wake whose agent said it couldn't answer is passed on when it says so
  * (agentEventService). This judges it once more, in case the server stopped in
- * between, or somebody still held the message then.
+ * between, or somebody still held the message then. When the judging itself fails,
+ * or the next agent couldn't be asked, the next run tries again, for as long as the
+ * message is in the window. That can't ask anybody twice: passRowOn looks for the
+ * event of an earlier hand-over first.
  */
 const passEndedOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
   const unchecked = { 'payload.endingChecked': { $ne: true } };
@@ -482,17 +493,24 @@ const passEndedOn = async (now: Date): Promise<{ due: number; passedOn: number }
   }).sort({ createdAt: 1 }).limit(100).lean() as UnnamedRow[];
   let passedOn = 0;
   for (const row of rows) {
+    // Marked by this run, so only this one may take the mark off again.
+    let marked = false;
+    /* eslint-disable no-await-in-loop -- one hand-off at a time; this is rare */
     try {
-      /* eslint-disable no-await-in-loop -- one hand-off at a time; this is rare */
       // A turn that is still working on it renews its claim.
       if ((await MessageClaimService.holder(String(row.payload?.messageId)))?.claimed) continue;
       const taken = await AgentEvent.updateOne({ _id: row._id, ...unchecked }, { $set: { 'payload.endingChecked': true } });
+      marked = Boolean(taken?.modifiedCount);
       const because = unansweredBecause(row.delivery);
-      if (taken?.modifiedCount && because && await passFailedOn(row, because)) passedOn += 1;
-      /* eslint-enable no-await-in-loop */
+      if (marked && because && await passFailedOn(row, because)) passedOn += 1;
     } catch (err) {
       console.warn('[unnamed-message] failed wake not passed on:', (err as Error).message);
+      if (marked) {
+        await AgentEvent.updateOne({ _id: row._id }, { $unset: { 'payload.endingChecked': 1 } })
+          .catch((unmarkErr: Error) => console.warn('[unnamed-message] failed wake won\'t be tried again:', unmarkErr.message));
+      }
     }
+    /* eslint-enable no-await-in-loop */
   }
   return { due: rows.length, passedOn };
 };

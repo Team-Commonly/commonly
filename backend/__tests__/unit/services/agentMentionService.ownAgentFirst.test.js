@@ -288,6 +288,13 @@ describe('a conversation comes before the sender\'s own agent (F842)', () => {
     expect(heard()).toEqual(['scout']);
   });
 
+  it('two of an agent\'s names in one message are still one agent', async () => {
+    earlier(['maya', '@scout, or @scout-default, how do I invite someone?']);
+    await say('by email, I mean');
+    expect(heard()).toEqual(['scout']);
+    expect(to('scout')[0].payload.unnamed).toBe('talking-to');
+  });
+
   it('follows an agent that named them', async () => {
     earlier(['omar', 'morning'], ['bot-scout', '@maya your export is ready.']);
     await say('great, send it over');
@@ -493,6 +500,12 @@ describe('in a pod with three agents and two people (F842)', () => {
     },
   );
 
+  // A username may end in a hyphen, so `@ben-` isn't Ben.
+  it('a hyphen at the end is part of the name', async () => {
+    expect((await say('@ben- can you look at this?')).forPeople).toBeUndefined();
+    expect(heard()).toHaveLength(1);
+  });
+
   it('one starts when the pod\'s people can\'t be read', async () => {
     const find = User.find.getMockImplementation();
     User.find.mockImplementation((q) => { if (q?.isBot === false && q.$or) throw new Error('db down'); return find(q); });
@@ -525,6 +538,21 @@ describe('in a pod with three agents and two people (F842)', () => {
     try {
       await say('@ben how is TASK-12 going?');
       expect(heard()).toEqual(['rex']);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('so does an owner that is hosted, as the only agent that has the message', async () => {
+    const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['fig:default']));
+    try {
+      const fig = hosted('fig', 'omar');
+      room([fig, onComputer('rex', 'omar')], { people: [maya, { _id: 'ben', username: 'ben', isBot: false }] });
+      await say('@ben how is TASK-12 going?');
+      expect(heard()).toEqual(['fig']);
+      expect(to('fig')[0]).toMatchObject({ type: 'chat.mention', payload: { unnamed: 'its-work' } });
+      // It answers in the channel, as it does for any message that didn't name it.
+      expect(to('fig')[0].payload.content).not.toContain('Answer it in its thread');
     } finally {
       lookup.mockRestore();
     }
@@ -599,6 +627,66 @@ describe('a message that is already with an agent starts no listener too (F842)'
     } finally {
       lookup.mockRestore();
     }
+  });
+
+  // A hosted agent has no turn on an ambient wake, so it gets a mention.
+  describe('a task or PR a hosted agent owns', () => {
+    const fig = hosted('fig', 'omar');
+    let lookup;
+    const owners = (...names) => lookup.mockResolvedValue(new Set(names.map((name) => `${name}:default`)));
+    beforeEach(() => {
+      lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets');
+      owners('fig');
+    });
+    afterEach(() => { lookup.mockRestore(); });
+
+    it('starts that agent, and nobody else', async () => {
+      room(crew, { people: [maya, omar] });
+      await say('how is TASK-12 going?');
+      expect(heard()).toEqual(['fig']);
+      expect(to('fig')).toHaveLength(1);
+      expect(to('fig')[0]).toMatchObject({ type: 'chat.mention', payload: { unnamed: 'its-work', addressed: true } });
+      const { content } = to('fig')[0].payload;
+      expect(content).toContain('This message names a task or PR you own');
+      expect(content).toContain('No other agent is asked if you stay silent.');
+      expect(content).not.toContain('[Wake-on-message:');
+    });
+
+    it('that is stopped: one listener hears the message', async () => {
+      const stopped = hosted('fig', 'omar', { provisionedAt: null, deprovisionedAt: new Date() });
+      room([scoutInstall, ada, rex, stopped], { people: [maya, omar], reach: { fig: 'stopped' } });
+      await say('how is TASK-12 going?');
+      expect(heard()).toEqual(['fig', 'scout']);
+      expect(to('fig')[0]).toMatchObject({ type: 'message.posted' });
+      expect(to('fig')[0].payload.unnamed).toBeUndefined();
+    });
+
+    it('beside another owner: both start, and each answers for itself', async () => {
+      owners('rex', 'fig');
+      room(crew, { people: [maya, omar] });
+      await say('how are TASK-12 and TASK-13 going?');
+      expect(heard()).toEqual(['fig', 'rex']);
+      expect(to('fig')[0].type).toBe('chat.mention');
+      expect(to('fig')[0].payload.unnamed).toBeUndefined();
+    });
+
+    it('its wake couldn\'t be saved: the listeners hear the message', async () => {
+      room([scoutInstall, ada, fig], { people: [maya, omar] });
+      AgentEventService.enqueue.mockImplementation(async (event) => {
+        if (event.agentName === 'fig') throw new Error('db down');
+        return {};
+      });
+      await say('how is TASK-12 going?');
+      expect(heard()).toEqual(['ada', 'fig', 'scout']);
+    });
+
+    it('with the switch off it is heard as before', async () => {
+      process.env.UNNAMED_OWN_AGENT_FIRST = '0';
+      room(crew, { people: [maya, omar] });
+      await say('how is TASK-12 going?');
+      expect(to('fig')[0].type).toBe('message.posted');
+      expect(heard()).toEqual(['ada', 'fig', 'rex', 'scout']);
+    });
   });
 
   it('an answer to one agent that names another\'s task starts no listener while either can run', async () => {

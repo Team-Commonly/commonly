@@ -4462,43 +4462,44 @@ export async function runAgent(
   // failures keep the fixed line. A turn that declined (NO_REPLY, a silent
   // group-pod turn) ended succeeded and never reaches this. The per-user spend ceiling still counts the run.
   const failedUnanswered = run.status === 'failed' && !postedViaTool && !finalMessage && run.errorKind !== 'spend_cap';
+  // F842: one line per pod in ten minutes. This agent hears every message, and
+  // people may be talking to each other.
+  const sayNobodyAnswered = async (): Promise<void> => {
+    const saidKey = [agentName, instanceId, podId, 'ambient-failed'].join(':');
+    if (stopLineAlreadySaid(saidKey)) return;
+    const line = kernelLine(NATIVE_RUN_FAILED_LINE);
+    try {
+      const AgentMessageService = require('./agentMessageService');
+      await AgentMessageService.postMessage({
+        agentName,
+        instanceId,
+        podId,
+        content: line.content,
+        ...(line.payload ? { payload: line.payload } : {}),
+        messageType: 'text',
+        displayName,
+        installationConfig: cfg,
+        metadata: { source: 'native-runtime', runFailed: true },
+        authorKind: 'kernel',
+        failureNotice: true,
+        personWaiting: true,
+        kind: 'error',
+        noOutboundRelay: Boolean(dispatchCtx.webTainted || dispatchCtx.brokerCallSeen),
+        threadRootId: dispatchCtx.answeringThreadRootId ?? null,
+        runId,
+        runPodId: String(podId),
+      });
+    } catch (postErr) {
+      stopLinesSaid.delete(saidKey);
+      console.warn('[native-runtime] failed-run line not posted:', (postErr as Error).message);
+    }
+  };
   // F842: a person wrote to the pod and this agent took the message, so the ones
-  // that stood down on its claim won't answer it. One line per pod in ten
-  // minutes: this agent hears every message, and people may be talking to each other.
+  // that stood down on its claim won't answer it.
   const heardAPerson = !personAsked && claimHeld && trigger.type === 'message.posted'
     && (trigger.payload as { senderIsHuman?: unknown } | null)?.senderIsHuman === true;
   const passedOn = failedUnanswered && await passOn('failed');
-  if (failedUnanswered && heardAPerson && !passedOn) {
-    const saidKey = [agentName, instanceId, podId, 'ambient-failed'].join(':');
-    if (!stopLineAlreadySaid(saidKey)) {
-      const line = kernelLine(NATIVE_RUN_FAILED_LINE);
-      try {
-        const AgentMessageService = require('./agentMessageService');
-        await AgentMessageService.postMessage({
-          agentName,
-          instanceId,
-          podId,
-          content: line.content,
-          ...(line.payload ? { payload: line.payload } : {}),
-          messageType: 'text',
-          displayName,
-          installationConfig: cfg,
-          metadata: { source: 'native-runtime', runFailed: true },
-          authorKind: 'kernel',
-          failureNotice: true,
-          personWaiting: true,
-          kind: 'error',
-          noOutboundRelay: Boolean(dispatchCtx.webTainted || dispatchCtx.brokerCallSeen),
-          threadRootId: dispatchCtx.answeringThreadRootId ?? null,
-          runId,
-          runPodId: String(podId),
-        });
-      } catch (postErr) {
-        stopLinesSaid.delete(saidKey);
-        console.warn('[native-runtime] failed-run line not posted:', (postErr as Error).message);
-      }
-    }
-  }
+  if (failedUnanswered && heardAPerson && !passedOn) await sayNobodyAnswered();
   if ((hostedNative || modelFailureReason || personAsked) && failedUnanswered) {
     if (hostedNative) run.metered = false;
     // A native agent's model-failure line carries the provider's reason, so a
@@ -4621,7 +4622,9 @@ export async function runAgent(
   // saved as finished: a finished run is never run again, so a server that stopped
   // in between would leave the message with nobody.
   const leftUnanswered = completedSilently && Boolean(dispatchCtx.floorHeld || run.emptyCompletion);
-  if (leftUnanswered) await passOn('failed');
+  // Nobody took it, or the next agent couldn't be asked: the person is told. Not
+  // when every listener woke, because the claim it lets go asks the next one.
+  if (leftUnanswered && !await passOn('failed') && singleAnswerWake(trigger.payload)) await sayNobodyAnswered();
 
   run.completedAt = new Date();
   try {

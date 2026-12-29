@@ -176,7 +176,7 @@ describe('the hosted agent that heard it first', () => {
     expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(mockEvent.findOne).toHaveBeenCalledWith(expect.objectContaining({
-      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
+      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener', 'its-work'] },
     }));
   });
 
@@ -340,6 +340,17 @@ describe('no Scout to ask', () => {
   test('with nobody left it says so, so the agent\'s own line stands', async () => {
     expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+// The same as when the task's owner runs on somebody's computer.
+test('a hosted agent whose task the message names fails: the next listener is asked, not Scout in its place', async () => {
+  mockEvent.findOne.mockReturnValue(lean(row('nova', { unnamed: 'its-work', addressed: true })));
+  mockEvent.find.mockReturnValue(lean([digest('seat-b'), digest('seat-c')]));
+  expect(await passUnnamedOn({ ...nova, reason: 'failed', claimHeld: true })).toBe(true);
+  expect(asked()).toHaveLength(1);
+  expect(asked()[0]).toMatchObject({
+    agentName: 'seat-b', type: 'message.posted', payload: { unnamed: 'listener', claimHandoff: { from: 'nova:default' } },
   });
 });
 
@@ -563,7 +574,7 @@ describe('an agent on a computer that took the message and didn\'t answer', () =
       createdAt: { $gte: new Date('2026-12-28T11:30:00Z') },
       deliveredAt: { $lte: new Date('2026-12-28T11:59:00Z') },
       'delivery.outcome': { $in: ['no_action', 'skipped', 'error'] },
-      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
+      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener', 'its-work'] },
     });
     // Looked at once, by one replica.
     expect(mockEvent.updateOne).toHaveBeenCalledWith(
@@ -596,6 +607,45 @@ describe('an agent on a computer that took the message and didn\'t answer', () =
     expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
     expect(mockEvent.updateOne).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  describe('and the next agent couldn\'t be asked', () => {
+    const unmark = [{ _id: 'event-nova' }, { $unset: { 'payload.endingChecked': 1 } }];
+    const unmarked = () => mockEvent.updateOne.mock.calls.filter(([, update]) => update.$unset);
+
+    test('its event wasn\'t saved: the next run asks Scout', async () => {
+      enqueue.mockRejectedValueOnce(new Error('db down'));
+      sweep([], [acked()]);
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
+      expect(mockEvent.updateOne).toHaveBeenLastCalledWith(...unmark);
+
+      sweep([], [acked()]);
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+      expect(asked().map((event) => event.agentName)).toEqual(['scout', 'scout']);
+      expect(unmarked()).toHaveLength(1);
+    });
+
+    test('no listener could be asked either: the next run tries again', async () => {
+      enqueue.mockRejectedValue(new Error('db down'));
+      mockEvent.find.mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([acked()])).mockReturnValue(lean([digest('seat-b')]));
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
+      expect(asked().map((event) => event.agentName)).toEqual(['scout', 'seat-b']);
+      expect(mockEvent.updateOne).toHaveBeenLastCalledWith(...unmark);
+    });
+
+    test('a listener took it when Scout couldn\'t be asked: that ends it', async () => {
+      enqueue.mockRejectedValueOnce(new Error('db down'));
+      mockEvent.find.mockReturnValueOnce(lean([])).mockReturnValueOnce(lean([acked()])).mockReturnValue(lean([digest('seat-b')]));
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+      expect(unmarked()).toEqual([]);
+    });
+
+    test('nobody is left to ask: it isn\'t looked at again', async () => {
+      scoutInPod = false;
+      sweep([], [acked()]);
+      expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 0 });
+      expect(unmarked()).toEqual([]);
+    });
   });
 
   test('another replica has it: nobody is asked twice', async () => {

@@ -251,7 +251,7 @@ describe('the agent that heard it first', () => {
     expect(MessageClaimService.release).not.toHaveBeenCalled();
   });
 
-  test.each(['own', 'talking-to', 'adjacent', 'handoff'])('stands down when somebody else holds the message (%s)', async (via) => {
+  test.each(['own', 'talking-to', 'adjacent', 'its-work', 'handoff'])('stands down when somebody else holds the message (%s)', async (via) => {
     MessageClaimService.claim.mockResolvedValue({ claimed: false, claimedBy: 'seat-b' });
     await runAgent(hosted(), heard(via));
     expect(AgentRun.create).not.toHaveBeenCalled();
@@ -315,6 +315,35 @@ describe('the guide, the only one that heard the message', () => {
     await runAgent(scout, ambient());
     expect(passUnnamedOn).not.toHaveBeenCalled();
     expect(MessageClaimHandoffService.release).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'refused' }));
+    // The next listener is asked through that claim.
+    expect(posted()).toEqual([]);
+  });
+
+  describe('its model returns nothing, and nobody else takes the message', () => {
+    beforeEach(() => { says(''); });
+
+    test.each([
+      ['nobody is left', 'talking-to', () => passUnnamedOn.mockResolvedValue(false)],
+      ['nobody is left', 'listener', () => passUnnamedOn.mockResolvedValue(false)],
+      ['the next agent couldn\'t be asked', 'talking-to', () => passUnnamedOn.mockRejectedValue(new Error('db down'))],
+    ])('%s (%s): the person is told once', async (_why, unnamed, arrange) => {
+      arrange();
+      await turn({ unnamed });
+      expect(posted()).toHaveLength(1);
+      expect(posted()[0]).toMatchObject({ content: NATIVE_RUN_FAILED_LINE, authorKind: 'kernel', failureNotice: true });
+    });
+
+    test('it was asked after another agent\'s turn failed: the person is told', async () => {
+      await runAgent(scout, heard('handoff'));
+      expect(passUnnamedOn).not.toHaveBeenCalled();
+      expect(posted().map((message) => message.content)).toEqual([NATIVE_RUN_FAILED_LINE]);
+    });
+
+    test('somebody took it: that agent answers, so nothing is said', async () => {
+      await turn();
+      expect(passUnnamedOn).toHaveBeenCalledTimes(1);
+      expect(posted()).toEqual([]);
+    });
   });
 });
 

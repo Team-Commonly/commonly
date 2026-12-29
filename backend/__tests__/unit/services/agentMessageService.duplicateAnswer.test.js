@@ -251,7 +251,7 @@ describe('findRecentDuplicate and a person\'s open ask', () => {
     });
 
     // F842: the message named nobody, and this agent was picked for it.
-    describe.each(['own', 'talking-to', 'adjacent', 'listener'])('a message it heard first (%s)', (unnamed) => {
+    describe.each(['own', 'talking-to', 'adjacent', 'listener', 'its-work'])('a message it heard first (%s)', (unnamed) => {
       const picked = (over, coalesced) => ({
         type: 'message.posted', payload: { messageId: coalesced ? '9' : '12', unnamed, ...(coalesced ? { coalesced } : {}) }, ...over,
       });

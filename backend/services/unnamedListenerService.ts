@@ -127,7 +127,8 @@ const talkingTo = async ({
   for (; spoken[at]?.by === userId; at += 1) {
     // eslint-disable-next-line no-await-in-loop
     const named = await namedIn(spoken[at].content);
-    if (named.length > 0) return named.length === 1 && named[0] ? { key: named[0] } : 'someone-else';
+    // Two of its names in one message are still one agent.
+    if (named.length > 0) return new Set(named).size === 1 && named[0] ? { key: named[0] } : 'someone-else';
   }
   const speaker = spoken[at]?.by;
   if (!speaker) return null;
