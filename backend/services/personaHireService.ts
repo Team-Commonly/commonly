@@ -67,7 +67,7 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
   }
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-  const { FIRST_PARTY_APPS } = require('../config/native-agents/apps');
+  const { FIRST_PARTY_APPS, isNotOpenYet } = require('../config/native-agents/apps');
   const manifest = FIRST_PARTY_APPS.find((a: { agentName: string }) => a.agentName === key);
   if (!manifest) {
     throw new HireError('persona_not_found', 404, `No persona named '${key}'`);
@@ -76,8 +76,9 @@ export const hirePersona = async ({ agentName, userId, podId }: HireArgs): Promi
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentRegistry, AgentInstallation } = require('../models/AgentRegistry');
   const row = await AgentRegistry.findOne({ agentName: key }).lean();
-  // verified = the hireable switch; perUser = signup's territory, not ours.
-  if (!row || row.verified !== true || manifest.perUser) {
+  // verified = the hireable switch; perUser = signup's territory, not ours. A
+  // manifest that isn't open yet is refused whatever its stored row says.
+  if (!row || row.verified !== true || manifest.perUser || isNotOpenYet(key)) {
     throw new HireError('persona_not_available', 403, `Persona '${key}' is not open for hire yet`);
   }
 

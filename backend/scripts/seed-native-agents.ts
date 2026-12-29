@@ -99,6 +99,7 @@ export function buildInstallationConfig(
   }
   if (typeof app.dailyRunCap === 'number') configObj.dailyRunCap = app.dailyRunCap;
   if (typeof app.recentMessages === 'number' && app.recentMessages > 0) configObj.recentMessages = app.recentMessages;
+  if (app.messagesSinceLastPost === true) configObj.messagesSinceLastPost = true;
   return configObj;
 }
 
@@ -120,7 +121,7 @@ export function buildInstallationConfig(
  */
 export const MANIFEST_CONFIG_KEYS: readonly string[] = [
   'runtime', 'systemPrompt', 'model', 'tools', 'triggers',
-  'maxTurns', 'maxTokens', 'maxWallClockMs', 'dailyRunCap', 'recentMessages',
+  'maxTurns', 'maxTokens', 'maxWallClockMs', 'dailyRunCap', 'recentMessages', 'messagesSinceLastPost',
   // Beside `heartbeat`, not inside it: it never turns a wake on, so a refresh
   // may carry it to existing installs.
   'heartbeatOnlyWhenNew',
@@ -289,7 +290,7 @@ async function seedOneApp(app: NativeAgentDefinition): Promise<void> {
           description: app.description,
           iconUrl: normalizeAvatarUrl(app.iconUrl) || '',
           registry: 'commonly-official',
-          verified: true,
+          verified: app.notOpenYet !== true,
           status: 'active',
           categories: app.categories || ['utility'],
           manifest: buildRegistryManifest(app),

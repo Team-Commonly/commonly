@@ -17,6 +17,12 @@ const PLATFORM_AGENTS = new Set(['commonly-bot']);
  */
 const PERSON_RUN_BUILT_INS = new Set(['claude-code', 'codex', 'openclaw', 'newshound', 'socialpulse']);
 
+/**
+ * Built-in agents every pod shares. They keep no memory between runs: what one
+ * pod's run saved would be read in the next pod's.
+ */
+const AGENTS_WITHOUT_MEMORY = new Set(['commonly-bot', 'pod-summarizer', 'pod-welcomer', 'task-clerk']);
+
 /** The current name for this one, lower-cased. */
 export const resolveAgentType = (name: string): string => {
   const normalized = name?.toLowerCase();
@@ -38,6 +44,9 @@ export const isPlatformAgent = (name: string): boolean => PLATFORM_AGENTS.has(re
 
 /** Whether this is a built-in name for an agent a person runs. */
 export const isPersonRunBuiltIn = (name: string): boolean => PERSON_RUN_BUILT_INS.has(resolveAgentType(name));
+
+/** Whether the server writes this agent no memory notes, whichever of its names is given. */
+export const keepsNoMemory = (name: string): boolean => AGENTS_WITHOUT_MEMORY.has(resolveAgentType(name));
 
 /** The platform's own agents by their current names, for a query that has only their accounts to go on. */
 export const platformAgentNames = (): string[] => [...PLATFORM_AGENTS];

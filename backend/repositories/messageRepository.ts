@@ -16,6 +16,8 @@
 const PGMessage = require('../models/pg/Message');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MongoMessage = require('../models/Message');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const User = require('../models/User');
 import { messageStoreUnavailable } from '../services/messageStoreError';
 
 export type PodMessageAuthor = { _id: string; username: string; profilePicture?: string; isBot?: boolean };
@@ -125,4 +127,42 @@ export async function listPodMessages(
     .limit(safeLimit)
     .lean() as Array<Record<string, unknown>>;
   return docs.slice().reverse().map(toPodMessage);
+}
+
+/**
+ * What people wrote in this pod since one user's own last post there: when that
+ * was (null if never), how many messages, and the newest `limit` of them,
+ * oldest first. A failed read throws, so "nothing new" is never a guess.
+ */
+export async function listFromPeopleSinceOwnPost(
+  podId: string,
+  ownUserId: string,
+  limit: number,
+): Promise<{ since: Date | null; total: number; messages: PodMessage[] }> {
+  const safeLimit = clampLimit(limit);
+  if (process.env.PG_HOST) {
+    try {
+      const since: Date | null = await PGMessage.lastPostAt(podId, ownUserId);
+      const found = await PGMessage.findFromPeopleSince(podId, since, safeLimit);
+      return { since, total: found.total, messages: found.messages as PodMessage[] };
+    } catch (pgError) {
+      throw messageStoreUnavailable('read', pgError);
+    }
+  }
+  const notSystem = { podId, messageType: { $ne: 'system' } };
+  const own = await MongoMessage.findOne({ ...notSystem, userId: ownUserId })
+    .sort({ createdAt: -1 }).select('createdAt').lean() as { createdAt?: Date } | null;
+  const since = own?.createdAt || null;
+  const window = { ...notSystem, content: { $ne: '' }, ...(since ? { createdAt: { $gt: since } } : {}) };
+  const authors = await MongoMessage.distinct('userId', window) as unknown[];
+  const people = await User.find({ _id: { $in: authors }, isBot: { $ne: true } }).select('_id').lean() as Array<{ _id: unknown }>;
+  const fromPeople = { ...window, userId: { $in: people.map(({ _id }) => _id) } };
+  const total: number = await MongoMessage.countDocuments(fromPeople);
+  const docs = await MongoMessage.find(fromPeople)
+    .populate('userId', 'username profilePicture isBot')
+    .sort({ createdAt: -1 })
+    .limit(safeLimit)
+    .lean() as Array<Record<string, unknown>>;
+  // A message can land between the two reads, so never fewer than are listed.
+  return { since, total: Math.max(total, docs.length), messages: docs.slice().reverse().map(toPodMessage) };
 }

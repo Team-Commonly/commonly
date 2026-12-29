@@ -27,8 +27,8 @@ export const FIRST_PARTY_APPS: NativeAgentDefinition[] = [
   taskClerkApp,
   podSummarizerApp,
   scoutApp,
-  // Phase 1 persona (roster 2026-08-21). Seeds unverified — the catalog gate
-  // keeps it unhireable until Phase 2's where-step opens hosted seats.
+  // Phase 1 persona (roster 2026-08-21). `notOpenYet`: seeds unverified, and
+  // hire, install, a new room or DM and a mention's auto-join all refuse it.
   recorderApp,
   // Planner is admitted to the roster but has NO manifest yet, on purpose:
   // its residency rides board wakes, and taskEventService.notifyPodAgents
@@ -36,6 +36,11 @@ export const FIRST_PARTY_APPS: NativeAgentDefinition[] = [
   // on every chat line in a shared pod, exactly what D6 bans. The manifest
   // lands with the wake-gate split (fleet-flagged, Sharpen 2026-08-21).
 ];
+
+/** A built-in agent that can't be hired or installed yet, by its manifest's own word. */
+export const isNotOpenYet = (agentName: string): boolean => FIRST_PARTY_APPS.some(
+  (app) => app.notOpenYet === true && app.agentName === String(agentName || '').toLowerCase(),
+);
 
 /**
  * The agents signup installs into every new workspace in the person's name

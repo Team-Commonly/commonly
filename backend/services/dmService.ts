@@ -9,7 +9,8 @@ import { AgentInstallation } from '../models/AgentRegistry';
 import {
   AGENT_ROOM_AUTO_JOIN_SOURCE, findHeldHostedInstallation, isHostedInstallation, resolveHostedOwner, resumeCapRefusal,
 } from './hostedRuntimeService';
-import { HostedRoomRefusedError } from './hostedRoomRefusal';
+import { isNotOpenYet } from '../config/native-agents/apps';
+import { AgentNotOpenYetError, HostedRoomRefusedError } from './hostedRoomRefusal';
 import { DmProvisioningIncompleteError } from './dmProvisioning';
 import { newDmStartsPaused } from './quietInstallationService';
 import { moltbotRuntimeRetired } from './retiredRuntime';
@@ -551,6 +552,9 @@ class DMService {
       return existing;
     }
 
+    // A room installs the agent in it. One that already exists stays theirs to read.
+    if (agentName && isNotOpenYet(agentName)) throw new AgentNotOpenYetError();
+
     // Resolve the agent's curated display label (botMetadata.displayName,
     // then instanceId if identity-bearing, then username). Avoids the
     // historical "openclaw (aria)" runtime-leak format which surfaces back
@@ -666,6 +670,7 @@ class DMService {
     room: { _id: unknown; name?: string }, agentName: string, instanceId: string, requestingUserId: unknown,
   ): Promise<void> {
     if (await AgentInstallation.rowInPod(agentName.toLowerCase(), room._id as Types.ObjectId, instanceId)) return;
+    if (isNotOpenYet(agentName)) return;
     try {
       const plan = await planRoomRow(agentName, instanceId, requestingUserId);
       // A refusal on create left no room; one here leaves the room without a row.
@@ -912,6 +917,10 @@ class DMService {
       if (winner) return finished(winner);
     }
 
+    // A DM installs its agents in it. One that already exists stays theirs to read.
+    if ([memberA, memberB].some((member) => member.isBot && member.agentName && isNotOpenYet(member.agentName))
+      && !await Pod.exists({ type: 'agent-dm', agentDmPairKey: pairKey })) throw new AgentNotOpenYetError();
+
     // Defense-in-depth: if a caller forgot to populate `displayName` we
     // fall through to the instanceId (identity-bearing) before agentName
     // (runtime-leaning). Avoids "openclaw ↔ openclaw" when callerMeta /
@@ -1020,7 +1029,7 @@ class DMService {
   ): Promise<void> {
     let incomplete = false;
     for (const member of members) {
-      if (!member.isBot || !member.agentName) continue;
+      if (!member.isBot || !member.agentName || isNotOpenYet(member.agentName)) continue;
       try {
         const name = member.agentName.toLowerCase();
         const instanceId = member.instanceId || 'default';

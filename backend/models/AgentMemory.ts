@@ -72,7 +72,7 @@ export interface ISystemExchangeEntry {
   surfacePodId: string;              // where the event happened
   surfaceLabel: string;              // human-readable, e.g. "agent-dm:69f7..." or "team:Backend Tasks"
   peers: string[];                   // other instanceIds involved (excluding self)
-  takeaway: string;                  // ≤ 280 chars; verbatim metadata in v1
+  takeaway: string;                  // ≤ 280 chars; what happened, never what was said
 }
 
 export interface ISystemExchangesSection {

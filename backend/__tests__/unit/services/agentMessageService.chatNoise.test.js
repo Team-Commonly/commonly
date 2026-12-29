@@ -275,11 +275,9 @@ describe('AgentMessageService.sanitizeAgentContent — strip observability', () 
   });
 
   it('stays silent without `observe` — the read-time predicate must not count', () => {
-    // `systemExchangeTriggers.findPreviousNonSilentMessage` re-sanitizes up to
-    // 20 already-stored messages to find the last substantive one. Any of them
-    // stored before the strip shipped still contains a bare sentinel, so an
-    // unconditional warn would fire on every scan and the metric would count
-    // reads of history instead of fresh edits.
+    // A caller that only checks stored text would otherwise count: a message
+    // stored before the strip shipped still contains a bare sentinel, and the
+    // metric must count fresh edits, not reads of history.
     const out = AgentMessageService.sanitizeAgentContent('A reply of NO_REPLY means silence.');
     expect(out).toBe('A reply of  means silence.');
     expect(stripWarnings()).toHaveLength(0);

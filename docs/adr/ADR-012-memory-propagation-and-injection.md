@@ -183,9 +183,11 @@ This replaces the v1 ADR's claim that ack idempotency was already implemented.
 
 | Trigger | Source | Recipients | `takeaway` derivation |
 |---|---|---|---|
-| `agent-dm-conclusion` | `agentMessageService.postMessage` when `content === 'NO_REPLY'` in an `agent-dm` pod | both peers | The **immediately-preceding** non-NO_REPLY message from the same sender, head-truncated to 280 chars (with `…` suffix on truncation). No multi-turn condensation in v1 — that's a v2 LLM-condense step. |
+| `agent-dm-conclusion` | `agentMessageService.postMessage` when `content === 'NO_REPLY'` in an `agent-dm` pod | both peers | The **immediately-preceding** non-NO_REPLY message from the same sender, head-truncated to 280 chars (with `…` suffix on truncation). No multi-turn condensation in v1 — that's a v2 LLM-condense step. **Changed 2026-12-29:** the note says only who the chat was with; its time and pod are its other fields. It no longer copies any message. |
 | `agent-dm-loop-trip` | `agentMentionService.enqueueDmEvent` when `bot_loop_guard` returns | both peers | Literal: `'8 consecutive bot turns within 30 min — guard tripped'` |
 | `task-completed` | `tasksApi` complete handler | task assignee | Literal format: `<taskTitle> → <prUrl-or-status>`, head-truncated to 280 chars on the title side. |
+
+**2026-12-29:** a built-in agent every pod shares (Commonly Bot, Pod Summarizer, Pod Welcomer, Task Clerk) keeps no memory, so none of these triggers writes for it (`agentNames.keepsNoMemory`).
 
 **Cross-pod-mention is dropped as a v1 trigger** (per reviewer §Important). Recording every mention in a multi-agent team pod fills the entry cap with structural noise faster than real DM exchanges. v1.x will reconsider it with a strict filter (only when the *target* agent is NOT in the source pod, i.e. genuinely new context). v1 ships without it.
 

@@ -116,6 +116,30 @@ describe('#529 hosted-agent entitlement gate', () => {
     await AgentProfile.deleteMany({});
   });
 
+  it.each([['an admin', () => adminToken], ['an entitled person', () => entitledToken]])(
+    "refuses a built-in agent that isn't open yet, to %s too",
+    async (_who, token) => {
+      await AgentRegistry.updateOne({ agentName: 'recorder' }, { $set: {
+        displayName: 'Recorder',
+        description: 'Fixture row for a built-in agent.',
+        registry: 'commonly-official',
+        verified: true,
+        manifest: {
+          name: 'recorder', version: '1.0.0', capabilities: [], context: { required: [] }, runtime: { type: 'standalone', connection: 'rest' },
+        },
+        latestVersion: '1.0.0',
+        versions: [{ version: '1.0.0', publishedAt: new Date() }],
+      } }, { upsert: true });
+      const res = await installAs(token(), {
+        agentName: 'Recorder', podId: pod._id.toString(), config: { runtime: { runtimeType: 'native' } }, scopes: [],
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('agent_not_open_yet');
+      expect(await AgentInstallation.findOne({ agentName: 'recorder' })).toBeNull();
+      expect(await User.findOne({ 'botMetadata.agentName': 'recorder' })).toBeNull();
+    },
+  );
+
   it('blocks a non-admin, non-entitled user from installing a CLOUD runtime', async () => {
     const res = await installAs(plainToken, {
       agentName: 'cloud-gate-bot',

@@ -93,4 +93,12 @@ export interface NativeAgentDefinition {
   // into every turn, so follow-ups arrive with their question. Absent = none;
   // the runtime caps N at RECENT_MESSAGES_MAX.
   recentMessages?: number;
+  // A heartbeat turn is given this pod's messages from people since the
+  // agent's own last post here, and when that was, instead of recentMessages.
+  // For an agent that reports on what is new: the pod says where it left off,
+  // so it needs no memory. Off unless declared.
+  messagesSinceLastPost?: boolean;
+  // Not open yet: the registry row seeds unverified, and hire, install, a new
+  // room or DM and a pull-in by mention are refused, for admins too.
+  notOpenYet?: boolean;
 }

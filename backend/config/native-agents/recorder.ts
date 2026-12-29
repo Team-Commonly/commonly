@@ -17,10 +17,15 @@ import { composePrompt } from './housePreamble';
  * - Deliverable shape: cited recall. Every claim carries where it was said.
  * - Edges: refuses decisions and sequencing, names who to ask instead.
  *
- * NOT hireable yet: the registry row seeds unverified, so the catalog gate
- * (#1072) keeps it out of the hire surface until Phase 2's where-step opens
- * hosted seats. The persona card already exists (personaCatalogData.ts,
- * availability 'soon'); flipping verified is part of the where-step ship.
+ * NOT open yet (`notOpenYet`): the registry row seeds unverified, so the
+ * catalog gate (#1072) keeps it out of the hire surface, and the hire and
+ * install routes, a new room or DM with it, and a mention's auto-join all
+ * refuse it. Only the row the seeder puts in our own pod stays. The persona
+ * card already exists (personaCatalogData.ts, availability 'soon').
+ *
+ * Before it opens, it has to save what a room decided as notes of that pod,
+ * not in its own memory. A decision belongs to the pod: everyone there can see
+ * and correct the note, and it goes when the pod goes.
  */
 export const recorderApp = {
   agentName: 'recorder',
@@ -74,4 +79,5 @@ export const recorderApp = {
   maxTurns: 6,
   maxTokens: 12000,
   dailyRunCap: 60,
+  notOpenYet: true,
 } as const satisfies NativeAgentDefinition;

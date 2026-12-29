@@ -42,6 +42,7 @@ const KERNEL_RUN_COMPUTE_KEYS: readonly string[] = [
   'systemPrompt',
   'dailyRunCap',
   'recentMessages',
+  'messagesSinceLastPost',
   'maxTurns',
   'maxTokens',
   'maxWallClockMs',

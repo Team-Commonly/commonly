@@ -915,6 +915,47 @@ class Message {
     return (result.rows as Array<{ user_id: string }>).map((r) => String(r.user_id));
   }
 
+  // When this user last posted in the pod, their system lines aside. Throws.
+  static async lastPostAt(podId: unknown, userId: unknown): Promise<Date | null> {
+    const result = await (pool as PgPool).query(
+      `SELECT MAX(created_at) AS last_at
+         FROM messages
+        WHERE pod_id = $1 AND user_id = $2 AND message_type != 'system'`,
+      [String(podId), String(userId)],
+    );
+    const at = (result.rows as Array<{ last_at?: Date | string | null }>)[0]?.last_at;
+    return at ? new Date(at) : null;
+  }
+
+  // The newest `limit` messages people wrote in the pod after `since` (every
+  // one when null), oldest first, with how many there are in all. An agent's
+  // posts, system lines and empty rows aren't counted. Throws.
+  static async findFromPeopleSince(
+    podId: unknown,
+    since: Date | null,
+    limit: number,
+  ): Promise<{ total: number; messages: FormattedMessage[] }> {
+    const from = `FROM messages m
+         JOIN users u ON m.user_id = u._id
+        WHERE m.pod_id = $1 AND m.created_at > $2 AND m.message_type != 'system'
+          AND u.is_bot IS NOT TRUE AND m.content <> ''`;
+    const params = [String(podId), since || new Date(0)];
+    const count = await (pool as PgPool).query(`SELECT COUNT(*) AS n ${from}`, params);
+    const result = await (pool as PgPool).query(
+      `SELECT m.id, m.legacy_mongo_id, m.pod_id, m.user_id, m.content, m.message_type, m.payload,
+              m.created_at, u.username, u.is_bot
+         ${from}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT $3`,
+      [...params, limit],
+    );
+    return {
+      // A message can land between the two reads, so never fewer than are listed.
+      total: Math.max(Number((count.rows as Array<{ n: string | number }>)[0]?.n || 0), result.rows.length),
+      messages: (result.rows as unknown as MessageRow[]).slice().reverse().map(formatMessage),
+    };
+  }
+
   static async findMostRecentPodActivity(
     podIds: unknown[],
     since: unknown,

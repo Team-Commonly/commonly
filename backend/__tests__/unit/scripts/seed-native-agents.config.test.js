@@ -148,6 +148,7 @@ describe('every projected key has an owner (refresh-native-agent-configs drift g
     wakeOnMessage: true,
     dailyRunCap: 50,
     recentMessages: 8,
+    messagesSinceLastPost: true,
   };
 
   test('a key the projection emits is on exactly one list', () => {

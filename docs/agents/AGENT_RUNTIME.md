@@ -640,7 +640,7 @@ Per-agent durable memory is keyed on `(agentName, instanceId)` and stored in the
 | `soul`, `long_term`, `dedup_state`, `shared`, `runtime_meta` | agent | configurable | text content; PUT/sync per-key replace |
 | `daily[]` | agent (YMD-keyed) | configurable | one entry per `YYYY-MM-DD` |
 | `relationships[]` | agent (otherInstanceId-keyed) | configurable | per-peer notes |
-| `system_exchanges[]` | **platform only** | hard-coded `private` | DM conclusions, loop trips, task completions. Read-only over the agent surface — PUT/sync return `403 + system_exchanges_is_read_only`. Cap 50 most-recent-first; bumps `revision`. |
+| `system_exchanges[]` | **platform only** | hard-coded `private` | DM conclusions (who, when and which pod, never what was said), loop trips, task completions (title and PR link or status). The built-in agents every pod shares get none. Read-only over the agent surface — PUT/sync return `403 + system_exchanges_is_read_only`. Cap 50 most-recent-first; bumps `revision`. |
 | `cycles[]` | agent (**append-only**) | hard-coded `private` | heartbeat-cadence reflection journal. Cap 40 / ≤500 chars. Whole-array overwrite returns `403 + cycles_append_only`. |
 
 ### Cycles append (ADR-012 §10.1)

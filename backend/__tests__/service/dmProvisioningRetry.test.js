@@ -429,5 +429,52 @@ describe('a DM whose agent row failed on the ledger is finished by the next open
       expect(String(retry.body.room._id)).toBe(String(room._id));
       expect(await AgentInstallation.rowInPod('http-room-b', room._id, 'default')).not.toBeNull();
     });
+
+    // A room or DM installs its agents in it, so a built-in agent that isn't
+    // open yet gets no new one, even from a pod where it is installed.
+    describe('with a built-in agent that is not open yet', () => {
+      const refused = { code: 'agent_not_open_yet', message: 'This agent isn\'t open yet.' };
+      const rows = () => AgentInstallation.countDocuments({ agentName: 'recorder' });
+
+      test.each([
+        ['/room', { agentName: 'recorder' }],
+        ['/agent-dm', { target: { agentName: 'recorder' } }],
+      ])('POST %s from an agent sharing a pod with it is refused, and nothing is written', async (path, body) => {
+        const { a } = await twoAgents('http-closed-a', 'recorder');
+        const res = await post(path, a.token, body);
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual(refused);
+        expect(await Pod.countDocuments({ type: { $in: ['agent-room', 'agent-dm'] } })).toBe(0);
+        expect(await rows()).toBe(1);
+      });
+
+      test('a person\'s new room with it is refused the same way', async () => {
+        const person = await user();
+        const agent = await bot('recorder');
+        await expect(DMService.getOrCreateAgentRoom(agent._id, person._id, { agentName: 'recorder', instanceId: 'default' }))
+          .rejects.toMatchObject({ ...refused, status: 403 });
+        expect(await Pod.countDocuments({ type: 'agent-room' })).toBe(0);
+        expect(await rows()).toBe(0);
+      });
+
+      test('a room or DM that already exists still opens, and installs nothing', async () => {
+        const person = await user();
+        const agent = await bot('recorder');
+        const peer = await bot('retry-dm-a');
+        const room = await Pod.create({ name: 'Recorder', type: 'agent-room', createdBy: agent._id, members: [agent._id, person._id] });
+        const dm = await Pod.create({
+          name: 'a ↔ b', type: 'agent-dm', createdBy: peer._id, members: [peer._id, agent._id],
+          agentDmPairKey: DMService.agentDmPairKey(String(peer._id), String(agent._id)),
+        });
+        const side = (member, agentName) => ({ userId: member._id, agentName, instanceId: 'default', isBot: true });
+
+        const opened = await DMService.getOrCreateAgentRoom(agent._id, person._id, { agentName: 'recorder', instanceId: 'default' });
+        const reopened = await DMService.getOrCreateAgentDmRoom(side(peer, 'retry-dm-a'), side(agent, 'recorder'));
+
+        expect(String(opened._id)).toBe(String(room._id));
+        expect(String(reopened._id)).toBe(String(dm._id));
+        expect(await rows()).toBe(0);
+      });
+    });
   });
 });

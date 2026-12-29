@@ -2012,6 +2012,9 @@ router.post('/agent-dm', phase4RateLimit, agentRuntimeAuth, async (req: any, res
     if (isDmProvisioningIncomplete(error)) {
       return res.status(error.status).json({ message: error.message, code: error.code });
     }
+    if (isHostedRoomRefusal(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent-dm:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent-dm' });
   }
