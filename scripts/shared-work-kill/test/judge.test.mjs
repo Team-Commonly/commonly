@@ -73,3 +73,29 @@ test('"once" is not claimed when no wake came and nothing was killed', async () 
   const twice = toldAndOnce(received(wake({ taskId: 'TASK-001' }), wake({ taskId: 'TASK-001' })), about, { killed: true });
   assert.deepEqual([twice.told.verdict, twice.once.verdict], ['kept', 'broken']);
 });
+
+test('a person\'s activity: new items that name the task, once per place', async () => {
+  const { judgeActivity } = await import('../lib/judge.mjs');
+  const item = (place, id, text) => ({ place, id, text });
+  const names = ['kill test ab12', 'TASK-1'];
+  const verdicts = (items, before = []) => { const r = judgeActivity(items, before, names); return [r.told.verdict, r.once.verdict]; };
+  assert.deepEqual(verdicts([]), ['broken', null]);
+  assert.deepEqual(verdicts([item('feed', '1', 'TASK-1 done')], ['feed/1']), ['broken', null]);
+  assert.deepEqual(verdicts([item('feed', '1', 'TASK-12 done')]), ['broken', null]);
+  assert.deepEqual(verdicts([item('feed', '1', '"TASK-1" done'), item('waiting for you', '1', 'kill test ab12')]), ['kept', 'kept']);
+  assert.deepEqual(verdicts([item('feed', '1', 'TASK-1 done'), item('feed', '2', 'TASK-1 done')]), ['kept', 'broken']);
+});
+test('a case with nothing to cut is judged by its runs without a kill', () => {
+  assert.equal(verdictOf([{ ...control, nothingToCut: true }]).verdict, 'kept');
+});
+test('parts are put together, and a failed or missing part is said', async () => {
+  const { merge, toMarkdown } = await import('../lib/report.mjs');
+  const part = (shard, faulty) => ({ mode: 'gaps', shard, faulty, rows: [{ rule: `rule ${shard}`, verdict: 'kept' }] });
+  assert.equal(merge([part('1/2', null), part('2/2', null)], 2).rows.length, 2);
+  assert.equal(merge([part('1/2', null), part('2/2', null)], 2).faulty, null);
+  const one = toMarkdown(merge([part('1/3', null), part('2/3', 'no start')], 3));
+  assert.match(one, /part 2\/3: no start/);
+  assert.match(one, /1 of 3 parts sent no report/);
+  assert.match(one, /rule 1\/3/);
+  assert.doesNotMatch(one, /rule 2\/3/);
+});

@@ -2,7 +2,7 @@
 // time; the waiting for what's owed is shared by a whole batch, with both servers up.
 import { ack, makeWorld, poll, record, settle } from './world.mjs';
 import { call, newId, sleep } from './api.mjs';
-import { gapsOf, toldAndOnce } from './judge.mjs';
+import { gapsOf, toldAndOnce, worthKilling } from './judge.mjs';
 
 const BATCH = 24;
 const TRIES = 2;
@@ -24,18 +24,29 @@ export class Runner {
 
   get up() { return this.stack.web.alive ? this.stack.web.base : this.stack.jobs.base; }
 
-  /** Brings a case to the moment before its action. */
+  /** The slow part of a case, made ahead for a whole batch: people, agents and their space. */
   async prepare(plan) {
-    const world = await makeWorld(this.up, { seasoned: plan.variant === 'agents that finished a turn' });
-    const context = await plan.action.setup(this.up, world) || {};
-    await settle(this.up, world);
-    return { ...plan, world, context };
+    return { ...plan, world: await makeWorld(this.up, { seasoned: plan.variant === 'agents that finished a turn' }) };
+  }
+
+  /**
+   * Brings a case to the moment before its action. It's done right before the
+   * action, not ahead: a batch takes minutes, and by then the server may have
+   * sent a reminder or taken a delivery back.
+   */
+  async ready(run) {
+    run.context = await run.action.setup(this.up, run.world) || {};
+    if (!run.action.keepsEvents) await settle(this.up, run.world);
   }
 
   /** The action itself, on one server, cut at plan.gap or not at all. */
   async act(run) {
     const server = run.server;
     const id = newId();
+    if (!run.action.request) {
+      Object.assign(run, { sentAt: Date.now(), answer: null, writes: [], landed: false });
+      return;
+    }
     const request = run.action.request(run.world, run.context);
     run.sentAt = Date.now();
     const answering = call(server.base, request.method, request.path, {
@@ -43,6 +54,7 @@ export class Runner {
     });
     if (run.gap) await Promise.race([server.child.exited, answering]);
     run.answer = await answering;
+    if (run.answer.ok) run.action.onAnswer?.(run.world, run.context, run.answer);
     if (run.gap) {
       // The kill may be in work that goes on after the answer.
       if (server.alive) await Promise.race([server.child.exited, server.quiet(id)]);
@@ -68,7 +80,10 @@ export class Runner {
         const page = await poll(bases[turn % 2], who);
         const events = page.json?.events || [];
         record(who, events);
-        for (const event of events) await ack(bases[turn % 2], who, event, { outcome: 'no_action', reason: 'kill test' });
+        for (const event of events) {
+          if (await run.action.onEvent?.(bases[turn % 2], who, event, run.context)) continue;
+          await ack(bases[turn % 2], who, event, { outcome: 'no_action', reason: 'kill test' });
+        }
         await sleep(2500);
       }
     })));
@@ -81,6 +96,7 @@ export class Runner {
     const add = (rule, thing, result) => found.push({
       rule, part: thing, action: run.action.name, variant: run.variant, gap: run.gap, required: run.required,
       server: run.server.name, landed: run.landed, saved: Boolean(owed), writes: run.gap ? undefined : run.writes.filter((l) => l.t === 'done').map((l) => l.key),
+      ...(run.action.request ? {} : { nothingToCut: true }),
       ...result,
     });
     if (!owed) {
@@ -102,7 +118,7 @@ export class Runner {
     const results = [];
     for (let i = 0; i < plans.length; i += BATCH) {
       const runs = await inPool(plans.slice(i, i + BATCH), 6, (plan) => this.prepare(plan));
-      for (const run of runs) await this.act(run);
+      for (const run of runs) { await this.ready(run); await this.act(run); }
       this.say(`${runs.length} runs done, ${runs.filter((r) => r.landed).length} kills landed; waiting ${this.waitMs / 1000} s`);
       const counted = runs.filter((run) => !run.gap || run.landed);
       await this.observe(counted);
@@ -129,7 +145,8 @@ export class Runner {
     cases.forEach((c, i) => {
       const [one, two] = [controls[2 * i], controls[2 * i + 1]];
       const owes = [...new Map(one.found.map((f) => [`${f.rule}/${f.part}`, [f.rule, f.part]])).values()];
-      for (const gap of gapsOf(one.writes, two.writes)) {
+      const gaps = worthKilling([...one.found, ...two.found]) ? gapsOf(one.writes, two.writes) : [];
+      for (const gap of gaps) {
         for (let n = 0; n < repeats; n += 1) plans.push({ ...c, gap: gap.at, required: gap.required, owes, server: n % 2 ? web : jobs });
       }
     });

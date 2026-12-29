@@ -44,6 +44,24 @@ export function judgeWhole(checks) {
   return wrong.length ? { verdict: 'broken', part: 'whole', missing: `saved without: ${wrong.join(', ')}` } : { verdict: 'kept' };
 }
 
+/**
+ * Did a person's activity show the change? New items that name the task count.
+ * One item each in two places (the feed, and what waits for the person) is one telling.
+ */
+export function judgeActivity(items, before, names) {
+  const known = new Set(before);
+  const fresh = items.filter((item) => !known.has(`${item.place}/${item.id}`)
+    && names.some((name) => new RegExp(`(^|[^A-Za-z0-9-])${name}($|[^A-Za-z0-9-])`).test(item.text)));
+  if (!fresh.length) {
+    return { told: { verdict: 'broken', missing: 'nothing in their activity' }, once: { verdict: null, missing: 'nothing came, so "once" was not seen' } };
+  }
+  const most = Math.max(...fresh.map((item) => fresh.filter((other) => other.place === item.place).length));
+  return { told: { verdict: 'kept' }, once: most > 1 ? { verdict: 'broken', missing: `${most} items for one change` } : { verdict: 'kept' } };
+}
+
+/** Without a kill, was anything owed seen to be kept? If not, killing says nothing more. */
+export const worthKilling = (found) => found.some((f) => f.verdict === 'kept');
+
 /** The gaps to try, from two runs without a kill. Writes seen in only one of them are optional. */
 export function gapsOf(first, second) {
   const keys = (lines) => lines.filter((l) => l.t === 'done' && l.ok).map((l) => l.key);
@@ -103,7 +121,8 @@ export function summarize(results, { repeats }) {
         missing: broken[0][1].broken[0].missing,
         brokenGaps: broken.map(([at, gap]) => `${at} (${gap.broken.length} of ${gap.landed})`),
       });
-    } else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: 'only run without a kill' });
+    } else if (gaps.size === 0 && controls.every((r) => r.nothingToCut)) rows.push({ ...row, verdict: 'kept', gaps: 'the case has no request to cut' });
+    else if (gaps.size === 0) rows.push({ ...row, verdict: 'not tested', missing: 'only run without a kill' });
     else if (short.length) rows.push({ ...row, verdict: 'not tested', missing: `kill didn't land at: ${short.join(', ')}` });
     else rows.push({ ...row, verdict: 'kept' });
   }

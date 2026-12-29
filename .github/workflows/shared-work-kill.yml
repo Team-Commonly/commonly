@@ -44,10 +44,14 @@ jobs:
       - run: node --test scripts/shared-work-kill/test/*.test.mjs
 
   kill:
-    name: kill test
+    name: kill test (${{ matrix.shard }} of 4)
     needs: unit
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -76,13 +80,30 @@ jobs:
           PG_USER: kill_test
           PG_PASSWORD: kill_test
           PG_DATABASE: kill_test
+          SHARD: ${{ matrix.shard }}/4
         run: |
-          node scripts/shared-work-kill/run.mjs --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --out "$RUNNER_TEMP/kill-test"
+          node scripts/shared-work-kill/run.mjs --shard "$SHARD" --mode "$MODE" --repeats "$REPEATS" --only "$ONLY" --out "$RUNNER_TEMP/kill-test"
       - name: Keep the report and the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kill-test
+          name: kill-test-${{ matrix.shard }}
           path: ${{ runner.temp }}/kill-test
           if-no-files-found: ignore
           retention-days: 14
+
+  report:
+    name: kill test, all results
+    needs: kill
+    if: ${{ !cancelled() && needs.kill.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/parts
+      - run: node scripts/shared-work-kill/merge.mjs "$RUNNER_TEMP/parts" 4

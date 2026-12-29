@@ -1,7 +1,9 @@
 // A small HTTP client for the backend. A request may carry a kill point.
 import { randomInt, randomUUID } from 'node:crypto';
 
-export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+// The unit tests run the same cases against a stand-in, with the waits shortened.
+export const pace = { factor: 1 };
+export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms * pace.factor); });
 // Each person and agent keeps one made-up address, so per-address limits never bind.
 export const newAddress = () => `10.${randomInt(1, 250)}.${randomInt(1, 250)}.${randomInt(1, 250)}`;
 

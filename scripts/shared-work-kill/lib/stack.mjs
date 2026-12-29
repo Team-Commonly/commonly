@@ -66,7 +66,9 @@ export class Server {
   async quiet(id, ms = 1200) {
     let count = -1;
     let since = Date.now();
-    while (Date.now() - since < ms) {
+    // A write that never ends must not hold up the whole run.
+    const limit = since + 20_000;
+    while (Date.now() - since < ms && Date.now() < limit) {
       const lines = this.linesOf(id);
       const open = lines.filter((l) => l.t === 'sent').length > lines.filter((l) => l.t === 'done').length;
       if (lines.length !== count || open) { count = lines.length; since = Date.now(); }

@@ -4,7 +4,8 @@ Two real backend processes share a real MongoDB and Postgres. The test kills one
 them in the middle of an action and checks that whatever was owed still arrives.
 
 It runs in GitHub Actions (`shared-work-kill.yml`), because it needs databases and
-kills processes. Its own unit tests run anywhere: `node --test scripts/shared-work-kill/test/*.test.mjs`.
+kills processes. Its own unit tests run anywhere, against a small
+stand-in for the backend (`test/stand-in.mjs`): `node --test scripts/shared-work-kill/test/*.test.mjs`.
 
 ## How a kill is placed
 `preload/` is loaded into the backend with `node --require`. It watches the MongoDB
@@ -14,13 +15,30 @@ with SIGKILL right after the named write is confirmed, or before the first one. 
 backend's code has no marks for this and never loads these files itself.
 
 Each action first runs twice without a kill. That shows which writes it makes, and it
-must show what is owed. Then it runs again for every gap between those writes.
+must show what is owed. Then it runs again for every gap between those writes. If nothing
+owed was seen even without a kill, the gaps are skipped.
+
+## What is checked
+| action | what is owed |
+|---|---|
+| create a task, or give it to another agent | the change is saved whole; the agent that gets it, and the one that had it, are woken |
+| finish a task | its result is saved with it; the agent whose task waited on it is woken; whoever created it is told |
+| release or block a task | the change is saved whole; the assigned agent is woken; whoever created it is told |
+| claim a task | the claim is saved whole, and its line is in the chat once |
+| a message names an agent, or a person answers one | the message is there and the agent is woken |
+| an agent asks for its events, and the answer is lost | the same event comes back |
+| an agent closes a delivery | it's closed, or it comes back; never neither |
+| an agent takes a delivery and goes silent | it comes back, and only the latest delivery can be closed |
+
+An agent is told by one wake. A person is told when their activity shows it.
+Everything is owed once. Cases marked `held` in `lib/actions.mjs` are listed as
+"not tested" and never run.
 
 ## What a result means
 - **kept**: the action ran, every gap was reached, and what was owed arrived each time.
 - **broken**: something owed never came, came as two different events, or was saved by half.
 - **broken (without a kill)**: it fails even when nothing is killed, so its gaps say nothing.
-- **not tested**: the kill didn't land where it was meant to, or nothing was seen.
+- **not tested**: the kill didn't land where it was meant to, nothing was seen, or the case is held.
 
 The same event delivered again is allowed. The server's own reminder about open work is
 counted apart: it's no duplicate, and it doesn't make up for a wake that was lost.

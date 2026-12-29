@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { startStack } from './lib/stack.mjs';
-import { actions } from './lib/actions.mjs';
+import { actions, heldActions } from './lib/actions.mjs';
 import { Runner } from './lib/runner.mjs';
 import { summarize } from './lib/judge.mjs';
 import { toMarkdown } from './lib/report.mjs';
@@ -69,6 +69,9 @@ try {
   await stack?.stop();
 }
 const rows = summarize(results, { repeats });
+if (shard === 1) {
+  for (const { name, held } of heldActions) rows.push({ rule: name, part: '', action: name, variant: '', verdict: 'not tested', missing: held, reminders: 0 });
+}
 const report = {
   mode: args.mode, shard: args.shard, repeats, faulty,
   serverStartMs: stack?.servers.flatMap((s) => s.startMs) || [], rows, results,
@@ -77,6 +80,5 @@ fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 1))
 const markdown = toMarkdown(report);
 fs.writeFileSync(path.join(out, 'report.md'), markdown);
 console.log(markdown);
-if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
 // A rule broken in the server is a result, not a failure of this test.
 process.exit(faulty ? 1 : 0);
