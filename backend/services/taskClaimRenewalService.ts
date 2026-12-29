@@ -67,18 +67,16 @@ export async function deliveriesHeldForClaim(
       instanceId: String(agent.instanceId || 'default'),
       deliveryMode: { $ne: 'digest' as const },
     };
-    const now = Date.now();
     const [held, checkpointed] = await Promise.all([
       AgentEvent.find({ ...mine, status: 'delivered', deliveryNonce: { $type: 'string' } })
         .select('podId deliveryNonce').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
-      // deliveredAt is when it was checkpointed: a running turn's own is
-      // recent. createdAt bounds what the index has to scan.
+      // A turn can outlast the cap and claim again, so when it checkpointed
+      // doesn't matter. createdAt bounds what the index has to scan.
       AgentEvent.find({
         ...mine,
         status: 'acked',
         'delivery.reason': CHECKPOINT_REASON,
-        deliveredAt: { $gt: new Date(now - TASK_CLAIM_RENEWAL_CAP_MS) },
-        createdAt: { $gt: new Date(now - CHECKPOINT_LOOKBACK_MS) },
+        createdAt: { $gt: new Date(Date.now() - CHECKPOINT_LOOKBACK_MS) },
       }).select('podId').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
     ]);
     const inPod = (event: { podId?: unknown }): boolean => String(event.podId) === podId;

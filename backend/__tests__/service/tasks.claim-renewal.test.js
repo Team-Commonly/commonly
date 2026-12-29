@@ -209,6 +209,17 @@ describe('a live turn renews the task claims made in it (F820)', () => {
       await keeps(turn);
     });
 
+    test('claiming again keeps renewing in a turn that checkpointed more than two hours ago', async () => {
+      const turn = await claimInTurn();
+      await checkpoint(turn);
+      await AgentEvent.collection.updateOne(
+        { agentName: 'holder', status: 'acked' },
+        { $set: { deliveredAt: new Date(Date.now() - CAP_MS - MINUTE) } },
+      );
+      expect((await claim('holder')).status).toBe(200);
+      await keeps(turn);
+    });
+
     test('is renewed by its own turn even while a delivery waits in another pod', async () => {
       await wake();
       const turn = await startTurn();
