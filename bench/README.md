@@ -42,6 +42,23 @@ Covered by the tests in `test/`, and not yet run in CI against real containers:
    with a stand-in for the models, and the rule for Go tests with the same name.
 7. **The counted tasks.** None has been checked yet.
 
+## Five open problems in the rule for lost runs
+
+The outside review found these in the first version. They stay open, so no run
+may be repeated or left out on that rule's word.
+
+1. A run whose machine crashed is repeated for free without proof that the
+   machine had memory and disk left. A run that used up its own machine has to
+   count.
+2. A run that hits its dollar cap and then gets a service error has to count as
+   capped: 180 minutes, and failed.
+3. An error in the runner itself after the first prompt has to be a counted
+   failure.
+4. A job that vanishes has to be matched against the list of started runs, and
+   the export has to stop when one is missing.
+5. An error that Codex reports inside a stream has to be judged by the same
+   fixed list as one from Anthropic.
+
 ## How to start again
 1. `node --test bench/test/*.test.mjs` needs Node 22 and nothing else.
 2. Push to `bench-runner`. `bench.yml` and `bench-tasks.yml` run without a model.
