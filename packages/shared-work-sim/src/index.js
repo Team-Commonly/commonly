@@ -5,6 +5,7 @@ const { createReference } = require('./reference');
 const { makeFailingPlan, runFailingPlan } = require('./failing');
 const { checkFailing, FAILING_RULES } = require('./failing-rules');
 const { createFailingReference } = require('./failing-reference');
+const { WAKING_RULES, WAKING_SCENES, playScene } = require('./waking');
 
 /** Runs one plan against a fresh server and returns what broke, if anything. */
 async function simulate(plan, createAdapter) {
@@ -23,4 +24,5 @@ async function simulateFailing(plan, createAdapter) {
 module.exports = {
   makePlan, runPlan, check, RULES, STATES, shrink, simulate, createReference,
   makeFailingPlan, runFailingPlan, checkFailing, FAILING_RULES, simulateFailing, createFailingReference,
+  WAKING_RULES, WAKING_SCENES, playScene,
 };

@@ -22,11 +22,17 @@
  *                 by the turn that gets the same event after it went back
  *   timerReads    'returns': news that it kept back and a scheduled turn read is kept back
  *                 again when that turn fails; 'never': a scheduled turn isn't given any
+ *   waits         it does all that rule 13 asks (wake-limit.js): what is over a limit waits,
+ *                 longer each time, and then goes out. A person's task wakes its agent, and
+ *                 one that is still open after half an hour gets one reminder. An object with
+ *                 stays, both and lateMs as in wake-limit.js; `rides`: what is held for an
+ *                 agent goes along with whatever wakes it next; `numbers`: other limits
  *
  * A call takes a moment to arrive and to be answered. A restart cuts off the open
  * calls of its server, each before it took effect or after.
  */
 const { createRandom } = require('./random');
+const { createWakeLimit } = require('./wake-limit');
 
 const MINUTE = 60 * 1000;
 const LIMITS = {
@@ -34,9 +40,15 @@ const LIMITS = {
   maxAnswers: 6, burst: { pair: 4, all: 12, ms: 5 * MINUTE }, handoffsKept: true, makerMayOverride: true,
 };
 
+const RULE_13 = {
+  slow: { pair: 20, all: 60 }, waitsMs: [5, 10, 20, 40, 80].map((one) => one * MINUTE), soonMs: 2 * MINUTE, maxAnswers: null,
+};
+const REMIND_MS = 30 * MINUTE;
+const isPerson = (who) => who === 'person' || who.startsWith('owner:');
+
 function createReference({
   broken = null, reminds = false, finishAgain = false, heldUnsaid = false, personClears = false, folds = false,
-  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null,
+  closesLate = false, already = false, claimOnce = false, sameCreate = false, byDelivery = false, timerReads = null, waits = null,
 } = {}) {
   let now = 0;
   let random;
@@ -64,9 +76,19 @@ function createReference({
 
   const wake = (to, {
     handoffs = [], finished = [], settled = [], tasks: named = [], newTasks = named,
-  }) => events.push({
-    id: newId('e'), to, handoffs: [...handoffs], finished, settled: [...settled], tasks: [...named], newTasks: [...newTasks], state: 'waiting', delivery: null, count: 0, at: now,
-  });
+  }) => {
+    const event = {
+      id: newId('e'), to, handoffs: [...handoffs], finished, settled: [...settled], tasks: [...named], newTasks: [...newTasks], state: 'waiting', delivery: null, count: 0, at: now,
+    };
+    events.push(event);
+    for (const news of waits?.rides ? limiters.pod.take(to) : []) {
+      for (const [key, list] of Object.entries(news)) if (list) event[key] = [...event[key], ...list];
+    }
+  };
+  /** One for the pod, and one for the private chat of the first two agents. */
+  const limiters = waits && Object.fromEntries(['pod', 'private'].map((pod) => [pod, createWakeLimit({
+    ...waits, limits: { ...LIMITS, ...RULE_13, ...waits.numbers }, clock: () => now, send: wake, gap, finished: (id) => tasks.get(id).state === 'done', broken,
+  })]));
   const keep = (to, more) => {
     const had = kept.get(to) || {
       handoffs: [], settled: [], tasks: [], newTasks: [],
@@ -74,7 +96,12 @@ function createReference({
     kept.set(to, Object.fromEntries(Object.entries(had).map(([key, list]) => [key, [...list, ...(more[key] || [])]])));
   };
   /** Wakes `to`, or keeps the news for its next turn when agents have woken each other too often. */
-  const wakeWithin = (from, to, news) => {
+  const wakeWithin = (from, to, news, { pod = 'pod', own = false } = {}) => {
+    if (limiters) {
+      if (!isPerson(from) || broken === 'personHeld') return limiters[pod].ask(from, to, news, { own });
+      wake(to, news);
+      return true;
+    }
     // An event that was handed out before may be closed by a turn that never read this.
     const waiting = (folds || (broken === 'joinsOld' && !news.tasks))
       && events.find((event) => event.to === to && event.state === 'waiting' && (broken === 'joinsOld' ? event.count : !event.count));
@@ -102,7 +129,14 @@ function createReference({
     if (broken === 'makerToldTwice') wakeWithin(who, task.by, { settled: [{ task: task.id, state }] });
     return wakeWithin(who, task.by, { settled: [{ task: task.id, state }] }) ? [] : [task.by];
   };
-  const personWrites = (who) => { if (personClears && who === 'person') woke.length = 0; };
+  const personWrites = (who, to) => {
+    if (!isPerson(who)) return;
+    if (personClears) woke.length = 0;
+    if (!limiters || broken === 'personHeld') return;
+    limiters.pod.personActs(to);
+    // In a private chat of two agents it is an owner who writes to their own, anywhere.
+    if (who === `owner:${to}` && broken !== 'privateOnlyThere') limiters.private.personActs();
+  };
   const live = (task) => task.state === 'claimed' && task.until > now;
   const mine = (who, one, fault = 'staleAck') => events.find((event) => event.id === one.event && event.to === who
     && (event.state === 'delivered' || (closesLate && event.state === 'waiting' && event.count)) && (event.delivery === one.delivery || broken === fault));
@@ -124,15 +158,22 @@ function createReference({
     createTask: (who, {
       after, to, source, title,
     }) => {
-      personWrites(who);
+      personWrites(who, to);
       const same = source && `${source} ${title}`;
       if (sameCreate && created.has(same)) return { ok: true, task: created.get(same), held: [] };
       const id = newId('t');
       if (same) created.set(same, id);
-      tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null });
-      const woken = who === 'person' || !to || to === who || wakeWithin(who, to, { tasks: [id], newTasks: [id] });
+      tasks.set(id, { id, by: who, after, to, state: 'open', holder: null, until: 0, notesBy: null, at: now });
+      const quiet = who === 'person' && !(limiters && finishedTask(after));
+      const woken = quiet || !to || to === who || wakeWithin(who, to, { tasks: [id], newTasks: [id] });
       if (broken === 'taskTwice' && to) wake(to, { tasks: [id] });
       return { ok: true, task: id, held: woken ? [] : [to] };
+    },
+    /** A person gives a task to an agent. */
+    assign: (who, { task: id, to }) => {
+      personWrites(who, to);
+      Object.assign(tasks.get(id), { to, at: now });
+      return { ok: true, held: wakeWithin(who, to, { tasks: [id], newTasks: [id] }) ? [] : [to] };
     },
     claim: async (who, { task: id, override }) => {
       const task = tasks.get(id);
@@ -190,13 +231,18 @@ function createReference({
       const may = task.by === who || raced || (live(task) && task.holder === who);
       if (!may && !['loserCompletes', 'finishTwice'].includes(broken)) return no('held', { heldBy: task.holder });
       Object.assign(task, { state: 'done', holder: null, notesBy: who, finisher: who });
+      const waiting = [];
       for (const next of tasks.values()) {
         if (next.after !== id || next.state === 'done' || !next.to || next.to === who) continue;
         if (next.state === 'claimed' && next.override) continue;
+        if (limiters) {
+          if (!wakeWithin(who, next.to, { finished: [{ task: next.id, after: id }] }, { own: next.by === 'person' })) waiting.push(next.to);
+          continue;
+        }
         if (broken !== 'noWake') wake(next.to, { finished: [{ task: next.id, after: id }] });
         if (broken === 'twoWakes') wake(next.to, { finished: [{ task: next.id, after: id }] });
       }
-      return { ok: true, held: tellMaker(who, task, 'done') };
+      return { ok: true, held: [...waiting, ...tellMaker(who, task, 'done')] };
     },
     board: () => ({ ok: true, tasks: [...tasks.values()].map((task) => ({ task: task.id, state: task.state, holder: task.holder, until: task.until, notesBy: task.notesBy })) }),
     poll: async (who) => {
@@ -250,10 +296,10 @@ function createReference({
       held.forEach(goesBack);
       return { ok: true, returned: held.map((event) => event.id) };
     },
-    post: (who, { to, replyTo }) => {
-      personWrites(who);
+    post: (who, { to, replyTo, pod }) => {
+      personWrites(who, to);
       const message = newId('m');
-      const depth = replyTo && !['endless', 'talkFlood'].includes(broken) ? messages.get(replyTo) + 1 : 0;
+      const depth = replyTo && !limiters && !['endless', 'talkFlood'].includes(broken) ? messages.get(replyTo) + 1 : 0;
       messages.set(message, depth);
       const handoff = { message, from: who };
       // Past the limit it waits for the agent's next turn instead of causing one.
@@ -263,16 +309,21 @@ function createReference({
         return { ok: true, message, reached: [], held: [to], refused: [] };
       }
       if (broken === 'lostHandoff' && !random.chance(0.9)) return { ok: true, message, reached: [to], held: [], refused: [] };
-      if (!wakeWithin(who, to, { handoffs: [handoff] })) return { ok: true, message, reached: [], held: [to], refused: [] };
+      if (!wakeWithin(who, to, { handoffs: [handoff] }, { pod })) return { ok: true, message, reached: [], held: [to], refused: [] };
       if (broken === 'handoffTwice') wake(to, { handoffs: [handoff] });
       return { ok: true, message, reached: [to], held: [], refused: [] };
     },
     schedule: (who, { to }) => {
-      if (broken === 'timerIsPerson') woke.length = 0;
+      if (broken === 'timerIsPerson') {
+        woke.length = 0;
+        limiters?.pod.personActs(to);
+      }
       wake(to, {});
       events.at(-1).timer = true;
       return { ok: true };
     },
+    /** How many lines have said in the pod that agents' wakes stay held until a person acts. */
+    lines: () => ({ ok: true, lines: limiters ? limiters.pod.lines() : 0 }),
     tick: () => {
       while (quietly.length && now - quietly[0].at >= (reminds === true ? 6 : reminds) * MINUTE) {
         const { id, to } = quietly.shift();
@@ -285,14 +336,22 @@ function createReference({
         if (event.state !== 'delivered' || now - event.at < LIMITS.redeliverMs || givenUp(event)) continue;
         if (broken !== 'noRedelivery') goesBack(event);
       }
-      return { ok: true };
+      if (!limiters) return { ok: true };
+      for (const task of tasks.values()) {
+        if (!task.to || task.to === task.by || task.state !== 'open' || task.reminded || !finishedTask(task.after) || now - task.at < REMIND_MS) continue;
+        if (broken !== 'reminderWakes' && limiters.pod.holdsTask(task.id)) continue;
+        task.reminded = true;
+        wake(task.to, { tasks: [task.id], newTasks: [] });
+      }
+      return Promise.all([limiters.pod.due(), limiters.private.due()]).then(() => ({ ok: true }));
     },
   };
 
   return {
     limits: {
-      ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}),
+      ...LIMITS, ...(broken === 'givesUp' ? { maxDeliveries: 2 } : {}), ...(waits ? { ...RULE_13, ...waits.numbers } : {}),
     },
+    ...(waits ? { offers: ['assign', 'lines', 'private'] } : {}),
     start: async ({ seed }) => {
       random = createRandom(seed);
       network = createRandom(seed + 5);
@@ -305,6 +364,7 @@ function createReference({
       if (op === 'restartServer') {
         await moment(8);
         for (const call of open) if (call.server === server) call.cut();
+        if (broken === 'heldInMemory') limiters?.pod.forget();
         return { ok: true };
       }
       const call = { server };
@@ -314,7 +374,14 @@ function createReference({
       const work = async () => {
         await moment(6);
         if (call.dead) return null;
-        const answer = await ops[op](who, args);
+        if (broken === 'countThenSave' && limiters) {
+          const seen = limiters.pod.count();
+          await gap();
+          limiters.pod.use(seen);
+        }
+        const answering = ops[op](who, args);
+        limiters?.pod.use(null);
+        const answer = await answering;
         await moment(6);
         return heldUnsaid && ['createTask', 'complete', 'release', 'block'].includes(op) ? { ...answer, held: undefined } : answer;
       };
