@@ -86,7 +86,8 @@ function makeFailingPlan({ seed, hours = 96 }) {
   // Somebody keeps writing to an agent that keeps failing. Drawn apart too.
   const keen = createRandom(seed + 15485863);
   const stuck = trouble[keen.int(trouble.length)];
-  for (let n = 0, turn = stuck.from + 8 + keen.int(12); keen.chance(0.8) && n < 6; n += 1, turn += 1 + keen.int(3)) {
+  // No agent may use the service that is down, and then nobody is stuck.
+  for (let n = 0, turn = stuck.from + 8 + keen.int(12); stuck.agents.length && keen.chance(0.8) && n < 6; n += 1, turn += 1 + keen.int(3)) {
     steps[turn]?.writes.push({ from: 'person', to: stuck.agents[0], kind: 'message' });
   }
   return { seed, agents, trouble, steps };
