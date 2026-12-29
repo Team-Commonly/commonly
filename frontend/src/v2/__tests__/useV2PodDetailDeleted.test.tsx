@@ -266,6 +266,15 @@ describe('the person deletes their own while the socket is down', () => {
     expect(shown(view)).not.toContain('words of 1');
   });
 
+  it('puts the row the server answered with in its place, under a reply this tab never loaded', async () => {
+    serve([message('1', 1), message('2', 2), message('3', 3)]);
+    const view = await open();
+    act(() => { view.result.current.dropDeletedMessage('2', placeholder('2', 2)); });
+    expect(ids(view)).toEqual(['1', '2', '3']);
+    expect(isPlaceholder(row(view, '2'))).toBe(true);
+    expect(shown(view)).not.toContain('words of 2');
+  });
+
   it('lets the server have the last word, whichever comes first', async () => {
     serve([message('1', 1), message('2', 2), message('3', 3)]);
     const view = await open();

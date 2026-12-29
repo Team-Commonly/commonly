@@ -37,8 +37,8 @@ const rows = () => [
 const Harness = ({ podId = 'p1', start = rows(), onDrop = () => {} }) => {
   const [messages, setMessages] = React.useState(start);
   const gone = React.useRef(new Set());
-  const dropDeletedMessage = React.useCallback((id) => {
-    onDrop(id);
+  const dropDeletedMessage = React.useCallback((id, left) => {
+    onDrop(id, left);
     gone.current.add(id);
     setMessages((held) => held.filter((row) => row.id !== id));
   }, [onDrop]);
@@ -148,6 +148,16 @@ describe('asking and answering', () => {
     expect(rowNode('2')).toBeNull();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await waitFor(() => expect(rowNode('3')).toHaveFocus());
+  });
+
+  test('the row the server left in its place is handed on', async () => {
+    const left = { id: '2', content: 'This message was deleted.', message_type: 'system' };
+    mockDelete = () => Promise.resolve({ msg: 'ok', message: left, files: [] });
+    const onDrop = jest.fn();
+    render(tree({ onDrop }));
+    await pick();
+    await confirm();
+    expect(onDrop).toHaveBeenCalledWith('2', left);
   });
 
   test('a failed question opens nothing and says so', async () => {

@@ -444,8 +444,8 @@ const V2Thread: React.FC<V2ThreadProps> = ({ detail, podsState, firstRunVisible 
   const messagesRef = useRef(messages);
   useLayoutEffect(() => { messagesRef.current = messages; }, [messages]);
   const { dropDeletedMessage, deletionOf } = detail;
-  const onMessageDeleted = useCallback((messageId: string) => {
-    dropDeletedMessage?.(messageId);
+  const onMessageDeleted = useCallback((messageId: string, left?: import('../hooks/useV2PodDetail').V2Message | null) => {
+    dropDeletedMessage?.(messageId, left);
   }, [dropDeletedMessage]);
   const { deleteMessage, dialog: deleteDialog } = useDeleteMessage({
     podId: pod?._id || null,

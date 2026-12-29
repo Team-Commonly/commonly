@@ -209,7 +209,7 @@ describe('DELETE /api/messages/:id — agent delete-own-message (Mongo store)', 
       const builder = await agent('builder', owner, [pod]);
       const { name, msg } = await withFile(builder);
       const res = await del(msg._id, generateTestToken(owner._id));
-      expect(res.body).toEqual({ msg: 'Message deleted', files: [] });
+      expect(res.body).toEqual({ msg: 'Message deleted', message: null, files: [] });
       expect(await stored(name)).toEqual([true, true]);
     });
   });

@@ -295,12 +295,12 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
       }
     }
 
-    const files = await deleteMessageByHand(message, String(userId));
-    if (!files) {
+    const deleted = await deleteMessageByHand(message, String(userId));
+    if (!deleted) {
       res.status(404).json({ msg: 'Message not found' });
       return;
     }
-    res.json({ msg: 'Message deleted', files });
+    res.json({ msg: 'Message deleted', ...deleted });
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in PG deleteMessage:', e.message);

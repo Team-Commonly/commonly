@@ -51,10 +51,11 @@ const removeFromStore = async (message: DeletableMessage): Promise<boolean> => {
   return true;
 };
 
-/** Tells everyone with the pod open: the message is gone, or this row is in its place. */
-const announce = async (message: DeletableMessage): Promise<void> => {
+/** Tells everyone with the pod open that the message is gone, or which row is in its place, and returns that row. */
+const announce = async (message: DeletableMessage): Promise<unknown> => {
+  // A read that fails here still tells them: the words have to go from open screens.
+  const left = message.pgId ? await PGMessage.findById(message.pgId).catch(() => null) : null;
   try {
-    const left = message.pgId ? await PGMessage.findById(message.pgId) : null;
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     require('../config/socket').getIO?.()?.to(`pod_${message.pod_id}`).emit('messageDeleted', {
       podId: String(message.pod_id), messageId: String(message.id), message: left,
@@ -62,15 +63,17 @@ const announce = async (message: DeletableMessage): Promise<void> => {
   } catch (error) {
     console.warn('[message-delete] socket emit failed:', (error as Error).message);
   }
+  return left;
 };
 
 /**
- * Null when another request deleted it first (F169). Otherwise what became of its
- * files. Throws only while the message is still there, so a retry finishes the job.
+ * Null when another request deleted it first (F169). Otherwise the row in its place,
+ * if one stays, and what became of its files. Throws only while the message is still
+ * there, so a retry finishes the job.
  */
 export const deleteMessageByHand = async (
   message: DeletableMessage, deletedBy: string,
-): Promise<Array<{ name: string; outcome: FileOutcome }> | null> => {
+): Promise<{ message: unknown; files: Array<{ name: string; outcome: FileOutcome }> } | null> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { takeBackDeletedRequests, noteDeletedRequests } = require('./approvalActionService');
   const itsRequests = { podId: message.pod_id, messageIds: [message.id, message.pgId], deletedBy };
@@ -86,8 +89,8 @@ export const deleteMessageByHand = async (
   } finally {
     await noteDeletedRequests(ended);
   }
-  await announce(message);
-  return settleFiles(files);
+  const left = await announce(message);
+  return { message: left, files: await settleFiles(files) };
 };
 
 export default { deleteMessageByHand };

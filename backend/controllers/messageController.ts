@@ -599,8 +599,8 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
     // Another request may have deleted the row since the lookup above. Only
     // the call whose own delete removed it records the delete and cleans up;
     // the other finds nothing to delete (F169).
-    const files = await deleteMessageByHand(message, callerId);
-    if (!files) {
+    const deleted = await deleteMessageByHand(message, callerId);
+    if (!deleted) {
       res.status(404).json({ msg: 'Message not found' });
       return;
     }
@@ -613,7 +613,7 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
       + `caller=${callerId} callerKind=${req.agentUser?._id ? 'agent' : 'human'}`,
     );
 
-    res.json({ msg: 'Message deleted', files });
+    res.json({ msg: 'Message deleted', ...deleted });
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in deleteMessage:', e.message);

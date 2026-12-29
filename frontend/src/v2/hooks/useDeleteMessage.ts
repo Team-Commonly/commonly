@@ -11,8 +11,8 @@ interface FileOutcome { name: string; outcome: 'deleted' | 'used' | 'unknown' | 
 
 interface UseDeleteMessageOptions {
   podId: string | null;
-  /** Takes the row out of the open pod's list. */
-  onDeleted: (messageId: string) => void;
+  /** Takes the row out of the open pod's list. `left` is the row the server put in its place. */
+  onDeleted: (messageId: string, left?: V2Message | null) => void;
   /** Shows what went wrong or turned out differently. Null clears it. */
   report: (text: string | null) => void;
 }
@@ -108,9 +108,9 @@ export const useDeleteMessage = ({ podId, onDeleted, report }: UseDeleteMessageO
 
     const heirs = focusHeirs(messageId);
     try {
-      const answer = await api.del<{ files?: FileOutcome[] }>(url);
+      const answer = await api.del<{ message?: V2Message | null; files?: FileOutcome[] }>(url);
       if (!stillHere()) return;
-      onDeleted(messageId);
+      onDeleted(messageId, answer?.message);
       const surprises = surpriseSentences(t, forecast, answer?.files || []);
       if (surprises.length) report(surprises.join('\n'));
     } catch (err) {

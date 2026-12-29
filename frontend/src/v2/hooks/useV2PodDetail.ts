@@ -275,7 +275,7 @@ export interface UseV2PodDetailResult {
     threadRootId?: string,
   ) => Promise<V2Message | null>;
   /** Takes a message the person just deleted out of the list, as `messageDeleted` does. */
-  dropDeletedMessage?: (messageId: string) => void;
+  dropDeletedMessage?: (messageId: string, left?: V2Message | null) => void;
   /** What a deletion left of a message: a placeholder row, or nothing. */
   deletionOf?: (messageId: string) => 'placeholder' | 'removed' | undefined;
 }
@@ -856,10 +856,11 @@ export const useV2PodDetail = (podId: string | null): UseV2PodDetailResult => {
     });
   }, []);
 
-  const dropDeletedMessage = useCallback((messageId: string) => {
+  const dropDeletedMessage = useCallback((messageId: string, left?: V2Message | null) => {
     // The server's event got here first, and it knows whether a row still stands.
     if (deletedRef.current.has(messageId)) return;
-    forgetMessage(messageId, standInFor(messageId, messagesRef.current));
+    // An answer that names no row leaves it to the replies held here.
+    forgetMessage(messageId, left ? normalizeMessage(left) : standInFor(messageId, messagesRef.current));
   }, [forgetMessage]);
 
   const deletionOf = useCallback((messageId: string) => {

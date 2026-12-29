@@ -136,7 +136,7 @@ d('deleting a message by hand', () => {
       const id = await say(asker);
       const res = await del(id, asker, route);
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ msg: 'Message deleted', files: [] });
+      expect(res.body).toEqual({ msg: 'Message deleted', message: null, files: [] });
       expect(await row(id)).toBeUndefined();
       expect(deletedEvents()).toEqual([[`pod_${pod._id}`, { podId: String(pod._id), messageId: id, message: null }]]);
       expect((await del(id, asker, route)).status).toBe(404);
@@ -150,7 +150,9 @@ d('deleting a message by hand', () => {
       await pool.query('UPDATE messages SET summary = $2 WHERE id = $1', [id, WORDS]);
       const before = await row(id);
 
-      expect((await del(id, asker, route)).status).toBe(200);
+      const res = await del(id, asker, route);
+      expect(res.status).toBe(200);
+      expect(res.body.message).toMatchObject({ id, content: GONE, message_type: 'system' });
 
       const left = await row(id);
       expect(JSON.stringify(left)).not.toContain('hunter2');
@@ -175,6 +177,18 @@ d('deleting a message by hand', () => {
       await PGMessage.updatePayload(id, { note: WORDS });
       expect((await del(id, owner, route)).status).toBe(404);
       expect(await row(id)).toEqual(left);
+    });
+
+    test('open screens are told even when the row in its place cannot be read back', async () => {
+      const id = await say(asker);
+      await say(owner, 'on it', { root: id });
+      const read = PGMessage.findById.bind(PGMessage);
+      jest.spyOn(PGMessage, 'findById').mockImplementationOnce(read).mockRejectedValueOnce(new Error('store down'));
+      const res = await del(id, asker, route);
+      expect(res.status).toBe(200);
+      expect(res.body.message).toBeNull();
+      expect(deletedEvents()).toEqual([[`pod_${pod._id}`, { podId: String(pod._id), messageId: id, message: null }]]);
+      expect((await row(id)).content).toBe(GONE);
     });
 
     test('the start of a thread keeps its place while the thread has messages', async () => {
