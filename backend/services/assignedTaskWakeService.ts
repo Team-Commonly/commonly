@@ -3,6 +3,7 @@ import { Types, type QueryFilter } from 'mongoose';
 import AgentEvent, { type IAgentEvent } from '../models/AgentEvent';
 import AgentRun from '../models/AgentRun';
 import Task from '../models/Task';
+import { stampTask } from './taskWriteService';
 import User from '../models/User';
 import Pod from '../models/Pod';
 import { AgentInstallation } from '../models/AgentRegistry';
@@ -172,10 +173,9 @@ async function countOutcomes(states: RowState[]): Promise<void> {
 // the note must not read as a fresh revision that offers the row again.
 async function stopRow(row: Row, state: RowState, install: Installation, principalId: string, now: Date): Promise<void> {
   if (!await stopRowWake(state._id, now)) return;
-  const writeNote = () => Task.updateOne(
+  const writeNote = () => stampTask(
     { _id: row._id },
     { $push: { updates: { text: STOPPED_NOTE, author: install.agentName, authorId: principalId, createdAt: now } } },
-    { timestamps: false },
   );
   try {
     await writeNote().catch(writeNote);
