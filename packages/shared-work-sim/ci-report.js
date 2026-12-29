@@ -52,7 +52,7 @@ function report(results) {
       problems.push(`${kind} is counted apart, yet none of ${random.length} runs shows it: what rules it out has probably come, so take it off the list`);
     }
   }
-  page.push(problems.length ? `**The test itself is at fault:** ${problems.join('; ')}.` : 'Every bug that was planted was noticed.', '');
+  const verdict = page.push('', '') - 2;
   if (absent.length) page.push(`${absent.length} not planted: the code isn't here yet (${absent.map((one) => one.name).join(', ')}). That shows nothing about them.`, '');
 
   page.push('## The code as it is', '', 'A promise that no line names was not seen broken here. That is no proof that it is kept.', '',
@@ -70,6 +70,20 @@ function report(results) {
     }
   }
 
+  const [scenes] = of('scenes');
+  const played = of('scene');
+  if (scenes && played.length < scenes.count) problems.push(`${scenes.count - played.length} of ${scenes.count} scenes have no result`);
+  if (scenes) {
+    page.push('', '## Agents that wake each other (rule 13)', '');
+    if (scenes.absent) page.push("Not tested: the code that limits it isn't here yet.");
+    else {
+      page.push(`${played.filter((one) => one.state === 'kept').length} of ${scenes.count} scenes were kept.`);
+      const others = played.filter((one) => one.state !== 'kept');
+      if (others.length) page.push('', '| Scene | Seed | Result | What happened |', '|---|---|---|---|');
+      for (const one of others) page.push(`| ${cell(one.scene)} | ${one.seed} | ${one.state}${one.rule ? `, ${one.rule}` : ''} | ${cell(one.text)} |`);
+    }
+  }
+
   page.push('', '## Planted bugs', '', '| Plant | What it does | Result | Seed | Round |', '|---|---|---|---|---|');
   for (const one of plants) {
     const result = one.type === 'standIn'
@@ -83,6 +97,7 @@ function report(results) {
     const waiting = absent.filter((one) => one.rules.includes(rule)).map((one) => `${one.name} (${cell(one.says)})`);
     page.push(`| ${rule} | ${aloneFor(rule).join(', ') || 'none: not shown that the simulation can tell'} | ${waiting.join('; ')} |`);
   }
+  page[verdict] = problems.length ? `**The test itself is at fault:** ${problems.join('; ')}.` : 'Every bug that was planted was noticed.';
   return { page: `${page.join('\n')}\n`, problems };
 }
 

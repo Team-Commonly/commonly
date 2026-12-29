@@ -70,8 +70,7 @@ function createWakeLimit({
       tasks: news.tasks?.filter(open),
       newTasks: news.newTasks?.filter(open),
       finished: news.finished?.filter((one) => open(one.task)),
-      // That a task is finished is news, and asks for no work.
-      ...(broken === 'dropsSettled' ? { settled: news.settled?.filter((one) => open(one.task)) } : {}),
+      // That a task is finished is news, and asks for no work. So `settled` stays as it is.
     };
   };
   const sendOn = (items) => {
@@ -85,6 +84,7 @@ function createWakeLimit({
   const sendHeld = (items) => {
     held = held.filter((one) => !items.includes(one));
     if (broken === 'eachAlone') items.forEach((one) => sendOn([one]));
+    else if (broken === 'dropsSettled') sendOn(items.map((one) => ({ ...one, news: { ...one.news, settled: one.news.settled?.filter(({ task }) => !finished(task)) } })));
     else sendOn(broken === 'lastOnly' ? items.slice(-1) : items);
   };
   const forEachAgent = (isReady, work) => {

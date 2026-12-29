@@ -45,6 +45,23 @@ const LIMITS = {
   // None of the things a server may ask to be forgiven (rules.js) is set here.
 };
 
+/** How often agents may wake each other and how long the rest waits, once that code is here. */
+const WAKE_LIMIT = path.join(__dirname, '../../services/agentWakeLimit.ts');
+const wakeLimitIsHere = () => fs.existsSync(WAKE_LIMIT);
+const statedLimits = () => {
+  if (!wakeLimitIsHere()) return LIMITS;
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  const stated = require(WAKE_LIMIT).wakeLimits();
+  return {
+    ...LIMITS,
+    burst: { pair: stated.perPair, all: stated.perPod, ms: stated.windowSeconds * 1000 },
+    slow: { pair: stated.perPairSincePerson, all: stated.perPodSincePerson },
+    waitsMs: Array.from({ length: stated.waits }, (_, n) => stated.firstWaitSeconds * 1000 * 2 ** n),
+    // Its pass runs every minute.
+    soonMs: 2 * MINUTE,
+  };
+};
+
 /** Task news joins only a wake that was never handed out, once this is in its code. */
 const joinsOnlyNew = /\battempts: 0\b/.test(fs.readFileSync(path.join(__dirname, '../../services/taskEventService.ts'), 'utf8'));
 
@@ -184,8 +201,11 @@ const DAY = 24 * 60 * MINUTE;
 /**
  * One factory per test file: the people and agents are made once, and every run
  * gets its own pod, board and stretch of the (faked) calendar.
+ *
+ * `lines` gives back the lines that the server has posted to say that agents wait for a
+ * person, as { podId }. A test that mocks the service that posts them can tell.
  */
-async function createCommonly() {
+async function createCommonly({ lines } = {}) {
   /* eslint-disable global-require */
   const User = require('../../models/User');
   const Pod = require('../../models/Pod');
@@ -199,7 +219,10 @@ async function createCommonly() {
   const { dispatchAssignedTaskWakes } = require('../../services/assignedTaskWakeService');
   const tasksApi = require('../../routes/tasksApi');
   const agentsRuntime = require('../../routes/agentsRuntime');
+  const database = require('../../config/db-pg');
+  const { runHeldWakePass = null } = wakeLimitIsHere() ? require('../../services/heldWakePassService') : {};
   /* eslint-enable global-require */
+  const limits = statedLimits();
 
   const person = await User.create({
     username: 'sim-person', email: 'sim-person@test.com', password: 'Password123!', verified: true,
@@ -232,6 +255,7 @@ async function createCommonly() {
     let start;
     let pod;
     let podId;
+    let privatePod; // a private chat of a0 and a1, once somebody writes there
     let installs;
     let posts = 0;
     let titles; // task id -> title
@@ -239,6 +263,30 @@ async function createCommonly() {
     const worldName = (userId) => {
       const n = bots.findIndex((bot) => String(bot._id) === String(userId));
       return n < 0 ? null : `a${n}`;
+    };
+    const accountOf = (who) => {
+      if (who === 'person') return person;
+      const [, owned] = who.split('owner:');
+      return owned ? owners[agentOf(owned)] : bots[agentOf(who)];
+    };
+    const install = (n, place) => AgentInstallation.create({
+      agentName: bots[n].username,
+      instanceId: 'default',
+      podId: place,
+      version: '1.0.0',
+      installedBy: owners[n]._id,
+      config: { runtime: { runtimeType: 'wrapper' } },
+    });
+    const privateChat = async () => {
+      if (!privatePod) {
+        const both = [0, 1];
+        const made = await Pod.create({
+          name: 'a0 and a1', type: 'agent-dm', createdBy: owners[0]._id, members: both.map((n) => bots[n]._id),
+        });
+        await Promise.all(both.map((n) => install(n, made._id)));
+        privatePod = String(made._id);
+      }
+      return privatePod;
     };
     const clock = (date) => (date ? new Date(date).getTime() - start : 0);
 
@@ -254,7 +302,7 @@ async function createCommonly() {
           agentUser: bots[agentOf(who)],
           agentInstallation: installs[agentOf(who)],
           agentInstallations: [installs[agentOf(who)]],
-          agentAuthorizedPodIds: [podId],
+          agentAuthorizedPodIds: [podId, privatePod].filter(Boolean),
           agentTokenHash: nameOf(who),
         }),
     });
@@ -272,16 +320,31 @@ async function createCommonly() {
       events: deliveries.map((one) => ({ eventId: one.event, deliveryId: one.delivery })),
     });
     const refused = (out) => refusal(out, worldName);
+    /** The agents that a change to a task didn't wake yet, as its answer says. */
+    const heldIn = ({ body }) => (body.held || []).map(({ agentName }) => `a${AGENTS.indexOf(agentName)}`);
+    // It posts a line only where there is a Postgres. This one is empty.
+    const sendOnWhatWaited = async () => {
+      const { pool } = database;
+      if (lines) database.pool = { query: async () => ({ rows: [] }) };
+      try {
+        await runHeldWakePass();
+      } finally {
+        database.pool = pool;
+      }
+    };
     const ops = {
       createTask: async (who, { after, to }) => {
         const title = `errand ${titles.size + 1} of ${who}`;
         const out = await handle(tasksApi, 'post', '/:podId', who, { podId }, {
           title, dep: after || undefined, assignee: to ? nameOf(to) : undefined,
         });
-        // Whether it kept a wake back, it doesn't say.
         if (out.status >= 400) return refused(out);
         titles.set(out.body.task.taskId, title);
-        return { ok: true, task: out.body.task.taskId, held: [] };
+        return { ok: true, task: out.body.task.taskId, held: heldIn(out) };
+      },
+      assign: async (who, { task, to }) => {
+        const out = await onTask('patch', '', who, task, { assignee: nameOf(to) });
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       claim: async (who, { task, override }) => {
         const out = await onTask('post', '/claim', who, task, { continueAnyway: true, ignoreDependency: override });
@@ -295,11 +358,11 @@ async function createCommonly() {
       // The tool text tells an agent to release a task by setting it to pending.
       release: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { status: 'pending' });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       block: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { status: 'blocked' });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       setNotes: async (who, { task }) => {
         const out = await onTask('patch', '', who, task, { notes: `by ${who}` });
@@ -307,7 +370,7 @@ async function createCommonly() {
       },
       complete: async (who, { task }) => {
         const out = await onTask('post', '/complete', who, task, { notes: `by ${who}` });
-        return out.status === 200 ? { ok: true } : refused(out);
+        return out.status === 200 ? { ok: true, held: heldIn(out) } : refused(out);
       },
       board: async (who) => {
         const out = await handle(tasksApi, 'get', '/:podId', who, { podId });
@@ -356,14 +419,15 @@ async function createCommonly() {
         return out.status === 200 ? { ok: true } : refused(out);
       },
       // What the message routes run once the message is stored, and wait for.
-      post: async (who, { to }) => {
+      post: async (who, { to, pod: place }) => {
         posts += 1;
         const id = new mongoose.Types.ObjectId();
-        const from = who === 'person' ? person : bots[agentOf(who)];
+        const from = accountOf(who);
+        const where = place === 'private' ? await privateChat() : podId;
         const message = { _id: id, content: `@${nameOf(to)} message ${posts}, over to you`, createdAt: new Date() };
         stored.set(String(id), message);
         const result = await AgentMentionService.enqueueAgentPost({
-          podId,
+          podId: where,
           message,
           userId: String(from._id),
           username: from.username,
@@ -390,23 +454,27 @@ async function createCommonly() {
         });
         return { ok: true };
       },
-      // The three jobs schedulerService runs every ten minutes or less.
+      // The jobs schedulerService runs every ten minutes or less.
       tick: async () => {
         await AgentEventService.garbageCollect();
         await KernelWorkSweepService.sweep();
         await dispatchAssignedTaskWakes();
+        if (runHeldWakePass) await sendOnWhatWaited();
         return { ok: true };
       },
+      lines: async () => ({ ok: true, lines: lines().filter((one) => String(one.podId) === podId).length }),
     };
 
     return {
-      limits: LIMITS,
+      limits,
+      offers: ['assign', 'private', ...(lines ? ['lines'] : [])],
       start: async ({ agents, seed }) => {
         runs += 1;
         start = START + runs * 60 * DAY;
         jest.setSystemTime(start);
         await queue.idle();
-        await Promise.all([Task, AgentEvent, AgentInstallation, Pod].map((model) => model.deleteMany({})));
+        await Promise.all([Task, AgentEvent, AgentInstallation, Pod, ...(runHeldWakePass ? [mongoose.model('AgentWakeLimit')] : [])]
+          .map((model) => model.deleteMany({})));
         queue.seed(seed);
         stored.clear();
         titles = new Map();
@@ -415,17 +483,11 @@ async function createCommonly() {
           name: 'Shared work', type: 'team', createdBy: person._id, members: [person._id, ...members.map((bot) => bot._id)],
         });
         podId = String(pod._id);
+        privatePod = null;
         installs = [];
-        for (const [n, bot] of members.entries()) {
+        for (const n of members.keys()) {
           // eslint-disable-next-line no-await-in-loop
-          installs.push(await AgentInstallation.create({
-            agentName: bot.username,
-            instanceId: 'default',
-            podId: pod._id,
-            version: '1.0.0',
-            installedBy: owners[n]._id,
-            config: { runtime: { runtimeType: 'wrapper' } },
-          }));
+          installs.push(await install(n, pod._id));
         }
       },
       stop: () => queue.idle(),
@@ -470,5 +532,5 @@ const hush = (keep = () => {}) => {
 };
 
 module.exports = {
-  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, boardNewsIn, newTasksIn, noteResult, shown, sortOut,
+  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, boardNewsIn, newTasksIn, noteResult, shown, sortOut, wakeLimitIsHere,
 };

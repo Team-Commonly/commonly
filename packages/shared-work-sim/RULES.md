@@ -104,6 +104,48 @@ Judged only in part:
 - **An agent's message or a task that is never tried** isn't reported here. That it
   arrives is for the main part (H1).
 
+## Agents that wake each other (rule 13)
+
+The random runs are short and full of faults, so they never see a wait of an hour. This
+part plays scenes instead, one at a time on a fresh server, in `src/waking.js`. Nothing
+gets lost in them and every agent looks at its inbox at once, so it is known when each
+wake came. `playScene(name, createAdapter)` plays one of `WAKING_SCENES` and answers
+`kept`, `broken` or `not tested`. The comment at the top of the file says what the adapter
+states and offers beyond the main part.
+
+| Id | Contract | Promise |
+|---|---|---|
+| W1 | 13 | Agents can wake each other only so often in a short time, for each pair and in the pod. Up to that nothing is held. |
+| W2 | 12, 13 | What is over a limit is held and not dropped. When its wait is over it goes out once, all that is held for one agent as one wake, also when the limit since a person acted is still full. |
+| W3 | 13 | Each wait is longer than the one before, whichever limit it is for. After the last one it stays held until a person acts, and the pod gets one line that says so. |
+| W4 | 13 | Agents can wake each other only so often since a person last acted, however slowly. |
+| W5 | 10, 13 | What a person does is never held, and it clears every count and every wait in the pod, also when the server stops right after. An agent that a person gives a task to is woken, or the answer says why not. |
+| W6 | 13 | The first wake for a person's task is held only until there is room, also while others wait. |
+| W7 | 13 | The server's own timers clear nothing, and a reminder doesn't bring back what is held. |
+| W8 | 13 | A wake that asks for work is not sent any more once that task is finished. News that it is finished, blocked or given up still is. |
+
+None of these is reported, and the reference server for this part can do each of them:
+
+- It has other numbers, as long as it states them.
+- What goes over a pair's limit and the pod's at once starts a wait for one of them or for both.
+- What it holds goes out within the time it states for a wake, not at the very moment.
+- It clears the counts at once when a person acts, or looks up what a person did when it
+  next has to decide about a wake and in its periodic work.
+- What is held for an agent goes along with whatever wakes that agent next, also the first
+  wake for a person's task or a scheduled run.
+
+Judged only in part:
+
+- **One line for the pod** is checked with one pair that has stopped. When several have, a
+  line for each is not reported.
+- **A person who acts** writes a message, or makes or gives away a task. Other changes to a
+  task, starting an agent and answering a request aren't tried.
+- **The server stops right after** a person made a task for nobody. Whether a message or a
+  wake is lost in a stop is for the test that kills a real server.
+- **What is held when its sender or its target leaves** isn't tried, and neither are private
+  questions and their one answer.
+- **A scheduled run that reads held news and then fails** is for the main part (H1).
+
 ## How we know that a promise is judged
 
 Bugs are planted in the server's code, one at a time, and the promise that each breaks

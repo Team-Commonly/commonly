@@ -76,3 +76,22 @@ test('a plant that waits for its code is a problem once its bug is no longer see
   assert.match(problems(20, 'told twice')[0], /^one is not planted, yet D3 .* under another name/);
   assert.deepEqual(problems(5, 'told twice'), []);
 });
+
+test('the scenes of rule 13 are named when they were broken or not tested, and one without a result is a problem', () => {
+  const scenes = { type: 'scenes', count: 3 };
+  const kept = { type: 'scene', scene: 'too often', seed: 1, state: 'kept' };
+  const broken = { type: 'scene', scene: 'a restart', seed: 1, state: 'broken', rule: 'W2', text: 'lost | twice' };
+  const not = { type: 'scene', scene: 'private', seed: 1, state: 'not tested', text: 'no private chat' };
+  const { page, problems } = report([plants, one, fix, runs, run, scenes, kept, broken, not]);
+  assert.deepEqual(problems, []);
+  assert.match(page, /1 of 3 scenes were kept/);
+  assert.match(page, /\| a restart \| 1 \| broken, W2 \| lost \\\| twice \|/);
+  assert.match(page, /\| private \| 1 \| not tested \| no private chat \|/);
+  assert.doesNotMatch(page, /\| too often \|/);
+  assert.deepEqual(report([plants, one, fix, runs, run, scenes, kept]).problems, ['2 of 3 scenes have no result']);
+  // Without the code that limits it, no scene is played, and none is called kept.
+  const absent = report([plants, one, fix, runs, run, { ...scenes, count: 0, absent: true }]);
+  assert.deepEqual(absent.problems, []);
+  assert.match(absent.page, /Not tested: the code that limits it isn't here yet/);
+  assert.doesNotMatch(absent.page, /scenes were kept/);
+});

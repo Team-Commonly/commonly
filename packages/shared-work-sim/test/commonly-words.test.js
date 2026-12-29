@@ -7,7 +7,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { STATES, check, createReference, makePlan, simulate } = require('../src');
-const { boardRow, refusal, settledIn } = require('../../../backend/__tests__/utils/sharedWorkWords');
+const {
+  boardNewsIn, boardRow, newTasksIn, refusal, settledIn,
+} = require('../../../backend/__tests__/utils/sharedWorkWords');
 
 const nameOf = (id) => id && `a${id}`;
 const clock = (date) => (date ? new Date(date).getTime() : 0);
@@ -54,6 +56,18 @@ test('news of a task uses the same words for its state', () => {
   // What it was before is no news of what it is now.
   assert.deepEqual(settledIn('[TASK-1 (errand 1 of a0), which you marked done, was put back to pending. Its history says: a1 updated: status → pending]', titles),
     [{ task: 'TASK-1', state: 'open' }]);
+});
+
+test('what was held for an agent comes as one text, with a line for each change', () => {
+  const moved = (task, how) => `[The board moved in this pod — ${task} was ${how}: errand 1 of a0.]`;
+  const held = (...lines) => `${lines[0]}\nYour rows:\n- TASK-9 errand 9 of a0\n${lines.slice(1).map((line) => `[On the task board] ${line}`).join('\n')}`;
+  const text = held(moved('TASK-1', 'created'), moved('TASK-2', 'updated'), moved('TASK-3', 'created'));
+  assert.deepEqual(newTasksIn(text), ['TASK-1', 'TASK-3']);
+  assert.deepEqual(boardNewsIn(text), [moved('TASK-1', 'created'), moved('TASK-2', 'updated'), moved('TASK-3', 'created')]);
+  // One that names only the last of several changes leaves open which tasks are new.
+  assert.equal(newTasksIn(held(moved('TASK-1', 'created'), '[The board moved in this pod — 3 changes since your last wake, most recent: TASK-3 created.]')), undefined);
+  assert.equal(newTasksIn('a message about TASK-1'), undefined);
+  assert.deepEqual(newTasksIn(moved('TASK-2', 'updated')), []);
 });
 
 /** The correct server, whose board says what Commonly's would. */

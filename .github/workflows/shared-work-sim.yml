@@ -13,7 +13,7 @@ on:
       - 'packages/shared-work-sim/**'
       - 'backend/__tests__/utils/sharedWork*'
       - 'backend/__tests__/planted/**'
-      - 'backend/__tests__/service/sharedWork.simulation.test.js'
+      - 'backend/__tests__/service/sharedWork.*.test.js'
       - 'backend/jest.shared-work-*.config.js'
       - '.github/workflows/shared-work-sim.yml'
       # The files that backend/__tests__/utils/sharedWorkPlants.js edits.
@@ -68,7 +68,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
             packages/shared-work-sim 'backend/__tests__/utils/sharedWork*' backend/__tests__/planted \
-            backend/__tests__/service/sharedWork.simulation.test.js 'backend/jest.shared-work-*.config.js' \
+            'backend/__tests__/service/sharedWork.*.test.js' 'backend/jest.shared-work-*.config.js' \
             .github/workflows/shared-work-sim.yml; then
             echo full=false >> "$GITHUB_OUTPUT"
           else
@@ -88,7 +88,7 @@ jobs:
       # The runners are shared with everyone's pull requests.
       max-parallel: 4
       matrix:
-        part: [seeds, plants-1, plants-2, plants-3, plants-4]
+        part: [seeds, scenes, plants-1, plants-2, plants-3, plants-4]
     env:
       PART: ${{ matrix.part }}
       SHARED_WORK_FROM: ${{ inputs.from || '1' }}
@@ -110,7 +110,9 @@ jobs:
           export SHARED_WORK_RESULTS="$RUNNER_TEMP/results/$PART.ndjson"
           if [ "$PART" = seeds ]; then
             # Seeds 11 to 20 (31 to 40, ...) also have servers that restart.
-            SHARED_WORK_RESTARTS=half SHARED_WORK_SEEDS="$SEEDS" npx jest -c jest.shared-work-sim.config.js --forceExit
+            SHARED_WORK_RESTARTS=half SHARED_WORK_SEEDS="$SEEDS" npx jest -c jest.shared-work-sim.config.js simulation --forceExit
+          elif [ "$PART" = scenes ]; then
+            npx jest -c jest.shared-work-sim.config.js waking --forceExit
           else
             # Up to twenty seeds for each, until one shows the bug alone.
             SHARED_WORK_FROM=1 SHARED_WORK_SEEDS=20 SHARED_WORK_STEPS=100 SHARED_WORK_PLANTS="$PLANTS" SHARED_WORK_SHARD="${PART#plants-}/4" \

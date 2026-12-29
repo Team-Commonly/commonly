@@ -296,6 +296,7 @@ function createStage(server, size, seed) {
     limits, offers, agents, random, wakes, unclaimed, call, need, came, look, advance, pass, send, note, prepare, comes, atOnce, isHeld, comesAfter, inOneWake,
     comesNow, between, fill, untilHeld, startsFor, needsStart, stopDuring, personActed, personWrites, linesSaid, checkCounts, finish,
     forget: (news) => { expected = expected.filter((one) => one.news !== news); },
+    missing: () => sent.filter((news) => !came(news).length),
     get time() { return time; },
   };
 }
@@ -841,10 +842,13 @@ const loop = async (stage, kind) => {
   }
   const lines = await stage.linesSaid();
   if (lines === 0) throw new Broken('W3', 'the agents came to rest with something held, and the pod was never told');
-  const before = stage.wakes.length;
+  // It may come along with what the person wrote.
+  const held = stage.missing();
+  stage.need(held.length, 'the agents came to rest with nothing held');
   await stage.personWrites('a0');
   await stage.pass(soonMs);
-  if (stage.wakes.length < before + 2) throw new Broken('W5', 'a person wrote, and what was held still woke nobody');
+  const still = held.find((news) => !stage.came(news).length);
+  if (still) throw new Broken('W5', `a person wrote, and ${still.what}, which was held, still didn't wake ${still.to}`);
 };
 
 const STATED = {

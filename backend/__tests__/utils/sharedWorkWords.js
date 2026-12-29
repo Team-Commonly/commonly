@@ -59,19 +59,21 @@ const tasksIn = (content) => [...new Set(String(content || '').match(/TASK-\d+/g
 /**
  * The tasks that a text says are new. A change to the board says what it was about.
  * The rows listed under it, the timer's reminder and a task that was only claimed or
- * changed are not new. Several changes in one text name just the last, so nothing is
- * said here. Other lines may stand above the reminder: once the agent has finished a
- * task, one about its memory does.
+ * changed are not new. Several changes in one line name just the last, so nothing is
+ * said here. What was held for an agent comes with a line for each change. Other lines
+ * may stand above the reminder: once the agent has finished a task, one about its memory does.
  */
 const newTasksIn = (content) => {
   const text = String(content || '');
   if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/m.test(text)) return [];
-  const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
-  return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
+  const changes = [...text.matchAll(/The board moved in this pod — (?:(TASK-\d+) was (\w+):)?/g)];
+  if (!changes.length || changes.some(([, task]) => !task)) return undefined;
+  return changes.filter(([, , change]) => change === 'created').map(([, task]) => task);
 };
 
-/** The line that says what moved on the board. It changes when another change joins the event. */
-const boardNewsIn = (content) => String(content || '').match(/^\[The board moved in this pod — .*\]$/m) || [];
+/** The lines that say what moved on the board. One changes when another change joins the event. */
+const boardNewsIn = (content) => [...String(content || '')
+  .matchAll(/^(?:\[On the task board\] )?(\[The board moved in this pod — .*\])$/gm)].map(([, line]) => line);
 
 module.exports = {
   boardNewsIn, boardRow, finishedIn, newTasksIn, refusal, settledIn, tasksIn,
