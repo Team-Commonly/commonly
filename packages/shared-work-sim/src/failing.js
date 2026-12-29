@@ -36,7 +36,7 @@
  * limits: failures (in a row), waitsMs (a list; the last one stays), outage ({ agents,
  * ms }: so many agents, with one cause, in this time), outageLastsMs (until the owners
  * are told of one too), retryMs (in an outage it tries the service again at least this often),
- * backMs (how long after an outage its last agent is back on its schedule), soonMs (how
+ * backMs (how long after a run or a check that works the last agent is back on its schedule), soonMs (how
  * soon it does what it owes, a notice as well as a run; within it, what it says may be out of date), skipsQuiet (whether it skips a scheduled run when nothing
  * has changed since the agent's last run that worked).
  * giveUpMs, if given, is how long after the last failure it says that it gave up; else soonMs.

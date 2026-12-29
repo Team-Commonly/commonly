@@ -11,13 +11,20 @@ const FAILING_RULES = {
 const minutes = (ms) => `${ms / 60000} minutes`;
 
 /**
- * Failures exactly as far apart as the limit are one outage or not. A server may do
- * either, but the same all the time.
+ * Two things a server may do either way, but the same all the time. Failures exactly as
+ * far apart as the limit are one outage or not (`exact`). And a check that works between
+ * failures clears those before it, as a run does, or it doesn't (`checksClear`).
  */
 function checkFailing(history, plan, limits) {
-  const one = checkAs(true, history, plan, limits);
-  const other = one.length ? checkAs(false, history, plan, limits) : one;
-  return other.length < one.length ? other : one;
+  let best = null;
+  for (const exact of [true, false]) {
+    for (const checksClear of [true, false]) {
+      const found = checkAs({ exact, checksClear }, history, plan, limits);
+      if (!best || found.length < best.length) best = found;
+      if (!best.length) return best;
+    }
+  }
+  return best;
 }
 
 /**
@@ -30,18 +37,18 @@ function checkFailing(history, plan, limits) {
  */
 const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 0 };
 
-function checkAs(exact, history, { agents }, limits) {
+function checkAs({ exact, checksClear }, history, { agents }, limits) {
   const { failures, waitsMs, outage, outageLastsMs, retryMs, backMs, soonMs, skipsQuiet, giveUpMs = soonMs } = limits;
   const broken = [];
   const fail = (rule, at, text) => broken.push({ rule, turn: at.turn, time: at.time, text });
   const state = new Map(agents.map((one) => [one.id, {
-    ...one, ...NONE, cause: null, told: false, owedSince: null, unsaid: null, lastTry: 0, scheduled: null, newsAt: 0, back: null, keepsAt: null, causeAt: 0, mended: null, inIt: false, leftOut: null, paused: 0,
+    ...one, ...NONE, cause: null, told: false, owedSince: null, unsaid: null, lastTry: 0, scheduled: null, newsAt: 0, back: null, keepsAt: null, causeAt: 0, mended: null, inIt: false, leftOut: null, paused: 0, stoppedAt: null,
   }]));
   // Several at one cause and one service: recent failures, and since when it's an outage.
   const outages = new Map();
   const outageOf = (cause, service) => {
     const key = `${cause} ${service}`;
-    if (!outages.has(key)) outages.set(key, { cause, service, recent: [], since: null, told: false, over: null, triedIn: null, eased: false, again: 0, members: new Set() });
+    if (!outages.has(key)) outages.set(key, { cause, service, recent: [], since: null, began: null, ended: null, told: false, over: null, triedIn: null, eased: false, again: 0, members: new Set() });
     return outages.get(key);
   };
   const tried = new Map(); // service -> when it was last tried, by a run or by a check
@@ -69,10 +76,12 @@ function checkAs(exact, history, { agents }, limits) {
       return times.length > 0;
     };
     const lasts = (one) => Boolean(one) && one.since !== null && now.time - one.since >= outageLastsMs;
+    // One that was over for a moment only may be the same outage still.
+    const mayLast = (one) => Boolean(one) && one.since !== null && now.time - one.began >= outageLastsMs;
     const look = () => {
       for (const one of state.values()) {
         const at = outageAt(one);
-        if (one.row && ((lasts(at) && one.owner) || (one.row >= failures && at.since === null))) may.failing.set(one.id, [now.time]);
+        if (one.row && ((mayLast(at) && one.owner) || (one.row >= failures && at.since === null))) may.failing.set(one.id, [now.time]);
       }
       for (const one of outages.values()) if (one.since !== null) may.started.set(one, [now.time]);
     };
@@ -84,6 +93,7 @@ function checkAs(exact, history, { agents }, limits) {
     const itWorks = (service, byCheck) => {
       for (const one of outages.values()) {
         if (one.service !== service) continue;
+        if (one.since === null && byCheck && !checksClear) continue;
         if (one.since !== null) {
           for (const other of state.values()) {
             const its = outageAt(other) === one;
@@ -97,6 +107,7 @@ function checkAs(exact, history, { agents }, limits) {
           }
           if (byCheck) { one.eased = true; continue; }
           works('over', one);
+          one.ended = now.time;
           if (one.told) one.over = now.time;
         }
         for (const other of state.values()) if (outageAt(other) === one) other.inIt = false;
@@ -169,6 +180,7 @@ function checkAs(exact, history, { agents }, limits) {
         if (one.since === null) agent.plain += 1;
         if (one.since === null && !result.cause.startsWith('own') && one.recent.length >= outage.agents) {
           one.since = now.time;
+          if (one.ended === null || now.time - one.ended > soonMs) one.began = now.time;
           for (const id of one.members) state.get(id).plain = 0;
           for (const { id } of one.recent) if (outageAt(state.get(id)) === one) state.get(id).inIt = true;
           // It was over for a moment only. The admins may hear both, or neither.
@@ -271,11 +283,16 @@ function checkAs(exact, history, { agents }, limits) {
       }
       // In an outage a server may stop every schedule that depends on the service.
       if (outagesOn(agent.service).some((one) => !one.eased)) agent.paused = now.time;
+      agent.stoppedAt = null;
       if (!agent.everyMs || (skipsQuiet && agent.newsAt === null)) continue;
       const slowed = agent.row >= failures ? waitsMs[Math.min(agent.further, waitsMs.length - 1)] : 0;
       const since = Math.max(agent.lastTry, skipsQuiet && !agent.row ? agent.newsAt : 0);
       // Its outage is over, so what it waited for is gone.
-      const due = Math.max(Math.min(since + slowed, agent.mended === null ? Infinity : Math.max(agent.mended, since) + backMs), agent.paused && agent.paused + backMs);
+      const own = Math.min(since + slowed, agent.mended === null ? Infinity : Math.max(agent.mended, since) + backMs);
+      // By then it should have had a run. If it hasn't, the server has stopped its schedule.
+      const latest = own + agent.everyMs + soonMs;
+      if (now.time > latest) agent.stoppedAt = latest;
+      const due = Math.max(own, agent.paused && agent.paused + backMs);
       if (now.time > due + agent.everyMs + soonMs) {
         fail('F1', now, `${agent.id} has a schedule and got no run for ${minutes(now.time - since)}, after ${agent.row} failure(s) in a row${agent.mended === null ? '' : `, although its model service works again since ${minutes(now.time - agent.mended)}`}`);
         agent.lastTry = now.time;
@@ -292,10 +309,12 @@ function checkAs(exact, history, { agents }, limits) {
         fail('F3', now, `there was an outage (${one.cause}), and the admins were never told`);
         one.told = true;
       }
-      const last = Math.max(one.since, tried.get(one.service) || 0);
-      // The contract doesn't say whether it must try when no schedule waits for the service.
-      const awaited = [...state.values()].some((agent) => agent.everyMs && outageAt(agent) === one && agent.inIt);
-      if (one.since !== null && awaited && now.time - last > retryMs + soonMs) {
+      // It needn't try when no schedule waits for the service. One waits if its agent is in
+      // the outage, or if the server has stopped it, whatever the reason.
+      const waitsSince = [...state.values()].filter((agent) => agent.everyMs && agent.service === one.service)
+        .map((agent) => (outageAt(agent) === one && agent.inIt ? one.since : agent.stoppedAt ?? Infinity));
+      const last = Math.max(one.since, tried.get(one.service) || 0, Math.min(...waitsSince));
+      if (one.since !== null && now.time - last > retryMs + soonMs) {
         fail('F3', now, `in the outage (${one.cause}) nothing tried ${one.service} again for ${minutes(now.time - last)}, so nobody would notice that it is over`);
         tried.set(one.service, now.time);
       }

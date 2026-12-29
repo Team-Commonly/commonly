@@ -82,16 +82,18 @@ running that does it:
 - A wait counts from the last scheduled run or from the last failure.
 - In an outage one agent's scheduled run tries the service for all of them, or the
   server tries it without an agent. It may stop the other schedules until then. When no
-  schedule waits for the service, it needn't try. An agent that failed for the same cause
-  only long before the outage may be left out of it, and then its schedule needn't be
-  waited for or brought back.
+  schedule waits for the service, it needn't try. One that it has stopped does wait. An
+  agent that failed for the same cause only long before the outage may be left out of it,
+  and then it may wait on after the outage as it did before.
 - Failures exactly as far apart as the stated time are an outage, or they aren't. A
-  server may do either, but the same all the time.
+  server may do either, but the same all the time. The same goes for a check that works
+  between failures: it clears those before it, as a run does, or it doesn't.
 - Failures in an outage count toward an agent's own row, or they don't. After an outage,
   or after a check that worked, its row and its waits may start over. For the notice of an
   outage that lasts, a check starts nothing over.
 - A notice goes out within the stated time, also if the state has changed by then. When an
-  outage is back within that time, the server may tell both or neither.
+  outage is back within that time, the server may tell both or neither, and count how long
+  it lasts from the first start or from the second.
 - After an outage it waits for the next failure before it tells an owner about an agent
   that had failed often enough before.
 - It skips a scheduled run when nothing has changed since the last run that worked.
@@ -105,6 +107,9 @@ Judged only in part:
 - **An owner in an outage that lasts** has to hear only of agents that failed often enough
   to count as failing. A server that stopped the schedules after one failure each may say
   nothing about them, however long it lasts.
+- **An outage in which checks work and runs fail by turns:** the time in which the admins
+  have to hear of it starts over with each failure after a check that worked. If that is
+  every few minutes, it isn't reported that they never hear.
 - **How often a message is tried again** has no limit here. A server that keeps trying for
   two days, says nothing and then succeeds isn't reported.
 - **Restarts:** this world has none, so it doesn't show that "once" holds across one.

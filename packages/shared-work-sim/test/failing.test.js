@@ -24,6 +24,7 @@ const CORRECT = [
   { slow: true }, { patient: true }, { tellsPersonEarly: true }, { pauses: true }, { late: true }, { slow: true, namesAll: true, patient: true },
   { afterwards: 'none' }, { afterwards: 'before' }, { afterwards: 'waits' }, { afterwards: 'none', checks: true, late: true }, { afterwards: 'before', pauses: true, slow: true }, { afterwards: 'waits', checks: 'often', patient: true },
   { strictly: true }, { idle: true }, { calm: true }, { namesAll: 'again' }, { idle: true, onlyIts: true, pauses: true }, { calm: true, checks: true, strictly: true }, { namesAll: 'again', late: true, onlyIts: true },
+  { checksPass: true, checks: 'often' }, { afterwards: 'none', afterCheck: true, checks: true }, { afterwards: 'before', afterCheck: true, pauses: true, patient: true }, { afterwards: 'waits', afterCheck: true, checks: 'often', late: true },
   {
     skips: true, noRetry: true, namesAll: true, fromSchedule: true, checks: true, together: true, onlyIts: true, waitsForNext: true, slow: true, patient: true, tellsPersonEarly: true,
   },
@@ -172,16 +173,83 @@ test('an agent that failed long before an outage need not go back after it, nor 
   }
 });
 
-/** What a server did, written by hand: [turn, entry]. `turns` is how long it is watched. */
+test('a schedule that the server has stopped waits for the service, also if its agent had nothing to do with the outage', async () => {
+  // Only a0 has a schedule. Messages to the others fail, and a0 is stopped before it could fail.
+  const plan = scene(4, [], { turns: 80, trouble: [{ agents: ['a0', 'a1', 'a2', 'a3'], cause: 'down', service: 'm1', from: 9, to: 50 }] });
+  for (const one of plan.agents.slice(1)) {
+    one.everyMs = 0;
+    plan.steps[9].writes.push({ from: 'person', to: one.id, kind: 'message' });
+  }
+  const options = { noRetry: true, idle: true, onlyIts: true, pauses: true };
+  const { broken, history } = await judge(plan, options);
+  assert.deepEqual(broken, []);
+  assert.ok(!history.some((one) => one.op === 'run' && one.agent === 'a0' && one.turn > 8 && one.turn < 50), 'a0 was stopped');
+  assert.ok(history.some((one) => one.op === 'check'));
+  const [first] = (await judge(plan, { ...options, broken: 'stopsAndForgets' })).broken;
+  assert.equal(first?.rule, 'F3');
+  assert.match(first.text, /nothing tried m1 again/);
+});
+
+test('an outage that is over for a moment may last from its first start or from its second', async () => {
+  // It works once, at turn 60, and a quarter of an hour later everybody fails again.
+  const all = ['a0', 'a1', 'a2'];
+  const plan = scene(3, [], { turns: 200, trouble: [{ agents: all, cause: 'down', service: 'm1', from: 2, to: 60 }, { agents: all, cause: 'down', service: 'm1', from: 61, to: 170 }] });
+  for (const [turn, to] of [[60, 'a0'], [61, 'a0'], [61, 'a1'], [61, 'a2']]) plan.steps[turn].writes.push({ from: 'person', to, kind: 'message' });
+  // A day is 96 turns.
+  for (const [options, from, to] of [[{ calm: true }, 98, 102], [{}, 157, 161]]) {
+    const { broken, history } = await judge(plan, { noRetry: true, ...options });
+    assert.deepEqual(broken, [], JSON.stringify(options));
+    const told = history.filter((one) => one.op === 'told' && one.to === 'owner' && one.says === 'failing').map((one) => one.turn);
+    assert.equal(told.length, 3);
+    assert.ok(told.every((turn) => turn >= from && turn <= to), `${JSON.stringify(options)}: ${told}`);
+  }
+});
+
+/**
+ * What a server did, written by hand: [turn, entry]. `turns` is how long it is watched.
+ * `agents` is how many there are, or a plan.
+ */
 const written = (agents, turns, entries) => checkFailing(
   [...entries, [turns, { op: 'end' }]].map(([turn, one]) => ({ ...one, turn, time: turn * TURN })),
-  scene(agents, []),
+  typeof agents === 'number' ? scene(agents, []) : agents,
   createFailingReference().limits,
 );
 const failed = (agent, cause = 'down') => ({ op: 'run', agent, scheduled: true, wrote: [], failed: [], result: { ok: false, cause } });
 const checked = (ok) => ({ op: 'check', service: 'm1', result: ok ? { ok } : { ok, cause: 'down' } });
 const inOutage = [...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, { op: 'told', to: 'admins', cause: 'down', service: 'm1', says: 'failing' }],
   ...[6, 10, 14, 18].map((turn) => [turn, checked(false)])];
+test('a check that works between three failures clears those before it, or it does not', () => {
+  const toAdmins = { op: 'told', to: 'admins', cause: 'down', service: 'm1', says: 'failing' };
+  const three = (between) => [[2, failed('a0')], [3, failed('a1')], [4, between], [5, failed('a2')]];
+  assert.deepEqual(written(3, 6, [...three(checked(true)), [5, toAdmins]]), []);
+  assert.deepEqual(written(3, 9, [...three(checked(true)), ...[6, 7, 8].map((turn, n) => [turn, { ...failed(`a${n}`, `own-${n}`) }])]), []);
+  // A run that worked does clear them, and without either they are an outage.
+  const worked = { ...failed('a0'), result: { ok: true } };
+  assert.match(written(3, 6, [...three(worked), [5, toAdmins]])[0]?.text || '', /there was none/);
+  const untold = written(3, 9, [...three(checked(false)), ...[6, 7, 8].map((turn, n) => [turn, { ...failed(`a${n}`, `own-${n}`) }])]);
+  assert.match(untold[0]?.text || '', /there was an outage \(down\), and the admins were never told/);
+});
+test('one notice has to name only those that kept failing, for that cause, before it was written', async () => {
+  // One owner has six agents. a0 to a2 are in an outage for a day, and a3 to a5 fail for another cause.
+  const plan = scene(6, []);
+  for (const one of plan.agents) Object.assign(one, { owner: 'o0', everyMs: 0 });
+  const toAdmins = (cause) => ({ op: 'told', to: 'admins', cause, service: 'm1', says: 'failing' });
+  const toOwner = (...agents) => ({ op: 'told', to: 'owner', agents, says: 'failing' });
+  const five = (from, agents, cause) => [0, 1, 2, 3, 4].flatMap((n) => agents.map((id) => [from + n, failed(id, cause)]));
+  const day = (joins) => written(plan, 102, [
+    ...five(2, ['a0', 'a1', 'a2'], 'down'), [2, toAdmins('down')], ...five(80, ['a3', 'a4', 'a5'], 'slow'), [80, toAdmins('slow')],
+    [joins, failed('a3')], [99, toOwner('a0', 'a1', 'a2')], [100, toOwner('a3')],
+  ]);
+  // It came to fail for that cause a moment before the notice, and then hours before it.
+  assert.deepEqual(day(98), []);
+  assert.deepEqual(day(90).map((one) => [one.rule, one.text]), [['F3', 'o0 got more than one notice of the same outage']]);
+  // The same with a server that runs.
+  const outage = scene(3, [], { turns: 200, trouble: [{ agents: ['a0', 'a1', 'a2'], cause: 'down', service: 'm1', from: 2, to: 140 }] });
+  for (const one of outage.agents) one.owner = 'o0';
+  assert.deepEqual((await judge(outage, {})).broken, []);
+  const { broken } = await judge(outage, { broken: 'noticesApart' });
+  assert.match(broken[0]?.text || '', /o0 got more than one notice of the same outage/);
+});
 test('when a check fails after one that worked, the schedules may stay stopped, and it has to go on trying', () => {
   const hourly = [23, 27, 31, 35, 39, 43].map((turn) => [turn, checked(false)]);
   assert.deepEqual(written(3, 45, [...inOutage, [21, checked(true)], ...hourly]), []);
