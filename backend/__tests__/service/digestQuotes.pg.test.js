@@ -163,7 +163,8 @@ d('digest lines that quote a chat message', () => {
       const id = await say(ben, WORDS);
       const digest = await saved([quote(id)]);
       jest.spyOn(Summary, 'updateOne').mockRejectedValue(new Error('storage down'));
-      expect(await PGMessage.delete(id)).toMatchObject({ content: WORDS });
+      expect(await PGMessage.delete(id)).toMatchObject({ content: 'This message was deleted.' });
+      expect(await PGMessage.findById(id)).toBeFalsy();
       expect((await reread(digest)).content).toContain(WORDS);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeps its digest line'), 'storage down');
     });

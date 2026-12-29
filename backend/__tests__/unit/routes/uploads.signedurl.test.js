@@ -20,6 +20,7 @@ jest.mock('../../../services/objectStore', () => ({
 let mockFileMeta = null;
 jest.mock('../../../models/File', () => ({
   findByFileName: jest.fn(() => ({ lean: () => Promise.resolve(mockFileMeta) })),
+  exists: jest.fn(async () => null),
 }));
 
 // Auth middleware stub — writes userId if the header is present.

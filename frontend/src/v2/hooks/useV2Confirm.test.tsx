@@ -165,3 +165,24 @@ test('no v2 surface goes back to a native browser dialog', () => {
   const used = files(root).filter((file) => /window\.(confirm|prompt|alert)\(/.test(fs.readFileSync(file, 'utf8')));
   expect(used).toEqual([]);
 });
+
+test('details are read out with the question, and a plain question has none', async () => {
+  const Page = ({ details }) => {
+    const { confirm, dialog } = useV2Confirm();
+    return (
+      <>
+        <button type="button" onClick={() => { void confirm({ message: 'Sure?', confirmLabel: 'Yes', details }); }}>Open</button>
+        {dialog}
+      </>
+    );
+  };
+  const { unmount } = render(<Page details={['First.', 'Second.']} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  expect(screen.getByRole('alertdialog', { name: 'Sure?' })).toHaveAccessibleDescription('First. Second.');
+  unmount();
+  render(<Page />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  const plain = screen.getByRole('alertdialog', { name: 'Sure?' });
+  expect(plain).not.toHaveAttribute('aria-describedby');
+  expect(plain.querySelector('.v2-confirm__details')).toBeNull();
+});

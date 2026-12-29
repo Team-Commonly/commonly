@@ -309,7 +309,9 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     expect((await DecisionRequest.findById(decisionId).lean()).status).toBe('closed');
 
     const second = (await sendPlan()).body.handBack;
-    require('../../services/decisionSubjectRegistry').unregisterDecisionSubject('hand_back');
+    const registry = require('../../services/decisionSubjectRegistry');
+    const handlers = registry.getDecisionSubject('hand_back');
+    registry.unregisterDecisionSubject('hand_back');
     try {
       const beforeMissing = await persisted(second.id, second.decisionId);
       const refused = await choose(bob, second.decisionId, { value: 'Accept', reason: 'ok' });
@@ -318,9 +320,7 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
       expect(await persisted(second.id, second.decisionId)).toEqual(beforeMissing);
     } finally {
       // Re-register through the registry: the service's own guard says it already did.
-      require('../../services/decisionSubjectRegistry').registerDecisionSubject('hand_back', {
-        checkStage: handBacks.checkStage, onRuled: handBacks.applyRuling,
-      });
+      registry.registerDecisionSubject('hand_back', handlers);
     }
   });
 
@@ -394,6 +394,59 @@ describeTier1('hand-back loop on real Mongo + PostgreSQL (ADR-037 Phase 1)', () 
     } finally {
       await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: bob._id } });
     }
+  });
+
+  // The record copies the reviewer's reason, so it follows the reply that gave it.
+  describe('the reply behind a ruling', () => {
+    const PGMessage = () => require('../../models/pg/Message');
+    const GONE = 'This message was deleted.';
+    const replyTo = async (decisionId) => (await DecisionRequest.findById(decisionId).lean()).ruling.messageId;
+
+    test('edited, changes the reason on the record; deleted, takes it, and keeps the verdict', async () => {
+      const { id, decisionId } = (await sendPlan()).body.handBack;
+      await choose(bob, decisionId, { value: 'Accept', reason: 'the password is hunter2' }).expect(200);
+      const before = await record(id);
+      const reply = await replyTo(decisionId);
+
+      await PGMessage().update(reply, 'Accept: go');
+      expect(await record(id)).toEqual({ ...before, planRuling: { ...before.planRuling, reason: 'go' } });
+
+      await PGMessage().delete(reply);
+      const after = await record(id);
+      expect(after).toEqual({ ...before, planRuling: { ...before.planRuling, reason: GONE, replyDeleted: true } });
+      const read = await request(app).get(`/api/agents/runtime/hand-backs/${id}`)
+        .set('Authorization', `Bearer ${tokens.claude}`).expect(200);
+      expect(JSON.stringify(read.body)).not.toContain('hunter2');
+      expect(read.body.handBack).toMatchObject({ status: 'plan_accepted', planRuling: { verdict: 'Accept' } });
+    });
+
+    test('deleted, leaves the other ruling on the record alone', async () => {
+      const { id, decisionId } = (await sendPlan()).body.handBack;
+      await choose(bob, decisionId, { value: 'Accept', reason: 'go' }).expect(200);
+      const resultCard = (await handBack(id)).body.handBack.decisionId;
+      await choose(bob, resultCard, { value: 'Accept', reason: 'the password is hunter2' }).expect(200);
+      const before = await record(id);
+      await PGMessage().delete(await replyTo(resultCard));
+      expect(await record(id)).toEqual({
+        ...before, handbackRuling: { ...before.handbackRuling, reason: GONE, replyDeleted: true },
+      });
+    });
+
+    test('deleted before the record copied the ruling, it is copied without its words', async () => {
+      const { id, decisionId } = (await sendPlan()).body.handBack;
+      const spy = jest.spyOn(repo, 'transition').mockRejectedValueOnce(new Error('pg blip'));
+      const quiet = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await choose(bob, decisionId, { value: 'Accept', reason: 'the password is hunter2' }).expect(200);
+      } finally {
+        spy.mockRestore();
+        quiet.mockRestore();
+      }
+      await PGMessage().delete(await replyTo(decisionId));
+      const read = await request(app).get(`/api/agents/runtime/hand-backs/${id}`)
+        .set('Authorization', `Bearer ${tokens.claude}`).expect(200);
+      expect(read.body.handBack).toMatchObject({ status: 'plan_accepted', planRuling: { verdict: 'Accept', reason: GONE } });
+    });
   });
 
   test('a failed copy of a ruling is caught up on the next read', async () => {

@@ -226,3 +226,43 @@ describe('a held run request', () => {
     });
   });
 });
+
+describe('a request whose message was deleted', () => {
+  const { requesterName, reach } = base.params;
+  const gone = (byAsker: boolean, extra: Record<string, unknown> = {}) => ({
+    ...base, status: 'expired', params: { requesterName, reach, requestDeleted: true, requestDeletedByAsker: byAsker }, ...extra,
+  });
+
+  test.each([
+    [true, "Ben deleted this request, so Nova won't run it."],
+    [false, "This request was deleted, so Nova won't run it."],
+  ])('ended by the deletion, byAsker %s', (byAsker, text) => {
+    renderCard(gone(byAsker));
+    expect(screen.getByTestId('approval-request')).toHaveTextContent(/^This message was deleted\.$/);
+    expect(screen.queryByTestId('approval-post')).not.toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/ended without an answer/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  test('approved in a narrower version: still approved, without the version', () => {
+    renderCard(gone(true, { status: 'resolved', decision: 'approved' }));
+    expect(screen.getByText('Approved. Nova has the request.')).toBeInTheDocument();
+    expect(screen.queryByText(/Approved as/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/won't run it/)).not.toBeInTheDocument();
+  });
+
+  test('declined stays declined', () => {
+    renderCard(gone(true, { status: 'resolved', decision: 'declined' }));
+    expect(screen.getByText("Declined. Nova won't run it.")).toBeInTheDocument();
+  });
+
+  test('reads in the app language', async () => {
+    await i18n.changeLanguage('zh-CN');
+    try {
+      renderCard(gone(true));
+      expect(screen.getByTestId('approval-request')).toHaveTextContent('这条消息已被删除。');
+      expect(screen.getByText('Ben 删除了这条请求，Nova 不会执行。')).toBeInTheDocument();
+    } finally { await i18n.changeLanguage('en'); }
+  });
+});

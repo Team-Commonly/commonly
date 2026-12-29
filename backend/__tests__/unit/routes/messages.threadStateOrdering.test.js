@@ -31,6 +31,8 @@ jest.mock('../../../controllers/messageController', () => ({
   getMessages: (req, res) => res.json({ handler: 'getMessages', podId: req.params.podId }),
   createMessage: hit('createMessage'),
   deleteMessage: hit('deleteMessage'),
+  previewDeletion: hit('previewDeletion'),
+  getDeletedMessages: hit('getDeletedMessages'),
 }));
 jest.mock('../../../controllers/reactionController', () => ({
   addReaction: hit('addReaction'),
@@ -54,6 +56,11 @@ describe('the greedy single-segment route is registered FIRST, and that is fine'
   it('GET /threads/state reaches listThreadState, not getMessages', async () => {
     const res = await request(app).get('/api/messages/threads/state?podId=p1');
     expect(res.body.handler).toBe('listThreadState');
+  });
+
+  it('GET /:id/deletion reaches previewDeletion', async () => {
+    const res = await request(app).get('/api/messages/m1/deletion');
+    expect(res.body.handler).toBe('previewDeletion');
   });
 
   it('CONTROL: a single-segment path DOES land on the greedy route', async () => {

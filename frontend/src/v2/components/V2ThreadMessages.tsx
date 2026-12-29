@@ -5,6 +5,7 @@ import { UseV2ThreadState } from '../hooks/useV2ThreadState';
 import { WELCOME_HOSTED_ACTION, type WelcomeHostedStartState } from '../hooks/useWelcomeHostedStart';
 import { orderStarts, primaryStartIds, type WelcomePick } from '../utils/welcomePick';
 import { ThreadViewItem } from '../utils/threadView';
+import { answerText, isDeletedMessage } from '../utils/deletedMessages';
 import { isGroupedWithPrevious } from '../utils/messageGrouping';
 import V2MessageRow from './V2MessageRow';
 import V2ThreadCard from './V2ThreadCard';
@@ -58,6 +59,7 @@ interface V2ThreadMessagesProps {
   onOpenFile?: (fileName: string) => void;
   onReply?: (message: V2Message) => void;
   onThread?: (message: V2Message) => void;
+  onDelete?: (message: V2Message) => void;
   // Scout's starts, keyed by the message that offers them; already filtered to
   // the ones still available to this person (V2Thread).
   startsByMessageId?: Map<string, V2Start[]>;
@@ -175,6 +177,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
   onOpenFile,
   onReply,
   onThread,
+  onDelete,
   startsByMessageId,
   welcomePick,
   onStart,
@@ -441,7 +444,8 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
     // no display name. It takes the ruling's byName, as the stand-in below
     // does, so the name never depends on load order (F645). Content and the
     // `username` handle stay as stored.
-    if (durable) {
+    // A deleted reply has no words to show, only the decision does.
+    if (durable && !isDeletedMessage(durable)) {
       return ruling.byName && !durable.user?.displayName
         ? { ...durable, user: { ...durable.user, displayName: ruling.byName } }
         : durable;
@@ -450,7 +454,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
       ...source,
       id: `decision-ruling-${source.id}`,
       user_id: 'decision-ruling',
-      content: ruling.value,
+      content: [ruling.value, ruling.reason].filter(Boolean).map((text) => answerText(text, t)).join(': '),
       created_at: ruling.at || source.created_at,
       createdAt: ruling.at || source.createdAt,
       // `username` stays the handle; the name people read rides in displayName (F645).
@@ -568,6 +572,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                 onOpenFile={onOpenFile}
                 onReply={onReply}
                 onThread={onThread}
+                onDelete={onDelete}
                 onQuoteNavigate={onQuoteNavigate}
                 grouped={!newSince && isGroupedWithPrevious(renderedMessage, previousMessage)}
               />
@@ -784,6 +789,7 @@ const V2ThreadMessages: React.FC<V2ThreadMessagesProps> = ({
                     onOpenFile={onOpenFile}
                     onReply={onReply}
                     onThread={onThread}
+                    onDelete={onDelete}
                     onQuoteNavigate={onQuoteNavigate}
                     grouped={isGroupedWithPrevious(reply, renderedReplies[replyIndex - 1]?.message)}
                     insideThreadRoot={item.rootId}
