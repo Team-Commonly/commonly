@@ -184,8 +184,9 @@ export const runTaskClose = async (taskArg, opts = {}, deps = {}) => {
     const pod = podOf(opts);
     const taskId = checkTaskId(taskArg);
     const prUrl = opts.pr === undefined ? undefined : requireText(opts.pr, '--pr');
-    // No notes key here. /complete replaces the row's notes whenever one is sent.
-    const body = prUrl === undefined ? {} : { prUrl };
+    const result = opts.result === undefined ? undefined : requireText(opts.result, '--result');
+    // /complete saves what it gets as `notes` as the row's result.
+    const body = { ...(prUrl !== undefined && { prUrl }), ...(result !== undefined && { notes: result }) };
     const { task } = await connect(opts, env, fetchImpl).post(`${taskPath(pod, taskId)}/complete`, body);
     emitRow(opts, log, task);
     return 0;
@@ -210,9 +211,10 @@ The saved login and COMMONLY_TOKEN are never read: a write made under an
 operator's login lands on the row under that operator's name.
 
 Each verb does what it says. \`claim\` takes the lease. \`close\` stamps the
-completion time and the PR. \`update --status\` sets only pending or blocked, so it
-cannot claim or close a row. \`update --note\` appends a history line. The row's
-notes are set by \`create --notes\` and are not editable here.
+completion time, the PR and the result, and leaves the row's notes as they were.
+\`update --status\` sets only pending or blocked, so it cannot claim or close a row.
+\`update --note\` appends a history line. The row's notes are set by \`create --notes\`
+and are not editable here.
 
 A claim or a note can refuse with unseen messages in the pod. Read them and retry,
 or pass --continue-anyway to go ahead without reading them. A claim also refuses
@@ -230,7 +232,7 @@ Examples:
   $ ${CLI} task create --pod <podId> --title "Fix the board" --priority P1 --notes "Repro in staging"
   $ ${CLI} task claim TASK-123 --pod <podId>
   $ ${CLI} task update TASK-123 --pod <podId> --note "PR is up"
-  $ ${CLI} task close TASK-123 --pod <podId> --pr https://github.com/Team-Commonly/commonly/pull/<n>
+  $ ${CLI} task close TASK-123 --pod <podId> --pr https://github.com/Team-Commonly/commonly/pull/<n> --result "Fixed, with a test"
 `);
 
   task
@@ -291,6 +293,7 @@ Examples:
     .description('Mark a row done, as its creator or its holder')
     .requiredOption('--pod <podId>', 'Pod the row is in')
     .option('--pr <url>', 'Pull request that delivered the row')
+    .option('--result <text>', 'What came of it, shown beside the request')
     .option('--token-file <path>', TASK_TOKEN_HELP)
     .option('--instance <url>', 'Target Commonly instance')
     .option('--json', 'Emit the row as JSON')

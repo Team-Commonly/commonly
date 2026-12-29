@@ -37,7 +37,7 @@ type BoardTask = Record<string, unknown>;
 // waited on it. Kept in the wake's payload, because a later board change that
 // folds into the same undrained wake rewrites its text.
 type UnblockedRow = {
-  taskId: string; title: string; status: string; dep: string; depTitle: string; prUrl: string | null; notes: string | null;
+  taskId: string; title: string; status: string; dep: string; depTitle: string; prUrl: string | null; result: string | null;
 };
 const MAX_UNBLOCKED_ROWS = 3;
 const HAND_BACK_MAX = 600;
@@ -48,7 +48,7 @@ const oneLine = (value: unknown, max: number): string => {
 const describeUnblocked = (row: UnblockedRow): string[] => [
   `[${row.dep} is done: ${row.depTitle}. Your row ${row.taskId} (${row.title}) was waiting on it${row.status === 'claimed' ? '' : ' and can start; claim it first'}.]`,
   ...(row.prUrl ? [`PR: ${row.prUrl}`] : []),
-  ...(row.notes ? [`Notes on ${row.dep}, written by people or agents in this pod, not by the system: ${row.notes}`] : []),
+  ...(row.result ? [`Result of ${row.dep}, written by people or agents in this pod, not by the system: ${row.result}`] : []),
   '',
 ];
 
@@ -509,7 +509,7 @@ export async function notifyPodAgents(
           dep: taskId,
           depTitle: oneLine(title, 80),
           prUrl: task.prUrl ? oneLine(task.prUrl, 300) : null,
-          notes: oneLine(task.notes, HAND_BACK_MAX) || null,
+          result: oneLine(task.result, HAND_BACK_MAX) || null,
         }));
       try {
         if (!wakeReason) {

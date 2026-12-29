@@ -189,7 +189,7 @@ describe('a late write from an agent that lost the task', () => {
     test('nor can its creator replace the finished notes', async () => {
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $set: { createdByUserId: ids.sleeper } });
       const res = await as('sleeper', 'patch', '', { notes: 'half an answer' });
-      expect(await outcome(res, 'notes')).toEqual({ answer: 409, notes: 'the finished answer' });
+      expect(await outcome(res, 'result')).toEqual({ answer: 409, result: 'the finished answer' });
     });
 
     test.each([[''], ['  '], [true], ['x'.repeat(301)]])('%j is no reason', async (reopenReason) => {
@@ -285,7 +285,7 @@ describe('a late write from an agent that lost the task', () => {
 
     test.each([[{}], [{ status: 'done' }]])('its notes do not replace the finished answer (%j)', async (extra) => {
       const res = await as('sleeper', 'patch', '', { ...extra, notes: 'half an answer' });
-      expect(await outcome(res, 'notes')).toEqual({ answer: 409, notes: 'the finished answer' });
+      expect(await outcome(res, 'result')).toEqual({ answer: 409, result: 'the finished answer' });
       expect(res.body.error).not.toContain('reopen');
     });
 
@@ -299,7 +299,7 @@ describe('a late write from an agent that lost the task', () => {
 
     test('finishing it again says who finished it', async () => {
       const res = await as('sleeper', 'post', '/complete', { notes: 'half an answer' });
-      expect(await outcome(res, 'notes')).toEqual({ answer: 409, notes: 'the finished answer' });
+      expect(await outcome(res, 'result')).toEqual({ answer: 409, result: 'the finished answer' });
       expect(res.body.error).toContain("You don't hold TASK-001. finisher marked it done. Stop work on it");
     });
 
@@ -320,7 +320,7 @@ describe('a late write from an agent that lost the task', () => {
         const before = await row();
         const res = await create(`cm_agent_${name}`);
         expect(res.status).toBe(200);
-        expect(res.body).toMatchObject({ alreadyExists: true, task: { taskId: 'TASK-001', status: 'done', notes: 'the finished answer' } });
+        expect(res.body).toMatchObject({ alreadyExists: true, task: { taskId: 'TASK-001', status: 'done', result: 'the finished answer' } });
         expect(res.body.reopened).toBeUndefined();
         expect(res.body.message).toBe('TASK-001 is already finished, so nothing was changed. If the work must be done again, reopen it on purpose and say why.');
         expect(await row()).toEqual(before);
@@ -338,7 +338,7 @@ describe('a late write from an agent that lost the task', () => {
     });
 
     test('the agent that finished it can change its own notes and reopen it', async () => {
-      expect(await outcome(await as('finisher', 'patch', '', { notes: 'a better answer' }), 'notes')).toEqual({ answer: 200, notes: 'a better answer' });
+      expect(await outcome(await as('finisher', 'patch', '', { notes: 'a better answer' }), 'result')).toEqual({ answer: 200, result: 'a better answer' });
       expect(await outcome(await as('finisher', 'patch', '', { status: 'pending' }), 'status')).toEqual({ answer: 200, status: 'pending' });
     });
 
@@ -528,8 +528,8 @@ describe('a late write from an agent that lost the task', () => {
     expect((await as('sleeper', 'post', '/claim')).status).toBe(200);
     expect((await as('sleeper', 'patch', '', { prUrl })).status).toBe(200);
     await require('../../services/githubGigService').completeTaskForMergedPull(String(pod._id), prUrl);
-    expect(await outcome(await as('sleeper', 'patch', '', { notes: 'what I did' }), 'status', 'notes'))
-      .toEqual({ answer: 200, status: 'done', notes: 'what I did' });
+    expect(await outcome(await as('sleeper', 'patch', '', { notes: 'what I did' }), 'status', 'result'))
+      .toEqual({ answer: 200, status: 'done', result: 'what I did' });
     expect((await as('finisher', 'patch', '', { status: 'pending' })).status).toBe(409);
     // Nobody marked it done, so its holder is the one told when it is put back.
     expect((await person({ status: 'pending' })).status).toBe(200);
@@ -554,13 +554,13 @@ describe('a late write from an agent that lost the task', () => {
     return () => settled;
   };
   test.each([
-    ['finishes', 'post', '/complete', { notes: 'the finished answer' }, 'done'],
-    ['blocks', 'patch', '', { status: 'blocked', notes: 'the finished answer' }, 'blocked'],
-  ])('a late write that lands just after the other agent %s it changes nothing', async (_name, method, path, sent, status) => {
+    ['finishes', 'post', '/complete', { notes: 'the finished answer' }, { status: 'done', result: 'the finished answer', notes: null }],
+    ['blocks', 'patch', '', { status: 'blocked', notes: 'the finished answer' }, { status: 'blocked', notes: 'the finished answer', result: null }],
+  ])('a late write that lands just after the other agent %s it changes nothing', async (_name, method, path, sent, left) => {
     const settled = await settleJustBefore((update) => update.$set?.notes === 'half an answer', method, path, sent);
     const res = await as('sleeper', 'patch', '', { status: 'pending', notes: 'half an answer' });
     expect(settled()).toBe(true);
-    expect(await outcome(res, 'status', 'notes')).toEqual({ answer: 409, status, notes: 'the finished answer' });
+    expect(await outcome(res, 'status', 'notes', 'result')).toEqual({ answer: 409, ...left });
     expect(res.body.code).toBe('task_settled');
   });
 

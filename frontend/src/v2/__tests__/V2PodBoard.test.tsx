@@ -979,3 +979,23 @@ test('the drawer heads with the id and badge, titles in the body, and lists what
   expect(within(dialog).getByText('TASK-2')).toBeInTheDocument();
   expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveAttribute('title', 'Close');
 });
+
+test('the drawer shows what was asked and, on a finished task, the result under it', async () => {
+  const ask = 'Find out why the export drops rows.';
+  wireAxios([
+    { taskId: 'TASK-4', title: 'The export', status: 'done', notes: ask, result: 'The writer closes early. Fixed.', updates: [] },
+    { taskId: 'TASK-5', title: 'The import', status: 'pending', notes: 'Same for the import.', result: null, updates: [] },
+  ]);
+  renderBoard();
+  fireEvent.click(await screen.findByTitle('TASK-4'));
+  const done = screen.getByRole('dialog', { name: 'The export' });
+  const label = within(done).getByText('Result');
+  expect(label.previousElementSibling).toHaveTextContent(ask);
+  expect(label.nextElementSibling).toHaveTextContent('The writer closes early. Fixed.');
+  fireEvent.click(within(done).getByRole('button', { name: 'Close' }));
+
+  fireEvent.click(await screen.findByTitle('TASK-5'));
+  const waiting = screen.getByRole('dialog', { name: 'The import' });
+  expect(within(waiting).getByText('Same for the import.')).toBeInTheDocument();
+  expect(within(waiting).queryByText('Result')).not.toBeInTheDocument();
+});
