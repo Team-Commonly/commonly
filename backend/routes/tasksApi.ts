@@ -264,6 +264,8 @@ function resolveAgentInstanceId(req: AuthReq): string | null {
   return req.user.botMetadata?.instanceId || req.user.botMetadata?.agentName || null;
 }
 
+// F845: how often a create asks for a number before it gives up.
+const TASK_NUMBER_TRIES = 5;
 
 async function nextTaskId(podId: string): Promise<{ taskId: string; taskNum: number }> {
   // Native runtime rows are N-<num>-<agent>-<ts>, and parse to NaN here.
@@ -274,6 +276,14 @@ async function nextTaskId(podId: string): Promise<{ taskId: string; taskNum: num
   const num = lastNum + 1;
   return { taskId: `TASK-${String(num).padStart(3, '0')}`, taskNum: num };
 }
+
+// Two creates that read the board at the same moment get the same next number, and
+// the unique (podId, taskId) index lets one of them in.
+const isTaskNumberTaken = (err: unknown): boolean => {
+  const duplicate = err as { code?: number; keyPattern?: Record<string, number>; message?: string };
+  return duplicate.code === 11000
+    && (duplicate.keyPattern ? duplicate.keyPattern.taskId === 1 : !!duplicate.message?.includes('podId_1_taskId_1'));
+};
 
 // F127: the rows handed to the calling agent from pods it is not in. Task
 // fields and the pod's id and name only: no notes, no updates, no messages.
@@ -731,7 +741,6 @@ router.post('/:podId', rateLimit({
       }
     }
     const author = await resolveAuthor(req);
-    const { taskId, taskNum } = await nextTaskId(podId || '');
     const initUpdate: { text: string; author: string; authorId: string | null; createdAt: Date } = { text: `Created by ${author}`, author, authorId: userId?.toString() || null, createdAt: new Date() };
     if (assignee) initUpdate.text = `Created by ${author} · assigned to ${assignee}`;
     if (sourceRef) initUpdate.text = `Created by ${author} from ${sourceRef}${assignee ? ` · assigned to ${assignee}` : ''}`;
@@ -742,9 +751,20 @@ router.post('/:podId', rateLimit({
     const taskSource = actorOf(req).isAgent
       ? 'agent'
       : source || 'human';
+    const createNumbered = async (tries: number): Promise<InstanceType<typeof Task>> => {
+      const { taskId, taskNum } = await nextTaskId(podId || '');
+      try {
+        return await Task.create({ podId, taskNum, taskId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate] });
+      } catch (err) {
+        if (tries <= 1 || !isTaskNumberTaken(err)) throw err;
+        // A short random wait, so creates that clashed don't read the board in step again.
+        await new Promise((resolve) => { setTimeout(resolve, Math.random() * 25); });
+        return createNumbered(tries - 1);
+      }
+    };
     let task;
     try {
-      task = await Task.create({ podId, taskNum, taskId, title, priority: priorityInput || 'P2', assignee: assignee || null, dep: dep || null, depMockOk: !!depMockOk, parentTask: parentTask || null, source: taskSource, sourceRef, createdByUserId: userId?.toString() || null, updates: [initUpdate] });
+      task = await createNumbered(TASK_NUMBER_TRIES);
     } catch (createErr) {
       const duplicate = createErr as {
         code?: number;
