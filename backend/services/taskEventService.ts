@@ -4,7 +4,7 @@ import { Types } from 'mongoose';
 import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
-import { quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
+import { quotedTitle, rowKey, shownDep, unfinishedDependencies } from './taskDependencyService';
 /**
  * taskEventService
  *
@@ -490,8 +490,8 @@ export async function notifyPodAgents(
             const dependency = waiting.get(rowKey(normalizedPodId, row.taskId));
             if (dependency) {
               row.waitsFor = dependency.row
-                ? `${dependency.taskId} ${quotedTitle(dependency.row.title)} [${dependency.row.status}]`
-                : `${dependency.taskId}, which isn't on this board`;
+                ? `${shownDep(dependency.taskId)} ${quotedTitle(dependency.row.title)} [${dependency.row.status}]`
+                : `${shownDep(dependency.taskId)}, which isn't on this board`;
             }
           }
         } catch (err) {

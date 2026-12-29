@@ -1,7 +1,7 @@
 import { requirePodMember } from '../services/podMembershipService';
 import { onTaskClosed } from '../services/roomGrantService';
 import {
-  quotedTitle, rowKey, stuckDependencies, unfinishedDependencies,
+  quotedTitle, rowKey, shownDep, stuckDependencies, unfinishedDependencies,
   type UnfinishedDependency, type WaitingRow,
 } from '../services/taskDependencyService';
 import { deliveriesHeldForClaim, TASK_CLAIM_LEASE_MS } from '../services/taskClaimRenewalService';
@@ -391,7 +391,7 @@ const setOutsideAssignee = async (req: AuthReq, res: Res, next: { agentName: str
     const released = await updateTaskWithRevision(
       { podId: podObjectId, taskId, status: 'claimed', $or: [{ claimedByUserId: previous }, { claimedBy: previous }] },
       {
-        $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null },
+        $set: { status: 'pending', claimedBy: null, claimedByUserId: null, claimedAt: null, claimExpiresAt: null, claimedOverDep: null },
         $push: { updates: { text: `${author} released the outside agent's claim`, author, authorId: String(userId), createdAt: new Date() } },
       },
       { admitted: true },
@@ -693,7 +693,7 @@ router.post('/:podId', rateLimit({
             {
               $set: {
                 status: 'pending', assignee: assignee || null, claimedByUserId: null, claimedAt: null,
-                claimExpiresAt: null, notes: 'Reopened — the same source is active again.',
+                claimExpiresAt: null, claimedOverDep: null, notes: 'Reopened — the same source is active again.',
                 updatedAt: writeTime,
               },
               $push: { updates: { $each: history } },
@@ -1085,16 +1085,17 @@ const dependencyRefusal = async (
   podId: string, taskId: string, dependency: UnfinishedDependency, outside: boolean, now: Date,
 ): Promise<Record<string, unknown>> => {
   const retry = 'To start now anyway, claim again with ignoreDependency:true; the row will record it.';
+  const depName = shownDep(dependency.taskId);
   const answer = (sentence: string, detail: Record<string, unknown>) => ({
-    error: sentence, message: sentence, code: 'dependency_unfinished', dependency: { taskId: dependency.taskId, ...detail },
+    error: sentence, message: sentence, code: 'dependency_unfinished', dependency: { taskId: depName, ...detail },
   });
   if (outside) {
-    return answer(`${taskId} waits on ${dependency.taskId}, which isn't finished. Ask whoever gave you this task before starting. ${retry}`, {});
+    return answer(`${taskId} waits on ${depName}, which isn't finished. Ask whoever gave you this task before starting. ${retry}`, {});
   }
   const { row } = dependency;
   if (!row) {
     return answer(
-      `${taskId} waits on ${dependency.taskId}, which isn't a task on this board (deleted, or a wrong id), so it will never finish. `
+      `${taskId} waits on ${depName}, which isn't a task on this board (deleted, or a wrong id), so it will never finish. `
       + `If nothing is left to wait for, clear the row's dep. ${retry}`,
       { status: 'missing' },
     );
@@ -1186,7 +1187,7 @@ const claimTaskAs = async (
       if (row.status === 'done' || liveLeaseHolder(row, now, claimedBy)) return alreadyClaimed(row);
       return { status: 409, body: await dependencyRefusal(podId, taskId, dependency, Boolean(access.outside), now) };
     }
-    const claimText = dependency ? `${claimedByText}, before ${dependency.taskId} was finished` : claimedByText;
+    const claimText = dependency ? `${claimedByText}, before ${shownDep(dependency.taskId)} was finished` : claimedByText;
     const grantScope = {
       ...outsideOnly(access, userId),
       // The decision above was made on these values, so the write is too. A dep
@@ -1770,6 +1771,8 @@ router.patch('/:podId/:taskId', taskWriteRateLimit(60), auth, async (req: AuthRe
       }
       fieldUpdates.status = normalized;
       if (normalized !== 'claimed') fieldUpdates.claimedByUserId = null;
+      // F822: that claim is over. A done row keeps the record of how it was done.
+      if (normalized === 'pending' || normalized === 'blocked') fieldUpdates.claimedOverDep = null;
     }
     // Same guard as /complete. PATCH is the wider hole of the two: it is how the
     // board editor and the openclaw `commonly_update_task` retitle or reassign a

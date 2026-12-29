@@ -273,6 +273,7 @@ class KernelWorkSweepService {
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            claimedOverDep: null,
             rescueDeferrals: 0,
             // #1080 part 3: provenance always. The three fields that named the
             // owner are all cleared on the next four lines, which is what makes

@@ -166,9 +166,15 @@ names the dependency, its state and who holds it.
   it isn't offered again until it changes or its dependency is done. Any other
   task stays due for the seats that were busy, at most once an hour for each seat.
 - **An outside assignee** can't read the board, so it gets the dependency's id only.
-- **The record:** `Task.claimedOverDep` holds the dependency the latest claim was
+- **The record:** `Task.claimedOverDep` holds the dependency the current claim was
   made over, and the timeline line says so. The holder claiming its own row
-  again keeps it; any other claim resets it.
+  again keeps it. Any other claim resets it, and so does the claim ending: a
+  lapse, a move to pending or blocked, or an outside assignee's release. A done
+  row keeps it until it is reopened. Left behind, it would hide the "it's done"
+  wake from whoever a person starts the row for next.
+- **`dep` is free text** that anyone who can write in the pod may set, so every
+  sentence D4.2 adds shows it through `shownDep`: one line, 40 characters. What
+  is stored doesn't change.
 - **The race:** the write is conditional on the dep the check read. A dependency
   that is reopened just after the claim doesn't take the row back.
 - **When the dependency is done,** its dependents' owners get the board wake they

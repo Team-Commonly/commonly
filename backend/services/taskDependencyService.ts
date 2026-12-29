@@ -87,8 +87,14 @@ export async function stuckDependencies(
   return stuck;
 }
 
-/** A board title inside a sentence: one line, and short. */
-export const quotedTitle = (title: unknown): string => {
-  const line = String(title || '(untitled)').replace(/\s+/g, ' ').trim();
-  return `"${line.length > 80 ? `${line.slice(0, 79)}…` : line}"`;
+const oneLine = (text: unknown, max: number): string => {
+  const line = String(text).replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
+/** A board title inside a sentence: one line, and short. */
+export const quotedTitle = (title: unknown): string => `"${oneLine(title || '(untitled)', 80)}"`;
+/**
+ * A `dep` as an agent reads it. The field is free text that any writer in the
+ * pod can set on somebody else's row, so never print it as stored.
+ */
+export const shownDep = (dep: unknown): string => oneLine(dep, 40);
