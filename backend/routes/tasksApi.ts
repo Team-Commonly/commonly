@@ -1355,6 +1355,8 @@ const claimTaskAs = async (podId: string, taskId: string, claimant: TaskClaimant
       };
     }
     const { task, previous: preClaim } = result;
+    // Someone resumed the work, so nobody is needed to unblock it.
+    if (preClaim?.status === 'blocked') await resolveTaskAttention(task, { kind: 'blocked' });
     emitTaskUpdated(podId, task, 'updated');
     recordTaskTransition({
       podId,
