@@ -299,6 +299,7 @@ class Message {
           repliedAt: row.created_at,
           threadRootId: row.thread_root_id,
           replyToMessageId: row.reply_to_message_id,
+          content,
         });
       } catch (attentionErr) {
         console.warn('[Message.create] attention bookkeeping failed after insert:', (attentionErr as Error).message);
