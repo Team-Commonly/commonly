@@ -6,11 +6,15 @@
  * later: the server stopped in between, or an agent couldn't be told. Each send
  * carries the wake's id, and one event per agent may carry it, so an agent that
  * was told already isn't woken again.
+ *
+ * It has two parts, and one failing never holds back or repeats the other: the
+ * pod's agents (notifyPodAgents), and whoever created the task (tellTaskCreator).
  */
 import Task from '../models/Task';
 import type { OwedWake } from '../models/Task';
 import { stampTask } from './taskWriteService';
 import { notifyPodAgents } from './taskEventService';
+import { tellTaskCreator } from './taskOutcomeNoticeService';
 
 type Row = Record<string, unknown>;
 
@@ -24,23 +28,41 @@ const TELL_WHAT_IS_KNOWN_AFTER = 3;
 
 const settle = (taskId: unknown, id: string) => stampTask({ _id: taskId }, { $pull: { owedWakes: { id } } });
 
+// Why it isn't sent stays in the log; the wake is still owed.
+const attempt = async (send: () => Promise<boolean>): Promise<boolean> => {
+  try {
+    return await send() === true;
+  } catch (err) {
+    console.warn('[task-wake] not sent yet:', (err as Error).message);
+    return false;
+  }
+};
+
 /**
- * Send one owed wake, and take it off the row once every agent has it. Never
+ * Send one owed wake, and take it off the row once everyone has it. Never
  * rejects: the change is saved, and a wake that fails here is still owed.
  */
 export const sendOwedWake = async (podId: unknown, task: Row, owed: OwedWake | null): Promise<void> => {
   if (!owed) return;
   try {
-    const allTold = await notifyPodAgents(
-      podId, task, owed.kind, owed.actor, owed.before, {
-        dependentsOnly: owed.dependentsOnly,
-        owedKey: owed.id,
-        became: owed.became,
-        said: owed.said,
-        newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
-      },
-    );
-    if (allTold === true) await settle(task._id, owed.id);
+    const [agentsTold, creatorTold] = await Promise.all([
+      attempt(() => notifyPodAgents(
+        podId, task, owed.kind, owed.actor, owed.before, {
+          dependentsOnly: owed.dependentsOnly,
+          owedKey: owed.id,
+          became: owed.became,
+          said: owed.said,
+          newsMustBeRead: owed.tries < TELL_WHAT_IS_KNOWN_AFTER,
+        },
+      )),
+      owed.creatorTold ? true : attempt(() => tellTaskCreator(podId, task, owed)),
+    ]);
+    if (agentsTold && creatorTold) await settle(task._id, owed.id);
+    // Kept, because a later try could decide differently: the creator's own next
+    // task may no longer be waiting on this one.
+    else if (creatorTold && !owed.creatorTold) {
+      await stampTask({ _id: task._id, 'owedWakes.id': owed.id }, { $set: { 'owedWakes.$.creatorTold': true } });
+    }
   } catch (err) {
     console.warn('[task-wake] not sent yet:', (err as Error).message);
   }

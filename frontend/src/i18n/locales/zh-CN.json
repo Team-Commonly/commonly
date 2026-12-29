@@ -650,6 +650,10 @@
       "emptyWeek": "最近7天没有新进展。",
       "more": "{{pod}} 还有{{count}}项",
       "omitted": "{{pod}} 还有{{count}}项未显示",
+      "yourTask": "你创建的任务",
+      "createdDone": "已完成",
+      "createdBlocked": "已受阻",
+      "createdGivenUp": "接手的人放弃了",
       "showLess": "收起",
       "unknownPod": "未知 Pod"
     },

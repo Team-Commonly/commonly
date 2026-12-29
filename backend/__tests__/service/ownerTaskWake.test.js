@@ -808,7 +808,7 @@ describe('a wake that is sent again', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it("sends the owner's wake that failed, beside a board wake that didn't", async () => {
-    const first = await create(as(ana), { title: 'Write the parser', assignee: null });
+    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
     const own = await create(as(ana), { title: 'Use the parser', dep: first.taskId });
     const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
     await clear();
@@ -830,7 +830,7 @@ describe('a wake that is sent again', () => {
   });
 
   it("sends the board wake that failed, beside an owner's wake that didn't", async () => {
-    const first = await create(as(ana), { title: 'Write the parser', assignee: null });
+    const first = await create(as(ana), { title: 'Write the parser', assignee: undefined });
     await create(as(ana), { title: 'Use the parser', dep: first.taskId });
     const bens = await create(as(ben), { title: 'Send Ben the parser', dep: first.taskId });
     await clear();
