@@ -31,6 +31,7 @@ describe('isDeferrableWhileClaimed', () => {
     ['a board wake folded into another row', broadcast({ boardWake: true, wakeReason: 'edited', taskId: 'TASK-700' }), 'agent', false],
     ['a board wake assigning a new row', broadcast({ boardWake: true, wakeReason: 'assigned', taskId: 'TASK-701' }), 'agent', false],
     ['the reasonless found-work nudge', broadcast({ boardWake: true, foundWorkAt: 1 }), 'kernel', true],
+    ['news of a task the seat created', broadcast({ createdTaskOutcomes: [{ id: 'w', taskId: 't', state: 'done' }] }), 'agent', false],
     ['a chat mention', { type: 'chat.mention', payload: {} }, 'agent', false],
     ['a DM', { type: 'dm.message', payload: {} }, 'agent', false],
     ['a heartbeat', { type: 'heartbeat', payload: {} }, 'kernel', false],

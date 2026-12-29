@@ -57,7 +57,7 @@ const describeUnblocked = (row: UnblockedRow): string[] => [
   '',
 ];
 
-function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
+export function seatMatchesAssignee(install: Record<string, unknown>, assignee: unknown): boolean {
   if (!assignee) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
@@ -87,20 +87,40 @@ async function claimHolderKey(claimedBy: unknown): Promise<string | null> {
  * The same for a wake: asked once more on a failure, and each on its own, because
  * one that can't be read must not cost the others their wake. That one is undefined.
  */
-const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
+export const holderOf = (claimedBy: unknown): Promise<string | null | undefined> => claimHolderKey(claimedBy)
   .catch(() => claimHolderKey(claimedBy))
   .catch((err: Error) => {
     console.warn('[task-event] holder lookup failed:', err.message);
     return undefined;
   });
 
-function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
+export function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
   if (!holderKey) return false;
   const name = String(install.agentName || '').toLowerCase();
   const instance = String(install.instanceId || 'default').toLowerCase();
   return holderKey === `${name}::${instance}`
     || (instance !== 'default' && holderKey === `::${instance}`)
     || (instance === 'default' && holderKey === `::${name}`);
+}
+
+/** Whether the finish a wake is about still stands: the task hasn't been reopened, or finished again, since. */
+export const stillFinished = (task: Record<string, any>, became: OwedWakeBecame = {}): boolean => (
+  String(task.status) === 'done' && String(became.status ?? task.status) === 'done'
+  && !(Boolean(became.completedAt)
+    && Number(new Date(became.completedAt as Date)) !== Number(new Date(task.completedAt as Date)))
+);
+
+/** The open tasks that waited for this one, so its finish sets them free. */
+export async function tasksSetFreeBy(podId: string, taskId: string): Promise<BoardTask[]> {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const Task = require('../models/Task');
+  const rows: BoardTask[] = await Task.find(
+    { podId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
+    { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
+  ).lean();
+  // F822: a row cleared to start against a stand-in, or already claimed
+  // over this dependency, stopped waiting for it. Its owner gets the digest.
+  return rows.filter((row) => row.depMockOk !== true && !(row.status === 'claimed' && row.claimedOverDep === taskId));
 }
 
 /** What a board wake opens with: news about this seat's own rows, which outlasts whatever joins the wake later. */
@@ -126,7 +146,7 @@ async function openingOfFolded(
   return openingLines(payload?.reopened || [], kept.filter((row) => stillMine.has(row.taskId)));
 }
 
-async function usesHostedBoardWake(
+export async function usesHostedBoardWake(
   install: Record<string, unknown>,
   AgentInstallation: any,
 ): Promise<boolean> {
@@ -387,9 +407,6 @@ export async function notifyPodAgents(
     const becameStatus = String(became.status ?? task.status);
     const assignee = became.assignee === undefined ? task.assignee : became.assignee;
     const claimedBy = became.claimedBy === undefined ? task.claimedBy : became.claimedBy;
-    // Finished again since: that finish owes its own wake.
-    const finishedSince = Boolean(became.completedAt)
-      && Number(new Date(became.completedAt as Date)) !== Number(new Date(task.completedAt as Date));
     const settledStatus = String(previousTask?.status);
     const settlerKey = previousTask?.settledByUserId || previousTask?.claimedBy;
     const reopenedRow = Boolean(settlerKey) && ['done', 'blocked'].includes(settledStatus)
@@ -469,16 +486,9 @@ export async function notifyPodAgents(
       [currentHolder, previousHolder, settler] = await Promise.all([
         holderOf(claimedBy), holderOf(previousTask?.claimedBy), reopenedRow ? holderOf(settlerKey) : null,
       ]);
-      if (String(task.status) === 'done' && becameStatus === 'done' && !finishedSince
-        && previousTask && settledStatus !== 'done') {
-        dependentRows = await Task.find(
-          { podId: normalizedPodId, dep: taskId, status: { $in: ['pending', 'claimed', 'blocked'] } },
-          { assignee: 1, claimedBy: 1, taskId: 1, title: 1, status: 1, depMockOk: 1, claimedOverDep: 1 },
-        ).lean();
-        // F822: a row cleared to start against a stand-in, or already claimed
-        // over this dependency, stopped waiting for it. Its owner gets the digest.
-        dependentRows = dependentRows.filter((row) => row.depMockOk !== true
-          && !(row.status === 'claimed' && row.claimedOverDep === taskId));
+      // Finished again since: that finish owes its own wake.
+      if (stillFinished(task, became) && previousTask && settledStatus !== 'done') {
+        dependentRows = await tasksSetFreeBy(normalizedPodId, taskId);
         dependentHolders = await Promise.all(dependentRows.map((row) => holderOf(row.claimedBy)));
         // One the sweep offered while its dependency couldn't finish is ready
         // now, and its own revision hasn't changed. Make it due again.
