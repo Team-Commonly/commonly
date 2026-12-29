@@ -878,45 +878,74 @@ describe('a quiet agent keeps its key and its place', () => {
     }
   });
 
-  test('an agent that reconnects while its key is checked still gets what was sent', async () => {
-    const token = await issueKey(await joinPod());
-    const credential = await AgentCredential.findOne({ tokenHash: hash(token) });
-    const answers = [];
-    jest.spyOn(AgentCredential, 'findOne').mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
-    const replayed = [];
-    jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockImplementation(async (socket) => { replayed.push(socket); });
+  describe('an agent socket whose key is still being checked', () => {
+    let answers; let checks; let replayed; let connect; let credential; let sockets;
     const got = (socket) => socket.emit.mock.calls.filter(([name]) => name === 'event').map(([, sent]) => sent._id);
-    let connect;
-    agentWebSocketService.init({
-      of: () => ({ use: () => {}, on: (event, handler) => { if (event === 'connection') connect = handler; } }),
+    const claimed = () => agentWebSocketService.pushEvent({
+      type: 'chat.mention', agentName: AGENT, instanceId: 'default', payload: {}, _id: 'claimed', deliveryId: 'nonce',
     });
-    const [first, second] = [0, 1].map(() => ({
-      agentName: AGENT, instanceId: 'default', agentKey: `${AGENT}:default`, tokenHash: hash(token),
-      subscribedPods: new Set(), join: jest.fn(), leave: jest.fn(), on: jest.fn(), emit: jest.fn(), disconnect: jest.fn(),
-    }));
-    const answered = async (n, socket) => {
-      answers[n](credential);
-      while (!replayed.includes(socket)) {
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((resolve) => { setImmediate(resolve); });
-      }
-    };
 
-    try {
-      connect(first);
-      agentWebSocketService.pushEvent({
-        type: 'chat.mention', agentName: AGENT, instanceId: 'default', payload: {}, _id: 'claimed', deliveryId: 'nonce',
+    beforeEach(async () => {
+      const token = await issueKey(await joinPod());
+      credential = await AgentCredential.findOne({ tokenHash: hash(token) });
+      answers = []; replayed = [];
+      jest.spyOn(AgentCredential, 'findOne').mockImplementation(() => new Promise((resolve, reject) => {
+        answers.push({ resolve, reject });
+      }));
+      checks = jest.spyOn(agentWebSocketService, 'replayIfKeyStillWorks').mock.results;
+      jest.spyOn(agentWebSocketService, 'replayPendingEvents').mockImplementation(async (socket) => { replayed.push(socket); });
+      agentWebSocketService.init({
+        of: () => ({ use: () => {}, on: (event, handler) => { if (event === 'connection') connect = handler; } }),
       });
-      connect(second);
-      await answered(0, first);
-      expect([got(first), got(second)]).toEqual([[], []]);
-      await answered(1, second);
-      expect([got(first), got(second)]).toEqual([[], ['claimed']]);
-    } finally {
+      sockets = [0, 1].map(() => ({
+        agentName: AGENT, instanceId: 'default', agentKey: `${AGENT}:default`, tokenHash: hash(token),
+        subscribedPods: new Set(), join: jest.fn(), leave: jest.fn(), on: jest.fn(), emit: jest.fn(), disconnect: jest.fn(),
+      }));
+    });
+
+    afterEach(() => {
       agentWebSocketService.connectedAgents.delete(`${AGENT}:default`);
       agentWebSocketService.stopPingInterval();
       agentWebSocketService.agentNamespace = null;
-    }
+    });
+
+    test('leaves everything to the socket that replaces it', async () => {
+      const [first, second] = sockets;
+      connect(first);
+      claimed();
+      connect(second);
+
+      answers[0].resolve(credential);
+      await checks[0].value;
+      expect([got(first), got(second), replayed]).toEqual([[], [], []]);
+
+      answers[1].resolve(credential);
+      await checks[1].value;
+      expect([got(first), got(second)]).toEqual([[], ['claimed']]);
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0]).toBe(second);
+    });
+
+    test('claims nothing once it has disconnected', async () => {
+      const [socket] = sockets;
+      connect(socket);
+      socket.on.mock.calls.find(([name]) => name === 'disconnect')[1]('transport close');
+
+      answers[0].resolve(credential);
+      await checks[0].value;
+      expect(replayed).toEqual([]);
+    });
+
+    test('gets nothing and is dropped when the key cannot be read', async () => {
+      const [socket] = sockets;
+      connect(socket);
+      claimed();
+
+      answers[0].reject(new Error('mongo down'));
+      await checks[0].value;
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      expect([got(socket), replayed]).toEqual([[], []]);
+    });
   });
 
   test('a key from before the records is not recorded as made by someone else', async () => {

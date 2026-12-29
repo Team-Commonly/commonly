@@ -413,14 +413,17 @@ class AgentWebSocketService {
         return;
       }
     } catch (err) {
+      // A key nobody could read may have ended, so this socket gets nothing.
       console.warn('[agent-ws] could not read the key again after connect:', (err as Error).message);
+      socket.disconnect(true);
+      return;
     }
+    // A replay claims events, so a socket that left or was replaced starts none.
     const connected = this.connectedAgents.get(socket.agentKey);
-    if (connected?.socket === socket) {
-      const held = connected.held || [];
-      delete connected.held;
-      held.forEach((send) => send(socket));
-    }
+    if (connected?.socket !== socket) return;
+    const held = connected.held || [];
+    delete connected.held;
+    held.forEach((send) => send(socket));
     await this.replayPendingEvents(socket);
   }
 
