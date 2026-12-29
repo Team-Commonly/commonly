@@ -550,7 +550,9 @@ export const readIsAncestor = async ({
  * ref that moves between them can't give them different bases. Not a seat
  * tool: a fixed argv and a plain ref name only.
  * `{ ok: true, sha }`; `{ ok: true, sha: null }` when the ref doesn't exist
- * (git's silent exit 1 under --quiet); `{ ok: false }` for anything else.
+ * (git's silent exit 1 under --quiet) or points at one that doesn't, as
+ * origin/HEAD does after the remote's default branch is renamed and pruned
+ * (exit 1 and that one warning); `{ ok: false }` for anything else.
  */
 export const readRefCommit = async ({
   root, ref, git = 'git', baseEnv = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, wrap = null,
@@ -559,7 +561,10 @@ export const readRefCommit = async ({
   const { error, stdout, stderr } = await execGit(git, [...TOP_LEVEL, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
     root, baseEnv, timeoutMs, wrap,
   });
-  if (error) return error.code === 1 && !stderr.trim() ? { ok: true, sha: null } : { ok: false };
+  if (error) {
+    const missing = ['', `warning: ignoring dangling symref ${ref}`].includes(stderr.trim());
+    return error.code === 1 && missing ? { ok: true, sha: null } : { ok: false };
+  }
   const sha = stdout.trim();
   return FULL_SHA.test(sha) ? { ok: true, sha } : { ok: false };
 };

@@ -460,6 +460,16 @@ describe('reading a workspace (outside a sandbox)', () => {
       expect(work.committedRead).toBe(false);
     });
 
+    // What a clone keeps after its remote renames the default branch and prunes
+    // the old one. Read as a failure, it would leave every report uncertified.
+    test('an origin/HEAD that points at a deleted branch is a missing base, not a failure', async () => {
+      const dir = workspace();
+      git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/gone');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(true);
+    });
+
     test('a base git can\'t diff against falls through to the next, and sends false', async () => {
       const dir = workspace();
       // A default base that shares no history with the branch.
@@ -577,6 +587,10 @@ describe('reading a workspace (outside a sandbox)', () => {
         .toEqual({ ok: true, sha: git(dir, 'rev-parse', 'origin/main') });
       expect(await readRefCommit({ root: dir, baseEnv: ENV, ref: 'origin/master' })).toEqual({ ok: true, sha: null });
       const failing = (argv) => (argv.includes('rev-parse') ? ['sh', '-c', 'echo "cannot start" >&2; exit 1'] : argv);
+      // Only the warning about this very ref counts as missing.
+      const other = (argv) => (argv.includes('rev-parse')
+        ? ['sh', '-c', 'echo "warning: ignoring dangling symref refs/remotes/origin/elsewhere" >&2; exit 1'] : argv);
+      expect(await readRefCommit({ root: dir, baseEnv: ENV, wrap: other, ref: 'origin/main' })).toEqual({ ok: false });
       expect(await readRefCommit({ root: dir, baseEnv: ENV, wrap: failing, ref: 'origin/main' })).toEqual({ ok: false });
     });
   });

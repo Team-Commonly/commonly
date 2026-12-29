@@ -126,6 +126,7 @@ contain it. So:
    (`readRefCommit`, a fixed argv that takes only a plain ref name), and the diff, the log below
    and item 4 all use that commit. So a ref that moves during the read can't give them different
    bases (added 2026-12-08). A missing ref is git's silent exit 1, and means "try the next base".
+   So does an `origin/HEAD` left pointing at a deleted branch, where git also prints one fixed warning.
    After the diff, `log --full-history --cc --name-only --no-renames --ignore-submodules=none -z
    --format= <base>..HEAD`, through the same runner, adds the paths each unmerged commit changed.
    The net diff leaves out a path one unmerged commit changed and a later one changed back, though
@@ -147,8 +148,11 @@ contain it. So:
    report sends `false` and goes as before. The log and this check each get at most half the time
    the read has left, so a slow one counts as no answer instead of losing the report, and neither
    runs when the list was already cut short or an earlier base went unanswered. A `branch` read runs neither the diff nor this check, and
-   sends no `committedRead`. One limit remains: a commit that already reached the base while the
-   branch carries newer unmerged commits is no longer in the diff, though `committedRead` is true.
+   sends no `committedRead`. Two limits remain, where `committedRead` is
+   true though a path is missing. A commit that already reached the base while the branch carries
+   newer unmerged commits is no longer in the diff. And when a merge from the base drops the base's
+   change to a file, and a later merge from the base takes it after all, neither merge lists that
+   file.
 
 The parser stops at `runReadonlyGit`'s `[output truncated …]` trailer and never reads it as a path.
 
