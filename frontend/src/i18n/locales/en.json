@@ -711,6 +711,7 @@
     "stalledConnect": "{{name}} hasn't connected yet",
     "hostedMcpDrift_one": "{{title}}: {{count}} pinned tool changed upstream",
     "hostedMcpDrift_other": "{{title}}: {{count}} pinned tools changed upstream",
+    "messageDeleted": "This message was deleted.",
     "handBackOverdueReviewerPlan": "{{agent}} sent this plan {{age}} ago, and nobody has ruled it. Accept or refuse the plan on its card.",
     "handBackOverdueReviewerResult": "{{agent}} handed this back {{age}} ago, and nobody has ruled it. Accept or refuse the result on its card.",
     "handBackOverdueRequesterPlan": "{{agent}} sent this plan {{age}} ago, and {{reviewer}} hasn't ruled it. The agent or its owner can withdraw it and send it to another reviewer.",

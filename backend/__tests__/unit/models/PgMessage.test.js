@@ -6,13 +6,13 @@ jest.mock('../../../config/db-pg', () => ({
 
 const mockRecordMentionedUsers = jest.fn();
 const mockResolveMentionAttentionForReply = jest.fn();
-const mockResolveAttention = jest.fn();
-const mockResolveManyAttention = jest.fn();
+const mockDropExcerpts = jest.fn();
+const mockUpdateExcerpts = jest.fn();
 jest.mock('../../../services/attentionItemService', () => ({
   recordMentionedUsers: (...args) => mockRecordMentionedUsers(...args),
   resolveMentionAttentionForReply: (...args) => mockResolveMentionAttentionForReply(...args),
-  resolve: (...args) => mockResolveAttention(...args),
-  resolveMany: (...args) => mockResolveManyAttention(...args),
+  dropMessageExcerpts: (...args) => mockDropExcerpts(...args),
+  updateMessageExcerpts: (...args) => mockUpdateExcerpts(...args),
 }));
 
 const mockDropRecaps = jest.fn();
@@ -33,8 +33,6 @@ describe('PG Message model', () => {
     jest.clearAllMocks();
     mockRecordMentionedUsers.mockResolvedValue(undefined);
     mockResolveMentionAttentionForReply.mockResolvedValue(0);
-    mockResolveAttention.mockResolvedValue(undefined);
-    mockResolveManyAttention.mockResolvedValue(undefined);
   });
 
   it('create inserts message and updates pod timestamp', async () => {
@@ -241,6 +239,22 @@ describe('PG Message model', () => {
     });
     await Message.deleteOlderThan(30);
     expect(mockDropRecaps.mock.calls).toEqual([['p', older, newer]]);
+  });
+
+  it('tells the inbox which messages it edited or deleted, by both ids', async () => {
+    const row = { id: '1', legacy_mongo_id: 'm1', pod_id: 'p', created_at: new Date(), content: 'new' };
+    pool.query.mockResolvedValueOnce({ rows: [row] });
+    await Message.update('1', 'new');
+    expect(mockUpdateExcerpts.mock.calls).toEqual([[['1', 'm1'], 'new']]);
+    pool.query.mockResolvedValueOnce({ rows: [] });
+    await Message.update('2', 'no such message');
+    expect(mockUpdateExcerpts).toHaveBeenCalledTimes(1);
+
+    pool.query.mockResolvedValueOnce({ rows: [row] });
+    await Message.delete('1');
+    pool.query.mockResolvedValueOnce({ rows: [row] });
+    await Message.deleteByPodId('p');
+    expect(mockDropExcerpts.mock.calls).toEqual([[['1', 'm1']], [['1', 'm1']]]);
   });
 
   it('deleteByPodId runs delete by pod query', async () => {

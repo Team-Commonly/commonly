@@ -67,16 +67,27 @@ Review opens the card. The row shows one cut line, so it doesn't offer Approve.
   comment), the pod's name, the agent's reach, the status, and who answered and
   when
   (`runRequestService.withoutHeldWords`).
+- **The owner's inbox item** quotes the first 180 characters while the request
+  waits. They go when it's answered or ends, and the item keeps who asked and
+  when.
 - **Where the words can still be.** The card in chat is a message like any other
-  and keeps its text for as long as it lasts. The owner's inbox item keeps the
-  first 180 characters after it closes, as a mention's does. A queued event that
-  no agent ever collects keeps its text.
+  and keeps its text for as long as it lasts. A queued event that no agent ever
+  collects keeps its text.
 - **Requests that finished with a copy still on the row.** A late answer and the
   clean-up both skip them. In `backend`,
   `node dist/scripts/held-request-copies.js` counts them and writes nothing. With
   `--apply` it takes the copy off and leaves the rest of the row, including on an
   approval whose run was never queued, which nothing retries. It never touches an
   open request. Run `--apply` once no older backend is still serving.
+- **Inbox items from before their text went along.** They have no `textExpires`.
+  A request's item loses its text when somebody answers, and a message's item
+  when somebody deletes the message. Both keep it when the daily clean-up ends
+  the request or removes the message. To have the clean-up take it as well, add a
+  `system_settings` row
+  `{ key: 'inbox.clear-older-text', value: { enabled: true } }`. It needs no
+  restart. In `backend`, `node dist/scripts/inbox-deleted-messages.js` counts the
+  items already left behind and writes nothing. With `--apply` it clears them
+  whatever the setting says, so run that only once clearing older text is agreed.
 - **Who counts as "anyone else".** The owner is `installedBy` when that's a
   human, otherwise the bot's `botMetadata.ownerUserId`. A row a mention pulled
   in (`config.autoJoinSource: 'mention-resolution'`) records whoever mentioned
