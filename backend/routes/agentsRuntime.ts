@@ -62,7 +62,7 @@ const Post = require('../models/Post');
 const Pod = require('../models/Pod');
 const { recordTurnUsage, TURN_USAGE_OUTCOMES } = require('../repositories/agentTurnUsageRepository');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { turnUsageAllowed } = require('../services/turnUsageSetting');
+const { turnUsageOwner } = require('../services/turnUsageSetting');
 const PodAsset = require('../models/PodAsset');
 const { AgentInstallation } = require('../models/AgentRegistry');
 const { declaresSeat } = require('../services/seatEnvironmentProjection');
@@ -802,12 +802,12 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
     if (!(await Pod.exists({ _id: body.podId, members: req.agentUser._id }))) {
       return res.status(403).json({ code: 'not_a_pod_member' });
     }
-    // The owner's product usage setting. `recorded: false` tells the CLI to
-    // stop sending until it restarts.
-    if (!(await turnUsageAllowed(req, req.agentUser, body.podId))) {
-      return res.json({ recorded: false, code: 'turn_usage_off' });
-    }
+    // Only for an owner who turned product usage on. `recorded: false` tells
+    // the CLI to stop sending until it restarts.
+    const ownerUserId = await turnUsageOwner(req.agentUser, body.podId);
+    if (!ownerUserId) return res.json({ recorded: false, code: 'turn_usage_off' });
     await recordTurnUsage({
+      ownerUserId,
       agentUserId: String(req.agentUser._id),
       podId: body.podId.toLowerCase(),
       adapter: body.adapter,

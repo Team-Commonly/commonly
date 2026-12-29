@@ -74,7 +74,7 @@ describe('Self-serve account deletion', () => {
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
     // A deleted pod's claims go with it (F718).
-    await mockPg.query('CREATE TABLE IF NOT EXISTS agent_turn_usage (pod_id TEXT NOT NULL)');
+    await mockPg.query('CREATE TABLE IF NOT EXISTS agent_turn_usage (pod_id TEXT NOT NULL, owner_user_id TEXT)');
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
     // The solo-pod check reads reactions (F718).
@@ -142,6 +142,31 @@ describe('Self-serve account deletion', () => {
     await sweepAccountDeletions();
     expect(await count(other)).toBe(0);
     expect(await events().countDocuments({ userId: other._id })).toBe(0);
+  });
+
+  it('deletes their own agents\' turn usage on both delete paths, in a pod that stays, and nobody else\'s', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const pod = await Pod.create({ name: 'Stays', createdBy: other._id, members: [user._id, other._id] });
+    const add = (owner) => mockPg.query(
+      'INSERT INTO agent_turn_usage (pod_id, owner_user_id) VALUES ($1, $2)', [String(pod._id), String(owner._id)],
+    );
+    const owners = async () => (await mockPg.query('SELECT owner_user_id FROM agent_turn_usage')).rows.map((row) => row.owner_user_id);
+    await add(user); await add(other);
+    await deletion(app, issueSessionToken(user)).expect(204);
+    expect(await Pod.exists({ _id: pod._id })).toBeTruthy();
+    expect(await owners()).toEqual([String(other._id)]);
+    // A turn already past its check when the account went is caught by the sweep.
+    await add(user);
+    await sweepAccountDeletions();
+    expect(await owners()).toEqual([String(other._id)]);
+
+    const admin = await makeUser({ role: 'admin' });
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: admin._id } });
+    await request(app).delete(`/api/admin/users/${other._id}`).set('Authorization', `Bearer ${issueSessionToken(admin)}`).expect(200);
+    await sweepAccountDeletions();
+    expect(await Pod.exists({ _id: pod._id })).toBeTruthy();
+    expect(await owners()).toEqual([]);
   });
 
   // F788: the setter's id leaves the agent review dates they set; the dates stay.

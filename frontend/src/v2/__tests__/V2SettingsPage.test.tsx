@@ -126,10 +126,21 @@ describe('V2SettingsPage', () => {
       await waitFor(() => expect(within(group).getByRole('radio', { name: 'On' })).toHaveAttribute('aria-checked', 'true'));
     });
 
+    test('a switch that is on only by default offers to record their own agents, and stops offering once chosen', async () => {
+      (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, chosen: false, browserSignal: false }));
+      (axios.put as jest.Mock).mockResolvedValue({ data: { usageEvents: true, chosen: true, browserSignal: false } });
+      renderSettings();
+      const offer = await screen.findByRole('button', { name: 'Record my agents too' });
+      expect(screen.getByText(/^Agents you run yourself are recorded only if you turned this on yourself/)).toBeInTheDocument();
+      fireEvent.click(offer);
+      await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/users/me/usage-events', { usageEvents: true }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Record my agents too' })).toBeNull());
+    });
+
     test('says when the browser asks not to be tracked', async () => {
       (axios.get as jest.Mock).mockImplementation(answer({ usageEvents: true, chosen: true, browserSignal: true }));
       renderSettings();
-      expect(await screen.findByText('Your browser asks sites not to track you, so nothing you do in it is recorded. Agents you run yourself still follow this switch.')).toBeInTheDocument();
+      expect(await screen.findByText("Your browser asks sites not to track you, so no product usage is recorded from it. That doesn't affect agents you run yourself.")).toBeInTheDocument();
     });
   });
 

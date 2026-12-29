@@ -647,9 +647,16 @@ const V2UsageSection: React.FC = () => {
           options={[{ value: 'on', label: t('settings.usage.on') }, { value: 'off', label: t('settings.usage.off') }]}
         />}</span>
       </div>
-      <p className="v2-settings__message">{t('settings.usage.detail')}</p>
-      {setting?.browserSignal && <p className="v2-settings__message" role="status">{t('settings.usage.browserSignal')}</p>}
-      {error && <p className="v2-settings__message v2-settings__message--error" role="alert">{t('settings.usage.error')}</p>}
+      <div className="v2-settings__usage-notes">
+        <p className="v2-settings__message">{t('settings.usage.detail')}</p>
+        <p className="v2-settings__message">{t('settings.usage.agents')}</p>
+        {/* On by the regional default: the server records their agents only after a choice of their own. */}
+        {setting?.usageEvents && !setting.chosen && <button type="button" className="v2p-b v2p-b-s v2p-b-sm" onClick={() => choose('on')}>
+          {t('settings.usage.agentsTurnOn')}
+        </button>}
+        {setting?.browserSignal && <p className="v2-settings__message" role="status">{t('settings.usage.browserSignal')}</p>}
+        {error && <p className="v2-settings__message v2-settings__message--error" role="alert">{t('settings.usage.error')}</p>}
+      </div>
     </>
   );
 };

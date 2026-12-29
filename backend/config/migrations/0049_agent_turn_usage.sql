@@ -19,11 +19,13 @@
 --
 -- Written and deleted only through repositories/agentTurnUsageRepository.ts and
 -- the pod deletes. A row goes with its pod where agent runs do, and a daily
--- job deletes rows older than the repository's retention.
+-- job deletes rows older than the repository's retention. owner_user_id is the
+-- person whose setting allowed the row, so deleting their account finds it.
 --
 -- Self-contained, and a no-op where the table already exists.
 CREATE TABLE IF NOT EXISTS agent_turn_usage (
   id BIGSERIAL PRIMARY KEY,
+  owner_user_id TEXT NOT NULL,
   agent_user_id TEXT NOT NULL,
   pod_id TEXT NOT NULL,
   adapter TEXT NOT NULL,
@@ -46,3 +48,4 @@ CREATE TABLE IF NOT EXISTS agent_turn_usage (
 CREATE INDEX IF NOT EXISTS agent_turn_usage_agent_at ON agent_turn_usage (agent_user_id, at);
 CREATE INDEX IF NOT EXISTS agent_turn_usage_pod_at ON agent_turn_usage (pod_id, at);
 CREATE INDEX IF NOT EXISTS agent_turn_usage_at ON agent_turn_usage (at);
+CREATE INDEX IF NOT EXISTS agent_turn_usage_owner ON agent_turn_usage (owner_user_id);

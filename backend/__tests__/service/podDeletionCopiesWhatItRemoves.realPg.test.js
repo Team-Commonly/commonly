@@ -115,8 +115,8 @@ real("a pod's delete copies every Postgres row it removes (F755)", () => {
     [`hb-${id}`, id, JSON.stringify({ requesterUserId: PERSON }), PERSON]);
     await pool.query(`INSERT INTO message_claims (message_id, pod_id, claimed_by, expires_at)
       VALUES ($1, $2, 'nova', NOW() + INTERVAL '1 hour')`, [String(root), id]);
-    await pool.query(`INSERT INTO agent_turn_usage (agent_user_id, pod_id, adapter, wake, events, resumed, outcome)
-      VALUES ('agent-1', $1, 'claude', 'chat.mention', 1, true, 'posted')`, [id]);
+    await pool.query(`INSERT INTO agent_turn_usage (owner_user_id, agent_user_id, pod_id, adapter, wake, events, resumed, outcome)
+      VALUES ('owner-1', 'agent-1', $1, 'claude', 'chat.mention', 1, true, 'posted')`, [id]);
     return { id, root };
   };
 

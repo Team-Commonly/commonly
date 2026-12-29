@@ -43,6 +43,7 @@
   .v2-settings .v2p-lrow { grid-template-columns: minmax(0, 1fr) auto; min-height: 48px; padding: 8px 12px; }
   .v2-settings .v2p-lrow .lb, .v2-settings .v2p-disc > summary .lb { font-weight: 500; }
   .v2-settings .v2p-lrow .vl { display: none; }
+  .v2-settings .v2-settings__usage-notes { padding: 0 12px 2px; }
   .v2-settings .v2p-disc > summary { grid-template-columns: minmax(0, 1fr) auto auto; min-height: 48px; padding: 8px 12px; }
   .v2-settings .v2p-disc > summary .vl { display: none; }
   .v2-settings .v2p-disc > summary .v2-settings__vl--error { display: flex; grid-column: 1 / -1; order: 3; }
@@ -530,6 +531,9 @@
   font-size: 13px;
   line-height: 20px;
 }
+
+.v2-settings__usage-notes { padding: 0 16px 2px; }
+.v2-settings__usage-notes > .v2p-b { margin-bottom: 12px; }
 
 .v2-settings__message--error {
   color: var(--v2-text-primary);

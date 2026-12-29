@@ -454,8 +454,10 @@
     },
     "usage": {
       "label": "Share product usage with Commonly",
-      "detail": "Which screens you open and which buttons you press, by a fixed name. Never what you type. For agents you run yourself, the model's name, token and tool call counts, what woke each turn and how it ended, never its text. Those are kept for up to 180 days.",
-      "browserSignal": "Your browser asks sites not to track you, so nothing you do in it is recorded. Agents you run yourself still follow this switch.",
+      "detail": "Which screens you open and which buttons you press, by a fixed name. Never what you type.",
+      "agents": "Agents you run yourself are recorded only if you turned this on yourself: the model's name, token and tool call counts, what woke each turn and how it ended. Never its text. Kept for up to 180 days.",
+      "agentsTurnOn": "Record my agents too",
+      "browserSignal": "Your browser asks sites not to track you, so no product usage is recorded from it. That doesn't affect agents you run yourself.",
       "error": "Couldn't save that. Try again.",
       "on": "On",
       "off": "Off"

@@ -17,6 +17,8 @@ export const TURN_USAGE_OUTCOMES = ['posted', 'worked', 'nothing', 'failed', 'un
 export const TURN_USAGE_RETENTION_DAYS = 180;
 
 export interface AgentTurnUsage {
+  /** The person whose setting allowed the row; it goes with their account. */
+  ownerUserId: string;
   agentUserId: string;
   podId: string;
   adapter: string;
@@ -42,11 +44,11 @@ export const recordTurnUsage = async (turn: AgentTurnUsage, now: Date = new Date
     throw Object.assign(new Error('Turn usage needs PostgreSQL'), { code: 'turn_usage_store_unavailable', status: 503 });
   }
   await pool.query(
-    `INSERT INTO agent_turn_usage (agent_user_id, pod_id, adapter, model, wake, events, resumed,
+    `INSERT INTO agent_turn_usage (owner_user_id, agent_user_id, pod_id, adapter, model, wake, events, resumed,
        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, requests, tool_calls, subagents,
        compacted, outcome, at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-    [turn.agentUserId, turn.podId, turn.adapter, turn.model, turn.wake, turn.events, turn.resumed,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+    [turn.ownerUserId, turn.agentUserId, turn.podId, turn.adapter, turn.model, turn.wake, turn.events, turn.resumed,
       turn.input, turn.cacheRead, turn.cacheWrite, turn.output, turn.requests, turn.toolCalls, turn.subagents,
       turn.compacted, turn.outcome, now],
   );
@@ -61,4 +63,9 @@ export const deleteExpiredTurnUsage = async (now: Date = new Date()): Promise<nu
     [new Date(now.getTime() - TURN_USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000)],
   );
   return result.rowCount;
+};
+
+/** Account deletion: every row stored under this person's setting, in any pod. */
+export const deleteTurnUsageFor = async (ownerUserId: string): Promise<void> => {
+  await loadPool()?.query('DELETE FROM agent_turn_usage WHERE owner_user_id = $1', [ownerUserId]);
 };

@@ -35,8 +35,8 @@ const TURN = {
 const User = require('../../../models/User');
 const { deleteExpiredTurnUsage } = require('../../../repositories/agentTurnUsageRepository');
 
-const post = (body, country = 'US') => request(app).post('/api/agents/runtime/turn-usage')
-  .set('CF-IPCountry', country).send(body);
+// From outside the opt-in region, where the web app's own default is on.
+const post = (body) => request(app).post('/api/agents/runtime/turn-usage').set('CF-IPCountry', 'US').send(body);
 const rows = async () => (await mockDb.pool.query('SELECT * FROM agent_turn_usage ORDER BY id')).rows;
 
 describe('POST /api/agents/runtime/turn-usage', () => {
@@ -110,18 +110,15 @@ describe('POST /api/agents/runtime/turn-usage', () => {
 
   const OFF = { recorded: false, code: 'turn_usage_off' };
   test.each([
-    ['on', true, 'DE', true],
-    ['off', false, 'US', false],
-    ['never chosen, outside the opt-in region', undefined, 'US', true],
-    ['never chosen, in the EU', undefined, 'DE', false],
-    ['never chosen, in the UK', undefined, 'GB', false],
-    ['never chosen, country unknown', undefined, 'XX', false],
-  ])("follows the owner's product usage setting: %s", async (_name, usageEvents, country, stored) => {
+    ['on', true, true],
+    ['off', false, false],
+    ['never chosen', undefined, false],
+  ])('stores a turn only when its owner turned product usage on: %s', async (_name, usageEvents, stored) => {
     mockOwner = { preferences: { usageEvents } };
-    const response = await post(TURN, country);
+    const response = await post(TURN);
     expect(response.status).toBe(200);
     expect(response.body).toEqual(stored ? { recorded: true } : OFF);
-    expect(await rows()).toHaveLength(stored ? 1 : 0);
+    expect((await rows()).map((row) => row.owner_user_id)).toEqual(stored ? ['owner'] : []);
     expect(User.findById).toHaveBeenCalledWith('owner');
   });
 
@@ -146,8 +143,8 @@ describe('POST /api/agents/runtime/turn-usage', () => {
   });
 
   test('the daily cleanup drops rows past the retention, whichever agent they belong to', async () => {
-    const old = `INSERT INTO agent_turn_usage (agent_user_id, pod_id, adapter, wake, events, resumed, outcome, at)
-      VALUES ($1, $2, 'claude', 'heartbeat', 1, true, 'nothing', $3)`;
+    const old = `INSERT INTO agent_turn_usage (owner_user_id, agent_user_id, pod_id, adapter, wake, events, resumed, outcome, at)
+      VALUES ('owner', $1, $2, 'claude', 'heartbeat', 1, true, 'nothing', $3)`;
     const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     await mockDb.pool.query(old, ['seat-1', POD, daysAgo(181)]);
     await mockDb.pool.query(old, ['seat-1', POD, daysAgo(179)]);
