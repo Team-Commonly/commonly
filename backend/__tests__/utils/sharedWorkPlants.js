@@ -76,6 +76,9 @@ const PLANTS = {
     edits: [
       [TASKS, LEASE_CHECK, LEASE_CHECK.replace('await', `${on('finishHolder')} ? ${NO_REFUSAL} : await`), 0],
       [TASKS, '      ...writableLeaseCondition(req, userId, now, { creatorOverride: true }),', `      ...(${on('finishHolder')} || ${on('finishRace')} ? {} : writableLeaseCondition(req, userId, now, { creatorOverride: true })),`],
+      // The same check, for a task that nobody holds now.
+      [TASKS, '    const mayFinish = await finishConditions(', `    const mayFinish = ${on('finishHolder')} ? [] : await finishConditions(`],
+      [TASKS, '        ...(mayFinish.length > 0 ? { $and: mayFinish } : {}),', `        ...(mayFinish.length > 0 && !(${on('finishRace')}) ? { $and: mayFinish } : {}),`],
     ],
   },
   finishRace: {
