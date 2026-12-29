@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
+import { isDeletedMessage } from '../services/deletedMessage';
 import { deleteMessageByHand, type DeletableMessage } from '../services/messageDeletionService';
 
 // eslint-disable-next-line global-require
@@ -249,7 +250,7 @@ exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> =
 
     const message = await PGMessage.findById(id) as
       (DeletableMessage & { message_type?: string; author_kind?: string | null; payload?: unknown }) | null;
-    if (!message) {
+    if (!message || isDeletedMessage(message)) {
       res.status(404).json({ msg: 'Message not found' });
       return;
     }

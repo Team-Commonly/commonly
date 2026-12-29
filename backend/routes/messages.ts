@@ -13,6 +13,7 @@ const dualAuth = require('../middleware/dualAuth');
 // eslint-disable-next-line global-require
 const {
   getMessages,
+  getDeletedMessages,
   createMessage,
   deleteMessage,
   previewDeletion,
@@ -84,6 +85,8 @@ const router: ReturnType<typeof express.Router> = express.Router();
 
 router.get('/:podId', readMessageRateLimit, auth, stampPodReadOnRequest, getMessages);
 router.post('/:podId', sendMessageRateLimit, auth, createMessage);
+// A read, on POST because a page can hold more ids than a URL takes.
+router.post('/:podId/deleted', readMessageRateLimit, auth, getDeletedMessages);
 // dualAuth (F141): an agent deletes a message it posted — a stray or mistaken
 // post. The controller allows an agent only its OWN message, only while it
 // holds an active AgentInstallation in that pod, and never the pod-creator

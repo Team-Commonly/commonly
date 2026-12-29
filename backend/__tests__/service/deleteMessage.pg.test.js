@@ -35,7 +35,7 @@ const ExternalLink = require('../../models/ExternalLink');
 const DecisionRequest = require('../../models/DecisionRequest');
 const ApprovalAction = require('../../models/ApprovalAction');
 const AttentionItem = require('../../models/AttentionItem');
-const { AgentInstallation } = require('../../models/AgentRegistry');
+const { AgentInstallation, AgentRegistry } = require('../../models/AgentRegistry');
 const { getObjectStore } = require('../../services/objectStore');
 const { signAttachmentToken } = require('../../services/attachmentAccess');
 const { holdRunRequest } = require('../../services/runRequestService');
@@ -175,7 +175,10 @@ d('deleting a message by hand', () => {
       // Nothing can put words back in its place, and it can't be deleted twice.
       expect((await request(app).put(`/api/pg/messages/${id}`).set(...as(asker)).send({ content: WORDS })).status).toBe(403);
       await PGMessage.updatePayload(id, { note: WORDS });
-      expect((await del(id, owner, route)).status).toBe(404);
+      for (const user of [asker, owner]) {
+        expect((await del(id, user, route)).status).toBe(404);
+        expect((await ask(id, user)).status).toBe(404);
+      }
       expect(await row(id)).toEqual(left);
     });
 
@@ -205,6 +208,61 @@ d('deleting a message by hand', () => {
     const answers = await Promise.all([del(id, asker), del(id, asker)]);
     expect(answers.map((res) => res.status).sort()).toEqual([200, 404]);
     expect(deletedEvents()).toHaveLength(1);
+  });
+
+  describe('POST /api/messages/:podId/deleted, for a page that was offline', () => {
+    const which = (ids, user = owner, podId = pod._id) => (
+      request(app).post(`/api/messages/${podId}/deleted`).set(...as(user)).send({ ids }));
+
+    test('names the ones that went, and the row in the place of one that has replies', async () => {
+      const [kept, gone, root] = [await say(asker), await say(asker), await say(asker)];
+      await say(owner, 'on it', { root });
+      for (const id of [gone, root]) expect((await del(id, asker)).status).toBe(200);
+      const res = await which([kept, gone, root]);
+      expect(res.status).toBe(200);
+      expect(res.body.deleted).toHaveLength(2);
+      expect(res.body.deleted).toEqual(expect.arrayContaining([
+        { messageId: gone, message: null },
+        { messageId: root, message: expect.objectContaining({ id: root, content: GONE, message_type: 'system', thread_root_id: null }) },
+      ]));
+    });
+
+    test('knows a copied message by the id the page holds', async () => {
+      const [kept, gone] = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()].map(String);
+      await pool.query('UPDATE messages SET legacy_mongo_id = $2 WHERE id = $1', [await say(asker), kept]);
+      expect((await which([kept, gone])).body).toEqual({ deleted: [{ messageId: gone, message: null }] });
+    });
+
+    test('says nothing about an id it does not know, such as a message still being sent', async () => {
+      const id = await say(asker);
+      expect((await which([id, 'temp-1735467000000', '1735467000000123', '', null, { $gt: '' }])).body).toEqual({ deleted: [] });
+      expect((await which([])).body).toEqual({ deleted: [] });
+    });
+
+    test('answers for this pod only, and only to someone who can read it', async () => {
+      const elsewhere = await newPod(asker);
+      const secret = await say(asker, WORDS, { podId: elsewhere._id });
+      // The same answer as for a number no message ever had.
+      expect((await which([secret])).body).toEqual({ deleted: [{ messageId: secret, message: null }] });
+      const stranger = await person('cy');
+      expect((await which([await say(asker)], stranger)).status).toBe(401);
+      expect((await request(app).post(`/api/messages/${pod._id}/deleted`).send({ ids: [] })).status).toBe(401);
+      expect((await which(['1'], owner, new mongoose.Types.ObjectId())).status).toBe(404);
+    });
+
+    test('refuses a list it would not read whole', async () => {
+      expect((await which(Array.from({ length: 501 }, (_, i) => String(i + 1)))).status).toBe(400);
+      expect((await which('1')).status).toBe(400);
+    });
+
+    test('a store that cannot answer is an error, never "all deleted"', async () => {
+      const id = await say(asker);
+      const { pool: modelPool } = require('../../config/db-pg');
+      jest.spyOn(modelPool, 'query').mockRejectedValue(new Error('store down'));
+      const res = await which([id]);
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('MESSAGE_STORE_UNAVAILABLE');
+    });
   });
 
   describe('a request it made to an agent that asks its owner first', () => {
@@ -388,6 +446,29 @@ d('deleting a message by hand', () => {
       expect(await lines()).toHaveLength(1);
     });
 
+    test('ended, but its inbox item could not be closed: the second try closes it, and the pod is still told once', async () => {
+      const id = await say(asker);
+      const held = await hold(id);
+      jest.spyOn(AttentionItem, 'updateMany').mockRejectedValueOnce(new Error('store down'));
+      expect((await del(id, asker)).status).toBe(500);
+      expect((await row(id)).content).toBe(WORDS);
+      expect((await reread(held)).status).toBe('expired');
+      expect(await lines()).toEqual([]);
+
+      expect((await del(id, asker)).status).toBe(200);
+      await expectNoWords(held);
+      expect((await lines()).map((line) => line.content)).toEqual(["Ben deleted this request, so Nova won't run it."]);
+    });
+
+    test('one that had already ended gets no such line', async () => {
+      const id = await say(asker);
+      const held = await hold(id);
+      await PGMessage.delete(held.messageId);
+      await ApprovalAction.updateOne({ _id: held._id }, { $set: { status: 'expired' } });
+      expect((await del(id, asker)).status).toBe(200);
+      expect(await lines()).toEqual([]);
+    });
+
     test('the clean-up of old messages leaves an open request waiting', async () => {
       const id = await say(asker, WORDS, { at: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000) });
       const held = await hold(id);
@@ -449,6 +530,10 @@ d('deleting a message by hand', () => {
       ['an announcement', (name) => Announcement.collection.insertOne({ title: 'news', content: marker(name) })],
       ['a pinned link', (name) => ExternalLink.collection.insertOne({ name: 'plan', url: `/api/uploads/${name}` })],
       ['a decision card', (name) => DecisionRequest.collection.insertOne({ question: marker(name) })],
+      ['a plan an agent sent for review', (name) => pool.query(
+        `INSERT INTO hand_backs (id, pod_id, author_agent_user_id, agent_name, instance_id, asked, reviewer_user_id, plan, status)
+         VALUES ($1, 'p', 'a', 'nova', 'default', '{}', 'r', $2::jsonb, 'planned')`, [name, JSON.stringify({ text: marker(name) })],
+      )],
       ['somebody\'s picture', (name) => User.updateOne({ _id: owner._id }, { profilePicture: `/api/uploads/${name}` })],
     ];
     test.each(uses)('stay when %s uses them', async (_what, use) => {
@@ -468,6 +553,19 @@ d('deleting a message by hand', () => {
       expect(await stored(name)).toEqual({ bytes: true, row: true });
     });
 
+    // The last place looked in, so everything before it has already been searched.
+    const whileLooking = (what) => jest.spyOn(AgentRegistry, 'exists').mockImplementationOnce(async () => { await what(); return null; });
+
+    test('stay when something starts to use one while its uses are being looked up', async () => {
+      const { name, id } = await shared();
+      whileLooking(() => say(owner, marker(name)));
+      expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'used' }]);
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      // As visible as before.
+      expect(await File.findByFileName(name)).not.toBeNull();
+      expect((await fileRow(name)).leavingSince).toBeUndefined();
+    });
+
     test('of two messages that share one, the last to go takes it', async () => {
       const { name, id } = await shared();
       const other = await say(asker, marker(name));
@@ -483,6 +581,28 @@ d('deleting a message by hand', () => {
       expect((await ask(id, asker)).body).toEqual({ files: [] });
       expect((await del(id, asker)).body.files).toEqual([]);
       for (const name of names) expect(await stored(name)).toEqual({ bytes: true, row: true });
+    });
+
+    const DAY = 24 * 60 * 60 * 1000;
+    const uploadedAgo = (name, ms) => File.collection.updateOne({ fileName: name }, { $set: { createdAt: new Date(Date.now() - ms) } });
+
+    test('uploaded long before the message stay: they came with an earlier one', async () => {
+      const { name, id } = await shared();
+      await uploadedAgo(name, 2 * DAY);
+      expect((await ask(id, asker)).body).toEqual({ files: [{ name: 'plan.pdf', stays: 'earlier' }] });
+      expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'earlier' }]);
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      expect((await fileRow(name)).leavingSince).toBeUndefined();
+    });
+
+    test('go with a message sent hours after the upload, or changed to carry them', async () => {
+      const { name, id } = await shared();
+      await uploadedAgo(name, 20 * 60 * 60 * 1000);
+      expect((await del(id, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'deleted' }]);
+      const added = await upload(asker);
+      const older = await say(asker, marker(added), { at: new Date(Date.now() - 3 * DAY) });
+      expect((await del(older, asker)).body.files).toEqual([{ name: 'plan.pdf', outcome: 'deleted' }]);
+      for (const gone of [name, added]) expect(await stored(gone)).toEqual({ bytes: false, row: false });
     });
 
     test('stay when the owner of the pod deletes somebody else\'s message', async () => {
@@ -537,6 +657,30 @@ d('deleting a message by hand', () => {
       const { name, id } = await shared();
       await later(name);
       await PGMessage.delete(id);
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: false, row: false });
+    });
+
+    test('hidden by a delete that then stopped are looked up again before their bytes go', async () => {
+      const { name } = await shared();
+      await File.collection.updateOne({ fileName: name }, { $set: { removedAt: new Date() } });
+      await later(name);
+      // It can't tell: out of sight still, and tried again.
+      jest.spyOn(Task, 'exists').mockRejectedValueOnce(new Error('store down'));
+      await pool.query('DELETE FROM messages');
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      expect(await File.findByFileName(name)).toBeNull();
+      // Something uses it after all: it comes back.
+      const other = await say(owner, marker(name));
+      await sweepLeavingFiles();
+      expect(await stored(name)).toEqual({ bytes: true, row: true });
+      expect(await File.findByFileName(name)).not.toBeNull();
+      expect((await fileRow(name)).leavingSince).toBeUndefined();
+      // Nothing does: it goes.
+      await PGMessage.delete(other);
+      await File.collection.updateOne({ fileName: name }, { $set: { removedAt: new Date() } });
+      await later(name);
       await sweepLeavingFiles();
       expect(await stored(name)).toEqual({ bytes: false, row: false });
     });

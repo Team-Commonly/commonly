@@ -102,6 +102,8 @@ function withoutActor<T>(row: T): T {
 }
 
 const USER_ID = /^[a-f\d]{24}$/i;
+/** The largest id a Postgres serial column holds: comparing it with a larger one is an error. */
+const MAX_ROW_ID = 2147483647;
 const actorId = (value: unknown): string | null => (
   typeof value === 'string' && USER_ID.test(value) ? value : null
 );
@@ -446,6 +448,27 @@ class Message {
       console.error('Error in findById:', e.message);
       throw error;
     }
+  }
+
+  /**
+   * Which of these messages are no longer in this pod, each with the row in its
+   * place if one stays. An id no message can have is left out.
+   */
+  static async deletedAmong(
+    podId: string, ids: string[],
+  ): Promise<Array<{ messageId: string; message: FormattedMessage | null }>> {
+    const numeric = ids.filter((id) => /^\d{1,10}$/.test(id) && Number(id) <= MAX_ROW_ID);
+    const legacy = ids.filter((id) => USER_ID.test(id));
+    if (!numeric.length && !legacy.length) return [];
+    const { rows } = await (pool as PgPool).query(
+      `SELECT id, legacy_mongo_id, (${IS_DELETED}) AS deleted FROM messages
+       WHERE pod_id = $1 AND (id = ANY($2::int[]) OR legacy_mongo_id = ANY($3::text[]))`,
+      [podId, numeric, legacy],
+    );
+    const found = new Map(rows.flatMap((row) => [[String(row.id), row], [String(row.legacy_mongo_id), row]]));
+    return Promise.all([...new Set([...numeric, ...legacy])]
+      .filter((id) => found.get(id)?.deleted !== false)
+      .map(async (id) => ({ messageId: id, message: found.has(id) ? await Message.findById(id) : null })));
   }
 
   // The attention sweep needs an existence check, not a bounded page of

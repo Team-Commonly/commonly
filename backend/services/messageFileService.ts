@@ -1,15 +1,16 @@
 /**
  * A message deleted by hand takes its files with it: the ones its author uploaded
- * to that pod and that nothing else uses. The clean-up of old messages never comes
- * here, so it leaves files alone.
+ * to that pod with it and that nothing else uses. The clean-up of old messages never
+ * comes here, so it leaves files alone.
  *
- * Whether something else uses a file is asked twice: for the confirmation, and
- * again once the message is gone. A file it can't answer for stays.
+ * Whether something else uses a file is looked up for the confirmation, and again
+ * once the message is gone. A file it can't answer for stays.
  *
  * Two dates on the file make this survive a failure. `leavingSince` is set before
  * the message goes, so a restart in between is finished by the sweep. `removedAt`
- * is set before the stored bytes go, and hides the file everywhere (models/File),
- * so one whose bytes are still there is not in the pod's list or readable by link.
+ * hides the file everywhere (models/File) before the last look and before its bytes
+ * go: whatever starts to use it before then is found, and a file whose bytes are
+ * still there is not in the pod's list or readable by link.
  */
 import type { Schema, Types } from 'mongoose';
 import { escapeRegExp } from '../utils/escape';
@@ -19,29 +20,42 @@ const File = require('../models/File');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getObjectStore } = require('./objectStore');
 
-export type FileOutcome = 'deleted' | 'used' | 'unknown' | 'retrying';
+/** Why a file stays: something else uses it, that couldn't be told, or it was uploaded long before the message. */
+type Stays = 'used' | 'unknown' | 'earlier';
+export type FileOutcome = 'deleted' | 'retrying' | Stays;
 interface OwnFile { _id: Types.ObjectId; fileName: string; originalName: string }
-interface FileMessage { id: unknown; pod_id: unknown; user_id: unknown; content?: unknown; payload?: unknown }
+interface FileMessage {
+  id: unknown; pod_id: unknown; user_id: unknown; created_at?: unknown; content?: unknown; payload?: unknown;
+}
 
 /** Longer than any delete request takes, so the sweep never works on a file one is still settling. */
 const SETTLE_MS = 2 * 60 * 1000;
 const SWEEP_LIMIT = 200;
+/**
+ * How long an upload can wait in an unsent message and still count as uploaded with it.
+ * Nothing links the two, and an older file may have come with a message that is gone by now.
+ */
+const WITH_MESSAGE_MS = 24 * 60 * 60 * 1000;
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 const FILE_REFS = [/\[\[upload:([A-Za-z0-9._-]{1,128})(?=[|\]])/g, /\/api\/uploads\/([A-Za-z0-9._-]{1,128})/g];
 
-/** The files this message shows that the person deleting it uploaded to its pod. */
-const ownFiles = async (message: FileMessage, deletedBy: string): Promise<OwnFile[]> => {
+/** The files this message shows that the person deleting it uploaded to its pod, and whether each came with it. */
+const ownFiles = async (message: FileMessage, deletedBy: string): Promise<Array<OwnFile & { came: boolean }>> => {
   if (String(message.user_id) !== deletedBy) return [];
   if (!OBJECT_ID.test(deletedBy) || !OBJECT_ID.test(String(message.pod_id))) return [];
   const text = `${message.content || ''} ${JSON.stringify(message.payload || '')}`;
   const names = FILE_REFS.flatMap((ref) => Array.from(text.matchAll(ref), (match) => match[1]));
   if (!names.length) return [];
-  return File.find({ fileName: { $in: [...new Set(names)] }, uploadedBy: deletedBy, podId: message.pod_id })
-    .select('_id fileName originalName').sort({ _id: 1 }).lean();
+  const files: Array<OwnFile & { createdAt: Date }> = await File.find(
+    { fileName: { $in: [...new Set(names)] }, uploadedBy: deletedBy, podId: message.pod_id },
+  ).select('_id fileName originalName createdAt').sort({ _id: 1 }).lean();
+  const since = new Date(message.created_at as string | Date).getTime() - WITH_MESSAGE_MS;
+  // With either date missing the comparison is false, and the file stays.
+  return files.map(({ createdAt, ...file }) => ({ ...file, came: new Date(createdAt).getTime() >= since }));
 };
 
 // Every text field of a model, lists and nested parts included, so a field added
-// later is searched too. Untyped fields are not: none of these keeps a file name in one.
+// later is searched too. An untyped field can't be named in a query, so what is in one doesn't count.
 const textPaths = (schema: Schema, prefix = ''): string[] => {
   const paths: string[] = [];
   schema.eachPath((path, type) => {
@@ -82,7 +96,10 @@ const usedInMessages = async (name: string, except: Except | null): Promise<bool
     const { rows } = await pool.query(
       'SELECT id, payload FROM messages WHERE content LIKE $1 OR payload::text LIKE $1', [`%${name}%`],
     );
-    return rows.some((row: { id: unknown; payload?: { approvalId?: unknown } }) => isOther(row.id, row.payload));
+    // Its cards show the start of a plan or a result, so the whole of it is looked at here.
+    const handBacks = await pool.query('SELECT 1 FROM hand_backs h WHERE h::text LIKE $1 LIMIT 1', [`%${name}%`]);
+    return handBacks.rows.length > 0
+      || rows.some((row: { id: unknown; payload?: { approvalId?: unknown } }) => isOther(row.id, row.payload));
   }
   const MongoMessage = require('../models/Message');
   const rows = await MongoMessage.find({ $or: [{ content: new RegExp(escapeRegExp(name)) }, { payload: { $ne: null } }] })
@@ -104,6 +121,16 @@ const usedElsewhere = async (name: string, except: Except | null = null): Promis
 };
 /* eslint-enable global-require, @typescript-eslint/no-require-imports */
 
+/** What keeps this file, or null when nothing does. */
+const useOf = async (file: OwnFile, except: Except | null = null): Promise<'used' | 'unknown' | null> => {
+  try {
+    return await usedElsewhere(file.fileName, except) ? 'used' : null;
+  } catch (error) {
+    console.warn('[message-files] could not check where a file is used:', (error as Error).message);
+    return 'unknown';
+  }
+};
+
 /**
  * What deleting this message would do to each of its files, for the confirmation:
  * `stays` is null for one that goes. The message itself doesn't count as a use, nor
@@ -111,7 +138,7 @@ const usedElsewhere = async (name: string, except: Except | null = null): Promis
  */
 export const previewFiles = async (
   message: FileMessage & { pgId?: unknown }, deletedBy: string,
-): Promise<Array<{ name: string; stays: 'used' | 'unknown' | null }>> => {
+): Promise<Array<{ name: string; stays: Stays | null }>> => {
   const files = await ownFiles(message, deletedBy);
   if (!files.length) return [];
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -122,23 +149,26 @@ export const previewFiles = async (
     'heldEvent.payload.messageId': { $in: [String(message.id), String(message.pgId)] },
   }).select('_id').lean() as Array<{ _id: unknown }>;
   const except = { messageId: String(message.pgId || message.id), approvalIds: requests.map((row) => String(row._id)) };
-  return Promise.all(files.map(async (file) => {
-    const stays = await usedElsewhere(file.fileName, except).then((used) => (used ? 'used' as const : null), (error) => {
-      console.warn('[message-files] could not check where a file is used:', (error as Error).message);
-      return 'unknown' as const;
-    });
-    return { name: file.originalName, stays };
-  }));
+  const answers: Array<{ name: string; stays: Stays | null }> = [];
+  for (const file of files) {
+    // One at a time: each is a search of everything a file can be used in.
+    // eslint-disable-next-line no-await-in-loop
+    answers.push({ name: file.originalName, stays: file.came ? await useOf(file, except) : 'earlier' });
+  }
+  return answers;
 };
 
-/** Before the message goes: marks its files, so one left behind by a failure is finished later. */
-export const markLeaving = async (message: FileMessage, deletedBy: string): Promise<OwnFile[]> => {
+/** Before the message goes: marks the files that came with it, so one left behind by a failure is finished later. */
+export const markLeaving = async (message: FileMessage, deletedBy: string): Promise<Array<OwnFile & { came: boolean }>> => {
   const files = await ownFiles(message, deletedBy);
-  if (files.length) {
-    await File.updateMany({ _id: { $in: files.map((file) => file._id) } }, { $set: { leavingSince: new Date() } });
-  }
+  const leaving = files.filter((file) => file.came).map((file) => file._id);
+  if (leaving.length) await File.updateMany({ _id: { $in: leaving } }, { $set: { leavingSince: new Date() } });
   return files;
 };
+
+const keep = (file: OwnFile): Promise<unknown> => (
+  File.updateOne({ _id: file._id }, { $unset: { leavingSince: '', removedAt: '' } })
+);
 
 // Bytes first: the row is what a later attempt finds them by.
 const removeFile = async (file: OwnFile): Promise<void> => {
@@ -147,32 +177,34 @@ const removeFile = async (file: OwnFile): Promise<void> => {
 };
 
 const settle = async (file: OwnFile): Promise<FileOutcome> => {
-  let outcome: FileOutcome = 'retrying';
   try {
-    const used = await usedElsewhere(file.fileName).catch((error) => {
-      console.warn('[message-files] could not check where a file is used:', (error as Error).message);
-      return null;
-    });
-    if (used !== false) {
-      await File.updateOne({ _id: file._id }, { $unset: { leavingSince: '' } });
-      return used ? 'used' : 'unknown';
+    // The first look spares a file that is in use from being hidden at all.
+    let stays = await useOf(file);
+    if (!stays) {
+      await File.updateOne({ _id: file._id }, { $set: { removedAt: new Date() } });
+      stays = await useOf(file);
     }
-    await File.updateOne({ _id: file._id }, { $set: { removedAt: new Date() } });
+    if (stays) {
+      await keep(file);
+      return stays;
+    }
     await removeFile(file);
-    outcome = 'deleted';
+    return 'deleted';
   } catch (error) {
     // Still marked, so the sweep tries again.
     console.warn('[message-files] a deleted message\'s file is left for a retry:', (error as Error).message);
+    return 'retrying';
   }
-  return outcome;
 };
 
 /** Once the message is gone: of several messages with one file, the last to go takes it. */
-export const settleFiles = async (files: OwnFile[]): Promise<Array<{ name: string; outcome: FileOutcome }>> => {
+export const settleFiles = async (
+  files: Array<OwnFile & { came?: boolean }>,
+): Promise<Array<{ name: string; outcome: FileOutcome }>> => {
   const settled = [];
   for (const file of files) {
     // eslint-disable-next-line no-await-in-loop
-    settled.push({ name: file.originalName, outcome: await settle(file) });
+    settled.push({ name: file.originalName, outcome: file.came === false ? 'earlier' as const : await settle(file) });
   }
   return settled;
 };
@@ -183,10 +215,15 @@ export const sweepLeavingFiles = async (): Promise<void> => {
   const hidden: OwnFile[] = await File.find({ ...due, removedAt: { $ne: null } })
     .select('_id fileName originalName').limit(SWEEP_LIMIT).lean();
   for (const file of hidden) {
-    // eslint-disable-next-line no-await-in-loop
-    await removeFile(file).catch((error) => {
+    try {
+      // Hidden, but maybe never looked up again: the server can have stopped in between.
+      // eslint-disable-next-line no-await-in-loop
+      const stays = await useOf(file);
+      // eslint-disable-next-line no-await-in-loop
+      if (stays !== 'unknown') await (stays ? keep(file) : removeFile(file));
+    } catch (error) {
       console.warn('[message-files] a removed file still has its bytes:', (error as Error).message);
-    });
+    }
   }
   await settleFiles(await File.find(due).select('_id fileName originalName').limit(SWEEP_LIMIT).lean());
 };

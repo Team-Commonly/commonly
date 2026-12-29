@@ -1722,9 +1722,10 @@ export const endRunRequestsWithoutCards = async (cutoff: Date): Promise<void> =>
  * the inbox and the card. A request already answered keeps its answer and its run.
  * The clean-up of old messages never comes here: that ends a request with its card.
  *
- * Returns the requests this ended. The caller tells the pod about them once the
- * message is gone, since a line beside a message counts as a reply to it. Throws if
- * anything is left with the words, and running it again finishes the job.
+ * Returns the requests a deletion ended that the pod hasn't been told about, one an
+ * earlier try ended included. The caller tells it once the message is gone, since a
+ * line beside a message counts as a reply to it. Throws if anything is left with the
+ * words, and running it again finishes the job.
  */
 export const takeBackDeletedRequests = async (
   { podId, messageIds, deletedBy }: { podId: unknown; messageIds: unknown[]; deletedBy: string | null },
@@ -1736,7 +1737,7 @@ export const takeBackDeletedRequests = async (
   }) as IApprovalAction[];
   // eslint-disable-next-line global-require
   const { resolve: resolveAttention } = require('./attentionItemService');
-  const ended: IApprovalAction[] = [];
+  const untold: IApprovalAction[] = [];
   for (const row of rows) {
     const mark = row.askDeletedAt
       ? { askDeletedAt: row.askDeletedAt, askDeletedByAsker: row.askDeletedByAsker }
@@ -1745,12 +1746,10 @@ export const takeBackDeletedRequests = async (
     // eslint-disable-next-line no-await-in-loop
     let current = await ApprovalAction.findOneAndUpdate(
       { _id: row._id, status: 'flagged' },
-      { $set: { ...withoutHeldWords(row), ...mark, status: 'expired', resolvedAt: new Date() } },
+      { $set: { ...withoutHeldWords(row), ...mark, status: 'expired', resolvedAt: new Date(), askDeletedUntold: true } },
       { returnDocument: 'after' },
     );
-    if (current) {
-      ended.push(current);
-    } else {
+    if (!current) {
       // eslint-disable-next-line no-await-in-loop
       current = await ApprovalAction.findOneAndUpdate({ _id: row._id }, { $set: mark }, { returnDocument: 'after' });
       if (!current) continue;
@@ -1763,15 +1762,19 @@ export const takeBackDeletedRequests = async (
     await resolveAttention('approval_action', row._id, { strict: true, dropText: true });
     // eslint-disable-next-line no-await-in-loop
     await updateCardEverywhere(current, { strict: true });
+    if (current.askDeletedUntold) untold.push(current);
   }
-  return ended;
+  return untold;
 };
 
 /** Tells the pod that these requests ended with their message, beside what is left of it. */
-export const noteDeletedRequests = async (ended: IApprovalAction[]): Promise<void> => {
-  for (const row of ended) {
+export const noteDeletedRequests = async (untold: IApprovalAction[]): Promise<void> => {
+  for (const row of untold) {
+    // Claimed first, so two callers that both found it untold tell the pod once.
     // eslint-disable-next-line no-await-in-loop
-    await noteRunRequestEnded(row, await agentLabelFor(row));
+    const claim = await ApprovalAction.updateOne({ _id: row._id, askDeletedUntold: true }, { $unset: { askDeletedUntold: '' } });
+    // eslint-disable-next-line no-await-in-loop
+    if (claim.modifiedCount) await noteRunRequestEnded(row, await agentLabelFor(row));
   }
 };
 
