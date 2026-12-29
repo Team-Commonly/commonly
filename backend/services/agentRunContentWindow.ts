@@ -6,11 +6,12 @@
  * event, an issue body, an exception that echoed either). Nothing in the
  * product reads any of them back: every AgentRun reader selects metadata only.
  * So after RUN_CONTENT_WINDOW_DAYS they are unset and the
- * row stays, with its status, errorKind, trigger, tokens, timings, models and
+ * row stays, with its status, errorKind, errorCode, trigger, tokens, timings, models and
  * tool names, so proof of life, recent activity, traces and spend history are
  * unchanged. No row is deleted.
  */
 import AgentRun from '../models/AgentRun';
+import { runErrorCodeExpression } from './agentRunErrorCode';
 
 export const RUN_CONTENT_WINDOW_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -69,6 +70,15 @@ export const redactExpiredRunContent = async (
           },
         },
         contentRedactedAt: now,
+        // F853: a failed run from before the code existed gets it here, while
+        // its error text is still there to read.
+        errorCode: {
+          $cond: [
+            { $and: [{ $eq: ['$status', 'failed'] }, { $not: ['$errorCode'] }] },
+            runErrorCodeExpression(),
+            { $ifNull: ['$errorCode', '$$REMOVE'] },
+          ],
+        },
       },
     },
     { $unset: 'errorMessage' },

@@ -158,4 +158,51 @@ describe('AgentRun content window', () => {
     expect(row.turns).toEqual([]);
     expect(row.contentRedactedAt).toBeInstanceOf(Date);
   });
+
+  describe('F853: a failed run keeps why it failed', () => {
+    const { runErrorCode } = require('../../services/agentRunErrorCode');
+    // Written past the model, as a run from before the code existed was.
+    const oldRow = async (fields) => (await AgentRun.collection.insertOne({
+      podId: new mongoose.Types.ObjectId(), agentName: 'scout', trigger: 'heartbeat', startedAt: daysAgo(90), turns: [], ...fields,
+    })).insertedId;
+
+    test.each([
+      ['llm_error', 'LiteLLM HTTP 401: {"error":{"message":"private\\nbody"}}', 'our_key_refused'],
+      ['llm_error', 'LiteLLM HTTP 400: {"error":"line one\nBudget has been exceeded!"}', 'our_limit'],
+      ['llm_error', 'LiteLLM HTTP 500: {"error":"HTTP 401 timeout"}', 'server_error'],
+      ['llm_error', 'LiteLLM HTTP 502: <html>upstream returned HTTP 401</html>', 'server_error'],
+      ['llm_error', 'Model deepseek-chat: HTTP 504', 'timed_out'],
+      ['llm_error', 'timeout of 120000ms exceeded', 'timed_out'],
+      ['llm_error', 'connect ECONNREFUSED 10.0.0.1:4000', 'unreachable'],
+      ['llm_error', undefined, 'other'],
+      ['spend_cap', 'the next model call would pass the daily spend cap ($1)', 'agent_spend_cap'],
+      ['timeout', 'exceeded MAX_WALL_CLOCK_MS (1ms)', 'run_too_long'],
+      ['config', 'LiteLLM resolved to null at dispatch time', 'site_settings'],
+      ['tool_error', 'HTTP 401', 'other'],
+      [undefined, undefined, 'other'],
+    ])('%s, %p: the code is kept, the text goes, and JavaScript agrees with MongoDB', async (errorKind, errorMessage, code) => {
+      const _id = await oldRow({ status: 'failed', ...(errorKind ? { errorKind } : {}), ...(errorMessage ? { errorMessage } : {}) });
+      await redactExpiredRunContent({ apply: true, now: NOW });
+      const row = await AgentRun.collection.findOne({ _id });
+      expect(row.errorCode).toBe(code);
+      expect(row).not.toHaveProperty('errorMessage');
+      expect(runErrorCode(errorKind, errorMessage)).toBe(code);
+    });
+
+    test('a run that worked gets no code, and a code already saved stays', async () => {
+      const worked = await oldRow({ status: 'succeeded' });
+      const coded = await oldRow({ status: 'failed', errorKind: 'llm_error', errorCode: 'our_limit', errorMessage: 'Model x: HTTP 400' });
+      await redactExpiredRunContent({ apply: true, now: NOW });
+      expect(await AgentRun.collection.findOne({ _id: worked })).not.toHaveProperty('errorCode');
+      expect((await AgentRun.collection.findOne({ _id: coded })).errorCode).toBe('our_limit');
+    });
+
+    test('a failed run is saved with its code whichever path failed it', async () => {
+      const [failed, worked] = await AgentRun.create([
+        runAt(NOW, { errorKind: 'config', errorMessage: 'x' }), runAt(NOW, { status: 'succeeded', errorKind: undefined }),
+      ]);
+      expect(failed.errorCode).toBe('site_settings');
+      expect(worked.errorCode).toBeUndefined();
+    });
+  });
 });
