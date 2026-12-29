@@ -16,10 +16,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
+    types: [submitted]
   # `deleted` too: removing the only reply must re-fail the status rather
-  # than leave a stale success on the head.
+  # than leave a stale success on the head. Not `edited`: an edit can't change
+  # who wrote a comment, which is all the count reads.
   pull_request_review_comment:
-    types: [created, edited, deleted]
+    types: [created, deleted]
 
 permissions:
   contents: read
@@ -36,6 +38,24 @@ permissions:
 
 jobs:
   count:
+    # Skip events that can't change the count, before they take a runner. GitHub
+    # sends a review event and a comment event for every reply in a thread, and
+    # one comment event per thread CodeRabbit opens, so most runs used to repeat
+    # the one before. A skipped run posts nothing and leaves the status as it was.
+    #   - CodeRabbit opens threads in a review that has a summary: count once, there.
+    #   - Anyone else's reply inside a thread is an answer: count.
+    #   - A deleted comment can take an answer away: count.
+    # Known gap: a thread CodeRabbit opens in a review with no summary is only
+    # counted at the next event. The press counts threads itself before merging.
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request_review' &&
+        startsWith(github.event.review.user.login, 'coderabbitai') &&
+        github.event.review.body != '') ||
+      (github.event_name == 'pull_request_review_comment' &&
+        (github.event.action == 'deleted' ||
+          (github.event.comment.in_reply_to_id &&
+            !startsWith(github.event.comment.user.login, 'coderabbitai'))))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
