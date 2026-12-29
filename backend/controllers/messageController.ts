@@ -1,14 +1,15 @@
 import type { Request, Response } from 'express';
-import { listPodMessages } from '../repositories/messageRepository';
+import { deletedMessages, listPodMessages } from '../repositories/messageRepository';
+import { isDeletedMessage } from '../services/deletedMessage';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
+import { deleteMessageByHand, type DeletableMessage } from '../services/messageDeletionService';
+import { previewFiles } from '../services/messageFileService';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
 // eslint-disable-next-line global-require
 const MongoMessage = require('../models/Message');
-// eslint-disable-next-line global-require
-const { dropRecapsCovering } = require('../services/summaryRetention');
 // eslint-disable-next-line global-require
 const PGMessage = require('../models/pg/Message');
 // eslint-disable-next-line global-require
@@ -82,6 +83,34 @@ const normalizeMongo = (m: Record<string, unknown>): NormalizedMessage => {
   };
 };
 
+type ReadablePod = { members: Array<{ toString(): string }>; type?: string; createdBy?: unknown };
+
+/** The pod and the person reading it, or null once the refusal has been sent. */
+const findReadablePod = async (
+  podId: string, req: AuthRequest, res: Response, options?: { opening: boolean },
+): Promise<{ pod: ReadablePod; userId: string } | null> => {
+  const pod = await Pod.findById(podId) as ReadablePod | null;
+  if (!pod) {
+    res.status(404).json({ msg: 'Pod not found' });
+    return null;
+  }
+
+  const userId = req.userId || req.user?.id;
+  if (!userId) {
+    res.status(401).json({ msg: 'User authentication failed' });
+    return null;
+  }
+
+  // canViewPod decides. For an agent-dm that includes people who own one of
+  // the two agents or are in a pod with both, so a team can read what its
+  // agents say to each other without being added to the chat.
+  if (!(await DMService.canViewPod(userId, pod, options))) {
+    res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
+    return null;
+  }
+  return { pod, userId };
+};
+
 exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { podId } = req.params;
@@ -120,26 +149,9 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
       return;
     }
 
-    const pod = await Pod.findById(podId) as { members: Array<{ toString(): string }>; type?: string; createdBy?: unknown } | null;
-    if (!pod) {
-      res.status(404).json({ msg: 'Pod not found' });
-      return;
-    }
-
-    const userId = req.userId || req.user?.id;
-    if (!userId) {
-      res.status(401).json({ msg: 'User authentication failed' });
-      return;
-    }
-
-    // canViewPod decides. For an agent-dm that includes people who own one of
-    // the two agents or are in a pod with both, so a team can read what its
-    // agents say to each other without being added to the chat.
-    const canView = await DMService.canViewPod(userId, pod, { opening: true });
-    if (!canView) {
-      res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
-      return;
-    }
+    const readable = await findReadablePod(podId, req, res, { opening: true });
+    if (!readable) return;
+    const { pod, userId } = readable;
 
     // First page of a pod the person created: their first look at their own
     // workspace. Write-once, fire-and-forget (services/onboardingMarks.ts).
@@ -173,6 +185,41 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in getMessages:', e.message);
+    if (e.kind === 'ObjectId') {
+      res.status(404).json({ error: 'Pod not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Server Error' });
+  }
+};
+
+/** As many as the app keeps in one call: what an offline page holds is asked about in pieces. */
+const MAX_DELETED_IDS = 500;
+
+/**
+ * POST /api/messages/:podId/deleted: which of the messages a page holds were deleted
+ * while it was offline and heard no `messageDeleted`. Open to whoever can read the pod.
+ */
+exports.getDeletedMessages = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { ids } = (req.body || {}) as { ids?: unknown };
+    if (!Array.isArray(ids) || ids.length > MAX_DELETED_IDS) {
+      res.status(400).json({ msg: `ids must be a list of at most ${MAX_DELETED_IDS} message ids` });
+      return;
+    }
+    const { podId } = req.params;
+    if (!(await findReadablePod(podId, req, res))) return;
+    res.json({ deleted: await deletedMessages(podId, ids.filter((id): id is string => typeof id === 'string')) });
+  } catch (err) {
+    const e = err as { message?: string; kind?: string; code?: string };
+    if (e.code === 'MESSAGE_STORE_UNAVAILABLE') {
+      res.status(503).json({
+        error: 'Messages are temporarily unavailable. Please try again shortly.',
+        code: 'MESSAGE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    console.error('Error in getDeletedMessages:', e.message);
     if (e.kind === 'ObjectId') {
       res.status(404).json({ error: 'Pod not found' });
       return;
@@ -474,138 +521,145 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
   }
 };
 
-exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    // With PG_HOST set, PostgreSQL is the only message store (TASK-503). A
-    // copied legacy message answers to its Mongo id through resolveId, and the
-    // PG row is the one to delete. PG unreachable is a retryable 503, never a
-    // delete of the Mongo copy that would leave the message visible in PG.
-    const messageId = req.params.id;
-    let message: NormalizedMessage | null = null;
-    let pgId: string | null = null;
-    if (process.env.PG_HOST) {
-      try {
-        pgId = await PGMessage.resolveId(messageId);
-        if (pgId) message = await PGMessage.findById(pgId) as NormalizedMessage | null;
-      } catch (pgError) {
-        console.warn('[messageController] PG delete lookup failed:', (pgError as Error).message);
-        res.status(503).json({
-          error: 'Messages are temporarily unavailable. Please try again shortly.',
-          code: 'MESSAGE_STORE_UNAVAILABLE',
-        });
-        return;
-      }
-    } else {
-      const mongoMsg = await MongoMessage.findById(messageId) as Record<string, unknown> | null;
-      if (mongoMsg) message = normalizeMongo(mongoMsg);
+/**
+ * The message this caller may delete, or null once the refusal has been sent. The
+ * delete and the question asked before it share this, so neither tells a caller
+ * more than the other would.
+ */
+const findDeletable = async (req: AuthRequest, res: Response): Promise<DeletableMessage | null> => {
+  // With PG_HOST set, PostgreSQL is the only message store (TASK-503). A
+  // copied legacy message answers to its Mongo id through resolveId, and the
+  // PG row is the one to delete. PG unreachable is a retryable 503, never a
+  // delete of the Mongo copy that would leave the message visible in PG.
+  const messageId = req.params.id;
+  let message: NormalizedMessage | null = null;
+  let pgId: string | null = null;
+  if (process.env.PG_HOST) {
+    try {
+      pgId = await PGMessage.resolveId(messageId);
+      if (pgId) message = await PGMessage.findById(pgId) as NormalizedMessage | null;
+    } catch (pgError) {
+      console.warn('[messageController] PG delete lookup failed:', (pgError as Error).message);
+      res.status(503).json({
+        error: 'Messages are temporarily unavailable. Please try again shortly.',
+        code: 'MESSAGE_STORE_UNAVAILABLE',
+      });
+      return null;
     }
+  } else {
+    const mongoMsg = await MongoMessage.findById(messageId) as Record<string, unknown> | null;
+    if (mongoMsg) message = normalizeMongo(mongoMsg);
+  }
 
-    if (!message) {
-      res.status(404).json({ msg: 'Message not found' });
-      return;
+  if (!message || isDeletedMessage(message)) {
+    res.status(404).json({ msg: 'Message not found' });
+    return null;
+  }
+
+  // A row the platform wrote (a system line, an approval or run-request
+  // card, a kernel intro or nudge) is stored under the account it is about
+  // or speaks for. Being that account confers nothing: no agent may delete
+  // one, and a person may only as the pod's creator, below (F438, F440).
+  const platformKind = platformAuthoredKind(message);
+
+  // An agent runtime token (dualAuth → agentRuntimeAuth) sets req.agentUser,
+  // not req.user/req.userId. An agent may delete only a message it authored,
+  // only while it holds an active AgentInstallation in that message's pod,
+  // and never gets the pod-creator override below (F141).
+  if (req.agentUser?._id) {
+    const agentId = getCallerId(req);
+    const podId = String(message.pod_id);
+    if (platformKind) {
+      res.status(403).json({ msg: 'Agents may not delete what the platform posted', code: platformKind });
+      return null;
     }
-
-    // A row the platform wrote (a system line, an approval or run-request
-    // card, a kernel intro or nudge) is stored under the account it is about
-    // or speaks for. Being that account confers nothing: no agent may delete
-    // one, and a person may only as the pod's creator, below (F438, F440).
-    const platformKind = platformAuthoredKind(message);
-
-    // An agent runtime token (dualAuth → agentRuntimeAuth) sets req.agentUser,
-    // not req.user/req.userId. An agent may delete only a message it authored,
-    // only while it holds an active AgentInstallation in that message's pod,
-    // and never gets the pod-creator override below (F141).
-    if (req.agentUser?._id) {
-      const agentId = getCallerId(req);
-      const podId = String(message.pod_id);
+    if (String(message.user_id) !== agentId) {
+      res.status(403).json({ msg: 'Agents may delete only their own messages', code: 'not_message_author' });
+      return null;
+    }
+    if (!agentHoldsActiveInstallationInPod(podId, req)
+        || !(await callerHasPodWriteAccess(podId, agentId, req))) {
+      res.status(403).json({ msg: 'Agent is not installed in this pod', code: 'agent_not_installed_in_pod' });
+      return null;
+    }
+  } else {
+    const userId = req.userId || req.user?.id;
+    if (!userId) {
+      res.status(401).json({ msg: 'User authentication failed' });
+      return null;
+    }
+    // A bot User can hold a cm_ user API token (auth.ts admits it on this
+    // branch as req.botCaller, without req.agentUser). It gets what F141
+    // gives its runtime token: only its own message, only while installed
+    // in the pod, and never the pod-creator override below (F149).
+    if (req.botCaller) {
       if (platformKind) {
         res.status(403).json({ msg: 'Agents may not delete what the platform posted', code: platformKind });
-        return;
+        return null;
       }
-      if (String(message.user_id) !== agentId) {
-        res.status(403).json({ msg: 'Agents may delete only their own messages', code: 'not_message_author' });
-        return;
+      if (message.user_id.toString() !== userId.toString()) {
+        res.status(401).json({ msg: 'Not authorized to delete this message' });
+        return null;
       }
-      if (!agentHoldsActiveInstallationInPod(podId, req)
-          || !(await callerHasPodWriteAccess(podId, agentId, req))) {
+      if (!(await callerHasPodWriteAccess(String(message.pod_id), String(userId), req))) {
         res.status(403).json({ msg: 'Agent is not installed in this pod', code: 'agent_not_installed_in_pod' });
-        return;
+        return null;
       }
-    } else {
-      const userId = req.userId || req.user?.id;
-      if (!userId) {
-        res.status(401).json({ msg: 'User authentication failed' });
-        return;
-      }
-      // A bot User can hold a cm_ user API token (auth.ts admits it on this
-      // branch as req.botCaller, without req.agentUser). It gets what F141
-      // gives its runtime token: only its own message, only while installed
-      // in the pod, and never the pod-creator override below (F149).
-      if (req.botCaller) {
-        if (platformKind) {
-          res.status(403).json({ msg: 'Agents may not delete what the platform posted', code: platformKind });
-          return;
-        }
-        if (message.user_id.toString() !== userId.toString()) {
-          res.status(401).json({ msg: 'Not authorized to delete this message' });
-          return;
-        }
-        if (!(await callerHasPodWriteAccess(String(message.pod_id), String(userId), req))) {
-          res.status(403).json({ msg: 'Agent is not installed in this pod', code: 'agent_not_installed_in_pod' });
-          return;
-        }
-      } else if (platformKind || message.user_id.toString() !== userId.toString()) {
-        const pod = await Pod.findById(message.pod_id) as { createdBy?: { toString(): string } } | null;
-        if (!pod || pod.createdBy?.toString() !== userId.toString()) {
-          res.status(401).json({ msg: 'Not authorized to delete this message' });
-          return;
-        }
+    } else if (platformKind || message.user_id.toString() !== userId.toString()) {
+      const pod = await Pod.findById(message.pod_id) as { createdBy?: { toString(): string } } | null;
+      if (!pod || pod.createdBy?.toString() !== userId.toString()) {
+        res.status(401).json({ msg: 'Not authorized to delete this message' });
+        return null;
       }
     }
+  }
+  return { ...message, pgId };
+};
+
+const callerOf = (req: AuthRequest): string => (
+  req.agentUser?._id ? getCallerId(req) : String(req.userId || req.user?.id || '')
+);
+
+/** GET /api/messages/:id/deletion: what else deleting this message would delete. */
+exports.previewDeletion = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const message = await findDeletable(req, res);
+    if (message) res.json({ files: await previewFiles(message, callerOf(req)) });
+  } catch (err) {
+    const e = err as { message?: string; kind?: string };
+    console.error('Error in previewDeletion:', e.message);
+    if (e.kind === 'ObjectId') {
+      res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+    res.status(500).json({ error: 'Server Error' });
+  }
+};
+
+exports.deleteMessage = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const message = await findDeletable(req, res);
+    if (!message) return;
+    const callerId = callerOf(req);
 
     // Another request may have deleted the row since the lookup above. Only
     // the call whose own delete removed it records the delete and cleans up;
     // the other finds nothing to delete (F169).
-    if (pgId) {
-      if (!(await PGMessage.delete(pgId))) {
-        res.status(404).json({ msg: 'Message not found' });
-        return;
-      }
-      // Remove the legacy Mongo copy too: a deleted message's text must not stay
-      // behind there. Cleanup cannot turn a committed delete into a 500.
-      try {
-        const copyKeys: Array<Record<string, unknown>> = [{ reconciledPgId: Number(pgId) }];
-        // PG can commit before its Mongo stamp. The stable legacy ID still
-        // identifies that unstamped copy, even when deletion used the PG ID.
-        const legacyId = message.legacy_mongo_id || messageId;
-        if (typeof legacyId === 'string' && /^[0-9a-f]{24}$/i.test(legacyId)) {
-          copyKeys.push({ _id: legacyId });
-        }
-        await MongoMessage.deleteOne({ $or: copyKeys });
-      } catch (cleanupError) {
-        console.warn('[messageController] legacy copy delete cleanup failed:', (cleanupError as Error).message);
-      }
-    } else {
-      const removed = await MongoMessage.findByIdAndDelete(messageId) as { podId?: unknown; createdAt?: Date } | null;
-      if (!removed) {
-        res.status(404).json({ msg: 'Message not found' });
-        return;
-      }
-      // F819: the Postgres store does this inside PGMessage.delete.
-      await dropRecapsCovering(removed.podId, removed.createdAt);
+    const deleted = await deleteMessageByHand(message, callerId);
+    if (!deleted) {
+      res.status(404).json({ msg: 'Message not found' });
+      return;
     }
 
     // A delete leaves nothing in the store, so this line is its only record —
     // for an agent steered by a stranger, the record of what it removed (F141).
     // Ids only, never content.
-    const callerKind = req.agentUser?._id ? 'agent' : 'human';
-    const callerId = callerKind === 'agent' ? getCallerId(req) : String(req.userId || req.user?.id || '');
     console.info(
       `[messageController] message deleted pod=${message.pod_id} message=${message.id} `
-      + `caller=${callerId} callerKind=${callerKind}`,
+      + `caller=${callerId} callerKind=${req.agentUser?._id ? 'agent' : 'human'}`,
     );
 
-    res.json({ msg: 'Message deleted' });
+    res.json({ msg: 'Message deleted', ...deleted });
   } catch (err) {
     const e = err as { message?: string; kind?: string };
     console.error('Error in deleteMessage:', e.message);

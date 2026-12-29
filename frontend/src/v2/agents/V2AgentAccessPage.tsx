@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next';
 import { Link, useParams } from 'react-router-dom';
 import { useV2Api } from '../hooks/useV2Api';
 import { appDateLocale } from '../utils/appLocale';
+import { answerText } from '../utils/deletedMessages';
 import { RecordGlyph, ShellGlyph } from '../icons/glyphs';
 import V2Avatar from '../components/V2Avatar';
 import './V2AgentAccessPage.css';
@@ -136,7 +137,7 @@ export const describeCard = (card: AgentCard, t: TFunction, locale: string | und
   });
   const approvals = card.approvals.map((approval) => {
     const what = approval.decision === 'ruled' && approval.detail
-      ? t('agentCard.approvals.ruled', { ruling: approval.detail, summary: approval.summary })
+      ? t('agentCard.approvals.ruled', { ruling: answerText(approval.detail, t), summary: approval.summary })
       : t(`agentCard.approvals.${APPROVAL_WORDS.has(approval.decision) ? approval.decision : 'resolved'}`, { summary: approval.summary });
     // A hidden decider, or one whose name the server no longer has, is someone in this pod.
     const who = approval.decidedBy?.username || t('agentCard.approvals.someone');

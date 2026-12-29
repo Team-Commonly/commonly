@@ -637,6 +637,7 @@ const rulingCopy = (decision: any): HandBackRuling | null => {
     reason: String(ruling.reason || ''),
     byUserId: String(ruling.byUserId),
     at: new Date(ruling.at || Date.now()).toISOString(),
+    ...(ruling.replyDeleted ? { replyDeleted: true } : {}),
   };
 };
 
@@ -667,7 +668,7 @@ const enqueueReceived = async (record: HandBackRecord): Promise<void> => {
         `Asked: ${record.asked?.text || ''}`,
         `Plan: ${record.plan?.text || ''}`,
         resultSummary(record),
-        ruling?.reason ? `Accepted by the reviewer because: ${ruling.reason}` : '',
+        ruling?.reason && !ruling.replyDeleted ? `Accepted by the reviewer because: ${ruling.reason}` : '',
       ].filter(Boolean).join('\n\n'),
     },
   });
@@ -732,6 +733,12 @@ export const applyRuling = async (decision: any): Promise<{ handBack: { id: stri
   return current ? { handBack: { id: current.id, status: current.status } } : null;
 };
 
+/** The reviewer edited or deleted the reply that gave their reason, so the record's copy of it follows. */
+const applyAnswerChange = async (decision: any): Promise<void> => {
+  const ruling = rulingCopy(decision);
+  if (ruling) await repo.rewriteRuling(String(decision.subject.id), decision.subject.stage, String(decision._id), ruling);
+};
+
 /** The stage check chooseDecision runs for a `hand_back` card (ADR-037 §2). */
 export const checkStage = async (decision: any): Promise<boolean> => {
   const subject = decision?.subject;
@@ -748,7 +755,7 @@ let registered = false;
 /** Boot-time registration (server.ts). Idempotent. */
 export const registerHandBackSubject = (): void => {
   if (registered) return;
-  registerDecisionSubject(SUBJECT_TYPE, { checkStage, onRuled: applyRuling });
+  registerDecisionSubject(SUBJECT_TYPE, { checkStage, onRuled: applyRuling, onAnswerChanged: applyAnswerChange });
   registered = true;
 };
 

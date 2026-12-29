@@ -40,6 +40,8 @@ const Message = require('../models/Message');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Summary = require('../models/Summary');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const DecisionRequest = require('../models/DecisionRequest');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { HOSTED_MCP_TYPE, removeConnection, removeGithubAppRepositoryConnection } = require('./connectionRemovalService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endOwnerGrants, revokeConnectionGrants, SYSTEM_REVOKER } = require('./roomGrantService');
@@ -332,7 +334,19 @@ const deleteMemoryOnlyTheyUsed = async (userId: string): Promise<void> => {
   await AccountDeletion.updateOne({ _id: userId, memoryCleanAt: cleanAt }, { $set: { memoryCheckedAt: new Date() } });
 };
 
+const DELETED_NAME = 'Deleted user';
+
 const anonymizeChatAuthor = async (userId: string): Promise<void> => {
+  // A decision they made stays, like their messages, and keeps their name beside
+  // it for when their account can't be looked up.
+  await Promise.all([
+    DecisionRequest.updateMany({ 'ruling.byUserId': userId }, { $set: { 'ruling.byUsername': DELETED_NAME } }, { timestamps: false }),
+    DecisionRequest.updateMany({ 'closedBy.userId': userId }, { $set: { 'closedBy.username': DELETED_NAME } }, { timestamps: false }),
+    DecisionRequest.updateMany(
+      { 'deciders.userId': userId }, { $set: { 'deciders.$[they].username': DELETED_NAME } },
+      { timestamps: false, arrayFilters: [{ 'they.userId': new Types.ObjectId(userId) }] },
+    ),
+  ]);
   // Shared messages remain. Their PG author join keeps an anonymous tombstone;
   // it must not preserve the deleted person's display name or avatar.
   if (pool) {
@@ -345,7 +359,7 @@ const anonymizeChatAuthor = async (userId: string): Promise<void> => {
     );
     await pool.query(
       'UPDATE users SET username = $2, profile_picture = NULL, updated_at = $3 WHERE _id = $1',
-      [userId, 'Deleted user', new Date()],
+      [userId, DELETED_NAME, new Date()],
     );
   }
 };

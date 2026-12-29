@@ -544,6 +544,13 @@ router.get('/:fileName', artifactReadRateLimit, maybeAgentRuntimeAuth, async (re
     // with no File row behind them this route would serve them as public.
     if (!isBatchMintName(fileName)) return res.status(404).json({ msg: 'File not found' });
 
+    // A file deleted with its message is gone for everyone, a link handed out
+    // earlier included. Its bytes may still be waiting for a retry, and with no
+    // row to be found below it would be served as public.
+    if (await File.exists({ fileName, removedAt: { $ne: null } })) {
+      return res.status(404).json({ msg: 'File not found' });
+    }
+
     // ADR-002 Phase 1b "flip" — authorize POD-SCOPED files (see
     // authorizePodFile). Un-scoped files (avatars) stay publicly readable.
     if (!(await authorizePodFile(req, fileName))) {
