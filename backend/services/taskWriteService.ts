@@ -8,7 +8,9 @@
  * Task model. backend/.eslintrc.js refuses it anywhere but here, in scripts and
  * in tests.
  */
+import { randomUUID } from 'crypto';
 import Task from '../models/Task';
+import type { OwedWake, OwedWakeBecame, OwedWakeBefore } from '../models/Task';
 import { refuseIfPodClosed } from './podWriteFence';
 
 type Filter = Record<string, unknown>;
@@ -26,14 +28,70 @@ export interface TaskBefore {
   settledByUserId?: string | null;
 }
 
-/** One atomic update. Null when no row meets the filter. */
+// How long the writer has to send a wake itself before the job does
+// (taskOwedWakes). Longer than a close's own follow-up work takes.
+export const OWED_WAKE_FIRST_TRY_MS = 60 * 1000;
+
+/**
+ * F846: a wake that a change owes its pod's agents. Give it to the write that
+ * makes the change, as `owes`, then to `sendOwedWake`. It's saved with the change,
+ * so a server that stops between the two still sends it.
+ */
+export const oweWake = (
+  kind: OwedWake['kind'],
+  actor?: { userId?: unknown; isAgent?: boolean; agentName?: string; instanceId?: string } | null,
+  before: OwedWakeBefore | null = null,
+  dependentsOnly = false,
+): OwedWake => {
+  const at = new Date();
+  return {
+    id: randomUUID(),
+    kind,
+    actor: actor ? { ...actor, userId: actor.userId ? String(actor.userId) : undefined } : null,
+    before: before && {
+      status: before.status, assignee: before.assignee, claimedBy: before.claimedBy, settledByUserId: before.settledByUserId,
+    },
+    dependentsOnly,
+    at,
+    tryAfter: new Date(at.getTime() + OWED_WAKE_FIRST_TRY_MS),
+    tries: 0,
+  };
+};
+
+const pick = (from: OwedWakeBecame, keys: Array<keyof OwedWakeBecame>): OwedWakeBecame => (
+  Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]))
+);
+
+const lastLine = (pushed: unknown): string | null => {
+  const each = (pushed as { $each?: unknown[] } | undefined)?.$each;
+  const line = (Array.isArray(each) ? each[each.length - 1] : pushed) as { text?: string } | undefined;
+  return line?.text ?? null;
+};
+
+// What the change did goes in with the wake: by the time a later pass sends it,
+// the row may have another owner, or be finished a second time. `row` is what the
+// write is held to, when the caller read it.
+const withOwed = (update: Update, owed?: OwedWake | null, row?: OwedWakeBefore): Update => {
+  if (!owed) return update;
+  const set = (update.$set || {}) as OwedWakeBecame;
+  const push = (update.$push || {}) as Record<string, unknown>;
+  const became = {
+    ...pick(row || {}, ['status', 'assignee', 'claimedBy']), ...pick(set, ['status', 'assignee', 'claimedBy', 'completedAt']),
+  };
+  return { ...update, $push: { ...push, owedWakes: { ...owed, became, said: lastLine(push.updates) } } };
+};
+
+/** One atomic update, saved with the wake it owes. Null when no row meets the filter. */
 export const saveTask = async (
   filter: Filter,
   update: Update,
-  options: {
+  { owes, heldTo, ...options }: {
     returnDocument?: 'before' | 'after'; timestamps?: boolean; lean?: boolean; arrayFilters?: Filter[];
+    owes?: OwedWake | null;
+    /** The row as read, when the filter lets the write land on nothing else. */
+    heldTo?: OwedWakeBefore;
   } = { returnDocument: 'after' },
-): Promise<Row> => Task.findOneAndUpdate(filter, update, options);
+): Promise<Row> => Task.findOneAndUpdate(filter, withOwed(update, owes, heldTo), options);
 
 // Each lost round means somebody else's write landed, so this many writers at
 // once all get through.
@@ -54,12 +112,17 @@ const REVISION_TRIES = 8;
  *
  * `admitted`: the caller already passed the pod fence for this request, so a
  * write that must follow an earlier one (setOutsideAssignee) isn't refused halfway.
+ *
+ * `owes`: the wake this change owes, or a function that decides it from the row
+ * read. What it decided comes back as `owed`.
  */
 export const updateTaskWithRevisionSnapshot = async (
   filter: Filter,
   update: Update | ((before: TaskBefore, at: Date) => Update),
-  { admitted = false }: { admitted?: boolean } = {},
-): Promise<{ task: Row; previous: TaskBefore; at: Date } | null> => {
+  { admitted = false, owes = null }: {
+    admitted?: boolean; owes?: OwedWake | null | ((before: TaskBefore) => OwedWake | null);
+  } = {},
+): Promise<{ task: Row; previous: TaskBefore; at: Date; owed: OwedWake | null } | null> => {
   const key = { podId: filter.podId, taskId: filter.taskId } as Filter;
   if (!admitted) await refuseIfPodClosed(filter.podId);
   for (let attempt = 0; attempt < REVISION_TRIES; attempt += 1) {
@@ -68,6 +131,7 @@ export const updateTaskWithRevisionSnapshot = async (
     if (!current) return null;
     const at = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
     const change = typeof update === 'function' ? update(current, at) : update;
+    const owed = typeof owes === 'function' ? owes(current) : owes;
     const task = await saveTask(
       {
         ...filter,
@@ -78,10 +142,15 @@ export const updateTaskWithRevisionSnapshot = async (
         ...('claimedBy' in filter ? {} : { claimedBy: current.claimedBy ?? null }),
       },
       { ...change, $set: { ...(change.$set as Update || {}), updatedAt: at } },
-      { returnDocument: 'after', timestamps: false },
+      {
+        returnDocument: 'after',
+        timestamps: false,
+        owes: owed,
+        heldTo: { status: current.status, assignee: current.assignee ?? null, claimedBy: current.claimedBy ?? null },
+      },
     );
     // The revision and ownership predicates bind this snapshot to the write.
-    if (task) return { task, previous: current, at };
+    if (task) return { task, previous: current, at, owed };
     // Retry a changed revision, owner, or status; otherwise a caller predicate
     // (such as a live lease) refused the write.
     const latest = await Task.findOne(key).select('updatedAt assignee claimedBy status').lean() as TaskBefore | null;
@@ -96,7 +165,7 @@ export const updateTaskWithRevisionSnapshot = async (
 export const updateTaskWithRevision = async (
   filter: Filter,
   update: Update,
-  options: { admitted?: boolean } = {},
+  options: { admitted?: boolean; owes?: OwedWake | null } = {},
 ): Promise<Row> => (await updateTaskWithRevisionSnapshot(filter, update, options))?.task || null;
 
 // F845: how often a create asks for a number before it gives up.
@@ -120,21 +189,32 @@ const isTaskNumberTaken = (err: unknown): boolean => {
     && (duplicate.keyPattern ? duplicate.keyPattern.taskId === 1 : !!duplicate.message?.includes('podId_1_taskId_1'));
 };
 
+const insertTask = async (fields: Record<string, unknown>, owes?: OwedWake | null): Promise<Row> => {
+  if (!owes) return Task.create(fields);
+  const became = { status: 'pending', assignee: null, claimedBy: null, ...pick(fields as OwedWakeBecame, ['status', 'assignee']) };
+  const task = await Task.create({ ...fields, owedWakes: [{ ...owes, became }] }) as Row;
+  // A new document still holds what the schema leaves out of every read.
+  task.owedWakes = undefined;
+  return task;
+};
+
 /**
- * A new row. One that brings no `taskId` gets the board's next TASK number, and
- * another when somebody took that one first (F845). Any other duplicate, such as
- * the same source and title, is the caller's to answer.
+ * A new row, saved with the wake it owes. One that brings no `taskId` gets the
+ * board's next TASK number, and another when somebody took that one first (F845).
+ * Any other duplicate, such as the same source and title, is the caller's to answer.
  */
-export const createTask = async (fields: Record<string, unknown>, tries = TASK_NUMBER_TRIES): Promise<Row> => {
-  if (fields.taskId) return Task.create(fields);
+export const createTask = async (
+  fields: Record<string, unknown>, owes: OwedWake | null = null, tries = TASK_NUMBER_TRIES,
+): Promise<Row> => {
+  if (fields.taskId) return insertTask(fields, owes);
   const { taskId, taskNum } = await nextTaskId(String(fields.podId || ''));
   try {
-    return await Task.create({ ...fields, taskNum, taskId });
+    return await insertTask({ ...fields, taskNum, taskId }, owes);
   } catch (err) {
     if (tries <= 1 || !isTaskNumberTaken(err)) throw err;
     // A short random wait, so creates that clashed don't read the board in step again.
     await new Promise((resolve) => { setTimeout(resolve, Math.random() * 25); });
-    return createTask(fields, tries - 1);
+    return createTask(fields, owes, tries - 1);
   }
 };
 

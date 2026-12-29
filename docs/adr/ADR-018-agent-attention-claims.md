@@ -614,8 +614,11 @@ pass:
    joined text into `content` and `rawContent`. The compare-and-set requires
    `status: 'pending'`, `attempts: 0` and a `createdAt` inside ten minutes.
    `pending` alone is not enough: a requeued row is pending while its old turn
-   may still be running, and that turn can ack it unread, because a driver with
-   no nonce may ack a pending row. A joined message also shares the row's fate,
+   may still be running, and that turn can ack it unread, because the last
+   delivery's nonce still matches until the row is claimed again (ADR-026 D6). So
+   does a driver that sends no nonce. Board changes, found work and lease warnings
+   stay out of a used row for the same reason (F846). A joined message also shares
+   the row's fate,
    so a used row would hand it fewer attempts, and an old one a shorter life
    (the 30-minute stranded close and 168-hour retention key on `createdAt`),
    than a row of its own would get.

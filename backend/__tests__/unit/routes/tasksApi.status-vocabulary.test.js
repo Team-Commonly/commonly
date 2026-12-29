@@ -219,7 +219,8 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     expect(mockResolveTaskAttention).toHaveBeenCalledWith(expect.objectContaining({ _id: 'task-1' }));
     expect(mockOnTaskClosed).toHaveBeenCalledWith(expect.objectContaining({ _id: 'task-1', status: 'done' }));
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
-      POD_ID, task, 'updated', expect.any(Object), { status: 'claimed' },
+      POD_ID, task, 'updated', expect.any(Object), expect.objectContaining({ status: 'claimed' }),
+      expect.objectContaining({ dependentsOnly: false, owedKey: expect.any(String) }),
     );
   });
 
@@ -326,6 +327,7 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
       POD_ID, expect.objectContaining({ assignee: null }), 'updated',
       expect.any(Object), expect.objectContaining({ assignee: 'scout', status: 'claimed' }),
+      expect.objectContaining({ owedKey: expect.any(String) }),
     );
   });
 
@@ -342,6 +344,7 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
       POD_ID, expect.objectContaining({ assignee: 'scout' }), 'updated',
       expect.any(Object), expect.objectContaining({ assignee: 'alpha', status: 'pending' }),
+      expect.objectContaining({ owedKey: expect.any(String) }),
     );
   });
 });

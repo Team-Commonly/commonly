@@ -12,7 +12,7 @@ jest.mock('../../../models/GithubGigBinding', () => ({ findOne: jest.fn() }));
 jest.mock('../../../models/Task', () => ({ findOneAndUpdate: (...args) => mockTaskUpdate(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({ getOrCreateAgentUser: jest.fn() }));
 jest.mock('../../../services/agentMessageService', () => ({ _postToTarget: jest.fn() }));
-jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), wakeDependents: jest.fn() }));
+jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), notifyPodAgents: jest.fn(async () => true) }));
 
 const {
   deriveInitiativeStatus, mergeEvidenceDates, MERGE_EVIDENCE_TEXT,
