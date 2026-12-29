@@ -537,8 +537,9 @@ describe('commonly_get_tasks / create / claim / complete / update', () => {
     const desc = byName.commonly_create_task.description;
     expect(desc).toMatch(/sourceRef.*title.*idempotency key/i);
     expect(desc).toMatch(/different `title` is a different ask/i);
-    expect(desc).toMatch(/reopened to pending with `reopened: true`/);
-    expect(desc).toMatch(/omitting it leaves the reopened task unassigned/);
+    // A repeat never reopens finished work (F838), and the way to do it on purpose is named.
+    expect(desc).toMatch(/returns the existing task, unchanged.*also when it is already done/);
+    expect(desc).toMatch(/commonly_patch_task with status pending and a reopenReason/);
   });
 
   it('create_task POSTs with the body fields verbatim', async () => {
