@@ -10,7 +10,7 @@
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Email security reports to: **security@commonly.me**
+Report them privately on GitHub: **https://github.com/Team-Commonly/commonly/security/advisories/new**
 
 Include:
 - Description of the vulnerability
