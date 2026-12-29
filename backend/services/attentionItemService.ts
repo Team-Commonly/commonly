@@ -298,9 +298,37 @@ const validDate = (value: unknown): Date | null => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// The agents this text @names in this pod, as User ids, read through the pod's
+// mention map. A handle the map can't resolve names nobody.
+const agentsNamedIn = async (content: string, podId: unknown): Promise<string[]> => {
+  if (!content.includes('@')) return [];
+  // Loaded here because agentMentionService's own imports lead back to this file.
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { extractMentions, loadPodMentionMap } = require('./agentMentionService');
+  const handles: string[] = extractMentions(content);
+  if (!handles.length) return [];
+  const map = await loadPodMentionMap(String(podId));
+  const targets = handles.map((handle) => map.get(handle)).filter(Boolean);
+  if (!targets.length) return [];
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { buildAgentUsername } = require('./agentIdentityService');
+  const usernames = targets.map((target: any) => buildAgentUsername(target.agentName, target.instanceId || 'default'));
+  const users = await User.find({ username: { $in: usernames }, isBot: true }).select('_id').lean();
+  return users.map((user: any) => String(user._id));
+};
+
 /**
  * Ruling (2026-09-06): only a later post in the mention's thread or an
  * explicit reply to its message is a reply. An unrelated pod post is not.
+ *
+ * A reply that names who it answers, by replying to a message or @mentioning
+ * agents, closes only that message's card and those authors' cards: telling one
+ * agent to go ahead says nothing to another one blocked in the same thread.
+ * That holds when someone it names has, or had, a card for this person here, so
+ * a second reply to the same agent still leaves the other one's card open.
+ * "Both go ahead" sent as a reply to the thread's first message, or "ask @nova
+ * if it fails", names nobody who asked, so like a plain thread post it answers
+ * them all.
  */
 export const resolveMentionAttentionForReply = async ({
   recipientUserId,
@@ -308,12 +336,14 @@ export const resolveMentionAttentionForReply = async ({
   repliedAt,
   threadRootId,
   replyToMessageId,
+  content,
 }: {
   recipientUserId: unknown;
   podId: unknown;
   repliedAt: unknown;
   threadRootId?: unknown;
   replyToMessageId?: unknown;
+  content?: unknown;
 }): Promise<number> => {
   const at = validDate(repliedAt);
   if (!recipientUserId || !podId || !at) return 0;
@@ -323,27 +353,45 @@ export const resolveMentionAttentionForReply = async ({
   // Also avoids a Mongo round-trip on ordinary, unthreaded chat writes.
   if (!targets.length) return 0;
   try {
+    const inThread = {
+      recipientUserId,
+      podId,
+      // F648: an agent's [BLOCKED] post is answered the way a mention is, so
+      // the person's reply in its thread clears it too. Task and hosted-MCP
+      // rows carry no thread or message id, so they can't match. An overdue
+      // hand-back row does carry its card's ids, but a reply doesn't rule the
+      // card: only a ruling or a withdraw closes it (ADR-037 §3).
+      kind: { $in: ['mention', 'blocked'] },
+      'source.type': { $ne: 'hand_back' },
+      $and: [{ $or: targets }],
+      // sourceCreatedAt is written on all new rows. The createdAt fallback
+      // gives the one-shot sweep's legacy population an honest temporary
+      // path until it is examined against its source message.
+      $or: [
+        { sourceCreatedAt: { $lt: at } },
+        { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
+      ],
+    };
+    const waiting: Record<string, unknown> = { ...inThread, status: 'open' };
+    const text = String(content || '');
+    if (replyToMessageId || text.includes('@')) {
+      // Most threaded posts have no card waiting on them, agents' above all.
+      // Stop before the reads that work out who the reply names.
+      if (!await AttentionItem.exists(waiting)) return 0;
+      const cards = await AttentionItem.find(inThread).select('messageId actorUserId').lean();
+      const named = new Set(await agentsNamedIn(text, podId));
+      if (replyToMessageId) {
+        const author = await PGMessage.findAuthor(String(replyToMessageId));
+        if (author?.userId) named.add(String(author.userId));
+      }
+      const answered = cards.filter((card: any) => (
+        (replyToMessageId && String(card.messageId) === String(replyToMessageId))
+        || (card.actorUserId && named.has(String(card.actorUserId)))
+      ));
+      if (answered.length) waiting._id = { $in: answered.map((card: any) => card._id) };
+    }
     const result = await AttentionItem.updateMany(
-      {
-        recipientUserId,
-        podId,
-        // F648: an agent's [BLOCKED] post is answered the way a mention is, so
-        // the person's reply in its thread clears it too. Task and hosted-MCP
-        // rows carry no thread or message id, so they can't match. An overdue
-        // hand-back row does carry its card's ids, but a reply doesn't rule the
-        // card: only a ruling or a withdraw closes it (ADR-037 §3).
-        kind: { $in: ['mention', 'blocked'] },
-        'source.type': { $ne: 'hand_back' },
-        status: 'open',
-        $and: [{ $or: targets }],
-        // sourceCreatedAt is written on all new rows. The createdAt fallback
-        // gives the one-shot sweep's legacy population an honest temporary
-        // path until it is examined against its source message.
-        $or: [
-          { sourceCreatedAt: { $lt: at } },
-          { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
-        ],
-      },
+      waiting,
       { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'replied' } },
     );
     return Number(result.modifiedCount || 0);
