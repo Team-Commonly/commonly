@@ -1,4 +1,6 @@
-import { canShowToolCall, prWriteView, showInvisibles, toolCallView } from '../components/toolCallView';
+import {
+  canShowToolCall, prWriteView, showInvisibles, toolCallView, withoutInvisibles,
+} from '../components/toolCallView';
 
 // The card is a consent surface: the readable view may relabel, but it must
 // show every pinned argument, and it may only link to github.com paths built
@@ -313,6 +315,23 @@ describe('what the owner reads is what runs (F215)', () => {
 
   test('showInvisibles covers what the exact-arguments box prints', () => {
     expect(showInvisibles(JSON.stringify({ reason: 'a‮b' }))).toBe('{"reason":"a\\u{202E}b"}');
+  });
+
+  test.each([
+    ['a variation selector that can carry hidden text', 0xE0141],
+    ['a Hangul filler', 0x3164],
+    ['a grapheme joiner', 0x034F],
+    ['a tag character', 0xE0041],
+  ])('shows %s, and the narrow box drops it', (_name, code) => {
+    const text = `run${String.fromCodePoint(code)} tests`;
+    expect(showInvisibles(text)).toBe(`run\\u{${code.toString(16).toUpperCase()}} tests`);
+    expect(withoutInvisibles(text)).toBe('run tests');
+  });
+
+  test('the selector ordinary emoji carry stays as it is', () => {
+    const heart = 'ship it \u2764\uFE0F';
+    expect(showInvisibles(heart)).toBe(heart);
+    expect(withoutInvisibles(heart)).toBe(heart);
   });
 
   test('a value too long for its box says how long it is, on one line or many', () => {

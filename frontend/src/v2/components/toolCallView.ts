@@ -72,8 +72,10 @@ const isLong = (text: string): boolean => (
 
 // Text an outsider may have written reaches this card through the model. A
 // bidi override, zero-width or tag character draws one thing and runs another,
-// so each is shown as its code point. Tab and the line breaks stay real.
-const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]|(?![\t\n\r])\p{Cc}/gu;
+// so each is shown as its code point, and so is every other character Unicode
+// says to draw as nothing (variation selectors, Hangul fillers). U+FE0F stays
+// real, because ordinary emoji carry it. So do tab and the line breaks.
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}]|(?!\uFE0F)\p{Default_Ignorable_Code_Point}|(?![\t\n\r])\p{Cc}/gu;
 export const showInvisibles = (text: string): string => text.replace(
   INVISIBLE,
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
