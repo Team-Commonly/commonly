@@ -214,6 +214,54 @@ const botTokensForMany = async (
   return byKey;
 };
 
+/** Installs a person runs themselves, as a Mongo filter over the row. */
+const PERSON_RUN = [
+  { 'config.runtime.host': 'byo' },
+  { 'config.runtime.runtimeType': 'local-cli' },
+  // Legacy polling seats: runtimeType 'webhook' with no host stamp and no
+  // push URL. classifyRuntime calls these BYO, so the scan's pre-filter must
+  // too, or they never reach deriveAgentState (TASK-655, #1320).
+  {
+    'config.runtime.runtimeType': 'webhook',
+    'config.runtime.host': { $in: [null, ''] },
+    'config.runtime.webhookUrl': { $in: [null, ''] },
+  },
+];
+
+/**
+ * The keys behind the agents this person runs, read now, for the one reminder
+ * (connectReminderService).
+ * - `connected`: one of those agents has listened or called from an MCP client,
+ *   or answers at a web address they gave. Read from the keys because the
+ *   account's own mark began on 2026-10-22 and is not written again if lost.
+ * - `issuedAt`: when `installationId`'s newest key was made, or null when that
+ *   install is no longer one they run or has no key.
+ * Rows for a room someone opened with another person's agent don't count.
+ */
+export const readOwnKeys = async (
+  userId: unknown, installationId: unknown,
+): Promise<{ connected: boolean; issuedAt: Date | null }> => {
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  const { AgentInstallation } = require('../models/AgentRegistry');
+  const rows = await AgentInstallation.find({
+    installedBy: userId,
+    'config.autoJoinSource': { $in: [null, ''] },
+    $or: [...PERSON_RUN, { 'config.runtime.webhookUrl': { $nin: [null, ''] } }],
+  }).lean() as Array<Record<string, any>>;
+  const seat = (row: Record<string, any>) => ({
+    agentName: String(row.agentName || '').toLowerCase(), instanceId: String(row.instanceId || 'default'),
+  });
+  const bots = await botTokensForMany(rows.map(seat));
+  const keysOf = (row: Record<string, any>): BotTokens[] => [
+    row.runtimeTokens || [], bots.get(botKey(seat(row).agentName, seat(row).instanceId)) || [],
+  ];
+  const connected = rows.some((row) => row.config?.runtime?.webhookUrl
+    || keysOf(row).some((list) => list.some((key) => key?.lastListenedAt || key?.lastMcpSeenAt)));
+  const own = rows.find((row) => String(row._id) === String(installationId)
+    && row.status === 'active' && row.config?.runtime?.listens !== false);
+  return { connected, issuedAt: own ? resolveTokenEpisode(...(keysOf(own) as [BotTokens, BotTokens])).issuedAt : null };
+};
+
 export const scan = async ({
   now = new Date(),
   patienceMinutes = CONNECT_PATIENCE_MINUTES,
@@ -242,18 +290,7 @@ export const scan = async ({
   // deriveAgentState reads.
   const candidates = await AgentInstallation.find({
     status: 'active',
-    $or: [
-      { 'config.runtime.host': 'byo' },
-      { 'config.runtime.runtimeType': 'local-cli' },
-      // Legacy polling seats: runtimeType 'webhook' with no host stamp and no
-      // push URL. classifyRuntime calls these BYO, so the pre-filter must too,
-      // or they never reach deriveAgentState (TASK-655, #1320).
-      {
-        'config.runtime.runtimeType': 'webhook',
-        'config.runtime.host': { $in: [null, ''] },
-        'config.runtime.webhookUrl': { $in: [null, ''] },
-      },
-    ],
+    $or: PERSON_RUN,
   }).limit(CANDIDATE_LIMIT).lean();
   result.candidates = candidates.length;
 

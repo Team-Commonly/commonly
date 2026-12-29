@@ -10,6 +10,8 @@ const Pod = require('../../../models/Pod');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const StalledConnectEpisode = require('../../../models/StalledConnectEpisode');
 const emailReturns = require('../../../services/emailReturnService');
+const SystemSetting = require('../../../models/SystemSetting');
+const { DIGEST_SENDING_KEY } = require('../../../services/digestEmailService');
 const { DailyDigestService } = require('../../../services/dailyDigestService');
 const { sweepConnectReminders } = require('../../../services/connectReminderService');
 
@@ -27,9 +29,15 @@ const person = (extra = {}) => {
   });
 };
 const podOf = (owner) => Pod.create({ name: 'Launch', createdBy: owner._id, members: [owner._id] });
+const BYO = { runtime: { runtimeType: 'webhook', host: 'byo' } };
+const key = (hours, extra = {}) => {
+  serial += 1;
+  return { tokenHash: `hash-${serial}`, label: 'key', createdAt: ago(hours), ...extra };
+};
 const install = async (owner, pod, { name = 'codex', hours = 2, row = {} } = {}) => {
   const installation = await AgentInstallation.create({
-    agentName: name, instanceId: 'mk', podId: pod._id, version: '1.0.0', status: 'active', installedBy: owner._id, ...row,
+    agentName: name, instanceId: 'mk', podId: pod._id, version: '1.0.0', status: 'active', installedBy: owner._id,
+    config: BYO, runtimeTokens: [key(hours)], ...row,
   });
   const episode = await StalledConnectEpisode.create({
     installationId: installation._id, podId: String(pod._id), installedBy: owner._id, agentName: name, instanceId: 'mk',
@@ -101,14 +109,46 @@ test('one per person ever: not for a second agent, a new key, or a second pass a
   expect(mockSendEmail).toHaveBeenCalledTimes(1);
 });
 
-test('a new key starts its own two hours', async () => {
-  const { owner, pod, installation } = await setup({ hours: 5 });
+test('a new key starts its own two hours, before it has an episode and after', async () => {
+  const { owner, pod, installation } = await setup();
+  await AgentInstallation.updateOne({ _id: installation._id }, { $push: { runtimeTokens: key(0.1) } });
+  expect(await sweep()).toMatchObject({ scanned: 1, sent: 0 });
   await StalledConnectEpisode.create({
     installationId: installation._id, podId: String(pod._id), installedBy: owner._id, agentName: 'codex',
-    instanceId: 'mk', tokenIssuedAt: ago(1), nudgedAt: ago(0.75),
+    instanceId: 'mk', tokenIssuedAt: ago(0.1), nudgedAt: NOW,
   });
-  expect(await sweep()).toMatchObject({ scanned: 0, sent: 0 });
-  expect((await sweep(new Date(NOW.getTime() + HOUR))).sent).toBe(1);
+  expect(await sweep(new Date(NOW.getTime() + HOUR))).toMatchObject({ scanned: 0, sent: 0 });
+  expect((await sweep(new Date(NOW.getTime() + 2 * HOUR))).sent).toBe(1);
+});
+
+// The account's mark began on 2026-10-22 and can be lost, so the keys are read too.
+test.each([
+  ['listened', { runtimeTokens: [key(5000, { lastListenedAt: ago(1) })] }],
+  ['called from an MCP client', { runtimeTokens: [key(5000, { lastMcpSeenAt: ago(4000) })] }],
+  ['listened, and was removed since', { status: 'uninstalled', runtimeTokens: [key(5000, { lastListenedAt: ago(4000) })] }],
+  ['answers at a web address', { runtimeTokens: [], config: { runtime: { runtimeType: 'webhook', webhookUrl: 'https://agent.example/hook' } } }],
+])('sends nothing to someone with no mark whose other agent has %s', async (_what, row) => {
+  const { owner } = await setup();
+  await install(owner, await podOf(owner), { name: 'claude', hours: 5000, row });
+  expect(await sweep()).toMatchObject({ scanned: 1, sent: 0 });
+  expect(await reminded(owner)).toBeUndefined();
+});
+
+test('a key on the agent\'s own account counts as connected too', async () => {
+  const { owner } = await setup();
+  await install(owner, await podOf(owner), { name: 'claude', hours: 5000, row: { runtimeTokens: [] } });
+  await person({ isBot: true, botMetadata: { agentName: 'claude', instanceId: 'mk' }, agentRuntimeTokens: [key(5000, { lastListenedAt: ago(1) })] });
+  expect((await sweep()).sent).toBe(0);
+});
+
+test('an agent of ours, or a room with someone else\'s, isn\'t one they connected', async () => {
+  const { owner } = await setup();
+  const listened = [key(100, { lastListenedAt: ago(1) })];
+  await install(owner, await podOf(owner), { name: 'scout', hours: 100, row: { config: { runtime: { runtimeType: 'native' } }, runtimeTokens: listened } });
+  await install(owner, await podOf(owner), {
+    name: 'claude', hours: 100, row: { config: { ...BYO, autoJoinSource: 'agent-room-create' }, runtimeTokens: listened },
+  });
+  expect((await sweep()).sent).toBe(1);
 });
 
 test('takes the place of the digest\'s first line, and leaves the one a week on', async () => {
@@ -126,6 +166,8 @@ test.each([
   ['an unverified account', { owner: { verified: false } }],
   ['an agent that was removed', { row: { status: 'uninstalled' } }],
   ['someone already told a teammate is waiting on it', { row: { waitingEmailAt: ago(1) } }],
+  ['an agent we run by now', { row: { config: { runtime: { runtimeType: 'native' } } } }],
+  ['a key that was revoked', { row: { runtimeTokens: [] } }],
 ])('sends nothing to or about %s', async (_who, options) => {
   const { owner } = await setup(options);
   expect(await sweep()).toMatchObject({ sent: 0, skipped: 1 });
@@ -150,4 +192,24 @@ test.each([
   expect((await sweep()).sent).toBe(0);
   expect(mockSendEmail).toHaveBeenCalledTimes(1);
   expect((await DailyDigestService.stalledLines(owner._id, [pod], new Date(NOW.getTime() + 24 * HOUR))).lines).toHaveLength(1);
+});
+
+test('someone whose agent connects while the pass runs is not written to', async () => {
+  const { owner } = await setup();
+  const updateOne = User.updateOne.bind(User);
+  jest.spyOn(User, 'updateOne').mockImplementationOnce((...args) => (
+    updateOne({ _id: owner._id }, { $set: { 'onboarding.byoFirstConnectionAttemptAt': NOW } }).then(() => updateOne(...args))
+  ));
+  expect((await sweep()).sent).toBe(0);
+  expect(mockSendEmail).not.toHaveBeenCalled();
+});
+
+test('sends nothing with the sending switch off or no email provider', async () => {
+  await setup();
+  await SystemSetting.create({ key: DIGEST_SENDING_KEY, value: { enabled: false } });
+  expect(await sweep()).toMatchObject({ disabled: true });
+  await SystemSetting.deleteMany({});
+  delete process.env.SMTP2GO_API_KEY;
+  expect(await sweep()).toMatchObject({ disabled: true });
+  expect(mockSendEmail).not.toHaveBeenCalled();
 });

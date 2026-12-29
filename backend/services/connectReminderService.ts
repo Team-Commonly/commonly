@@ -11,6 +11,8 @@ const { digestSendingState } = require('./digestEmailService');
 // eslint-disable-next-line global-require
 const { agentLabel, sendFinishConnecting } = require('./waitingOwnerEmailService');
 // eslint-disable-next-line global-require
+const { readOwnKeys } = require('./stalledConnectService');
+// eslint-disable-next-line global-require
 const { isListedPodMember } = require('../utils/isPodMember');
 
 /**
@@ -21,7 +23,11 @@ const { isListedPodMember } = require('../utils/isPodMember');
  *
  * - One per person, ever: claimed on their account before the send. A send
  *   that fails keeps the claim, and the digest's line then says it as before.
- * - Never to someone who has connected an agent before.
+ * - Never to someone who has connected an agent: by their keys' own check-ins,
+ *   or by the account's mark, which outlives a revoked key. The mark is the
+ *   first request made with a key, so someone whose run stopped after
+ *   reporting why is left out too.
+ * - Only about the agent's newest key: a new one starts its own two hours.
  * - Not when a teammate waiting on the agent already brought them an email (F522).
  * - The digest's opt-out and sending switch apply.
  *
@@ -49,6 +55,10 @@ const remind = async (episode: any, now: Date): Promise<Outcome> => {
     || user.onboarding?.connectReminderAt || user.onboarding?.byoFirstConnectionAttemptAt) return 'skipped';
   const pod = await Pod.findById(episode.podId).select('_id name members').lean();
   if (!pod || !isListedPodMember(pod, user._id)) return 'skipped';
+
+  // An episode opens 15 minutes after its key, so a newer key can have none yet.
+  const keys = await readOwnKeys(user._id, install._id);
+  if (keys.connected || keys.issuedAt?.getTime() !== new Date(episode.tokenIssuedAt).getTime()) return 'skipped';
 
   // Asked again in the write, so two passes can't both send and a person whose
   // agent connected since the read isn't written to.

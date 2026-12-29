@@ -340,7 +340,8 @@ export async function markStalledEpisodeDigested(episodeId: unknown, fields: Sta
 const WAITING_FIELDS = 'installationId podId installedBy agentName instanceId displayName tokenIssuedAt nudgedAt';
 
 /**
- * The newest open episodes, at most `limit`, for the waiting-owner email.
+ * The newest open episodes, at most `limit`, for the waiting-owner email and
+ * the finish-connecting reminder.
  * mongo makes the pre-step-2 `find(..).select(..).sort({ nudgedAt: -1 })
  * .limit().lean()`. dual and pg-read read Mongo (findPageMongo, ties on
  * nudgedAt broken by _id): the answer decides who is emailed. pg refuses.

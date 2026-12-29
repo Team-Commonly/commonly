@@ -80,7 +80,8 @@ interface IStalledConnectEpisode extends Document {
    * room post (F502; ruling 11-14): one line from +24h, when this is
    * set, and one more from +7d, when `digestedAgainAt` is, then none. A person
    * who never came back to the pod never saw the nudge, so the digest is the
-   * only place they hear it.
+   * only place they hear it. The finish-connecting reminder, when it is on,
+   * sets `digestedAt` too: it said the first line (connectReminderService).
    */
   digestedAt?: Date;
   digestedAgainAt?: Date;
