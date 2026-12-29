@@ -17,6 +17,11 @@ import User from '../models/User';
 import { appendSystemExchange, truncateTakeaway } from './agentMemoryService';
 import { resolveAssigneeAgent } from './taskAssigneeService';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { AgentInstallation } = require('../models/AgentRegistry');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AgentIdentityService = require('./agentIdentityService');
+
 interface AgentMember {
   agentName: string;
   instanceId: string;
@@ -88,6 +93,19 @@ async function resolveAgentMembers(podId: string): Promise<{
 
   return { podType: pod.type, podName: pod.name, agents };
 }
+
+// F818: an agent that was deleted stays a member of its DMs, and a memory its
+// owner cleared must not start again there. It isn't running to learn from the
+// entry either. A lookup that fails doesn't say it was deleted, so the entry is
+// still written.
+const isGone = async ({ agentName, instanceId }: AgentMember): Promise<boolean> => {
+  try {
+    return await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(agentName), instanceId);
+  } catch (err) {
+    console.warn('[system-exchange] install lookup failed, writing the entry anyway:', (err as Error).message);
+    return false;
+  }
+};
 
 // Build a human-readable surfaceLabel for an entry. Format mirrors the design
 // in ADR-012 §1: "<podType>:<podName>" when name is set, else "<podType>:<podId>".
@@ -227,6 +245,7 @@ export async function recordAgentDmConclusion(args: RecordAgentDmConclusionArgs)
     // version so the entry reads as "what the other side said" — eliminates
     // the "why does my memory say I shipped X when I didn't?" failure mode.
     const writes = agents.map(async (a) => {
+      if (await isGone(a)) return;
       const isSpeaker = a.agentName === senderName && a.instanceId === senderInst;
       const peers = agents
         .filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId))
@@ -301,6 +320,7 @@ export async function recordAgentDmLoopTrip(args: RecordAgentDmLoopTripArgs): Pr
     const LOOP_TRIP_DEDUPE_WINDOW_MS = 6 * 60 * 60 * 1000;
 
     const writes = agents.map(async (a) => {
+      if (await isGone(a)) return;
       const peers = agents
         .filter((p) => !(p.agentName === a.agentName && p.instanceId === a.instanceId))
         .map((p) => p.instanceId);
@@ -362,7 +382,7 @@ export async function recordTaskCompleted(args: RecordTaskCompletedArgs): Promis
     // which tells apart agents sharing an agentName such as 'openclaw'. A name
     // two agents share picks neither.
     const agent = await resolveAssigneeAgent(String(podId), assignee);
-    if (!agent) return;
+    if (!agent || await isGone(agent)) return;
     const { podType, podName } = await resolveAgentMembers(String(podId));
     const assigneeLower = agent.agentName.toLowerCase();
     const { instanceId } = agent;

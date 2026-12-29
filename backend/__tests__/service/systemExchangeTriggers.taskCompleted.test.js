@@ -47,6 +47,14 @@ test('a default-instance agent records as before', async () => {
   expect(mockAppend).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'rivet', instanceId: 'default' }));
 });
 
+test('an agent whose installs can\'t be read still gets its entry', async () => {
+  const lookup = jest.spyOn(AgentInstallation, 'endedEverywhere').mockRejectedValue(new Error('mongo went away'));
+  await complete('pixel');
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(mockAppend).toHaveBeenCalledTimes(1);
+  lookup.mockRestore();
+});
+
 test('an agentName two agents share records to neither', async () => {
   await complete('openclaw');
   expect(mockAppend).not.toHaveBeenCalled();

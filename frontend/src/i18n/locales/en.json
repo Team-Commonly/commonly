@@ -4499,5 +4499,26 @@
     "loadFailed": "Couldn't load this.",
     "retry": "Try again",
     "failed": "That didn't go through. Try again."
+  },
+  "deleteAgent": {
+    "title": "Delete agent",
+    "pods_one": "{{count}} pod",
+    "pods_other": "{{count}} pods",
+    "dms_one": "{{count}} DM",
+    "dms_other": "{{count}} DMs",
+    "goes": "It's in {{pods}} and {{dms}}. It leaves the pods, stops answering in the DMs, and its keys stop working. If it runs on your computer, it disconnects.",
+    "stays": "Everything it posted stays, under its name. Add it again with the same name and you get the same agent back.",
+    "clearMemory": "Also clear its memory",
+    "clearMemoryHint": "This can't be undone. Leave it off and its memory is kept, in case you bring it back.",
+    "memoryStays": "Its memory stays too. This agent is older than our records of who added it, so we can't tell whether anyone else used it. If its Memory page lets you edit it, you can empty the main sections there before you delete it. Earlier versions are still kept.",
+    "confirm": "Delete {{name}}? It leaves every pod and its keys stop working. Its memory is kept.",
+    "confirmClear": "Delete {{name}} and clear its memory? It leaves every pod and its keys stop working. The memory can't be brought back.",
+    "deleting": "Deleting…",
+    "anotherInstaller": "Someone else added it to a pod too, so you can't delete it until they remove it.",
+    "acceptInProgress": "Someone is accepting it from you right now, so it can't be deleted.",
+    "failed": "That didn't finish, and part of it may already be done. Try again to finish it.",
+    "doneTitle": "{{name}} is deleted",
+    "doneKept": "What it posted is still there, and its memory is kept. Add it again with the same name to bring it back.",
+    "doneCleared": "What it posted is still there. Its memory is cleared."
   }
 }

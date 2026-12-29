@@ -722,6 +722,15 @@ const autoJoinAgentToPod = async (
     // The row declares its runtime, so this asks about that one.
     await assertInstalledAgentMayJoinPod(podId, agentName, instanceId);
   } else {
+    // F818: an agent with installs on record and none standing was deleted, or
+    // taken out of every pod, by its owner. Naming it here doesn't undo that;
+    // its owner brings it back by installing it. One that was never installed
+    // has nothing on record, and joins as before.
+    if (await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(agentName), instanceId)) {
+      console.warn(`[mention-autojoin] refused — ${agentName}:${instanceId} isn't installed anywhere any more`);
+      return false;
+    }
+
     // This auto-join creates a row without a native runtime declaration. Refuse
     // before either the installation or membership write in a protected pod.
     await assertAgentRuntimeMayJoinPod(podId, undefined);

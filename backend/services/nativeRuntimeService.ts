@@ -1536,6 +1536,13 @@ export async function dispatchTool(
         if (!content) {
           return { content: { ok: false, error: 'content is required' }, error: 'missing_content' };
         }
+        // F818: a turn can outlast its agent's delete, and what it noted would
+        // bring back the memory its owner cleared.
+        const { AgentInstallation } = require('../models/AgentRegistry');
+        const AgentIdentityService = require('./agentIdentityService');
+        if (await AgentInstallation.endedEverywhere(AgentIdentityService.identityNames(ctx.agentName), ctx.instanceId)) {
+          return { content: { ok: false, error: 'this agent is no longer installed anywhere' }, error: 'agent_not_installed' };
+        }
         await appendLongTermMemory({
           agentName: ctx.agentName,
           instanceId: ctx.instanceId,

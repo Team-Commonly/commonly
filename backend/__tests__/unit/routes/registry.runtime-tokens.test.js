@@ -59,6 +59,7 @@ jest.mock('../../../services/runtimeIdentityOwnership', () => ({
   runtimeCredentialRefusal: {},
 }));
 jest.mock('../../../services/agentIdentityService', () => ({
+  DM_POD_TYPES_GUARD: new Set(['agent-room', 'agent-dm']),
   getOrCreateAgentUser: jest.fn(),
   ensureAgentInPod: jest.fn(),
   buildAgentUsername: jest.fn((agentType, instanceId = 'default') => (

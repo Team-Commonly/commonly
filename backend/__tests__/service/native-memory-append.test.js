@@ -27,6 +27,7 @@ jest.mock('../../services/nativeOutsiderGrantPolicy', () => ({
 }));
 
 const AgentMemory = require('../../models/AgentMemory');
+const { AgentInstallation } = require('../../models/AgentRegistry');
 const { appendLongTermMemory } = require('../../services/agentMemoryService');
 jest.mock('../../services/agentComputerBroker', () => ({
   agentComputerBroker: {},
@@ -159,6 +160,23 @@ describe('native long-term memory appends', () => {
     expect(saved.content).toBe('legacy note\n\n[2026-10-24T09:40:00.000Z] new native note');
     expect(saved.sections.long_term.content).toBe(saved.content);
     expect(saved.sections.long_term.history[0].content).toBe('legacy note');
+  });
+
+  it('keeps no note from a turn whose agent was deleted while it ran (F818)', async () => {
+    const ctx = {
+      installation: {}, podId: 'dispatcher-pod', agentName: 'deleted-native', instanceId: 'default',
+      displayName: 'Deleted Native', installationConfig: {}, givenAddresses: new GivenAddresses(), ownUserId: null,
+    };
+    const { insertedId } = await AgentInstallation.collection.insertOne({
+      agentName: 'deleted-native', instanceId: 'default', status: 'uninstalled',
+    });
+    expect(await dispatchTool('commonly_write_memory', { content: 'late note' }, ctx))
+      .toMatchObject({ content: { ok: false }, error: 'agent_not_installed' });
+    expect(await AgentMemory.countDocuments({ agentName: 'deleted-native' })).toBe(0);
+
+    await AgentInstallation.collection.updateOne({ _id: insertedId }, { $set: { status: 'paused' } });
+    expect(await dispatchTool('commonly_write_memory', { content: 'a note' }, ctx))
+      .toEqual({ content: { ok: true, written: true } });
   });
 
   it('writes through commonly_write_memory dispatch and persists both memory shapes', async () => {
