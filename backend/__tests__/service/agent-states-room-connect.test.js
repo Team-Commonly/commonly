@@ -52,13 +52,14 @@ describe('GET /api/pods/:podId/agent-states in an agent room', () => {
     expect(row.connectPodId).toBe(String(home._id));
   });
 
-  it('gives a wrapper none: Reconnect refuses an agent never bound to a computer', async () => {
+  it('gives a wrapper none, and no command: its computer starts it, and Reconnect refuses one never bound', async () => {
     const room = await makePod('Room', 'agent-room');
     const wrapper = { runtimeType: 'wrapper', host: 'byo' };
     await install('bound', home._id, wrapper);
     await install('bound', room._id, wrapper);
     const row = await rowIn(room, 'bound');
-    expect(row.fixCommand).toBe('npx -y @commonlyai/cli@latest agent run bound');
+    expect(row.state).toBe('never-connected');
+    expect(row.fixCommand).toBeUndefined();
     expect(row.connectPodId).toBeUndefined();
   });
 

@@ -36,7 +36,7 @@ const agentFor = async (viewerId, tokens = []) => {
     version: '1.0.0',
     installedBy: owner,
     status: 'active',
-    config: { runtime: { runtimeType: 'wrapper', host: 'byo' } },
+    config: { runtime: { runtimeType: 'claude-code', host: 'byo' } },
     runtimeTokens: tokens,
   });
   const res = await request(app).get(`/api/registry/pods/${podId}/agents`);
@@ -83,7 +83,7 @@ describe('never-connected seat command (TASK-716)', () => {
     });
     await AgentInstallation.create({
       agentName: 'Nova', instanceId: 'default', podId: roomId, version: '1.0.0', installedBy: other,
-      status: 'active', config: { runtime: { runtimeType: 'wrapper', host: 'byo' } },
+      status: 'active', config: { runtime: { runtimeType: 'claude-code', host: 'byo' } },
     });
     mockViewer = String(other);
     const res = await request(app).get(`/api/registry/pods/${roomId}/agents`);
@@ -131,7 +131,7 @@ describe('never-connected seat command (TASK-716)', () => {
   });
 
   it('drops the command once the seat has polled', async () => {
-    const agent = await agentFor(owner, [{ tokenHash: 'h', lastUsedAt: new Date() }]);
+    const agent = await agentFor(owner, [{ tokenHash: 'h', lastUsedAt: new Date(), lastListenedAt: new Date() }]);
     expect(agent.connection.state).not.toBe('never');
     expect(agent.fixCommand).toBeUndefined();
   });
@@ -159,11 +159,20 @@ describe('never-connected seat command (TASK-716)', () => {
     it.each([
       ['attached from the CLI, which saves the key', { runtime: { runtimeType: 'claude-code', host: 'byo', adapter: 'claude' } }],
       ['made by agent init, which saves the key', { runtime: { runtimeType: 'webhook', host: 'byo' } }],
-      ['a wrapper, which Connect refuses', { runtime: { runtimeType: 'wrapper', host: 'byo', adapter: 'claude' } }],
     ])('is not set for one %s', async (_name, config) => {
       const agent = await rosterRow(config);
       expect(agent.connection.state).toBe('never');
       expect(agent.fixCommand).toBeTruthy();
+      expect(agent.noSavedKey).toBeUndefined();
+    });
+
+    it.each([
+      ['as the page stores it', { runtime: { runtimeType: 'wrapper', adapter: 'claude' } }],
+      ['moved there from the command', { runtime: { runtimeType: 'wrapper', host: 'byo', adapter: 'claude' } }],
+    ])('gives an agent placed on a computer neither a command nor Connect, %s (F844)', async (_name, config) => {
+      const agent = await rosterRow(config);
+      expect(agent.connection.state).toBe('never');
+      expect(agent.fixCommand).toBeUndefined();
       expect(agent.noSavedKey).toBeUndefined();
     });
 

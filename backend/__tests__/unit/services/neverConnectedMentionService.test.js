@@ -91,6 +91,27 @@ it('marks the line mcpOnly for an agent whose key was used over MCP and never li
   expect(mockEmitNotConnected.mock.calls[0][0].mcpOnly).toBeUndefined();
 });
 
+describe('an agent placed on a computer (F844)', () => {
+  const placed = { ...byoInstall, config: { runtime: { runtimeType: 'wrapper' } } };
+  beforeEach(() => { mockFindInstall.mockReturnValue(leanOnly(placed)); });
+
+  it('gets the not-connected line when it has never checked in', async () => {
+    expect(await noteNeverConnectedMention(args)).toBe(true);
+    expect(mockEmitNotConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('gets the offline line once it stops checking in, and none while it is online', async () => {
+    mockFindBot.mockReturnValue(chain(botRow([{ lastListenedAt: new Date(NOW.getTime() - 60 * 60 * 1000) }])));
+    expect(await noteOfflineMention(args)).toBe(true);
+    expect(mockEmitOffline).toHaveBeenCalledTimes(1);
+
+    mockEmitOffline.mockClear();
+    mockFindBot.mockReturnValue(chain(botRow([{ lastListenedAt: new Date(NOW.getTime() - 10 * 1000) }])));
+    expect(await noteOfflineMention(args)).toBe(false);
+    expect(mockEmitOffline).not.toHaveBeenCalled();
+  });
+});
+
 it('says nothing with no message to hang it on, since the line is a reply to the mention', async () => {
   const posted = await noteNeverConnectedMention({ ...args, messageId: null });
 

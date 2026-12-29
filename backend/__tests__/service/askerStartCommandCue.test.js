@@ -157,6 +157,30 @@ describe('askerStartCommandCue', () => {
     find.mockRestore();
   });
 
+  test('says nothing about an agent placed on a computer: no command starts it (F844)', async () => {
+    const asker = await person('river');
+    const pod = await chatPod(asker);
+    await install(pod, asker, 'river-placed', { config: { runtime: { runtimeType: 'wrapper' } } });
+    const find = jest.spyOn(User, 'find');
+
+    expect(await askerStartCommandCue(String(pod._id), String(asker._id))).toBe('');
+    expect(find).not.toHaveBeenCalled();
+    find.mockRestore();
+  });
+
+  test('a placed agent takes no room from the ones a command does start (F844)', async () => {
+    const asker = await person('river');
+    const pod = await chatPod(asker);
+    await install(pod, asker, 'river-agent', { displayName: 'River agent' });
+    await install(pod, asker, 'river-placed', { config: { runtime: { runtimeType: 'wrapper' } }, displayName: 'Placed agent' });
+
+    const cue = await askerStartCommandCue(String(pod._id), String(asker._id));
+
+    expect(cue).toContain('agent run river-agent');
+    expect(cue).not.toContain('Placed agent');
+    expect(cue).not.toContain('agent run river-placed');
+  });
+
   test("in the asker's own room with Scout, names their agent from another pod", async () => {
     const asker = await person('river');
     const team = await chatPod(asker);

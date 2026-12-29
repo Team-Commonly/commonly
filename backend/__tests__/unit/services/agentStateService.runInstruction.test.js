@@ -71,6 +71,12 @@ describe('runInstructionFor (TASK-019)', () => {
     expect(runInstructionFor(seat({ runtimeType: 'native' }))).toBeNull();
   });
 
+  test('an agent placed on a computer has no instruction: the computer starts it (F844)', () => {
+    expect(runInstructionFor(seat({ runtimeType: 'wrapper' }))).toBeNull();
+    expect(runInstructionFor(seat({ runtimeType: 'wrapper', host: 'byo' }))).toBeNull();
+    expect(runInstructionFor({ ...seat({ runtimeType: 'wrapper' }), instanceId: 'nova' })).toBeNull();
+  });
+
   test('a gateway seat has no instruction to give', () => {
     expect(runInstructionFor(seat({ runtimeType: 'moltbot' }))).toBeNull();
   });
