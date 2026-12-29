@@ -9,19 +9,19 @@
  *    runReadonlyGit: branch, head and the uncommitted paths.
  * 2. `config --local --no-includes --get remote.origin.url` (readOriginUrl),
  *    kept to `host/owner/name` by an allowlist.
- * 3. `diff --name-only --no-renames -z <base>...HEAD` through runReadonlyGit:
+ * 3. `diff --name-only --no-renames --ignore-submodules=none -z <base>...HEAD` through runReadonlyGit:
  *    what the branch has committed and not merged, against the first local
  *    base that exists. Both sides of a committed rename, as status gives both
  *    sides of an uncommitted one. The base is first resolved to one commit
  *    (`rev-parse --verify --quiet`, readRefCommit), which every later call
  *    uses, so a ref that moves meanwhile can't split them. Then
- *    `log --name-only --no-renames -z --format= <base>..HEAD` adds each
- *    unmerged commit's paths: the net diff leaves out a path one commit
- *    changed and a later one changed back.
+ *    `log --full-history --cc --name-only --no-renames --ignore-submodules=none -z --format= <base>..HEAD`
+ *    adds each unmerged commit's paths, a merge's own changes included: the
+ *    net diff leaves out a path one commit changed and a later one changed back.
  * 4. `merge-base --is-ancestor HEAD <base>` (readIsAncestor), against that same
  *    base: whether the head is already merged into it. Only a head that isn't,
- *    with the log answered, sends `committedRead: true`, saying the paths hold
- *    every committed change.
+ *    with the log answered and no earlier base unreadable, sends
+ *    `committedRead: true`, saying the paths hold every committed change.
  *
  * Where it runs:
  * - A confined seat on macOS wraps every git call in a Seatbelt of its own:
@@ -416,6 +416,10 @@ const readWorkStateInner = async ({
     // whatever the branch committed), a claimed commit's files aren't in the
     // paths, and the hand-back card must not mark them as missing.
     let committedRead = false;
+    // Whether every base tried so far was read or plainly missing. After one
+    // git couldn't answer for, the next base may already hold a commit that
+    // one doesn't, so its paths still go but aren't certified as complete.
+    let basesAnswered = true;
     if (parsed.headSha) {
       for (const base of MERGE_BASES) {
         // A base that doesn't exist is "try the next", never "no repo". It is
@@ -430,18 +434,24 @@ const readWorkStateInner = async ({
         let diff = { ok: false };
         if (pinned.ok && pinned.sha) {
           // eslint-disable-next-line no-await-in-loop
-          diff = await run('diff', ['--name-only', '--no-renames', '-z', `${pinned.sha}...${parsed.headSha}`]);
+          diff = await run('diff', ['--name-only', '--no-renames', '--ignore-submodules=none', '-z', `${pinned.sha}...${parsed.headSha}`]);
         }
         if (diff.ok) {
           committed = parseNameOnly(diff.text);
           // The net diff leaves out a path one unmerged commit changed and a
           // later one changed back, though a claim may name that commit. So
           // each unmerged commit's paths are listed too, and without that list
-          // the paths aren't certified as complete. A list the diff already
-          // cut short can't be certified either way, so the log isn't asked.
+          // the paths aren't certified as complete. --full-history keeps a side
+          // branch that undid its own change, which the excluded paths would
+          // otherwise make git leave out. --cc lists what a merge itself
+          // changed, and not (as -m would) all that a merge from the base
+          // brought in. A list that can't be certified either way, cut short
+          // by the diff or read after a base git couldn't answer for, needs
+          // no log.
+          if (!basesAnswered) break;
           if (cleanWorkPaths([...parsed.paths, ...committed.paths], parsed.truncated || committed.truncated).truncated) break;
           // eslint-disable-next-line no-await-in-loop
-          const each = await run('log', ['--name-only', '--no-renames', '-z', '--format=', `${pinned.sha}..${parsed.headSha}`], spare());
+          const each = await run('log', ['--full-history', '--cc', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', '--format=', `${pinned.sha}..${parsed.headSha}`], spare());
           if (each.ok) {
             const perCommit = parseNameOnly(each.text);
             committed = {
@@ -456,6 +466,9 @@ const readWorkStateInner = async ({
           }
           break;
         }
+        // A missing ref is `{ ok: true, sha: null }`. Anything else is a
+        // lookup or a diff git couldn't answer.
+        if (!pinned.ok || pinned.sha) basesAnswered = false;
         if (deadline - Date.now() <= 0) return { skip: 'the read ran out of time' };
       }
     }

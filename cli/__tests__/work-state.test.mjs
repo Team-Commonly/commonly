@@ -371,6 +371,106 @@ describe('reading a workspace (outside a sandbox)', () => {
       expect(work.committedRead).toBe(true);
     });
 
+    // The log leaves out a side branch that undid its own change, and says
+    // nothing about what a merge itself changed, unless it is asked for both.
+    const restoreRepo = (name) => {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      git(dir, 'init', '-q', '-b', 'main');
+      const save = (file, text, message) => {
+        writeFileSync(join(dir, file), text);
+        git(dir, 'add', '-A');
+        if (message) commit(dir, message);
+      };
+      save('x.ts', 'x\n', 'base');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(dir, 'checkout', '-q', '-b', 'feature/merges');
+      save('own.ts', 'own\n', 'on the branch');
+      // Merge `from` without committing, so the merge can carry its own change.
+      const merge = (from) => git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-ff', '--no-commit', from);
+      return { dir, save, merge };
+    };
+
+    test('a path a merged side branch changed and changed back is still listed', async () => {
+      const { dir, save, merge } = restoreRepo('side-restore');
+      git(dir, 'checkout', '-q', '-b', 'side');
+      save('x.ts', 'changed\n', 'change x');
+      save('x.ts', 'x\n', 'change it back');
+      git(dir, 'checkout', '-q', 'feature/merges');
+      merge('side');
+      commit(dir, 'merge the side branch');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(['own.ts', 'x.ts']);
+      expect(work.committedRead).toBe(true);
+    });
+
+    test('a path one merge changed and a later merge changed back is still listed', async () => {
+      const { dir, save, merge } = restoreRepo('merge-restore');
+      for (const [side, text] of [['s1', 'changed\n'], ['s2', 'x\n']]) {
+        git(dir, 'checkout', '-q', '-b', side);
+        save(`${side}.ts`, 'side\n', side);
+        git(dir, 'checkout', '-q', 'feature/merges');
+        merge(side);
+        save('x.ts', text, `merge ${side}, with a change of its own`);
+      }
+      expect(git(dir, 'diff', '--name-only', 'origin/main...HEAD')).not.toContain('x.ts');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(['own.ts', 's1.ts', 's2.ts', 'x.ts']);
+      expect(work.committedRead).toBe(true);
+    });
+
+    test('a merge from the base adds none of the base\'s own paths', async () => {
+      const { dir, save, merge } = restoreRepo('base-merged-in');
+      git(dir, 'checkout', '-q', 'main');
+      save('main-only.ts', 'main\n', 'on main');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(dir, 'checkout', '-q', 'feature/merges');
+      merge('main');
+      commit(dir, 'merge main');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(['own.ts']);
+      expect(work.committedRead).toBe(true);
+    });
+
+    test('a submodule moved to another commit is listed, even where the repository ignores submodules', async () => {
+      const { dir } = restoreRepo('gitlink');
+      const link = (sha) => git(dir, 'update-index', '--add', '--cacheinfo', `160000,${sha},lib`);
+      link('1'.repeat(40));
+      commit(dir, 'add the submodule');
+      git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      link('2'.repeat(40));
+      commit(dir, 'move the submodule');
+      git(dir, 'config', 'diff.ignoreSubmodules', 'all');
+      const { work } = await read(dir, {
+        confined: true, wrap: (argv) => argv, git: 'git', platform: 'darwin',
+      });
+      expect(work.paths).toEqual(['lib']);
+      expect(work.committedRead).toBe(true);
+    });
+
+    // The default base says nothing, so origin/main stands in for it. It may
+    // already hold a commit the default doesn't, so the list isn't certified.
+    test('a base git can\'t look up falls through to the next, and sends false', async () => {
+      const wrap = (argv) => (argv.some((arg) => arg.startsWith('refs/remotes/origin/HEAD'))
+        ? ['sh', '-c', 'echo "cannot read the ref" >&2; exit 128'] : argv);
+      const { work } = await read(workspace(), {
+        confined: true, wrap, git: 'git', platform: 'darwin',
+      });
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(false);
+    });
+
+    test('a base git can\'t diff against falls through to the next, and sends false', async () => {
+      const dir = workspace();
+      // A default base that shares no history with the branch.
+      const orphan = git(dir, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit-tree', 'HEAD^{tree}', '-m', 'elsewhere');
+      git(dir, 'update-ref', 'refs/remotes/origin/other', orphan);
+      git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/other');
+      const { work } = await read(dir);
+      expect(work.paths).toEqual(ALL_PATHS);
+      expect(work.committedRead).toBe(false);
+    });
+
     test('a per-commit log git can\'t answer sends false, and the diff\'s paths still go', async () => {
       const wrap = (argv) => (argv.includes('log') ? ['sh', '-c', 'exit 2'] : argv);
       const { work } = await read(workspace(), {

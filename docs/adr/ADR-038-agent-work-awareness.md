@@ -111,21 +111,27 @@ contain it. So:
    uncommitted paths. `-z` keeps odd file names intact.
 2. `config --local --no-includes --get remote.origin.url`. This was the first argv outside the
    five-subcommand allowlist. Item 4 and item 3's base lookup are others.
-3. `diff --name-only --no-renames -z <base>...HEAD`. This returns the paths committed on the branch
-   but not yet merged, using local refs only. `--no-renames` (added 2026-12-08) lists both sides of
-   a committed rename, as the status read lists both sides of an uncommitted one. `<base>` is
+3. `diff --name-only --no-renames --ignore-submodules=none -z <base>...HEAD`. This returns the paths
+   committed on the branch but not yet merged, using local refs only. `--no-renames` (added
+   2026-12-08) lists both sides of a committed rename, as the status read lists both sides of an
+   uncommitted one. `--ignore-submodules=none` (added 2026-12-28) lists a submodule moved to another
+   commit, whatever the repository's own `diff.ignoreSubmodules` says. `<base>` is
    `refs/remotes/origin/HEAD`, else `origin/main`, else `origin/master`. A base whose ref is missing
-   (`ok: false`) means "try the next base", never "no repo", because "no repo" clears the record.
-   With none of them, only uncommitted paths are sent.
+   (`ok: true` with a null `sha`) means "try the next base", never "no repo", because "no repo"
+   clears the record. A base git can't answer for also falls through to the next, but then the
+   paths are never marked complete, because the next base may already hold a commit that one
+   doesn't. With no base at all, only uncommitted paths are sent.
 
    The base is first resolved to one commit, with `rev-parse --verify --quiet <base>^{commit}`
    (`readRefCommit`, a fixed argv that takes only a plain ref name), and the diff, the log below
    and item 4 all use that commit. So a ref that moves during the read can't give them different
    bases (added 2026-12-08). A missing ref is git's silent exit 1, and means "try the next base".
-   After the diff, `log --name-only --no-renames -z --format= <base>..HEAD`, through the same
-   runner, adds the paths each unmerged commit changed. The net diff leaves out a path one
-   unmerged commit changed and a later one changed back, though a claim may name the first commit
-   (added 2026-12-08).
+   After the diff, `log --full-history --cc --name-only --no-renames --ignore-submodules=none -z
+   --format= <base>..HEAD`, through the same runner, adds the paths each unmerged commit changed.
+   The net diff leaves out a path one unmerged commit changed and a later one changed back, though
+   a claim may name the first commit (added 2026-12-08). `--full-history` keeps a merged side branch
+   that undid its own change, and `--cc` lists what a merge itself changed without listing
+   everything a merge from the base brought in (both added 2026-12-28).
 4. `merge-base --is-ancestor <head> <base>`, against the base the diff ran against (added
    2026-12-08). It asks whether the head is already merged into that base, which the diff can't
    say: a merged head's diff is empty whatever the branch committed. It reads nothing the diff
@@ -133,14 +139,14 @@ contain it. So:
    takes only a full commit id and a plain ref name, and it isn't a seat tool. git answers "not
    merged" with a silent exit 1, so an exit 1 that printed anything counts as no answer.
 
-   Only a head that isn't merged, with the log answered, sends `committedRead: true`. Unless
-   `pathsTruncated` is set, the
+   Only a head that isn't merged, with the log answered and no earlier base unreadable, sends
+   `committedRead: true`. Unless `pathsTruncated` is set, the
    paths then hold every path the branch's unmerged commits changed, both sides of a rename
    included, apart from the names §3 never sends, which a reader of the list must not expect to
-   find. With no base, a merged head, an unborn branch, or a log or check git can't answer, the
+   find. With no base, a merged head, an unborn branch, or a base, log or check git can't answer, the
    report sends `false` and goes as before. The log and this check each get at most half the time
    the read has left, so a slow one counts as no answer instead of losing the report, and neither
-   runs when the list was already cut short. A `branch` read runs neither the diff nor this check, and
+   runs when the list was already cut short or an earlier base went unanswered. A `branch` read runs neither the diff nor this check, and
    sends no `committedRead`. One limit remains: a commit that already reached the base while the
    branch carries newer unmerged commits is no longer in the diff, though `committedRead` is true.
 
