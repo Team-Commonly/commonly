@@ -217,12 +217,12 @@ test('the page log keeps no code from a link', async () => {
     const start = lines.findIndex((line) => line.startsWith('map ') && line.includes(` $${variable} {`));
     assert.notEqual(start, -1, `no map for $${variable}`);
     return lines.slice(start + 1, lines.indexOf('}', start))
-      .map((line) => line.trim().match(/^~(\S+) (\S+);$/))
+      .map((line) => line.trim().match(/^~(\*?)(\S+) (\S+);$/))
       .filter(Boolean);
   };
   const logged = (variable, value) => {
-    for (const [, pattern, result] of patterns(variable)) {
-      const hit = value.match(new RegExp(pattern));
+    for (const [, anyCase, pattern, result] of patterns(variable)) {
+      const hit = value.match(new RegExp(pattern, anyCase ? 'i' : ''));
       if (hit) return result.replace(/\$(\w+)/g, (_, name) => hit[name] ?? hit.groups[name]);
     }
     return undefined;
@@ -234,6 +234,15 @@ test('the page log keeps no code from a link', async () => {
     ['/v2/oauth/complete?code=SECRET&next=/v2?a=b', '/v2/oauth/complete'],
     ['/v2/invite/SECRET', '/v2/invite/-'],
     ['/v2/invite/SECRET/?ref=x', '/v2/invite/-'],
+    // Sent like this, they still open the page: a mail or chat app may have
+    // written the "?" as %3F, and NGINX decodes and joins slashes before it looks.
+    ['/v2/reset-password%3Ftoken=SECRET', '/v2/reset-password'],
+    ['/v2/invite//SECRET', '/v2/invite//-'],
+    ['//v2/invite/SECRET', '//v2/invite/-'],
+    ['/v2/./invite/SECRET', '/v2/./invite/-'],
+    ['/v2/Invite/SECRET', '/v2/Invite/-'],
+    ['/v2/%69nvite/SECRET', '/v2/'],
+    ['/v2/invite%2FSECRET', '/v2/invite'],
     ['/guides/run-claude-code-and-codex-together/', '/guides/run-claude-code-and-codex-together/'],
     ['/', '/'],
   ]) {
@@ -244,15 +253,15 @@ test('the page log keeps no code from a link', async () => {
   const start = config.indexOf('log_format page ');
   assert.notEqual(start, -1, 'nginx.conf names its own log format');
   const format = config.slice(start, config.indexOf(';', start));
-  assert.ok(format.includes('"$request_method $logged_path $server_protocol"'));
-  assert.ok(format.includes('"$logged_referer"'));
-  const used = [...format.matchAll(/\$(\w+)/g)].map(([, name]) => name);
-  for (const whole of ['request', 'request_uri', 'uri', 'args', 'query_string', 'http_referer']) {
-    assert.ok(!used.includes(whole), `the page log must not hold $${whole}`);
-  }
+  // Nothing else goes in: most other variables can carry the address or the query.
+  assert.deepEqual([...format.matchAll(/\$\{?(\w+)/g)].map(([, name]) => name), [
+    'remote_addr', 'remote_user', 'time_local', 'request_method', 'logged_path', 'server_protocol',
+    'status', 'body_bytes_sent', 'logged_referer', 'http_user_agent', 'http_x_forwarded_for',
+  ]);
   // Every log this server writes is that one. A missing file would otherwise go
   // to the error log with its whole address and referrer.
-  const logs = [...config.matchAll(/^\s*access_log\s+(.+);/gm)].map(([, value]) => value);
+  const directives = config.replace(/^\s*#.*$/gm, '');
+  const logs = [...directives.matchAll(/\baccess_log\s+([^;]+);/g)].map(([, value]) => value);
   assert.deepEqual([...new Set(logs)].sort(), ['/var/log/nginx/access.log page', 'off']);
   assert.match(config, /^ {4}log_not_found off;/m);
 });
