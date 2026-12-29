@@ -79,6 +79,9 @@ export const showInvisibles = (text: string): string => text.replace(
   (char) => `\\u{${(char.codePointAt(0) as number).toString(16).toUpperCase()}}`,
 );
 
+/** The same text as it draws, for a box whose content is sent on: nothing in it is hidden. */
+export const withoutInvisibles = (text: string): string => text.replace(INVISIBLE, '');
+
 const asText = (value: unknown): string => {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);

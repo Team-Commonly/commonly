@@ -14,7 +14,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useV2Api } from '../hooks/useV2Api';
 import { notifyAttentionChanged } from '../hooks/useV2PodAttention';
 import type { V2Message } from '../hooks/useV2PodDetail';
-import { canShowToolCall, prWriteView, showInvisibles, toolCallView } from './toolCallView';
+import { canShowToolCall, prWriteView, showInvisibles, withoutInvisibles, toolCallView } from './toolCallView';
 
 interface V2ApprovalCardProps {
   message: V2Message;
@@ -112,8 +112,10 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
   // F371: someone else's request to this agent, held for its owner.
   const isRunRequest = payload.actionType === 'run_request';
   const runParams = (isRunRequest ? payload.params || {} : {}) as {
-    requesterName?: string; request?: string; reach?: unknown; narrowedTo?: string;
+    requesterName?: string; request?: string; post?: string; reach?: unknown; narrowedTo?: string;
   };
+  // A character that draws nothing still reaches the agent, so it shows as its code.
+  const request = showInvisibles(runParams.request || '');
   const reach = Array.isArray(runParams.reach) ? runParams.reach.map(String) : [];
   const [narrowing, setNarrowing] = useState(false);
   const [narrowText, setNarrowText] = useState('');
@@ -341,8 +343,14 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
             <div className="v2-approval__action" data-testid="approval-action">
               {t('approvalCard.runRequest.asked', { requester: runParams.requesterName || t('approvalCard.runRequest.someone'), agent: authorLabel })}
             </div>
-            {runParams.request && (
-              <blockquote className="v2-approval__request" data-testid="approval-request">{runParams.request}</blockquote>
+            {request && (
+              <blockquote className="v2-approval__request" data-testid="approval-request">{request}</blockquote>
+            )}
+            {runParams.post && (
+              <>
+                <div className="v2-approval__pitch">{t('approvalCard.runRequest.onPost', { agent: authorLabel })}</div>
+                <blockquote className="v2-approval__request" data-testid="approval-post">{showInvisibles(runParams.post)}</blockquote>
+              </>
             )}
             {reach.length > 0 && (
               <div className="v2-approval__reach" data-testid="approval-reach">
@@ -389,7 +397,6 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
                   id={`narrow-${payload.approvalId}`}
                   className="v2-approval__narrow-text"
                   value={narrowText}
-                  maxLength={1000}
                   rows={3}
                   onChange={(event) => setNarrowText(event.target.value)}
                 />
@@ -418,7 +425,7 @@ const V2ApprovalCard: React.FC<V2ApprovalCardProps> = ({ message, authorLabel, t
                     type="button"
                     className="v2-approval__btn v2-approval__btn--narrow"
                     disabled={deciding}
-                    onClick={() => { setNarrowText(runParams.request || ''); setNarrowing(true); }}
+                    onClick={() => { setNarrowText(withoutInvisibles(runParams.request || '')); setNarrowing(true); }}
                   >
                     {t('approvalCard.runRequest.narrow')}
                   </button>

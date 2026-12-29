@@ -2340,6 +2340,7 @@
     "runRequest": {
       "asked": "{{requester}} 请 {{agent}} 做这件事",
       "someone": "有人",
+      "onPost": "这是下面这篇帖子的评论，{{agent}} 也会读到帖子：",
       "reach": "在这里，{{agent}} 可以",
       "reach_pod_read": "读取这个 Pod",
       "reach_pod_post": "在这个 Pod 发消息",

@@ -2359,6 +2359,7 @@
     "runRequest": {
       "asked": "{{requester}} asked {{agent}} to do this",
       "someone": "Someone",
+      "onPost": "It's a comment on this post, which {{agent}} will read too:",
       "reach": "Here, {{agent}} can",
       "reach_pod_read": "read this pod",
       "reach_pod_post": "post in this pod",
