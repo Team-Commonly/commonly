@@ -565,7 +565,16 @@ class MessageClaimService {
     );
   }
 
-  /** Who holds a message right now? Expired leases read as unheld. */
+  /** The agents that let this message go without answering it, while nobody holds it. */
+  static async letGoBy(messageId: string): Promise<string[]> {
+    const res = await pool.query(
+      `SELECT declined_by FROM message_claims
+       WHERE message_id = $1 AND state IN ('declined', 'refused')`,
+      [String(messageId)],
+    );
+    return res.rows[0]?.declined_by || [];
+  }
+
   /**
    * Message ids this agent holds a LIVE claim on in the pod. Attention reads
    * it to tell an answer from a ping (attentionItemService): an agent posting
@@ -605,6 +614,7 @@ class MessageClaimService {
     )));
   }
 
+  /** Who holds a message right now? Expired leases read as unheld. */
   static async holder(messageId: string): Promise<ClaimResult> {
     const res = await pool.query(
       `SELECT claimed_by, instance_id, expires_at, state, declined_by FROM message_claims

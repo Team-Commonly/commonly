@@ -67,6 +67,16 @@ export const heardAsListener = (payload: unknown): boolean => viaOf(payload) ===
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));
 
 /**
+ * A person's message in the channel that this agent woke on without a mark: it
+ * owns a task or PR the message names, was named or replied to, or every listener
+ * woke. How its turn ended decides here too, once its claim says it had its turn.
+ */
+export const heardUnmarked = (payload: unknown): boolean => {
+  const { senderIsHuman, threadRootId } = (payload || {}) as { senderIsHuman?: unknown; threadRootId?: unknown };
+  return senderIsHuman === true && !threadRootId && !viaOf(payload);
+};
+
+/**
  * A hosted agent hears an unnamed message as a mention, because that is the wake
  * it takes, but nobody named it. One agent answers such a message, so it stands
  * down on a claim somebody else holds, as an ambient listener does: while it

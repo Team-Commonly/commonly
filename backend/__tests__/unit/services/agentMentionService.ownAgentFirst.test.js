@@ -589,11 +589,13 @@ describe('a message that is already with an agent starts no listener too (F842)'
       await say('how is TASK-12 going?');
       expect(heard()).toEqual(['rex']);
       expect(to('rex')[0].payload.addressed).toBe(true);
+      expect(to('rex')[0].payload.content).toContain('No other agent is asked if you stay silent.');
 
       AgentEventService.enqueue.mockClear();
       room(crew, { people: [maya, omar], reach: { rex: 'gone-dark' } });
       await say('how is TASK-12 going?');
       expect(heard()).toEqual(['rex', 'scout']);
+      expect(to('rex')[0].payload.content).not.toContain('No other agent is asked');
     } finally {
       lookup.mockRestore();
     }

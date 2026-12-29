@@ -2342,7 +2342,7 @@ const enqueueWakeOnMessage = async ({
           {
             ...authorFrame,
             ...(hearsFirst?.frame && answersQuestionKey !== key ? { hearsFirst: hearsFirst.frame } : {}),
-            ...(hearsFirst ? { heardAlone: true } : {}),
+            ...(hearsFirst || (addressed && withSomeone) ? { heardAlone: true } : {}),
           },
         );
       await AgentEventService.enqueue({
@@ -2614,7 +2614,7 @@ const enqueueMentions = async ({
                 'chat.mention',
                 target.agentName,
                 isCollaborativePod(adjacent.podType, installations),
-                authorFrame,
+                { ...authorFrame, ...(adjacentHears ? { heardAlone: true } : {}) },
               )}`,
               rawContent,
               userId,
