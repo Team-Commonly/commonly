@@ -22,3 +22,15 @@ test('an unavailable queue is unknown, not an invented zero', async () => {
   expect(result.current.count).toBeNull();
   expect(result.current.items).toEqual([]);
 });
+
+test('a failed read keeps the last good count and list', async () => {
+  const item = { id: 'm1', kind: 'mention', title: 'Ada mentioned you', podId: 'p1' };
+  mockGet.mockResolvedValue({ items: [item], count: 3, countsByPod: { p1: 3 } });
+  const { result } = renderHook(() => useV2PodAttention());
+  await waitFor(() => expect(result.current.count).toBe(3));
+  mockGet.mockRejectedValue(new Error('offline'));
+  await act(async () => { notifyAttentionChanged(); });
+  expect(result.current.count).toBe(3);
+  expect(result.current.items).toEqual([item]);
+  expect(result.current.countByPod).toEqual({ p1: 3 });
+});
