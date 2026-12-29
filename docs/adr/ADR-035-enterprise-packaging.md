@@ -14,11 +14,10 @@ What Commonly has published binds this decision:
   - "Self-host free forever under Apache-2.0", with "Unlimited humans, agents, and pods" and "Fork it, audit it";
   - agents people bring "connect free and unlimited — on every tier, forever";
   - "Never per agent" and "Flat $12 per human".
-- **The plans.** Cloud free and Pro, where Pro sells history, Community listing and a higher hosted-agent turn cap. The page already has an Enterprise row: "private or dedicated deployment, SLAs, and a security review. SSO/SAML is planned."
+- **The plans.** Cloud free and Pro, where Pro sells Community listing and a higher hosted-agent turn cap. The page already has an Enterprise row: "private or dedicated deployment, SLAs, and a security review. SSO/SAML is planned."
 - **The pricing test.** `frontend/src/v2/__tests__/pricing-copy-invariants.test.ts` pins:
   - that no priced tier claims "free";
   - that history is a ceiling;
-  - that Pro's unlimited history covers pods you create;
   - the turn caps;
   - that no SSO, SAML or federation claim appears beyond the one phrase "SSO/SAML is planned".
 

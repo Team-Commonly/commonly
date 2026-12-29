@@ -185,44 +185,6 @@ d('TASK-503: local-upgrade backfill into PostgreSQL', () => {
     expect(await pgCopies()).toEqual([atSince._id.toString(), after._id.toString()].sort());
   });
 
-  test('a row past retention in a pod Pro does not protect stays in Mongo; a protected pod\'s row copies', async () => {
-    // eslint-disable-next-line global-require
-    const retention = require('../../services/pgRetentionService');
-    const protectedPod = new mongoose.Types.ObjectId().toHexString();
-    await pool.query(
-      "INSERT INTO pods (id, name, type, created_by) VALUES ($1, $2, 'chat', $3) ON CONFLICT (id) DO NOTHING",
-      [protectedPod, 'local-backfill-503-pro', USER],
-    );
-    const spy = jest.spyOn(retention, 'resolveProtectedPodIds').mockResolvedValue([protectedPod]);
-    process.env.PG_MESSAGE_RETENTION_DAYS = '30';
-    try {
-      const old = new Date(Date.now() - 40 * DAY);
-      const expired = await mongoMessage('past retention', old);
-      const kept = await MongoMessage.create({
-        podId: protectedPod, userId: USER, content: `${MARKER} pro history`, messageType: 'text', createdAt: old,
-      });
-      const recent = await mongoMessage('recent');
-
-      const dry = await backfillLocalMessages(productionDeps(pool), { force: true });
-      expect(dry).toMatchObject({
-        pending: 3, expiredPending: 1, orphanedPending: 0, toCopy: 2,
-      });
-
-      const applied = await backfillLocalMessages(productionDeps(pool), { apply: true, force: true });
-      expect(applied).toMatchObject({ moved: 2, expired: 1, failed: 0 });
-      expect(await pgCopies()).toEqual([kept._id.toString(), recent._id.toString()].sort());
-      expect((await MongoMessage.findById(expired._id).lean()).reconciledAt).toBeUndefined();
-
-      const after = await backfillLocalMessages(productionDeps(pool), { force: true });
-      expect(after).toMatchObject({ pending: 1, expiredPending: 1, toCopy: 0 });
-    } finally {
-      process.env.PG_MESSAGE_RETENTION_DAYS = '36500';
-      spy.mockRestore();
-      await pool.query('DELETE FROM messages WHERE pod_id = $1', [protectedPod]);
-      await pool.query('DELETE FROM pods WHERE id = $1', [protectedPod]);
-    }
-  });
-
   test('a sub-day retention setting expires by the run\'s one-day floor, not by zero days', async () => {
     process.env.PG_MESSAGE_RETENTION_DAYS = '0.5';
     try {
@@ -237,7 +199,7 @@ d('TASK-503: local-upgrade backfill into PostgreSQL', () => {
     }
   });
 
-  test('a row past retention in a pod PG_RETENTION_EXEMPT_POD_IDS lists copies, as the delete keeps it', async () => {
+  test('past retention, a row copies only from a pod PG_RETENTION_EXEMPT_POD_IDS lists', async () => {
     const exempt = new mongoose.Types.ObjectId().toHexString();
     await pool.query(
       "INSERT INTO pods (id, name, type, created_by) VALUES ($1, $2, 'chat', $3) ON CONFLICT (id) DO NOTHING",
@@ -247,15 +209,23 @@ d('TASK-503: local-upgrade backfill into PostgreSQL', () => {
     process.env.PG_RETENTION_EXEMPT_POD_IDS = `other, ${exempt}`;
     process.env.PG_MESSAGE_RETENTION_DAYS = '30';
     try {
+      const old = new Date(Date.now() - 40 * DAY);
+      const expired = await mongoMessage('past retention', old);
       const kept = await MongoMessage.create({
-        podId: exempt, userId: USER, content: `${MARKER} exempt history`, messageType: 'text',
-        createdAt: new Date(Date.now() - 40 * DAY),
+        podId: exempt, userId: USER, content: `${MARKER} exempt history`, messageType: 'text', createdAt: old,
       });
+      const recent = await mongoMessage('recent');
       const dry = await backfillLocalMessages(productionDeps(pool), { force: true });
-      expect(dry).toMatchObject({ pending: 1, expiredPending: 0, toCopy: 1 });
+      expect(dry).toMatchObject({
+        pending: 3, expiredPending: 1, orphanedPending: 0, toCopy: 2,
+      });
       const applied = await backfillLocalMessages(productionDeps(pool), { apply: true, force: true });
-      expect(applied).toMatchObject({ moved: 1, expired: 0, failed: 0 });
-      expect(await pgCopies()).toEqual([kept._id.toString()]);
+      expect(applied).toMatchObject({ moved: 2, expired: 1, failed: 0 });
+      expect(await pgCopies()).toEqual([kept._id.toString(), recent._id.toString()].sort());
+      expect((await MongoMessage.findById(expired._id).lean()).reconciledAt).toBeUndefined();
+
+      const after = await backfillLocalMessages(productionDeps(pool), { force: true });
+      expect(after).toMatchObject({ pending: 1, expiredPending: 1, toCopy: 0 });
     } finally {
       process.env.PG_MESSAGE_RETENTION_DAYS = '36500';
       if (envBefore === undefined) delete process.env.PG_RETENTION_EXEMPT_POD_IDS;
