@@ -585,6 +585,33 @@ describe("someone else's words", () => {
   });
 });
 
+// Its events carry no stamp (accountUseStamp.ts), and an owner's wake gets its text
+// with the stamp. So it would read "a task may need you" and never which one.
+describe('an agent placed on a computer', () => {
+  beforeEach(() => AgentInstallation.updateOne({ agentName: 'nova' }, { $set: { 'config.runtime': { runtimeType: 'wrapper' } } }));
+
+  it("reads its owner's task in the ordinary board wake", async () => {
+    const task = await create(as(ana));
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).not.toHaveProperty('ownerTaskIds');
+    expect(events[0].payload).not.toHaveProperty('accountUse');
+    expect(events[0].text).toContain(task.taskId);
+    expect(events[0].text).toContain('Fix the login page');
+  });
+
+  it("is told that its claim on its owner's task ran out", async () => {
+    const task = await create(as(ana));
+    await claim(task);
+    await clear();
+    await notifyLeaseWarning(pod._id, { agentName: 'nova', instanceId: 'default', label: 'nova' }, await stored(task), 1, 3);
+    const events = await poll();
+    expect(events).toHaveLength(1);
+    expect(events[0].payload.leaseWarningTaskId).toBe(task.taskId);
+    expect(events[0].text).toContain(`Your lease on ${task.taskId} has lapsed.`);
+  });
+});
+
 describe('the record of who wrote a task', () => {
   it('never leaves the server', async () => {
     const task = await create(as(ana));

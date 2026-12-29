@@ -173,7 +173,10 @@ An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too, but
 it is stamped only when its install also says `host: 'byo'`. Without a stamp its
 CLI works the asker out from `/installations` and refuses a direct message from
 anyone it can't place. A stamp can name that sender a teammate, so adding one
-would let the agent answer more people than it does today.
+would let the agent answer more people than it does today. The text of an owner's
+task wake is added with the stamp, so an agent without one gets the ordinary board
+wake for its owner's tasks too (`ownerSeatFor`). On a personal login its CLI
+refuses that wake, as before.
 
 ## Query budget
 
