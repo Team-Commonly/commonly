@@ -291,6 +291,8 @@ class ActivityService {
 
     // What someone else did with a task this person created. It is stored for its
     // creator alone (taskOutcomeNoticeService), so nobody else is asked for here.
+    // Not cut short: the page folds each pod's lines and says how many it leaves
+    // out, and it can count only what it gets.
     const created: Array<Record<string, any>> = scopedPods.length > 0 ? await Task.find({
       podId: { $in: scopedPods.map((pod) => pod._id) },
       createdByUserId: String(userId),
@@ -298,7 +300,6 @@ class ActivityService {
     })
       .select('podId taskId title +creatorOutcomes')
       .sort({ updatedAt: -1 })
-      .limit(24)
       .lean() : [];
     const createdTasks = created.flatMap((task) => (task.creatorOutcomes || [])
       .filter((outcome: { at: Date }) => outcome.at >= since)
