@@ -31,6 +31,7 @@ const { AgentInstallation } = require('../../models/AgentRegistry');
 const { dispatchTool, TOOLS } = require('../../services/nativeRuntimeService');
 const taskEvents = require('../../services/taskEventService');
 const { completeTaskForMergedPull } = require('../../services/githubGigService');
+const { renewTaskClaims } = require('../../services/taskClaimRenewalService');
 const KernelWorkSweepService = require('../../services/kernelWorkSweepService').default;
 const { hash } = require('../../utils/secret');
 const {
@@ -229,6 +230,22 @@ describe('claiming a task that waits on another (F822)', () => {
       expect(res.body.message).not.toContain("you're woken");
     });
 
+    test.each([
+      ['blocked', { status: 'blocked' }],
+      ['in another pod', null],
+      ['waiting on it in turn', { dep: 'TASK-002' }],
+    ])('a task whose dependency is %s can be claimed once its dep is cleared', async (_name, first) => {
+      if (first) await task(1, first);
+      else {
+        const other = await Pod.create({ name: 'Other', type: 'team', createdBy: owner._id, members: [owner._id] });
+        await task(1, {}, other._id);
+      }
+      await task(2, { dep: 'TASK-001' });
+      expect((await claim('rivet', 2)).body.code).toBe(CODE);
+      expect((await as('rivet', 'patch', '/TASK-002', { dep: '' })).status).toBe(200);
+      expect((await claim('rivet', 2)).status).toBe(200);
+    });
+
     test('a pod id in uppercase hex is the same pod', async () => {
       // An id with a letter in it, so its uppercase form is a different string.
       const letters = await Pod.create({
@@ -308,6 +325,35 @@ describe('claiming a task that waits on another (F822)', () => {
       await task(2, { dep: 'TASK-001' });
       expect((await claim('owner', 2)).status).toBe(200);
       expect((await row(2)).claimedOverDep).toBe('TASK-001');
+    });
+
+    test('a dependency reopened after the claim leaves the claim alone, and every way to renew it works', async () => {
+      await task(1, { status: 'done' });
+      await task(2, { dep: 'TASK-001' });
+      expect((await claim('rivet', 2)).status).toBe(200);
+      expect((await as('owner', 'patch', '/TASK-001', { status: 'pending' })).status).toBe(200);
+      expect((await row(1)).status).toBe('pending');
+      expect(await row(2)).toMatchObject({ status: 'claimed', claimedBy: String(agents.rivet._id), claimedOverDep: null });
+      expect((await claim('marlow', 2)).body.error).toBe('Task already claimed');
+
+      // Each renewal starts from a lease with a minute left.
+      const MINUTE = 60 * 1000;
+      const renews = async (how) => {
+        await Task.updateOne({ podId: pod._id, taskId: 'TASK-002' }, {
+          $set: { claimExpiresAt: new Date(Date.now() + MINUTE), claimDeliveries: ['event:delivery'] },
+        });
+        await how();
+        const after = await row(2);
+        expect(after).toMatchObject({ status: 'claimed', claimedBy: String(agents.rivet._id), claimedOverDep: null });
+        expect(after.claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 25 * MINUTE);
+      };
+      await renews(async () => expect(
+        await renewTaskClaims(agents.rivet._id, [{ eventId: 'event', deliveryId: 'delivery' }]),
+      ).toBe(1));
+      await renews(async () => expect(
+        (await as('rivet', 'post', '/TASK-002/updates', { text: 'still on it', continueAnyway: true })).body.leaseRenewed,
+      ).toBe(true));
+      await renews(async () => expect((await claim('rivet', 2)).status).toBe(200));
     });
 
     test('a dependency added while the claim is in flight is still respected', async () => {
