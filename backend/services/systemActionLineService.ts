@@ -41,7 +41,7 @@ async function insertSystemLine(
   content: string,
   payload: Record<string, unknown>,
   placement: SystemLinePlacement = {},
-): Promise<void> {
+): Promise<string> {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg') as {
     pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: PgMessageRow[] }> } | null;
@@ -99,6 +99,7 @@ async function insertSystemLine(
     // cannot turn a successful claim into an HTTP error or a duplicate line.
     console.warn('[system-action] socket emit failed:', (error as Error).message);
   }
+  return String(row.id);
 }
 
 export async function emitSystemActionLine(line: SystemActionLine): Promise<void> {
@@ -322,11 +323,13 @@ interface RequestNotTakenLine extends SystemLineActor {
   askerKey: string;
   ownerName: string | null;
   open: boolean;
+  /** The ask the owner can open from this line (ownerAskService). */
+  askId?: string;
   messageId: string | number | null;
   threadRootId?: string | number | null;
 }
 
-export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promise<void> {
+export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promise<string> {
   const ownerName = line.open ? null : line.ownerName;
   const owner = ownerName || 'its owner';
   const refused = `${line.agentLabel} didn't take ${line.askerLabel}'s request.`;
@@ -335,7 +338,7 @@ export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promis
       + `To get this done, ${owner} can ask it directly.`
     : `${refused} It runs on ${owner}'s own login, so it only takes requests from ${owner}. `
       + `To get this done, ${owner} can ask it directly, or move it to an API key so other agents can ask it too.`;
-  await insertSystemLine(line, content, {
+  return insertSystemLine(line, content, {
     kind: 'system-action',
     action: 'request-not-taken',
     actorName: line.agentLabel,
@@ -344,6 +347,38 @@ export async function emitRequestNotTakenLine(line: RequestNotTakenLine): Promis
     askerKey: line.askerKey,
     ownerName,
     ...(line.open ? { open: true } : {}),
+    ...(line.askId ? { askId: line.askId } : {}),
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+}
+
+/**
+ * An agent on its owner's login refused a person's request, or a task someone
+ * else wrote, and the owner now has it to ask themselves (ownerAskService). It
+ * replies to the request. A task has no message, so the line names it instead.
+ */
+interface OwnerAskedLine extends SystemLineActor {
+  askId: string;
+  agentLabel: string;
+  agentKey: string;
+  askerName: string;
+  askerKey: string;
+  ownerName: string;
+  task?: string;
+  messageId: string | number | null;
+  threadRootId?: string | number | null;
+}
+
+export async function emitOwnerAskedLine(line: OwnerAskedLine): Promise<string> {
+  return insertSystemLine(line, `${line.ownerName} has been asked to send ${line.task || 'this'} to ${line.agentLabel}.`, {
+    kind: 'system-action',
+    action: 'owner-asked',
+    askId: line.askId,
+    actorName: line.agentLabel,
+    agentKey: line.agentKey,
+    askerName: line.askerName,
+    askerKey: line.askerKey,
+    ownerName: line.ownerName,
+    ...(line.task ? { task: line.task } : {}),
   }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
 }
 

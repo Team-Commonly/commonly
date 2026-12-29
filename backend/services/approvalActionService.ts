@@ -89,6 +89,9 @@ export interface CardPayload {
   toolCallEnding?: ApprovalToolCallEnding;
   toolCallCode?: string;
   toolCallTrailId?: string;
+  /** run_request: the agent runs on its owner's login, so approving can't run this and the owner has `askId` instead. */
+  ownerMustAsk?: true;
+  askId?: string;
 }
 
 const legacyToolCallOutcome = (row: IApprovalAction): Partial<CardPayload> => {
@@ -120,6 +123,7 @@ export const buildCardPayload = (row: IApprovalAction): CardPayload => ({
   agentName: row.agentName,
   instanceId: row.instanceId || 'default',
   expiresAt: row.expiresAt?.toISOString?.() || new Date(row.expiresAt).toISOString(),
+  ...(row.ownerAskId ? { ownerMustAsk: true as const, askId: row.ownerAskId } : {}),
   ...(row.actionType === 'tool_call'
     ? {
       ...legacyToolCallOutcome(row),
@@ -1042,6 +1046,22 @@ const updateCardEverywhere = async (
   } catch (err) {
     console.warn('[approval] socket emit failed:', (err as Error).message);
   }
+};
+
+/**
+ * The owner asked for a held request themselves, so its card ends: approving it
+ * later would ask twice. A card already decided stays as it was decided.
+ */
+export const endAskedRunRequest = async (approvalId: string): Promise<void> => {
+  const row = await ApprovalAction.findOneAndUpdate(
+    { _id: approvalId, actionType: 'run_request', status: 'flagged' },
+    { $set: { status: 'moot' } },
+    { returnDocument: 'after' },
+  );
+  if (!row) return;
+  await updateCardEverywhere(row);
+  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+  await require('./attentionItemService').resolveActioned('approval_action', approvalId);
 };
 
 /**

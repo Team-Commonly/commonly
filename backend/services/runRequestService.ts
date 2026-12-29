@@ -11,6 +11,9 @@
  * scope as the other wake settings, and off unless the owner turns it on.
  * Fails closed: once the owner asked, a request that can't be held is not run.
  */
+import { deleteById as deleteOwnerAsk } from '../repositories/ownerAskRepository';
+import { askForRunRequest } from './ownerAskService';
+import { runsOnLogin } from './reportedAccount';
 import { emitRunRequestDeclinedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -172,6 +175,11 @@ export const holdRunRequest = async ({
     heldEvent: { type: event.type, payload: event.payload },
     summary: `${requesterName} asked ${displayName} to run a request`.slice(0, 500),
   });
+  // A login refuses everyone but its owner, so approving couldn't run this.
+  const askId = runsOnLogin({ config: configOf(install) }) ? await askForRunRequest({
+    approvalId: row._id, podId: event.podId, agentName, instanceId, ownerUserId, requesterUserId, threadRootId,
+  }) : null;
+  if (askId) row.ownerAskId = askId;
 
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { buildCardPayload } = require('./approvalActionService');
@@ -200,6 +208,7 @@ export const holdRunRequest = async ({
   if (!posted?.success || !posted?.message) {
     row.status = 'moot';
     await row.save();
+    if (askId) await deleteOwnerAsk(askId);
     return false;
   }
   // The card is in the pod and answerable from there, so it is held whatever

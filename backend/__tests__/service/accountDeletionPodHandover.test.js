@@ -27,6 +27,11 @@ jest.mock('../../repositories/agentReviewRepository', () => ({
   ...jest.requireActual('../../repositories/agentReviewRepository'),
   clearSetBy: jest.fn().mockResolvedValue(0),
 }));
+// Nor owner_asks, which the cleanup of asks reads.
+jest.mock('../../repositories/ownerAskRepository', () => ({
+  ...jest.requireActual('../../repositories/ownerAskRepository'),
+  listForUser: async () => [],
+}));
 jest.mock('../../services/objectStore', () => ({ getObjectStore: () => ({ deletePrefix: jest.fn().mockResolvedValue(0) }) }));
 jest.mock('../../services/brokerRecordService', () => ({
   recordBrokerCall: jest.fn(), recordApprovalOutcome: jest.fn(),

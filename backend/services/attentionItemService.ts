@@ -28,7 +28,7 @@ const { isListedPodMember } = require('../utils/isPodMember');
 const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
 
 type SourceType = 'message' | 'approval' | 'approval_action' | 'decision_request' | 'task' | 'initiative'
-  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer';
+  | 'hosted_mcp' | 'stalled_connect' | 'hand_back' | 'spend_cap' | 'agent_down' | 'ownership_transfer' | 'owner_ask';
 type Kind = 'mention' | 'approval' | 'decision' | 'handoff' | 'blocked';
 type MentionOptions = {
   isAlreadyAcknowledged?: (recipientUserId: unknown, legacyMentionId: string) => boolean;
@@ -873,6 +873,44 @@ export const recordActionApproval = async (row: any, displayName?: string | null
   } catch (error) {
     console.warn('[attention] action-approval materialization failed:', (error as Error).message);
   }
+};
+
+/**
+ * Someone's request that the owner's agent refused because it takes requests
+ * only from them (ownerAskService, which has checked they can read it). The
+ * email carries fixed words only. Throws; the caller logs.
+ */
+export const recordOwnerAsk = async (input: {
+  askId: unknown;
+  recipientUserId: unknown;
+  podId: unknown;
+  podName?: string;
+  askerUserId: unknown;
+  askerName: string;
+  agentName: string;
+  request: string;
+}): Promise<void> => {
+  const emails = await recordForRecipients([{ _id: input.recipientUserId }], {
+    kind: 'handoff' as Kind,
+    sourceType: 'owner_ask' as SourceType,
+    sourceId: sourceKey('owner_ask', input.askId),
+    podId: input.podId,
+    podName: input.podName || 'Pod',
+    title: compact(`${input.askerName || 'Someone'} asked ${input.agentName || 'your agent'}`, 200),
+    detail: compact(input.request, 1000),
+    i18n: { title: runRequestTitleKey(input.askerName, input.agentName) },
+    actorName: input.askerName || undefined,
+    actorUserId: input.askerUserId,
+    emailRecipientId: String(input.recipientUserId),
+    deferEmail: true,
+  });
+  await Promise.all(emails.map((email) => sendNeedsYouEmail({
+    ...email,
+    notice: {
+      subject: 'Someone asked your agent for something',
+      line: 'Your agent takes requests only from you. Open the request to ask it yourself.',
+    },
+  })));
 };
 
 /**
@@ -1744,6 +1782,6 @@ export const hasEverHadAttention = async (recipientUserId: unknown): Promise<boo
 // excluding true decisions and approvals.
 export const acknowledgeMention = acknowledgeAttention;
 
-export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
+export default { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, sweepStaleBlockedAttention, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };
+module.exports = { recordMentionedUsers, resolveMentionAttentionForReply, sweepResolvedMentionAttention, auditRepliedMentionAttention, sweepMissedAgentMentions, AGENT_MENTION_MISSED_DAYS, sweepStaleBlockedAttention, BLOCKED_STALE_DAYS, sweepDoneTaskHandoffs, recordApproval, recordActionApproval, recordOwnerAsk, recordDecision, recomputeDecisionRowsForPod, recordHandBackOverdue, recordTaskAttention, resolveTaskAttention, recordHostedMcpDrift, recordStalledConnect, recordSpendCapHit, recordAgentDown, openAgentDownRows, ageAgentDownRows, resolveAgentDownRow, recordOwnershipOffer, resolveStalledConnectEpisode, resolveStalledConnectForAgent, resolve, resolveActioned, resolveMany, getOpenQueue, hasEverHadAttention, acknowledgeAttention, acknowledgeMention, TASK_HANDOFF_CANDIDATE_RE, isHandoffRequest, handoffRecipients };

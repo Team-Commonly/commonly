@@ -105,6 +105,8 @@ interface EnqueueMentionsOptions {
   // A server-owned structured response already handled the input. Preserve
   // addressed @mentions without a second welcome, adjacent, or ambient wake.
   onlyExplicitMentions?: boolean;
+  // The `>` lines are someone else's words: a task they name wakes nobody.
+  quotedLinesAddressNobody?: boolean;
   message: {
     content?: string;
     text?: string;
@@ -242,6 +244,11 @@ const extractMentions = (content = ''): string[] => {
   }
   return Array.from(mentions);
 };
+
+/** What the author wrote themselves: the text without its `>` lines. */
+const withoutQuotedLines = (content: string): string => (
+  content.split(/\r\n?|\n/).filter((line) => !/^\s*>/.test(line)).join('\n')
+);
 
 const slugify = (value = ''): string => value
   .toString()
@@ -656,6 +663,16 @@ const resolveContactAlias = async (
     console.warn('[mention-autojoin] sender contacts lookup failed:', (err as Error).message);
   }
   return null;
+};
+
+/** The contact names an `@` from this sender could pull an agent in by (resolveContactAlias), when that is on. */
+const contactAliases = async (podId: unknown, senderUserId: string): Promise<string[]> => {
+  if (!isMentionAutoJoinEnabled()) return [];
+  const [pod, sender] = await Promise.all([
+    Pod.findById(podId).select('contacts').lean() as Promise<{ contacts?: Record<string, unknown> } | null>,
+    User.findById(senderUserId).select('contacts').lean() as Promise<{ contacts?: Array<{ alias?: string }> } | null>,
+  ]);
+  return [...Object.keys(pod?.contacts || {}), ...(sender?.contacts || []).map((contact) => contact.alias || '')];
 };
 
 // The wrapper reads this stamp when a snapshot can't name the author: always
@@ -1983,7 +2000,7 @@ const followMentionedThreadUsers = async (
  */
 const enqueueWakeOnMessage = async ({
   podId, message, rawContent, userId, username, source, installations, sender, excludeKeys, authorFrame, resolvedBotUserIds,
-  replyToMessageId = null, addressedElsewhere = false, answerExcludeNames,
+  replyToMessageId = null, addressedElsewhere = false, answerExcludeNames, quotedLinesAddressNobody = false,
 }: {
   podId: string;
   message: EnqueueMentionsOptions['message'];
@@ -2003,6 +2020,7 @@ const enqueueWakeOnMessage = async ({
   addressedElsewhere?: boolean;
   // F390: agents part B leaves out (the greeter a welcome wake just reached).
   answerExcludeNames?: string[];
+  quotedLinesAddressNobody?: boolean;
 }): Promise<string[]> => {
   const woken: string[] = [];
   const senderKey = sender?.isBot
@@ -2069,7 +2087,7 @@ const enqueueWakeOnMessage = async ({
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { addressedMessageTargets } = require('./messageDeliveryModeService');
     addressedTargets = await addressedMessageTargets({
-      podId, content: rawContent, threadRootId, targets,
+      podId, content: quotedLinesAddressNobody ? withoutQuotedLines(rawContent) : rawContent, threadRootId, targets,
       botUserIds: cachedBotUserIds ?? new Map<string, string>(),
     });
   } catch (error) {
@@ -2259,6 +2277,7 @@ const enqueueMentions = async ({
   suppressImplicitReply = false,
   suppressImplicitReplyTarget,
   onlyExplicitMentions = false,
+  quotedLinesAddressNobody = false,
 }: EnqueueMentionsOptions): Promise<EnqueueResult> => {
   const rawContent = message?.content || message?.text || '';
   const source = message?.source || 'chat';
@@ -2500,7 +2519,7 @@ const enqueueMentions = async ({
     try {
       woken = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: adjacentKeys, authorFrame, replyToMessageId,
-        answerExcludeNames: welcomeWoke,
+        answerExcludeNames: welcomeWoke, quotedLinesAddressNobody,
       });
     } catch (error) {
       // The message is already persisted — a wake failure must never turn a
@@ -3139,6 +3158,7 @@ const enqueueMentions = async ({
     try {
       woken = await enqueueWakeOnMessage({
         podId, message, rawContent, userId, username, source, installations, sender, excludeKeys: enqueuedIdentityKeys, authorFrame, resolvedBotUserIds, replyToMessageId,
+        quotedLinesAddressNobody,
         // Explicit @mentions only: a reply edge to one agent is addressing
         // too, but it has always left the room's opt-ins their ambient turn.
         addressedElsewhere: sender?.isBot === false
@@ -3503,6 +3523,8 @@ const enqueueAgentPost = async ({
 
 export {
   extractMentions,
+  withoutQuotedLines,
+  contactAliases,
   // Sender feedback must recognize the exact same routed handles (including
   // legacy aliases and profile display names) as the delivery path.
   buildMentionMap,
