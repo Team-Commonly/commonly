@@ -1,5 +1,7 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { forgetStaleQuotes, type DigestQuote } from './digestQuotes';
+
 // eslint-disable-next-line global-require
 const Summary = require('../models/Summary');
 // eslint-disable-next-line global-require
@@ -54,7 +56,7 @@ interface RecapLike {
     name?: string;
     recap?: string;
     messageCount?: number;
-    updates?: Array<{ podId?: string | null; podName?: string; content?: string }>;
+    updates?: Array<{ id?: string; podId?: string | null; podName?: string; content?: string }>;
   }>;
   board?: Array<{
     taskId?: string; title?: string; status?: string; podId?: string; podName?: string; lastUpdate?: unknown;
@@ -96,11 +98,14 @@ interface AgentIdentity {
   guide: boolean;
 }
 
+/** A line of the digest, and the message it quotes if it does. */
+interface DigestLine { text: string; from?: Omit<DigestQuote, 'line'> }
+
 interface RecapContext {
   publicPodIds?: Set<string>;
   agentIdentities?: Map<string, AgentIdentity>;
   /** F503: what teammates wrote, from teammateLines(). */
-  teammateLines?: string[];
+  teammateLines?: DigestLine[];
   /** F502: the person's agents that never connected, from stalledLines(). */
   stalledLines?: string[];
 }
@@ -140,9 +145,9 @@ export class DailyDigestService {
   static recapLines(
     recap: RecapLike | null | undefined,
     { publicPodIds = new Set(), agentIdentities = new Map(), stalledLines = [], teammateLines = [] }: RecapContext = {},
-  ): string[] {
+  ): DigestLine[] {
     if (!recap) return [];
-    const lines: string[] = [];
+    const lines: DigestLine[] = [];
     // recap.pods is the person's pods by Pod.members alone. An ask from a pod
     // outside it (a creator who has since left, whose createdBy still names
     // them) is a title from a pod they can no longer open, so it stays out.
@@ -157,10 +162,10 @@ export class DailyDigestService {
     const asks = (recap.needsYou || []).filter((item) => memberPodIds.has(String(item.podId)));
     asks.slice(0, MAX_NEEDS_YOU).forEach((item) => {
       const title = oneLine(item.title);
-      if (title) lines.push(`Waiting on you: ${title}${item.podName ? ` (${oneLine(item.podName)})` : ''}`);
+      if (title) lines.push({ text: `Waiting on you: ${title}${item.podName ? ` (${oneLine(item.podName)})` : ''}` });
     });
     // An agent the person added and never started waits on them too (F502).
-    lines.push(...stalledLines);
+    lines.push(...stalledLines.map((text) => ({ text })));
     // A person writing to you is the next most direct pull back (F503).
     lines.push(...teammateLines);
     (recap.agents || [])
@@ -178,7 +183,12 @@ export class DailyDigestService {
         const [latest] = updates;
         // Counted from the updates kept, so a public pod's posts never inflate it.
         const more = updates.length > 1 ? ` (+${updates.length - 1} more)` : '';
-        lines.push(`${name} in ${oneLine(latest.podName) || 'a pod'}: ${oneLine(latest.content)}${more}`);
+        // The feed's id for a chat message (activityService). Its other entries quote none.
+        const [, messageId] = /^msg_(.+)$/.exec(String(latest.id)) || [];
+        lines.push({
+          text: `${name} in ${oneLine(latest.podName) || 'a pod'}: ${oneLine(latest.content)}${more}`,
+          ...(messageId ? { from: { messageId, userId: String(agent.id) } } : {}),
+        });
       });
     // A board line says a task moved. A row created in the window and never
     // touched (pending, no update note) has not: the dry run on 2026-10-16
@@ -193,7 +203,7 @@ export class DailyDigestService {
       if (!title) return;
       const id = task.taskId ? `${task.taskId} ` : '';
       const pod = task.podName ? ` (${oneLine(task.podName)})` : '';
-      lines.push(`${id}${title} is ${oneLine(task.status) || 'updated'}${pod}`);
+      lines.push({ text: `${id}${title} is ${oneLine(task.status) || 'updated'}${pod}` });
     });
     return lines;
   }
@@ -327,10 +337,12 @@ export class DailyDigestService {
     userId: unknown,
     pods: Array<{ _id: unknown; name?: string }>,
     since: Date,
-  ): Promise<{ lines: string[]; failed: boolean }> {
+  ): Promise<{ lines: DigestLine[]; failed: boolean }> {
     const none = { lines: [], failed: false };
     if (pods.length === 0) return none;
-    let rows: Array<{ podId: string; userId: string; content: string; count: number; lastAt: unknown }>;
+    let rows: Array<{
+      podId: string; userId: string; messageId: string; content: string; count: number; lastAt: unknown;
+    }>;
     try {
       rows = await PGMessage.findByOthersSince(pods.map((pod) => String(pod._id)), String(userId), since);
     } catch (error) {
@@ -363,7 +375,10 @@ export class DailyDigestService {
       .map((row) => {
         const podName = oneLine(pods.find((pod) => String(pod._id) === row.podId)?.name) || 'a pod';
         const more = row.count > 1 ? ` (+${row.count - 1} more)` : '';
-        return `${names.get(row.userId)} in ${podName}: ${oneLine(row.content)}${more}`;
+        return {
+          text: `${names.get(row.userId)} in ${podName}: ${oneLine(row.content)}${more}`,
+          from: { messageId: row.messageId, userId: row.userId },
+        };
       });
     return { lines, failed: false };
   }
@@ -447,7 +462,7 @@ export class DailyDigestService {
       for (const task of followed) {
         const podName = memberPods.find((pod) => String(pod._id) === String(task.podId))?.name;
         // One current row per followed task coalesces edits in this window.
-        lines.push(`Following ${oneLine(task.taskId)}: ${oneLine(task.title)} (${oneLine(task.status)}) in ${oneLine(podName)}`);
+        lines.push({ text: `Following ${oneLine(task.taskId)}: ${oneLine(task.title)} (${oneLine(task.status)}) in ${oneLine(podName)}` });
       }
       const podCount = recap?.pods?.length || 0;
 
@@ -482,13 +497,14 @@ export class DailyDigestService {
         });
       }
 
+      const quotes: DigestQuote[] = lines.flatMap(({ text, from }) => (from ? [{ line: text, ...from }] : []));
       const digest = await Summary.create({
         type: 'daily-digest',
         // A teammate is in it, so "your agents" would be untrue (F503).
         title: teammateLines.length
           ? (requireAway ? 'What your team did while you were away' : 'What your team did today')
           : (requireAway ? 'What your agents did while you were away' : 'What your agents did today'),
-        content: lines.map((line) => `- ${line}`).join('\n'),
+        content: lines.map(({ text }) => `- ${text}`).join('\n'),
         timeRange: { start: startTime, end: endTime },
         metadata: {
           totalItems: lines.length,
@@ -500,10 +516,11 @@ export class DailyDigestService {
           // Only the scheduled digest carries them: an on-demand look in the
           // app must not use up the email's line (F502).
           ...(requireAway && stalled.marks.length ? { stalledMarks: stalled.marks } : {}),
+          ...(quotes.length ? { quotes } : {}),
         },
         analytics: DailyDigestService.createEmptyDigest(user as { username: string }, startTime, endTime).analytics,
       });
-      return digest;
+      return await forgetStaleQuotes(digest, endTime);
     } catch (error) {
       if (!isDuplicateDigest(error)) console.error(`Error generating daily digest for user ${userId}:`, error);
       throw error;

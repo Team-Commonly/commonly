@@ -443,7 +443,7 @@ d('copies of a chat recap in pod memory', () => {
       const { pool: modelPool } = require('../../config/db-pg');
       const real = modelPool.query.bind(modelPool);
       jest.spyOn(modelPool, 'query').mockImplementation((sql, ...rest) => (
-        /SELECT COUNT\(\*\)::int AS n FROM messages/.test(sql) ? Promise.reject(new Error('down')) : real(sql, ...rest)
+        /SELECT id, legacy_mongo_id FROM messages/.test(sql) ? Promise.reject(new Error('down')) : real(sql, ...rest)
       ));
       expect(await save()).toBeNull();
       expect(await stored()).toEqual([0, 0]);
