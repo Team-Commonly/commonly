@@ -266,6 +266,21 @@ describe('an offer of unclaimed work (F846)', () => {
       expect(await AgentEvent.countDocuments({ agentName: 'marlow' })).toBe(0);
     });
 
+    // The event is all that says an offer has to go back.
+    test('is still made again when a clean-up can\'t read what is looked up', async () => {
+      await task(2);
+      expect(await sweep()).toBe(1);
+      const running = await read();
+      await AgentEventService.recordFailure(running._id, 'rivet', 'default', 'the run failed');
+      await AgentEvent.collection.updateMany({}, {
+        $set: { createdAt: new Date(start - 8 * 24 * HOUR), updatedAt: new Date(start - 7 * 24 * HOUR) },
+      });
+      const down = jest.spyOn(AgentEventService, 'stillLookedUp').mockRejectedValueOnce(new Error('the read failed'));
+      await AgentEventService.garbageCollect();
+      expect(down).toHaveBeenCalled();
+      expect(await sweep(2)).toBe(1);
+    });
+
     test('is not made again when an agent fails on it a week after another got it', async () => {
       await install('marlow');
       await task(2);

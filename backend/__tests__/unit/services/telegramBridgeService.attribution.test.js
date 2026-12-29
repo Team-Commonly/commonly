@@ -70,7 +70,10 @@ describe('relayTelegramMessageToPod — who the pod row is attributed to', () =>
     await expect(relayTelegramMessageToPod({ integration, telegramMessage: messageFromSomeoneElse }))
       .resolves.toEqual(expect.objectContaining({ relayed: true }));
     expect(PGMessage.create)
-      .toHaveBeenCalledWith('pod-1', 'user-1', expect.any(String), 'text', null, null, null);
+      .toHaveBeenCalledWith(
+        'pod-1', 'user-1', expect.any(String), 'text', null, null, null,
+        null, null, null, false, null, null, { by: 'person' },
+      );
   });
 
   // Telegram's three multi-member chat types. Each is a distinct value the

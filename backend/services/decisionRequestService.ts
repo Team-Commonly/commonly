@@ -9,6 +9,8 @@ import {
 import { resolveAgentOwnersOrThrow, humanMemberIds, isOwner } from './agentOwnerService';
 import AgentIdentityService from './agentIdentityService';
 import { IDENTITY_COLLATION, OLDEST_FIRST } from './agentInstallationIdentity';
+import { payOwedWake, wakeForPerson } from './messageOwedWakes';
+import { enqueueOnce, type OwedSend } from './owedWakeOnce';
 
 // eslint-disable-next-line global-require
 const DecisionRequest = require('../models/DecisionRequest');
@@ -26,8 +28,6 @@ const PGPod = require('../models/pg/Pod');
 const { syncPodFromMongo } = require('./pgPodSyncService');
 // eslint-disable-next-line global-require
 const { deliverMessageToAgents } = require('./messageAgentDeliveryService');
-// eslint-disable-next-line global-require
-const AgentEventService = require('./agentEventService');
 // eslint-disable-next-line global-require
 const { isListedPodMember } = require('../utils/isPodMember');
 // eslint-disable-next-line global-require
@@ -598,14 +598,15 @@ const ruledDecisionContext = (decision: any, pick: string): Record<string, unkno
 
 const enqueueRuledDecisionEvent = async (
   decision: any,
-  extra: Record<string, unknown> = {},
+  extra: Record<string, unknown>,
+  owed: OwedSend,
 ): Promise<void> => {
   const ruling = decision?.ruling;
   if (!ruling?.value || !ruling?.byUserId || !ruling?.at || !ruling?.messageId) {
     throw new Error('Ruled decision is missing its delivery payload');
   }
 
-  await AgentEventService.enqueue({
+  await enqueueOnce({
     agentName: String(decision.agentName),
     instanceId: String(decision.instanceId || 'default'),
     podId: String(decision.podId),
@@ -629,7 +630,66 @@ const enqueueRuledDecisionEvent = async (
         decisionId: 1, pick: 1, ruledBy: 1, ruledAt: 1, rulingMessageId: 1, podId: 1, reason: 1,
       }))),
     },
+    // Its own key: the person's words can also name this agent, which is a mention.
+  }, { ...owed, key: `${owed.key}:ruling` });
+};
+
+/**
+ * Tell the agents about a ruling, from the reply that carries it. Every step can be
+ * run again: the reply owes this until it has all been done (F856). False while an
+ * agent is still to be told.
+ */
+const tellRuling = async (ruled: any, message: any, podType: unknown, owed: OwedSend): Promise<boolean> => {
+  // eslint-disable-next-line global-require
+  const { resolve } = require('./attentionItemService');
+  await resolve('decision_request', ruled._id);
+  // ADR-037 §3: the subject copies the ruling into its own record. The card
+  // is the source of truth; a failure here is caught up by the subject's
+  // read-path reconcile and sweep, so it never undoes or blocks the ruling.
+  const subject = ruled.subject?.type ? getDecisionSubject(ruled.subject.type) : null;
+  let subjectExtra: Record<string, unknown> = {};
+  if (subject?.onRuled) {
+    try {
+      subjectExtra = (await subject.onRuled(ruled)) || {};
+    } catch (error) {
+      console.warn('[decision-request] subject on-ruled hook failed:', (error as Error).message);
+    }
+  }
+  await enqueueRuledDecisionEvent(ruled, subjectExtra, owed);
+  // The typed event is the asking agent's one return turn. Still run the
+  // normal message-delivery seam so explicit mentions in the human ruling
+  // and opt-in wake behavior retain their usual meaning; suppress only the
+  // generic implicit reply edge and its ambient duplicate.
+  const delivered = await deliverMessageToAgents({
+    podId: String(ruled.podId),
+    podType,
+    message,
+    userId: String(ruled.ruling.byUserId),
+    replyToMessageId: String(ruled.messageId),
+    suppressImplicitReply: true,
+    suppressImplicitReplyTarget: {
+      agentName: String(ruled.agentName),
+      instanceId: String(ruled.instanceId || 'default'),
+    },
+    owed,
   });
+  return !delivered?.deliveryNotice;
+};
+
+/**
+ * F856: send again what a person's saved answer owes. Null when the answer decided
+ * nothing, so it goes out as an ordinary reply. False while it may still count.
+ */
+export const tellSavedAnswer = async (
+  { decisionId, message, podType }: { decisionId: string; message: any; podType: unknown },
+): Promise<boolean | null> => {
+  const decision = await DecisionRequest.findById(decisionId);
+  if (decision?.status === 'ruled' && String(decision.ruling?.messageId) === String(message.id)) {
+    return payOwedWake(message, true, (owed) => tellRuling(decision, message, podType, owed));
+  }
+  // The server may be between storing the answer and closing the card with it.
+  const beingRuled = decision?.status === 'pending' && decision.rulingLock?.expiresAt > new Date();
+  return beingRuled ? false : null;
 };
 
 // The decision service bypasses messageController because it must make the
@@ -718,6 +778,14 @@ const postRulingReply = async (
     String(row.messageId),
     null,
     resolvedThreadRootId,
+    null,
+    null,
+    null,
+    false,
+    null,
+    null,
+    // What it owes depends on whether it closes the card, read when it is sent.
+    { by: 'person', decisionId: String(row._id) },
   );
   let message: any = null;
   try {
@@ -1017,7 +1085,7 @@ export const chooseDecision = async (
     // into a typed event. Preserve the ordinary reply-edge wake instead of
     // leaving the asking agent unable to see a visible human response.
     try {
-      await deliverMessageToAgents({
+      await wakeForPerson({
         podId: String(claimed.podId),
         podType: pod?.type,
         message: rulingReply.message,
@@ -1049,63 +1117,9 @@ export const chooseDecision = async (
     // remain durable, and the five-minute sweep repairs receipts.
     console.warn('[decision-request] card closure fan-out failed:', (error as Error).message);
   }
-  // eslint-disable-next-line global-require
-  const { resolve } = require('./attentionItemService');
-  await resolve('decision_request', ruled._id);
-  // ADR-037 §3: the subject copies the ruling into its own record. The card
-  // is the source of truth; a failure here is caught up by the subject's
-  // read-path reconcile and sweep, so it never undoes or blocks the ruling.
-  let subjectExtra: Record<string, unknown> = {};
-  if (subject?.onRuled) {
-    try {
-      subjectExtra = (await subject.onRuled(ruled)) || {};
-    } catch (error) {
-      console.warn('[decision-request] subject on-ruled hook failed:', (error as Error).message);
-    }
-  }
-  try {
-    await enqueueRuledDecisionEvent(ruled, subjectExtra);
-  } catch (error) {
-    // Keep the pre-TASK-130 chat.mention delivery as a failure-only fallback.
-    // The typed event is the normal return contract; the fallback prevents a
-    // transient queue outage from turning a durable human ruling into an
-    // invisible one. It is deliberately not emitted on success, so a normal
-    // ruling never costs the asking agent two turns.
-    console.warn(
-      '[decision-request] typed ruling delivery failed; using implicit-reply fallback:',
-      (error as Error).message,
-    );
-    await deliverMessageToAgents({
-      podId: String(ruled.podId),
-      podType: pod?.type,
-      message: rulingReply.message,
-      userId: callerUserId,
-      replyToMessageId: String(ruled.messageId),
-    });
-    return { status: 200, body: { ok: true, decision: decisionPayload(ruled, callerName) } };
-  }
-  // The typed event is the asking agent's one return turn. Still run the
-  // normal message-delivery seam so explicit mentions in the human ruling
-  // and opt-in wake behavior retain their usual meaning; suppress only the
-  // generic implicit reply edge and its ambient duplicate. This projection is
-  // best effort: its failure must not cause a second generic event after the
-  // typed return event is already durable.
-  try {
-    await deliverMessageToAgents({
-      podId: String(ruled.podId),
-      podType: pod?.type,
-      message: rulingReply.message,
-      userId: callerUserId,
-      replyToMessageId: String(ruled.messageId),
-      suppressImplicitReply: true,
-      suppressImplicitReplyTarget: {
-        agentName: String(ruled.agentName),
-        instanceId: String(ruled.instanceId || 'default'),
-      },
-    });
-  } catch (error) {
-    console.warn('[decision-request] supplementary ruling delivery failed:', (error as Error).message);
-  }
+  await payOwedWake(
+    rulingReply.message, false, (owed) => tellRuling(ruled, rulingReply.message, pod?.type, owed),
+  );
   return { status: 200, body: { ok: true, decision: decisionPayload(ruled, callerName) } };
 };
 
@@ -1338,9 +1352,9 @@ export const closeOwnDecision = async (
 };
 
 export default {
-  requestDecision, chooseDecision, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
+  requestDecision, chooseDecision, tellSavedAnswer, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 module.exports = {
-  requestDecision, chooseDecision, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
+  requestDecision, chooseDecision, tellSavedAnswer, closeDecision, closeOwnDecision, claimRulingLock, releaseRulingLock, chooseCardButton, cardChoiceState, normalizeOptions, normalizeDecisionClass, DecisionRequestError,
 };

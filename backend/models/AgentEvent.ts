@@ -169,6 +169,8 @@ export interface IAgentEvent extends Document {
   // When posting that line threw after the row was retired (#4393). Absent when
   // no line is due; agentEventService.retryUnansweredLines tries again.
   unansweredLineFailedAt?: Date;
+  // When a pass last began to try that line again. It has the row to itself for a while.
+  unansweredLineTryAt?: Date;
   // A row can carry several people's messages: the ones already told when a
   // later one's line threw, so a retry doesn't tell them twice.
   unansweredToldMessages?: string[];
@@ -180,9 +182,9 @@ export interface IAgentEvent extends Document {
   // (POST /events/release); cleared by the requeue sweep. Only a released row
   // reaches the unclaimed-release passes.
   releasedAt?: Date | null;
-  // F846: the owed task wakes (Task.owedWakes ids) this event tells its agent
-  // about, so a repeat send after a crash finds it and starts no second turn.
-  // Ours alone: no answer to an agent carries it.
+  // F846, F856: the owed wakes this event tells its agent about (Task.owedWakes
+  // ids, and `message:<id>` for a chat message), so a repeat send after a crash
+  // finds it and starts no second turn. Ours alone: no answer to an agent carries it.
   owedKeys?: string[];
   // F846: a board wake's text is put together again whenever something joins it. These
   // are its parts: the news of the board, and the offer of unclaimed work with the ids
@@ -235,6 +237,7 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     expiredAt: Date,
     unansweredNoticeAt: { type: Date, default: null },
     unansweredLineFailedAt: Date,
+    unansweredLineTryAt: Date,
     unansweredToldMessages: { type: [String], default: undefined },
     notStartedAt: Date,
     releasedAt: { type: Date, default: null },
@@ -307,7 +310,7 @@ AgentEventSchema.index(
   { partialFilterExpression: { type: 'heartbeat' }, name: 'heartbeat_newest_per_install' },
 );
 
-// F846: one event per agent for each owed task wake, whoever sends it.
+// F846, F856: one event per agent for each owed wake, whoever sends it.
 AgentEventSchema.index(
   { owedKeys: 1, agentName: 1, instanceId: 1, podId: 1 },
   { unique: true, partialFilterExpression: { owedKeys: { $type: 'string' } }, name: 'owed_wake_once' },

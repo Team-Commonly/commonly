@@ -14,7 +14,7 @@ const PGMessage = require('../models/pg/Message');
 // eslint-disable-next-line global-require
 const PGPod = require('../models/pg/Pod');
 // eslint-disable-next-line global-require
-const { deliverMessageToAgents } = require('../services/messageAgentDeliveryService');
+const { wakeForPerson } = require('../services/messageOwedWakes');
 const DMService = require('../services/dmService');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { markPodOpened, markStartPicked } = require('../services/onboardingMarks');
@@ -326,20 +326,10 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
           // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
           ? await require('../services/messageActorService').actorForBotCaller(podId, userId, req.botCaller)
           : null;
-        const created = actor
-          ? await PGMessage.create(
-            podId, userId, messageContent || '', 'text', replyToMessageId || null, null, resolvedThreadRootId,
-            null, null, null, false, null, actor,
-          )
-          : await PGMessage.create(
-            podId,
-            userId,
-            messageContent || '',
-            'text',
-            replyToMessageId || null,
-            null,
-            resolvedThreadRootId,
-          );
+        const created = await PGMessage.create(
+          podId, userId, messageContent || '', 'text', replyToMessageId || null, null, resolvedThreadRootId,
+          null, null, null, false, null, actor, { by: 'person' },
+        );
         // create() returns the raw INSERT row with no users JOIN, so the
         // response would lack username/profile_picture and the v2 chat would
         // render the author as "Unknown" until a refresh pulled the joined
@@ -385,7 +375,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
 
     // The proposal owns Scout's implicit reply, but explicit mentions in the
     // person's message still need normal delivery to their target agents.
-    const responseMessage = await deliverMessageToAgents({
+    // An agent that can't be woken now doesn't fail the send: the message is
+    // stored, and it still owes that wake (F856).
+    const responseMessage = await wakeForPerson({
       podId,
       podType: pod.type,
       message,

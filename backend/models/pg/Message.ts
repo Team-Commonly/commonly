@@ -104,6 +104,19 @@ export interface MessageActor {
   onBehalfOfUserId?: string | null;
 }
 
+/** What a resend must know that the message itself doesn't say (F856, services/messageOwedWakes). */
+export interface MessageWakeHow {
+  /** A person's message wakes by what it says and what it answers; an agent's by its mentions. */
+  by: 'person' | 'agent';
+  onlyExplicitMentions?: boolean;
+  suppressImplicitReplyTarget?: { agentName: string; instanceId?: string };
+  /** This message is a person's answer to that decision card. */
+  decisionId?: string;
+}
+
+// How long the sender has to wake the agents itself before the scheduler does.
+export const OWED_WAKE_FIRST_TRY_MS = 60 * 1000;
+
 function formatMessage(raw: MessageRow): FormattedMessage {
   const msg = withoutActor(raw);
   const pgId = msg.id ? msg.id.toString() : '';
@@ -178,6 +191,10 @@ class Message {
     // installation, the claimed wake message), not from request fields;
     // written only when a value is present, and never returned.
     actor: MessageActor | null = null,
+    // F856: the wake this message owes its pod's agents, saved in the same
+    // statement so neither exists without the other. Left out by a message that
+    // wakes nobody.
+    owesWake: MessageWakeHow | null = null,
   ): Promise<MessageRow> {
     if (replyToMessageId != null && replyToMessageId !== '') {
       const resolvedReply = await Message.resolveId(replyToMessageId);
@@ -241,11 +258,11 @@ class Message {
     const extraParams = contractColumns
       .map((column, index) => `, $${9 + index}${column === 'receipt' ? '::jsonb' : ''}`).join('')
       + (topLevelAnswer ? ', TRUE' : '');
-    const query = `
+    const insert = `
       INSERT INTO messages (
         pod_id, user_id, content, message_type, author_kind, reply_to_message_id, payload, thread_root_id${extraColumns}
       )
-      SELECT $1, $2, $3, $4, $5, $6::int, $7,
+      SELECT $1, $2, $3, $4, $5, $6::int, $7::jsonb,
              ${topLevelAnswer ? 'NULL' : `COALESCE(
                $8::int,
                (SELECT COALESCE(parent.thread_root_id, parent.id)
@@ -258,6 +275,15 @@ class Message {
               OR $1::varchar IN (SELECT named.pod_id FROM messages named WHERE named.id = $8::int))
       RETURNING *
     `;
+    const owedAt = 9 + contractValues.length;
+    const query = owesWake ? `
+      WITH saved AS (${insert}), owed AS (
+        INSERT INTO message_owed_wakes (message_id, how, try_after)
+        SELECT id, $${owedAt}::jsonb, $${owedAt + 1}::timestamptz FROM saved
+        RETURNING message_id
+      )
+      SELECT * FROM saved
+    ` : insert;
     try {
       const result = await (pool as PgPool).query(query, [
         podId, userId, content || '', messageType, authorKind,
@@ -265,6 +291,7 @@ class Message {
         payload == null ? null : JSON.stringify(payload),
         resolvedThreadRootId ?? null,
         ...contractValues,
+        ...(owesWake ? [JSON.stringify(owesWake), new Date(Date.now() + OWED_WAKE_FIRST_TRY_MS)] : []),
       ]);
       // No row: the reply target or the named root is not in this pod
       // (services/threadRootResolver). Callers check first; this is the
@@ -607,6 +634,17 @@ class Message {
       payload == null ? null : JSON.stringify(payload), pgId,
     ]);
     return withoutActor(result.rows[0] as unknown as MessageRow | undefined);
+  }
+
+  /** The cards that show this approval, oldest first. */
+  static async findApprovalCards(podId: string, approvalId: string): Promise<string[]> {
+    const { rows } = await (pool as PgPool).query(
+      `SELECT id FROM messages
+        WHERE pod_id = $1 AND message_type = 'card' AND payload->>'approvalId' = $2
+        ORDER BY id`,
+      [podId, approvalId],
+    );
+    return rows.map((row) => String(row.id));
   }
 
   static async delete(id: string): Promise<MessageRow | undefined> {

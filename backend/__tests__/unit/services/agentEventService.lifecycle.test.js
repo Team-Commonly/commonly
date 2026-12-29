@@ -292,6 +292,8 @@ describe('garbageCollect: the requeue predicate and its cap', () => {
     jest.clearAllMocks();
     // No agent here is run by the server itself (F854 puts those back on their own).
     AgentInstallation.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
+    // Without this answer nothing would be deleted.
+    jest.spyOn(AgentEventService, 'stillLookedUp').mockResolvedValue([]);
     AgentEvent.updateMany.mockResolvedValue({ modifiedCount: 0 });
     AgentEvent.deleteMany.mockResolvedValue({ deletedCount: 0 });
   });
@@ -417,6 +419,17 @@ describe('garbageCollect: the requeue predicate and its cap', () => {
     expect(result.totalDeleted).toBe(3);
     AgentEvent.updateMany.mockReset();
     AgentEvent.deleteMany.mockReset();
+  });
+
+  test('deletes nothing when it can\'t read what is still looked up, and expires as usual', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    AgentEventService.stillLookedUp.mockRejectedValueOnce(new Error('the read failed'));
+
+    const result = await AgentEventService.garbageCollect({});
+
+    expect(deletes()).toEqual([]);
+    expect(result.totalDeleted).toBe(0);
+    expect(expiries().some((f) => f.status === 'pending')).toBe(true);
   });
 
   test('reports what it retired, so a poison-event backlog is visible in ops output', async () => {

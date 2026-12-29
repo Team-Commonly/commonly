@@ -10,6 +10,8 @@ interface SystemActionLine {
   actorIsBot: boolean;
   action: 'task-claimed';
   taskId: string;
+  /** Names the claim, so a second try writes no second line (F856). */
+  onceKey?: string;
 }
 
 interface PgMessageRow {
@@ -32,6 +34,13 @@ interface SystemLinePlacement {
   replyToMessageId?: string | number | null;
 }
 
+/**
+ * What makes a line safe to try twice (F856). Under a `key` it is written once. As the
+ * end of a message's owed wake it takes that wake with it, so it is written only while
+ * the wake is still owed.
+ */
+type SystemLineOnce = { key: string } | { endsWakeOf: string };
+
 const pgMessageId = (value: unknown): number | null => (
   /^\d+$/.test(String(value ?? '')) ? Number(value) : null
 );
@@ -41,7 +50,8 @@ async function insertSystemLine(
   content: string,
   payload: Record<string, unknown>,
   placement: SystemLinePlacement = {},
-): Promise<void> {
+  once: SystemLineOnce | null = null,
+): Promise<boolean> {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { pool } = require('../config/db-pg') as {
     pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: PgMessageRow[] }> } | null;
@@ -50,23 +60,41 @@ async function insertSystemLine(
 
   const threadRootId = pgMessageId(placement.threadRootId);
   const replyToMessageId = pgMessageId(placement.replyToMessageId);
-  const { rows } = threadRootId === null && replyToMessageId === null
-    ? await pool.query(
-      `INSERT INTO messages (pod_id, user_id, content, message_type, payload)
-       VALUES ($1, $2, $3, 'system', $4::jsonb)
-       RETURNING id, created_at`,
-      [line.podId, line.actorUserId, content, JSON.stringify(payload)],
-    )
-    : await pool.query(
-      // A line beside a top-level message has an edge and no root on purpose, so
-      // it carries the same mark as a top-level answer (F212) and the retention
-      // repair leaves it where it is.
-      `INSERT INTO messages (pod_id, user_id, content, message_type, payload, thread_root_id, reply_to_message_id, top_level_answer)
-       VALUES ($1, $2, $3, 'system', $4::jsonb, $5::int, $6, CASE WHEN $5::int IS NULL THEN TRUE END)
-       RETURNING id, created_at`,
-      [line.podId, line.actorUserId, content, JSON.stringify(payload), threadRootId, replyToMessageId],
-    );
-  const row = rows[0];
+  const values: unknown[] = [line.podId, line.actorUserId, content, JSON.stringify(payload)];
+  let columns = 'pod_id, user_id, content, message_type, payload';
+  let fields = "$1, $2, $3, 'system', $4::jsonb";
+  if (threadRootId !== null || replyToMessageId !== null) {
+    // A line beside a top-level message has an edge and no root on purpose, so
+    // it carries the same mark as a top-level answer (F212) and the retention
+    // repair leaves it where it is.
+    columns += ', thread_root_id, reply_to_message_id, top_level_answer';
+    fields += ', $5::int, $6::int, CASE WHEN $5::int IS NULL THEN TRUE END';
+    values.push(threadRootId, replyToMessageId);
+  }
+  let sql = `INSERT INTO messages (${columns}) VALUES (${fields}) RETURNING id, created_at`;
+  if (once) values.push('key' in once ? once.key : Number(once.endsWakeOf));
+  if (once && 'key' in once) {
+    sql = `WITH saved AS (${sql}), kept AS (
+        INSERT INTO system_line_keys (key, message_id) SELECT $${values.length}::text, id FROM saved RETURNING key
+      )
+      SELECT id, created_at FROM saved`;
+  } else if (once) {
+    sql = `WITH ended AS (
+        DELETE FROM message_owed_wakes WHERE message_id = $${values.length}::int RETURNING message_id
+      ), saved AS (
+        INSERT INTO messages (${columns}) SELECT ${fields} FROM ended RETURNING id, created_at
+      )
+      SELECT id, created_at FROM saved`;
+  }
+  let row: PgMessageRow | undefined;
+  try {
+    [row] = (await pool.query(sql, values)).rows;
+  } catch (error) {
+    // Its key is taken, so an earlier try wrote the line. This one saved nothing.
+    if (once && 'key' in once && (error as { code?: string }).code === '23505') return false;
+    throw error;
+  }
+  if (!row && once) return false;
   if (!row) throw new Error('System action line was not persisted');
 
   try {
@@ -99,6 +127,7 @@ async function insertSystemLine(
     // cannot turn a successful claim into an HTTP error or a duplicate line.
     console.warn('[system-action] socket emit failed:', (error as Error).message);
   }
+  return true;
 }
 
 export async function emitSystemActionLine(line: SystemActionLine): Promise<void> {
@@ -107,8 +136,27 @@ export async function emitSystemActionLine(line: SystemActionLine): Promise<void
     action: line.action,
     actorName: line.actorName,
     taskId: line.taskId,
-  });
+  }, {}, line.onceKey ? { key: line.onceKey } : null);
 }
+
+interface WakeGaveUpLine extends SystemLineActor {
+  messageId: string;
+  threadRootId?: string | number | null;
+}
+
+/**
+ * F856. A message whose agents couldn't all be woken in a day of tries. It ends the
+ * owed wake in the same statement: a stop leaves both or neither, and two servers
+ * giving up together write one line. False when the wake was no longer owed.
+ */
+export const emitWakeGaveUpLine = (line: WakeGaveUpLine): Promise<boolean> => insertSystemLine(
+  line,
+  'Not every agent could be told about this message. The server tried for a day and has stopped. '
+    + 'Mention whoever should act on it.',
+  { kind: 'system-action', action: 'wake-gave-up', actorName: line.actorUsername },
+  { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId },
+  { endsWakeOf: line.messageId },
+);
 
 /**
  * TASK-656. A person's message to an agent that never answered: delivered up
@@ -124,6 +172,7 @@ interface UnansweredMentionLine extends SystemLineActor {
   stillPending?: boolean;
   messageId: string | number | null;
   threadRootId?: string | number | null;
+  onceKey?: string;
 }
 
 export async function emitUnansweredMentionLine(line: UnansweredMentionLine): Promise<void> {
@@ -138,7 +187,8 @@ export async function emitUnansweredMentionLine(line: UnansweredMentionLine): Pr
     actorName: line.agentLabel,
     attempts: line.attempts,
     ...(line.stillPending ? { stillPending: true } : {}),
-  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId },
+  line.onceKey ? { key: line.onceKey } : null);
 }
 
 /**
@@ -310,13 +360,13 @@ export async function emitTurnNotStartedLine(line: TurnNotStartedLine): Promise<
 }
 
 /** F873. That agent's message is given up after all. Callers dedupe with `hasTurnGivenUpLineSince`. */
-export async function emitTurnGivenUpLine(line: StoppedLine): Promise<void> {
+export async function emitTurnGivenUpLine(line: StoppedLine & { onceKey: string }): Promise<void> {
   await insertSystemLine(line, `${line.agentLabel} couldn't start on its owner's computer, so it didn't answer. A shorter message may work.`, {
     kind: 'system-action',
     action: 'agent-turn-given-up',
     actorName: line.agentLabel,
     agentKey: line.agentKey,
-  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId }, { key: line.onceKey });
 }
 
 /**
@@ -398,6 +448,7 @@ interface RunRequestRefusedLine extends SystemLineActor {
   agentLabel: string;
   messageId: string | number | null;
   threadRootId?: string | number | null;
+  onceKey?: string;
 }
 
 export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Promise<void> {
@@ -407,7 +458,8 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
     action: 'run-request-refused',
     actorName: line.agentLabel,
     agentLabel: line.agentLabel,
-  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId });
+  }, { threadRootId: line.threadRootId ?? null, replyToMessageId: line.messageId },
+  line.onceKey ? { key: line.onceKey } : null);
 }
 
 /**

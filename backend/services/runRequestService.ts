@@ -11,6 +11,9 @@
  * scope as the other wake settings, and off unless the owner turns it on.
  * Fails closed: once the owner asked, a request that can't be held is not run.
  */
+import { createHash } from 'crypto';
+import { Types } from 'mongoose';
+import { hasSystemLine } from '../repositories/messageOwedWakeRepository';
 import { emitRunRequestDeclinedLine, emitRunRequestEndedLine, emitRunRequestRefusedLine } from './systemActionLineService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -147,6 +150,17 @@ export const withoutHeldWords = (
   };
 };
 
+/**
+ * One request per message and agent, whichever server saves it first (F856). A
+ * post's comment has no message id, so each of those gets an id of its own.
+ */
+const requestId = (event: HeldEvent, agentName: string, instanceId: string): Types.ObjectId => {
+  const { messageId } = event.payload;
+  return messageId ? new Types.ObjectId(createHash('sha256').update(
+    ['run-request', event.podId, agentName, instanceId, String(messageId)].join(':'),
+  ).digest('hex').slice(0, 24)) : new Types.ObjectId();
+};
+
 /** Whether this request's card is in the pod, for a row that never got to save the card's id. */
 const cardPosted = async (approvalId: unknown, podId: unknown): Promise<boolean> => {
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -164,15 +178,19 @@ const cardPosted = async (approvalId: unknown, podId: unknown): Promise<boolean>
 /**
  * Whether the owner was already given this very request, by a server that
  * stopped before it could say so. A row it left with no card can't be answered
- * and would keep every later request from this sender waiting, so it closes.
+ * and would keep every later request from this sender waiting, so it closes. One
+ * under the message's own id stays: holdRunRequest posts its card.
  */
 export const alreadyPutToOwner = async (event: HeldEvent): Promise<boolean> => {
   const { messageId } = event.payload;
   const { commentId } = (event.payload.thread || {}) as { commentId?: unknown };
+  const agentName = event.agentName.toLowerCase();
+  const instanceId = event.instanceId || 'default';
+  const ownId = String(requestId(event, agentName, instanceId));
   const rows = await ApprovalAction.find({
     podId: event.podId,
-    agentName: event.agentName.toLowerCase(),
-    instanceId: event.instanceId || 'default',
+    agentName,
+    instanceId,
     actionType: 'run_request',
     status: { $ne: 'moot' },
     ...(commentId ? { 'heldEvent.payload.thread.commentId': commentId } : { 'heldEvent.payload.messageId': messageId }),
@@ -182,7 +200,7 @@ export const alreadyPutToOwner = async (event: HeldEvent): Promise<boolean> => {
     // eslint-disable-next-line no-await-in-loop -- one row, or two after a crash
     if (row.status !== 'flagged' || row.messageId || await cardPosted(row._id, row.podId)) {
       given = true;
-    } else {
+    } else if (String(row._id) !== ownId) {
       Object.assign(row, withoutHeldWords(row), { status: 'moot' });
       // eslint-disable-next-line no-await-in-loop
       await row.save();
@@ -191,8 +209,14 @@ export const alreadyPutToOwner = async (event: HeldEvent): Promise<boolean> => {
   return given;
 };
 
+/**
+ * True: the owner has its card. False: it won't run, and its sender must be told.
+ * 'pending': the owner has this person's earlier card, or this one, to answer first.
+ * 'no-card-yet': another server is putting this very request to the owner. It could
+ * stop before the card is up, so the caller looks again later (F856).
+ */
 export const holdRunRequest = async ({
-  install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId,
+  install, event, ownerUserId, requesterUserId, requesterName, request, threadRootId, again = false,
 }: {
   install: InstallRow;
   event: HeldEvent;
@@ -201,26 +225,43 @@ export const holdRunRequest = async ({
   requesterName: string;
   request: string;
   threadRootId?: string | null;
-}): Promise<boolean | 'pending'> => {
+  // F856: the server stopped, or an agent couldn't be told, so this message is
+  // delivered a second time and this request may have a row already.
+  again?: boolean;
+}): Promise<boolean | 'pending' | 'no-card-yet'> => {
   const agentName = String(install.agentName || event.agentName).toLowerCase();
   // The event's spelling, not the row's: where the agent has rows whose
   // instance differs only by case, the event carries the one its runtime polls
   // for, and the approved wake is queued under this (F759).
   const instanceId = String(event.instanceId || install.instanceId || 'default');
   const displayName = String(install.displayName || agentName);
-  const open = await ApprovalAction.findOne({
+  const _id = requestId(event, agentName, instanceId);
+  const held = again ? await ApprovalAction.findById(_id) : null;
+  // Its card couldn't be posted, so it won't run.
+  if (held?.status === 'moot') return false;
+  // Its card is up, or the owner has answered it already.
+  if (held && (held.messageId || held.status !== 'flagged')) return 'pending';
+  const open = held ? null : await ApprovalAction.findOne({
     podId: event.podId, agentName, instanceId, actionType: 'run_request', status: 'flagged',
     'params.requesterUserId': requesterUserId,
-  }).select('_id').lean();
-  if (open) return 'pending';
+  }).select('_id messageId').lean() as { _id: unknown; messageId?: string } | null;
+  if (open) return String(open._id) === String(_id) && !open.messageId ? 'no-card-yet' : 'pending';
   const pod = await Pod.findById(event.podId).select('name type members').lean() as
     { name?: string; type?: string; members?: unknown[] } | null;
   // An owner who can't read this pod would never see the card, so the request
   // would wait on nobody. That holds for an admin owner of someone else's chat too.
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const DMService = require('./dmService');
-  if (!(await DMService.canViewPod(ownerUserId, pod))) return false;
-  const row = await ApprovalAction.create({
+  if (!(await DMService.canViewPod(ownerUserId, pod))) {
+    if (held) {
+      // Left open it would keep this person's later requests to the agent waiting.
+      Object.assign(held, withoutHeldWords(held), { status: 'moot' });
+      await held.save();
+    }
+    return false;
+  }
+  const row = held || await ApprovalAction.create({
+    _id,
     podId: event.podId,
     ownerUserId,
     agentName,
@@ -238,15 +279,27 @@ export const holdRunRequest = async ({
     },
     heldEvent: { type: event.type, payload: event.payload },
     summary: `${requesterName} asked ${displayName} to run a request`.slice(0, 500),
+  }).catch((error: { code?: number }) => {
+    if (error.code === 11000) return null;
+    throw error;
   });
+  // Another server is delivering the same message, and holds this request already.
+  if (!row) return await ApprovalAction.exists({ _id, messageId: { $gt: '' } }) ? 'pending' : 'no-card-yet';
 
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { buildCardPayload } = require('./approvalActionService');
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const AgentMessageService = require('./agentMessageService');
   let posted: { success?: boolean; message?: { _id?: unknown; id?: unknown } } | null = null;
+  let cardId: string | undefined;
+  if (held) {
+    // The stop may have come after the card was posted and before its id was saved.
+    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+    const PGMessage = require('../models/pg/Message');
+    [cardId] = await PGMessage.findApprovalCards(String(event.podId), String(row._id));
+  }
   try {
-    posted = await AgentMessageService.postMessage({
+    posted = cardId ? { success: true, message: { id: cardId } } : await AgentMessageService.postMessage({
       agentName,
       instanceId,
       displayName,
@@ -284,12 +337,27 @@ export const holdRunRequest = async ({
   return true;
 };
 
+const refusalKey = (install: InstallRow, event: HeldEvent): string => {
+  const agentName = String(install.agentName || event.agentName).toLowerCase();
+  const instanceId = String(install.instanceId || event.instanceId || 'default');
+  return `run-request-refused:${String(event.payload.messageId)}:${agentName}:${instanceId}`;
+};
+
+/** Whether an earlier try told the pod that this request won't run (F856). */
+export const wasRefused = (install: InstallRow, event: HeldEvent): Promise<boolean> => (
+  hasSystemLine(refusalKey(install, event))
+);
+
 /**
  * A request that asks first but couldn't be put to the owner (no owner, an
  * owner who can't see the pod, a failure) doesn't run. This tells the person
  * who asked, beside their request. Never fatal: false when the line isn't there.
  */
-export const noteRunRequestRefused = async ({ install, event }: { install: InstallRow; event: HeldEvent }): Promise<boolean> => {
+export const noteRunRequestRefused = async ({ install, event, once = false }: {
+  install: InstallRow; event: HeldEvent;
+  // One line for each message and agent, however often it is sent (F856).
+  once?: boolean;
+}): Promise<boolean> => {
   try {
     const agentName = String(install.agentName || event.agentName).toLowerCase();
     const instanceId = String(install.instanceId || event.instanceId || 'default');
@@ -305,6 +373,8 @@ export const noteRunRequestRefused = async ({ install, event }: { install: Insta
       agentLabel: String(install.displayName || agentName),
       messageId: (event.payload.messageId as string | undefined) ?? null,
       threadRootId: (event.payload.threadRootId as string | undefined) ?? null,
+      ...(once && event.payload.messageId
+        ? { onceKey: refusalKey(install, event) } : {}),
     });
     return true;
   } catch (error) {
@@ -427,7 +497,7 @@ export const noteRunRequestEnded = async (
 
 export default {
   asksBeforeOthers, joinedByMention, botOwnerOf, ownerOfInstall, approverFor, reachOf, holdRunRequest, releaseRunRequest,
-  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, withoutHeldWords,
+  noteRunRequestDeclined, noteRunRequestEnded, noteRunRequestRefused, wasRefused, withoutHeldWords,
 };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

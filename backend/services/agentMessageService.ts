@@ -1,5 +1,6 @@
 import type { ByoReceipt } from './byoReceipt';
 import type { DecisionRelayCard } from './decisionCardRelay';
+import type { MessageWakeHow } from '../models/pg/Message';
 import { IDENTITY_COLLATION, installationIdentityFilter } from './agentInstallationIdentity';
 import { JOINABLE_ROW_AGE_MS, RUNNING_TURN_WINDOW_MS, asksThisAgent } from './mentionCoalesce';
 import { HEARD_FIRST, heardItFirst } from './unnamedMessage';
@@ -290,6 +291,9 @@ interface PostMessageOptions {
   // The caller files this post in a thread itself, whatever the post answers:
   // a decision card goes where commonly_request_decision was told to put it.
   threadIsDeliberate?: boolean;
+  // Server-set, never model-set (F856): the caller wakes the agents this post names
+  // (messageOwedWakes.wakeForAgentPost), so the post is stored with that wake.
+  owesWake?: boolean;
   // Server-set, never model-set: this post came over CAP, which names no event,
   // so a plain post may be filed in the thread its turn answers
   // (agentAnswerService.threadOfRunningTurn). The route clears it on mainChannel.
@@ -351,6 +355,7 @@ interface PostTargetOptions {
   authorKind?: 'kernel' | null;
   // Already normalized; stored beside the content.
   contract?: { summary: string | null; kind: string | null; receipt?: ByoReceipt | null } | null;
+  owesWake?: boolean;
 }
 
 interface HeartbeatFallbackOptions {
@@ -363,6 +368,7 @@ interface HeartbeatFallbackOptions {
   displayName?: string;
   sourceContent: string;
   noOutboundRelay?: boolean;
+  owesWake?: boolean;
 }
 
 interface RouteErrorOptions {
@@ -806,7 +812,7 @@ class AgentMessageService {
   static async postHeartbeatFallback(options: HeartbeatFallbackOptions): Promise<Record<string, unknown>> {
     const {
       agentName, instanceId, podId, messageType, metadata, agentUser, displayName, sourceContent,
-      noOutboundRelay = false,
+      noOutboundRelay = false, owesWake = false,
     } = options;
     const mentionHandles = await AgentMessageService.resolveHeartbeatMentionHandles({
       podId,
@@ -837,6 +843,7 @@ class AgentMessageService {
       agentUser,
       displayName,
       noOutboundRelay,
+      owesWake,
     });
     return {
       success: true,
@@ -1564,6 +1571,7 @@ class AgentMessageService {
       approvalCard = false,
       threadIsDeliberate = false,
       inferAnswerThread = false,
+      owesWake = false,
     } = options;
 
     // Typing indicator cleanup — once postMessage is entered, the runtime has
@@ -1910,6 +1918,7 @@ class AgentMessageService {
           displayName,
           sourceContent: sanitizedContent,
           noOutboundRelay,
+          owesWake,
         });
       }
       AgentMessageService.logMessageLifecycle('skipped', {
@@ -1938,6 +1947,7 @@ class AgentMessageService {
         displayName,
         sourceContent: sanitizedContent,
         noOutboundRelay,
+        owesWake,
       });
     }
 
@@ -1977,6 +1987,7 @@ class AgentMessageService {
         displayName,
         sourceContent: sanitizedContent,
         noOutboundRelay,
+        owesWake,
       });
     }
 
@@ -2231,6 +2242,7 @@ class AgentMessageService {
       threadIsDeliberate,
       inferAnswerThread,
       authorKind,
+      owesWake,
       contract: contract.summary || contract.kind || receipt
         ? { summary: contract.summary, kind: contract.kind, ...(receipt ? { receipt } : {}) }
         : null,
@@ -2342,6 +2354,7 @@ class AgentMessageService {
       inferAnswerThread = false,
       authorKind = null,
       contract = null,
+      owesWake = false,
     } = options;
 
     // The installation label belongs to this pod; the User label belongs to
@@ -2433,6 +2446,7 @@ class AgentMessageService {
             contract?: { summary: string | null; kind: string | null; receipt?: ByoReceipt | null } | null,
             topLevelAnswer?: boolean, greetedUserId?: string | null,
             actor?: { ownerUserId?: string; onBehalfOfUserId?: string } | null,
+            owesWake?: MessageWakeHow | null,
           ): Promise<Record<string, unknown>>;
         };
         // F655: whose agent this is (by the installation key this post
@@ -2446,7 +2460,13 @@ class AgentMessageService {
         });
         // Only a greeting carries greetedUserId, and only a post with an actor
         // carries one, so every other post keeps the shorter calls below.
-        const newMessage = actor
+        const newMessage = owesWake
+          ? await pgMessageStore.create(
+            String(podId), String(agentUser._id), content, messageType,
+            replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,
+            false, greetedUserId, actor, { by: 'agent' },
+          )
+          : actor
           ? await pgMessageStore.create(
             String(podId), String(agentUser._id), content, messageType,
             replyToMessageId, payload, resolvedThreadRootId, answeringMessageId, authorKind, contract,

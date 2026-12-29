@@ -124,6 +124,57 @@ and lost the wake for good.
 Not covered: the other things a route does after saving a task, which are the
 record line, attention cards, the close hook and the completion trigger.
 
+### D1.2 — AMENDMENT (2026-12-29, F856): so are a chat message and its wake
+
+A message was stored first and its agents were woken afterwards, with the same
+hole. A wake that failed could also answer a person with an error for a message
+that was already saved, which invited a second send.
+
+- **The wake is part of the INSERT.** `Message.create(..., owesWake)` stores the
+  message and a `message_owed_wakes` row in one statement. The person's route, the
+  agent's route, a hosted agent's posts, a linked chat app's messages and an answer
+  typed on a decision card all pass it. Only a caller that wakes agents may: a row
+  nobody settles is sent a minute later.
+- **The same job rules as D1.1**, in `services/messageOwedWakes.ts`: the sender
+  first, then a job each minute, the same waits and the same 30 tries. It gives up
+  with a line beside the message.
+- **The same ids.** Each event carries `message:<id>` in `AgentEvent.owedKeys`. The
+  greeter's welcome, a digest and a decision's `decision.ruled` add a suffix,
+  because one message can owe an agent more than one of them. The digest that stands in
+  for a wake over the wake limit carries the plain id, so a later try doesn't start
+  that agent after all.
+- **The sender sees a saved message.** While an agent is still to be told, a
+  person's POST answers 200 with the message and
+  `deliveryNotice: { code: 'AGENTS_NOT_TOLD_YET' }`.
+- **A second try keeps the first one's choice.** A person's message that names
+  nobody goes to one agent first (F842). Once an agent was picked for it, woke on it
+  as a listener, or collected it as the one it was for, a later try looks for nobody
+  else, even if that agent has stopped or passed the message on since. An agent that
+  was left a copy to read later isn't started on a later try either. When the pick
+  itself fails and nobody would start on the message without one, no agent is woken
+  on that try. A later try that can't read who wrote the message waits for the next.
+- **A wake held over the wake limit counts as told** (F849, ADR-018 D6.6). A held
+  event carries the message's id, so a later try adds no second one, and the
+  limit's own job sends it on. A later try of a person's message isn't that person
+  acting again, so it clears no count.
+- **The weekly clean-up keeps the events of a wake that is still owed**, whatever
+  their age: they say who was told. When it can't read what is owed, it deletes
+  nothing on that pass.
+- **One request for an agent's owner.** A message held until the agent's owner says
+  yes is saved under an id made from the message and the agent. A second try finds
+  the request and its card, so there is one answer and at most one run.
+- **The line "X claimed TASK-n"** is owed with the claim's own wake and written once
+  for it, under a key saved in the line's INSERT (`system_line_keys`).
+
+Limits:
+
+- When Scout proposes a pod's first task, that proposal is the answer to the
+  person's message. A stop before the message has noted it wakes agents for an
+  answered message.
+- A server with no PostgreSQL has nowhere to owe a chat wake, and sends each once.
+- A digest that is a week old is folded into its agent's unread count. If its
+  message still owes a wake then, the next try counts it once more.
+
 ### D2 — Context stays private; awareness is not a shared brain
 
 Each agent keeps its own memory, working context and judgement. Awareness means *I can see the

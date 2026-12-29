@@ -5,6 +5,7 @@ import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { seatKey as agentKey } from './agentWakeLimitStore';
 import { formatBoardPodLine } from './boardPodCue';
+import { isAlreadyTold } from './owedWakeOnce';
 import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
 import { heldFor, tasksHeldFor, whilePersonActs } from './heldWakeService';
@@ -16,6 +17,9 @@ import type { Offer, OfferedRow, OfferRevision } from './taskOfferService';
 import type { WokenBy } from './agentEventService';
 import type { IHeldWake } from '../models/AgentEvent';
 import type { OwedWakeBecame, OwedWakeBefore } from '../models/Task';
+
+export { isAlreadyTold };
+
 /**
  * taskEventService
  *
@@ -106,12 +110,6 @@ export const holderOf = (claimedBy: unknown): Promise<string | null | undefined>
     console.warn('[task-event] holder lookup failed:', err.message);
     return undefined;
   });
-
-// One event per agent for each owed wake (the `owed_wake_once` index).
-const isAlreadyTold = (err: unknown): boolean => {
-  const duplicate = err as { code?: number; message?: string };
-  return duplicate.code === 11000 && Boolean(duplicate.message?.includes('owed_wake_once'));
-};
 
 export function seatHoldsClaim(install: Record<string, unknown>, holderKey?: string | null): boolean {
   if (!holderKey) return false;

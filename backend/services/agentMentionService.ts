@@ -11,8 +11,9 @@ import {
 } from './heldWakeService';
 import type { HeldFor } from './heldWakeService';
 import type { IHeldWake } from '../models/AgentEvent';
-// eslint-disable-next-line global-require
-const AgentEventService = require('./agentEventService');
+import {
+  enqueueOnce, wasLeftACopy, wasTakenUp, wasWoken, whoHasIt, type OwedSend,
+} from './owedWakeOnce';
 // eslint-disable-next-line global-require
 const { AgentInstallation } = require('../models/AgentRegistry');
 // eslint-disable-next-line global-require
@@ -55,7 +56,7 @@ const { noteUnsandboxedAgentAdded, noteUnsandboxedMention } = require('./unsandb
 };
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const {
-  approverFor, asksBeforeOthers, holdRunRequest, joinedByMention, noteRunRequestRefused, UNOWNED,
+  approverFor, asksBeforeOthers, holdRunRequest, joinedByMention, noteRunRequestRefused, UNOWNED, wasRefused,
 } = require('./runRequestService') as typeof import('./runRequestService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { noteStoppedMention, noteUnreachableAgentDm } = require('./stoppedMentionService') as {
@@ -136,6 +137,9 @@ interface EnqueueMentionsOptions {
   };
   userId: string;
   username: string;
+  // F856: this message's wake is saved with it, and is sent again until every
+  // agent has it. Events carry its key, and `incomplete` says whether one is missing.
+  owed?: OwedSend;
 }
 
 interface EnqueueDmOptions {
@@ -143,6 +147,7 @@ interface EnqueueDmOptions {
   message: EnqueueMentionsOptions['message'];
   userId: string;
   username: string;
+  owed?: OwedSend;
 }
 
 interface EnqueueResult {
@@ -162,6 +167,9 @@ interface EnqueueResult {
   // Agents this agent's post would have woken, held because agents here have
   // been waking each other too often. The post's answer says so (heldNotices).
   held?: HeldFor[];
+  // F856, only for an owed send: a read or a write failed, so an agent may be
+  // missing. One that isn't meant to be woken leaves nothing missing.
+  incomplete?: boolean;
 }
 
 interface EnqueueDmResult {
@@ -602,17 +610,18 @@ const enqueueSummarizerEvent = async ({
   instanceId,
   summary,
   pod,
-}: SummaryEnqueueOptions): Promise<void> => {
+  owed,
+}: SummaryEnqueueOptions & { owed?: OwedSend }): Promise<void> => {
   const payload = buildSummaryPayload(summary, pod);
   // Without one to hand over, say because a message it read was deleted while it
   // was being written, the bot writes a new one. Whoever asked gets a recap either way.
-  await AgentEventService.enqueue({
+  await enqueueOnce({
     agentName: 'commonly-bot',
     instanceId,
     podId,
     type: 'summary.request',
     payload: { ...(payload ? { summary: payload } : {}), source: 'chat' },
-  });
+  }, owed);
 };
 
 // Feature gate for the §3.4 mention-driven autoJoin path. When OFF, this
@@ -2013,6 +2022,7 @@ const followMentionedThreadUsers = async (
 const enqueueWakeOnMessage = async ({
   podId, message, rawContent, userId, username, source, installations, sender, excludeKeys, authorFrame, resolvedBotUserIds,
   replyToMessageId = null, addressedElsewhere = false, forPeople = false, answerExcludeNames, unnamed = false, alreadyWith = [],
+  owed, heldBy = null, missed,
 }: {
   podId: string;
   message: EnqueueMentionsOptions['message'];
@@ -2041,6 +2051,11 @@ const enqueueWakeOnMessage = async ({
   // replies to one, one had just spoken, or the greeter took a first message.
   // While one of them can run, no listener starts on it too.
   alreadyWith?: Array<Record<string, unknown>>;
+  owed?: OwedSend;
+  // Who an earlier try gave this message to (F856). Nobody new is looked for then.
+  heldBy?: 'one' | 'listeners' | null;
+  // Called when a failure may have left an agent out (F856).
+  missed: () => void;
 }): Promise<{ woken: string[]; first: string | null; held: HeldFor[] }> => {
   const woken: string[] = [];
   const held: HeldFor[] = [];
@@ -2056,12 +2071,15 @@ const enqueueWakeOnMessage = async ({
   // anyone else's message at all. Only an addressed request reaches it, as a card.
   if (targets.some(asksBeforeOthers)) {
     const gated = await Promise.all(targets.map((inst) => (
-      asksBeforeOthers(inst) ? approverFor(inst, sender, String(userId)).catch(() => (
+      asksBeforeOthers(inst) ? approverFor(inst, sender, String(userId)).catch(() => {
         // A failed lookup keeps gating everyone but the person who installed it
         // (Rule 19 fails toward delivery for them); a mention's row names no owner.
-        sender?.isBot === false && !joinedByMention(inst) && String(inst.installedBy || '') === String(userId)
-          ? null : 'unknown'
-      )) : null
+        if (sender?.isBot === false && !joinedByMention(inst) && String(inst.installedBy || '') === String(userId)) {
+          return null;
+        }
+        missed();
+        return 'unknown';
+      }) : null
     )));
     targets = targets.filter((_inst, index) => !gated[index]);
     if (targets.length === 0) return { woken, first, held };
@@ -2115,6 +2133,7 @@ const enqueueWakeOnMessage = async ({
     console.warn('[message-delivery] addressed lookup failed (ambient fallback):', (error as Error).message);
     // Keep receiving the message. A lookup outage cannot justify waking every
     // installed seat; explicit mentions have already taken their own path.
+    missed();
     addressedTargets = new Set();
     cachedBotUserIds = cachedBotUserIds ?? new Map<string, string>();
   }
@@ -2122,7 +2141,7 @@ const enqueueWakeOnMessage = async ({
   // person or agent, or a reply edge already says who it is for.
   let answersQuestionKey: string | null = null;
   if (sender?.isBot === false && !threadRootId && !addressedElsewhere && !replyToMessageId
-    && !namesAHandle(rawContent)) {
+    && !namesAHandle(rawContent) && !heldBy) {
     try {
       answersQuestionKey = await resolveQuestionAnswerTarget({
         podId,
@@ -2138,6 +2157,7 @@ const enqueueWakeOnMessage = async ({
       });
       if (answersQuestionKey) addressedTargets.add(answersQuestionKey);
     } catch (error) {
+      missed();
       console.warn('[message-delivery] question-answer lookup failed:', (error as Error).message);
     }
   }
@@ -2163,6 +2183,7 @@ const enqueueWakeOnMessage = async ({
   } catch {
     // Cannot verify the pod type — skip rather than risk double-delivering
     // into a DM pod that enqueueDmEvent already covers.
+    missed();
     return { woken, first, held };
   }
   if (podRow?.type && isAutoRoutedDmPod(podRow.type)) return { woken, first, held };
@@ -2221,12 +2242,17 @@ const enqueueWakeOnMessage = async ({
   // read it later. When the message is already with an agent (alreadyWith, or
   // the owner of a task or PR it names) that can run now, it is that one. A
   // handle that matches nobody here may be a mistyped agent: one listener starts.
-  let withSomeone = false;
+  // On a second try it is the agent that has it already, whoever can run now (F856).
+  const messageId = message?._id || message?.id;
+  const oneStarts = ownAgentFirstOn() && sender?.isBot === false && !threadRootId && (!addressedElsewhere || forPeople)
+    && Boolean(messageId) && !heldBy;
+  const startedOn = heldBy === 'one' || (oneStarts && await wasTakenUp(owed));
+  let withSomeone = startedOn;
+  let pickFailed = false;
   // One agent has it and nobody else, so a turn of its own that fails is passed on.
   let onlyOneHasIt = false;
   let picked: { key: string; via: 'own' | 'talking-to' | 'listener'; frame: string | null } | null = null;
-  const messageId = message?._id || message?.id;
-  if (ownAgentFirstOn() && sender?.isBot === false && !threadRootId && (!addressedElsewhere || forPeople) && messageId) {
+  if (oneStarts && !startedOn) {
     try {
       const itsWork = targets.filter((inst) => addressedTargets.has(installKey(inst)));
       // An answer to an agent's question, and nothing more, is picked for below.
@@ -2286,8 +2312,16 @@ const enqueueWakeOnMessage = async ({
     } catch (error) {
       picked = null;
       withSomeone = false;
-      console.warn('[unnamed-message] pick failed (every listener hears it):', (error as Error).message);
+      pickFailed = true;
+      console.warn('[unnamed-message] pick failed:', (error as Error).message);
     }
+  }
+  // Without a pick a hosted agent only reads the message later. When nobody else
+  // would start on it, the next try picks again, and no one has a copy until then.
+  if (pickFailed && owed && !forPeople && alreadyWith.length === 0 && addressedTargets.size === 0
+    && !targets.some((inst) => wakeOnMessageEnabled(inst) && !hostedRunsNative(inst))) {
+    missed();
+    return { woken, first, held };
   }
 
   // Whether the agent has the message now.
@@ -2303,6 +2337,9 @@ const enqueueWakeOnMessage = async ({
     const deliveryMode = addressed || hearsFirst || (wakeOnMessageEnabled(inst)
       && !addressedElsewhere && !withSomeone && !picked
       && (!humanOnlyWake(inst) || sender?.isBot === false)) ? 'wake' : 'digest';
+    // Whoever an earlier try chose keeps it, also when that one can't run any more (F856).
+    if (owed?.again && deliveryMode === 'wake' && !addressed
+      && await wasLeftACopy({ agentName, instanceId }, owed)) return true;
     const repliesToYou = !!(parentAuthorUserId
       && parentBotUserIds
       && parentBotUserIds.get(installKey(inst)) === parentAuthorUserId);
@@ -2361,7 +2398,7 @@ const enqueueWakeOnMessage = async ({
           ...(answersQuestionKey === key ? { answersYourQuestion: true } : {}),
           ...(via ? { unnamed: via } : {}),
       };
-      const row = await AgentEventService.enqueue({
+      const row = await enqueueOnce({
         agentName,
         instanceId,
         podId,
@@ -2378,15 +2415,16 @@ const enqueueWakeOnMessage = async ({
             digest: { ...update, content: digestPreview(rawContent) },
           },
         } : {}),
-      });
+      }, owed);
       if (row?.status === 'held') held.push(heldFor({ agentName, instanceId }, row.held, agentName));
       else if (deliveryMode === 'wake' && row?.deliveryMode !== 'digest') woken.push(agentName);
       // A listener was picked for the pod, not written to by this person.
       const writtenTo = hearsFirst && hearsFirst.via !== 'listener';
       if (writtenTo) first = agentName;
-      if (sender?.isBot === false && (addressed || writtenTo)) await ownerWrote(userId, { agentName, instanceId });
+      if (sender?.isBot === false && !owed?.again && (addressed || writtenTo)) await ownerWrote(userId, { agentName, instanceId });
       return true;
     } catch (error) {
+      missed();
       console.warn('Failed to enqueue wake-on-message event:', (error as Error).message);
       return false;
     }
@@ -2397,7 +2435,7 @@ const enqueueWakeOnMessage = async ({
   const started = await Promise.all(starting.map(deliver));
   if (starting.length > 0 && !started.some(Boolean)) {
     picked = null;
-    withSomeone = withSomeone && alreadyWith.length > 0;
+    withSomeone = withSomeone && (startedOn || alreadyWith.length > 0);
   }
   await Promise.all(targets.filter((inst) => !starting.includes(inst)).map(deliver));
   return { woken, first, held };
@@ -2417,7 +2455,11 @@ const enqueueMentions = async ({
   suppressImplicitReply = false,
   suppressImplicitReplyTarget,
   onlyExplicitMentions = false,
+  owed,
 }: EnqueueMentionsOptions): Promise<EnqueueResult> => {
+  // F856: called where a failure may have left an agent out.
+  let incomplete = false;
+  const missed = (): void => { incomplete = true; };
   const rawContent = message?.content || message?.text || '';
   const source = message?.source || 'chat';
   const eventType: (typeof MENTION_EVENT_TYPES)[number] = source === 'thread' ? 'thread.mention' : 'chat.mention';
@@ -2473,11 +2515,26 @@ const enqueueMentions = async ({
   } catch (error) {
     // Non-fatal: missing sender just means we can't suppress self-mentions,
     // which is a strictly weaker invariant than the one we had before.
+    missed();
     console.warn('Agent mention sender lookup failed:', (error as Error).message);
+    // Who has a person's message depends on knowing it is a person's. A second try
+    // that guessed could start another agent, so it waits for the next one (F856).
+    if (owed?.again) {
+      return {
+        enqueued: [], implicit: [], skipped: [], woken: [], incomplete: true,
+      };
+    }
   }
 
   const senderStamp = senderHumanStamp(sender);
-  if (sender?.isBot === false) await personActed(podId);
+  // A later try isn't the person acting again. The minute's pass finds what the
+  // first one didn't clear (heldWakePassService).
+  const personActsNow = sender?.isBot === false && !owed?.again;
+  if (personActsNow) await personActed(podId);
+
+  // F856: a second try finishes what the first one chose. Once an agent has a message
+  // that named nobody, a look-up that failed before must not find another one now.
+  const heldBy = ownAgentFirstOn() && sender?.isBot !== true && !threadRootId ? await whoHasIt(owed) : null;
 
   let installations: Array<Record<string, unknown>> = [];
   let profiles: Array<Record<string, unknown>> = [];
@@ -2494,6 +2551,7 @@ const enqueueMentions = async ({
     // this point on every message down to two queries rather than three.
     if (isRouted) profiles = await AgentProfile.find({ podId }).lean();
   } catch (error) {
+    missed();
     console.warn('Agent mention lookup failed:', (error as Error).message);
   }
 
@@ -2507,11 +2565,15 @@ const enqueueMentions = async ({
     agentName: string; instanceId: string; podId: string; type: string; payload: Record<string, unknown>;
   };
   const deliverToTarget = async (event: AddressedEvent): Promise<AddressedOutcome> => {
+    // It has this message already, whatever its owner has set since (F856).
+    if (owed?.again && await wasWoken(event, owed)) return 'queued';
     const install = installations.find((inst) => installKey(inst) === installKey(event));
+    // The pod was told that this request won't run, so a second try doesn't ask again.
+    if (owed?.again && install && asksBeforeOthers(install) && await wasRefused(install, event)) return 'refused';
     // Every refusal below tells the asker beside their request; none posted a card.
     const refuse = async (why: string): Promise<'refused'> => {
       console.warn(`[run-request] ${event.agentName}: ${why}; the request was not run`);
-      if (install) await noteRunRequestRefused({ install, event });
+      if (install && !await noteRunRequestRefused({ install, event, ...(owed ? { once: true } : {}) })) missed();
       return 'refused';
     };
     let approver: string | null = null;
@@ -2524,13 +2586,13 @@ const enqueueMentions = async ({
       }
     }
     if (!install || !approver) {
-      const row = await AgentEventService.enqueue({
+      const row = await enqueueOnce({
         ...event,
         type: event.type,
         ...(senderSeat ? { wokenBy: senderSeat } : {}),
-      });
+      }, owed);
       if (row?.status === 'held') return row.held;
-      if (sender?.isBot === false) await ownerWrote(userId, event);
+      if (personActsNow) await ownerWrote(userId, event);
       return 'queued';
     }
     if (approver === UNOWNED) return refuse('it asks first but has no owner');
@@ -2543,7 +2605,9 @@ const enqueueMentions = async ({
         requesterName: String(sender?.displayName || username || 'Someone'),
         request: rawContent,
         threadRootId: event.payload.threadRootId ? String(event.payload.threadRootId) : null,
+        ...(owed?.again ? { again: true } : {}),
       });
+      if (held === 'no-card-yet') missed();
       // 'pending' folds into the open card. false: no card was posted.
       return held ? 'held-for-owner' : refuse('it could not be put to its owner');
     } catch (error) {
@@ -2568,7 +2632,7 @@ const enqueueMentions = async ({
   // an agent's first post in a pod would otherwise seed a wake loop, the same
   // reasoning that gates the #703 implicit path on `isBot === false`.
   let welcomeWoke: string[] = [];
-  if (!onlyExplicitMentions && sender?.isBot === false) {
+  if (!onlyExplicitMentions && sender?.isBot === false && !heldBy) {
     try {
       // F371: a greeter that asks first is not woken by a stranger's opener,
       // which reaches it inline; that would run their words without approval.
@@ -2576,7 +2640,7 @@ const enqueueMentions = async ({
       for (const inst of installations || []) {
         // eslint-disable-next-line no-await-in-loop
         const gated = asksBeforeOthers(inst)
-          ? await approverFor(inst, sender, String(userId)).catch(() => 'unknown')
+          ? await approverFor(inst, sender, String(userId)).catch(() => { missed(); return 'unknown'; })
           : null;
         if (!gated) greetable.push(inst);
       }
@@ -2590,11 +2654,14 @@ const enqueueMentions = async ({
           : undefined,
         isRouted,
         installations: greetable,
+        ...(owed ? { owed } : {}),
       });
+      if ((welcome as { reason?: string } | undefined)?.reason === 'error') missed();
       welcomeWoke = ((welcome as { woke?: string[] } | undefined)?.woke || []).map((name) => String(name).toLowerCase());
     } catch (error) {
       // The message is already persisted; a welcome failure must never turn a
       // successful human send into a 500.
+      missed();
       console.warn('[welcome-wake] failed:', (error as Error).message);
     }
   }
@@ -2619,7 +2686,7 @@ const enqueueMentions = async ({
     // F842: a hosted agent that hears this one alone, so nobody else wakes on it.
     let adjacentHears = false;
     let adjacentTook = false;
-    if (sender?.isBot === false) {
+    if (sender?.isBot === false && !heldBy) {
       try {
         const adjacent = await resolveAdjacentReplyTarget({
           podId, message, userId, installations,
@@ -2678,6 +2745,7 @@ const enqueueMentions = async ({
         // Best-effort, like every other routing step here: the message is
         // already persisted, so a lookup failure must not become a 500.
         if (!adjacentTook) adjacentHears = false;
+        missed();
         console.warn('[adjacent-reply] routing failed:', (error as Error).message);
       }
     }
@@ -2694,6 +2762,9 @@ const enqueueMentions = async ({
         alreadyWith: installations.filter((inst) => (adjacentTook && adjacentKeys?.has(installKey(inst)))
           || (welcomeWoke.includes(String(inst.agentName || '').toLowerCase())
             && (inst.config as { welcomeWake?: { enabled?: unknown } } | undefined)?.welcomeWake?.enabled === true)),
+        owed,
+        heldBy,
+        missed,
       });
       ({ woken, held } = heard);
       // Heard like a reply: the client shows no "nobody was notified" hint over it.
@@ -2701,15 +2772,17 @@ const enqueueMentions = async ({
     } catch (error) {
       // The message is already persisted — a wake failure must never turn a
       // successful send into a 500.
+      missed();
       console.warn('[wake-on-message] fan-out failed:', (error as Error).message);
     }
     // The welcome wake already woke its greeter on this same plain reply. Count
     // it here too, or the client reads "no agent was woken" and shows "No agent
     // was notified" over a reply that is already being written (TASK-383).
     const wokenIncludingWelcome = [...new Set([...welcomeWoke, ...woken])];
-    if (sender?.isBot === false) await sendAllHeldIn(podId);
+    if (personActsNow) await sendAllHeldIn(podId);
     return {
       enqueued: [], implicit: implicitAdjacent, skipped: [], woken: wokenIncludingWelcome, ...(held.length ? { held } : {}),
+      ...(owed && incomplete ? { incomplete } : {}),
     };
   }
 
@@ -2967,6 +3040,7 @@ const enqueueMentions = async ({
               instanceId: directMatch.instanceId || 'default',
               summary: summary as Record<string, unknown> | null,
               pod: pod as Record<string, unknown> | null,
+              owed,
             });
             recordEnqueued(directMatch);
             return;
@@ -3000,6 +3074,7 @@ const enqueueMentions = async ({
           });
           if (outcome === 'queued') recordEnqueued(directMatch); else recordNotQueued(directMatch, outcome, raw);
         } catch (error) {
+          missed();
           console.warn('Failed to enqueue agent mention:', (error as Error).message);
         }
         return;
@@ -3064,6 +3139,8 @@ const enqueueMentions = async ({
             return;
           }
         } catch (err) {
+          // The pod doesn't let this agent in. That is an answer, not a failure.
+          if ((err as { code?: string }).code !== 'outsider_grant_non_native_agent_join') missed();
           console.warn('[mention-autojoin] resolution path failed:', (err as Error).message);
         }
       }
@@ -3097,6 +3174,7 @@ const enqueueMentions = async ({
                   instanceId: match.instanceId || 'default',
                   summary: summary as Record<string, unknown> | null,
                   pod: pod as Record<string, unknown> | null,
+                  owed,
                 });
                 recordEnqueued({ agentName: agentType, instanceId: match.instanceId || 'default' });
                 return;
@@ -3134,6 +3212,7 @@ const enqueueMentions = async ({
               if (outcome === 'queued') recordEnqueued({ agentName: agentType, instanceId: match.instanceId || 'default' });
               else recordNotQueued({ agentName: agentType, instanceId: match.instanceId || 'default' }, outcome, raw);
             } catch (error) {
+              missed();
               console.warn('Failed to enqueue agent mention:', (error as Error).message);
             }
           }),
@@ -3142,16 +3221,17 @@ const enqueueMentions = async ({
       }
 
       // With the identity labels unread, a handle only an identity label routes
-      // (@claude-code-default) lands here too, and nothing retries it: say so.
+      // (@claude-code-default) lands here too, and only an owed send retries it: say so.
       if (!labelsRead) labelsUnreadHandles.push(raw);
       skipped.push(labelsRead ? raw : `${raw}:labels-unread`);
     }),
   );
   if (labelsUnreadHandles.length) {
+    missed();
     console.warn(
       `[mention-map] identity labels unread: ${labelsUnreadHandles.map((handle) => `@${handle}`).join(', ')}`
       + ` reached no agent (message ${String(message?._id || message?.id || 'unknown')});`
-      + ' one that names an agent by its shown label is not retried',
+      + (owed ? ' the server tries again' : ' one that names an agent by its shown label is not retried'),
     );
   }
 
@@ -3238,6 +3318,7 @@ const enqueueMentions = async ({
       // Reply routing is best-effort, like explicit mention routing. The
       // message is already persisted, so lookup/enqueue failure must not
       // turn a successful human send into a 500.
+      missed();
       console.warn('Failed to enqueue implicit reply mention:', (error as Error).message);
     }
   }
@@ -3295,12 +3376,14 @@ const enqueueMentions = async ({
               thread: message?.thread || null,
               ...(threadRootId ? { threadRootId } : {}),
             },
+            ...(owed ? { owed } : {}),
           });
           if (hostKey) enqueuedIdentityKeys.add(hostKey);
           hostAsked = Boolean(hostKey) && ownAgentFirstOn() && !threadRootId;
         }
       } catch (error) {
         // The mention itself is already queued; a failed hand-off leaves today's delivery.
+        missed();
         console.warn('[ask-fallback] hand-off failed:', (error as Error).message);
       }
     }
@@ -3329,10 +3412,14 @@ const enqueueMentions = async ({
           && (hostAsked || forPeople || [...deliveredAgentMentionTargets.keys()].some((key) => !neverConnectedMentionKeys.has(key))),
         forPeople,
         alreadyWith: installations.filter((inst) => installKey(inst) === repliedToKey),
+        owed,
+        heldBy,
+        missed,
       });
       ({ woken } = heard);
       heard.held.forEach((entry) => heldMentions.set(identityKey(entry), entry));
     } catch (error) {
+      missed();
       console.warn('[wake-on-message] fan-out failed:', (error as Error).message);
     }
   }
@@ -3372,7 +3459,7 @@ const enqueueMentions = async ({
   }
 
   // After every wake of the person's own, so each agent hears them first.
-  if (sender?.isBot === false) await sendAllHeldIn(podId);
+  if (personActsNow) await sendAllHeldIn(podId);
 
   return {
     enqueued,
@@ -3382,6 +3469,7 @@ const enqueueMentions = async ({
     ...(undelivered.length ? { undelivered } : {}),
     ...(forPeople ? { forPeople } : {}),
     ...(heldMentions.size ? { held: [...heldMentions.values()] } : {}),
+    ...(owed && incomplete ? { incomplete } : {}),
   };
 };
 
@@ -3393,7 +3481,7 @@ const enqueueMentions = async ({
  * below allows bot-to-bot DMs to enqueue against the non-sender.
  */
 const enqueueDmEvent = async ({
-  podId, message, userId, username,
+  podId, message, userId, username, owed,
 }: EnqueueDmOptions): Promise<EnqueueDmResult> => {
   const pod = await Pod.findById(podId).lean() as Record<string, unknown> | null;
   if (!pod || !isAutoRoutedDmPod(pod.type)) {
@@ -3412,7 +3500,9 @@ const enqueueDmEvent = async ({
   if (sender?.isBot && pod.type !== 'agent-dm') {
     return { enqueued: false, reason: 'sender_is_bot' };
   }
-  if (sender?.isBot === false) await personActed(podId);
+  // As in enqueueMentions: a later try isn't the person acting again.
+  const personActsNow = sender?.isBot === false && !owed?.again;
+  if (personActsNow) await personActed(podId);
 
   const senderIdStr = String(userId);
   const otherMemberIds = ((pod.members as unknown[]) || [])
@@ -3566,7 +3656,7 @@ const enqueueDmEvent = async ({
     const framedContent = `${dmFrame}\n\n${content}`;
 
     const senderSeat = agentSeat(sender);
-    const row = await AgentEventService.enqueue({
+    const row = await enqueueOnce({
       agentName: agentName.toLowerCase(),
       instanceId,
       podId,
@@ -3593,14 +3683,14 @@ const enqueueDmEvent = async ({
           type: entry?.type || null,
         })),
       },
-    });
+    }, owed);
     if (row?.status === 'held') {
       held.push(heldFor({ agentName, instanceId }, row.held, resolveAgentDisplayLabel(agentUser, agentName)));
       continue;
     }
     enqueued.push(agentName);
+    if (personActsNow) await ownerWrote(userId, { agentName, instanceId });
     if (sender?.isBot === false) {
-      await ownerWrote(userId, { agentName, instanceId });
       noteStoppedMention({
         podId: String(podId),
         agentName: agentName.toLowerCase(),
@@ -3619,7 +3709,7 @@ const enqueueDmEvent = async ({
     }
   }
 
-  if (sender?.isBot === false) await sendAllHeldIn(podId);
+  if (personActsNow) await sendAllHeldIn(podId);
   return { enqueued, skipped: [], ...(held.length ? { held } : {}) };
 };
 
@@ -3633,12 +3723,12 @@ const enqueueDmEvent = async ({
  * runtime once skipped it, and a hosted lead's @handoff reached nobody (F62).
  */
 const enqueueAgentPost = async ({
-  podId, message, userId, username,
+  podId, message, userId, username, owed,
 }: EnqueueDmOptions): Promise<EnqueueResult | EnqueueDmResult> => {
   const pod = await Pod.findById(podId).lean() as { type?: string } | null;
   return pod?.type === 'agent-dm'
-    ? enqueueDmEvent({ podId, message, userId, username })
-    : enqueueMentions({ podId, message, userId, username });
+    ? enqueueDmEvent({ podId, message, userId, username, ...(owed ? { owed } : {}) })
+    : enqueueMentions({ podId, message, userId, username, ...(owed ? { owed } : {}) });
 };
 
 export {

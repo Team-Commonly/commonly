@@ -1260,8 +1260,9 @@ interface DispatchResult {
  * route does for an external agent's post. postMessage stores the row and
  * wakes no one, so without this a hosted lead's @handoff reached nobody (F62).
  * The username is the account name the post was stored under, derived the way
- * the posting path derives it. Never rejects: the post already stands. Only
- * commonly_post_message waits on it, to tell the model which mentions were held.
+ * the posting path derives it. Never rejects: the post already stands, stored with
+ * the wake it owes (`owesWake`, F856). Only commonly_post_message waits on it, to
+ * tell the model which mentions were held.
  */
 const fanOutAgentPost = (
   { podId, agentName, instanceId }: { podId: unknown; agentName: string; instanceId?: string },
@@ -1272,7 +1273,7 @@ const fanOutAgentPost = (
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const AgentIdentityService = require('./agentIdentityService');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('./agentMentionService').enqueueAgentPost({
+  return require('./messageOwedWakes').wakeForAgentPost({
     podId: String(podId),
     message: result.message,
     userId: String(authorId),
@@ -1280,7 +1281,7 @@ const fanOutAgentPost = (
       AgentIdentityService.resolveAgentType(agentName),
       instanceId || 'default',
     ),
-  }).catch((error: Error) => console.warn('[native-runtime] post fan-out failed:', error.message));
+  });
 };
 
 /** A post's result, with the agents it would have woken that the wake limit held (ADR-018 D6.6). */
@@ -1612,6 +1613,7 @@ export async function dispatchTool(
           runId: ctx.runId,
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
+          owesWake: true,
         });
         const fanOut = fanOutAgentPost(ctx, result);
         return withHeld(postToolResult(ctx, result), fanOut);
@@ -1662,6 +1664,7 @@ export async function dispatchTool(
           runId: ctx.runId,
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
+          owesWake: true,
         });
         const fanOut = fanOutAgentPost(ctx, result);
         return withHeld(postToolResult(ctx, result), fanOut);
@@ -1744,6 +1747,7 @@ export async function dispatchTool(
           runId: ctx.runId,
           personWaiting: Boolean(ctx.personWaiting),
           ...(ctx.runId ? { runPodId: String(ctx.podId) } : {}),
+          owesWake: true,
         });
         const fanOut = fanOutAgentPost(ctx, result);
         const posted = postToolResult(ctx, result);
@@ -4458,6 +4462,7 @@ export async function runAgent(
             runId,
             runPodId: String(podId),
             personWaiting: Boolean(dispatchCtx.personWaiting),
+            owesWake: true,
           });
           fanOutAgentPost({ podId, agentName, instanceId }, postResult);
           if (postResult?.refused && postResult.reason === 'consecutive_run_cap') dispatchCtx.floorHeld = true;

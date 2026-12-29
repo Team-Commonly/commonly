@@ -20,6 +20,8 @@ import { digestConsumedBy } from './wakeOutcome';
 import { takesOneAtATime } from './oneMessageAtATime';
 import { saysItTriesAgain } from './turnNotStartedLineService';
 import { heardItFirst, heardUnmarked, unansweredBecause } from './unnamedMessage';
+import { messageWakeKey } from './owedWakeOnce';
+import { owedMessageIds } from '../repositories/messageOwedWakeRepository';
 import {
   dropHeldText, endQuestionsOf, holdOver, sendHeldWakes,
 } from './heldWakeService';
@@ -161,6 +163,9 @@ const START_PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const UNCLAIMED_RELEASE_LINE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // How long a retired row's line is retried after it first threw.
 const UNANSWERED_LINE_RETRY_MS = 24 * 60 * 60 * 1000;
+// How long a pass has its try at such a line to itself. Longer than any try takes.
+const UNANSWERED_LINE_TRY_MS = 10 * 60 * 1000;
+const LINE_MARKS = { unansweredLineFailedAt: 1, unansweredLineTryAt: 1 };
 const PERSON_WAITING_FILTER = {
   type: { $in: PERSON_WAITING_EVENT_TYPES },
   'payload.triggerAuthor': { $ne: 'kernel' },
@@ -255,6 +260,7 @@ interface EventDoc {
   deliveredAt?: Date | null;
   unansweredNoticeAt?: Date | null;
   unansweredLineFailedAt?: Date;
+  unansweredLineTryAt?: Date;
   unansweredToldMessages?: string[];
   notStartedAt?: Date;
   payload?: Record<string, unknown>;
@@ -380,7 +386,7 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
-  /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
+  /** The owed wake this event is for (F846, F856). A second event for it is refused as a duplicate. */
   owedKey?: string;
   /** What a board wake is put together from, kept beside its text (F846). */
   parts?: Pick<IAgentEvent, 'boardText' | 'offer' | 'offers'>;
@@ -465,7 +471,7 @@ const postInlineReply = async (
   // eslint-disable-next-line global-require
   const AgentMessageService = require('./agentMessageService');
   // eslint-disable-next-line global-require
-  const AgentMentionService = require('./agentMentionService');
+  const { wakeForAgentPost } = require('./messageOwedWakes');
   // eslint-disable-next-line global-require
   const AgentSendFreshness = require('./agentSendFreshness');
 
@@ -489,13 +495,14 @@ const postInlineReply = async (
     replyToMessageId: null,
     threadRootId: await threadRootOfWake(event),
     installationConfig: installation.config || null,
+    owesWake: true,
   });
   if (result?.skipped) return { outcome: 'skipped', reason: String(result.reason || 'skipped') };
   if (!result?.success || !result.message) throw new Error('post returned no message');
 
-  AgentMentionService.enqueueAgentPost({
+  void wakeForAgentPost({
     podId: event.podId, message: result.message, userId: agentUser._id, username: agentUser.username,
-  }).catch((err: Error) => console.warn('[webhook] inline reply enqueue failed:', err.message));
+  });
   return null;
 };
 
@@ -1082,15 +1089,18 @@ class AgentEventService {
    * who was told, and an offer that one agent lost, whether another got it.
    */
   static async stillLookedUp(before: Date): Promise<unknown[]> {
-    const [owed, offers] = await Promise.all([
+    const [byTasks, byMessages, offers] = await Promise.all([
       Task.distinct('owedWakes.id', { 'owedWakes.tryAfter': { $type: 'date' } }),
+      owedMessageIds(),
       // Not finished with yet, or lost and not returned yet.
       AgentEvent.distinct('offers', {
         offers: { $type: 'string' }, offersReturnedAt: null, status: { $in: ['pending', 'delivered', 'failed', 'expired'] },
       } as Record<string, unknown>),
     ]);
+    const owed = [...byTasks, ...byMessages.map(messageWakeKey)];
     if (!owed.length && !offers.length) return [];
-    // An owner's own event has a key that starts with the wake's (ownerTaskWakeService).
+    // An owner's own event has a key that starts with the wake's (ownerTaskWakeService),
+    // and so has a digest (owedWakeOnce).
     const owedKeys = owed.flatMap((id) => [String(id), new RegExp(`^${String(id)}:`)]);
     return AgentEvent.distinct('_id', {
       createdAt: { $lt: before },
@@ -1283,9 +1293,17 @@ class AgentEventService {
     // and 'acked' is the new terminal state. Both age out on the same retention
     // schedule — once an event is past the `delivered` threshold it's stale
     // whether the agent ever explicitly acked or not.
+    let lookedUp: unknown[] | null = null;
+    try {
+      lookedUp = await this.stillLookedUp(new Date(Math.max(Number(deliveredThreshold), Number(failedThreshold))));
+    } catch (err) {
+      // Nothing is folded or deleted on this pass. A wake that is sent again would reach
+      // agents that had it, and an offer that was lost would never go back.
+      console.warn('[agent-event] nothing deleted, the events still looked up are unreadable:', (err as Error).message);
+    }
     let foldedDigest = 0;
     try {
-      foldedDigest = await foldExpiredDigests(deliveredThreshold);
+      if (lookedUp) foldedDigest = await foldExpiredDigests(deliveredThreshold, Date.now, lookedUp);
     } catch (err) {
       // The fold is fail-closed: its `folding` rows remain retryable and the
       // pending delete below excludes digest. Other event retention can run.
@@ -1305,14 +1323,9 @@ class AgentEventService {
     } catch (err) {
       console.warn('[agent-event] MCP-only first_contact expiry failed:', (err as Error).message);
     }
-    let lookedUp: unknown[] = [];
-    try {
-      lookedUp = await this.stillLookedUp(new Date(Math.max(Number(deliveredThreshold), Number(failedThreshold))));
-    } catch (err) {
-      // The clean-up goes on. At worst an agent is told of something twice.
-      console.warn('[agent-event] events still looked up are unreadable:', (err as Error).message);
-    }
-    const unused = lookedUp.length ? { _id: { $nin: lookedUp } } : {};
+    const deleteUnused = async (old: Record<string, unknown>): Promise<{ deletedCount?: number }> => (
+      lookedUp ? AgentEvent.deleteMany({ ...old, ...(lookedUp.length ? { _id: { $nin: lookedUp } } : {}) }) : {}
+    );
     // F854: the rescue above runs a hosted agent's task wake or closes it with its
     // line. One it hasn't come to waits for the next pass, whatever its age.
     const leftToRescue: Record<string, unknown>[] = hosted?.length === 0
@@ -1355,25 +1368,21 @@ class AgentEventService {
         createdAt: { $lt: deliveredThreshold },
         $nor: [{ ...PERSON_WAITING_FILTER, unansweredNoticeAt: null }, aboutToRun(attemptCap), ...leftToRescue],
       }, { $set: { status: 'expired', expiredAt: new Date() } }),
-      AgentEvent.deleteMany({
-        status: 'acked', createdAt: { $lt: deliveredThreshold }, ...unused,
-      }),
+      deleteUnused({ status: 'acked', createdAt: { $lt: deliveredThreshold } }),
       // Only one that no pass above can see. Any other is being worked on, or its
       // turn to be put back or retired comes on a later pass.
-      AgentEvent.deleteMany({
+      deleteUnused({
         status: 'delivered',
         deliveryMode: { $ne: 'digest' },
         createdAt: { $lt: deliveredThreshold },
         deliveredAt: null,
-        ...unused,
       }),
-      AgentEvent.deleteMany({
+      deleteUnused({
         status: 'failed',
         deliveryMode: { $ne: 'digest' },
         createdAt: { $lt: failedThreshold },
         // Its line is still tried again (retryUnansweredLines).
         $nor: [{ unansweredLineFailedAt: { $gte: new Date(now - UNANSWERED_LINE_RETRY_MS) } }],
-        ...unused,
       }),
     ]) as Array<{ deletedCount?: number; modifiedCount?: number }>;
 
@@ -1431,27 +1440,36 @@ class AgentEventService {
   /**
    * The unanswered line for a row already retired. Nothing else will look at
    * the row again, so a line that throws is marked on it for
-   * retryUnansweredLines. `failedAt` is when it first threw, kept across tries.
+   * retryUnansweredLines. `failedAt` is when it first threw: given on a retry,
+   * and kept across tries.
    */
-  private static async tellRetired(event: EventDoc, failedAt: Date = new Date()): Promise<void> {
+  private static async tellRetired(event: EventDoc, failedAt?: Date): Promise<void> {
+    let told: boolean;
     try {
-      if (!await (isTaskWake(event) ? noteUnansweredTaskWake(event) : noteUnansweredMention(event))) return;
+      told = isTaskWake(event)
+        ? await noteUnansweredTaskWake(event)
+        : await noteUnansweredMention(event);
     } catch (lineErr) {
       console.warn('[agent-event] unanswered-mention line not posted, kept for a retry:', (lineErr as Error).message);
       await AgentEvent.updateOne(
         { _id: event._id },
-        { $set: { unansweredLineFailedAt: failedAt, ...this.toldBefore(lineErr) } },
+        {
+          $set: { unansweredLineFailedAt: failedAt ?? new Date(), ...this.toldBefore(lineErr) },
+          $unset: { unansweredLineTryAt: 1 },
+        },
       ).catch((markErr: Error) => {
         console.warn('[agent-event] unanswered-mention retry not marked:', markErr.message);
       });
       return;
     }
-    await this.markTold(event._id);
+    if (told) await this.markTold(event._id);
+    // No line is due any more.
+    else if (failedAt) await AgentEvent.updateOne({ _id: event._id }, { $unset: LINE_MARKS }).catch(() => undefined);
   }
 
   /** Records that the row's line posted. Never throws: the line is already out. */
   private static async markTold(id: unknown): Promise<void> {
-    await AgentEvent.updateOne({ _id: id }, { $set: { unansweredNoticeAt: new Date() } })
+    await AgentEvent.updateOne({ _id: id }, { $set: { unansweredNoticeAt: new Date() }, $unset: LINE_MARKS })
       .catch(() => undefined);
   }
 
@@ -1463,13 +1481,17 @@ class AgentEventService {
 
   /**
    * Tries again to post the lines that threw after their rows were retired.
-   * Clearing the mark is what wins the right to post, so a second replica's
-   * pass posts nothing; a line that throws again sets it back. Oldest try
-   * first, so rows that keep failing can't hold up the rest.
+   * Setting `unansweredLineTryAt` is what wins the right to post, so a second
+   * replica's pass posts nothing. The mark itself stays until the line is
+   * saved: the clean-up keeps the row, and a server that stops here leaves it
+   * to a later pass, which can't write the same line twice. Oldest try first,
+   * so rows that keep failing can't hold up the rest.
    */
   static async retryUnansweredLines(): Promise<number> {
+    const now = Date.now();
     const failed = await AgentEvent.find({
-      unansweredLineFailedAt: { $gte: new Date(Date.now() - UNANSWERED_LINE_RETRY_MS) },
+      unansweredLineFailedAt: { $gte: new Date(now - UNANSWERED_LINE_RETRY_MS) },
+      unansweredLineTryAt: { $not: { $gte: new Date(now - UNANSWERED_LINE_TRY_MS) } },
       unansweredNoticeAt: null,
       status: { $in: ['failed', 'expired'] },
     }).sort({ updatedAt: 1 }).limit(UNANSWERED_MENTION_BATCH).lean() as EventDoc[];
@@ -1477,8 +1499,12 @@ class AgentEventService {
     for (const event of failed) {
       // eslint-disable-next-line no-await-in-loop -- bounded by UNANSWERED_MENTION_BATCH
       const claimed = await AgentEvent.findOneAndUpdate(
-        { _id: event._id, unansweredLineFailedAt: event.unansweredLineFailedAt },
-        { $unset: { unansweredLineFailedAt: 1 } },
+        {
+          _id: event._id,
+          unansweredLineFailedAt: event.unansweredLineFailedAt,
+          unansweredLineTryAt: event.unansweredLineTryAt ?? null,
+        },
+        { $set: { unansweredLineTryAt: new Date() } },
         { new: true },
       ).lean() as EventDoc | null;
       if (claimed) {
@@ -3050,13 +3076,14 @@ class AgentEventService {
    * delivered never.
    */
   private static async coalesceMention({
-    agentName, instanceId, podId, type, payload,
+    agentName, instanceId, podId, type, payload, owedKey,
   }: {
     agentName: string;
     instanceId: string;
     podId: EnqueueOptions['podId'];
     type: string;
     payload: Record<string, unknown>;
+    owedKey?: string;
   }): Promise<{ joined?: EventDoc; payload?: Record<string, unknown> } | null> {
     // Coerced to scalars before Mongo sees them: a caller may supply a runtime
     // payload. isCoalescibleMention already kept non-scalars out of the payload.
@@ -3072,7 +3099,11 @@ class AgentEventService {
     if (live.length === 0) return null;
 
     const alreadyCarrying = live.find((row) => carriesMessage(row.payload, payload.messageId));
-    if (alreadyCarrying) return { joined: alreadyCarrying };
+    if (alreadyCarrying) {
+      // So the row still answers for this message once its turn is over (F856).
+      if (owedKey) await AgentEvent.updateOne({ _id: alreadyCarrying._id }, { $addToSet: { owedKeys: owedKey } });
+      return { joined: alreadyCarrying };
+    }
 
     const principal = async (userId: unknown): Promise<{ id: string; isBot: boolean } | null> => {
       const safeUserId = String(userId);
@@ -3132,8 +3163,14 @@ class AgentEventService {
               // An overflow retry is retired at its limit with no further turn.
               'payload._contextOverflowRetryCount': { $exists: false },
               [`payload.coalesced.${MAX_COALESCED - 1}`]: { $exists: false },
+              // Not added by another server since the row was read (F856).
+              ...(owedKey ? { owedKeys: { $ne: owedKey } } : {}),
             },
-            { $push: { 'payload.coalesced': coalescedEntry(payload) }, ...keepMarker },
+            // The key in the same write: the message joins and is told, or neither.
+            {
+              $push: { 'payload.coalesced': coalescedEntry(payload), ...(owedKey ? { owedKeys: owedKey } : {}) },
+              ...keepMarker,
+            },
             { returnDocument: 'after' },
           ).lean() as EventDoc | null;
           if (joined) {
@@ -3201,7 +3238,7 @@ class AgentEventService {
 
     const coalesced = deliveryMode === 'wake' && isCoalescibleMention(type, givenPayload)
       ? await this.coalesceMention({
-        agentName, instanceId, podId, type, payload: givenPayload,
+        agentName, instanceId, podId, type, payload: givenPayload, owedKey,
       }).catch((err: Error) => {
         console.warn('[agent-event] mention coalesce failed, enqueueing its own turn:', err.message);
         return null;
@@ -3218,8 +3255,9 @@ class AgentEventService {
         podId, id: String(eventId), from: causedBy, to: { agentName, instanceId }, kind,
       });
       if (held && kind === 'ambient') {
+        // With its key, so a later try of an owed wake doesn't start the agent after all.
         return this.enqueueEvent({
-          agentName, podId, type, payload: causedBy.digest || givenPayload, instanceId, deliveryMode: 'digest',
+          agentName, podId, type, payload: causedBy.digest || givenPayload, instanceId, deliveryMode: 'digest', owedKey,
         });
       }
       if (held) {

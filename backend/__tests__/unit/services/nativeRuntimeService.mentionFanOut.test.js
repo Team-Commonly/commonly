@@ -144,6 +144,21 @@ describe("a hosted agent's post reaches the agents it names", () => {
     });
   });
 
+  // F856: the post is saved with the wake it owes, so a server that stops here sends it later.
+  test.each([
+    ['commonly_post_message', { content: HANDOFF }],
+    ['commonly_offer_hosted_agent', { content: HANDOFF }],
+    ['commonly_offer_own_agent', { lead: HANDOFF }],
+    ['no tool', null],
+  ])('a post through %s owes its wake', async (tool, args) => {
+    if (args) axios.post.mockResolvedValueOnce(callsTool(tool, args)).mockResolvedValueOnce(says('NO_REPLY'));
+    else axios.post.mockResolvedValueOnce(says(HANDOFF));
+
+    await runAgent({ ...scout, config: { ...scout.config, tools: args ? [tool] : scout.config.tools } }, ask);
+
+    expect(AgentMessageService.postMessage.mock.calls.map(([post]) => post.owesWake)).toEqual([true]);
+  });
+
   test('a post the service skipped wakes no one', async () => {
     AgentMessageService.postMessage.mockResolvedValue({ success: true, skipped: true, reason: 'silent_or_empty' });
     axios.post

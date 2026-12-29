@@ -30,6 +30,7 @@ jest.mock('../../models/pg/Message', () => ({
   findPreviousTopLevel: jest.fn().mockResolvedValue(null),
   recentContentByAuthor: jest.fn().mockResolvedValue([]),
   findByPodId: jest.fn().mockResolvedValue([]),
+  findApprovalCards: jest.fn(),
 }));
 jest.mock('../../services/neverConnectedMentionService', () => ({
   noteNeverConnectedMention: jest.fn().mockResolvedValue(false),
@@ -257,6 +258,7 @@ beforeEach(async () => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'log').mockImplementation(() => {});
   PGMessage.findById.mockReset().mockImplementation(async (id) => ({ id, content: texts.get(String(id)) || 'text' }));
+  PGMessage.findApprovalCards.mockResolvedValue([]);
   await Promise.all([
     AgentEvent.deleteMany({}),
     AgentAsk.deleteMany({}),
@@ -1504,6 +1506,20 @@ describe('a held request to an agent that has since been set to ask its owner fi
     expect(await heldFor('cody')).toHaveLength(1);
     await after(MINUTE);
     expect(emitRunRequestRefusedLine).toHaveBeenCalledTimes(2);
+    expect(await heldFor('cody')).toHaveLength(0);
+  });
+
+  test('nor is it lost when neither its card nor the line to its sender could be posted', async () => {
+    const { id } = await overLimit();
+    await asksFirst();
+    card.mockResolvedValueOnce({ success: false });
+    emitRunRequestRefusedLine.mockRejectedValueOnce(new Error('down'));
+    await after(6 * MINUTE);
+    expect(await heldFor('cody')).toHaveLength(1);
+    await after(MINUTE);
+    expect(emitRunRequestRefusedLine).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: id }));
+    expect(emitRunRequestRefusedLine).toHaveBeenCalledTimes(2);
+    expect(await requests('flagged')).toHaveLength(0);
     expect(await heldFor('cody')).toHaveLength(0);
   });
 

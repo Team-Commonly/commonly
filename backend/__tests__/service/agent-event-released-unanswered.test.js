@@ -23,6 +23,7 @@ pg.public.none(`CREATE TABLE messages (
   thread_root_id INTEGER, reply_to_message_id INTEGER, top_level_answer BOOLEAN,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`);
+pg.public.none('CREATE TABLE system_line_keys (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)');
 const { Pool } = pg.adapters.createPg();
 const mockPool = new Pool();
 jest.mock('../../config/db-pg', () => ({ pool: mockPool }));

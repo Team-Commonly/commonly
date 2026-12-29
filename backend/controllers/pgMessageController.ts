@@ -11,7 +11,7 @@ const { isListedPodMember } = require('../utils/isPodMember');
 // eslint-disable-next-line global-require
 const MongoPod = require('../models/Pod');
 // eslint-disable-next-line global-require
-const { deliverMessageToAgents } = require('../services/messageAgentDeliveryService');
+const { wakeForPerson } = require('../services/messageOwedWakes');
 // eslint-disable-next-line global-require
 const { syncPodFromMongo } = require('../services/pgPodSyncService');
 // eslint-disable-next-line global-require
@@ -168,9 +168,9 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     const actor = req.botCaller ? await require('../services/messageActorService').actorForBotCaller(
       podId, userId, req.botCaller,
     ) : null;
-    const newMessage = actor
-      ? await PGMessage.create(podId, userId, content, 'text', null, null, null, null, null, null, false, null, actor)
-      : await PGMessage.create(podId, userId, content);
+    const newMessage = await PGMessage.create(
+      podId, userId, content, 'text', null, null, null, null, null, null, false, null, actor, { by: 'person' },
+    );
     // Match the primary controller: the post-write JOIN supplies the author
     // for the response and wake frame, while the INSERT row remains a valid
     // persisted-message fallback if that re-read is unavailable.
@@ -180,7 +180,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     // still writes the same user-authored messages. It has no reply-edge
     // request field, so deliberately omit replyToMessageId here; the shared
     // delivery service distinguishes omission from the primary route's null.
-    const responseMessage = await deliverMessageToAgents({
+    const responseMessage = await wakeForPerson({
       podId,
       podType: pod.type,
       message,

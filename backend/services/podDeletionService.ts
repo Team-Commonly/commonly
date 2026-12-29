@@ -453,6 +453,10 @@ const removeUploads = async (podId: string, copy?: PodRowCopy): Promise<number> 
  * message or member the same way, and everything that cascades from it is
  * deleted explicitly before it goes. Dates and timestamps are read as the
  * text Postgres wrote: a JS Date would drop their microseconds from the copy.
+ *
+ * Two tables do go by cascade, uncopied: `message_owed_wakes` and
+ * `system_line_keys` (0053). They hold only how far the server got with telling
+ * agents about a message, and a message put back by hand should wake nobody.
  */
 // date, timestamp, timestamptz: kept as Postgres's text. Every other type is
 // parsed as the pool parses it.

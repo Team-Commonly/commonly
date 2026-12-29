@@ -14,6 +14,7 @@ pg.public.none(`CREATE TABLE messages (
   thread_root_id INTEGER, reply_to_message_id INTEGER, top_level_answer BOOLEAN,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`);
+pg.public.none('CREATE TABLE system_line_keys (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)');
 const { Pool } = pg.adapters.createPg();
 const mockPool = new Pool();
 jest.mock('../../config/db-pg', () => ({ pool: mockPool }));
@@ -66,6 +67,7 @@ beforeEach(async () => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   await Promise.all([User.deleteMany({}), AgentEvent.deleteMany({}), AgentInstallation.deleteMany({})]);
   await mockPool.query('DELETE FROM messages');
+  await mockPool.query('DELETE FROM system_line_keys');
   person = await User.create({ username: 'asker', email: 'asker@example.test', password: 'test-password' });
   agent = await User.create({
     username: 'otto',
@@ -116,6 +118,26 @@ test('a line that never failed is marked posted, and is not one to retry', async
   expect(told.unansweredLineFailedAt).toBeUndefined();
 });
 
+test('a line that was saved with its answer lost is not written again', async () => {
+  const event = await capped();
+  const real = mockPool.query.bind(mockPool);
+  const cut = jest.spyOn(mockPool, 'query').mockImplementation(async (sql, ...rest) => {
+    const result = await real(sql, ...rest);
+    if (/INSERT/.test(sql)) throw new Error('the connection was cut');
+    return result;
+  });
+  await collect();
+  cut.mockRestore();
+  expect(await lines()).toHaveLength(1);
+  expect((await saved(event)).unansweredNoticeAt).toBeNull();
+
+  await collect();
+  expect(await lines()).toHaveLength(1);
+  const told = await saved(event);
+  expect(told.unansweredNoticeAt).toBeInstanceOf(Date);
+  expect(told.unansweredLineFailedAt).toBeUndefined();
+});
+
 test('a row with no line due is not one to retry', async () => {
   const event = await capped({ payload: { messageId: '41', userId: String(agent._id), content: 'from an agent' } });
   await collect();
@@ -151,6 +173,73 @@ test('a retry that throws again keeps when it first failed, and stops after a da
   await collect();
   expect(await lines()).toHaveLength(0);
 });
+
+test('a clean-up while the line is being written leaves the row to be tried again', async () => {
+  const event = await row({ status: 'failed', unansweredLineFailedAt: ago(HOUR) }, { age: 8 * 24 * HOUR });
+  const real = mockPool.query.bind(mockPool);
+  let fail;
+  const held = new Promise((resolve) => {
+    jest.spyOn(mockPool, 'query').mockImplementation((sql, ...rest) => {
+      if (!/INSERT/.test(sql)) return real(sql, ...rest);
+      return new Promise((_done, reject) => { fail = reject; resolve(); });
+    });
+  });
+  const retry = AgentEventService.retryUnansweredLines();
+  await held;
+  // Another server's.
+  await collect();
+  fail(new Error('pg down'));
+  await retry;
+
+  expect(await saved(event)).toMatchObject({ status: 'failed', unansweredLineFailedAt: event.unansweredLineFailedAt });
+  jest.restoreAllMocks();
+  await collect();
+  expect(await lines()).toHaveLength(1);
+});
+
+test.each([
+  ['before', "didn't answer this", false, {}],
+  ['after', "didn't answer this", true, {}],
+  ['before', "couldn't start", false, { notStartedAt: ago(HOUR) }],
+  ['after', "couldn't start", true, { notStartedAt: ago(HOUR) }],
+])(
+  'a server that stops just %s it wrote the line again (%s) leaves one line', async (_when, says, written, fields) => {
+    const event = await row({ status: 'failed', unansweredLineFailedAt: ago(HOUR), ...fields }, { age: 24 * HOUR });
+    const real = mockPool.query.bind(mockPool);
+    const stopped = new Promise((resolve) => {
+      jest.spyOn(mockPool, 'query').mockImplementation(async (sql, ...rest) => {
+        if (!/INSERT/.test(sql)) return real(sql, ...rest);
+        if (!written) throw new Error('the server stopped');
+        return real(sql, ...rest);
+      });
+      // Nothing it would save on the row after that arrives.
+      jest.spyOn(AgentEvent, 'updateOne').mockImplementation(() => {
+        resolve();
+        return new Promise(() => {});
+      });
+    });
+    AgentEventService.retryUnansweredLines();
+    await stopped;
+    jest.restoreAllMocks();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // A pass right after leaves the row to whoever has it.
+    await collect();
+    expect(await lines()).toHaveLength(written ? 1 : 0);
+    await AgentEvent.collection.updateOne({ _id: event._id }, { $set: { unansweredLineTryAt: ago(HOUR) } });
+    // Past the hour in which messages an agent couldn't start on share one line (F873).
+    await mockPool.query('UPDATE messages SET created_at = $1', [ago(2 * HOUR)]);
+    await collect();
+    await collect();
+
+    expect(await lines()).toHaveLength(1);
+    expect((await lines())[0].content).toContain(says);
+    const told = await saved(event);
+    expect(told.unansweredNoticeAt).toBeInstanceOf(Date);
+    expect(told).not.toHaveProperty('unansweredLineFailedAt');
+    expect(told).not.toHaveProperty('unansweredLineTryAt');
+  },
+);
 
 test('two replicas retrying one row post one line', async () => {
   await capped();

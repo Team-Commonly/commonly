@@ -352,8 +352,9 @@ const EVENT_SERVICE_PATH = path.join(BACKEND, 'services/agentEventService.ts');
 // Directories the scan skips: dependencies, tests and build output.
 const SKIP_DIRS = new Set(['node_modules', '__tests__', '__mocks__', 'coverage', 'dist', 'build']);
 // The calls that hand an event to the queue: the event service itself, and
-// agentMentionService's deliverAddressed, which enqueues the event it is given.
-const ENQUEUE_CALL = /\b(?:AgentEventService\.enqueue|deliverAddressed)\(/g;
+// enqueueOnce and agentMentionService's deliverAddressed, which enqueue the event
+// they are given.
+const ENQUEUE_CALL = /\b(?:AgentEventService\.enqueue|enqueueOnce|deliverAddressed)\(/g;
 // Enqueue sites whose type is neither a literal nor a local constant holding
 // literals. Each says why it adds no type of its own. Each entry must match
 // exactly one site, so the list cannot go stale and a second site with the
@@ -364,6 +365,7 @@ const OPAQUE_TYPE_SITES = {
     'replays an addressed event held for its owner\'s approval; it was held by deliverAddressed, '
     + 'whose callers are read here',
   'services/agentMentionService.ts event.type': 'deliverAddressed enqueueing what it was given; its callers are read here',
+  'services/owedWakeOnce.ts given': 'enqueueOnce enqueueing what it was given; its callers are read here',
 };
 
 const sourceFiles = () => {

@@ -12,6 +12,7 @@ jest.mock('../../../models/AgentEvent', () => ({
   findByIdAndUpdate: jest.fn().mockResolvedValue({}),
 }));
 
+jest.mock('../../../repositories/messageOwedWakeRepository');
 jest.mock('../../../services/threadRootResolver', () => ({
   resolveThreadRoot: jest.fn(async ({ threadRootId }) => threadRootId),
 }));
@@ -125,6 +126,7 @@ describe('webhook inline reply (TASK-015)', () => {
       podId: 'pod_inline',
       content: 'hi there',
       installationConfig: installation.config,
+      owesWake: true,
     }));
     expect(recordedDelivery()).toEqual(expect.objectContaining({ outcome: 'posted' }));
   });

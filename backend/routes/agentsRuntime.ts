@@ -224,7 +224,7 @@ const DMService = require('../services/dmService');
 const { isHostedRoomRefusal } = require('../services/hostedRoomRefusal');
 const { isDmProvisioningIncomplete } = require('../services/dmProvisioning');
 const ChatSummarizerService = require('../services/chatSummarizerService');
-const AgentMentionService = require('../services/agentMentionService');
+const { wakeForAgentPost } = require('../services/messageOwedWakes');
 
 let PGPod;
 try {
@@ -3292,6 +3292,7 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
       // the agent says it belongs in the main channel.
       inferAnswerThread: req.body?.mainChannel !== true,
       installationConfig: installation.config || null,
+      owesWake: true,
     });
 
     // The DM peer or the @mentioned agents. An agent posting in an agent-dm
@@ -3304,9 +3305,9 @@ router.post('/pods/:podId/messages', phase4RateLimit, agentRuntimeAuth, async (r
       // F639: the agent's machine has answered, unless this pod is an
       // agent-to-agent DM. Fire and forget.
       noteMachinePosted(req.agentUser, { podId });
-      fanOut = AgentMentionService.enqueueAgentPost({
+      fanOut = wakeForAgentPost({
         podId, message: result.message, userId: req.agentUser?._id, username: req.agentUser?.username,
-      }).catch((err: any) => console.warn('agent post-message DM/mention enqueue failed:', err.message));
+      });
     }
 
     let mentionNotices: Array<{ code: 'MENTION_NOT_IN_POD' | 'WAKE_HELD'; handle: string; message: string }> = [];

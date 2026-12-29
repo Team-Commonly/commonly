@@ -5,6 +5,7 @@ jest.mock('../../../services/assignedTaskWakeService', () => ({
   dispatchAssignedTaskWakes: jest.fn().mockResolvedValue({ eligible: 0, woken: 0 }),
 }));
 jest.mock('../../../services/taskOwedWakes', () => ({ sendDueWakes: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('../../../services/messageOwedWakes', () => ({ sendDueMessageWakes: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../../../services/accountDeletionService', () => ({
   sweepAccountDeletions: jest.fn().mockResolvedValue(undefined),
 }));
@@ -22,6 +23,7 @@ const { passOnUnheard } = require('../../../services/messageClaimHandoffService'
 const { sweepAccountDeletions } = require('../../../services/accountDeletionService');
 const { sweepSlackInboundRetries } = require('../../../services/slackInboundRetryService');
 const { sendDueWakes } = require('../../../services/taskOwedWakes');
+const { sendDueMessageWakes } = require('../../../services/messageOwedWakes');
 const cron = require('node-cron');
 const scheduler = require('../../../services/schedulerService');
 const AgentEventService = require('../../../services/agentEventService');
@@ -41,6 +43,7 @@ it('starts the assigned-row dispatcher on the one-minute clock and stops it with
     }
     expect(dispatchAssignedTaskWakes).toHaveBeenCalledTimes(1);
     expect(sendDueWakes).toHaveBeenCalledTimes(1);
+    expect(sendDueMessageWakes).toHaveBeenCalledTimes(1);
     expect(sweepAccountDeletions).toHaveBeenCalledTimes(1);
     expect(sweepSlackInboundRetries).toHaveBeenCalledTimes(1);
     expect(passOnUnheard).toHaveBeenCalledTimes(1);
