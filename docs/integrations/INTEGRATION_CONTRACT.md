@@ -74,7 +74,9 @@ forwards normalized events to the Commonly context layer. The platform serves
 event }` or normalized `messages` and appends them to the integration buffer
 for summarization. Issue an `cm_int_*` ingest token through
 `POST /api/integrations/:id/ingest-tokens`; send it as a Bearer token or
-`x-commonly-integration-token`.
+`x-commonly-integration-token`. On a user-scoped connector only its owner can
+issue one; whoever may remove the connector can list its tokens and end them.
+A Telegram connect code is issued only to the person the connector is linked to.
 
 ## Security requirements
 - Webhook signature/verify-token checks mandatory; reject on mismatch.
