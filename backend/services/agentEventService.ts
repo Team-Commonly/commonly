@@ -161,7 +161,6 @@ const PERSON_WAITING_FILTER = {
   'payload.triggerAuthor': { $ne: 'kernel' },
   'payload.assignedTaskWake': { $ne: true },
   'payload.boardWake': { $ne: true },
-  'payload.createdTaskOutcomes': { $exists: false },
 };
 
 // The migration on acknowledge() runs in two phases, and BOTH are in this
@@ -270,9 +269,9 @@ type DigestScope = { agentName: string; instanceId: string; podId: unknown };
  * Takes plain fields, never a Mongoose document, and returns a new payload
  * object only when it adds a frame.
  */
-type DeliveredEvent = Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>;
-
-const framedPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<string, unknown> | undefined>> => {
+const deliveredPayloads = async (
+  events: Array<Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
+): Promise<Array<Record<string, unknown> | undefined>> => {
   if (!events.some((event) => event?.payload?.workCue)) return events.map((event) => event?.payload);
   try {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -291,19 +290,6 @@ const framedPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<st
     console.warn('[work-cue] delivered without a frame:', (err as Error).message);
     return events.map((event) => event?.payload);
   }
-};
-
-/**
- * The payload each event leaves the server with: its frame, and for a wake about
- * tasks this agent created, what became of them, read as it goes out
- * (taskOutcomeNoticeService).
- */
-const deliveredPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<string, unknown> | undefined>> => {
-  const payloads = await framedPayloads(events);
-  if (!events.some((event) => event?.payload?.createdTaskOutcomes)) return payloads;
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const { outcomeWakePayloads } = require('./taskOutcomeNoticeService') as typeof import('./taskOutcomeNoticeService');
-  return outcomeWakePayloads(events, payloads);
 };
 
 /** Lean events with their delivery payloads (deliveredPayloads); unmarked ones are returned as they are. */
@@ -378,8 +364,8 @@ interface EnqueueOptions {
   payload?: Record<string, unknown>;
   instanceId?: string;
   deliveryMode?: 'wake' | 'digest';
-  /** The owed task wakes, or parts of one, this event is for (F846). A second event for any is refused as a duplicate. */
-  owedKeys?: string[];
+  /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
+  owedKey?: string;
 }
 
 interface ListOptions {
@@ -2969,7 +2955,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKeys = [],
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -3042,7 +3028,7 @@ class AgentEventService {
       type,
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
-      ...(owedKeys.length ? { owedKeys } : {}),
+      ...(owedKey ? { owedKeys: [owedKey] } : {}),
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event

@@ -24,7 +24,6 @@ import { escapeRegExp } from '../utils/escape';
 import { compareTaskPriority } from '../utils/taskPriority';
 import { classifyRuntime } from './agentStateService';
 import { formatBoardPodLine } from './boardPodCue';
-import { isAlreadyTold } from './owedWakeOnce';
 import { boardNameOf } from './taskAssigneeService';
 import {
   AUTHORSHIP_FIELDS, claimHolder, dependencySetBySeat, ownerNotes, ownerWroteTask, type OwnedSeat,
@@ -106,22 +105,12 @@ export async function ownerTasksAmong(seat: OwnerSeat, taskIds: unknown[]): Prom
   return rows.filter((row) => ownerWroteTask(row, seat));
 }
 
-/**
- * Queue the seat's own wake for these tasks, or add them to the one it hasn't read
- * yet. `owedKeys` go on the event either way, so a wake that is sent again after
- * this one was read is refused as a duplicate (F846, taskOwedWakes.ts).
- */
-export async function queueOwnerTaskWake(
-  { agentName, instanceId, podId }: SeatRef, taskIds: unknown[], owedKeys: string[] = [],
-): Promise<Row> {
+/** Queue the seat's own wake for these tasks, or add them to the one it hasn't read yet. */
+export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatRef, taskIds: unknown[]): Promise<Row> {
   const tasks = taskIds.map(idOf);
   const waiting = await AgentEvent.findOneAndUpdate(
     { agentName, instanceId, podId: podId as never, status: 'pending', 'payload.ownerTaskIds': { $exists: true } },
-    {
-      $addToSet: {
-        'payload.ownerTaskIds': { $each: tasks }, ...(owedKeys.length ? { owedKeys: { $each: owedKeys } } : {}),
-      },
-    },
+    { $addToSet: { 'payload.ownerTaskIds': { $each: tasks } } },
     { returnDocument: 'after' },
   );
   if (waiting) return waiting;
@@ -131,7 +120,6 @@ export async function queueOwnerTaskWake(
     agentName,
     instanceId,
     podId,
-    owedKeys,
     type: 'chat.mention',
     payload: {
       podId,
@@ -143,41 +131,20 @@ export async function queueOwnerTaskWake(
   });
 }
 
-/** The key of the owner's half of an owed wake. The board wake's half is the wake's own id. */
-export const ownerKeyOf = (owedKey: string): string => `${owedKey}:owner`;
-
 /**
  * The part of a board change that is the owner's own: a task they wrote that
  * they just changed, and tasks they wrote whose dependency just finished.
- * `changed` is the changed task when the change itself reaches this seat, and
- * `otherNews` says the change reaches it for a reason of its own.
- *
- * Returns what an ordinary board wake still has to carry: `nothingElse` when it
- * has nothing to say. `asked` says the seat has its owner's wake, or `failed` that
- * it needs one that couldn't be queued.
- *
- * `owedKey` is the owed wake this is part of (F846). With one, a failure is the
- * caller's to try again, so it throws or answers `failed` and never leaves the
- * owner's news to the board wake. When the owner's wake carries everything, it
- * takes the board wake's key too: worked out again later, when the task may have
- * changed, the answer could be different. `carried` is what an earlier try sent.
+ * `changed` is the changed task when the change itself reaches this seat.
+ * Returns what an ordinary board wake still has to carry.
  */
-export async function wakeForOwnerChange(ref: SeatRef, {
-  changed, actor, unblocked, otherNews = false, owedKey, carried: sent,
-}: {
+export async function wakeForOwnerChange(ref: SeatRef, { changed, actor, unblocked }: {
   changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[];
-  otherNews?: boolean; owedKey?: string; carried?: string[];
-}): Promise<{ nothingElse: boolean; unblocked: Row[]; asked: boolean; failed: boolean }> {
-  const left = (own: boolean, rows: Row[]) => ({
-    nothingElse: !rows.length && !otherNews && (!changed || own), unblocked: rows, asked: Boolean(sent), failed: false,
-  });
-  if (sent) {
-    return left(sent.includes(idOf(changed?._id)), unblocked.filter((row) => !sent.includes(idOf(row._id))));
-  }
+}): Promise<{ changed: boolean; unblocked: Row[] }> {
+  const rest = { changed: Boolean(changed), unblocked };
   const person = changed && actor?.isAgent === false ? idOf(actor.userId) : '';
-  if (!person && !unblocked.length) return left(false, unblocked);
-  const seat = await (owedKey ? readOwnerSeat(ref) : ownerSeatFor(ref));
-  if (!seat) return left(false, unblocked);
+  if (!person && !unblocked.length) return rest;
+  const seat = await ownerSeatFor(ref);
+  if (!seat) return rest;
   const proven = new Map((await ownerTasksAmong(seat, [
     ...(person === seat.ownerUserId ? [changed?._id] : []), ...unblocked.map((row) => row._id),
   ])).map((row) => [idOf(row._id), row]));
@@ -187,34 +154,21 @@ export async function wakeForOwnerChange(ref: SeatRef, {
   const now = new Date();
   const keyOf = (id: string): string => rowWakeKey(seatKey(seat.agentName, seat.instanceId), id);
   const states = await findRowWakeStates(ready.map((row) => keyOf(idOf(row._id))));
-  // One with no event was recorded, and then its wake couldn't be queued.
-  const told = new Set(states.filter((state) => state.lastWakeAt && state.lastWakeEventId
+  const told = new Set(states.filter((state) => state.lastWakeAt
     && now.getTime() - new Date(state.lastWakeAt).getTime() < UNBLOCKED_INTERVAL_MS).map((state) => state._id));
   const fresh = ready.map((row) => idOf(row._id)).filter((id) => !told.has(keyOf(id)));
+  // Recorded before it's queued, where the reminder about open work keeps its own
+  // wakes (assignedTaskWakeService.ts), so that doesn't repeat this one.
+  if (fresh.length) await recordRowWakes(fresh.map(keyOf), { lastWakeAt: now, lastWakeEventId: null });
   const tasks = [...(own ? [idOf(changed?._id)] : []), ...fresh];
-  const carried = new Set(ready.map((row) => idOf(row._id)));
-  const rest = left(own, unblocked.filter((row) => !carried.has(idOf(row._id))));
-  if (!tasks.length) return rest;
-  try {
-    // Recorded before it's queued, where the reminder about open work keeps its own
-    // wakes (assignedTaskWakeService.ts), so that doesn't repeat this one.
-    if (fresh.length) await recordRowWakes(fresh.map(keyOf), { lastWakeAt: now, lastWakeEventId: null });
-    const keys = owedKey ? [ownerKeyOf(owedKey), ...(rest.nothingElse ? [owedKey] : [])] : [];
-    const wake = await queueOwnerTaskWake(seat, tasks, keys);
-    if (fresh.length) {
-      await recordRowWakes(fresh.map(keyOf), { lastWakeEventId: wake._id })
-        // Only this run's outcome goes uncounted, so the reminder can repeat it once.
-        .catch((error: Error) => console.warn('[owner-task] wake not linked to its tasks:', error.message));
-    }
-  } catch (error) {
-    if (!owedKey) throw error;
-    // Another send of the same wake got there first.
-    if (!isAlreadyTold(error)) {
-      console.warn(`[owner-task] wake for ${seat.agentName} not queued yet:`, (error as Error).message);
-      return { ...rest, failed: true };
-    }
+  const wake = tasks.length ? await queueOwnerTaskWake(seat, tasks) : null;
+  if (wake && fresh.length) {
+    await recordRowWakes(fresh.map(keyOf), { lastWakeEventId: wake._id })
+      // Only this run's outcome goes uncounted, so the reminder can repeat it once.
+      .catch((error: Error) => console.warn('[owner-task] wake not linked to its tasks:', error.message));
   }
-  return { ...rest, asked: true };
+  const carried = new Set(ready.map((row) => idOf(row._id)));
+  return { changed: Boolean(changed) && !own, unblocked: unblocked.filter((row) => !carried.has(idOf(row._id))) };
 }
 
 /**

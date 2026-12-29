@@ -1823,7 +1823,6 @@ export async function dispatchTool(
         const taskId = `N-${taskNum}-${ctx.agentName}-${Date.now().toString(36)}`;
         const { createTask, oweWake } = require('./taskWriteService');
         const { sendOwedWake } = require('./taskOwedWakes');
-        const { authorshipOnCreate } = require('./taskAuthorship');
         const seatUserId = (await resolveSeatUserId(ctx.podId, ctx.agentName, ctx.instanceId)) || null;
         // An assignee hears about it as it would from any other create on the board.
         const owed = oweWake('created', {
@@ -1841,10 +1840,7 @@ export async function dispatchTool(
           source: 'agent',
           // The creator stamp (TASK-669): the seat that wrote the row, as an API create would stamp it.
           createdByUserId: seatUserId,
-          authorship: authorshipOnCreate({ title }, seatUserId),
         }, owed);
-        // `select: false` covers reads, not the document a create returns.
-        created.authorship = undefined;
         emitTaskUpdated(ctx.podId, created, 'created');
         sendOwedWake(ctx.podId, created, owed);
         return {
@@ -2311,7 +2307,7 @@ const personAddressedThisTurn = async (trigger: NativeRunTrigger): Promise<boole
   if (!wasDirectlyAddressed(trigger)) return false;
   const payload = (trigger.payload || {}) as Record<string, unknown>;
   if (payload.triggerAuthor === 'kernel' || payload.assignedTaskWake === true
-    || payload.boardWake === true || payload.welcomeWake === true || payload.createdTaskOutcomes) return false;
+    || payload.boardWake === true || payload.welcomeWake === true) return false;
   if (!rowAsksThisAgent(payload)) return false;
   const comment = payload.thread as { postPodId?: unknown } | null | undefined;
   if (comment ? !comment.postPodId : !payload.messageId) return false;
