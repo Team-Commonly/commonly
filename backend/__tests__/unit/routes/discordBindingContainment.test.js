@@ -180,6 +180,16 @@ describe('Discord binding containment (TASK-123 a)', () => {
     axios.post.mockResolvedValue({ data: { id: 'wh-1', token: 'wh-token', name: 'Guild' } });
   });
 
+  it('mounts the read limiter before auth on the binding route', () => {
+    const route = discordRoutes.stack.find((layer) => layer.route
+      && layer.route.path === '/binding/:podId'
+      && layer.route.methods.get);
+    const handles = route.route.stack.map((layer) => layer.handle);
+
+    expect(handles[0]).toBe(integrationRateLimit.listIntegrationsRateLimit);
+    expect(handles[1]).toBe(authMiddleware);
+  });
+
   describe('GET /api/discord/channels/:guildId', () => {
     it('mounts the channel-list limiter before auth', () => {
       // The handler does two database reads before it can answer. Mounted
