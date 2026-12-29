@@ -651,7 +651,7 @@ router.post('/:podId', rateLimit({
       // a replay of that input must still find them, or the pair index admits a twin.
       // The exact raw title is tried first so a `Fix board` row cannot shadow it.
       const titleCandidates = [titleInput === undefined ? undefined : String(titleInput), title].filter((t, i, all) => t !== undefined && all.indexOf(t) === i);
-      let existing = null as { _id: unknown; taskId: string; title?: string; status?: string; assignee?: string; claimedAt?: Date | null; claimExpiresAt?: Date | null; notes?: string; settledByUserId?: string | null; updatedAt: Date; toObject: () => unknown } | null;
+      let existing = null as { _id: unknown; taskId: string; title?: string; status?: string; assignee?: string; claimedAt?: Date | null; claimExpiresAt?: Date | null; notes?: string; settledByUserId?: string | null; claimedBy?: string | null; updatedAt: Date; toObject: () => unknown } | null;
       for (const candidate of titleCandidates) {
         // eslint-disable-next-line no-await-in-loop
         existing = await Task.findOne({ podId: mongoose.Types.ObjectId.createFromHexString(podId || ''), sourceRef, title: candidate }) as typeof existing;
@@ -1060,9 +1060,11 @@ const settledBy = (id: string, claimKey = id): Record<string, unknown>[] => [
 ];
 
 // The user id behind a claim key. Older claims store the agent's name instead of
-// its id. A name that fits no agent in the pod, or more than one, is nobody.
+// its id. A name that fits no agent in the pod, or more than one, is nobody. So is
+// `default`, which any agent installed without an instance name has.
 const claimKeyUserId = async (podId: string, claimKey: string): Promise<string | null> => {
   if (/^[a-f\d]{24}$/i.test(claimKey)) return claimKey;
+  if (claimKey.toLowerCase() === 'default') return null;
   const pod = await Pod.findById(podId).select('members').lean() as { members?: unknown[] } | null;
   const named = await User.find({
     _id: { $in: pod?.members || [] },

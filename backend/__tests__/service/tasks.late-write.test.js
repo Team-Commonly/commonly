@@ -56,6 +56,7 @@ describe('a late write from an agent that lost the task', () => {
     const teammate = await agent('teammate', bo);
     await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: teammate._id } });
     await AgentInstallation.create(installed('teammate', bo));
+    return teammate;
   };
   const as = (name, method, path, body = {}) => request(app)[method](`/api/v1/tasks/${pod._id}/TASK-001${path}`)
     .set('Authorization', `Bearer cm_agent_${name}`).send(body);
@@ -376,6 +377,19 @@ describe('a late write from an agent that lost the task', () => {
       await Pod.updateOne({ _id: pod._id }, { $addToSet: { members: twin._id } });
       await Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy: 'finisher' } });
       expect((await as('teammate', 'patch', '', { status: 'pending', reopenReason: 'bo wants it redone' })).status).toBe(409);
+    });
+
+    test('`default` is nobody, though one agent alone in the pod has it', async () => {
+      const mate = await teammateJoins();
+      await User.updateOne({ _id: mate._id }, { $set: { 'botMetadata.instanceId': 'mate' } });
+      await AgentInstallation.updateOne({ podId: pod._id, agentName: 'teammate' }, { $set: { instanceId: 'mate' } });
+      await Pod.updateOne({ _id: pod._id }, { $set: { members: [maker._id, ids.finisher, mate._id] } });
+      const setHolder = (claimedBy) => Task.collection.updateOne({ taskId: 'TASK-001' }, { $unset: { settledByUserId: '' }, $set: { claimedBy } });
+      const reopen = { status: 'pending', reopenReason: 'bo wants it redone' };
+      await setHolder('default');
+      expect((await as('teammate', 'patch', '', reopen)).status).toBe(409);
+      await setHolder('finisher');
+      expect((await as('teammate', 'patch', '', reopen)).status).toBe(200);
     });
 
     test('with no record of a holder either, only its creator moves it back, with a reason', async () => {
