@@ -383,6 +383,32 @@ describe('when an admin is given an agent\'s key', () => {
     expect((await Pod.findById(home._id).lean()).members).toHaveLength(2);
   });
 
+  it('keeps the agent in the pod when another attach comes in while a refused one is undone', async () => {
+    const home = await pod([admin]);
+    const other = await person({ role: 'admin' });
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      await row(team, owner, { agentName: 'claude-code', instanceId: 'back' });
+      return realUpsert(...args);
+    });
+    const realUpdate = AgentInstallation.updateOne.bind(AgentInstallation);
+    let undone = 0;
+    jest.spyOn(AgentInstallation, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (update?.$set?.status !== 'uninstalled') return realUpdate(filter, update, ...rest);
+      return realUpdate(filter, update, ...rest).then(async (result) => {
+        undone += 1;
+        await AgentInstallation.collection.updateOne(
+          { podId: home._id }, { $set: { status: 'active', installedBy: other._id } },
+        );
+        return result;
+      });
+    });
+    expect((await attach(home, 'back')).body.code).toBe('mint_authority_lost');
+    expect(undone).toBe(1);
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('active');
+    expect((await Pod.findById(home._id).lean()).members).toHaveLength(2);
+  });
+
   it('logs a key for a Claude Code session that has an account and no rows left', async () => {
     await bot('claude-code', undefined, 'left');
     expect((await attach(await pod([admin]), 'left')).status).toBe(200);

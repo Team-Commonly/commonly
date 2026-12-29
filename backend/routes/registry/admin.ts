@@ -573,7 +573,8 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           },
           { $set: { status: 'uninstalled' } },
         );
-        if (joinedNow && undone.modifiedCount) await AgentIdentityService.removeAgentFromPod('claude-code', pod._id, instanceId);
+        // It puts the agent back when another attach came in since the write above.
+        if (joinedNow && undone.modifiedCount) await takeAgentOutOfPod('claude-code', instanceId, pod._id);
       }
       if ('error' in stillTheirs) throw stillTheirs.error;
       return res.status(409).json({
