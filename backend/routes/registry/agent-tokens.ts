@@ -8,6 +8,7 @@ import rateLimit from 'express-rate-limit';
 import { SharedRateLimitStore } from '../../middleware/sharedRateLimitStore';
 import { cloudflareIpRateLimitKeyGenerator } from '../../middleware/ipRateLimit';
 import { createHash } from 'crypto';
+import { logAdminTokenIssue } from '../../services/auditService';
 import { isPlatformAgent } from '../../services/agentNames';
 import { effectiveApiTokenScopes } from '../../services/apiTokenService';
 
@@ -77,8 +78,8 @@ const agentTokensRouter = express.Router();
  * or to issue or revoke the agent's user token. Either one acts as the agent in
  * every pod where that identity is installed, so these routes apply the same
  * sole-installer rule as the daemon routes. Admins are exempt, because
- * operators renew shared fleet seats, except in an agent-room or agent-admin
- * pod they are not a member of (adminMayActOnPod).
+ * operators renew shared fleet seats, except in a personal pod they are not a
+ * member of (adminMayActOnPod).
  */
 const credentialRefusal = async (
   pod: unknown, userId: unknown, agentName: string, instanceId: string,
@@ -87,6 +88,19 @@ const credentialRefusal = async (
   const check = await ownsRuntimeIdentity(userId, String(agentName).toLowerCase(), instanceId);
   if (check.owned) return null;
   return ownershipRefusal(check.failure, runtimeCredentialRefusal, agentName, userId);
+};
+
+/**
+ * A key an admin makes for an agent they don't own is logged, since it works in
+ * every pod the agent is in. Asked before the key is made, while the record
+ * still says whose the agent was; the caller logs once there is a key.
+ */
+const issuesAsAdminOnly = async (
+  pod: unknown, userId: unknown, agentName: string, instanceId: string,
+): Promise<boolean> => {
+  if (!(await adminMayActOnPod(pod, userId))) return false;
+  return ownsRuntimeIdentity(userId, agentName, instanceId)
+    .then((check: { owned?: boolean }) => check?.owned !== true, () => true);
 };
 
 /** Whose name an older key is recorded under: the installer, or for the platform's own agent the admin who asked. */
@@ -224,6 +238,8 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
 
     const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
     if (refusal) return res.status(403).json(refusal);
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
     let agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
@@ -264,6 +280,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       installation,
       { ownerUserId: userId, stillAuthorized },
     );
+    if (adminOnly && issued?.token) await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     if (force && !issued?.token) {
       return res.status(409).json({ code: 'rotation_superseded', error: ROTATION_SUPERSEDED_MESSAGE });
     }
@@ -547,6 +564,8 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     // digest, so it is never returned.
     const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
     if (refusal) return res.status(403).json(refusal);
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
 
     const issued = await issueUserTokenForInstallation({
       agentName: name,
@@ -558,6 +577,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
       issuedBy: userId,
     });
+    if (adminOnly && issued?.token) await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     return res.json({
       ...issued,
       scopeMode: tokenScopeMode(issued.scopes),

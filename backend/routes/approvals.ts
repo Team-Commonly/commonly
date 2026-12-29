@@ -66,7 +66,7 @@ router.get('/pending', approvalResolveLimit, auth, async (req: AuthedReq & { que
     const DMService = require('../services/dmService');
     const pod = await Pod.findById(podId);
     if (!pod) return res.status(404).json({ error: 'Pod not found' });
-    const canView = await DMService.canViewPod(callerUserId, pod);
+    const canView = await DMService.canViewPod(callerUserId, pod, { opening: true });
     if (!canView) return res.status(403).json({ error: 'Access denied' });
 
     // eslint-disable-next-line @typescript-eslint/no-require-imports

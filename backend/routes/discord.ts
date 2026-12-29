@@ -25,6 +25,9 @@ const { runDiscordCommandForIntegrations, combinedReplyIsPublic } = require('../
 import { listIntegrationsRateLimit, writeIntegrationsRateLimit } from '../middleware/integrationRateLimit';
 import { platformIpRateLimit } from '../middleware/platformRateLimit';
 import { invalidDiscordIdError, isDiscordSnowflake, isSupplied } from '../utils/discordBinding';
+import { logAdminPodAccess } from '../services/auditService';
+import { isPersonalPodType } from '../services/podTypePolicyService';
+import { projectIntegrationForViewer } from '../models/integrationPublicConfig';
 import { assertCanBindSurface, SurfaceBindRefusedError } from '../services/chatRelay/bindSurface';
 import {
   discordApplicationCommands, handleDiscordRelayCommand, interactionActorId, isDiscordRelayCommand,
@@ -86,11 +89,22 @@ const discordRedirectUri = (): string => (
   `${String(process.env.BACKEND_URL || 'http://localhost:5000').replace(/\/+$/, '')}/api/discord/callback`
 );
 
+type PodRow = { _id?: unknown; type?: string; publicRead?: boolean; members?: unknown[]; createdBy?: { toString: () => string } };
+
+// The admin role opens a pod that isn't personal, and is logged on a private
+// one the admin isn't in (docs/architecture/pod-read-access.md).
+async function adminOpensPod(pod: PodRow, userId: string): Promise<boolean> {
+  if ((pod.members || []).some((member) => String(member) === userId)) return true;
+  if (isPersonalPodType(pod.type)) return false;
+  await logAdminPodAccess(userId, pod);
+  return true;
+}
+
 async function canManagePod(podId: string, userId: string): Promise<boolean> {
-  const [user, pod] = await Promise.all([User.findById(userId), Pod.findById(podId)]) as [{ role?: string } | null, { createdBy?: { toString: () => string } } | null];
+  const [user, pod] = await Promise.all([User.findById(userId), Pod.findById(podId)]) as [{ role?: string } | null, PodRow | null];
   if (!user || !pod) return false;
-  if ((user as { role?: string }).role === 'admin') return true;
-  return pod.createdBy?.toString() === userId;
+  if (pod.createdBy?.toString() === userId) return true;
+  return user.role === 'admin' && adminOpensPod(pod, userId);
 }
 
 // Log a failed call to Discord as its message and response status, never the
@@ -108,6 +122,14 @@ async function canManageIntegration(integration: { createdBy?: { toString: () =>
   if (integration.createdBy?.toString() === userId) return true;
   const pod = await Pod.findById(integration.podId) as { createdBy?: { toString: () => string } } | null;
   return pod?.createdBy?.toString() === userId;
+}
+
+// Anything but removing it: the same people, less an admin on a personal pod.
+async function canUseIntegration(integration: { createdBy?: { toString: () => string }; podId?: unknown }, userId: string): Promise<boolean> {
+  if (!await canManageIntegration(integration, userId)) return false;
+  if (integration.createdBy?.toString() === userId) return true;
+  const pod = await Pod.findById(integration.podId) as PodRow | null;
+  return !pod || pod.createdBy?.toString() === userId || adminOpensPod(pod, userId);
 }
 
 async function handleInstallationEvent(interaction: { id?: string; guild_id?: string; user?: { id?: string } }): Promise<{ success: boolean; message?: string; error?: string }> {
@@ -299,7 +321,7 @@ router.get('/install-link/:podId', listIntegrationsRateLimit, auth, async (req: 
   }
 });
 
-router.get('/binding/:podId', auth, async (req: AuthReq, res: Res) => {
+router.get('/binding/:podId', listIntegrationsRateLimit, auth, async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
     const canManage = await canManagePod(podId || '', req.user?.id || '');
@@ -307,7 +329,11 @@ router.get('/binding/:podId', auth, async (req: AuthReq, res: Res) => {
     const integration = await Integration.findOne({ podId, type: 'discord', isActive: true });
     if (!integration) return res.status(404).json({ error: 'No Discord integration found for this pod' });
     const discordIntegration = await DiscordIntegration.findOne({ integrationId: integration._id });
-    res.json({ integration, discordIntegration });
+    const viewer = await User.findById(req.user?.id) as { role?: string } | null;
+    res.json({
+      integration: projectIntegrationForViewer(integration, { requesterId: req.user?.id, isAdmin: viewer?.role === 'admin' }),
+      discordIntegration,
+    });
   } catch (error) {
     console.error('Error getting Discord binding:', error); // safe-log: no outbound call
     res.status(500).json({ error: 'Failed to get Discord binding' });
@@ -340,7 +366,7 @@ router.post('/register-commands/:integrationId', auth, async (req: AuthReq, res:
     const integration = await Integration.findById(integrationId) as { type?: string; config?: { serverId?: string }; createdBy?: { toString: () => string }; podId?: unknown } | null;
     if (!integration) return res.status(404).json({ error: 'Integration not found' });
     if (integration.type !== 'discord') return res.status(400).json({ error: 'Integration is not a Discord integration' });
-    const canManage = await canManageIntegration(integration, req.user?.id || '');
+    const canManage = await canUseIntegration(integration, req.user?.id || '');
     if (!canManage) return res.status(403).json({ error: 'Access denied' });
     const guildId = integration.config?.serverId;
     if (!guildId) return res.status(400).json({ error: 'Server ID not found in integration config' });

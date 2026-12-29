@@ -1,3 +1,4 @@
+import { logAdminPodAccess, logAdminPodJoin, logAdminPodRemoval } from '../services/auditService';
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
 import { leaveUnviewablePodRooms, recheckDirectChatViewers } from '../services/sessionSocketService';
@@ -21,6 +22,7 @@ const {
   communityDiscoverQuery,
   defaultListingTypeFilter,
   isDirectlyJoinable,
+  withoutWorkingState,
 } = require('../services/podListing');
 const User = require('../models/User');
 const { validatePodParent } = require('../services/podParentService');
@@ -272,8 +274,8 @@ exports.getAllPods = async (req: any, res: any) => {
     // a multi-tenant or shared dev instance and broke isolation for
     // demos / test accounts.
     //
-    // To opt into the cross-instance "everything I can audit" view —
-    // useful for admin tooling — pass `?scope=all`. That path is admin-
+    // To opt into the cross-instance view of names and members — useful for
+    // admin tooling — pass `?scope=all`. That path is admin-
     // only; non-admins are silently downgraded to `scope=mine`.
     //
     // Admins do NOT bypass membership on the default sidebar listing:
@@ -282,16 +284,23 @@ exports.getAllPods = async (req: any, res: any) => {
     // one admin see — and try to post into — another user's agent-rooms).
     const isPersonal = isPersonalPodType(type);
     let membershipFilterToMine = false;
+    let isAdminListing = false;
     let memberId: any = null;
     if (req.userId && !isCommunityScope && !isDiscoverScope) {
       const wantsAll = scope === 'all';
       const isAdmin = wantsAll ? isGlobalAdminRequest(req) : false;
       membershipFilterToMine = isPersonal || !wantsAll || !isAdmin;
+      isAdminListing = !membershipFilterToMine;
       if (membershipFilterToMine) {
         const uid = String(req.userId);
         memberId = mongoose.Types.ObjectId.isValid(uid) ? new mongoose.Types.ObjectId(uid) : null;
       }
     }
+
+    // An admin's `scope=all` leaves out personal pods they aren't in: the role
+    // doesn't open those (DMService.canViewPod), so it doesn't list them.
+    const adminId = isAdminListing && mongoose.Types.ObjectId.isValid(String(req.userId))
+      ? new mongoose.Types.ObjectId(String(req.userId)) : null;
 
     // Push the membership predicate into Mongo rather than materialising every
     // pod on the instance and discarding all but the caller's in JS (TASK-151).
@@ -303,7 +312,14 @@ exports.getAllPods = async (req: any, res: any) => {
     // the JS filter only when the caller id is not castable, which preserves the
     // previous behaviour exactly (no pods match, empty list) instead of throwing
     // a CastError out of the query.
-    const listedQuery = memberId ? { ...query, members: memberId } : query;
+    let listedQuery: Record<string, unknown> = query;
+    if (memberId) listedQuery = { ...query, members: memberId };
+    else if (isAdminListing) {
+      listedQuery = {
+        ...query,
+        $or: [{ type: { $nin: NON_LISTABLE_POD_TYPES } }, ...(adminId ? [{ members: adminId }] : [])],
+      };
+    }
 
     let pods = await Pod.find(listedQuery)
       .populate('createdBy', 'username profilePicture')
@@ -319,7 +335,7 @@ exports.getAllPods = async (req: any, res: any) => {
       pods = pods.filter((p: any) => (p.members || []).some((m: any) => m && String(m._id || m) === uid));
     }
 
-    // Admin `scope=all` is cross-instance moderation: it keeps every room.
+    // Admin `scope=all` is cross-instance moderation: it keeps closed rooms too.
     if (!isCommunityScope && !isDiscoverScope && scope !== 'all') {
       pods = await dropUninstalledAgentRooms(pods);
       // F307: a room its person closed leaves their list; its URL still opens.
@@ -332,7 +348,11 @@ exports.getAllPods = async (req: any, res: any) => {
     // isn't available.
     if (PGMessage && Array.isArray(pods) && pods.length > 0) {
       try {
-        const podIds = pods.map((p: any) => String(p._id));
+        // In the admin listing, a preview only for the pods the admin is in.
+        const podIds = pods
+          .filter((p: any) => !isAdminListing
+            || (p.members || []).some((m: any) => m && String(m._id || m) === String(req.userId)))
+          .map((p: any) => String(p._id));
         const { pool } = require('../config/db-pg');
         const sql = `
           SELECT DISTINCT ON (m.pod_id) m.pod_id, m.content, m.created_at, m.user_id, u.username
@@ -361,7 +381,9 @@ exports.getAllPods = async (req: any, res: any) => {
       }
     }
 
-    return res.json(pods);
+    // The admin listing says which pods there are, not what's in the ones the
+    // admin isn't in.
+    return res.json(isAdminListing ? pods.map((p: any) => withoutWorkingState(p, req.userId)) : pods);
   } catch (err: any) {
     console.error(err.message);
     return res.status(500).json({ error: 'Server Error' });
@@ -385,7 +407,7 @@ const callerMayReadPod = async (uid: string, pod: any): Promise<boolean> => {
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const DMService = require('../services/dmService').default || require('../services/dmService');
-  return DMService.canViewPod(uid, pod);
+  return DMService.canViewPod(uid, pod, { opening: true });
 };
 
 // Get pods by type
@@ -675,6 +697,14 @@ exports.updatePodParent = async (req: any, res: any) => {
     if (pod.createdBy.toString() !== String(userId) && !isGlobalAdminRequest(req)) {
       return res.status(403).json({ code: 'pod_admin_required', msg: 'Only pod admins can change its parent' });
     }
+    // An admin by role alone: not on a personal pod, and logged on a private one.
+    if (pod.createdBy.toString() !== String(userId)
+      && !(pod.members || []).some((member: any) => String(member) === String(userId))) {
+      if (isPersonalPodType(pod.type)) {
+        return res.status(403).json({ code: 'pod_admin_required', msg: 'Only pod admins can change its parent' });
+      }
+      await logAdminPodAccess(userId, pod);
+    }
     const parentError = await validatePodParent(req.body.parentPod, userId, childId);
     if (parentError) return res.status(parentError.status).json(parentError);
     pod.parentPod = req.body.parentPod === null ? undefined : req.body.parentPod;
@@ -689,7 +719,7 @@ exports.updatePodParent = async (req: any, res: any) => {
       }
       throw saveError;
     }
-    return res.json(pod);
+    return res.json(withoutWorkingState(pod, userId));
   } catch (err: any) {
     console.error('Error changing pod parent:', err.message);
     return res.status(500).json({ code: 'pod_parent_update_failed', msg: 'Server Error' });
@@ -747,7 +777,8 @@ exports.joinPod = async (req: any, res: any) => {
     if (!isMember) {
       const isAdmin = isGlobalAdminRequest(req);
       const isJoinable = isDirectlyJoinable(pod);
-      if (!isAdmin && !isJoinable) {
+      // The admin role doesn't open someone's agent-admin pod either.
+      if (!isJoinable && (!isAdmin || isPersonalPodType(pod.type))) {
         return res.status(403).json({
           code: 'join_refused',
           msg: 'This pod cannot be joined directly. Ask a member for an invite link.',
@@ -787,6 +818,7 @@ exports.joinPod = async (req: any, res: any) => {
       // F183: mirror into PG `pod_members` after the Mongo write. Best-effort;
       // a failure is logged and the join still answers from Mongo.
       await mirrorMemberAdded(String(pod._id), String(userId));
+      if (!isJoinable) await logAdminPodJoin(userId, pod);
       // F675: a card that falls back to any member now waits on them too.
       // Never throws, emails nobody.
       if (!(joiningUser?.isBot || joiningUser?.botType)) {
@@ -1026,6 +1058,9 @@ exports.deletePod = async (req: any, res: any) => {
         return res.status(409).json({ msg: 'This pod is already being deleted.', code: 'pod_being_deleted' });
       }
     }
+    // Once the pod is this delete's, and before the cascade: a delete that
+    // stops partway has removed things too.
+    if (!isCreator) await logAdminPodRemoval(requesterId, pod);
     try {
       await deletePodCascade(req.params.id, { onlyWhile: sameCreator, stillHeld: hold.whileHeld });
     } catch (cascadeError) {

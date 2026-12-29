@@ -687,10 +687,9 @@ describe('podController', () => {
     expect(res.json).toHaveBeenCalledWith([mine]);
   });
 
-  it('getAllPods keeps scope=all for admins unfiltered — no membership push-down', async () => {
-    // The moderation view is "everything I can audit", so there is no
-    // membership predicate to push; adding one would silently shrink the
-    // admin's list to their own pods.
+  it('getAllPods scope=all for admins filters personal pods to their own, and nothing else', async () => {
+    // The moderation view is every pod the admin role opens. A membership
+    // predicate on the whole query would shrink it to the admin's own pods.
     const otherPod = { _id: 'p1', type: 'chat', members: [{ _id: 'someone-else' }] };
     const sort = jest.fn().mockResolvedValue([otherPod]);
     const populateThird = jest.fn(() => ({ sort }));
@@ -702,7 +701,10 @@ describe('podController', () => {
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     await podController.getAllPods(req, res);
 
-    expect(Pod.find).toHaveBeenCalledWith({ type: { $nin: [...DEFAULT_LISTING_HIDDEN_POD_TYPES] } });
+    expect(Pod.find).toHaveBeenCalledWith({
+      type: { $nin: [...DEFAULT_LISTING_HIDDEN_POD_TYPES] },
+      $or: [{ type: { $nin: ['agent-room', 'agent-dm', 'agent-admin'] } }, { members: me }],
+    });
     expect(res.json).toHaveBeenCalledWith([otherPod]);
     expect(User.findById).not.toHaveBeenCalled();
   });

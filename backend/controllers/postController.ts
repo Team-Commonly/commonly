@@ -129,7 +129,7 @@ exports.searchPosts = async (req: any, res: any) => {
       // Searching one pod takes the same gate as listing it (`getPosts`).
       const pod = await Pod.findById(safePodId).select('_id members type').lean();
       if (!pod) return res.status(404).json({ error: 'Pod not found' });
-      const canView = await DMService.canViewPod(userId, pod);
+      const canView = await DMService.canViewPod(userId, pod, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view posts in this pod' });
       }
@@ -183,7 +183,7 @@ exports.getPosts = async (req: any, res: any) => {
       const safePodId = new mongoose.Types.ObjectId(String(podId));
       const pod = await Pod.findById(safePodId).select('_id members type').lean();
       if (!pod) return res.status(404).json({ error: 'Pod not found' });
-      const canView = await DMService.canViewPod(userId, pod);
+      const canView = await DMService.canViewPod(userId, pod, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view posts in this pod' });
       }
@@ -266,7 +266,7 @@ exports.getPostById = async (req: any, res: any) => {
       if (!userId) {
         return res.status(401).json({ error: 'Authentication required to view this post' });
       }
-      const canView = await DMService.canViewPod(userId, post.podId);
+      const canView = await DMService.canViewPod(userId, post.podId, { opening: true });
       if (!canView) {
         return res.status(403).json({ error: 'Not authorized to view this post' });
       }
@@ -525,7 +525,7 @@ exports.followThread = async (req: any, res: any) => {
     // to a pod that no longer exists. Global posts stay open.
     if (post.podId) {
       const pod = await Pod.findById(post.podId).select('_id members type').lean();
-      if (!(await DMService.canViewPod(req.userId, pod))) {
+      if (!(await DMService.canViewPod(req.userId, pod, { opening: true }))) {
         return res.status(403).json({ error: 'Not authorized to view this post' });
       }
     }

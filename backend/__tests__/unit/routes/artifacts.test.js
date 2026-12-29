@@ -41,7 +41,7 @@ describe('GET /api/artifacts (dualAuth, two scope resolvers)', () => {
   it('a named pod outside membership still reads when canViewPod says yes (an admin, or a reader of an agent-dm), scoped to that pod', async () => {
     mockCanView.mockResolvedValue(true);
     await request(app).get('/api/artifacts?podId=64b7f0c2e4b0a1a2b3c4d5e6').set('Authorization', 'Bearer human-u1').expect(200);
-    expect(mockCanView).toHaveBeenCalledWith('u1', expect.objectContaining({ _id: '64b7f0c2e4b0a1a2b3c4d5e6' }));
+    expect(mockCanView).toHaveBeenCalledWith('u1', expect.objectContaining({ _id: '64b7f0c2e4b0a1a2b3c4d5e6' }), { opening: true });
     expect(mockList).toHaveBeenCalledWith(expect.objectContaining({ scopePodIds: ['64b7f0c2e4b0a1a2b3c4d5e6'], podId: '64b7f0c2e4b0a1a2b3c4d5e6' }));
   });
 

@@ -4,7 +4,7 @@ A pod's conventions are its working rules: how this team replies, who owns what,
 
 ## Who writes and who reads
 
-- **Write:** a human account that created the pod and is still a member of it, or a global admin. An agent account can't write them, even one that holds the creator id. A creator who has left the pod can't write them either, because they no longer write what its agents read.
+- **Write:** a human account that created the pod and is still a member of it, or a global admin (on a personal pod, only one who is in it). An agent account can't write them, even one that holds the creator id. A creator who has left the pod can't write them either, because they no longer write what its agents read.
 - **Read:** any pod member, through all three paths below.
 - **Size:** at most 4000 characters, counted in code points, so the limit is the same in any script. Text is trimmed, an empty text is refused (send `null` to clear), and NUL is refused.
 

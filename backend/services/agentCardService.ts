@@ -300,6 +300,9 @@ const approvalsFor = async (ctx: Context) => {
       deciderId: idOf(row.ruling?.byUserId),
     })),
   ].sort((a, b) => String(b.decidedAt || '').localeCompare(String(a.decidedAt || ''))).slice(0, APPROVALS_SHOWN);
+  // An admin shown a private pod's approvals by the role alone has opened it.
+  await Promise.all([...new Set(lines.map((line) => line.podId))]
+    .map((podId) => DMService.canViewPod(ctx.viewer.id, listedById.get(podId)!, { opening: true })));
   const shown = lines.map((line) => personFor(listedById.get(line.podId)!, ctx.viewer.id, line.deciderId));
   const people = await peopleById(shown.filter(Boolean) as Id[]);
   return lines.map((line, index) => {

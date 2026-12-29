@@ -23,6 +23,60 @@ every pod-scoped read calls it before it returns content.
 - **A public pod** (`publicRead`) is served without signing in by its own routes.
 - **Load `type`.** For a pod passed without one, only members are let in.
 
+## What the admin role opens
+
+An instance admin can open a private pod they aren't in, and each time is
+written down. The role doesn't open anyone's `agent-room`, `agent-dm` or
+`agent-admin`, by any route:
+
+- **Focus, conventions, contacts, an agent's settings and keys** follow the
+  same line (`adminRoleReachesPod` in `routes/registry/helpers.ts` for the
+  registry). An admin can't join someone's `agent-admin` pod uninvited.
+- **`GET /api/pods?scope=all`** leaves out other people's personal pods. A last
+  message, focus, conventions and contacts are there only for pods the admin is
+  in. A pod's list of child pods follows the same line.
+- **Removing** is open everywhere: an admin can delete a pod, take an agent out
+  or end its key. It's logged.
+- **Session tokens** (`POST /api/registry/admin/agents/claude-code/session-token`)
+  aren't given for a personal pod the admin isn't in. The admin list of
+  installations shows those rows without the pod's name or the settings.
+- **`/api/analytics`** covers public pods, the admin's own and the feed. A
+  private pod is read one at a time with `?podId=`, which is logged.
+- **Connectors.** An admin can remove one anywhere. On a personal pod they
+  can't change it or point it at an outside chat, and the lines a connector
+  stored are shown only to whoever made it. A Discord channel's stored messages
+  are in no response.
+- **The agent events page** shows the queue's state, never a payload. An error
+  or a reason is shown only as one of the codes named in
+  `routes/admin/agentEvents.ts`.
+- **An agent's memory** stays open to admins, and is logged.
+
+**The log.** `services/auditService.ts` writes one row per admin, action,
+target and hour. The row's id is made from those four, so a second process
+writing the same hour is a duplicate key and not a second row.
+
+| Action | Target | When |
+|---|---|---|
+| `pod.admin_access` | the pod | the role alone let them into a private pod, to read it or act in it |
+| `pod.admin_join` | the pod | joined a pod that isn't open to join |
+| `pod.admin_removal` | the pod | started deleting it, or took an agent or its key out from the admin list |
+| `agent_token.admin_issue` | `name:instance` | made a key for an agent they don't own, which works in every pod the agent is in |
+| `agent_memory.admin_access` | `name:instance` | opened or edited the memory of an agent they don't own |
+
+An access row is written when the role lets the admin through, so there is one
+even if the request is then refused for another reason, or finds nothing. A key
+has a row only once it's made, and a pod's deletion only once it has begun.
+
+A public pod isn't logged. A row that can't be written is an error in the
+server log; a slow store holds a read up by a second at most. A live view is
+logged when it opens, not each hour it stays open. Listing an agent's settings
+across its pods isn't logged; changing them is.
+
+**A new read** passes `{ opening: true }` to `canViewPod` when a yes shows the
+caller what's in the pod. Leave it out where the answer only filters a list, or
+is about someone other than the caller. A route with its own admin clause calls
+`logAdminPodAccess` itself.
+
 Reading isn't writing: posting needs membership
 (`services/podWriteAccessService.ts`).
 

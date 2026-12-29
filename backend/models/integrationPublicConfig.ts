@@ -128,10 +128,23 @@ const withLinkedFlag = <T extends Record<string, unknown> | null | undefined>(in
   return integration;
 };
 
-/** The connector's creator, or an instance administrator: the row whole. */
+/** The connector's creator, or an administrator (who gets it without the stored lines). */
 const withRoutingState = <T extends Record<string, unknown> | null | undefined>(
   integration: T,
 ): T => withLinkedFlag(integration);
+
+/**
+ * An administrator who didn't create the connector sees how it is wired, not
+ * the chat it carried: the recent lines and the reply table stay the creator's.
+ */
+export const withoutStoredLines = <T extends Record<string, unknown> | null | undefined>(integration: T): T => {
+  const config = integration?.config as Record<string, unknown> | undefined;
+  if (config && typeof config === 'object') {
+    delete config.messageBuffer;
+    delete config.relayMap;
+  }
+  return integration;
+};
 
 /**
  * A pod member who did not create this connector: `linked` and `chatTitle`
@@ -172,9 +185,8 @@ export const projectIntegrationForViewer = (
   const plain = (typed && typeof typed.toJSON === 'function') ? typed.toJSON() : ((row || {}) as Record<string, unknown>);
   const creator = plain.createdBy as { _id?: unknown } | string | undefined;
   const creatorId = String((creator as { _id?: unknown })?._id ?? creator ?? '');
-  return (viewer?.isAdmin || creatorId === String(viewer?.requesterId || ''))
-    ? withRoutingState(plain)
-    : withoutRoutingState(plain);
+  if (creatorId === String(viewer?.requesterId || '')) return withRoutingState(plain);
+  return viewer?.isAdmin ? withRoutingState(withoutStoredLines(plain)) : withoutRoutingState(plain);
 };
 
 // For an already-public Integration on a surface that has no reader for the

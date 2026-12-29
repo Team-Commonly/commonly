@@ -46,7 +46,7 @@ test('GET runs the shared visibility check first, and a refusal returns no conve
   const res = await request(app).get(`/api/pods/${POD}/conventions`);
   expect(res.status).toBe(403);
   expect(res.body.conventions).toBeUndefined();
-  expect(DMService.canViewPod).toHaveBeenCalledWith(USER, mockPodRow.value);
+  expect(DMService.canViewPod).toHaveBeenCalledWith(USER, mockPodRow.value, { opening: true });
   expect(PodConventionsService.read).not.toHaveBeenCalled();
 });
 

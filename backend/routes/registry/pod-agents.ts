@@ -241,7 +241,7 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
     // Whoever canViewPod admits, and the pod's creator.
     // eslint-disable-next-line global-require
     const DMService = require('../../services/dmService');
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
 
     if (!canView && !isCreator) {
       return res.status(403).json({ error: 'Access denied' });
@@ -631,7 +631,7 @@ podAgentsRouter.get('/pods/:podId/agents/:name', auth, async (req: any, res: any
     // The same rule as the list above.
     // eslint-disable-next-line global-require
     const DMService = require('../../services/dmService');
-    if (!isCreator && !(await DMService.canViewPod(userId, pod))) {
+    if (!isCreator && !(await DMService.canViewPod(userId, pod, { opening: true }))) {
       return res.status(403).json({ error: 'Access denied' });
     }
     if (!installation || installation.status === 'uninstalled') {

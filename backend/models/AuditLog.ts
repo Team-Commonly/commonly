@@ -7,8 +7,8 @@
  * events can use the same collection without a model change, and the rest of
  * the fields cover the common "actor, target, when, where" shape.
  *
- * Retention and query patterns are deferred until a second use case exists.
- * TTL can be added later via a `createdAt` TTL index when needed.
+ * One row per admin, pod and hour comes from auditService (`pod.admin_access`,
+ * docs/architecture/pod-read-access.md); its `_id` is made from those three.
  */
 
 import mongoose, { Document, Schema, Types } from 'mongoose';

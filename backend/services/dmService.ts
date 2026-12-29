@@ -732,10 +732,15 @@ class DMService {
    *
    * When any of this changes for someone who is watching live, tell
    * `sessionSocketService` (docs/architecture/pod-read-access.md).
+   *
+   * Pass `opening: true` where a yes shows the caller what's in the pod: an
+   * admin let in by the role alone is then logged. Leave it out where the
+   * answer only filters a list or checks someone other than the caller.
    */
   static async canViewPod(
     userId: unknown,
-    pod: { type?: string; members?: unknown[] } | null | undefined,
+    pod: { _id?: unknown; type?: string; members?: unknown[]; publicRead?: boolean } | null | undefined,
+    { opening = false }: { opening?: boolean } = {},
   ): Promise<boolean> {
     if (!userId || !pod) return false;
     const uid = String(userId);
@@ -752,7 +757,14 @@ class DMService {
     } catch { /* an unreadable viewer is nobody */ }
     if (!viewer) return false;
     // Admins read, they don't join: write paths check membership themselves.
-    if (!personal) return viewer.role === 'admin';
+    if (!personal) {
+      if (viewer.role !== 'admin') return false;
+      if (opening) {
+        // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
+        await require('./auditService').logAdminPodAccess(uid, pod);
+      }
+      return true;
+    }
     if (viewer.isBot) return false;
 
     const pair = await agentPairOf(memberIds);

@@ -135,7 +135,7 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
     // canViewPod decides. For an agent-dm that includes people who own one of
     // the two agents or are in a pod with both, so a team can read what its
     // agents say to each other without being added to the chat.
-    const canView = await DMService.canViewPod(userId, pod);
+    const canView = await DMService.canViewPod(userId, pod, { opening: true });
     if (!canView) {
       res.status(401).json({ msg: 'Not authorized to view messages in this pod' });
       return;
