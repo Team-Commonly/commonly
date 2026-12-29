@@ -275,8 +275,9 @@ const buildStamps = async (
     const nonOwner = podFacts && DM_TYPES.has(String(podFacts.type))
       ? senders.filter((sender) => !ownerUserId || sender?.id !== ownerUserId)
       : noSenders;
-    // Nobody is named as asking for this wake: it answers the agent's own request.
-    const own = ownOutcomes.has(event) ? { ownTaskOutcomes: true as const } : {};
+    // It answers the agent's own request, so one that names anybody else as its
+    // sender, a person or an agent that asked, isn't it.
+    const own = !senders.length && ownOutcomes.has(event) ? { ownTaskOutcomes: true as const } : {};
     return { stamp: { ...base, requesterUserIds, requesterKind, ...own }, nonOwner };
   });
 
