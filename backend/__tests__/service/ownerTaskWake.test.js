@@ -121,6 +121,13 @@ const poll = async (token = novaToken) => {
   const verdicts = events.length ? judge(events) : [];
   return events.map((event, i) => ({ ...event, verdict: verdicts[i], text: event.payload.content }));
 };
+// The sweep warns a holder that is listening, and takes the task back from one
+// that isn't. A poll is what says Nova listens, and the route doesn't wait for it.
+const listen = async () => {
+  await poll();
+  const heard = { _id: nova._id, 'agentRuntimeTokens.lastListenedAt': { $type: 'date' } };
+  while (!await User.exists(heard)) await new Promise((resolve) => { setTimeout(resolve, 20); });
+};
 const started = (events) => events.filter((event) => event.verdict === 'run');
 const refuse = (event, reason = 'account-not-owner') => request(app)
   .post(`/api/agents/runtime/events/${event._id}/ack`).set(asSeat(novaToken))
@@ -245,13 +252,14 @@ describe('a task the owner wrote for their agent', () => {
   it('starts it when a claim it took back with a note runs out', async () => {
     const task = await create(as(ana));
     await claim(task);
+    await listen();
     const lapse = async (deferrals) => {
       await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000), rescueDeferrals: deferrals } });
       await KernelWorkSweepService.rescueLapsed(new Date());
     };
     await lapse(99);
     expect((await stored(task)).status).toBe('pending');
-    const note = () => request(app).post(`${board()}/${task.taskId}/updates`).set(asSeat(novaToken)).send({ text: 'Still on it.' }).expect(200);
+    const note = () => request(app).post(`${board()}/${task.taskId}/updates`).set(asSeat(novaToken)).send({ text: 'Still on it.', continueAnyway: true }).expect(200);
     expect((await note()).body.leaseRenewed).toBe(true);
     await clear();
     await lapse(0);
@@ -313,6 +321,7 @@ describe("someone else's words", () => {
   it('starts nothing when a teammate presses Start and an earlier claim runs out', async () => {
     const task = await create(as(ana));
     await claim(task);
+    await listen();
     await edit(asSeat(novaToken), task, { status: 'blocked' });
     await clear();
     await edit(as(ben), task, { status: 'claimed' });
