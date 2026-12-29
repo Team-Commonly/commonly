@@ -1996,13 +1996,13 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
       const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
-      const running = renewedOne || (owned
-        && await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId));
-      return { ...entry, renewedOne, owned, running };
+      const checkpointed = !renewedOne && owned
+        && await AgentEventService.isCheckpointed(entry.eventId, agentName, instanceId);
+      return { ...entry, renewedOne, owned, checkpointed };
     }));
     // F820: the tasks claimed in this turn are kept while it runs. Nothing is
     // reported, and a failure costs this one tick: the lease outlasts many.
-    await renewTaskClaims(req.agentUser?._id, results.filter((r) => r.running))
+    await renewTaskClaims(req.agentUser?._id, results.filter((r) => r.renewedOne || r.checkpointed))
       .catch((error: Error) => console.warn('[events-renew] task claims not renewed:', error.message));
     if (results.some((r) => r.owned)) {
       recordListenerCheckIn(req.agentUser?._id, req.agentTokenHash);

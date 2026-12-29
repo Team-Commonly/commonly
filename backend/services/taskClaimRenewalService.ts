@@ -9,10 +9,12 @@
  * those deliveries (POST /api/agents/runtime/events/renew, sent by every
  * wrapper once a minute while its turn runs) renews the row too. No client
  * changes, and a turn that ends, dies or is replaced stops renewing by itself.
+ * A runner that never sends that request keeps the plain 30 minutes.
  */
 import { requirePodMember } from './podMembershipService';
 import AgentEvent from '../models/AgentEvent';
 import Task from '../models/Task';
+import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 
 export const TASK_CLAIM_LEASE_MS = 30 * 60 * 1000;
 
@@ -31,8 +33,14 @@ export const TASK_CLAIM_RENEWAL_CAP_MS = 4 * TASK_CLAIM_LEASE_MS;
 /** The most deliveries one claim is bound to; a runner's inbox page is 10. */
 const MAX_BOUND_DELIVERIES = 50;
 
-export interface DeliveryRef { eventId: string; deliveryId: string }
+/** How far back a claim looks for an event its turn has already checkpointed. */
+const CHECKPOINT_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+export interface DeliveryRef { eventId: string; deliveryId: string; checkpointed?: boolean }
 const deliveryKey = ({ eventId, deliveryId }: DeliveryRef): string => `${eventId}:${deliveryId}`;
+// A checkpoint clears the event's nonce, so a claim made after it can't name
+// the delivery. It names the checkpointed event instead.
+const checkpointKey = (eventId: string): string => `${eventId}:checkpointed`;
 
 /**
  * The deliveries a claim made now is made under. The agent does not say which
@@ -40,6 +48,12 @@ const deliveryKey = ({ eventId, deliveryId }: DeliveryRef): string => `${eventId
  * own pod, or, when it has none there, all of them (a turn in one pod may claim
  * a row in another). Preferring the task's pod keeps a delivery that is only
  * waiting its turn behind this one from holding the row after this turn ends.
+ *
+ * An event the turn has already checkpointed counts too, or a claim made after
+ * the checkpoint (a new one, or claiming again to restart the clock) would not
+ * renew. Its checkpoint may belong to an earlier turn, which is harmless: only
+ * a turn that is still running renews its events.
+ *
  * Empty for a person, and for an agent acting outside any turn: that claim
  * lapses after one lease, as it always has.
  */
@@ -48,16 +62,32 @@ export async function deliveriesHeldForClaim(
 ): Promise<string[]> {
   if (!agent.agentName) return [];
   try {
-    const held = await AgentEvent.find({
+    const mine = {
       agentName: String(agent.agentName).toLowerCase(),
       instanceId: String(agent.instanceId || 'default'),
-      status: 'delivered',
-      deliveryMode: { $ne: 'digest' },
-      deliveryNonce: { $type: 'string' },
-    }).select('podId deliveryNonce').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean();
-    const here = held.filter((event) => String(event.podId) === podId);
-    return (here.length ? here : held)
-      .map((event) => deliveryKey({ eventId: String(event._id), deliveryId: String(event.deliveryNonce) }));
+      deliveryMode: { $ne: 'digest' as const },
+    };
+    const now = Date.now();
+    const [held, checkpointed] = await Promise.all([
+      AgentEvent.find({ ...mine, status: 'delivered', deliveryNonce: { $type: 'string' } })
+        .select('podId deliveryNonce').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
+      // deliveredAt is when it was checkpointed: a running turn's own is
+      // recent. createdAt bounds what the index has to scan.
+      AgentEvent.find({
+        ...mine,
+        status: 'acked',
+        'delivery.reason': CHECKPOINT_REASON,
+        deliveredAt: { $gt: new Date(now - TASK_CLAIM_RENEWAL_CAP_MS) },
+        createdAt: { $gt: new Date(now - CHECKPOINT_LOOKBACK_MS) },
+      }).select('podId').sort({ createdAt: -1 }).limit(MAX_BOUND_DELIVERIES).lean(),
+    ]);
+    const inPod = (event: { podId?: unknown }): boolean => String(event.podId) === podId;
+    const only = held.some(inPod) ? inPod : () => true;
+    return [
+      ...held.filter(only)
+        .map((event) => deliveryKey({ eventId: String(event._id), deliveryId: String(event.deliveryNonce) })),
+      ...checkpointed.filter(only).map((event) => checkpointKey(String(event._id))),
+    ];
   } catch (error) {
     // Unbound, the claim is a plain 30-minute lease. Never a reason to refuse it.
     console.warn('[task-claim] deliveries unreadable; claim will not renew:', (error as Error).message);
@@ -92,7 +122,11 @@ export async function renewTaskClaims(
   const live = {
     status: 'claimed' as const,
     claimedByUserId: holder,
-    claimDeliveries: { $in: deliveries.map(deliveryKey) },
+    claimDeliveries: {
+      $in: deliveries.flatMap((delivery) => [
+        deliveryKey(delivery), ...(delivery.checkpointed ? [checkpointKey(delivery.eventId)] : []),
+      ]),
+    },
     claimExpiresAt: { $gte: now },
   };
   const rows = await Task.find({

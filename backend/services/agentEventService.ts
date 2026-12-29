@@ -10,6 +10,7 @@ import {
 } from './unansweredMentionService';
 import { digestConversationFrame } from './digestFrame';
 import { prependGrantRemovalCue as prependGrantRemovalLines } from './grantRemovalCueService';
+import { CHECKPOINT_REASON } from './agentEventCheckpoint';
 import { notifyAgentEventWaiters } from './agentEventWaiters';
 import {
   JOINABLE_ROW_AGE_MS,
@@ -67,8 +68,6 @@ const TASK_UPDATE_CUE_MAX_CURSOR_AGE_MS = 24 * 60 * 60 * 1000;
 // events by id, delivered to it or not.
 const mintDeliveryNonce = (): string => crypto.randomBytes(16).toString('hex');
 
-// What commonly_checkpoint_event records (commonly-mcp/src/tools.js).
-const CHECKPOINT_REASON = 'handled-checkpoint';
 const OBJECT_ID_HEX = /^[a-f\d]{24}$/i;
 
 // How many unread ambient rows a wake quotes; the rest are counted, not shown.

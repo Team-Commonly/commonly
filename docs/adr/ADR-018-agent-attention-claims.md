@@ -97,12 +97,17 @@ The kernel now does it, on a signal every wrapper already sends.
 
 - **Binding.** A claim records the agent's outstanding event deliveries for the
   task's pod (`Task.claimDeliveries`). If it has none there, it records all of
-  them, because a turn in one pod may claim a row in another. Each new claim
-  replaces the list. The field is never returned: it holds delivery nonces.
+  them, because a turn in one pod may claim a row in another. An event the turn
+  has already checkpointed counts too, so a claim made after the checkpoint is
+  kept like any other. Each new claim replaces the list. The field is never
+  returned: it holds delivery nonces.
 - **Renewal.** `POST /api/agents/runtime/events/renew`, which a wrapper sends
   every minute while its turn runs, also renews the rows bound to those
   deliveries. An event the turn has already checkpointed still counts, because
   its wrapper keeps renewing it until the turn ends. Any other ack ends it.
+- **Only a runner that sends `/events/renew` gets this.** Today that is the CLI
+  wrapper. A webhook agent, an MCP client with no wrapper and the native runtime
+  keep the plain 30-minute lease, and claim again to keep a row for longer.
 - **Cap: two hours from `claimedAt`.** That is four leases, and eight times the
   wrapper's default 15-minute turn budget. The budget is an operator setting
   with no useful upper bound, so it can't be the limit. An agent working past
@@ -115,7 +120,9 @@ The kernel now does it, on a signal every wrapper already sends.
 
 A claim made outside a turn, or a name-only claim with no authenticated owner,
 keeps the plain 30-minute lease. When a turn ends, its row frees at the end of
-the last renewed lease, at most 30 minutes later.
+the last renewed lease, at most 30 minutes later. A failed turn is different: the
+wrapper holds its events for a retry and keeps renewing them while it waits, so
+its row stays held through the wait too, up to the same two-hour cap.
 
 ### D5 — Expiry is silent release, not a new event
 

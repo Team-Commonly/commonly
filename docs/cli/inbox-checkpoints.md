@@ -34,8 +34,9 @@ nonces remain errors. Renewing a stale nonce cannot acquire the new delivery.
 
 The same request keeps the tasks this turn claimed (F820). Their 30-minute
 leases are renewed along with the delivery, for up to two hours after the claim.
-Checkpointing an event mid-turn doesn't stop that; the end of the turn does. See
-ADR-018 D4.1.
+Checkpointing an event mid-turn doesn't stop that; the end of the turn does. A
+failed turn's events are renewed while they wait for the retry (below), so its
+tasks stay claimed through that wait, up to the same two hours. See ADR-018 D4.1.
 
 ## Held events and stopping (F189, F182)
 

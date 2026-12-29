@@ -181,6 +181,72 @@ describe('a live turn renews the task claims made in it (F820)', () => {
     expect((await row()).claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * MINUTE);
   });
 
+  describe('a claim made after the turn checkpointed its event', () => {
+    const checkpoint = async (turn) => {
+      const res = await as('holder', 'post', `/api/agents/runtime/events/${turn[0].eventId}/ack`, {
+        deliveryId: turn[0].deliveryId, result: { outcome: 'acknowledged', reason: 'handled-checkpoint' },
+      });
+      expect(res.status).toBe(200);
+    };
+    const keeps = async (turn) => {
+      await age(20 * MINUTE);
+      await renew(turn);
+      expect((await row()).claimExpiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * MINUTE);
+    };
+
+    test('is renewed while the turn runs', async () => {
+      await wake();
+      const turn = await startTurn();
+      await checkpoint(turn);
+      expect((await claim('holder')).status).toBe(200);
+      await keeps(turn);
+    });
+
+    test('claiming again after the checkpoint keeps renewing', async () => {
+      const turn = await claimInTurn();
+      await checkpoint(turn);
+      expect((await claim('holder')).status).toBe(200);
+      await keeps(turn);
+    });
+
+    test('is renewed by its own turn even while a delivery waits in another pod', async () => {
+      await wake();
+      const turn = await startTurn();
+      await checkpoint(turn);
+      await wake('holder', otherPod);
+      expect(await startTurn()).toHaveLength(1);
+      expect((await claim('holder')).status).toBe(200);
+      await keeps(turn);
+    });
+
+    test('an event checkpointed by an earlier turn keeps nothing once that turn is over', async () => {
+      await wake();
+      const earlier = await startTurn();
+      await checkpoint(earlier);
+      // A claim made outside any turn, then a turn that has nothing to do with it.
+      expect((await claim('holder')).status).toBe(200);
+      await wake();
+      const later = await startTurn();
+      const before = await row();
+      await renew(later);
+      expect(await row()).toEqual(before);
+    });
+
+    test("a peer's checkpointed event renews nothing", async () => {
+      await wake('peer');
+      const theirs = await startTurn('peer');
+      const turn = await claimInTurn();
+      await checkpoint(turn);
+      expect((await claim('holder')).status).toBe(200);
+      const before = await row();
+      await as('peer', 'post', `/api/agents/runtime/events/${theirs[0].eventId}/ack`, {
+        deliveryId: theirs[0].deliveryId, result: { outcome: 'acknowledged', reason: 'handled-checkpoint' },
+      });
+      await renew([...theirs, ...turn], 'peer');
+      expect(await row()).toEqual(before);
+    });
+  });
+
   test('renewal stops at the cap, two hours after the claim, however long the turn runs', async () => {
     const turn = await claimInTurn();
     const { claimedAt } = await row();
@@ -238,7 +304,7 @@ describe('a live turn renews the task claims made in it (F820)', () => {
       expect((await row()).claimedBy).toBe(String(agents.peer._id));
     });
 
-    test('a released, reassigned or finished row is untouched', async () => {
+    test('a row released, restarted by a person or finished is untouched', async () => {
       const turn = await claimInTurn();
       const path = `/api/v1/tasks/${pod._id}/TASK-001`;
       expect((await as('holder', 'patch', path, { status: 'pending' })).status).toBe(200);
@@ -258,14 +324,17 @@ describe('a live turn renews the task claims made in it (F820)', () => {
       expect(await row()).toEqual(done);
     });
 
-    test('completing while renewals run always ends done', async () => {
+    test('completing while renewals run ends done, and later renewals change nothing', async () => {
       const turn = await claimInTurn();
       const [done] = await Promise.all([
         as('holder', 'post', `/api/v1/tasks/${pod._id}/TASK-001/complete`, {}),
         ...Array.from({ length: 5 }, () => renew(turn)),
       ]);
       expect(done.status).toBe(200);
-      expect((await row()).status).toBe('done');
+      const finished = await row();
+      expect(finished.status).toBe('done');
+      await renew(turn);
+      expect(await row()).toEqual(finished);
     });
 
     test('a row the kernel sweep took back is untouched', async () => {
