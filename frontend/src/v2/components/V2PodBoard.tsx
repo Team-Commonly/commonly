@@ -20,7 +20,8 @@ import { useV2Api } from '../hooks/useV2Api';
 import { useV2Confirm } from '../hooks/useV2Confirm';
 import { useSocket } from '../../context/SocketContext';
 import V2Avatar from './V2Avatar';
-import V2BoardTaskEdit, { type TaskWords } from './V2BoardTaskEdit';
+import V2BoardReplacedText, { type ReplacedWords } from './V2BoardReplacedText';
+import V2BoardTaskEdit, { type TaskShown, type TaskWordsChange } from './V2BoardTaskEdit';
 import { useAuth } from '../../context/AuthContext';
 import { taskRecordPath } from './V2TaskRecord';
 import { appDateLocale } from '../utils/appLocale';
@@ -55,6 +56,8 @@ interface BoardTask {
   notes?: string | null;
   prUrl?: string | null;
   dep?: string | null;
+  // It may start without waiting for `dep`.
+  depMockOk?: boolean;
   updatedAt?: string;
   updates?: TaskUpdate[];
   // F761: a list row carries only its newest updates. These say how many there
@@ -68,12 +71,15 @@ interface BoardTask {
 }
 
 type TaskUpdate = {
+  _id?: string;
   text: string;
   author: string;
   authorId?: string | null;
   createdAt?: string;
-  // The words an edit replaced.
-  replaced?: Partial<TaskWords>;
+  // The words an edit replaced, and who removed any of them since. Two people
+  // can have written them, so some can be left.
+  replaced?: ReplacedWords;
+  replacedRemoved?: { by: string; at: string };
 };
 
 interface PodMember {
@@ -114,6 +120,9 @@ interface FocusRead {
   permissions?: { canEdit: boolean };
 }
 
+const taskShown = (task: BoardTask): TaskShown => ({
+  title: task.title, notes: task.notes || '', dep: task.depMockOk ? null : task.dep || null, status: task.status,
+});
 const memberId = (member: PodMember): string => member._id || '';
 const memberLabel = (member: PodMember): string => member.displayLabel || member.displayName || member.username || memberId(member);
 // "#409" for a GitHub pull URL, as the frame's pr row reads; null otherwise.
@@ -247,8 +256,11 @@ const V2PodBoard: React.FC = () => {
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [editing, setEditing] = useState(false);
+  // The task now, once a save was refused because they had changed.
+  const [changedTo, setChangedTo] = useState<TaskShown | null>(null);
   const editingRef = useRef(false);
   editingRef.current = editing;
+  const { confirm, dialog: confirmDialog } = useV2Confirm();
   // Unsaved words. Escape and a click outside don't drop them; Cancel and Close do.
   const editDirtyRef = useRef(false);
   const onEditDirty = useCallback((dirty: boolean) => { editDirtyRef.current = dirty; }, []);
@@ -257,6 +269,7 @@ const V2PodBoard: React.FC = () => {
   const closeEdit = useCallback(() => {
     refocusEditRef.current = true;
     setEditing(false);
+    setChangedTo(null);
   }, []);
   // The button can't take focus until the save that closed the form is over.
   useEffect(() => {
@@ -284,8 +297,11 @@ const V2PodBoard: React.FC = () => {
     setDetailSaving(false);
     setDetailError(null);
     setUpdatesExpanded(false);
+    // Read it again next time: someone may have removed old text from it.
+    setHistory(null);
     setMoreOpen(false);
     setEditing(false);
+    setChangedTo(null);
     setSelected(task);
   }, []);
 
@@ -309,7 +325,8 @@ const V2PodBoard: React.FC = () => {
         return;
       }
       if (event.key === 'Escape') { event.preventDefault(); openTask(null); }
-      if (event.key !== 'Tab') return;
+      // A question asked over the drawer keeps Tab to itself.
+      if (event.key !== 'Tab' || document.activeElement?.closest('[role="alertdialog"]')) return;
       const items = controls();
       const first = items[0];
       const last = items[items.length - 1];
@@ -333,7 +350,19 @@ const V2PodBoard: React.FC = () => {
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [moreOpen]);
 
-  const updateDetail = useCallback(async (task: BoardTask, change: { priority: TaskPriority } | { following: boolean } | (Partial<TaskWords> & { assignee?: string })) => {
+  // Puts a row a write answered with on the board, unless a newer one is there.
+  const showRow = useCallback((row: BoardTask) => {
+    taskRequestRef.current += 1;
+    if (taskLoadPendingRef.current) reloadTasksRef.current();
+    const merge = (existing: BoardTask): BoardTask => {
+      if (existing.taskId !== row.taskId) return existing;
+      return Date.parse(existing.updatedAt || '') > Date.parse(row.updatedAt || '') ? existing : row;
+    };
+    setTasks((rows) => rows.map(merge));
+    setSelected((previous) => previous ? merge(previous) : null);
+  }, []);
+
+  const updateDetail = useCallback(async (task: BoardTask, change: { priority: TaskPriority } | { following: boolean } | (TaskWordsChange & { assignee?: string })) => {
     if (!podId || detailSaving) return;
     const requestId = ++taskMutationRef.current;
     setDetailSaving(true);
@@ -350,22 +379,21 @@ const V2PodBoard: React.FC = () => {
         reloadTasksRef.current();
         return;
       }
-      taskRequestRef.current += 1;
-      if (taskLoadPendingRef.current) reloadTasksRef.current();
-      const merge = (existing: BoardTask): BoardTask => {
-        if (existing.taskId !== task.taskId) return existing;
-        return Date.parse(existing.updatedAt || '') > Date.parse(result.task.updatedAt || '') ? existing : result.task;
-      };
-      setTasks((rows) => rows.map(merge));
-      setSelected((previous) => previous ? merge(previous) : null);
-      if ('title' in change || 'notes' in change) closeEdit();
+      showRow(result.task);
+      if ('seen' in change) closeEdit();
     } catch (error) {
-      const finished = (error as { response?: { data?: { code?: string } } })?.response?.data?.code === 'task_finished';
-      if (requestId === taskMutationRef.current) setDetailError(t(finished ? 'board.detail.finished' : 'board.detail.saveError'));
+      if (requestId !== taskMutationRef.current) return;
+      const refused = (error as { response?: { data?: { code?: string; task?: BoardTask } } })?.response?.data;
+      if (refused?.code === 'task_changed' && refused.task) {
+        setChangedTo(taskShown(refused.task));
+        showRow(refused.task);
+      } else {
+        setDetailError(t(refused?.code === 'task_finished' ? 'board.detail.finished' : 'board.detail.saveError'));
+      }
     } finally {
       if (requestId === taskMutationRef.current) setDetailSaving(false);
     }
-  }, [api, podId, detailSaving, t, closeEdit]);
+  }, [api, podId, detailSaving, t, closeEdit, showRow]);
 
   // A hosted agent's claim is keyed by its instance id, not its User id, so
   // matching claimedBy alone missed every agent and the card fell back to
@@ -454,9 +482,17 @@ const V2PodBoard: React.FC = () => {
   const editNotices = (task: BoardTask): string[] => {
     const lease = leaseFor(task);
     const only = ownerOnlyFor(task);
+    const working = lease.claimed && !lease.expired && task.claimedByUserId !== currentUser?._id && task.claimedBy !== currentUser?._id;
+    const holder = working ? claimantMember(task) : undefined;
+    const workingLine = working
+      ? t(holder?.isBot ? 'board.agent.alreadyWorking' : 'board.agent.working', { name: claimHolderName(task) }) : null;
+    // It has started, so nothing about when it starts applies.
+    const assignee = (task.assignee || '').replace(/^@/, '').toLowerCase();
+    if (workingLine && holder?.isBot && [holder.tasksOnlyFrom?.assignee, holder.username].some((name) => name?.toLowerCase() === assignee)) {
+      return [workingLine];
+    }
     return [
-      lease.claimed && !lease.expired && task.claimedByUserId !== currentUser?._id && task.claimedBy !== currentUser?._id
-        ? t('board.agent.working', { name: claimHolderName(task) }) : null,
+      workingLine,
       only && !only.isYou ? (only.owner ? t('board.agent.willWait', { agent: only.agent, owner: only.owner }) : ownerOnlyLine(only)) : null,
       only?.isYou && task.ownerOnlyAgent ? t('board.agent.ownWords', { agent: only.agent }) : null,
     ].filter((line): line is string => Boolean(line));
@@ -499,6 +535,24 @@ const V2PodBoard: React.FC = () => {
       .catch(() => { if (!cancelled) setHistoryFailed(historyKey); });
     return () => { cancelled = true; };
   }, [api, podId, updatesExpanded, drawerTaskId, drawerUpdatesHeld, drawerUpdateTotal, historyKey, historyHeld, historyReadFailed]);
+  const boardPodRef = useRef(podId);
+  boardPodRef.current = podId;
+  const removeOldText = async (task: BoardTask, updateId: string): Promise<boolean> => {
+    if (!await confirm({ message: t('board.detail.removeOldTextConfirm'), confirmLabel: t('board.detail.removeOldText') })) return false;
+    const path = `/api/v1/tasks/${podId}/${encodeURIComponent(task.taskId)}`;
+    const { task: row } = await api.del<{ task: BoardTask }>(`${path}/updates/${encodeURIComponent(updateId)}/replaced`);
+    if (boardPodRef.current !== podId) return true;
+    showRow(row);
+    if (history?.updates.some((update) => update._id === updateId)) {
+      // The row carries only its newest updates, so an older entry is read again.
+      const has = (updates?: TaskUpdate[]) => updates?.find((update) => update._id === updateId);
+      const entry = has(row.updates)
+        || has((await api.get<{ task?: BoardTask }>(path).catch(() => null))?.task?.updates);
+      setHistory((held) => held && entry
+        ? { ...held, updates: held.updates.map((update) => (update._id === updateId ? entry : update)) } : null);
+    }
+    return true;
+  };
   const [focusRead, setFocusRead] = useState<FocusRead | null>(null);
   const [focusLoading, setFocusLoading] = useState(true);
   const [focusError, setFocusError] = useState(false);
@@ -514,7 +568,6 @@ const V2PodBoard: React.FC = () => {
   const [focusConflictReviewed, setFocusConflictReviewed] = useState(false);
   const [focusBaseRevision, setFocusBaseRevision] = useState<number | null>(null);
   const focusDialogRef = useRef<HTMLDivElement | null>(null);
-  const { confirm, dialog: confirmDialog } = useV2Confirm();
   const focusReturnRef = useRef<HTMLElement | null>(null);
   const focusTaskRowRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const focusMoveTargetRef = useRef<string | null>(null);
@@ -1341,7 +1394,8 @@ const V2PodBoard: React.FC = () => {
             <div className="v2-board__drawer-body">
               {editing ? (
                 <V2BoardTaskEdit
-                  words={{ title: drawerTask.title, notes: drawerTask.notes || '' }}
+                  task={taskShown(drawerTask)}
+                  changedTo={changedTo}
                   savesAll={Boolean(ownerOnlyFor(drawerTask)?.isYou)}
                   notices={editNotices(drawerTask)}
                   saving={detailSaving}
@@ -1448,10 +1502,9 @@ const V2PodBoard: React.FC = () => {
                       const ordered = held.slice().reverse();
                       const earlier = Math.max(0, ordered.length - VISIBLE_UPDATES);
                       return (updatesExpanded ? ordered : ordered.slice(0, ordered.length - earlier)).map((update, index) => (
-                        // Updates have no id; index-in-reversed-list is stable
-                        // for a render of an immutable snapshot.
-                        // eslint-disable-next-line react/no-array-index-key
-                        <li key={index}>
+                        // Older updates have no id; index-in-reversed-list is
+                        // stable for a render of an immutable snapshot.
+                        <li key={update._id || index}>
                           {memberAvatar(podMembers.find((member) => memberId(member) === update.authorId) || {}, update.author)}
                           <span className="v2-board__detail-update-text">
                             {/* The frame draws only the face; the name stays for screen readers. */}
@@ -1460,12 +1513,12 @@ const V2PodBoard: React.FC = () => {
                             {Number.isFinite(Date.parse(update.createdAt || '')) && (
                               <> <span className="v2-board__update-time">{timeLabel(Date.parse(update.createdAt as string))}</span></>
                             )}
-                            {update.replaced && (
-                              <details className="v2-board__replaced">
-                                <summary>{t('board.detail.oldText')}</summary>
-                                {[update.replaced.title, update.replaced.notes].filter(Boolean).map((words) => <p key={words}>{words}</p>)}
-                              </details>
-                            )}
+                            <V2BoardReplacedText
+                              replaced={update.replaced}
+                              removed={update.replacedRemoved}
+                              timeLabel={timeLabel}
+                              onRemove={() => removeOldText(drawerTask, update._id as string)}
+                            />
                           </span>
                         </li>
                       ));
