@@ -34,6 +34,14 @@ describe('LiteLLM image is pinned by digest in every compose file', () => {
     expect(m[1]).not.toMatch(FLOATING);
   });
 
+  // The release these files were last checked against. Move it up with the pin, never down.
+  test.each(COMPOSE_FILES)('%s runs v1.108.35 or later', (rel) => {
+    const [, ...version] = litellmImage(rel).match(/:v(\d+)\.(\d+)\.(\d+)@/).map(Number);
+    const floor = [1, 108, 35];
+    const at = version.findIndex((part, i) => part !== floor[i]);
+    expect({ version, atLeastFloor: at < 0 || version[at] > floor[at] }).toEqual({ version, atLeastFloor: true });
+  });
+
   test('all compose files run the same pinned image', () => {
     expect(new Set(COMPOSE_FILES.map(litellmImage)).size).toBe(1);
   });
