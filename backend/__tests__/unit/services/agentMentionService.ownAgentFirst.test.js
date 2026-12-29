@@ -54,6 +54,9 @@ const { agentReach, isNeverConnectedAgent } = require('../../../services/neverCo
 const { cloudRuntimeMayRun } = require('../../../services/cloudRuntimeOwnership');
 const { resetHandoffsForTest } = require('../../../services/askFallbackService');
 
+// The pod id has the real shape, because workCueMarkerFor skips any other. People
+// and agents keep readable ids: here those are only compared as strings.
+const POD = '6a00000000000000000000a1';
 const maya = { _id: 'maya', username: 'maya', isBot: false };
 const omar = { _id: 'omar', username: 'omar', isBot: false };
 const bot = (agentName, ownerUserId) => ({
@@ -99,7 +102,7 @@ const room = (installs, { people = [maya], reach = {} } = {}) => {
   ));
   AgentInstallation.findOne.mockImplementation((q) => chain(installs.find((i) => i.agentName === q?.agentName) || null));
   AgentProfile.find.mockReturnValue(chain([]));
-  const pod = { _id: 'pod-1', type: 'chat', members: members.map((m) => m._id) };
+  const pod = { _id: POD, type: 'chat', members: members.map((m) => m._id) };
   Pod.findById.mockReturnValue(chain(pod));
   Pod.find.mockReturnValue(chain([]));
   const named = (q) => people.filter((m) => !q.$or || q.$or.some(({ username }) => username.test(m.username)));
@@ -127,7 +130,7 @@ const earlier = (...lines) => PGMessage.recentTopLevelBefore.mockResolvedValue(
 );
 
 const say = (content = 'can you check my deck?', { sender = maya, ...message } = {}) => AgentMentionService.enqueueMentions({
-  podId: 'pod-1',
+  podId: POD,
   message: {
     _id: '900', content, createdAt: new Date(), ...message,
   },
@@ -452,7 +455,7 @@ describe('a message that is nobody\'s in particular starts one listener (F842)',
   it('when it replies to a person', async () => {
     room(crew, { people });
     await AgentMentionService.enqueueMentions({
-      podId: 'pod-1', message: { _id: '900', content: 'same here', replyTo: { userId: 'omar' } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
+      podId: POD, message: { _id: '900', content: 'same here', replyTo: { userId: 'omar' } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
     });
     expect(heard()).toEqual(['scout']);
   });
@@ -519,7 +522,7 @@ describe('in a pod with three agents and two people (F842)', () => {
   });
 
   const replyTo = (userId, content) => AgentMentionService.enqueueMentions({
-    podId: 'pod-1', message: { _id: '900', content, replyTo: { userId } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
+    podId: POD, message: { _id: '900', content, replyTo: { userId } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
   });
 
   it('a reply to an agent\'s message starts that agent, whoever it names', async () => {
@@ -576,7 +579,7 @@ describe('a message that is already with an agent starts no listener too (F842)'
   const rex = onComputer('rex', 'omar');
   const crew = [scoutInstall, ada, rex, hosted('fig', 'omar')];
   const reply = (content = 'and the second one?', options = {}) => AgentMentionService.enqueueMentions({
-    podId: 'pod-1',
+    podId: POD,
     message: { _id: '900', content, replyTo: { userId: 'bot-rex' } },
     userId: 'maya',
     username: 'maya',
