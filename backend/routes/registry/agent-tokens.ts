@@ -80,28 +80,33 @@ const agentTokensRouter = express.Router();
  * every pod where that identity is installed, so these routes apply the same
  * sole-installer rule as the daemon routes. An admin may list and end keys,
  * except in a personal pod they are not a member of (adminMayActOnPod), and is
- * given one only under their own rule (adminKeyCheck). A key an admin makes for
- * an agent that isn't theirs is logged, since it works in every pod the agent
- * is in.
- *
- * `issuing` for a call that gives a key; `again` for the same question asked a
- * second time around the write, which logs nothing.
+ * given one only under their own rule (adminKeyCheck). `issuing` for a call
+ * that gives a key.
  */
 const credentialRefusal = async (
-  pod: unknown, userId: unknown, agentName: string, instanceId: string, { issuing = false, again = false } = {},
+  pod: unknown, userId: unknown, agentName: string, instanceId: string, { issuing = false } = {},
 ) => {
   if (await adminMayActOnPod(pod, userId)) {
-    if (issuing) {
-      const name = String(agentName).toLowerCase();
-      const check = await adminKeyCheck(userId, name, instanceId);
-      if (!check.allowed) return { code: check.failure, error: adminKeyRefusal[check.failure] };
-      if (!check.owner && !again) await logAdminTokenIssue(userId, name, instanceId);
-    }
-    return null;
+    if (!issuing) return null;
+    const check = await adminKeyCheck(userId, String(agentName).toLowerCase(), instanceId);
+    return check.allowed ? null : { code: check.failure, error: adminKeyRefusal[check.failure] };
   }
   const check = await ownsRuntimeIdentity(userId, String(agentName).toLowerCase(), instanceId);
   if (check.owned) return null;
   return { code: check.failure, error: runtimeCredentialRefusal[check.failure] };
+};
+
+/**
+ * A key an admin makes for an agent they don't own is logged, since it works in
+ * every pod the agent is in. Asked before the key is made, while the record
+ * still says whose the agent was; the caller logs once there is a key.
+ */
+const issuesAsAdminOnly = async (
+  pod: unknown, userId: unknown, agentName: string, instanceId: string,
+): Promise<boolean> => {
+  if (!(await adminMayActOnPod(pod, userId))) return false;
+  return ownsRuntimeIdentity(userId, agentName, instanceId)
+    .then((check: { owned?: boolean }) => check?.owned !== true, () => true);
 };
 
 /** Whose name an older key is recorded under: the installer, or for the platform's own agent the admin who asked. */
@@ -237,8 +242,12 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       return res.status(404).json({ error: 'Agent not installed in this pod' });
     }
 
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true });
+    const refusal = await credentialRefusal(
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+    );
     if (refusal) return res.status(403).json(refusal);
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
 
     const resolvedType = AgentIdentityService.resolveAgentType(name);
     let agentUser = await AgentIdentityService.getOrCreateAgentUser(resolvedType, {
@@ -255,7 +264,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // F659: the caller's rule, read again before anything is revoked and once
     // the new key is stored.
     const stillAuthorized = async () => !(await credentialRefusal(
-      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true, again: true },
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
     ));
     if (force) {
       // A rotation revokes the keys there are: not for a caller whose right to
@@ -281,6 +290,7 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       installation,
       { ownerUserId: userId, stillAuthorized },
     );
+    if (adminOnly && issued?.token) await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     if (force && !issued?.token) {
       return res.status(409).json({ code: 'rotation_superseded', error: ROTATION_SUPERSEDED_MESSAGE });
     }
@@ -560,8 +570,12 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     // runtime-token routes: one without `force` still mints when no token
     // exists and rewrites the scopes of one that does. A stored token is a
     // digest, so it is never returned.
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true });
+    const refusal = await credentialRefusal(
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+    );
     if (refusal) return res.status(403).json(refusal);
+    const keyName = String(installation.agentName || name).toLowerCase();
+    const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
 
     const issued = await issueUserTokenForInstallation({
       agentName: name,
@@ -571,10 +585,11 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       scopes,
       force: force === true,
       stillAuthorized: async () => !(await credentialRefusal(
-        pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true, again: true },
+        pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
       )),
       issuedBy: userId,
     });
+    if (adminOnly && issued?.token) await logAdminTokenIssue(userId, keyName, normalizedInstanceId);
     return res.json({
       ...issued,
       scopeMode: tokenScopeMode(issued.scopes),
