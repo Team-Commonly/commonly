@@ -108,7 +108,16 @@ export async function ownerTasksAmong(seat: OwnerSeat, taskIds: unknown[]): Prom
 export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatRef, taskIds: unknown[]): Promise<Row> {
   const tasks = taskIds.map(idOf);
   const waiting = await AgentEvent.findOneAndUpdate(
-    { agentName, instanceId, podId: podId as never, status: 'pending', 'payload.ownerTaskIds': { $exists: true } },
+    {
+      agentName,
+      instanceId,
+      podId: podId as never,
+      status: 'pending',
+      // Never handed out. One that went back in the queue can still be answered by
+      // the turn that had it, which would close it with these tasks unread.
+      attempts: 0,
+      'payload.ownerTaskIds': { $exists: true },
+    },
     { $addToSet: { 'payload.ownerTaskIds': { $each: tasks } } },
     { returnDocument: 'after' },
   );
