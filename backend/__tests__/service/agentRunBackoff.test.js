@@ -301,11 +301,12 @@ describe('a cause only the admins can mend', () => {
     for (const name of all) await failFive(name, 5 * MINUTE, down);
     await tellFailingAgents(NOW);
     await works('zed', later(10 * HOUR));
-    await ran('scout', later(10 * HOUR + 5 * MINUTE), down);
-    await tellFailingAgents(later(10 * HOUR + 6 * MINUTE));
-    expect(await rows('agent_failing')).toEqual([]);
-
-    for (const name of all) await ran(name, later(10 * HOUR + 20 * MINUTE), down);
+    // One fails again, then a second, then the third that makes it an outage: a pass after each.
+    for (const [i, name] of all.entries()) {
+      await ran(name, later(10 * HOUR + (5 + i * 10) * MINUTE), down);
+      await tellFailingAgents(later(10 * HOUR + (6 + i * 10) * MINUTE));
+      expect(await rows('agent_failing')).toEqual([]);
+    }
     await tellFailingAgents(later(23 * HOUR));
     expect(await rows('agent_failing')).toEqual([]);
     await tellFailingAgents(later(25 * HOUR));
