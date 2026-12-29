@@ -1,11 +1,15 @@
 import { escapeRegExp } from '../utils/escape';
 import { resolveTokenAgentIdentity } from '../utils/agentTokenIdentity';
 import { Types } from 'mongoose';
-import { compareTaskPriority, TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
 import { trimTaskHistory } from '../utils/taskRowHistory';
 import { formatBoardPodLine } from './boardPodCue';
 import { wakeForOwnerChange, wakeForOwnerLease } from './ownerTaskWakeService';
 import { dependencyName, quotedTitle, rowKey, unfinishedDependencies } from './taskDependencyService';
+import {
+  newOfferId, offerOf, offerText, quotedText, stampOfferedRevisions, stillOffered,
+} from './taskOfferService';
+import type { Offer, OfferedRow, OfferRevision } from './taskOfferService';
 import type { OwedWakeBecame, OwedWakeBefore } from '../models/Task';
 /**
  * taskEventService
@@ -26,7 +30,6 @@ interface SocketIOLike {
 let ioRef: SocketIOLike | null = null;
 
 type TaskEventKind = 'created' | 'updated' | 'deleted';
-const MAX_NAMED_ITEMS = 5;
 const MAX_ASSIGNED_ROWS = 5;
 // Wake reasons that mean the seat owns the row; see the board-wake fold.
 const OWNED_ROW_WAKE_REASONS = new Set(['assignee', 'claimant']);
@@ -143,6 +146,25 @@ async function openingOfFolded(
   return openingLines(payload?.reopened || [], kept.filter((row) => stillMine.has(row.taskId)));
 }
 
+/**
+ * A board wake in full: what this seat is owed about its own rows, how the board
+ * moved, and the unclaimed work it is offered. Whatever joins a waiting wake writes
+ * all three again.
+ */
+const wakeText = (podId: string, opening: string[], boardText?: string | null, offer?: Offer | null): string => {
+  const offered = offerText(offer);
+  if (!boardText) return [...opening, offered, formatBoardPodLine(podId)].join('\n');
+  return [...opening, boardText, ...(offered ? ['', offered] : [])].join('\n');
+};
+
+/** The waiting wake as it was read. It doesn't match once something else has joined it. */
+const unchangedWake = (waiting: Record<string, any>) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
+  _id: waiting._id,
+  ...NEVER_HANDED_OUT,
+  'payload.boardChanges': waiting.payload?.boardChanges ?? null,
+  offers: waiting.offers ?? null,
+});
+
 async function usesHostedBoardWake(
   install: Record<string, unknown>,
   AgentInstallation: any,
@@ -212,38 +234,6 @@ export function emitPodFocusUpdated(podId: unknown, revision: number): void {
   } catch (err) {
     console.warn('[task-event] focus emit failed:', (err as Error).message);
   }
-}
-
-type OfferRevision = {
-  _id?: unknown;
-  taskId?: unknown;
-  updatedAt?: unknown;
-};
-
-/**
- * Stamp only the exact task revisions offered. A concurrent board edit leaves
- * its newer updatedAt unmatched and due for the next sweep.
- */
-async function stampOfferedRevisions(revisions: OfferRevision[]): Promise<void> {
-  const candidates = revisions.filter((revision) => revision._id && revision.updatedAt);
-  if (!candidates.length) return;
-
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const { stampTask } = require('./taskWriteService');
-  await Promise.all(candidates.map(async (revision) => {
-    try {
-      await stampTask(
-        { _id: revision._id, updatedAt: revision.updatedAt },
-        { $set: { offeredAt: revision.updatedAt } },
-      );
-    } catch (err) {
-      console.warn(
-        '[task-event] offered-at stamp failed for '
-          + String(revision.taskId || revision._id) + ':',
-        (err as Error).message,
-      );
-    }
-  }));
 }
 
 /**
@@ -425,20 +415,14 @@ export async function notifyPodAgents(
     const settlerKey = previousTask?.settledByUserId || previousTask?.claimedBy;
     const reopenedRow = Boolean(settlerKey) && ['done', 'blocked'].includes(settledStatus)
       && ['pending', 'blocked'].includes(becameStatus) && becameStatus !== settledStatus;
-    // Somebody else wrote the title and the reason, so neither may close the bracket
-    // and go on as if the server were speaking.
-    const quoted = (text: unknown, max: number) => roundBrackets(String(text).replace(/\s+/g, ' ')).slice(0, max);
-    const reopenedLine = `[${taskId} (${quoted(title, 80)}), ${previousTask?.settledByUserId
+    const reopenedLine = `[${taskId} (${quotedText(title, 80)}), ${previousTask?.settledByUserId
       ? `which you marked ${settledStatus},` : `which you held last and was ${settledStatus},`} was put back to ${becameStatus}. `
-      + `Its history says: ${quoted(said || (task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
+      + `Its history says: ${quotedText(said || (task.updates as Array<{ text?: string }> | undefined)?.slice(-1)[0]?.text || kind, 500)}]`;
 
-    const buildContent = (
-      extraChanges: number, assignedRows: Array<Record<string, unknown>>, opening: string[],
-    ): string => [
-      ...opening,
+    const boardTextOf = (extraChanges: number, assignedRows: Array<Record<string, unknown>>): string => [
       extraChanges > 0
         ? `[The board moved in this pod — ${extraChanges + 1} changes since your last wake, most recent: ${taskId} ${kind}.]`
-        : `[The board moved in this pod — ${taskId} was ${kind}: ${title}.]`,
+        : `[The board moved in this pod — ${taskId} was ${kind}: ${quotedText(title, Infinity)}.]`,
       ...(assignedRows.length ? [
         '',
         '[Your assigned rows (pending/claimed; highest priority first):]',
@@ -446,7 +430,7 @@ export async function notifyPodAgents(
           const updates = row.updates as Array<{ text?: string }> | undefined;
           const latest = updates?.[updates.length - 1]?.text;
           const change = latest || (String(row.taskId) === taskId ? kind : 'current assignment');
-          return `- ${String(row.taskId)} — [${String(row.priority || 'P2')}] ${String(row.title || '(untitled)').replace(/\s+/g, ' ').slice(0, 80)} [${String(row.status)}] — ${String(change).replace(/\s+/g, ' ').slice(0, 120)}${row.waitsFor ? ` — waits on ${String(row.waitsFor)}` : ''}`;
+          return `- ${String(row.taskId)} — [${String(row.priority || 'P2')}] ${quotedText(row.title || '(untitled)', 80)} [${String(row.status)}] — ${quotedText(change, 120)}${row.waitsFor ? ` — waits on ${String(row.waitsFor)}` : ''}`;
         }),
       ] : []),
       '',
@@ -541,6 +525,7 @@ export async function notifyPodAgents(
       { owedKeys: { $type: 'string', $in: [owedKey, new RegExp(`^${ownersKey}`)] }, podId: normalizedPodId },
     ).select('agentName instanceId payload.ownerTaskIds +owedKeys').lean() : [];
     const told = new Set(sent.filter((event) => event.owedKeys.includes(owedKey)).map(seatKey));
+    const changeSentToOwners = new Set(sent.filter((event) => event.owedKeys.includes(`${ownersKey}:changed`)).map(seatKey));
     const ownersSent = new Map<string, Set<string>>();
     for (const event of sent.filter(({ owedKeys }) => owedKeys.some((key: string) => key.startsWith(ownersKey)))) {
       const tasks = [...(ownersSent.get(seatKey(event)) || []), ...(event.payload?.ownerTaskIds || []).map(String)];
@@ -569,10 +554,9 @@ export async function notifyPodAgents(
       // An earlier send may have carried some of this already. That is done, whatever
       // has happened to the agent, its owner or the tasks since.
       const carried = ownersSent.get(installKey) || new Set<string>();
-      const isNews = (row: BoardTask) => !carried.has(String(row._id));
       let ready = dependentRows
         .filter((row, index) => seatMatchesAssignee(install, row.assignee) || seatHoldsClaim(install, dependentHolders[index]))
-        .filter(isNews);
+        .filter((row) => !carried.has(String(row._id)));
       if (wakeReason) {
         // An owner's own task goes to their agent in a wake of its own.
         const addressed = OWNED_ROW_WAKE_REASONS.has(wakeReason);
@@ -580,11 +564,12 @@ export async function notifyPodAgents(
           const rest = await wakeForOwnerChange(
             { agentName: String(agentName), instanceId: String(instanceId), podId: normalizedPodId },
             {
-              changed: addressed && isNews(task) ? task : null,
+              changed: addressed && !changeSentToOwners.has(installKey) ? task : null,
               actor,
               unblocked: ready,
               // What is left goes in another event, so its key has to differ.
-              owedKey: owedKey && `${ownersKey}:${carried.size}`,
+              owedKey: owedKey && ownersKey,
+              sentBefore: carried.size,
             },
           );
           const nothingElse = !rest.unblocked.length && (addressed ? !rest.changed : wakeReason.startsWith('dependent'));
@@ -606,7 +591,8 @@ export async function notifyPodAgents(
           status: String(row.status),
           dep: taskId,
           depTitle: oneLine(title, 80),
-          prUrl: task.prUrl ? oneLine(task.prUrl, 300) : null,
+          // A link that was cut goes nowhere.
+          prUrl: String(task.prUrl || '').length > 2000 ? null : String(task.prUrl || '').trim() || null,
           result: oneLine(task.result, HAND_BACK_MAX) || null,
         }));
       try {
@@ -683,7 +669,7 @@ export async function notifyPodAgents(
           // eslint-disable-next-line no-await-in-loop
           const waiting = await AgentEvent.findOne({
             agentName, instanceId, podId: normalizedPodId, ...NEVER_HANDED_OUT, 'payload.boardWake': true,
-          }).select('payload +owedKeys').lean();
+          }).select('payload +owedKeys +offer +offers').lean();
           if (!waiting) break;
           if (owedKey && waiting.owedKeys?.includes(owedKey)) return true;
           const { payload = {} } = waiting;
@@ -693,15 +679,20 @@ export async function notifyPodAgents(
           };
           const boardChanges = Number(payload.boardChanges || 0) + 1;
           // eslint-disable-next-line no-await-in-loop
-          const opening = await openingOfFolded(normalizedPodId, install, news);
+          const [opening, offer] = await Promise.all([
+            openingOfFolded(normalizedPodId, install, news), stillOffered(normalizedPodId, waiting.offer),
+          ]);
+          const boardText = boardTextOf(boardChanges, assignedRows);
           // eslint-disable-next-line no-await-in-loop
           const joined = await AgentEvent.updateOne(
-            { _id: waiting._id, ...NEVER_HANDED_OUT, 'payload.boardChanges': payload.boardChanges ?? null },
+            unchangedWake(waiting),
             {
               $set: {
                 ...foldSet,
                 'payload.boardChanges': boardChanges,
-                'payload.content': buildContent(boardChanges, assignedRows, opening),
+                'payload.content': wakeText(normalizedPodId, opening, boardText, offer),
+                boardText,
+                ...(offer ? { offer } : {}),
                 ...(reopened.length ? { 'payload.reopened': news.reopened } : {}),
                 ...(unblocked.length ? { 'payload.unblocked': news.unblocked } : {}),
               },
@@ -711,14 +702,16 @@ export async function notifyPodAgents(
           if (joined.matchedCount) return true;
         }
 
+        const boardText = boardTextOf(0, assignedRows);
         await AgentEventService.enqueue({
           agentName,
           instanceId,
           podId: normalizedPodId,
           type: eventType,
           owedKey,
+          parts: { boardText },
           payload: {
-            content: buildContent(0, assignedRows, openingLines(reopened, unblocked)),
+            content: wakeText(normalizedPodId, openingLines(reopened, unblocked), boardText),
             // No messageId; ownership itself is the address.
             podId: normalizedPodId,
             boardWake: true,
@@ -813,7 +806,7 @@ export async function retryTaskWatcherDigests(): Promise<void> {
  */
 export async function notifyFoundWork(
   podId: unknown,
-  items: Array<OfferRevision & { title?: string; priority?: string; taskNum?: number; lapsedFrom?: string | null; stuck?: boolean }>,
+  items: Array<OfferRevision & OfferedRow>,
   totalCount: number,
   now: Date = new Date(),
   // The pod's active installs, when the caller already read them for a whole
@@ -845,32 +838,8 @@ export async function notifyFoundWork(
     });
     if (!installs.length) return { woken: 0 };
 
-    // #1080 part 3: a rescued row names who it lapsed from. Without it the wake
-    // says "unclaimed" about work that has an open PR against it, and the only
-    // thing standing between that and a duplicate implementation is whether a
-    // peer happens to be reading the pod. Two reviewers hand-warned the room
-    // about exactly this on TASK-015 within one minute of each other.
-    const namedItems = [...items].sort(compareTaskPriority).slice(0, MAX_NAMED_ITEMS);
-    const listed = namedItems
-      .map((t) => {
-        const line = `- ${t.taskId || '?'} — [${t.priority || 'P2'}] ${String(t.title || '(untitled)').slice(0, 80)}`;
-        return t.lapsedFrom ? `${line}  [lapsed from ${t.lapsedFrom} — check their work before starting]` : line;
-      })
-      .join('\n');
-    const more = totalCount > namedItems.length
-      ? `\n…and ${totalCount - namedItems.length} more on the board.`
-      : '';
-    const content = [
-      `[The kernel found unclaimed work in this pod — ${totalCount} pending, unassigned:]`,
-      '',
-      listed + more,
-      '',
-      'Nobody named you; the board did. If one of these is genuinely yours to',
-      'do: claim it first (a 409 means a peer got there — move on), then start.',
-      'If none fit your role, return NO_REPLY as your ENTIRE reply — anything',
-      'written after the token is posted publicly. Do not narrate the list back.',
-      formatBoardPodLine(normalizedPodId),
-    ].join('\n');
+    const newOffer = await offerOf(normalizedPodId, items, totalCount);
+    const offerId = newOfferId();
 
     let woken = 0;
     const outcomes = await Promise.all(installs.map(async (install: Record<string, unknown>) => {
@@ -929,21 +898,28 @@ export async function notifyFoundWork(
         );
         if (!reserved) return false;
         reservedSlot = true;
-        // The list replaces a waiting wake's text. What this seat is owed about its
-        // own rows stays in front of it (F838, F822), in the same write, because the
-        // wake can be delivered right after. One that changed meanwhile is read again.
+        // The offer joins a waiting wake in one write, text included, because the wake
+        // can be delivered right after. One that changed meanwhile is read again.
         for (let attempt = 0; attempt < FOLD_TRIES; attempt += 1) {
           // eslint-disable-next-line no-await-in-loop
           const waiting = await AgentEvent.findOne({
             agentName, instanceId, podId: normalizedPodId, ...NEVER_HANDED_OUT, 'payload.boardWake': true,
-          }).select('payload').lean();
+          }).select('payload +boardText +offers').lean();
           if (!waiting) break;
           // eslint-disable-next-line no-await-in-loop
-          const opening = await openingOfFolded(normalizedPodId, install, waiting.payload);
+          const [opening, offer] = await Promise.all([
+            openingOfFolded(normalizedPodId, install, waiting.payload),
+            waiting.offers ? offerOf(normalizedPodId, items, totalCount, waiting.offers) : newOffer,
+          ]);
           // eslint-disable-next-line no-await-in-loop
           const joined = await AgentEvent.findOneAndUpdate(
-            { _id: waiting._id, ...NEVER_HANDED_OUT, 'payload.boardChanges': waiting.payload?.boardChanges ?? null },
-            { $set: { 'payload.content': [...opening, content].join('\n'), 'payload.foundWorkAt': now } },
+            unchangedWake(waiting),
+            {
+              $set: {
+                'payload.content': wakeText(normalizedPodId, opening, waiting.boardText, offer), 'payload.foundWorkAt': now, offer,
+              },
+              $push: { offers: offerId },
+            },
           );
           if (joined) {
             woken += 1;
@@ -955,8 +931,9 @@ export async function notifyFoundWork(
           instanceId,
           podId: normalizedPodId,
           type: 'message.posted',
+          parts: { offer: newOffer, offers: [offerId] },
           payload: {
-            content,
+            content: wakeText(normalizedPodId, [], null, newOffer),
             podId: normalizedPodId,
             boardWake: true,
             boardChanges: 0,
@@ -983,12 +960,13 @@ export async function notifyFoundWork(
       }
     }));
     if (woken > 0 && outcomes.every((outcome) => outcome === true)) {
-      await stampOfferedRevisions(items);
+      await stampOfferedRevisions(items, offerId, normalizedPodId);
     } else if (woken > 0) {
       // F822: a row whose dependency can't finish is refused to every seat
       // alike, so one offer of a revision is enough. Any other row stays due
       // for the seats that were busy, at most once an hour each.
-      await stampOfferedRevisions(namedItems.filter((item) => item.stuck));
+      const named = new Set(newOffer.rows.map((row) => row.taskId));
+      await stampOfferedRevisions(items.filter((item) => item.stuck && named.has(item.taskId as string)), offerId, normalizedPodId);
     }
     return { woken };
   } catch (err) {

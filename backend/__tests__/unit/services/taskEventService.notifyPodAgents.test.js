@@ -148,7 +148,7 @@ describe('notifyPodAgents', () => {
     await expect(notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false })).resolves.toBe(true);
 
     expect(AgentEvent.updateOne.mock.calls[0][0]).toEqual({
-      _id: 'event-1', status: 'pending', attempts: 0, 'payload.boardChanges': 1,
+      _id: 'event-1', status: 'pending', attempts: 0, 'payload.boardChanges': 1, offers: null,
     });
     expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
   });
@@ -311,7 +311,7 @@ describe('notifyPodAgents', () => {
     mockWaiting({ _id: 'evt-1', payload: { boardChanges: 2 } });
     await notifyPodAgents(...reassigned);
     // Only the count and the text change on an agent's edit to a non-hosted wake.
-    expect(Object.keys(foldedUpdate().$set)).toEqual(['payload.boardChanges', 'payload.content']);
+    expect(Object.keys(foldedUpdate().$set)).toEqual(['payload.boardChanges', 'payload.content', 'boardText']);
   });
 
   it('never wakes the actor about their own edit', async () => {
@@ -666,7 +666,7 @@ describe('notifyFoundWork', () => {
     rows.forEach((row) => {
       expect(mockTaskUpdateOne).toHaveBeenCalledWith(
         { _id: row._id, updatedAt: row.updatedAt },
-        { $set: { offeredAt: row.updatedAt } },
+        { $set: { offeredAt: row.updatedAt, offerId: expect.any(String) } },
         { timestamps: false },
       );
     });

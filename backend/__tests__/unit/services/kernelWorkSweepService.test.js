@@ -24,6 +24,11 @@ jest.mock('../../../services/taskEventService', () => ({
   notifyLeaseWarning: (...args) => mockNotifyLeaseWarning(...args),
 }));
 
+const mockReturnLostOffers = jest.fn();
+jest.mock('../../../services/taskOfferService', () => ({
+  returnLostOffers: async (...args) => mockReturnLostOffers(...args),
+}));
+
 const mockDeriveAgentState = jest.fn();
 jest.mock('../../../services/agentStateService', () => ({
   deriveAgentState: (...args) => mockDeriveAgentState(...args),
@@ -387,7 +392,8 @@ describe('wakeForFoundWork reads only eligible seats, once per pass (F632)', () 
     expect(handed).toEqual([[POD_A, ['a1']], [POD_B, ['b1', 'b2']]]);
   });
 
-  it('stops before the task scan when no seat is eligible', async () => {
+  it('stops before the task scan when no seat is eligible, but still returns lost offers', async () => {
+    mockReturnLostOffers.mockClear();
     AgentInstallation.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
     Task.aggregate.mockResolvedValue([{ _id: POD_A, tasks: [{ taskId: 'TASK-A' }], count: 1 }]);
 
@@ -396,6 +402,7 @@ describe('wakeForFoundWork reads only eligible seats, once per pass (F632)', () 
     expect(result).toEqual({ woken: 0, skippedNoWork: 0, scannedPods: 0 });
     expect(Task.aggregate).not.toHaveBeenCalled();
     expect(mockNotifyFoundWork).not.toHaveBeenCalled();
+    expect(mockReturnLostOffers.mock.calls).toEqual([[NOW]]);
   });
 
   it('lets each pod read its own installs when the eligible-seat read fails', async () => {

@@ -35,7 +35,7 @@ const exactIgnoringCase = (value: string): RegExp => (
 type Installation = { agentName: string; instanceId: string; podId: Types.ObjectId };
 type Row = {
   _id: Types.ObjectId; podId: Types.ObjectId; taskId: string; title: string; status: string;
-  assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean;
+  assignee?: string | null; claimedBy?: string | null; dep?: string | null; depMockOk?: boolean; claimedOverDep?: string | null;
   lapsedFrom?: string | null; authorship?: TaskAuthorship;
   source?: string; updates?: Array<{ authorId?: string | null; author?: string | null; createdAt?: Date }>;
   // When the row became ready with no update by anyone: its dep was completed
@@ -344,8 +344,10 @@ async function actionableRows(rows: Row[]): Promise<Row[]> {
   }).select('podId taskId status completedAt').lean();
   const doneAt = new Map(dependencies.filter((row) => row.status === 'done')
     .map((row) => [`${row.podId}:${row.taskId}`, (row as { completedAt?: Date | null }).completedAt ?? null]));
-  return rows.filter((row) => !row.dep || row.depMockOk || doneAt.has(`${row.podId}:${row.dep}`))
-    .map((row) => (row.dep && doneAt.has(`${row.podId}:${row.dep}`)
+  // A row claimed over its dep isn't waiting on it, so its finish is no news either.
+  const waits = (row: Row): boolean => Boolean(row.dep) && !(row.status === 'claimed' && row.claimedOverDep === row.dep);
+  return rows.filter((row) => !waits(row) || row.depMockOk || doneAt.has(`${row.podId}:${row.dep}`))
+    .map((row) => (waits(row) && doneAt.has(`${row.podId}:${row.dep}`)
       ? { ...row, readyAt: doneAt.get(`${row.podId}:${row.dep}`) } : row));
 }
 
@@ -380,7 +382,7 @@ export async function dispatchAssignedTaskWakes(now = new Date()): Promise<{ eli
       { status: 'pending', assignee: null, lapsedFrom: { $type: 'string' }, 'authorship.title.by': { $type: 'string' } },
     ],
   })
-    .select(`_id podId taskId depMockOk source ${AUTHORSHIP_FIELDS} `
+    .select(`_id podId taskId depMockOk claimedOverDep source ${AUTHORSHIP_FIELDS} `
       + 'updates.authorId updates.author updates.createdAt')
     .lean() as Row[];
   const rows = await actionableRows(open);

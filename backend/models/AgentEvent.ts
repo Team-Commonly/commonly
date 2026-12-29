@@ -145,6 +145,14 @@ export interface IAgentEvent extends Document {
   // about, so a repeat send after a crash finds it and starts no second turn.
   // Ours alone: no answer to an agent carries it.
   owedKeys?: string[];
+  // F846: a board wake's text is put together again whenever something joins it. These
+  // are its parts: the news of the board, and the offer of unclaimed work with the ids
+  // of the offers it came from (services/taskOfferService.ts). Ours alone too.
+  boardText?: string;
+  offer?: { rows: Array<Record<string, unknown>>; total: number };
+  offers?: string[];
+  // When the tasks of those offers were made due again, because no agent got them.
+  offersReturnedAt?: Date;
   error?: string;
   delivery?: IAgentEventDelivery;
   // ADR-012 §3: snapshot of AgentMemory.revision captured at the
@@ -191,6 +199,10 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     unansweredToldMessages: { type: [String], default: undefined },
     releasedAt: { type: Date, default: null },
     owedKeys: { type: [String], default: undefined, select: false },
+    boardText: { type: String, select: false },
+    offer: { type: Schema.Types.Mixed, select: false },
+    offers: { type: [String], default: undefined, select: false },
+    offersReturnedAt: { type: Date, select: false },
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
@@ -241,6 +253,12 @@ AgentEventSchema.index(
 AgentEventSchema.index(
   { owedKeys: 1, agentName: 1, instanceId: 1, podId: 1 },
   { unique: true, partialFilterExpression: { owedKeys: { $type: 'string' } }, name: 'owed_wake_once' },
+);
+
+// F846: the few wakes that carry an offer, for the sweep that looks for lost ones.
+AgentEventSchema.index(
+  { offers: 1, status: 1 },
+  { partialFilterExpression: { offers: { $type: 'string' } }, name: 'offers_carried' },
 );
 
 // The lines left to retry: holds only the few rows whose line threw.

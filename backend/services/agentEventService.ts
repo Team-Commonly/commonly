@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Types } from 'mongoose';
+import type { IAgentEvent } from '../models/AgentEvent';
 import Task from '../models/Task';
 import { foldExpiredDigests, readFoldedDigest, settleFoldedDigest } from './agentDigestFoldService';
 import { postToPublicAddress, RESPONSE_TOO_LARGE } from './outboundUrlGuard';
@@ -351,6 +352,8 @@ interface EnqueueOptions {
   deliveryMode?: 'wake' | 'digest';
   /** The owed task wake this event is for (F846). A second event for it is refused as a duplicate. */
   owedKey?: string;
+  /** What a board wake is put together from, kept beside its text (F846). */
+  parts?: Pick<IAgentEvent, 'boardText' | 'offer' | 'offers'>;
 }
 
 interface ListOptions {
@@ -2949,7 +2952,7 @@ class AgentEventService {
   }
 
   private static async enqueueEvent({
-    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey,
+    agentName, podId, type, payload: givenPayload = {}, instanceId = 'default', deliveryMode = 'wake', owedKey, parts,
   }: EnqueueOptions): Promise<EventDoc> {
     if (!agentName || !podId || !type) {
       throw new Error('agentName, podId, and type are required');
@@ -3023,6 +3026,7 @@ class AgentEventService {
       payload: eventPayload,
       ...(deliveryMode === 'digest' ? { deliveryMode } : {}),
       ...(owedKey ? { owedKeys: [owedKey] } : {}),
+      ...parts,
       // Native runs resolve in-process, so the event is claimed at creation
       // rather than polled. `attempts: 1` because this IS its one delivery —
       // the claim in list() never runs for native events, and a native event
