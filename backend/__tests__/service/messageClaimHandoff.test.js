@@ -136,6 +136,25 @@ describeTier1('message claim decline handoff — real Mongo + PostgreSQL', () =>
     });
   });
 
+  // The CLI closes a mention's claim as completed even when its turn printed nothing.
+  test('an agent that was named and printed nothing: the next one is asked, and can claim it', async () => {
+    await seedCohort(['seat-b'], {});
+    await AgentEvent.updateOne({ agentName: 'seat-b' }, { $set: { deliveryMode: 'digest' } });
+    const named = await AgentEvent.create({
+      agentName: 'seat-a', instanceId: 'default', podId, type: 'chat.mention', payload: { ...sourcePayload('seat-a', {}), wakeOnMessage: false },
+    });
+    const as = (agentName) => ({ messageId, podId: String(podId), agentName });
+    await MessageClaimService.claim(as('seat-a'));
+    await MessageClaimHandoffService.release({ messageId, agentName: 'seat-a', outcome: 'completed' });
+
+    expect(await MessageClaimHandoffService.passFailedOn(
+      named.toObject(), 'failed', { outcome: 'no_action', reason: 'empty-output' },
+    )).toBe(true);
+    const next = await AgentEvent.find({ 'payload.claimHandoff': { $exists: true } }).lean();
+    expect(next.map((event) => event.agentName)).toEqual(['seat-b']);
+    expect(await MessageClaimService.claim(as('seat-b'))).toMatchObject({ claimed: true });
+  });
+
   // F842: seat-a took the message, its computer slept, and seat-b was asked.
   describe('an agent that comes back after its message was passed on', () => {
     const as = (agentName) => ({ messageId, podId: String(podId), agentName });

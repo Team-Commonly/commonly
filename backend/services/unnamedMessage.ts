@@ -23,6 +23,12 @@ export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacen
 /** How the CLI acknowledges a message another agent claimed: that agent has it. */
 export const CLAIM_HELD_REASON = 'claim-held';
 
+/**
+ * The CLI's reason for a turn that ran and printed nothing. When it was named or
+ * replied to it closes its claim as completed then, so only this says what happened.
+ */
+export const EMPTY_TURN_REASON = 'empty-output';
+
 /** The CLI's reason for an event it can't take now, because its agent is at work on something else. */
 const BUSY_REASON = 'claimed-work';
 /**
@@ -69,7 +75,7 @@ export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as reado
 /**
  * A person's message in the channel that this agent woke on without a mark: it
  * owns a task or PR the message names, was named or replied to, or every listener
- * woke. How its turn ended decides here too, once its claim says it had its turn.
+ * woke. How its turn ended decides here too, once it is known that it had its turn.
  */
 export const heardUnmarked = (payload: unknown): boolean => {
   const { senderIsHuman, threadRootId } = (payload || {}) as { senderIsHuman?: unknown; threadRootId?: unknown };

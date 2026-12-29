@@ -28,7 +28,7 @@ import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
 import {
-  HEARD_FIRST, heardAsListener, heardItFirst, unansweredBecause, type UnnamedVia,
+  EMPTY_TURN_REASON, HEARD_FIRST, heardAsListener, heardItFirst, unansweredBecause, type UnnamedVia,
 } from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
@@ -346,8 +346,9 @@ const withAnotherAgent = async (row: UnnamedRow, messageId: string): Promise<boo
 /**
  * F842: an agent that has a message from the channel couldn't answer it, as far as
  * its event says (unansweredBecause). The one that heard it first may never have
- * claimed it: an SDK or webhook agent doesn't have to. Any other had it by its
- * claim, so without one its failure is its own. True when somebody else has it now.
+ * claimed it: an SDK or webhook agent doesn't have to. Any other is judged when it
+ * let its claim go, or its turn ran and printed nothing, unless another agent it
+ * woke with has the message. True when somebody else has it now.
  */
 async function passFailedOn(
   row: UnnamedRow, reason: 'failed' | 'not-picked-up', delivery: UnnamedRow['delivery'] = row.delivery,
@@ -356,14 +357,17 @@ async function passFailedOn(
   const self = identityKey(row.agentName, row.instanceId);
   // Whoever holds the message is answering it, another turn of this agent too.
   if ((await MessageClaimService.holder(messageId))?.claimed) return false;
-  let letGoBy = [self];
+  const letGoBy = await MessageClaimService.letGoBy(messageId);
+  const letGo = letGoBy.includes(self);
   if (!heardItFirst(row.payload)) {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
     const { ownAgentFirstOn } = require('./unnamedListenerService') as typeof import('./unnamedListenerService');
-    letGoBy = ownAgentFirstOn() ? await MessageClaimService.letGoBy(messageId) : [];
-    if (!letGoBy.includes(self) || await withAnotherAgent(row, messageId)) return false;
+    if (!ownAgentFirstOn() || !(letGo || delivery?.reason === EMPTY_TURN_REASON)
+      || await withAnotherAgent(row, messageId)) return false;
   }
-  if (await alreadyAnswered(row)) return false;
+  // An agent that can't run, and says so in the pod, refuses its claim and settles
+  // the event as an error. That line isn't an answer.
+  if (!(letGo && delivery?.outcome === 'error') && await alreadyAnswered(row)) return false;
   // Not after a turn that failed, or a reply that was held: there was more to say.
   if (delivery?.outcome === 'no_action' && await reactedTo(row)) return false;
   return (await passRowOn(row, reason, letGoBy)).queued;
