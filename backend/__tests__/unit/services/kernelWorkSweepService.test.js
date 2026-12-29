@@ -42,6 +42,7 @@ jest.mock('../../../models/User', () => ({ findById: jest.fn() }));
 jest.mock('../../../services/githubAppService', () => ({ isPatConfigured: jest.fn(() => false) }));
 
 const Task = require('../../../models/Task');
+const Pod = require('../../../models/Pod');
 const User = require('../../../models/User');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const KernelWorkSweepService = require('../../../services/kernelWorkSweepService');
@@ -102,6 +103,11 @@ beforeEach(() => {
   });
   AgentInstallation.findOne.mockReturnValue({
     select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+  });
+  // No member goes by the assignee's name, so a holder with another name is
+  // somebody else (F841).
+  Pod.findById.mockReturnValue({
+    select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ members: [] }) }),
   });
 });
 
@@ -275,7 +281,7 @@ describe("F841 — somebody else's assignment outlives a lapsed holder", () => {
       lapsedTask({ taskId: 'TASK-008', claimedBy: HOLDER_ID, assignee: 'sprint-impl' }),
     ];
     mockHolderResolves('gone-dark');
-    require('../../../models/Pod').findById.mockImplementationOnce(() => { throw new Error('no database'); });
+    Pod.findById.mockImplementationOnce(() => { throw new Error('no database'); });
     Task.find.mockReturnValue({
       select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) }),
     });
