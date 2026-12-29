@@ -14,11 +14,13 @@ const { sweepAccountDeletions } = require('../../../services/accountDeletionServ
 const { sweepSlackInboundRetries } = require('../../../services/slackInboundRetryService');
 const cron = require('node-cron');
 const scheduler = require('../../../services/schedulerService');
+const AgentEventService = require('../../../services/agentEventService');
 const { dispatchAssignedTaskWakes } = require('../../../services/assignedTaskWakeService');
 
 it('starts the assigned-row dispatcher on the one-minute clock and stops it with the scheduler', async () => {
   jest.useFakeTimers();
   const heartbeat = jest.spyOn(scheduler.constructor, 'dispatchScheduledAgentHeartbeats').mockResolvedValue({});
+  const requeue = jest.spyOn(AgentEventService, 'requeueSilentRenewed').mockResolvedValue(0);
   try {
     scheduler.start();
     const minuteJobs = cron.schedule.mock.results.map((result) => result.value)
@@ -35,6 +37,7 @@ it('starts the assigned-row dispatcher on the one-minute clock and stops it with
   } finally {
     scheduler.stop();
     heartbeat.mockRestore();
+    requeue.mockRestore();
     jest.clearAllTimers();
     jest.useRealTimers();
   }
