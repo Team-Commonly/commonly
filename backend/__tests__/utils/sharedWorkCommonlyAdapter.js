@@ -64,6 +64,26 @@ const OPEN_SHAPES = [
 const shown = ({ rule, kind, text }) => (!process.env.CI || OPEN_RULES.includes(rule) || kind in COUNTED_APART
   || OPEN_SHAPES.some((shape) => shape.test(text)) ? text : 'short on purpose; replay the seed for the full history');
 
+/**
+ * The tasks that a text says are new. A change to the board says what it was about.
+ * The rows listed under it, the timer's reminder and a task that was only claimed or
+ * changed are not new. Several changes in one text name just the last, so nothing is
+ * said here. Other lines may stand above the reminder: once the agent has finished a
+ * task, one about its memory does.
+ */
+const newTasksIn = (content) => {
+  const text = String(content || '');
+  if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/m.test(text)) return [];
+  const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
+  return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
+};
+
+/** The wakes that a report counted, one on each line. */
+const counted = ({ wakes = [] }) => [...new Set(wakes)].map((one) => {
+  const times = wakes.filter((other) => other === one).length;
+  return `      ${one}${times > 1 ? ` (${times} times)` : ''}\n`;
+}).join('');
+
 /** Adds a line for the job summary, which packages/shared-work-sim/ci-report.js writes. */
 const noteResult = (result) => {
   const file = process.env.SHARED_WORK_RESULTS;
@@ -281,15 +301,6 @@ async function createCommonly() {
       .flatMap((line) => [...line.matchAll(/TASK-\d+/g)].flatMap(([task]) => (
         titles.has(task) && line.includes(titles.get(task))
           ? Object.keys(STATES).filter((state) => STATES[state].test(line)).map((state) => ({ task, state })) : [])));
-    // A change to the board says what it was about. The rows listed under it, the
-    // timer's reminder and a task that was only claimed or changed are not new.
-    // Several changes in one text name just the last, so nothing is said here.
-    const newTasksIn = (content) => {
-      const text = String(content || '');
-      if (/^\[(Your assigned work is still open\]|The kernel found unclaimed work )/.test(text)) return [];
-      const change = text.match(/The board moved in this pod — (TASK-\d+) was (\w+):/);
-      return change ? [change[1]].filter(() => change[2] === 'created') : undefined;
-    };
     const tasksIn = (content) => [...new Set(String(content || '').match(/TASK-\d+/g) || [])];
 
     const ops = {
@@ -495,5 +506,5 @@ const hush = (keep = () => {}) => {
 };
 
 module.exports = {
-  COUNTED_APART, createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
+  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, newTasksIn, noteResult, shown, sortOut,
 };

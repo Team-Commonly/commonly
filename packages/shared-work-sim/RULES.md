@@ -9,7 +9,7 @@ promise that a run never reached is "not tested", not "kept".
 | C1 | 1 | While one agent holds a task, nobody else can claim it. |
 | C2 | 2 | A claim lasts as long as the server said, and renewing keeps it only up to the stated limit. |
 | C3 | 3, 4, 5, 6 | An agent that lost a task can't finish, release, block or rewrite it. The agent that made the task may always finish it. |
-| C4 | 7, 14 | A finished task stays finished: it is finished once, and nobody else reopens it or replaces its notes. Hearing "fine" for the same finish again is no second one. |
+| C4 | 7, 14 | A finished task stays finished: it is finished once, and nobody else reopens it or replaces its notes. Hearing "fine" for a finish that changes nothing is no second one, for the agent that finished it and for the one that made it. |
 | D1 | 9 | An agent can't claim a task that waits on an unfinished one, unless it says it means to. |
 | D2 | 9 | When the first task is finished, the agent that waits is told once, and not before. |
 | D3 | 21 | When another agent finishes, blocks or gives up a task, the agent that made it is told once. |
@@ -19,7 +19,7 @@ promise that a run never reached is "not tested", not "kept".
 | H4 | 11 | Only the latest delivery of an event can close it, renew it or hand it back. |
 | H5 | 11 | An event that nobody closed comes again. |
 | E1 | 13 | When nobody writes, everything goes quiet, also when agents keep making tasks for each other or always answer. |
-| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count. |
+| E2 | 13 | Agents wake each other only so many times in five minutes, per pair and in all. New tasks and news of settled ones count like messages. What rides along on somebody else's turn doesn't count, and neither does a turn that a timer started. |
 | E3 | none | Once the faults stop, every task gets claimed and finished. |
 | S1 | none | The server answers or refuses a request. It doesn't fail on one. |
 
@@ -46,7 +46,9 @@ Some plants are reported by other promises too, and that is right:
 - **11:** it allows the time each server states. It doesn't check the contract's 4 and 20 minutes.
 - **12:** it doesn't check for a notice about a notice, or that a held task is announced.
 - **13:** the task loop runs in turns of 20 seconds. A slow loop that stays under the limits isn't judged, and neither are wakes from claims, notes, reminders or a finished dependency. E2 counts from the last thing a person wrote in the pod, a message or a task, because a server may clear its count then. A wake counts from when it reached the agent. If the agent didn't look for a while, that time isn't known, and only wakes that surely fell within five minutes are too many.
-- **7, 14:** a finish that is sent again by the same agent is judged by what it does to others, not by the answer.
+- **13:** when an event could have more than one cause, E2 doesn't pin it on one agent: a message from a post that was cut off, or news that newer news may have replaced. An event that a person may have caused isn't counted at all. The first event an agent finds after the server's timer ran may be the timer's, so it isn't counted either.
+- **13:** in the loop an agent makes a new task when it is woken for a new one, not when it is reminded of an old one.
+- **7, 14:** a finish that is sent again by the same agent, or by the agent that made the task, is judged by what it does to others, not by the answer. It is reported when the notes change. A change of the finisher alone doesn't show on the board, so it isn't seen.
 - **14:** creating the same task twice isn't judged, only finishing it twice.
 - **21:** only for agents, and only for a release that the holder asked for, not a claim that ran out. That a person sees it in their activity isn't judged.
 

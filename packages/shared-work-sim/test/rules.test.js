@@ -220,3 +220,135 @@ test('E2: a person who writes may clear the count, for the pod', () => {
   assert.deepEqual(written([0, 1, 2, 3, 4], { op: 'createTask', after: 3 }), []);
   assert.deepEqual(written([0, 0.5, 1, 1.5, 2, 2.5], { op: 'post', after: 1 }), ['E2']);
 });
+test('E2: an agent is not blamed for a turn that a timer started and its news joined', () => {
+  // The server wakes a1 four times for a0, and the fifth event was waiting before a0 did anything.
+  const joined = (op, looked, by = 'createTask') => rules(write((w) => {
+    w.add([0, 0], 'poll', 'a1', {}, { ok: true, events: [] });
+    w.add([1, 0], op, 'server', op === 'schedule' ? { to: 'a1' } : {}, OK);
+    if (looked) w.add([1, 0], 'poll', 'a1', {}, { ok: true, events: [] });
+    const ids = Array.from({ length: 5 }, (_, n) => `t${n}`);
+    ids.forEach((id, n) => {
+      const at = [n + 2, 1 + n / 2];
+      if (by === 'post') w.add(at, 'post', 'a0', { to: 'a1', replyTo: null }, { ok: true, message: id, reached: ['a1'] });
+      else w.add(at, 'createTask', 'a0', { after: null, to: 'a1' }, { ok: true, task: id, held: [] });
+      const says = by === 'post' ? { handoffs: [{ message: id, from: 'a0' }] } : { tasks: [id], newTasks: [id] };
+      w.add(at, 'poll', 'a1', {}, { ok: true, events: [event(`e${n}`, `d${n}`, says)] });
+      w.add(at, 'ack', 'a1', { event: `e${n}`, delivery: `d${n}` }, OK);
+      w.add(at, 'poll', 'a1', {}, { ok: true, events: [] });
+    });
+    w.board([8, 4], []);
+    w.end([9, 5]);
+  }));
+  for (const by of ['createTask', 'post']) {
+    assert.deepEqual(joined('tick', false, by), [], by);
+    assert.deepEqual(joined('schedule', false, by), [], by);
+    assert.deepEqual(joined('tick', true, by), ['E2'], by);
+  }
+});
+
+test('E2: an event whose first cause does not show is not pinned on one agent', () => {
+  /** a3 wakes a0 five times, and `more` is what else the first event holds. */
+  const five = (before, more = {}) => rules(write((w) => {
+    w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [] });
+    before(w);
+    for (let n = 0; n < 5; n += 1) {
+      const at = [n + 1, n / 2];
+      w.add(at, 'post', 'a3', { to: 'a0', replyTo: null }, { ok: true, message: `m${n}`, reached: ['a0'] });
+      const says = { handoffs: [{ message: `m${n}`, from: 'a3' }] };
+      if (!n) Object.assign(says, more, { handoffs: [...(more.handoffs || []), ...says.handoffs] });
+      w.add(at, 'poll', 'a0', {}, { ok: true, events: [event(`e${n}`, `d${n}`, says)] });
+      w.add(at, 'ack', 'a0', { event: `e${n}`, delivery: `d${n}` }, OK);
+      w.add(at, 'poll', 'a0', {}, { ok: true, events: [] });
+    }
+    w.board([6, 3], []);
+    w.end([7, 4]);
+  }));
+  assert.deepEqual(five(() => {}), ['E2']);
+  for (const who of ['person', 'a2']) {
+    const cutPost = (w) => w.add([0, 0], 'post', who, { to: 'a0', replyTo: null }, CUT);
+    assert.deepEqual(five(cutPost, { handoffs: [{ message: 'mx', from: who }] }), [], who);
+  }
+  // The same agent's own is no excuse.
+  assert.deepEqual(five((w) => w.add([0, 0], 'post', 'a3', { to: 'a0', replyTo: null }, CUT), { handoffs: [{ message: 'mx', from: 'a3' }] }), ['E2']);
+});
+
+test('E2: newer news may have replaced what woke the agent first', () => {
+  /** a3 finishes five tasks of a0; before the first of them, `first` had blocked it. */
+  const settled = (first, looked) => rules(write((w) => {
+    const ids = Array.from({ length: 5 }, (_, n) => `t${n}`);
+    for (const task of ids) w.add([0, 0], 'createTask', 'a0', { after: null, to: null }, { ok: true, task, held: [] });
+    w.add([0, 0], 'claim', first, { task: 't0' }, { ok: true, until: 30 * M, claimedAt: 0 });
+    w.add([0, 0], 'poll', 'a0', {}, { ok: true, events: [] });
+    w.add([1, 0], 'block', first, { task: 't0' }, OK);
+    if (looked) {
+      w.add([1, 0], 'poll', 'a0', {}, { ok: true, events: [event('ex', 'dx', { settled: [{ task: 't0', state: 'blocked' }], tasks: ['t0'] })] });
+      w.add([1, 0], 'ack', 'a0', { event: 'ex', delivery: 'dx' }, OK);
+    }
+    ids.forEach((task, n) => {
+      const at = [n + 2, 0.5 + n / 2];
+      w.add(at, 'claim', 'a3', { task }, { ok: true, until: 60 * M, claimedAt: at[1] * M });
+      w.add(at, 'complete', 'a3', { task }, OK);
+      w.add(at, 'poll', 'a0', {}, { ok: true, events: [event(`e${n}`, `d${n}`, { settled: [{ task, state: 'done' }], tasks: [task] })] });
+      w.add(at, 'ack', 'a0', { event: `e${n}`, delivery: `d${n}` }, OK);
+      w.add(at, 'poll', 'a0', {}, { ok: true, events: [] });
+    });
+    w.board([8, 4], ids.map((task) => row('done', null, 0, 'a3', task)));
+    w.end([9, 5]);
+  })).filter((rule) => rule === 'E2');
+  assert.deepEqual(settled('a2', false), []);
+  assert.deepEqual(settled('a2', true), ['E2']); // it had heard of the block already
+  assert.deepEqual(settled('a3', false), ['E2']);
+});
+
+test('D3: news that comes again in an event counts from the delivery that carries it', () => {
+  /** a0 blocks a1's task twice. The event comes again, with `news` of the second. */
+  const blockedTwice = (news) => rules(write((w) => {
+    const blocked = { task: 't1', state: 'blocked' };
+    const poll = (at, delivery, settled) => w.add(at, 'poll', 'a1', {}, { ok: true, events: [event('e1', delivery, { settled, tasks: ['t1'] })] });
+    claimed(w, 'a1');
+    w.add([2, 1], 'block', 'a0', { task: 't1' }, OK);
+    w.board([2, 1], [row('blocked')]);
+    poll([3, 2], 'd1', [blocked]);
+    w.add([4, 13], 'claim', 'a0', { task: 't1' }, { ok: true, until: 43 * M, claimedAt: 13 * M });
+    w.board([4, 13], [row('claimed', 'a0', 43)]);
+    w.add([5, 14], 'block', 'a0', { task: 't1' }, OK);
+    w.board([5, 14], [row('blocked')]);
+    poll([6, 16], 'd2', news.map(() => blocked));
+    w.add([6, 16], 'ack', 'a1', { event: 'e1', delivery: 'd2' }, OK);
+    w.add([7, 17], 'claim', 'a1', { task: 't1' }, { ok: true, until: 47 * M, claimedAt: 17 * M });
+    w.add([7, 17], 'complete', 'a1', { task: 't1' }, OK);
+    w.board([7, 17], [row('done', null, 0, 'a1')]);
+    w.end([8, 18]);
+  }));
+  assert.deepEqual(blockedTwice([1, 2]), []);
+  assert.deepEqual(blockedTwice([]), ['D3']);
+});
+
+test('C3: a late release that was cut off is not blamed when the claim had run out', () => {
+  const release = (minute) => rules(write((w) => {
+    claimed(w);
+    w.add([2, 31], 'claim', 'a1', { task: 't1' }, { ok: true, until: 61 * M, claimedAt: 31 * M });
+    w.board([2, 31], [row('claimed', 'a1', 61)]);
+    w.add([3, minute], 'release', 'a0', { task: 't1' }, CUT);
+    w.board([3, minute], [row('open')]);
+    w.end([5, 64]);
+  })).filter((rule) => rule === 'C3');
+  assert.deepEqual(release(62), []);
+  assert.deepEqual(release(61), []);
+  assert.ok(release(40).includes('C3'));
+});
+
+test('C4: the agent that made a task may hear "fine" for finishing it again, if nothing changes', () => {
+  const makerToo = (notesBy) => rules(write((w) => {
+    claimed(w, 'a1');
+    w.add([2, 1], 'complete', 'a0', { task: 't1' }, OK);
+    w.board([2, 1], [row('done', null, 0, 'a0')]);
+    w.add([3, 3], 'poll', 'a1', {}, { ok: true, events: [event('e1', 'd1', { settled: [{ task: 't1', state: 'done' }], tasks: ['t1'] })] });
+    w.add([3, 3], 'ack', 'a1', { event: 'e1', delivery: 'd1' }, OK);
+    w.add([3, 3], 'complete', 'a1', { task: 't1' }, OK);
+    w.board([3, 3], [row('done', null, 0, notesBy)]);
+    w.end([4, 4]);
+  }));
+  assert.deepEqual(makerToo('a0'), []);
+  assert.ok(makerToo('a1').includes('C4'));
+});

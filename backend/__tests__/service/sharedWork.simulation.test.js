@@ -31,7 +31,7 @@ jest.mock('../../services/systemActionLineService', () => ({
 const { makePlan, shrink, simulate } = require('../../../packages/shared-work-sim/src');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const {
-  COUNTED_APART, createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
+  COUNTED_APART, counted, createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
 } = require('../utils/sharedWorkCommonlyAdapter');
 
 const only = Number(process.env.SHARED_WORK_SEED) || null;
@@ -83,7 +83,7 @@ describe('shared work under faults', () => {
     const seconds = ((performance.now() - began) / 1000).toFixed(1);
     process.stdout.write(`seed ${plan.seed}: ${plan.agents} agents, ${plan.steps.length} rounds${plan.restarts ? ' with server restarts' : ''}, `
       + `${history.length} calls, ${seconds}s, ${rest.length} broken; counted apart: ${apart}\n${cut(history)}`
-      + `${broken.map((one) => `  ${one.kind in COUNTED_APART ? '(counted apart) ' : ''}${one.rule} round ${one.step}: ${shown(one)}\n`).join('')}`);
+      + `${broken.map((one) => `  ${one.kind in COUNTED_APART ? '(counted apart) ' : ''}${one.rule} round ${one.step}: ${shown(one)}\n${counted(one)}`).join('')}`);
     const worked = history.filter((call) => ['claim', 'complete', 'poll'].includes(call.op) && call.answer.ok).length;
     noteResult({
       type: 'run',

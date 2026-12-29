@@ -24,7 +24,7 @@ jest.mock('../../services/systemActionLineService', () => ({
 const { RULES, makePlan, simulate } = require('../../../packages/shared-work-sim/src');
 const { setupMongoDb, closeMongoDb } = require('../utils/testUtils');
 const {
-  createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
+  counted, createCommonly, fakeTheClock, hush, noteResult, shown, sortOut,
 } = require('../utils/sharedWorkCommonlyAdapter');
 const { PLANTS, UNPROVEN, absent } = require('../utils/sharedWorkPlants');
 
@@ -90,7 +90,7 @@ describe('a bug planted in shared work', () => {
       const broken = await run(seed, plan, base);
       without.set(one, broken);
       known.set(key, new Set([...(known.get(key) || []), ...broken.map(kindOf)]));
-      say(`  seed ${seed}, ${plan}, ${base || 'no plant'}: ${broken.length} broken ${JSON.stringify([...new Set(broken.map((each) => kindOf({ ...each, text: shown(each) })))])}`);
+      say(`  seed ${seed}, ${plan}, ${base || 'no plant'}: ${broken.length} broken ${JSON.stringify([...new Set(broken.map((each) => kindOf({ ...each, text: shown(each) })))])}\n${broken.map(counted).join('')}`);
     }
     return { broken: without.get(one), seen: known.get(key) };
   };
@@ -123,7 +123,7 @@ describe('a bug planted in shared work', () => {
       if (hit && !hit.others.length) break;
     }
     const only = Boolean(hit) && !hit.others.length;
-    say(`${name} (${says}): ${hit ? `caught${only ? ' alone' : `, with ${hit.others}`}, seed ${hit.seed} round ${hit.step}, ${hit.rule}: ${hit.text}` : 'NOT CAUGHT'}\n${
+    say(`${name} (${says}): ${hit ? `caught${only ? ' alone' : `, with ${hit.others}`}, seed ${hit.seed} round ${hit.step}, ${hit.rule}: ${hit.text}` : 'NOT CAUGHT'}\n${hit ? counted(hit) : ''}${
       also.slice(0, 5).map((one) => `  other promises, ${one}\n`).join('')}`);
     noteResult({
       type: 'plant', name, says, rules, ok: Boolean(hit), alone: only, others: hit?.others, rule: hit?.rule, seed: hit?.seed, step: hit?.step,
@@ -136,16 +136,18 @@ describe('a bug planted in shared work', () => {
     const found = { before: 0, after: 0 };
     const seen = new Set();
     const left = [];
-    // A loop is the same for every seed but for the network, and slow while it's broken.
-    const runs = [plan].flat().flatMap((kind) => seeds.slice(0, kind === 'agents' ? 3 : 1).map((seed) => [seed, kind]));
-    for (const [seed, kind] of runs) {
+    // A loop is slow while it's broken, and then one seed is enough. With the stand-in
+    // it is quick, and when the server's timer meets it depends on the seed.
+    const runs = [plan].flat().flatMap((kind) => seeds.slice(0, kind === 'agents' ? 3 : 8)
+      .map((seed, n) => [seed, kind, kind === 'agents' || !n]));
+    for (const [seed, kind, both] of runs) {
       const of = (broken) => broken.filter((one) => rules.includes(one.rule));
-      const before = of((await runBase(seed, kind, null)).broken);
+      const before = both ? of((await runBase(seed, kind, null)).broken) : [];
       before.forEach((one) => seen.add(one.rule));
       found.before += before.length;
       const after = of((await runBase(seed, kind, name)).broken);
       found.after += after.length;
-      left.push(...after.map((one) => `seed ${seed}, ${kind}, round ${one.step}, ${one.rule}: ${shown(one)}`));
+      left.push(...after.map((one) => `seed ${seed}, ${kind}, round ${one.step}, ${one.rule}: ${shown(one)}\n${counted(one)}`));
     }
     // Each of them has to be broken without it, or its going away shows nothing.
     const unseen = rules.filter((rule) => !seen.has(rule));

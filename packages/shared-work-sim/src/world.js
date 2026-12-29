@@ -34,6 +34,7 @@
  *   restartServer                        kills what that server is doing; its open
  *                                        calls answer { ok: false, unknown: true }
  *
+ * A poll hands over everything that waits for the agent.
  * `deliveries` is [{ event, delivery }]. An event's `handoffs` are the messages
  * it hands to this agent; `finished` is [{ task, after }], "your task `task` can
  * start, because `after` is done". `settled` is [{ task, state }], "the task you
@@ -91,7 +92,8 @@ const HIT_BY_RESTART = { claim: 1, complete: 1, renew: 1, ack: 1, poll: 1 };
  *
  * `agentTasks` lets agents make tasks too. `taskLoop` adds a stretch after the
  * steps in which every agent that is woken for a new task makes another one, for
- * the agent that made it ('back') or for the next agent ('on'). `talk` adds one of
+ * the agent that made it ('back') or for the next agent ('on'). A reminder of an
+ * old task isn't such a wake. `talk` adds one of
  * messages: every agent answers every message ('answers'), or, with no answers, one
  * agent writes to another again and again, and later all write in a ring ('burst').
  */
@@ -464,7 +466,8 @@ async function runPlan(plan, server) {
    * Agents that make tasks for each other, in short turns, with nobody else
    * writing. It ends once no agent has been woken for a while.
    */
-  const LOOP = { turn: 20000, quiet: 12, most: 36 };
+  // Long enough for a chain, one late reminder and the quiet after each.
+  const LOOP = { turn: 20000, quiet: 12, most: 40 };
   const runTaskLoop = async () => {
     faults = false;
     const seen = new Set();
@@ -473,12 +476,19 @@ async function runPlan(plan, server) {
     for (let n = 0; n < LOOP.most && quiet < LOOP.quiet; n += 1) {
       let woken = 0;
       await runStep(LOOP.turn, async () => {
-        if (n % 3 === 0) await record(0, 'tick', 'server', {});
-        for (const [at, agent] of agents.entries()) {
+        const everyone = [...agents.entries()];
+        // Whoever looks right after the timer shows which wakes aren't the timer's.
+        const looks = n % 3 ? everyone : [...everyone, null, ...everyone];
+        for (const look of looks) {
+          if (!look) {
+            await record(0, 'tick', 'server', {});
+            continue;
+          }
+          const [at, agent] = look;
           const { events = [] } = await record(0, 'poll', agent.id, {});
           woken += events.length;
           const isNew = ({ id, by, to }) => to === agent.id && by !== 'person' && !seen.has(id)
-            && events.some((event) => event.tasks?.includes(id));
+            && events.some((event) => (event.newTasks || event.tasks)?.includes(id));
           for (const task of tasks.filter(isNew)) {
             seen.add(task.id);
             await record(0, 'claim', agent.id, { task: task.id, override: false });

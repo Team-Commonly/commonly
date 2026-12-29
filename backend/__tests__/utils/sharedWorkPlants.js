@@ -253,7 +253,7 @@ const PLANTS = {
     says: 'new tasks from agents wake their assignee only within the limits for mentions',
     keeps: ['E1', 'E2'],
     rules: [],
-    plan: 'back',
+    plan: ['back', 'on'],
     edits: [
       [WAKES, '        const folded = await AgentEvent.findOneAndUpdate(', `        const wokenBy = ${on('taskLimit', 'taskPairLimit', 'taskPodLimit', 'tellMakerWithin')} && kind === 'created' && actorKey ? actorKey : null;
         if (wokenBy && await overLimit(agentName, instanceId)) return true;
@@ -279,7 +279,7 @@ const PLANTS = {
     says: 'both of these at once: news of settled tasks counts toward the limits too, and past them it waits for the next turn',
     keeps: ['D3', 'E1', 'E2'],
     rules: [],
-    plan: ['agents', 'back'],
+    plan: ['agents', 'back', 'on'],
     edits: [[EVENTS, '    const events = claimed.map((event) => {', `    const waiting = ((global as any).sharedWorkKept || []) as any[];
     const turn = claimed.find((event) => event.deliveryMode !== 'digest') as any;
     const forIt = (one: any) => one.podId === String(turn?.podId) && one.agentName === safeAgentName && one.instanceId === safeInstanceId;

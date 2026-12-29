@@ -12,8 +12,11 @@ const planFor = (seed) => makePlan({
 // Each of these is correct, and none may be blamed: neither for random steps, with
 // servers that restart, nor for agents that keep making tasks or answering.
 const CORRECT = [
-  {}, { reminds: true }, { finishAgain: true }, { heldUnsaid: true }, { personClears: true },
-  { reminds: true, finishAgain: true, heldUnsaid: true, personClears: true },
+  {}, { reminds: true }, { reminds: 3 }, { finishAgain: true }, { heldUnsaid: true }, { personClears: true },
+  { folds: true }, { folds: 'newest' }, { folds: true, reminds: 3 },
+  {
+    reminds: true, finishAgain: true, heldUnsaid: true, personClears: true, folds: 'newest',
+  },
 ];
 const LOOPS = [[2, { taskLoop: 'back' }], [4, { taskLoop: 'on' }], [5, { taskLoop: 'on' }],
   [2, { talk: 'answers' }], [5, { talk: 'answers' }], [2, { talk: 'burst' }], [5, { talk: 'burst' }]];
@@ -60,6 +63,8 @@ for (const [agents, taskLoop] of [[2, 'back'], [5, 'on']]) {
     const plan = makePlan({ seed: 1, agents, steps: 0, taskLoop });
     const wrong = await simulate(plan, () => createReference({ broken: 'taskFlood' }));
     assert.deepEqual([...new Set(wrong.broken.map((one) => one.rule))].sort(), ['E1', 'E2']);
+    // The report says which wakes it counted.
+    for (const { wakes, text } of wrong.broken.filter((one) => one.rule === 'E2')) assert.equal(wakes.length, Number(text.match(/(\d+) times/)[1]));
     const right = await simulate(plan, () => createReference());
     assert.deepEqual(right.broken, []);
     // It did go round before it stopped.
