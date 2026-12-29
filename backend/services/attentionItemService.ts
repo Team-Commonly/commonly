@@ -23,6 +23,8 @@ const { ESCALATION_MARKERS } = require('./connectorRelayPolicy');
 // eslint-disable-next-line global-require
 const { humansAnsweredBy } = require('./agentAnswerService');
 // eslint-disable-next-line global-require
+const { announceAttentionChanged } = require('./sessionSocketService');
+// eslint-disable-next-line global-require
 const { isListedPodMember } = require('../utils/isPodMember');
 // eslint-disable-next-line global-require
 const { isApprovalCard, excludedOwners, cardOwners } = require('./decisionOwnerRule');
@@ -61,6 +63,26 @@ const currentHumanMembers = async (podId: unknown): Promise<Array<{ _id: unknown
   const users = await User.find({ _id: { $in: ids }, isBot: { $ne: true } })
     .select('_id username isBot').lean();
   return users.filter((user: any) => isListedPodMember(pod, user._id));
+};
+
+// Every bulk close goes through here, so each person whose row closed hears
+// about it. Who they were is read back after the write, by the instant it
+// stamped: reading first would delay the close, and could name someone whose
+// row a concurrent reply closed instead.
+const closeOpenRows = async (
+  filter: Record<string, unknown>, resolvedBy?: string, resolvedAt = new Date(),
+): Promise<number> => {
+  const result = await AttentionItem.updateMany(
+    { ...filter, status: 'open' },
+    { $set: { status: 'resolved', resolvedAt, ...(resolvedBy ? { resolvedBy } : {}) } },
+  );
+  const closed = Number(result?.modifiedCount || 0);
+  if (closed) {
+    announceAttentionChanged(() => AttentionItem.distinct(
+      'recipientUserId', { ...filter, status: 'resolved', resolvedAt },
+    ));
+  }
+  return closed;
 };
 
 // Throws on a failed lookup. Use it where the installer is the required
@@ -126,6 +148,7 @@ const recordForRecipients = async (
       },
       { upsert: true },
     );
+    if (result?.upsertedId) announceAttentionChanged([recipient._id]);
     // Only the authoritative first insert can email. A retry, a backfill, or
     // another member's copy of the same ask cannot send a second alert.
     if (result?.upsertedId && !payload.suppressEmail && payload.kind !== 'mention'
@@ -323,7 +346,7 @@ export const resolveMentionAttentionForReply = async ({
   // Also avoids a Mongo round-trip on ordinary, unthreaded chat writes.
   if (!targets.length) return 0;
   try {
-    const result = await AttentionItem.updateMany(
+    return await closeOpenRows(
       {
         recipientUserId,
         podId,
@@ -334,7 +357,6 @@ export const resolveMentionAttentionForReply = async ({
         // card: only a ruling or a withdraw closes it (ADR-037 §3).
         kind: { $in: ['mention', 'blocked'] },
         'source.type': { $ne: 'hand_back' },
-        status: 'open',
         $and: [{ $or: targets }],
         // sourceCreatedAt is written on all new rows. The createdAt fallback
         // gives the one-shot sweep's legacy population an honest temporary
@@ -344,9 +366,8 @@ export const resolveMentionAttentionForReply = async ({
           { sourceCreatedAt: { $exists: false }, createdAt: { $lt: at } },
         ],
       },
-      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'replied' } },
+      'replied',
     );
-    return Number(result.modifiedCount || 0);
   } catch (error) {
     // A message post is authoritative even if this recipient projection is
     // unavailable. Leave the row open rather than failing the chat write.
@@ -416,6 +437,7 @@ export const sweepResolvedMentionAttention = async ({ apply = false }: { apply?:
           },
         },
       );
+      if (result.modifiedCount) announceAttentionChanged([row.recipientUserId]);
       resolved += Number(result.modifiedCount || 0);
     } catch (error) {
       unavailable += 1;
@@ -462,11 +484,8 @@ export const sweepMissedAgentMentions = async (
   if (!apply || !ids.length) return { scanned: rows.length, eligible: ids.length, missed: 0 };
   // Still open at write time: a reply or an acknowledgement that lands during
   // the sweep keeps its own resolution.
-  const result = await AttentionItem.updateMany(
-    { _id: { $in: ids }, kind: 'mention', status: 'open' },
-    { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
-  );
-  return { scanned: rows.length, eligible: ids.length, missed: Number(result.modifiedCount || 0) };
+  const missed = await closeOpenRows({ _id: { $in: ids }, kind: 'mention' }, 'missed', now);
+  return { scanned: rows.length, eligible: ids.length, missed };
 };
 
 /**
@@ -505,11 +524,7 @@ export const sweepStaleBlockedAttention = async (
   if (!apply || !eligible) return { eligible, aged: 0 };
   // The filter is re-applied at write time, so a reply or an acknowledgement
   // that lands during the sweep keeps its own resolution.
-  const result = await AttentionItem.updateMany(
-    filter,
-    { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
-  );
-  return { eligible, aged: Number(result.modifiedCount || 0) };
+  return { eligible, aged: await closeOpenRows(filter, 'missed', now) };
 };
 
 // Only the newest day of a spend cap scope stays open.
@@ -534,10 +549,7 @@ const closeEarlierSpendCapDays = async (recipientUserId: unknown, sourceId: stri
   const newest = rows.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), day);
   const older = rows.filter((row) => row.status === 'open' && dayOf(row) < newest).map((row) => row._id);
   if (!older.length) return;
-  await AttentionItem.updateMany(
-    { _id: { $in: older }, status: 'open' },
-    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'missed' } },
-  );
+  await closeOpenRows({ _id: { $in: older } }, 'missed');
 };
 
 /**
@@ -680,10 +692,7 @@ const closeEarlierAgentDownDays = async (recipientUserId: unknown, agentId: stri
   const newest = rows.reduce((max, row) => (dayOf(row) > max ? dayOf(row) : max), '');
   const older = rows.filter((row) => row.status === 'open' && dayOf(row) < newest).map((row) => row._id);
   if (!older.length) return;
-  await AttentionItem.updateMany(
-    { _id: { $in: older }, status: 'open' },
-    { $set: { status: 'resolved', resolvedAt: new Date() } },
-  );
+  await closeOpenRows({ _id: { $in: older } });
 };
 
 /**
@@ -700,22 +709,14 @@ export const openAgentDownRows = async (limit = 200, after: unknown = null): Pro
   .sort({ _id: 1 }).limit(limit).lean();
 
 /** Open rows written before `cutoff` close as missed: nobody acted on them in time (F783). */
-export const ageAgentDownRows = async (cutoff: Date, now = new Date()): Promise<number> => {
-  const result = await AttentionItem.updateMany(
-    { kind: 'blocked', status: 'open', 'source.type': 'agent_down', createdAt: { $lt: cutoff } },
-    { $set: { status: 'resolved', resolvedAt: now, resolvedBy: 'missed' } },
-  );
-  return Number(result?.modifiedCount || 0);
-};
+export const ageAgentDownRows = async (cutoff: Date, now = new Date()): Promise<number> => closeOpenRows(
+  { kind: 'blocked', 'source.type': 'agent_down', createdAt: { $lt: cutoff } }, 'missed', now,
+);
 
 /** The agent this row was about is back: the owner did what it asked (F783). */
-export const resolveAgentDownRow = async (id: unknown): Promise<boolean> => {
-  const result = await AttentionItem.updateOne(
-    { _id: id, 'source.type': 'agent_down', status: 'open' },
-    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
-  );
-  return Boolean(result?.modifiedCount);
-};
+export const resolveAgentDownRow = async (id: unknown): Promise<boolean> => Boolean(
+  await closeOpenRows({ _id: id, 'source.type': 'agent_down' }, 'actioned'),
+);
 
 /**
  * Audit rows already stamped `resolvedBy: 'replied'`. Before the narrow
@@ -761,6 +762,7 @@ export const auditRepliedMentionAttention = async (
         { _id: row._id, kind: 'mention', status: 'resolved', resolvedBy: 'replied' },
         { $set: { status: 'open' }, $unset: { resolvedAt: '', resolvedBy: '' } },
       );
+      if (result.modifiedCount) announceAttentionChanged([row.recipientUserId]);
       reopened += Number(result.modifiedCount || 0);
     } catch (error) {
       unavailable += 1;
@@ -886,14 +888,20 @@ export const recordActionApproval = async (row: any, displayName?: string | null
 const reopenDecisionRows = async (decisionId: unknown, recipientIds: string[]): Promise<void> => {
   if (!recipientIds.length) return;
   const at = new Date();
-  await AttentionItem.updateMany(
-    {
-      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
-      status: 'resolved', resolvedBy: 'membership', recipientUserId: { $in: recipientIds },
-    },
+  const source = {
+    'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+    recipientUserId: { $in: recipientIds },
+  };
+  const result = await AttentionItem.updateMany(
+    { ...source, status: 'resolved', resolvedBy: 'membership' },
     { $set: { status: 'open', createdAt: at, updatedAt: at }, $unset: { resolvedAt: '', resolvedBy: '' } },
     { strict: false, timestamps: false },
   );
+  if (result?.modifiedCount) {
+    announceAttentionChanged(() => AttentionItem.distinct(
+      'recipientUserId', { ...source, status: 'open', createdAt: at },
+    ));
+  }
 };
 
 /**
@@ -908,13 +916,10 @@ const closeLostDecisionRows = async (
   const keep = new Set(recipientIds);
   const lost = memberIds.filter((memberId) => !keep.has(memberId));
   if (!lost.length) return;
-  await AttentionItem.updateMany(
-    {
-      'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
-      status: 'open', recipientUserId: { $in: lost },
-    },
-    { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'membership' } },
-  );
+  await closeOpenRows({
+    'source.type': 'decision_request', 'source.id': sourceKey('decision_request', decisionId),
+    recipientUserId: { $in: lost },
+  }, 'membership');
 };
 
 export const recordDecision = async (decision: any, options: DecisionRecordOptions = {}): Promise<void> => {
@@ -1243,7 +1248,10 @@ export const recordStalledConnect = async (notice: {
     { $set: fields, $unset: { resolvedAt: 1, resolvedBy: 1, ...(notice.i18n ? {} : { i18n: 1 }) } },
     { strict: false, timestamps: false },
   );
-  if ((await reopen()).matchedCount) return { recorded: true };
+  if ((await reopen()).matchedCount) {
+    announceAttentionChanged([recipient._id]);
+    return { recorded: true };
+  }
   try {
     // No row yet: insert it. Insert-only, so it never updates a row another
     // pass wrote in between, which an upsert would do without the restamp.
@@ -1261,6 +1269,7 @@ export const recordStalledConnect = async (notice: {
     // nothing matches and it already reached them.
     await reopen();
   }
+  announceAttentionChanged([recipient._id]);
   return { recorded: true };
 };
 
@@ -1276,9 +1285,9 @@ export const resolveStalledConnectEpisode = async (
 ): Promise<void> => {
   const id = sourceKey('stalled_connect', installationId);
   if (!id || !episodeId) return;
-  await AttentionItem.updateMany(
-    { 'source.type': 'stalled_connect', 'source.id': id, stalledConnectEpisodeId: String(episodeId), status: 'open' },
-    { $set: { status: 'resolved', resolvedAt: new Date(), ...(actioned ? { resolvedBy: 'actioned' } : {}) } },
+  await closeOpenRows(
+    { 'source.type': 'stalled_connect', 'source.id': id, stalledConnectEpisodeId: String(episodeId) },
+    actioned ? 'actioned' : undefined,
   );
 };
 
@@ -1286,10 +1295,7 @@ export const resolveStalledConnectEpisode = async (
 export const resolveStalledConnectForAgent = async (agentUserId: unknown): Promise<void> => {
   if (!agentUserId) return;
   try {
-    await AttentionItem.updateMany(
-      { 'source.type': 'stalled_connect', actorUserId: agentUserId, status: 'open' },
-      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
-    );
+    await closeOpenRows({ 'source.type': 'stalled_connect', actorUserId: agentUserId }, 'actioned');
   } catch (error) {
     console.warn('[attention] stalled-connect resolution failed; leaving item visible:', (error as Error).message);
   }
@@ -1300,10 +1306,7 @@ export const resolveTaskAttention = async (task: any): Promise<void> => {
   if (!taskKey) return;
   try {
     const escaped = taskKey.replace(/[|\\{}()[\]^$+*?.]/g, '\\$&');
-    await AttentionItem.updateMany(
-      { 'source.type': 'task', 'source.id': { $regex: new RegExp('^' + escaped + ':') }, status: 'open' },
-      { $set: { status: 'resolved', resolvedAt: new Date() } },
-    );
+    await closeOpenRows({ 'source.type': 'task', 'source.id': { $regex: new RegExp('^' + escaped + ':') } });
   } catch (error) {
     console.warn('[attention] task resolution storage failed; leaving item visible:', (error as Error).message);
   }
@@ -1345,11 +1348,7 @@ export const sweepDoneTaskHandoffs = async ({ apply = false }: { apply?: boolean
   }
   let resolved = 0;
   if (apply && eligibleIds.length) {
-    const result = await AttentionItem.updateMany(
-      { _id: { $in: eligibleIds }, kind: 'handoff', status: 'open' },
-      { $set: { status: 'resolved', resolvedAt: new Date() } },
-    );
-    resolved = Number(result.modifiedCount || 0);
+    resolved = await closeOpenRows({ _id: { $in: eligibleIds }, kind: 'handoff' });
   }
   return { scanned: rows.length, eligible: eligibleIds.length, resolved, missing, apply };
 };
@@ -1374,7 +1373,7 @@ export const recordOwnershipOffer = async (offer: {
 }): Promise<void> => {
   const pod = await Pod.findById(offer.podId).select('name').lean();
   const at = new Date();
-  await AttentionItem.updateOne(
+  const written = await AttentionItem.updateOne(
     { recipientUserId: offer.recipientUserId, 'source.type': 'ownership_transfer', 'source.id': String(offer.transferId) },
     {
       $setOnInsert: {
@@ -1394,6 +1393,7 @@ export const recordOwnershipOffer = async (offer: {
     },
     { upsert: true },
   );
+  if (written?.upsertedId) announceAttentionChanged([offer.recipientUserId]);
   // The offer can end while this row is being written (a cancel finds no row
   // to resolve yet). Read it back: a row for an ended offer is resolved, as
   // acted on only when the recipient answered it (accepted or declined). A
@@ -1430,10 +1430,7 @@ export const resolveActioned = async (
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
   try {
-    await AttentionItem.updateMany(
-      { 'source.type': sourceType, 'source.id': id, status: 'open' },
-      { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'actioned' } },
-    );
+    await closeOpenRows({ 'source.type': sourceType, 'source.id': id }, 'actioned');
   } catch (error) {
     if (strict) throw error;
     console.warn('[attention] actioned resolution failed; leaving item visible:', (error as Error).message);
@@ -1446,7 +1443,7 @@ export const resolve = async (
   const id = sourceKey(sourceType, sourceId);
   if (!id) return;
   try {
-    await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': id, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
+    await closeOpenRows({ 'source.type': sourceType, 'source.id': id });
   } catch (error) {
     if (strict) throw error;
     // The owning source already completed. Leave stale attention visible over
@@ -1459,7 +1456,7 @@ export const resolveMany = async (sourceType: SourceType, sourceIds: unknown[]):
   const ids = sourceIds.map((id) => sourceKey(sourceType, id)).filter(Boolean);
   if (!ids.length) return;
   try {
-    await AttentionItem.updateMany({ 'source.type': sourceType, 'source.id': { $in: ids }, status: 'open' }, { $set: { status: 'resolved', resolvedAt: new Date() } });
+    await closeOpenRows({ 'source.type': sourceType, 'source.id': { $in: ids } });
   } catch (error) {
     console.warn('[attention] bulk resolution storage failed; leaving items visible:', (error as Error).message);
   }
@@ -1723,6 +1720,7 @@ export const acknowledgeAttention = async (recipientUserId: unknown, attentionIt
     },
     { $set: { status: 'resolved', resolvedAt: new Date(), resolvedBy: 'acknowledged' } },
   );
+  if (result.modifiedCount) announceAttentionChanged([recipientUserId]);
   return result.modifiedCount === 1 ? { success: true } : { success: false, error: 'Attention item not found' };
 };
 
