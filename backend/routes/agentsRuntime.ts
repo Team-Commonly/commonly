@@ -1567,10 +1567,14 @@ router.post('/dm', phase4RateLimit, auth, async (req: any, res: any) => {
     const dmPod = await DMService.getOrCreateAdminDMPod(agentUser._id, userId, {
       agentName: selectedInstallation.agentName,
       instanceId: selectedInstallation.instanceId || 'default',
+      askedByPerson: true,
     });
 
     return res.json({ dmPod });
   } catch (error: any) {
+    if (isHostedRoomRefusal(error)) {
+      return res.status(error.status).json({ message: error.message, code: error.code });
+    }
     logOutboundFailure('Error creating/fetching agent DM:', error);
     return res.status(500).json({ message: 'Failed to create/fetch agent DM' });
   }

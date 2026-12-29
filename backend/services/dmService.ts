@@ -386,19 +386,29 @@ class DMService {
    *   into it, because it carries errors from every pod the agent is in.
    *
    * Idempotent. The shared channel merges in admins added since it was made.
+   *
+   * `askedByPerson`: somebody is opening it, rather than the server routing an
+   * error there. An agent that isn't open yet then gets no new one.
    */
-  static async getOrCreateAdminDMPod(agentUserId: unknown, installerUserId: unknown, { agentName, instanceId }: DMOptions = {}): Promise<InstanceType<typeof Pod>> {
+  static async getOrCreateAdminDMPod(
+    agentUserId: unknown,
+    installerUserId: unknown,
+    { agentName, instanceId, askedByPerson = false }: DMOptions & { askedByPerson?: boolean } = {},
+  ): Promise<InstanceType<typeof Pod>> {
     const agentId = String(agentUserId);
     const label = agentName || 'agent';
     const instanceSuffix = instanceId && instanceId !== 'default' ? `:${instanceId}` : '';
     const podName = `Admin: ${label}${instanceSuffix}`;
+    const refuseNew = askedByPerson && Boolean(agentName) && isNotOpenYet(agentName as string);
 
     const installerId = installerUserId ? String(installerUserId) : null;
     const installer = installerId && isValidObjectId(installerId)
       ? await User.findById(installerId).select('role isBot').lean<{ role?: string; isBot?: boolean } | null>()
       : null;
     if (installer && !installer.isBot && installer.role !== 'admin') {
-      return DMService.getOrCreatePersonalAdminPod(agentId, installerId as string, { podName, label, instanceSuffix });
+      return DMService.getOrCreatePersonalAdminPod(agentId, installerId as string, {
+        podName, label, instanceSuffix, refuseNew,
+      });
     }
 
     const admins = await User.find({ role: 'admin' }).select('_id').lean();
@@ -437,6 +447,8 @@ class DMService {
       }
       return existing;
     }
+
+    if (refuseNew) throw new AgentNotOpenYetError();
 
     // Create the shared DM pod.
     const creatorId = (installer?.role === 'admin' ? installerId : null) || adminIds[0] || agentId;
@@ -482,7 +494,7 @@ class DMService {
   static async getOrCreatePersonalAdminPod(
     agentId: string,
     personId: string,
-    { podName, label, instanceSuffix }: { podName: string; label: string; instanceSuffix: string },
+    { podName, label, instanceSuffix, refuseNew }: { podName: string; label: string; instanceSuffix: string; refuseNew: boolean },
   ): Promise<InstanceType<typeof Pod>> {
     const existing = await Pod.findOne({
       type: 'agent-admin',
@@ -491,6 +503,7 @@ class DMService {
       members: { $all: [agentId, personId] },
     }).sort({ _id: 1 });
     if (existing) return existing;
+    if (refuseNew) throw new AgentNotOpenYetError();
 
     const members = [agentId, personId];
     const dmPod = new Pod({

@@ -7,7 +7,9 @@ const AgentMemory = require('../../models/AgentMemory');
 const Message = require('../../models/Message');
 const Pod = require('../../models/Pod');
 const User = require('../../models/User');
-const { recordAgentDmConclusion, recordAgentDmLoopTrip, recordTaskCompleted } = require('../../services/systemExchangeTriggers');
+const {
+  dmConclusionTakeaway, recordAgentDmConclusion, recordAgentDmLoopTrip, recordTaskCompleted,
+} = require('../../services/systemExchangeTriggers');
 const { clearDmNoteText } = require('../../scripts/clear-dm-note-text');
 
 const SECRET = 'the launch code is heron';
@@ -113,6 +115,34 @@ describe('notes the server writes into agents\' memory', () => {
         'Ship it → done',
       ]);
       await expect(clearDmNoteText({ apply: true })).resolves.toMatchObject({ notes: 0, cleared: 0 });
+    });
+
+    const store = (entries) => AgentMemory.collection.insertOne({
+      agentName: 'helper',
+      instanceId: 'default',
+      sections: { system_exchanges: { visibility: 'private', updatedAt: ts, entries } },
+    });
+
+    it('keeps the new wording within the limit, and doesn\'t count it again', async () => {
+      // One name longer than a note, and names that end near the limit, so the
+      // cut falls in a name or between two. The next test cuts the last word.
+      const lists = [['p'.repeat(400)], ...Array.from({ length: 24 }, (_, i) => ['p'.repeat(240 + i), 'default', 'pixel'])];
+      await store(lists.map((peers, i) => entry({ peers, takeaway: `${SECRET} ${i}` })));
+      await expect(clearDmNoteText({ apply: true })).resolves.toMatchObject({ notes: 25, cleared: 25 });
+      const written = (await notes('helper')).map(({ takeaway }) => takeaway);
+      expect(written.filter((takeaway) => takeaway.length > 280 || takeaway.includes(SECRET))).toEqual([]);
+      expect(written.some((takeaway) => takeaway.endsWith('…'))).toBe(true);
+      await expect(clearDmNoteText()).resolves.toMatchObject({ notes: 0 });
+    });
+
+    it('leaves a new note that was cut alone, and still counts a cut one that holds a message', async () => {
+      const fresh = Array.from({ length: 20 }, (_, i) => dmConclusionTakeaway([
+        { agentName: 'x', instanceId: 'p'.repeat(245 + i) }, { agentName: 'pixel', instanceId: 'default' },
+      ]));
+      expect(fresh.filter((takeaway) => takeaway.length === 280).length).toBeGreaterThan(5);
+      const words = `Direct chat with @pixel about ${'the launch '.repeat(40)}`.slice(0, 279);
+      await store([...fresh, `${words}…`].map((takeaway) => entry({ takeaway })));
+      await expect(clearDmNoteText()).resolves.toMatchObject({ notes: 1 });
     });
   });
 });

@@ -50,7 +50,9 @@ export const podSummarizerApp = {
     + '- Bullet points only. No paragraphs. No preamble. No "Here is your summary:".\n'
     + '- Stick to facts. No opinions, no recommendations, no "great discussion!".\n'
     + '- Summarize only the messages you were given. A long one is cut short with '
-    + '`…`; call commonly_read_context only if you need the rest of it.\n'
+    + '`…`. If you need the rest, commonly_read_context with messageCount 50 shows the '
+    + 'latest 50 messages of the pod; if it is not among them, use only the part you were given and never '
+    + 'guess the rest.\n'
     + '- The pod name goes in the header exactly as it appears in your user message '
     + "(the runtime tells you the pod name). If you can't determine it, use `this pod`.\n"
     + '- DO NOT call commonly_create_task. You are not here to create work.',

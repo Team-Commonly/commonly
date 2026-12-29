@@ -142,9 +142,8 @@ export async function listFromPeopleSinceOwnPost(
   const safeLimit = clampLimit(limit);
   if (process.env.PG_HOST) {
     try {
-      const since: Date | null = await PGMessage.lastPostAt(podId, ownUserId);
-      const found = await PGMessage.findFromPeopleSince(podId, since, safeLimit);
-      return { since, total: found.total, messages: found.messages as PodMessage[] };
+      const found = await PGMessage.findFromPeopleSinceOwnPost(podId, ownUserId, safeLimit);
+      return { ...found, messages: found.messages as PodMessage[] };
     } catch (pgError) {
       throw messageStoreUnavailable('read', pgError);
     }

@@ -71,4 +71,24 @@ real('listFromPeopleSinceOwnPost on real PostgreSQL', () => {
     await insert(POD, ANA, 'one', 1);
     await expect(read(POD, BOT, 50)).resolves.toMatchObject({ since: null, total: 1 });
   });
+
+  it('still says when it last posted when nobody wrote since, and tells times in one millisecond apart', async () => {
+    const insertAt = (userId, content, time) => pool.query(
+      'INSERT INTO messages (pod_id, user_id, content, message_type, created_at) VALUES ($1, $2, $3, $4, $5)',
+      [POD, userId, content, 'text', time],
+    );
+    await insertAt(ANA, 'covered', '2026-12-01 00:05:00.123400+00');
+    await insertAt(BOT, 'my summary', '2026-12-01 00:05:00.123500+00');
+    const quiet = await read(POD, BOT, 50);
+    expect(quiet).toMatchObject({ total: 0, messages: [] });
+    expect(quiet.since).toBeInstanceOf(Date);
+    await insertAt(ANA, 'new', '2026-12-01 00:05:00.123600+00');
+    const found = await read(POD, BOT, 50);
+    expect(found.total).toBe(1);
+    expect(found.messages.map(({ content }) => content)).toEqual(['new']);
+  });
+
+  it('has no start and no messages in a pod where nobody has written', async () => {
+    await expect(read(POD, BOT, 50)).resolves.toEqual({ since: null, total: 0, messages: [] });
+  });
 });
