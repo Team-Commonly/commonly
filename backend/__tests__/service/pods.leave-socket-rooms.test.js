@@ -278,7 +278,10 @@ describe('pod socket rooms after a membership change', () => {
     await connect(member);
     await joinRooms(member, agentDm);
 
-    await request(app).post(`/api/pods/${agentDm._id}/leave`).set('Authorization', auth(agentB)).expect(200);
+    // An agent account signs in with its own API token, never a session.
+    const token = agentB.generateApiToken();
+    await agentB.save();
+    await request(app).post(`/api/pods/${agentDm._id}/leave`).set('Authorization', `Bearer ${token}`).expect(200);
 
     expect(await usersIn(agentDm)).toEqual([]);
   });
