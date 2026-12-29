@@ -205,11 +205,12 @@ describe('POST /api/v1/tasks/:podId sourceRef idempotency', () => {
     expect(await Task.countDocuments({ podId: pod._id, sourceRef: 'external:ticket:697' })).toBe(2);
   });
 
-  it('preserves the completed run\'s notes in history when a reopen does fire', async () => {
+  it('keeps the request and moves the completed run\'s result to the history when a reopen does fire', async () => {
     const existing = await seedTask({
       status: 'done',
       completedAt: new Date(),
-      notes: 'Shipped as PR #1, squash-merged. Patch-id verified against the gated head.',
+      notes: 'Repro in staging.',
+      result: 'Shipped as PR #1, squash-merged. Patch-id verified against the gated head.',
     });
 
     const response = await postTask({
@@ -219,29 +220,27 @@ describe('POST /api/v1/tasks/:podId sourceRef idempotency', () => {
 
     expect(response.body.reopened).toBe(true);
     expect(response.body.task.title).toBe('Existing task');
-    expect(response.body.task.notes).toBe('Reopened — the same source is active again.');
+    expect(response.body.task.notes).toBe('Repro in staging.');
+    expect(response.body.task.result).toBeNull();
 
     const reloaded = await Task.findById(existing._id);
     const history = reloaded.updates.map((u) => u.text).join('\n---\n');
-    // The previous notes are the durable record of the completed run; a reopen
-    // used to destroy them by overwriting `notes` with one sentence.
-    expect(history).toContain('Previous notes preserved from the completed run');
+    // The result is the durable record of the completed run.
+    expect(history).toContain('Previous result:');
     expect(history).toContain('Patch-id verified against the gated head.');
   });
 
   it('adds no conservation noise when the reopen changes nothing but the status', async () => {
     const existing = await seedTask({ status: 'done', completedAt: new Date() });
 
-    const response = await postTask({
+    await postTask({
       title: 'Existing task',
       sourceRef: 'external:ticket:697',
     }).expect(200);
 
-    expect(response.body.task.notes).toBe('Reopened — the same source is active again.');
-
     const reloaded = await Task.findById(existing._id);
     const history = reloaded.updates.map((u) => u.text).join('\n---\n');
-    expect(history).not.toContain('Previous notes preserved');
+    expect(history).not.toContain('Previous result');
   });
 
   it('reconciles a sourceRef E11000 race as an idempotent 200', async () => {
@@ -302,12 +301,12 @@ describe('POST /api/v1/tasks/:podId sourceRef idempotency', () => {
     const response = await postTask({
       title: 'Colliding task number',
       sourceRef: 'external:ticket:697',
-    }).expect(500);
+    }).expect(201);
 
+    // It takes the next number (F845), and never answers with the row that has this one.
     expect(response.body.alreadyExists).toBeUndefined();
-    expect(response.body.error).toBe('Failed to create task');
+    expect(response.body.task).toMatchObject({ taskId: 'TASK-002', sourceRef: 'external:ticket:697' });
     expect(await Task.countDocuments({ podId: pod._id, taskId: 'TASK-001' })).toBe(1);
-    expect(await Task.countDocuments({ podId: pod._id, sourceRef: 'external:ticket:697' })).toBe(0);
   });
 
   it('rejects an operator-shaped sourceRef before it reaches Mongo', async () => {

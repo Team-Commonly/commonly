@@ -29,6 +29,7 @@ import {
   AUTHORSHIP_FIELDS, claimHolder, dependencySetBySeat, ownerNotes, ownerWroteTask, type OwnedSeat,
 } from './taskAuthorship';
 import { rowKey, unfinishedDependencies } from './taskDependencyService';
+import { stampTasks } from './taskWriteService';
 
 type Row = Record<string, any>;
 export interface SeatRef { agentName: string; instanceId: string; podId: string }
@@ -137,7 +138,7 @@ export async function queueOwnerTaskWake({ agentName, instanceId, podId }: SeatR
  * Returns what an ordinary board wake still has to carry.
  */
 export async function wakeForOwnerChange(ref: SeatRef, { changed, actor, unblocked }: {
-  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean }; unblocked: Row[];
+  changed: Row | null; actor?: { userId?: unknown; isAgent?: boolean } | null; unblocked: Row[];
 }): Promise<{ changed: boolean; unblocked: Row[] }> {
   const rest = { changed: Boolean(changed), unblocked };
   const person = changed && actor?.isAgent === false ? idOf(actor.userId) : '';
@@ -302,7 +303,7 @@ export async function noteTaskWakeAnswer(
       Pod.findById(event.podId as never).select('publicRead communityListed').lean() as Promise<Row | null>,
     ]);
     const open = !pod || pod.publicRead || pod.communityListed;
-    await Task.updateMany({ _id: { $in: notOwners.map((row) => row._id) } }, {
+    await stampTasks({ _id: { $in: notOwners.map((row) => row._id) } }, {
       $set: {
         ownerOnlyAgent: {
           agentUserId: seat.agentUserId,
@@ -312,7 +313,7 @@ export async function noteTaskWakeAnswer(
         },
       },
       // Not a change to the task: it wakes nobody and offers it to nobody again.
-    }, { timestamps: false });
+    });
   } catch (error) {
     console.warn('[owner-task] refusal not shown on the board:', (error as Error).message);
   }

@@ -122,6 +122,10 @@ export interface IAgentEvent extends Document {
   deliveryMode: AgentEventDeliveryMode;
   attempts: number;
   deliveredAt?: Date;
+  // F846: the delivery whose client last said that its silence would mean it had
+  // stopped. It counts only while it equals `deliveryNonce`, so nothing has to
+  // clear it. Never selected by default: a nonce is its holder's.
+  silenceEndsNonce?: string | null;
   expiredAt?: Date;
   // F452: when the person waiting on this event was told it hasn't been
   // answered yet. One marker for every unanswered line, so a row never gets a
@@ -137,6 +141,10 @@ export interface IAgentEvent extends Document {
   // (POST /events/release); cleared by the requeue sweep. Only a released row
   // reaches the unclaimed-release passes.
   releasedAt?: Date | null;
+  // F846: the owed task wakes (Task.owedWakes ids) this event tells its agent
+  // about, so a repeat send after a crash finds it and starts no second turn.
+  // Ours alone: no answer to an agent carries it.
+  owedKeys?: string[];
   error?: string;
   delivery?: IAgentEventDelivery;
   // ADR-012 §3: snapshot of AgentMemory.revision captured at the
@@ -179,9 +187,11 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     unansweredLineFailedAt: Date,
     unansweredToldMessages: { type: [String], default: undefined },
     releasedAt: { type: Date, default: null },
+    owedKeys: { type: [String], default: undefined, select: false },
     deliveryMode: { type: String, enum: ['wake', 'digest'], default: 'wake' },
     attempts: { type: Number, default: 0 },
     deliveredAt: Date,
+    silenceEndsNonce: { type: String, select: false },
     error: String,
     memoryRevisionAtDelivery: { type: Number, default: null },
     deliveryNonce: { type: String, default: null },
@@ -219,6 +229,12 @@ AgentEventSchema.index({ agentName: 1, instanceId: 1, status: 1, podId: 1, creat
 AgentEventSchema.index(
   { agentName: 1, instanceId: 1, status: 1, createdAt: -1 },
   { partialFilterExpression: { type: 'heartbeat' }, name: 'heartbeat_newest_per_install' },
+);
+
+// F846: one event per agent for each owed task wake, whoever sends it.
+AgentEventSchema.index(
+  { owedKeys: 1, agentName: 1, instanceId: 1, podId: 1 },
+  { unique: true, partialFilterExpression: { owedKeys: { $type: 'string' } }, name: 'owed_wake_once' },
 );
 
 // The lines left to retry: holds only the few rows whose line threw.

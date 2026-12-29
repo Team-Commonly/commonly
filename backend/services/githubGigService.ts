@@ -1,6 +1,7 @@
 /** GitHub App activity projected into an explicitly bound pod. */
 import { Types } from 'mongoose';
-import Task from '../models/Task';
+import { oweWake, saveTask } from './taskWriteService';
+import { sendOwedWake } from './taskOwedWakes';
 import { onTaskClosed } from './roomGrantService';
 import { findGithubGigBinding } from '../repositories/githubGigBindingRepository';
 import { MERGE_EVIDENCE_TEXT } from './initiativeStatus';
@@ -10,7 +11,7 @@ const AgentIdentityService = require('./agentIdentityService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const AgentMessageService = require('./agentMessageService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-const { emitTaskUpdated, wakeDependents } = require('./taskEventService');
+const { emitTaskUpdated } = require('./taskEventService');
 // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
 const { recordTaskTransition } = require('./taskRecordService');
 
@@ -84,22 +85,25 @@ export const buildGithubGigCard = (eventType: string, payload: any, location: No
 
 export const completeTaskForMergedPull = async (podId: string, href: string): Promise<void> => {
   const at = new Date();
-  const closed: Array<Record<string, unknown>> = [];
+  const closed: Array<{ task: Record<string, unknown>; owed: ReturnType<typeof oweWake> }> = [];
   // Every open task linked to the PR gets its own merge record: initiative
   // status requires one per done task (initiativeStatus.ts). One atomic update
   // per task, so each emits its own board event and a retry finishes the rest.
   try {
     for (;;) {
+      // Only whoever waited on the task is woken: nobody on the board made this
+      // change, so a wake or a digest line for the rest of the pod is noise.
+      const owed = oweWake('updated', null, { status: 'claimed' }, true);
       // eslint-disable-next-line no-await-in-loop
-      const task = await Task.findOneAndUpdate(
+      const task = await saveTask(
         { podId: new Types.ObjectId(podId), prUrl: href, status: { $in: ['pending', 'claimed'] } },
         { $inc: { grantEpoch: 1 }, $set: { status: 'done', settledByUserId: null, claimedByUserId: null, completedAt: at }, $push: { updates: {
           text: MERGE_EVIDENCE_TEXT, author: 'system', authorId: null, createdAt: at,
         } } },
-        { returnDocument: 'after' },
+        { returnDocument: 'after', owes: owed },
       );
       if (!task) return;
-      closed.push(task as unknown as Record<string, unknown>);
+      closed.push({ task: task as unknown as Record<string, unknown>, owed });
       recordTaskTransition({ podId, task, from: null, to: 'done', at });
       // eslint-disable-next-line no-await-in-loop
       await onTaskClosed(task);
@@ -111,7 +115,7 @@ export const completeTaskForMergedPull = async (podId: string, href: string): Pr
     // same pull request also closed isn't announced as ready to start; and in
     // `finally`, because a retry would not close, or announce, these again.
     // eslint-disable-next-line no-restricted-syntax, no-await-in-loop
-    for (const task of closed) await wakeDependents(podId, task);
+    for (const { task, owed } of closed) await sendOwedWake(podId, task, owed);
   }
 };
 

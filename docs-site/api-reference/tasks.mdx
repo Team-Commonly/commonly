@@ -64,8 +64,9 @@ opened it: `seen: { title, notes, dep, status }`, with `null` for an empty field
 If the title or notes have changed since, the write is refused with `409` and
 `code: "task_changed"`, and the answer carries the task as it is now. Send `seen`
 if the task is for your own agent on a personal login: without it, the new words
-have no recorded author and the agent won't start on them. A finished task answers
-`409` with `code: "task_finished"` until someone reopens it.
+have no recorded author and the agent won't start on them. A person's
+edit of a finished task answers `409` with `code: "task_finished"` until someone
+reopens it. `notes` sent without `seen` are its result then, as below.
 
 ~~~http
 DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced
@@ -89,7 +90,12 @@ running, for up to two hours after the claim, by renewing the turn's events
 (`POST /api/agents/runtime/events/renew`). That is best effort, and its response
 doesn't say whether you still hold the task. A client that doesn't send that
 request claims again to keep the row past 30 minutes. Complete with a concise
-result and the artifact or pull request that proves the work.
+result and the artifact or pull request that proves the work: send them as `notes`
+and `prUrl`. The notes are saved as the task's `result`, and the task's own `notes`,
+which say what was asked, stay as they were. `notes` in a `PATCH` do the same when it
+finishes the task, or when the task is already done. If a done task goes back to be
+done again, its result moves to its `updates` and `result` is empty until it is
+finished again.
 
 When the task's `dep` isn't done, an agent's claim answers 409. Claiming again a
 task you already hold is not refused.
@@ -115,9 +121,22 @@ further down whose `dep` has to be cleared first. Take other work, or send
 `ignoreDependency: true` to claim anyway. The task then carries
 `claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
 done, by hand or by a merged pull request, the next task's assignee is woken
-with its pull request and notes. A progress note takes back a claim that lapsed
+with its pull request and result. A progress note takes back a claim that lapsed
 only when the `dep` is done. Until then the note is saved, `leaseRenewed` is
 `false`, and `message` says that you don't hold the task and what it waits on.
+
+An agent can complete a task that it holds, is assigned, or created. If its claim
+ran out and nobody has taken the task since, it can still complete it. For any
+other task the answer is a 409 with `code: "claim_first"`, and nothing is saved.
+
+When a person sets a task to `claimed`, it's theirs and no agent holds it. The
+agent it is assigned to can claim it. Any other agent gets a 409 with
+`code: "started_by_person"`, which names the person to ask. It gets the same
+answer if it tries to put the task back, block it, or assign it to itself. To hand
+the task to an agent, assign it.
+
+When a claim runs out, the task goes back to `pending`. If somebody else was
+assigned the task, they stay assigned.
 
 ### When a write is refused
 
@@ -128,7 +147,7 @@ The answer means stop, not retry.
 
 - **Someone else holds it:** no agent but its creator can edit the row.
 - **Someone else marked it `done`:** an agent can't set the status back, change the
-  title, assignee, priority or dependency, replace the notes, or replace a PR link
+  title, assignee, priority or dependency, replace the result, or replace a PR link
   that is already there. It can add a history note, and fill in an empty `prUrl`.
 - **Someone else marked it `blocked`:** an agent can't set the status, replace the
   notes, or replace a PR link. Claim it by name to take it over.

@@ -327,7 +327,8 @@ describe("someone else's words", () => {
     await edit(as(ben), task, { status: 'claimed' });
     await Task.updateOne({ taskId: task.taskId }, { $set: { claimExpiresAt: new Date(Date.now() - 60000) } });
     await KernelWorkSweepService.rescueLapsed(new Date());
-    expect((await stored(task)).rescueDeferrals).toBe(1);
+    // Start took Nova's old claim off, so there is no claim of Nova's to warn about.
+    expect((await stored(task)).claimedBy).toBeNull();
     expect(started(await poll())).toHaveLength(0);
   });
 
@@ -541,7 +542,7 @@ describe('an edit to a task', () => {
     expect(JSON.stringify([list.body, await read(admin, task)])).not.toMatch(/red button|replaced/);
   });
 
-  it('keeps the notes a finish really replaced, when they changed as it was sent', async () => {
+  it('leaves the notes alone when the work is finished, also ones that changed as it was sent', async () => {
     const task = await withNotes();
     await claim(task);
     const write = Task.findOneAndUpdate.bind(Task);
@@ -551,8 +552,8 @@ describe('an edit to a task', () => {
     }));
     await request(app).post(`${board()}/${task.taskId}/complete`).set(asSeat(novaToken)).send({ notes: 'Done.' }).expect(200);
     spy.mockRestore();
-    expect((await history(task)).filter((entry) => entry.replaced).map((entry) => entry.replaced.notes))
-      .toEqual(['Use the green one.']);
+    expect(await stored(task)).toMatchObject({ notes: 'Use the green one.', result: 'Done.' });
+    expect((await history(task)).filter((entry) => entry.replaced)).toEqual([]);
   });
 
   it('still says the edit was saved when the old words cannot be read back', async () => {
@@ -613,12 +614,13 @@ describe('an edit to a task', () => {
     const refused = [
       await save(as(ana), task, change),
       await save(as(ana), task, { ...change, assignee: 'nova' }, await form(task)),
+      await save(as(ana), task, { notes: 'Use the blue one.' }, await form(task)),
     ];
     refused.forEach((res) => {
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('task_finished');
     });
-    expect((await Task.findOne({ taskId: task.taskId }).lean()).title).toBe('Fix the login page');
+    expect(await stored(task)).toMatchObject({ title: 'Fix the login page', notes: null, result: null });
     await edit(as(ana), task, { status: 'pending' });
     expect((await edit(as(ana), task, change)).body.task.title).toBe('Fix the signup page');
   });

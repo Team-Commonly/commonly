@@ -1,0 +1,461 @@
+/**
+ * F846 — a saved task change and the wakes it owes survive a crash together.
+ *
+ * The routes saved a change, answered, and woke the agents afterwards. A server
+ * that stopped in between kept the change and lost the wake: the task was
+ * assigned, finished or taken away, and the agent it concerned never heard. The
+ * wake is now saved in the same write, and a job sends what is still owed.
+ *
+ * A stop is a step that never returns, so nothing after it runs. Real Mongo, the
+ * real routes, the hosted tool and the real board fan-out.
+ */
+process.env.PG_HOST = '';
+process.env.JWT_SECRET = 'tasks-owed-wakes-test-secret';
+
+jest.mock('express-rate-limit', () => {
+  const actual = jest.requireActual('express-rate-limit');
+  const pass = () => (_req, _res, next) => next();
+  return Object.assign(pass, actual, { default: pass, rateLimit: pass });
+});
+jest.mock('../../services/agentWebSocketService', () => ({ pushEvent: jest.fn() }));
+jest.mock('../../services/systemActionLineService', () => ({
+  emitSystemActionLine: jest.fn().mockResolvedValue(undefined),
+}));
+
+const express = require('express');
+const request = require('supertest');
+const Pod = require('../../models/Pod');
+const Task = require('../../models/Task');
+const User = require('../../models/User');
+const AgentEvent = require('../../models/AgentEvent');
+const { AgentInstallation } = require('../../models/AgentRegistry');
+const { dispatchTool } = require('../../services/nativeRuntimeService');
+const taskEvents = require('../../services/taskEventService');
+const { sendDueWakes } = require('../../services/taskOwedWakes');
+const hostedRuntime = require('../../services/hostedRuntimeService');
+const { completeTaskForMergedPull } = require('../../services/githubGigService');
+const RoomGrant = require('../../models/RoomGrant').default || require('../../models/RoomGrant');
+const { seatEnvironmentKey } = require('../../services/seatEnvironmentProjection');
+const { hash } = require('../../utils/secret');
+const {
+  setupMongoDb, closeMongoDb, clearMongoDb, generateTestToken,
+} = require('../utils/testUtils');
+
+jest.setTimeout(180000);
+const NAMES = ['rivet', 'marlow'];
+const MINUTE = 60 * 1000;
+const PR = 'https://github.com/example/repo/pull/7';
+const tokenOf = (name) => `cm_agent_owed_${name}`;
+
+describe('a task change and the wake it owes (F846)', () => {
+  let app;
+  let owner;
+  let pod;
+
+  beforeAll(async () => {
+    await setupMongoDb();
+    await Promise.all([Task.init(), AgentEvent.init()]);
+    app = express();
+    app.use(express.json());
+    app.use('/api/v1/tasks', require('../../routes/tasksApi'));
+  });
+
+  beforeEach(async () => {
+    await clearMongoDb();
+    owner = await User.create({
+      username: 'owed-owner', email: 'owed-owner@test.com', password: 'Password123!', verified: true,
+    });
+    const agents = await User.create(NAMES.map((name) => ({
+      username: name,
+      email: `${name}@agents.commonly.local`,
+      password: 'Password123!',
+      verified: true,
+      isBot: true,
+      botType: 'agent',
+      botMetadata: { agentName: name, instanceId: 'default', displayName: name },
+      agentRuntimeTokens: [{ tokenHash: hash(tokenOf(name)), label: name, createdAt: new Date() }],
+    })));
+    pod = await Pod.create({
+      name: 'Owed', type: 'team', createdBy: owner._id, members: [owner._id, ...agents.map((agent) => agent._id)],
+    });
+    await AgentInstallation.create(NAMES.map((agentName) => ({
+      agentName, instanceId: 'default', podId: pod._id, version: '1.0.0', installedBy: owner._id,
+      config: { runtime: { runtimeType: 'wrapper' } },
+    })));
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  afterAll(async () => {
+    await clearMongoDb();
+    await closeMongoDb();
+  });
+
+  const as = (who, method, path, body = {}) => request(app)[method](`/api/v1/tasks/${pod._id}${path}`)
+    .set('Authorization', `Bearer ${who === 'owner' ? generateTestToken(owner._id) : tokenOf(who)}`).send(body);
+  const task = (num, fields = {}) => Task.create({
+    podId: pod._id, taskNum: num, taskId: `TASK-00${num}`, title: `job ${num}`, status: 'pending', ...fields,
+  });
+  const claim = (who, num) => as(who, 'post', `/TASK-00${num}/claim`, { continueAnyway: true });
+  const wakes = (agentName) => AgentEvent.find({ agentName, 'payload.boardWake': true }).select('+owedKeys').lean();
+  const owedRows = () => Task.find({ 'owedWakes.0': { $exists: true } }).select('+owedWakes').lean();
+  const later = (minutes) => new Date(Date.now() + minutes * MINUTE);
+
+  const waitFor = async (check) => {
+    for (let i = 0; i < 200; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const found = await check();
+      if (found) return found;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 25); });
+    }
+    throw new Error('timed out');
+  };
+  const settled = () => waitFor(async () => (await owedRows()).length === 0);
+
+  // The server runs `action` and stops at the first call of this step.
+  const stopAt = async (target, method, isTheStep, action) => {
+    let reached;
+    let timer;
+    const stopped = new Promise((resolve, reject) => {
+      reached = resolve;
+      timer = setTimeout(() => reject(new Error(`${method} was never reached`)), 10000);
+    });
+    const real = target[method].bind(target);
+    const spy = jest.spyOn(target, method).mockImplementation((...args) => {
+      if (!isTheStep(...args)) return real(...args);
+      reached();
+      return new Promise(() => {});
+    });
+    // A merge waits for its wakes, so that one never comes back.
+    const answered = Promise.resolve(action());
+    answered.catch(() => {});
+    try {
+      await stopped;
+    } finally {
+      clearTimeout(timer);
+      spy.mockRestore();
+    }
+    return { answered };
+  };
+  const beforeTheWake = (action) => stopAt(taskEvents, 'notifyPodAgents', () => true, action);
+  const afterTheWake = (action) => stopAt(Task, 'updateOne', (_filter, update) => Boolean(update.$pull?.owedWakes), action);
+
+  const hosted = (name, args) => dispatchTool(name, args, {
+    podId: String(pod._id), agentName: 'marlow', instanceId: 'default', displayName: 'marlow', installationConfig: {}, runId: 'run-1',
+  });
+
+  // Each way to change a task: what comes first, the change, and what rivet is told.
+  const CHANGES = {
+    'a new task for an agent': [
+      () => {}, () => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }), 'TASK-001 was created',
+    ],
+    'a new task from a hosted agent': [
+      () => {}, () => hosted('commonly_create_task', { title: 'first job', assignee: 'rivet' }), 'first job',
+    ],
+    'a finished task that a person creates again': [
+      async () => {
+        await task(1, { sourceRef: 'gh-1', assignee: 'rivet' });
+        await claim('rivet', 1);
+        await as('rivet', 'post', '/TASK-001/complete');
+      },
+      () => as('owner', 'post', '', { title: 'job 1', sourceRef: 'gh-1' }), 'which you marked done, was put back to pending',
+    ],
+    'a claim of another agent\'s task': [
+      () => task(1, { assignee: 'rivet' }), () => claim('marlow', 1), 'TASK-001',
+    ],
+    'the finish that another task waits on': [
+      async () => { await task(1, { assignee: 'marlow' }); await task(2, { dep: 'TASK-001', assignee: 'rivet' }); },
+      () => as('marlow', 'post', '/TASK-001/complete', { notes: 'Parser is in lib/parse.' }), 'Parser is in lib/parse.',
+    ],
+    'the merge that another task waits on': [
+      async () => { await task(1, { prUrl: PR }); await task(2, { dep: 'TASK-001', assignee: 'rivet' }); },
+      () => completeTaskForMergedPull(String(pod._id), PR), 'TASK-001 is done',
+    ],
+    'a note on an agent\'s task': [
+      () => task(1, { assignee: 'rivet' }), () => as('owner', 'post', '/TASK-001/updates', { text: 'use the new parser' }), 'TASK-001',
+    ],
+    'a task given to another agent': [
+      () => task(1, { assignee: 'marlow' }), () => as('owner', 'patch', '/TASK-001', { assignee: 'rivet' }), 'TASK-001',
+    ],
+  };
+
+  describe.each(Object.entries(CHANGES))('%s', (_name, [setUp, change, text]) => {
+    beforeEach(async () => {
+      await setUp();
+      await settled();
+      await AgentEvent.deleteMany({});
+    });
+
+    const toldOnce = async () => {
+      const told = await wakes('rivet');
+      expect(told).toHaveLength(1);
+      expect(told[0].payload).toMatchObject({ boardChanges: 0 });
+      expect(told[0].payload.content).toContain(text);
+      return told[0];
+    };
+
+    test('is told once when nothing goes wrong', async () => {
+      await change();
+      await settled();
+      await sendDueWakes(later(5));
+      await toldOnce();
+    });
+
+    test('is told after a restart when the server stops between the change and the wake', async () => {
+      await beforeTheWake(change);
+      expect(await wakes('rivet')).toHaveLength(0);
+      // Not before the writer has had its minute.
+      await sendDueWakes();
+      expect(await wakes('rivet')).toHaveLength(0);
+      await sendDueWakes(later(2));
+      await toldOnce();
+      expect(await owedRows()).toHaveLength(0);
+      await sendDueWakes(later(5));
+      await toldOnce();
+    });
+
+    test('is not told twice when the server stops just after the wake', async () => {
+      await afterTheWake(change);
+      const { _id } = await toldOnce();
+      // It has collected the wake by then, so there is no waiting one to find.
+      await AgentEvent.updateMany({}, { $set: { status: 'acked' } });
+      await sendDueWakes(later(2));
+      expect((await toldOnce())._id).toEqual(_id);
+      expect(await owedRows()).toHaveLength(0);
+    });
+  });
+
+  test('a hosted agent\'s new task shows on an open board', async () => {
+    const emit = jest.spyOn(taskEvents, 'emitTaskUpdated');
+    const { content } = await hosted('commonly_create_task', { title: 'first job', assignee: 'rivet' });
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(String(pod._id), expect.objectContaining({ taskId: content.taskId }), 'created');
+    await settled();
+    // Its own agent isn't woken about it.
+    expect(await wakes('marlow')).toHaveLength(0);
+  });
+
+  test('a wake sent late says what the change did, whatever happened since', async () => {
+    await task(1, { assignee: 'rivet' });
+    await claim('rivet', 1);
+    await as('rivet', 'post', '/TASK-001/complete');
+    await settled();
+    await AgentEvent.deleteMany({});
+    await beforeTheWake(() => as('owner', 'patch', '/TASK-001', { status: 'pending', assignee: 'marlow' }));
+    expect((await claim('marlow', 1)).status).toBe(200);
+    await as('marlow', 'post', '/TASK-001/updates', { text: 'halfway there' });
+
+    await sendDueWakes(later(2));
+    const [told] = await wakes('rivet');
+    expect(told.payload.content).toContain('which you marked done, was put back to pending');
+    expect(told.payload.content).toContain('Its history says: owed-owner updated:');
+    expect(told.payload.content).not.toContain('halfway there');
+  });
+
+  // Each agent hears of a change once, so it must not be told of it for one reason
+  // while the other one can't be read.
+  describe('a finish whose waiting tasks can\'t be read', () => {
+    let reads;
+    beforeEach(async () => {
+      await task(1, { assignee: 'rivet' });
+      await task(2, { dep: 'TASK-001', assignee: 'rivet' });
+      const real = Task.find.bind(Task);
+      jest.spyOn(Task, 'find').mockImplementation((...args) => {
+        if (args[0]?.dep !== 'TASK-001' || reads <= 0) return real(...args);
+        reads -= 1;
+        throw new Error('blip');
+      });
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    const finish = async () => {
+      await as('owner', 'post', '/TASK-001/complete', { notes: 'Parser is in lib/parse.' });
+      await waitFor(async () => (await owedRows())[0]?.status === 'done');
+    };
+
+    test('is told whole on the next try', async () => {
+      reads = 1;
+      await finish();
+      await waitFor(() => reads === 0);
+      expect(await wakes('rivet')).toHaveLength(0);
+      await sendDueWakes(later(2));
+      const told = await wakes('rivet');
+      expect(told).toHaveLength(1);
+      expect(told[0].payload.content).toContain('Parser is in lib/parse.');
+      expect(await owedRows()).toHaveLength(0);
+    });
+
+    test('is told in part after a few tries, so a read that never works silences nobody', async () => {
+      reads = Infinity;
+      await finish();
+      for (const minutes of [2, 5, 10]) {
+        // eslint-disable-next-line no-await-in-loop
+        await sendDueWakes(later(minutes));
+        // eslint-disable-next-line no-await-in-loop
+        expect(await wakes('rivet')).toHaveLength(0);
+      }
+      await sendDueWakes(later(20));
+      expect(await wakes('rivet')).toHaveLength(1);
+      expect(await owedRows()).toHaveLength(1);
+    });
+  });
+
+  test('a finish sent late is left to the later finish when the task was finished again', async () => {
+    await task(1, { assignee: 'marlow' });
+    await task(2, { dep: 'TASK-001', assignee: 'rivet' });
+    await beforeTheWake(() => as('owner', 'post', '/TASK-001/complete', { notes: 'first result' }));
+    await as('owner', 'patch', '/TASK-001', { status: 'pending' });
+    await as('owner', 'post', '/TASK-001/complete', { notes: 'second result' });
+    await waitFor(async () => (await owedRows())[0]?.owedWakes.length === 1);
+    await AgentEvent.updateMany({}, { $set: { status: 'acked' } });
+    await sendDueWakes(later(2));
+    const told = await wakes('rivet');
+    expect(told).toHaveLength(1);
+    expect(told[0].payload.content).toContain('second result');
+    expect(await owedRows()).toHaveLength(0);
+  });
+
+  test('a wake sent late goes to whose task it was, not to who has it now', async () => {
+    await task(1, { assignee: 'rivet' });
+    await beforeTheWake(() => as('owner', 'post', '/TASK-001/updates', { text: 'use the new parser' }));
+    await as('owner', 'patch', '/TASK-001', { assignee: 'marlow' });
+    await waitFor(async () => (await owedRows())[0]?.owedWakes.length === 1);
+    await AgentEvent.updateMany({}, { $set: { status: 'acked' } });
+    expect(await wakes('marlow')).toHaveLength(1);
+    await sendDueWakes(later(2));
+    expect(await wakes('rivet')).toHaveLength(1);
+    expect(await wakes('marlow')).toHaveLength(1);
+    expect(await owedRows()).toHaveLength(0);
+  });
+
+  // Only a hosted agent's board wake is of the kind that opens with that note.
+  test('a repeat send leaves a hosted agent\'s note about lost access for its next wake', async () => {
+    jest.spyOn(hostedRuntime, 'isHostedInstallation').mockReturnValue(true);
+    await afterTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
+    await AgentEvent.updateMany({}, { $set: { status: 'acked' } });
+    await RoomGrant.collection.insertOne({
+      grantId: 'g', tools: ['github.read'],
+      removalCuePending: [{ userId: 'u', seat: seatEnvironmentKey('rivet', 'default'), byOwner: true, at: new Date() }],
+    });
+    const waiting = async () => (await RoomGrant.collection.findOne({ grantId: 'g' })).removalCuePending.length;
+    await sendDueWakes(later(2));
+    expect(await wakes('rivet')).toHaveLength(1);
+    expect(await waiting()).toBe(1);
+    await as('owner', 'post', '/TASK-001/updates', { text: 'one more thing' });
+    await settled();
+    expect(await waiting()).toBe(0);
+    expect((await wakes('rivet')).filter(({ payload }) => payload.content.includes('[access:'))).toHaveLength(1);
+  });
+
+  test('an agent that could not be told is told later, and the others are not told again', async () => {
+    await task(1, { assignee: 'marlow' });
+    const real = AgentEvent.create.bind(AgentEvent);
+    const down = jest.spyOn(AgentEvent, 'create').mockImplementation(async (event) => {
+      if (event.agentName === 'rivet') throw new Error('event store unavailable');
+      return real(event);
+    });
+    await as('owner', 'patch', '/TASK-001', { assignee: 'rivet' });
+    await waitFor(async () => (await AgentEvent.countDocuments({ agentName: 'marlow' })) === 1);
+    // Still failing on the first retry: it waits longer and tries again.
+    await sendDueWakes(later(2));
+    expect(await owedRows()).toHaveLength(1);
+    down.mockRestore();
+    await sendDueWakes(later(2));
+    expect(await wakes('rivet')).toHaveLength(0);
+    await sendDueWakes(later(4));
+    expect(await wakes('rivet')).toHaveLength(1);
+    expect(await AgentEvent.countDocuments({ agentName: 'marlow' })).toBe(1);
+    expect(await owedRows()).toHaveLength(0);
+  });
+
+  test('two servers that send at once wake the agent once', async () => {
+    await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
+    await Promise.all([1, 2, 3].map(() => sendDueWakes(later(2))));
+    expect(await wakes('rivet')).toHaveLength(1);
+  });
+
+  test('a wake that joined a waiting one is not counted again', async () => {
+    await task(1, { assignee: 'rivet' });
+    await as('owner', 'post', '/TASK-001/updates', { text: 'one' });
+    await settled();
+    await afterTheWake(() => as('owner', 'post', '/TASK-001/updates', { text: 'two' }));
+    await sendDueWakes(later(2));
+    const told = await wakes('rivet');
+    expect(told).toHaveLength(1);
+    expect(told[0].payload.boardChanges).toBe(1);
+    expect(told[0].payload.content).toContain('2 changes since');
+    expect(await owedRows()).toHaveLength(0);
+  });
+
+  test('changes that join a waiting wake together are all counted', async () => {
+    await task(1, { assignee: 'rivet' });
+    await as('owner', 'post', '/TASK-001/updates', { text: 'one' });
+    await settled();
+    const row = await Task.findOne({ taskId: 'TASK-001' }).lean();
+    const results = await Promise.all(['a', 'b', 'c', 'd'].map((owedKey) => (
+      taskEvents.notifyPodAgents(pod._id, row, 'updated', { isAgent: false }, null, { owedKey }))));
+    expect(results).toEqual([true, true, true, true]);
+    const told = await wakes('rivet');
+    expect(told).toHaveLength(1);
+    expect(told[0].payload.boardChanges).toBe(4);
+    expect(told[0].payload.content).toContain('5 changes since');
+    expect(told[0].owedKeys).toEqual(expect.arrayContaining(['a', 'b', 'c', 'd']));
+  });
+
+  test('a holder that claims its task again owes nobody a wake', async () => {
+    await task(1, { assignee: 'rivet' });
+    await claim('rivet', 1);
+    await settled();
+    await AgentEvent.deleteMany({});
+    const write = jest.spyOn(Task, 'findOneAndUpdate');
+    expect((await claim('rivet', 1)).status).toBe(200);
+    expect(write.mock.calls.length).toBeGreaterThan(0);
+    expect(write.mock.calls.some(([, update]) => update.$push?.owedWakes)).toBe(false);
+  });
+
+  test('a wake that cannot be sent for a day is dropped, and the log says so', async () => {
+    await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await sendDueWakes(later(25 * 60));
+    expect(await owedRows()).toHaveLength(0);
+    expect(await wakes('rivet')).toHaveLength(0);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('gave up on TASK-001'));
+  });
+
+  test('an agent\'s events don\'t carry what they were sent for', async () => {
+    await as('owner', 'post', '', { title: 'first job', assignee: 'rivet' });
+    await settled();
+    const runtime = express();
+    runtime.use(express.json());
+    runtime.use('/runtime', require('../../routes/agentsRuntime'));
+    const { body } = await request(runtime).get('/runtime/events').set('Authorization', `Bearer ${tokenOf('rivet')}`);
+    expect(body.events).toHaveLength(1);
+    expect(Object.keys(body.events[0])).not.toEqual(expect.arrayContaining([expect.stringMatching(/owedKeys|silenceEndsNonce/)]));
+  });
+
+  test('no answer and no board event carries what is owed', async () => {
+    const sent = [];
+    const to = () => ({ emit: (_name, payload) => sent.push(JSON.stringify(payload)) });
+    taskEvents.bindSocketIO({ to });
+    try {
+      const { answered } = await beforeTheWake(() => as('owner', 'post', '', { title: 'first job', assignee: 'rivet' }));
+      const bodies = [(await answered).body];
+      for (const [who, method, path, body] of [
+        ['owner', 'get', ''], ['owner', 'get', '/TASK-001'], ['owner', 'patch', '/TASK-001', { priority: 'P1' }],
+        ['rivet', 'post', '/TASK-001/claim', { continueAnyway: true }], ['rivet', 'post', '/TASK-001/updates', { text: 'on it' }],
+        ['rivet', 'post', '/TASK-001/complete'],
+      ]) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await as(who, method, path, body);
+        expect(res.status).toBe(200);
+        bodies.push(res.body);
+      }
+      expect(await owedRows()).toHaveLength(1);
+      expect(sent.length).toBeGreaterThanOrEqual(4);
+      expect(JSON.stringify(bodies)).not.toContain('owedWakes');
+      expect(sent.join()).not.toContain('owedWakes');
+    } finally {
+      taskEvents.bindSocketIO(null);
+    }
+  });
+});

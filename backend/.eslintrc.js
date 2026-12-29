@@ -275,6 +275,25 @@ module.exports = {
       },
     },
     {
+      // F846: every task write goes through services/taskWriteService. A write
+      // made elsewhere skips the rules that file checks, and any wake it owes is
+      // lost if the server stops. The rule reads names, so the model keeps its own.
+      files: ['**/*.ts', '**/*.js'],
+      excludedFiles: ['services/taskWriteService.ts', 'scripts/**', 'models/**', '__tests__/**', '**/*.test.js', 'dist/**'],
+      rules: {
+        'no-restricted-syntax': ['error', {
+          selector: "CallExpression[callee.object.name='Task'][callee.property.name=/^(create|insert|update|replace|findOneAnd|findByIdAnd|bulk|delete)/]",
+          message: 'Write tasks through services/taskWriteService.',
+        }, {
+          selector: "MemberExpression[object.name='Task'][property.name='collection'], NewExpression[callee.name='Task']",
+          message: 'Write tasks through services/taskWriteService.',
+        }, {
+          selector: "ImportDeclaration[source.value=/models.Task$/] > ImportDefaultSpecifier[local.name!='Task'], VariableDeclarator[id.type='Identifier'][id.name!='Task'][init.callee.name='require'][init.arguments.0.value=/models.Task$/]",
+          message: 'Name the model Task, so the rule on task writes sees it.',
+        }],
+      },
+    },
+    {
       // For test files
       files: ['**/__tests__/**/*.js', '**/*.test.js'],
       rules: {

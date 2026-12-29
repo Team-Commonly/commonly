@@ -45,7 +45,9 @@ jest.mock('../../../models/Pod', () => ({
 }));
 
 const mockFindOneAndUpdate = jest.fn();
+const mockExists = jest.fn();
 jest.mock('../../../models/Task', () => ({
+  exists: (...args) => mockExists(...args),
   findOneAndUpdate: (...args) => mockFindOneAndUpdate(...args),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   // The answer to a person's write reads the words an edit replaced.
@@ -100,6 +102,11 @@ app.use('/api/v1/tasks', tasksApi);
 
 const POD_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 
+// The row a write reads first, and holds the row to.
+const rowIs = (fields) => Task.findOne.mockReturnValue({
+  select: () => ({ lean: async () => ({ updatedAt: new Date(Date.now() - 1), ...fields }) }),
+});
+
 beforeEach(() => {
   mockFindOneAndUpdate.mockReset();
   mockFindOneAndUpdate.mockResolvedValue({ taskId: 'TASK-001', status: 'claimed' });
@@ -107,7 +114,7 @@ beforeEach(() => {
   mockNotifyPodAgents.mockReset();
   // mockReset clears a queued mockResolvedValueOnce, so one test's read cannot leak into the next.
   Task.findOne.mockReset();
-  Task.findOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  rowIs({ status: 'pending' });
   mockRecordTaskAttention.mockReset();
   mockRecordTaskAttention.mockResolvedValue(undefined);
   mockResolveTaskAttention.mockReset();
@@ -124,7 +131,7 @@ describe('PATCH to done is one transition', () => {
 
     expect(res.status).toBe(200);
     const [filter, update] = mockFindOneAndUpdate.mock.calls[0];
-    expect(filter.status).toEqual({ $ne: 'done' });
+    expect(filter.$and).toContainEqual({ status: { $ne: 'done' } });
     expect(update.$set.completedAt).toBeInstanceOf(Date);
     expect(update.$inc).toEqual({ grantEpoch: 1 });
   });
@@ -157,10 +164,11 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     const [, update] = mockFindOneAndUpdate.mock.calls[0];
     expect(update.$set.status).toBe(canonical);
     // The audit-trail line records the canonical value, not the alias.
-    expect(update.$push.updates.text).toContain(`status → ${canonical}`);
+    const [line] = update.$push.updates.$each;
+    expect(line.text).toContain(`status → ${canonical}`);
     // F42: the assigned-task wake re-arms on an update authored by someone other
     // than the assignee, so a status change must carry its author.
-    expect(update.$push.updates.authorId).toBe('u1');
+    expect(line.authorId).toBe('u1');
     expect(mockEmitTaskUpdated).toHaveBeenCalled();
   });
 
@@ -203,7 +211,6 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     // `done` — every one completed through this route, which never told the
     // attention store. Only the PATCH gate did.
     const task = { _id: 'task-1', taskId: 'TASK-001', status: 'done', podId: POD_ID, updates: [] };
-    Task.findOne.mockReturnValue({ select: () => ({ lean: async () => ({ updatedAt: new Date(Date.now() - 1) }) }) });
     mockFindOneAndUpdate.mockResolvedValueOnce(task);
     const res = await request(app)
       .post(`/api/v1/tasks/${POD_ID}/TASK-001/complete`)
@@ -212,7 +219,8 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
     expect(mockResolveTaskAttention).toHaveBeenCalledWith(expect.objectContaining({ _id: 'task-1' }));
     expect(mockOnTaskClosed).toHaveBeenCalledWith(expect.objectContaining({ _id: 'task-1', status: 'done' }));
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
-      POD_ID, task, 'updated', expect.any(Object), { status: 'claimed' },
+      POD_ID, task, 'updated', expect.any(Object), expect.objectContaining({ status: 'claimed' }),
+      expect.objectContaining({ dependentsOnly: false, owedKey: expect.any(String) }),
     );
   });
 
@@ -233,6 +241,7 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
   test.each(['claimed', 'in_progress', 'In_Progress'])(
     "accepts status '%s' from a person, and writes no lease",
     async (status) => {
+      rowIs({ status: 'claimed', claimedBy: 'an-agent' });
       const res = await request(app)
         .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
         .send({ status });
@@ -240,7 +249,8 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
       expect(res.status).toBe(200);
       const [, update] = mockFindOneAndUpdate.mock.calls[0];
       expect(update.$set).toMatchObject({ status: 'claimed' });
-      // A person's Start leaves whatever lease the row carries alone, as it does on main.
+      // A person's Start leaves the lease of an agent that holds the row alone. On any
+      // other row it takes the old holder off: __tests__/service/tasks.who-holds.test.js.
       expect(update.$set).not.toHaveProperty('claimedBy');
       expect(update.$set).not.toHaveProperty('claimedAt');
       expect(update.$set).not.toHaveProperty('claimExpiresAt');
@@ -296,7 +306,6 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
   });
 
   test('non-status patches are unaffected by the gate', async () => {
-    Task.findOne.mockReturnValue({ select: () => ({ lean: async () => ({ updatedAt: new Date(Date.now() - 1) }) }) });
     const res = await request(app)
       .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
       .send({ title: 'renamed' });
@@ -307,31 +316,35 @@ describe('PATCH /:podId/:taskId status vocabulary', () => {
   });
 
   test('passes the prior assignee to board wake routing when unassigning', async () => {
-    mockFindOneAndUpdate.mockResolvedValueOnce({ taskId: 'TASK-001', assignee: 'scout', status: 'claimed' });
+    rowIs({ assignee: 'scout', status: 'claimed' });
+    mockFindOneAndUpdate.mockResolvedValueOnce({ taskId: 'TASK-001', assignee: null, status: 'claimed' });
 
     const res = await request(app)
       .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
       .send({ assignee: '' });
 
     expect(res.status).toBe(200);
-    expect(mockFindOneAndUpdate.mock.calls[0][2]).toEqual({ returnDocument: 'before', timestamps: false });
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
       POD_ID, expect.objectContaining({ assignee: null }), 'updated',
-      expect.any(Object), { assignee: 'scout', claimedBy: undefined, status: 'claimed' },
+      expect.any(Object), expect.objectContaining({ assignee: 'scout', status: 'claimed' }),
+      expect.objectContaining({ owedKey: expect.any(String) }),
     );
   });
 
-  test('gets prior ownership from the successful atomic write', async () => {
-    mockFindOneAndUpdate.mockResolvedValueOnce({ taskId: 'TASK-001', assignee: 'alpha', status: 'pending' });
+  test('the prior ownership is the row the one write was held to', async () => {
+    rowIs({ assignee: 'alpha', status: 'pending' });
+    mockFindOneAndUpdate.mockResolvedValueOnce({ taskId: 'TASK-001', assignee: 'scout', status: 'pending' });
     const res = await request(app)
       .patch(`/api/v1/tasks/${POD_ID}/TASK-001`)
       .send({ assignee: 'scout' });
 
     expect(res.status).toBe(200);
     expect(mockFindOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(mockFindOneAndUpdate.mock.calls[0][0]).toMatchObject({ assignee: 'alpha', updatedAt: expect.any(Date) });
     expect(mockNotifyPodAgents).toHaveBeenCalledWith(
       POD_ID, expect.objectContaining({ assignee: 'scout' }), 'updated',
-      expect.any(Object), { assignee: 'alpha', claimedBy: undefined, status: 'pending' },
+      expect.any(Object), expect.objectContaining({ assignee: 'alpha', status: 'pending' }),
+      expect.objectContaining({ owedKey: expect.any(String) }),
     );
   });
 });

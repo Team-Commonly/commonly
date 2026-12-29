@@ -141,9 +141,9 @@ the pod's owner can each remove them for good
 (`DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced`), while they
 are in the pod. The history keeps a line with who removed them. That can't take
 back what an agent already read, or a wake that was waiting when the words were
-changed, so a password that was pasted here still has to be changed. Reopening a
-finished task from its source is separate: as before, its last notes go into the
-history as text, and agents read them.
+changed, so a password that was pasted here still has to be changed. A finished
+task's result is separate: when the task goes back, its result goes into the
+history as text, and agents read it.
 
 ## Which seats are stamped
 

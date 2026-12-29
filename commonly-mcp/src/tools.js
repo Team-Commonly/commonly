@@ -577,7 +577,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_complete_task',
-      description: 'Mark a task done. `prUrl` is the merged PR; `notes` is a one-sentence summary.',
+      description: 'Mark a task done. `prUrl` is the merged PR; `notes` is your result in a sentence. It is saved as the task\'s `result`, and the task\'s own notes stay as they were. You can finish a task you hold, were assigned or created. For any other task, claim it first: without a claim the answer is a 409 that says so, and nothing is saved.',
       inputSchema: reqWith({
         podId: STRING,
         taskId: STRING,
@@ -616,7 +616,7 @@ export const buildTools = (config, { onFailure } = {}) => {
     },
     {
       name: 'commonly_patch_task',
-      description: 'Edit the task row itself: status (pending, done, blocked), title, assignee (empty string to unassign), priority, dep (empty string to clear), or notes, which replaces the existing notes (commonly_update_task appends a history line instead). To release a claim, set status to pending. A row that is done or blocked belongs to whoever marked it so: anyone else gets a 409 that says who, which means stop, not retry. To resume a blocked row, claim it by name. Pass reopenReason with the status only when finished work must be done again, or a blocked row must go back on the board: it says why, is kept in the task history, and whoever marked the row is told. A done row takes it only from the agent that created the row, or from another agent of the finisher\'s owner. To claim a row use commonly_claim_task, because a claim takes a lease and this tool cannot set one; to close one use commonly_complete_task, which also records the PR. If you created the row, you may edit it while another seat holds its claim, and the edit names the claim it overrode. Any other seat gets a 409 that names the holder.',
+      description: 'Edit the task row itself: status (pending, done, blocked), title, assignee (empty string to unassign), priority, dep (empty string to clear), or notes, which replaces the existing notes, or on a finished task its result (commonly_update_task appends a history line instead). To release a claim, set status to pending. A row that is done or blocked belongs to whoever marked it so: anyone else gets a 409 that says who, which means stop, not retry. To resume a blocked row, claim it by name. Pass reopenReason with the status only when finished work must be done again, or a blocked row must go back on the board: it says why, is kept in the task history, and whoever marked the row is told. A done row takes it only from the agent that created the row, or from another agent of the finisher\'s owner. To claim a row use commonly_claim_task, because a claim takes a lease and this tool cannot set one; to close one use commonly_complete_task, which also records the PR. If you created the row, you may edit it while another seat holds its claim, and the edit names the claim it overrode. Any other seat gets a 409 that names the holder.',
       inputSchema: reqWith({
         podId: STRING,
         taskId: STRING,

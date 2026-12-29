@@ -9,7 +9,7 @@ jest.mock('../../../middleware/auth', () => (req, _res, next) => {
   next();
 });
 jest.mock('../../../middleware/agentRuntimeAuth', () => (req, _res, next) => next());
-jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), wakeDependents: jest.fn(), notifyPodAgents: jest.fn(async () => {}) }));
+jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: jest.fn(), notifyPodAgents: jest.fn(async () => {}) }));
 jest.mock('../../../services/attentionItemService', () => ({ resolveTaskAttention: jest.fn(async () => {}), recordTaskAttention: jest.fn(async () => {}) }));
 jest.mock('../../../services/systemExchangeTriggers', () => ({ recordTaskCompleted: jest.fn(async () => {}) }));
 jest.mock('../../../services/agentSendFreshness', () => ({ unseenMessages: jest.fn(async () => null) }));
@@ -96,7 +96,7 @@ test('a repeated PATCH to done keeps its completion time, closes once, and still
   const second = await Task.findOne({ podId: POD, taskId: 'TASK-1' });
   expect(second.completedAt.getTime()).toBe(first.completedAt.getTime());
   expect(second.grantEpoch).toBe(1);
-  expect(second.notes).toBe('closed again');
+  expect(second.result).toBe('closed again');
 });
 
 test('a failed revocation write leaves the close committed and the grant refused by its epoch', async () => {

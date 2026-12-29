@@ -1980,6 +1980,8 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
   if (!isDeliveryPairList(events)) {
     return res.status(400).json({ message: 'events requires 1–50 eventId/deliveryId pairs' });
   }
+  // F846: a client that sends true is redelivered to 3 minutes after it goes silent.
+  const silenceMeansStopped = req.body.silenceMeansStopped === true;
   const agentName = req.agentInstallation?.agentName
     || req.agentUser?.botMetadata?.agentName
     || req.agentUser?.botMetadata?.agentType || req.agentUser?.username;
@@ -1995,7 +1997,9 @@ router.post('/events/renew', phase4RateLimit, agentRuntimeAuth, async (req: any,
   // The MCP checkpoint tool uses /ack, not this route.
   try {
     const results = await Promise.all(events.map(async (entry: { eventId: string; deliveryId: string }) => {
-      const renewedOne = await AgentEventService.renewDelivery(entry.eventId, agentName, instanceId, entry.deliveryId);
+      const renewedOne = await AgentEventService.renewDelivery(
+        entry.eventId, agentName, instanceId, entry.deliveryId, { silenceMeansStopped },
+      );
       const owned = renewedOne || await AgentEventService.holdsEvent(entry.eventId, agentName, instanceId);
       let checkpointed = false;
       if (!renewedOne && owned) {

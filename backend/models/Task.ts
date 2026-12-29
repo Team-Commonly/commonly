@@ -23,6 +23,39 @@ export interface ITaskUpdate {
   createdAt: Date;
 }
 
+/** The owners a change moved the row between, for the wake that tells them. */
+export interface OwedWakeBefore {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  settledByUserId?: string | null;
+}
+
+/** What a change made of its row. A field it didn't set and couldn't read is left out. */
+export interface OwedWakeBecame {
+  status?: string | null;
+  assignee?: string | null;
+  claimedBy?: string | null;
+  completedAt?: Date | null;
+}
+
+export interface OwedWake {
+  /** Also kept on each event it sends, so a repeat send finds the ones already out. */
+  id: string;
+  kind: 'created' | 'updated';
+  actor: { userId?: string; isAgent?: boolean; agentName?: string; instanceId?: string } | null;
+  before: OwedWakeBefore | null;
+  /** Saved with the change: the row may have moved on by the time the wake is sent. */
+  became?: OwedWakeBecame;
+  /** The history line written with the change. */
+  said?: string | null;
+  /** Only the owners of rows that waited on this one (a merged pull request). */
+  dependentsOnly: boolean;
+  at: Date;
+  tryAfter: Date;
+  tries: number;
+}
+
 export interface ITask extends Document {
   podId: Types.ObjectId;
   taskNum: number;
@@ -78,6 +111,10 @@ export interface ITask extends Document {
   // pod strangers can read, and the owner's id never leaves the server: the list
   // says `isYou` instead (routes/tasksApi.ts).
   ownerOnlyAgent?: { agentUserId: string; name: string; ownerUserId: string; ownerName?: string | null };
+  // F846: agents this row's changes still have to wake. Saved in the write that
+  // made each change and removed once every agent's event is stored, so a server
+  // that stops in between still owes them (taskOwedWakes). Never selected by default.
+  owedWakes?: OwedWake[];
   // The updatedAt revision most recently offered to eligible pod agents.
   offeredAt?: Date | null;
   // Fable's #1080 ruling, part 2: a lapsed lease held by a PROVABLY LIVE seat
@@ -90,15 +127,36 @@ export interface ITask extends Document {
   // not — clearing them is what makes the row findable again, and it is also
   // what erased the only record of whose work it was.
   lapsedFrom?: string | null;
+  // F841: the User who had the row last: the agent that claimed it, or the person
+  // who pressed Start on it. Kept however that ends, so it doesn't say who holds
+  // the row now; `claimedBy` does.
+  lastHolderUserId?: string | null;
   completedAt?: Date | null;
   prUrl?: string | null;
+  // What was asked, beyond the title.
   notes?: string | null;
+  // F843: what its finisher said. Only a done row has one; it moves to `updates`
+  // when the row goes back. Rows finished before the field existed have it in `notes`.
+  result?: string | null;
   source: string;
   sourceRef?: string;
   updates: ITaskUpdate[];
   createdAt: Date;
   updatedAt: Date;
 }
+
+const OwedWakeSchema = new Schema<OwedWake>({
+  id: { type: String, required: true },
+  kind: { type: String, required: true },
+  actor: { type: Schema.Types.Mixed, default: null },
+  before: { type: Schema.Types.Mixed, default: null },
+  became: { type: Schema.Types.Mixed },
+  said: String,
+  dependentsOnly: { type: Boolean, default: false },
+  at: { type: Date, required: true },
+  tryAfter: { type: Date, required: true },
+  tries: { type: Number, default: 0 },
+}, { _id: false, id: false });
 
 const TaskSchema = new Schema<ITask>(
   {
@@ -159,13 +217,16 @@ const TaskSchema = new Schema<ITask>(
       }, { _id: false }),
       default: undefined,
     },
+    owedWakes: { type: [OwedWakeSchema], default: undefined, select: false },
     // No default: missing means this revision has not been offered.
     offeredAt: { type: Date },
     rescueDeferrals: { type: Number, default: 0 },
     lapsedFrom: { type: String, default: null },
+    lastHolderUserId: { type: String, default: null },
     completedAt: { type: Date, default: null },
     prUrl: { type: String, default: null },
     notes: { type: String, default: null },
+    result: { type: String, default: null },
     source: { type: String, default: 'human' },
     sourceRef: { type: String },
     updates: [
@@ -184,6 +245,8 @@ const TaskSchema = new Schema<ITask>(
 TaskSchema.index({ podId: 1, status: 1 });
 TaskSchema.index({ watchers: 1, podId: 1, updatedAt: -1 });
 TaskSchema.index({ watcherDeliveryPendingAt: 1, _id: 1 }, { partialFilterExpression: { watcherDeliveryPendingAt: { $type: 'date' } } });
+// F846: the job that sends owed wakes reads what is due every minute.
+TaskSchema.index({ 'owedWakes.tryAfter': 1 }, { partialFilterExpression: { 'owedWakes.tryAfter': { $type: 'date' } }, name: 'owed_wakes_due' });
 TaskSchema.index({ podId: 1, assignee: 1, status: 1 });
 // F820: every running turn looks up its own live claims once a minute.
 TaskSchema.index({ claimedByUserId: 1 }, { partialFilterExpression: { status: 'claimed' }, name: 'live_claims_by_holder' });
