@@ -32,6 +32,7 @@ import {
 } from '../repositories/personRecordRepository';
 import { countOpenEpisodes, expireStalledConnectEpisodes, listEpisodesResolvedBefore } from '../repositories/stalledConnectEpisodeRepository';
 import { expireWaitlistRequests } from '../repositories/waitlistRequestRepository';
+import { expireByoEvents } from './byoTelemetry';
 
 export const PERSON_RECORD_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -150,6 +151,7 @@ export const RECORDS: Array<[string, Step]> = [
     const old = { createdAt: madeBefore(slice) };
     return apply ? (await HookLedgerEvent.deleteMany(old)).deletedCount : HookLedgerEvent.countDocuments(old);
   }],
+  ['setupSteps', (slice, apply) => expireByoEvents(madeBefore(slice), apply)],
   ...AGED_RECORDS.map((record): [string, Step] => (
     [record, (slice, apply) => expireAged(record, slice, apply)])),
 ];

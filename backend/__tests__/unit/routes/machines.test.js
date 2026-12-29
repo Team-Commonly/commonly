@@ -46,6 +46,7 @@ jest.mock('../../../services/machineService', () => ({
   removeMachine: (...args) => mockRemoveMachine(...args),
 }));
 
+const User = require('../../../models/User');
 const machinesRouter = require('../../../routes/machines');
 
 const app = express();
@@ -110,6 +111,20 @@ describe('machine lifecycle routes', () => {
       'daemon-registered:0123456789abcdef01234567',
       'daemon-registered:0123456789abcdef01234567',
     ]);
+  });
+
+  // Its first row may have ended by now (90 days), so the row's key can't say.
+  it.each([
+    ['an account already marked', () => Promise.resolve({ onboarding: { byoDaemonRegisteredAt: new Date('2026-09-01') } })],
+    ['a mark that could not be read', () => Promise.reject(new Error('down'))],
+  ])('registers a machine for %s without a second first row', async (_who, lean) => {
+    User.findById.mockReturnValueOnce({ select: () => ({ lean }) });
+    mockRegisterMachine.mockResolvedValue({ machine: { id: 'm2' }, token: 'cm_daemon_two' });
+
+    const res = await request(app).post('/api/machines').send({ name: 'Work Mac' });
+
+    expect(res.status).toBe(201);
+    expect(mockRecordByoEvent).not.toHaveBeenCalled();
   });
 
   it('records nothing when registration fails', async () => {

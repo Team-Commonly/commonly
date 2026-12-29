@@ -76,11 +76,15 @@ router.post('/', machineRateLimit, auth, async (req: AuthReq, res: express.Respo
       deviceTokenHash: req.deviceTokenHash,
       host: req.body?.host,
     });
-    // First registration per person only: the mark and the funnel row are both
-    // write-once, so a second machine writes nothing. Written after success, so a
-    // failed register records nothing.
+    // First registration per person only, so a second machine writes nothing.
+    // The funnel row ends after 90 days, so the account's mark, read before it
+    // is set here, is what says "first". Written after success, so a failed
+    // register records nothing; if the mark can't be read, no row is written.
+    const first = await User.findById(ownerUserId).select('onboarding.byoDaemonRegisteredAt').lean()
+      .then((owner: { onboarding?: { byoDaemonRegisteredAt?: Date } } | null) => !owner?.onboarding?.byoDaemonRegisteredAt)
+      .catch(() => false);
     markByoDaemonRegistered(ownerUserId);
-    await recordByoEvent(ownerUserId, 'daemon-registered', {}, daemonRegisteredKey(ownerUserId));
+    if (first) await recordByoEvent(ownerUserId, 'daemon-registered', {}, daemonRegisteredKey(ownerUserId));
     // The raw daemon credential is intentionally only ever returned here.
     return res.status(201).json({ machine, daemonToken: token });
   } catch (error) {

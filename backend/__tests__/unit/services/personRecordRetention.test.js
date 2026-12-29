@@ -13,7 +13,7 @@ const mockPgRecords = {
   countPersonRows: jest.fn(),
 };
 jest.mock('../../../repositories/personRecordRepository', () => mockPgRecords);
-const { Types } = require('mongoose');
+const mongoose = require('mongoose');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../../utils/testUtils');
 const AccountDeletion = require('../../../models/AccountDeletion');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
@@ -31,6 +31,7 @@ const {
   deleteInvitationRequestsOf, deletePersonRecords, expirePersonRecords, personRecordsEndFrom,
 } = require('../../../services/personRecordRetention');
 
+const { Types } = mongoose;
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-12-20T12:00:00Z');
 const ago = (days) => new Date(NOW.getTime() - days * DAY);
@@ -113,6 +114,20 @@ describe('records about a person (F850)', () => {
     expect(await ids(WaitlistRequest)).toEqual(sorted(kept.request));
     expect(await ids(NeedsYouEmailQuota)).toEqual(sorted(kept.day));
     expect(await ids(HookLedgerEvent)).toEqual(sorted(kept.hook));
+  });
+
+  it('ends setup steps 90 days after they happened, and only counts those before the start date', async () => {
+    const steps = mongoose.connection.db.collection('byo_telemetry');
+    const step = async (at) => (await steps.insertOne({ userId: String(oid()), step: 'page-viewed', at })).insertedId;
+    const [before, , recent] = [await step(ago(121)), await step(ago(119)), await step(RECENT)];
+    try {
+      const report = await expirePersonRecords({ from: ago(120), now: NOW });
+      expect([report.deleted.setupSteps, report.waiting.setupSteps]).toEqual([1, 1]);
+      expect((await steps.find({}).toArray()).map((row) => String(row._id)).sort()).toEqual(sorted(before, recent));
+    } finally {
+      // clearMongoDb empties the models' collections only.
+      await steps.deleteMany({});
+    }
   });
 
   // The release's own rule: what was made before the date waits for a decision.

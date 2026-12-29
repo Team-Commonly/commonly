@@ -38,7 +38,8 @@ export function recordFirstListen(userId: unknown, tokenHash: string): void {
 }
 
 // A person registers a daemon once per setup, however many machines they add,
-// so the row is keyed by the user alone.
+// so the row is keyed by the user alone. The row ends after 90 days and the
+// account's mark doesn't, so the route reads the mark to know a first one.
 export function daemonRegisteredKey(userId: unknown): string {
   return `daemon-registered:${String(userId)}`;
 }
@@ -49,6 +50,12 @@ export async function deleteByoEventsFor(userId: string): Promise<void> {
   const ids: unknown[] = [userId];
   if (mongoose.Types.ObjectId.isValid(userId)) ids.push(new mongoose.Types.ObjectId(userId));
   await mongoDb().collection('byo_telemetry').deleteMany({ userId: { $in: ids } });
+}
+
+/** Counts these rows, or with `apply` deletes them: personRecordRetention.ts ends each one 90 days after its `at`. */
+export async function expireByoEvents(at: Record<string, Date>, apply: boolean): Promise<number> {
+  const rows = mongoDb().collection('byo_telemetry');
+  return apply ? (await rows.deleteMany({ at })).deletedCount : rows.countDocuments({ at });
 }
 
 export async function recordByoEvent(
