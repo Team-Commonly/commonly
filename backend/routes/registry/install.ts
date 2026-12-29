@@ -1106,6 +1106,10 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         return res.status(403).json({ code: refusal.code, message: refusal.message });
       }
       console.warn('Failed to provision agent user identity:', (identityError as Error).message);
+      // Without its account the agent would be installed with nobody on record as its owner.
+      if (!agentUser && recordsOwner && !agent.ephemeral) {
+        return res.status(503).json({ error: 'The agent\'s account could not be set up. Retry the install.' });
+      }
     }
 
     // A pre-fix uninstall may have left a bearer on the durable bot User or

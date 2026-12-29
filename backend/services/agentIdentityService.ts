@@ -696,13 +696,22 @@ class AgentIdentityService {
     }
 
     // An agent has one owner on record, so of two people asking at once only
-    // the first is written.
-    if (agentUser?.isBot && options.ownerUserId && !storedIdentity?.ownerUserId) {
+    // the first is written. This is the only write of the owner on a row that is
+    // already there: the metadata saves below never include it, so one that read
+    // the row before a handover can't put the last owner back.
+    if (agentUser && options.ownerUserId && !storedIdentity?.ownerUserId) {
+      if (!agentUser.isBot && !isAgentOwnedRow(agentUser, buildAgentEmail(resolvedType, instanceId))) {
+        throw new AgentUsernameConflictError(username, String(agentUser._id));
+      }
       const claimed = await User.updateOne(
         { _id: agentUser._id, 'botMetadata.ownerUserId': { $in: [null, '', String(options.ownerUserId)] } },
         { $set: { 'botMetadata.ownerUserId': String(options.ownerUserId) } },
       );
       if (!claimed.matchedCount) throw new AgentIdentityConflictError(username);
+      agentUser = await User.findOne({ username }).select('+apiTokenHash');
+      if (String(agentUser?.botMetadata?.ownerUserId) !== String(options.ownerUserId)) {
+        throw new AgentIdentityConflictError(username);
+      }
     }
 
     // Determine if this is an official (default instance) agent
@@ -786,7 +795,8 @@ class AgentIdentityService {
       agentUser.botType = (typeConfig?.botType || options.botType || 'agent') as typeof agentUser.botType;
       const upgradeRawDisplayName = options.displayName || typeConfig?.officialDisplayName
         || FIRST_PARTY_DISPLAY_NAMES.get(resolvedType) || agentUser.username;
-      agentUser.botMetadata = {
+      if (!agentUser.botMetadata) agentUser.botMetadata = {};
+      Object.assign(agentUser.botMetadata, {
         displayName: await resolveCollisionFreeDisplayName(
           upgradeRawDisplayName, instanceId, resolvedType, agentUser._id, options.podId ? [options.podId] : [],
         ),
@@ -797,8 +807,7 @@ class AgentIdentityService {
         capabilities: options.capabilities || typeConfig?.capabilities || [],
         agentName: resolvedType,
         instanceId,
-        ...(options.ownerUserId ? { ownerUserId: String(options.ownerUserId) } : {}),
-      };
+      });
       await agentUser.save();
       console.log(`Upgraded user to bot: ${username}`);
     } else {
@@ -821,8 +830,7 @@ class AgentIdentityService {
       const needsUpdate = !existingMeta.agentName
         || existingMeta.agentName !== resolvedType
         || existingMeta.instanceId !== instanceId
-        || !hasStoredDisplayName
-        || (options.ownerUserId && !existingMeta.ownerUserId);
+        || !hasStoredDisplayName;
       if (needsUpdate) {
         // A stored label is kept exactly as written; only a row without one is
         // named here, against the pods it is in. A stored description or
@@ -836,8 +844,9 @@ class AgentIdentityService {
           );
         const storedCapabilities = Array.isArray(existingMeta.capabilities) && existingMeta.capabilities.length
           ? existingMeta.capabilities : null;
-        agentUser.botMetadata = {
-          ...existingMeta,
+        if (!agentUser.botMetadata) agentUser.botMetadata = {};
+        // Field by field, so only what this fills in is written back.
+        Object.assign(agentUser.botMetadata, {
           displayName,
           description: existingMeta.description || options.description || typeConfig?.officialDescription || '',
           icon: existingMeta.icon || typeConfig?.icon || '🤖',
@@ -846,8 +855,7 @@ class AgentIdentityService {
           capabilities: storedCapabilities || options.capabilities || typeConfig?.capabilities || [],
           agentName: resolvedType,
           instanceId,
-          ...(options.ownerUserId ? { ownerUserId: String(options.ownerUserId) } : {}),
-        };
+        });
         await agentUser.save();
         console.log(`Refreshed bot metadata: ${username}`);
       }

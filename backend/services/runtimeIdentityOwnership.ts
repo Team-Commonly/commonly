@@ -72,11 +72,12 @@ const recordedOwner = async (agentName: string, instanceId: string): Promise<str
   return bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
 };
 
-/** The owner on the bot's record, else the registry's publisher. Neither is a guest. */
+/** The owner on the bot's record while their account is here, else the registry's publisher. Neither is a guest. */
 const isIdentityOwnerOnRecord = async (userId: unknown, agentName: string, instanceId: string): Promise<boolean> => {
   const owner = await recordedOwner(agentName, instanceId);
   // One a publisher's reader installed, or was handed, is that person's.
-  if (owner) return owner === String(userId);
+  if (owner === String(userId)) return true;
+  if (owner && !(await goneInstallers([owner])).has(owner)) return false;
   // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
   const { AgentRegistry } = require('../models/AgentRegistry');
   // The entry of the agent itself: one published under an older name says nothing about it.

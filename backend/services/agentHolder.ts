@@ -102,10 +102,14 @@ export const agentHolding = async (input: {
   if (mine.some((row) => live(row) && (runsInProcess || !others.length || !configRunsInProcess(row.config)))) {
     return owner || others.length ? OPEN : UNCLAIMED;
   }
-  // An owner on record can always come back, and nobody else takes their place.
-  if (owner) return isCaller(owner) ? OPEN : HELD;
-  // So can someone who ran it beside others: coming back gives them no key.
   const ranItThemselves = mine.some((row) => runsInProcess || !configRunsInProcess(row.config));
+  // An owner on record can always come back, and nobody else takes their place.
+  // Once their account is gone, someone who ran it beside them still can.
+  if (owner) {
+    if (isCaller(owner)) return OPEN;
+    return ranItThemselves && (await goneInstallers([owner])).has(String(owner)) ? OPEN : HELD;
+  }
+  // So can someone who ran it beside others: coming back gives them no key.
   if (others.length) return ranItThemselves ? OPEN : HELD;
   if (ranItThemselves || !account || (runsInProcess && sharedByDesign)) return UNCLAIMED;
   // One that only ever ran in this process is shared, so it has nobody to ask.

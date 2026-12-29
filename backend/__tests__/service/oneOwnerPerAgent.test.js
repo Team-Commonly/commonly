@@ -2,12 +2,21 @@
  * An agent a person runs has one owner: its account, its memory and its key are
  * that person's. Someone else gets an agent of their own, under its own name.
  */
+process.env.PG_HOST = process.env.PG_HOST || 'pg-mem';
+
 const express = require('express');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { Types } = require('mongoose');
 
-const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
+const {
+  setupMongoDb, closeMongoDb, clearMongoDb, setupPgDb, closePgDb, clearPgDb,
+} = require('../utils/testUtils');
+
+// Installs write the installer ledger here as they do in production.
+let mockPg;
+jest.mock('../../config/db-pg', () => ({ pool: { query: (sql, params) => mockPg.query(sql, params) } }));
+
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
@@ -26,6 +35,8 @@ describe('an agent a person runs has one owner', () => {
   let mayaPod;
   let devonPod;
   let previousSecret;
+  const LEDGER_STARTS = ['agent_installers_since', 'agent_install_pods_since'];
+  const startedAt = {};
 
   const person = (username, extra = {}) => User.create({
     username, email: `${username}@test.com`, password: 'password123', ...extra,
@@ -44,6 +55,17 @@ describe('an agent a person runs has one owner', () => {
     agentName: 'quire', displayName: 'Reader', description: 'Reads things', registry: 'commonly-community',
     manifest: { name: 'quire', version: '1.0.0' }, latestVersion: '1.0.0', publisher: { userId: publisher._id, name: 'x' }, ...extra,
   });
+  /** Holds every write of an owner until `count` of them are waiting, so each has asked whose the agent is first. */
+  const ownerWritesMeet = (count) => {
+    const real = User.updateOne.bind(User);
+    const waiting = [];
+    jest.spyOn(User, 'updateOne').mockImplementation((filter, update, ...rest) => {
+      if (!update?.$set?.['botMetadata.ownerUserId']) return real(filter, update, ...rest);
+      return new Promise((resolve) => { waiting.push(resolve); if (waiting.length === count) waiting.forEach((go) => go()); })
+        .then(() => real(filter, update, ...rest));
+    });
+    return waiting;
+  };
   const row = (pod, installedBy, overrides = {}) => AgentInstallation.create({
     agentName: 'quire', podId: pod._id, instanceId: 'default', version: '1.0.0', status: 'active', installedBy: installedBy._id, ...overrides,
   });
@@ -52,6 +74,14 @@ describe('an agent a person runs has one owner', () => {
     previousSecret = process.env.JWT_SECRET;
     process.env.JWT_SECRET = JWT_SECRET;
     await setupMongoDb();
+    mockPg = await setupPgDb();
+    // Its start, moved back so it covers every agent made here.
+    for (const table of LEDGER_STARTS) {
+      // eslint-disable-next-line no-await-in-loop
+      startedAt[table] = (await mockPg.query(`SELECT started_at FROM ${table}`)).rows[0].started_at;
+      // eslint-disable-next-line no-await-in-loop
+      await mockPg.query(`UPDATE ${table} SET started_at = $1`, [new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)]);
+    }
     app = express();
     app.use(express.json());
     app.use('/api/registry', require('../../routes/registry'));
@@ -60,10 +90,15 @@ describe('an agent a person runs has one owner', () => {
   afterAll(async () => {
     if (previousSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previousSecret;
+    await Promise.all(LEDGER_STARTS.map((table) => (
+      mockPg.query(`UPDATE ${table} SET started_at = $1`, [startedAt[table]]))));
+    await clearPgDb();
+    await closePgDb();
     await closeMongoDb();
   });
   beforeEach(async () => {
     await clearMongoDb();
+    await clearPgDb();
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     maya = await person('maya');
@@ -186,6 +221,25 @@ describe('an agent a person runs has one owner', () => {
       expect(renamed.status).toBe(403);
     });
 
+    it('takes back someone who shared it and uninstalled it, once its owner\'s account is gone', async () => {
+      await row(devonPod, devon, { status: 'uninstalled' });
+      expect((await install(devon, await podOf(devon))).status).toBe(409);
+      await AgentInstallation.deleteMany({ installedBy: maya._id });
+      await User.deleteOne({ _id: maya._id });
+      expect((await install(devon, await podOf(devon))).status).toBe(200);
+      const stranger = await person('noor');
+      expect((await install(stranger, await podOf(stranger))).status).toBe(409);
+    });
+
+    it('is its publisher\'s when only their own chat with it is left and its owner\'s account is gone', async () => {
+      const { ownsRuntimeIdentity } = require('../../services/runtimeIdentityOwnership');
+      await User.updateOne({ username: 'quire' }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
+      await Pod.updateOne({ _id: mayaPod._id }, { $set: { type: 'agent-room' } });
+      expect((await ownsRuntimeIdentity(maya._id, 'quire', 'default')).owned).toBe(false);
+      await User.deleteOne({ _id: devon._id });
+      expect((await ownsRuntimeIdentity(maya._id, 'quire', 'default')).owned).toBe(true);
+    });
+
     it('goes to the one who shared it once its owner\'s account is gone', async () => {
       await row(devonPod, devon);
       await AgentInstallation.deleteMany({ installedBy: maya._id });
@@ -255,9 +309,15 @@ describe('an agent a person runs has one owner', () => {
       const hosted = { config: { runtime: { runtimeType: 'hosted' }, hosted: { engine: 'durable-object' } } };
       await AgentInstallation.updateMany({}, { $set: hosted });
       await row(devonPod, devon, hosted);
+      const provision = jest.spyOn(require('../../services/hostedRuntimeService'), 'provisionAgent').mockResolvedValue({});
+      await User.updateOne({ username: 'quire' }, {
+        $set: { agentRuntimeTokens: [{ tokenHash: 'working', label: 'held', createdAt: new Date() }] },
+      });
       const res = await request(app).post('/api/hosted/provision').set('Authorization', bearer(devon)).send({ agentName: 'quire' });
       expect(res.body.code).toBe('another_installer');
       expect(res.status).toBe(403);
+      expect((await User.findOne({ username: 'quire' }).lean()).agentRuntimeTokens.map((t) => t.tokenHash)).toEqual(['working']);
+      expect(provision).not.toHaveBeenCalled();
     });
 
     it('is started by its owner when others have only mentioned it or it joined a pod itself', async () => {
@@ -311,11 +371,63 @@ describe('an agent a person runs has one owner', () => {
     });
 
     it('goes to one of two people who install it at once', async () => {
+      const writes = ownerWritesMeet(2);
       const answers = await Promise.all([install(maya, mayaPod), install(devon, devonPod)]);
       expect(answers.map((res) => res.status).sort()).toEqual([200, 409]);
       const winner = answers[0].status === 200 ? maya : devon;
       expect(await owner()).toBe(String(winner._id));
       expect((await AgentInstallation.find({}).lean()).map((one) => String(one.installedBy))).toEqual([String(winner._id)]);
+      expect(writes).toHaveLength(2);
+    });
+
+    it('goes to one of two people when its account was never marked as an agent\'s', async () => {
+      await User.updateOne({ _id: bot._id }, { $set: { isBot: false } });
+      const writes = ownerWritesMeet(2);
+      const answers = await Promise.all([install(maya, mayaPod), install(devon, devonPod)]);
+      expect(answers.map((res) => res.status).sort()).toEqual([200, 409]);
+      expect(writes).toHaveLength(2);
+      const after = await User.findById(bot._id).lean();
+      expect(after.isBot).toBe(true);
+      expect(after.botMetadata.ownerUserId).toBe(String((answers[0].status === 200 ? maya : devon)._id));
+    });
+
+    it('keeps the owner it was handed to while an install was writing its own', async () => {
+      const real = User.updateOne.bind(User);
+      jest.spyOn(User, 'updateOne').mockImplementation(async (...args) => {
+        const claimed = await real(...args);
+        if (args[1]?.$set?.['botMetadata.ownerUserId']) await real({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
+        return claimed;
+      });
+      expect((await install(maya, mayaPod)).status).toBe(409);
+      expect(await owner()).toBe(String(devon._id));
+    });
+
+    it.each([
+      ['is refreshed', { $unset: { 'botMetadata.displayName': '' } }],
+      ['is marked as an agent\'s', { $set: { isBot: false } }],
+    ])('keeps the owner it was handed to while its account %s', async (_label, change) => {
+      await User.updateOne({ _id: bot._id }, change);
+      const save = User.prototype.save;
+      const saved = jest.spyOn(User.prototype, 'save').mockImplementationOnce(async function saveAfterHandover(...args) {
+        await User.updateOne({ _id: bot._id }, { $set: { 'botMetadata.ownerUserId': String(devon._id) } });
+        return save.apply(this, args);
+      });
+      await AgentIdentityService.getOrCreateAgentUser('quire', { instanceId: 'default', ownerUserId: String(maya._id) });
+      expect(saved).toHaveBeenCalledTimes(1);
+      const after = await User.findById(bot._id).lean();
+      expect(after.botMetadata).toMatchObject({ ownerUserId: String(devon._id), displayName: expect.any(String) });
+      expect(after.isBot).toBe(true);
+    });
+
+    it('is not installed when its owner can\'t be written', async () => {
+      const real = User.updateOne.bind(User);
+      const writes = jest.spyOn(User, 'updateOne').mockImplementation((filter, update, ...rest) => (
+        update?.$set?.['botMetadata.ownerUserId'] ? Promise.reject(new Error('the database is away')) : real(filter, update, ...rest)));
+      expect((await install(maya, mayaPod)).status).toBe(503);
+      expect(await AgentInstallation.countDocuments({})).toBe(0);
+      writes.mockRestore();
+      expect((await install(maya, mayaPod)).status).toBe(200);
+      expect(await owner()).toBe(String(maya._id));
     });
 
     it('goes to one of two people when neither finds an account yet', async () => {
