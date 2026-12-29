@@ -1,6 +1,6 @@
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
-import { leaveUnviewablePodRooms } from '../services/sessionSocketService';
+import { announceAttentionChanged, leaveUnviewablePodRooms } from '../services/sessionSocketService';
 import { mirrorRegistryRow } from '../services/installable/registryReconciler';
 import {
   ownersForPod, displayOwnerId, isOwner, AgentOwners,
@@ -857,6 +857,8 @@ exports.leavePod = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(req.userId) });
     await leaveUnviewablePodRooms(String(req.userId));
+    // Their open items in this pod no longer show.
+    announceAttentionChanged([req.userId]);
     // F675: a pending card that waited on them now waits on someone else, who
     // gets a Needs-you row. Never throws, emails nobody.
     await attentionItemService.recomputeDecisionRowsForPod(pod._id);
@@ -944,6 +946,7 @@ exports.removeMember = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(removedMember) });
     await leaveUnviewablePodRooms(memberId.toString());
+    announceAttentionChanged([memberId]);
     // F675: as on leave, the cards that waited on them are re-asked.
     await attentionItemService.recomputeDecisionRowsForPod(pod._id);
 
