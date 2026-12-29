@@ -30,6 +30,8 @@ interface DeliveryOptions<T extends MessageForAgentDelivery> {
   suppressImplicitReply?: boolean;
   suppressImplicitReplyTarget?: { agentName: string; instanceId?: string };
   onlyExplicitMentions?: boolean;
+  // The `>` lines are someone else's words (agentMentionService).
+  quotedLinesAddressNobody?: boolean;
 }
 
 interface AgentDelivery {
@@ -82,6 +84,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
   suppressImplicitReply = false,
   suppressImplicitReplyTarget,
   onlyExplicitMentions = false,
+  quotedLinesAddressNobody = false,
 }: DeliveryOptions<T>): Promise<DeliveredMessage<T>> => {
   const username = authorUsername(message, requestUser);
   // F307: the person writing reopens a direct message they closed.
@@ -103,6 +106,7 @@ export const deliverMessageToAgents = async <T extends MessageForAgentDelivery>(
     ...(suppressImplicitReply ? { suppressImplicitReply: true } : {}),
     ...(suppressImplicitReplyTarget ? { suppressImplicitReplyTarget } : {}),
     ...(onlyExplicitMentions ? { onlyExplicitMentions: true } : {}),
+    ...(quotedLinesAddressNobody ? { quotedLinesAddressNobody: true } : {}),
   };
   const mentionResult = await AgentMentionService.enqueueMentions(mentionOptions);
   // F757: a handle that reached no agent because its labels couldn't be read.

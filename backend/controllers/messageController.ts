@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { listPodMessages } from '../repositories/messageRepository';
 import { platformAuthoredKind } from '../services/platformAuthoredMessage';
 import { refuseIfPodClosed, PodClosedError } from '../services/podWriteFence';
+import { noteAskSent } from '../services/ownerAskService';
 
 // eslint-disable-next-line global-require
 const Pod = require('../models/Pod');
@@ -185,7 +186,7 @@ exports.getMessages = async (req: AuthRequest, res: Response): Promise<void> => 
 exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { podId } = req.params;
-    const { content, text, attachments, replyToMessageId, threadRootId } = req.body as {
+    const { content, text, attachments, replyToMessageId, threadRootId, ownerAskId } = req.body as {
       content?: string;
       text?: string;
       attachments?: unknown[];
@@ -194,6 +195,8 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       // names its root directly, so joining a thread never addresses the
       // root's author.
       threadRootId?: string | number;
+      // The request the owner is asking themselves (ownerAskService).
+      ownerAskId?: unknown;
     };
 
     if (!podId) {
@@ -400,6 +403,7 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
       suppressImplicitReplyTarget: firstTaskProposed && pod.firstTaskOnboarding?.agentName
         ? { agentName: pod.firstTaskOnboarding.agentName, instanceId: pod.firstTaskOnboarding.instanceId }
         : undefined,
+      ...(ownerAskId ? { quotedLinesAddressNobody: true } : {}),
     });
 
     // Live-broadcast the new message to every connected client in this pod's
@@ -458,6 +462,8 @@ exports.createMessage = async (req: AuthRequest, res: Response): Promise<void> =
     // First-session start picked: write-once, fire-and-forget
     // (services/onboardingMarks.ts).
     markStartPicked(userId, pod, messageContent);
+    // Not awaited, and it never throws: the message is sent whatever the ask says.
+    if (ownerAskId) void noteAskSent({ askId: ownerAskId, authorUserId: userId, podId, message });
 
     res.json(responseMessage);
   } catch (err) {

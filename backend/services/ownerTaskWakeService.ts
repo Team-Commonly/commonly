@@ -21,6 +21,7 @@ import { escapeRegExp } from '../utils/escape';
 import { compareTaskPriority } from '../utils/taskPriority';
 import { classifyRuntime } from './agentStateService';
 import { formatBoardPodLine } from './boardPodCue';
+import { askOwnerAboutTasks } from './ownerAskService';
 import { boardNameOf } from './taskAssigneeService';
 import {
   AUTHORSHIP_FIELDS, dependencySetBySeat, ownerNotes, ownerWroteTask, type OwnedSeat,
@@ -262,6 +263,7 @@ const TASKS_ONLY_FROM = 'config.runtime.tasksOnlyFrom';
  *   - after a refusal, the tasks waiting for it that aren't its owner's own words
  *     say why nothing started. An edit to the task clears that
  *     (routes/tasksApi.ts). The owner's name stays out of pods strangers can read.
+ * The owner is told about those tasks too, to ask for them themselves (ownerAskService).
  */
 export async function noteTaskWakeAnswer(
   event: Row, agentUser: Row | null | undefined, credential: Row | null | undefined,
@@ -285,7 +287,7 @@ export async function noteTaskWakeAnswer(
       status: 'pending',
       assignee: new RegExp(`^${escapeRegExp(seat.boardName)}$`, 'i'),
       'ownerOnlyAgent.agentUserId': { $ne: seat.agentUserId },
-    }).select(AUTHORSHIP_FIELDS).lean() as Row[];
+    }).sort({ createdAt: -1 }).select(`${AUTHORSHIP_FIELDS} taskId createdByUserId`).lean() as Row[];
     const notOwners = rows.filter((row) => !ownerWroteTask(row, seat));
     if (!notOwners.length) return;
     const [owner, pod] = await Promise.all([
@@ -304,6 +306,9 @@ export async function noteTaskWakeAnswer(
       },
       // Not a change to the task: it wakes nobody and offers it to nobody again.
     }, { timestamps: false });
+    await askOwnerAboutTasks({
+      podId: event.podId, agent: agentUser as Row, ownerUserId: seat.ownerUserId, tasks: notOwners,
+    });
   } catch (error) {
     console.warn('[owner-task] refusal not shown on the board:', (error as Error).message);
   }
