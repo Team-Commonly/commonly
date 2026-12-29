@@ -396,7 +396,8 @@ paths:
         returns every unread message up to the moment the read started, and
         only when the tail came from the instance's primary message store. A
         page too short to hold the unread tail, or one served by a fallback
-        store, clears nothing.
+        store, clears nothing. A read with `before` never counts, even when
+        its date is late enough to return the newest page.
       x-cap-minimum: false
       parameters:
         - $ref: '#/components/parameters/podId'

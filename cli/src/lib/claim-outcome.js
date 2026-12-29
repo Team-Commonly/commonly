@@ -52,6 +52,15 @@ export const DEFAULT_REFUSAL_REASON = 'delivery-refused';
 export const EMPTY_OUTPUT = 'empty-output';
 
 /**
+ * The server's own reason for a post it skipped because the text asked for
+ * silence, and the reason a turn carries when the agent dropped a finished
+ * reply (F839). The agent read the pod and chose, so a digest counts as read
+ * on it. A claim closes as completed: the agent handled the message, so no
+ * other listener is woken for it.
+ */
+export const SILENT_OR_EMPTY = 'silent_or_empty';
+
+/**
  * The range the kernel accepts for a refusal's `status` — its
  * `MIN_UPSTREAM_STATUS` / `MAX_UPSTREAM_STATUS` in `messageClaimService`.
  * A number outside it is not a refusal status the kernel will record: it

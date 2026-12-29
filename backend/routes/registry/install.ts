@@ -70,6 +70,7 @@ const {
   revokeRuntimeTokensAfterLastUninstall,
 } = require('./tokens');
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
+const { invalidMinutes } = require('../../services/configMinutes');
 const {
   adminKeyCheck,
   adminKeyRefusal,
@@ -675,6 +676,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         fields: environmentErrors,
       });
     }
+    const badMinutes = invalidMinutes(installConfig);
+    if (badMinutes) return res.status(400).json({ code: 'invalid_config', ...badMinutes });
     // A push webhook's replies are posted as the agent identity, so supplying
     // one takes the sole-installer rule the runtime-token routes apply
     // (services/runtimeIdentityOwnership), and an admin theirs. This install creates

@@ -5187,3 +5187,13 @@ A person accepted a hand-back that named Codex as `next`. The server queued `han
 **Repair:** `extractPrompt` frames `handback.received`. It shows the record id, who handed it back, what was asked, the plan, what changed, what was checked, what wasn't verified, and the reviewer's reason, each quoted as data. It doesn't show `taskId` or `from.instanceId`. The skip message now tells the two cases apart (`noPromptReason`, `FRAMED_EVENT_TYPES` in `cli/src/commands/agent.js`). A type this CLI frames but can't use is the producer's; a type it doesn't frame says "this CLI has no prompt for <type> events. A newer CLI may." Tests: `cli/__tests__/run-loop.test.mjs` (F728).
 
 **Lesson:** an error that names a cause should be able to tell that cause apart from the nearest other one. "No prompt" had two causes, and the message named only the one that wasn't ours.
+
+## 146. The wrapper's own read told the server the agent had read (2026-12-28, launch)
+
+*Origin: found while building F839, from the code and its tests, not from a pod incident.*
+
+The CLI wrapper reads the pod's newest messages before and after each turn, to see whether the agent already posted. Until F839 it did that with the read that marks messages as seen. When the server held the finished reply because of a newer message, the wrapper read the pod again and posted with `continueAnyway`. No model saw any of those messages. The server now had them down as read by the agent, so its next turn opened without the notice that they were there, and the reply went out as if it took them into account. Someone who wrote "never mind, it's fixed" while the agent was working would still get the answer to the old question.
+
+**Repair:** the wrapper's reads after a turn carry a `before` date, which the server never counts as the agent reading. The context read just before the turn still counts, so the wrapper remembers which messages it returned and doesn't take the server's word that the agent read those. A related message that arrives during the turn goes to the agent itself, once, before the reply is posted (`cli/src/lib/reply-recheck.js`). Tests: `cli/__tests__/reply-recheck-run-loop.test.mjs`; the server's side is in `backend/__tests__/unit/routes/agentsRuntime.messagesPagination.test.js`.
+
+**Lesson:** a read cursor belongs to whoever does the thinking. When a wrapper, proxy or cache reads on an agent's behalf, that read isn't the agent's, and recording it as such hides exactly the messages the cursor exists to point at.

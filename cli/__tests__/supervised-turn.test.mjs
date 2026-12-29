@@ -214,6 +214,14 @@ describe('the turn runner', () => {
     expect(args.label).toBe('inbox.batch');
   });
 
+  test('a run given less time than a whole turn gets a backstop to match', async () => {
+    const superviseRun = jest.fn(async () => ({ outcome: 'ok', attempts: 1, result: { text: REPLY } }));
+    const runner = createTurnRunner({ seat: 'delta', turnTimeoutMs: 900_000, supervise: true, superviseRun, env: {} });
+    await turnOf(runner, { name: 'claude', spawn: jest.fn() }, { timeoutMs: 60_000 });
+    await turnOf(runner, { name: 'claude', spawn: jest.fn() }, { timeoutMs: 900_000 });
+    expect(superviseRun.mock.calls.map(([{ policy }]) => policy.timeoutMs)).toEqual([120_000, 960_000]);
+  });
+
   test('a stalled real child is named stuck, killed, and thrown; the metric line says so', async () => {
     // Under a mutant that never supervises, run() never settles: race it so the test fails, not hangs.
     const within = (promise, ms) => Promise.race([promise, new Promise((_, reject) => {

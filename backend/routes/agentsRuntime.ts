@@ -5395,7 +5395,15 @@ router.get('/pods/:podId/send-freshness', phase4RateLimit, agentRuntimeAuth, asy
       instanceId: installation.instanceId || 'default', displayName: installation.displayName,
     });
     const hold = await AgentSendFreshness.unseenMessages(agentUser._id, podId);
-    return hold ? res.status(409).json(hold) : res.json({ ok: true });
+    // F839: a driver with a finished reply asks the agent about messages that
+    // landed meanwhile, unless a wake is already waiting to show them. Left out
+    // when it can't be read, so the driver doesn't take it for "none waiting".
+    // Said without a hold too: the driver's own read may have marked them read.
+    const waiting = await AgentEventService.hasPendingWake({
+      agentName: installation.agentName, instanceId: installation.instanceId || 'default', podId,
+    }).catch(() => undefined);
+    const wake = typeof waiting === 'boolean' ? { wakeWaiting: waiting } : {};
+    return hold ? res.status(409).json({ ...hold, ...wake }) : res.json({ ok: true, ...wake });
   } catch (error: any) {
     logOutboundFailure('Agent freshness check error:', error);
     return res.status(500).json({ message: 'Failed to check send freshness' });
