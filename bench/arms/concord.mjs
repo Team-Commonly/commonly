@@ -1,15 +1,20 @@
 // The Concord arm's layer: Concord's open version, pinned in concord/package.json,
-// with its own MCP server in each agent and its own instructions in each prompt.
+// with what its setup gives each tool by default: its MCP server, its
+// instructions, and the hooks that put a message from the other agent into a
+// session that is still working. Its edit gate is left out, because its setup
+// leaves that out unless asked. Its reporting and its cloud stay off.
+//
 // It keeps its state in a file inside the repository, so it needs the two
-// agents on one disk. Its reporting and its cloud stay off.
-import { readFileSync } from 'node:fs';
+// agents on one disk.
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { must } from '../lib/sh.mjs';
 
 export const HERE = fileURLToPath(new URL('./concord', import.meta.url));
 const PACKAGE = 'node_modules/@concord-ai/concord-mcp';
-const IN_BOX = `/bench/concord/${PACKAGE}/dist`;
+const PACKAGE_IN_BOX = `/bench/concord/${PACKAGE}`;
+const IN_BOX = `${PACKAGE_IN_BOX}/dist`;
 const OFF = { CONCORD_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' };
 
 export async function build() {
@@ -31,6 +36,19 @@ export function talkOf() {
     for (const m of messages) if (!known.has(m.messageId)) known.set(m.messageId, { at: m.createdAt, from: m.senderAgentId, text: m.content });
     return [...known.values()];
   };
+}
+
+// Its own setup would do this in the home folder. Here each agent has a folder
+// for its tool's settings instead. home is that folder as the runner sees it.
+async function configure(tool, home) {
+  if (tool === 'claude-code') {
+    mkdirSync(join(home, 'skills'));
+    symlinkSync(`${PACKAGE_IN_BOX}/plugin/concord-relay`, join(home, 'skills', 'concord-relay'));
+    return;
+  }
+  const { upsertCodexHooks } = await import(join(HERE, PACKAGE, 'dist/install/codex-config.js'));
+  const file = join(home, 'config.toml');
+  writeFileSync(file, upsertCodexHooks(readFileSync(file, 'utf8')));
 }
 
 export async function setUp({ id, seats, requests }) {
@@ -59,6 +77,7 @@ export async function setUp({ id, seats, requests }) {
     ...layer,
     name: 'Concord',
     version: version(),
+    configure,
     mounts: [`${HERE}:/bench/concord:ro`, `${sockets}:/tmp/concord-relay-0`],
     // Concord's hooks and its instructions call it by this name.
     commands: { concord: `${IN_BOX}/cli/index.js`, 'concord-mcp': `${IN_BOX}/index.js` },

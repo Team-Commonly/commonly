@@ -10,6 +10,7 @@ import { mayStart, readBatch, spendArtifact } from './budget.mjs';
 import { makeDir } from './box.mjs';
 import { unpackTasks } from './bundle.mjs';
 import { oneRun } from './one-run.mjs';
+import { crashedRuns } from './lost.mjs';
 import { findRun } from './plan.mjs';
 import { rowOf } from './rows.mjs';
 import { seal, unseal } from './seal.mjs';
@@ -17,8 +18,6 @@ import { verifyTask } from './verify.mjs';
 
 const PUBLIC_KEY = new URL('./seal-public-key.txt', import.meta.url);
 const SEALED = '.sealed';
-// What GitHub says when the machine went away under a job.
-const HOST_CRASH = /lost communication with the server|received a shutdown signal/;
 
 // Reads a secret and takes it out of the environment, so that nothing started
 // from here can pass it on. Commonly's compose file, for one, copies
@@ -62,7 +61,7 @@ export async function runLive(id, folder, { log, standIn = null }) {
   }
   const work = join(folder, 'work');
   const record = await oneRun({
-    task: tasks.tasks[run.task], run, work, makeAgents: standIn ? standIn.agents : () => liveAgents({ keys, capUsd: runCapUsd }), ...(standIn && { askAfterMs: 2000 }),
+    task: tasks.tasks[run.task], run, work, capUsd: runCapUsd, makeAgents: standIn ? standIn.agents : () => liveAgents({ keys, capUsd: runCapUsd }), ...(standIn && { askAfterMs: 2000 }),
   });
   sealFolder(folder, id);
   // Until this is known, the batch counts the run at its full cap.
@@ -94,9 +93,6 @@ export async function proveCounted(number, folder, { log, runUrl }) {
   return ok;
 }
 
-// The jobs of a batch whose machine went away before they could seal anything.
-export const crashedRuns = (jobs, sealed) => jobs.filter((job) => !sealed.includes(job.run) && job.messages.some((text) => HOST_CRASH.test(text))).map((job) => job.run);
-
 // Everything collected so far, as rows. batches: [{jobs}] as `collect` saves them.
 export function readResults(folder, privateKey, tasks) {
   const names = readdirSync(folder, { recursive: true });
@@ -108,6 +104,9 @@ export function readResults(folder, privateKey, tasks) {
   });
   const seen = records.map((record) => record.run);
   const jobs = names.filter((name) => /^batch-\d+\.json$/.test(name)).flatMap((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')));
-  const crashed = crashedRuns(jobs, seen).map((id) => ({ ...findRun(id, tasks), lost: 'host_crash', restarts: 0, agents: [] }));
+  const [cap, ...others] = new Set(records.map((record) => record.cap_usd));
+  if (others.length > 0) throw new Error(`the runs had different dollar caps: ${[cap, ...others].join(', ')}`);
+  // Their machines went away before they could seal anything.
+  const crashed = crashedRuns(jobs, seen).map((id) => ({ ...findRun(id, tasks), cap_usd: cap, lost: 'host_crash', restarts: 0, agents: [] }));
   return [...records, ...crashed].map(rowOf).sort((a, b) => (a.run < b.run ? -1 : 1));
 }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { crashedRuns, readResults, sealFolder, takeSecret } from '../lib/batch.mjs';
+import { readResults, sealFolder, takeSecret } from '../lib/batch.mjs';
 import { packTasks, unpackTasks } from '../lib/bundle.mjs';
 import { findRun } from '../lib/plan.mjs';
 import { makeKeys } from '../lib/seal.mjs';
@@ -41,7 +41,7 @@ test('sealed runs and machines that went away become rows, and other failed jobs
   const folder = temp();
   const results = temp();
   mkdirSync(join(folder, 'work'));
-  writeFileSync(join(folder, 'work', 'record.json'), JSON.stringify({ ...findRun('1-002', tasks), agents: [], restarts: 0, minutes: 180, usd: 1, usd_max: 1, lost: null, result: { pass: false } }));
+  writeFileSync(join(folder, 'work', 'record.json'), JSON.stringify({ ...findRun('1-002', tasks), agents: [], restarts: 0, cap_usd: 25, minutes: 180, usd: 1, usd_max: 1, lost: null, result: { pass: false } }));
   sealFolder(folder, '1-002', publicKey);
   mkdirSync(join(results, 'sealed-1-002'));
   writeFileSync(join(results, 'sealed-1-002', '1-002.sealed'), readFileSync(join(folder, '1-002.sealed')));
@@ -51,9 +51,5 @@ test('sealed runs and machines that went away become rows, and other failed jobs
     { run: '1-003', messages: ['Process completed with exit code 1.'] },
   ]));
   const rows = readResults(results, privateKey, tasks);
-  assert.deepEqual(rows.map((row) => [row.run, row.lost, row.minutes]), [['1-001', 'host_crash', ''], ['1-002', '', 180]]);
-});
-
-test('only a machine that went away counts as a crash', () => {
-  assert.deepEqual(crashedRuns([{ run: 'a', messages: ['The operation was canceled.'] }], []), []);
+  assert.deepEqual(rows.map((row) => [row.run, row.lost, row.minutes, row.cap_usd]), [['1-001', 'host_crash', '', 25], ['1-002', '', 180, 25]]);
 });

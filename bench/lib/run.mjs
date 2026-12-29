@@ -1,6 +1,7 @@
 // One run: one task, one arm, one try. Four steps in every arm: set up, start
 // the agents, collect the result, tear down. Scoring comes after, on the
-// collected change alone (scoreRun in grade.mjs).
+// collected change alone (scoreRun in grade.mjs), and only if the run isn't lost
+// (lost.mjs).
 //
 // The clock starts at the first prompt, after setup. It stops at the last push
 // to main, once every agent has stopped.
@@ -8,6 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gatherTools, makeDir, openDisk, openNetwork, openRemote, openWorkspace } from './box.mjs';
 import { watchMachine } from './machine.mjs';
+import { whyLost } from './lost.mjs';
 import { REPLY_AFTER_MS, watchMailboxes } from './owner.mjs';
 import { promptFor, restartPrompt } from './prompt.mjs';
 import { workInTurn, workTogether } from './schedule.mjs';
@@ -57,7 +59,8 @@ async function handIn(seat) {
   await box.mustExec('git push -q origin HEAD:main');
 }
 
-export async function runTask({ task, upstream, image, arm, setting = 'separate_clones', n, agents, work, limitMin = task.time_limit_min, askAfterMs = REPLY_AFTER_MS, log = () => {} }) {
+// note writes a line in the runner's log.
+export async function runTask({ task, upstream, image, arm, setting = 'separate_clones', n, agents, work, limitMin = task.time_limit_min, askAfterMs = REPLY_AFTER_MS, note, log = () => {} }) {
   if (!arm.settings.includes(setting)) throw new Error(`the ${arm.id} arm does not run in the setting ${setting}`);
   const id = `bench-${process.pid}`;
   const tools = toolsFor(n);
@@ -74,37 +77,45 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
   const opened = [];
   const open = async (thing) => { const it = await thing; opened.push(it); return it; };
   const setupStarted = now();
-  // The layer was ready to run and didn't start. That is its own fault, so the
-  // run counts, as a failure that took all the time there was.
-  const didNotStart = (error) => {
-    writeFileSync(join(work, 'change.patch'), '');
-    // No agent was started, so nothing was spent, and we know that.
-    return { ...about, layer_did_not_start: error.message, setup_min: minutes(setupStarted, now()), minutes: limitMin, time_limit_reached: false, cap_reached: false, lost: null, usd: 0, usd_max: 0, restarts: 0, agents: [], questions: [] };
-  };
   try {
     const network = await open(openNetwork(id));
     const remote = await open(openRemote(task, { image, network, name: `${id}-remote` }));
     const bin = gatherTools(join(work, 'bin'), ['land.mjs', 'ask-owner.mjs', ...(arm.notes ? ['notes.mjs'] : []), ...agents.files]);
     const names = ['owner-1', 'owner-2'].slice(0, arm.agents);
+    const seats = names.map((name, i) => ({
+      i, name, tool: tools[`owner_${i + 1}`], folder: makeDir(join(work, name)), turns: [], restarts: 0, limit_reached: 0, leftover_files: 0, pushed_by_runner: false, hand_in_conflict: false,
+    }));
+    const crew = await open(agents.open({ network, seats, arm, work }));
+    const spent = () => {
+      const usage = Object.fromEntries(names.map((name) => [name, crew.usageOf(name)]));
+      // Scripted agents have no usage, and then the cost is unknown, not zero.
+      const sum = (kind) => (names.some((name) => usage[name] === null) ? null : names.reduce((all, name) => all + usage[name][kind], 0));
+      return { usage, usd: sum('usd'), usd_max: sum('usd_max') };
+    };
+    // The layer was ready to run and didn't start. That is its own fault, so
+    // the run counts, as a failure that took all the time there was.
+    const didNotStart = (error) => {
+      writeFileSync(join(work, 'change.patch'), '');
+      const { usd, usd_max } = spent();
+      return { ...about, ...crew.about, layer_did_not_start: error.message, setup_min: minutes(setupStarted, now()), minutes: limitMin, time_limit_reached: false, cap_reached: false, usd, usd_max, restarts: 0, agents: [], questions: [] };
+    };
+
     let layer = null;
     if (arm.layer) {
       try {
-        layer = await open(arm.layer.setUp({ id, network, seats: names.map((name, i) => ({ name, tool: tools[`owner_${i + 1}`] })), requests: task.requests, work }));
+        layer = await open(arm.layer.setUp({ id, network, seats: seats.map(({ name, tool }) => ({ name, tool })), requests: task.requests, work }));
       } catch (error) {
         return didNotStart(error);
       }
     }
     const disk = setting === 'one_machine' ? await open(openDisk(`${id}-disk`)) : null;
-    const seats = names.map((name, i) => ({
-      i, name, tool: tools[`owner_${i + 1}`], folder: makeDir(join(work, name)), servers: layer?.servers[name] ?? {}, turns: [], restarts: 0, limit_reached: 0, leftover_files: 0, pushed_by_runner: false, hand_in_conflict: false,
-    }));
-    const crew = await open(agents.open({ network, seats, arm, work }));
     const commands = { 'ask-owner': '/bench/bin/ask-owner.mjs', ...(arm.notes && { notes: '/bench/bin/notes.mjs' }), ...layer?.commands };
     for (const seat of seats) {
       const { i, name, folder } = seat;
       makeDir(join(folder, 'mail'));
+      const env = await crew.equip(seat, { servers: layer?.servers[name], configure: layer?.configure });
       seat.box = await open(openWorkspace(task, {
-        image, network, remote, name, box: `${id}-${name}`, tools: bin, folder, disk, processesOf: disk && i > 0 ? seats[0].box.name : null, mounts: [...crew.mounts, ...(layer?.mounts ?? [])], env: { ...layer?.env?.[name], ...crew.env[name] }, commands,
+        image, network, remote, name, box: `${id}-${name}`, tools: bin, folder, disk, processesOf: disk && i > 0 ? seats[0].box.name : null, mounts: [...crew.mounts, ...(layer?.mounts ?? [])], env: { ...layer?.env?.[name], ...env }, commands,
       }));
     }
 
@@ -143,8 +154,8 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
     const startedAt = now();
     const deadline = Date.parse(startedAt) + limitMin * 60_000;
     const outOfTime = () => Date.now() >= deadline;
-    let serviceFailed = false;
-    const isOver = () => outOfTime() || crew.capReached() || serviceFailed;
+    let lost = null;
+    const isOver = () => outOfTime() || crew.capReached() || lost !== null;
 
     async function start(seat, news) {
       // Owner 2 of a_then_b was set up before owner 1's work existed. For
@@ -158,8 +169,9 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
       }));
       const prompt = news ? restartPrompt(news) : promptFor({ task, upstream, arm, seat: seat.i, layerBrief: layer?.brief[seat.name] });
       writeFileSync(join(seat.folder, `turn-${seat.turns.length}-prompt.md`), prompt);
-      const result = await crew.turn(seat.box, { ...seat, prompt, news, layerScript: layer?.script[seat.name], timeoutMs: Math.max(deadline - Date.now(), 1) });
-      serviceFailed ||= result.serviceFailed;
+      const result = await crew.turn(seat.box, { ...seat, prompt, news, servers: layer?.servers[seat.name] ?? {}, layerScript: layer?.script[seat.name], timeoutMs: Math.max(deadline - Date.now(), 1) });
+      note('turn_ended', { agent: seat.name, exit: result.exit, timed_out: result.timedOut });
+      lost = whyLost(work);
       Object.assign(turn, { stopped_at: now(), exit: result.exit, timed_out: result.timedOut });
       writeFileSync(join(seat.folder, `turn-${seat.turns.length}.log`), result.log);
       turn.hook = hookLog(join(seat.folder, hookFile)).map(({ at, result: outcome, why }) => ({ at, result: outcome, ...(why && { why }) }));
@@ -196,9 +208,7 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
     for (const seat of seats) await seat.box.exec('chmod -R a+rwX "/bench/$BENCH_AGENT"');
     for (const seat of seats) await seat.box.close();
     await crew.close();
-    const usage = Object.fromEntries(names.map((name) => [name, crew.usageOf(name)]));
-    // Scripted agents have no usage, and then the cost is unknown, not zero.
-    const spent = (kind) => (names.some((name) => usage[name] === null) ? null : names.reduce((sum, name) => sum + usage[name][kind], 0));
+    const { usage, usd, usd_max } = spent();
     const capped = crew.capReached();
 
     return {
@@ -215,10 +225,8 @@ export async function runTask({ task, upstream, image, arm, setting = 'separate_
       minutes: timedOut || capped || !push ? limitMin : minutes(startedAt, push.at),
       time_limit_reached: timedOut,
       cap_reached: capped,
-      // The only reasons to run it again are ones no arm can cause.
-      lost: serviceFailed ? 'model_service_error' : null,
-      usd: spent('usd'),
-      usd_max: spent('usd_max'),
+      usd,
+      usd_max,
       restarts: seats.reduce((sum, s) => sum + s.restarts, 0),
       agents: seats.map((s) => ({
         name: s.name,

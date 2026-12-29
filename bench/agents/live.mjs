@@ -49,7 +49,7 @@ const TOOLS = {
     command: ({ home, model, session, restart }) => [
       `${IN_BOX}/@anthropic-ai/claude-code-linux-${process.arch}/claude`, '-p', '--model', model, '--output-format', 'json',
       '--permission-mode', 'bypassPermissions', '--disallowedTools', 'WebFetch,WebSearch',
-      '--settings', `${home}/settings.json`, '--mcp-config', `${home}/mcp.json`, '--strict-mcp-config',
+      '--mcp-config', `${home}/mcp.json`, '--strict-mcp-config',
       restart ? '--resume' : '--session-id', session,
     ],
   },
@@ -83,11 +83,6 @@ const TOOLS = {
   },
 };
 
-// The service turned the call away or broke off, for a reason that has nothing
-// to do with what the agent sent.
-const SERVICE_FAULTS = [401, 402, 403, 408, 429];
-const serviceFailed = (call) => !call.refused && (call.status === null || SERVICE_FAULTS.includes(call.status) || call.status >= 500 || Boolean(call.broke_off));
-
 export function toolVersions() {
   const { dependencies } = JSON.parse(readFileSync(join(TOOLS_DIR, 'package.json'), 'utf8'));
   return Object.fromEntries(Object.entries(dependencies).map(([name, version]) => [name.split('/')[1], version]));
@@ -102,22 +97,24 @@ export function liveAgents({ keys, services, capUsd, label }) {
     ...(label && { label }),
     files: [],
 
-    // seats: [{name, tool, folder, servers}]
+    // seats: [{name, tool, folder}]
     async open({ network, seats, work }) {
       const host = (await must('docker', ['network', 'inspect', '-f', '{{(index .IPAM.Config 0).Gateway}}', network.name])).trim();
       const proxy = await openProxy({ host, agents: seats.map((s) => s.name), keys, capUsd, logFile: join(work, 'model-calls.jsonl'), ...(services && { services }) });
-      const env = {};
       const sessions = Object.fromEntries(seats.map((s) => [s.name, randomUUID()]));
-      for (const { name, tool, folder, servers } of seats) {
-        const kit = TOOLS[tool];
-        const at = { home: `/bench/${name}/${tool}`, url: proxy.url, key: proxy.keyFor(name), model: kit.model, servers };
-        const home = makeDir(join(folder, tool));
-        for (const [file, content] of Object.entries(kit.files(at))) writeFileSync(join(home, file), `${content}\n`);
-        env[name] = kit.env(at);
-      }
       return {
-        env,
         mounts: [`${TOOLS_DIR}:/bench/cli:ro`],
+
+        // Writes the tool's settings, and returns its environment.
+        async equip({ name, tool, folder }, { servers = {}, configure } = {}) {
+          const kit = TOOLS[tool];
+          const at = { home: `/bench/${name}/${tool}`, url: proxy.url, key: proxy.keyFor(name), model: kit.model, servers };
+          const home = makeDir(join(folder, tool));
+          for (const [file, content] of Object.entries(kit.files(at))) writeFileSync(join(home, file), `${content}\n`);
+          await configure?.(tool, home);
+          return kit.env(at);
+        },
+
         about: { tool_versions: toolVersions(), models: Object.fromEntries(seats.map((s) => [s.name, TOOLS[s.tool].model])), cap_usd: capUsd },
 
         async turn(box, { name, tool, prompt, news, timeoutMs }) {
@@ -125,11 +122,10 @@ export function liveAgents({ keys, services, capUsd, label }) {
           const command = kit.command({ home: `/bench/${name}/${tool}`, model: kit.model, session: sessions[name], restart: news !== null });
           const run = await box.exec('exec "$@"', { args: command, input: prompt, timeoutMs });
           sessions[name] = kit.sessionOf?.(run.out) ?? sessions[name];
-          const last = proxy.calls().filter((call) => call.agent === name).at(-1);
           // A tool that stops before its first call is set up wrong. That is the
           // runner's fault, so there is no result to record.
-          if (!last && !run.timedOut) throw new Error(`${name}: ${tool} never called its model\n${tail(run.out + run.err)}`);
-          return { exit: run.code, timedOut: run.timedOut, log: run.out + run.err, serviceFailed: run.code !== 0 && !run.timedOut && serviceFailed(last) };
+          if (!run.timedOut && !proxy.calls().some((call) => call.agent === name)) throw new Error(`${name}: ${tool} never called its model\n${tail(run.out + run.err)}`);
+          return { exit: run.code, timedOut: run.timedOut, log: run.out + run.err };
         },
 
         capReached: proxy.capReached,

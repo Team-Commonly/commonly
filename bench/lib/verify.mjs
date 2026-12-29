@@ -2,6 +2,7 @@
 //   1. its test command passes on the untouched base, in the workspace an agent gets;
 //   2. the reference passes the hidden tests three times;
 //   3. an empty change fails them.
+// checkClashRule() proves the rule in go-clash.mjs on one Go task.
 // No model runs.
 import { join } from 'node:path';
 import { gatherTools, makeDir, openNetwork, openRemote, openWorkspace, prepareImage } from './box.mjs';
@@ -53,7 +54,7 @@ export async function verifyTask(task, work, { runUrl, log = () => {} } = {}) {
   for (let n = 1; n <= REFERENCE_RUNS; n += 1) reference.push(note(`reference ${n}`, await grader.grade(patch, `reference-${n}`)));
   const empty = note('empty', await grader.grade('', 'empty'));
 
-  const passes = reference.filter((r) => r.pass === true).length;
+  const passes = reference.filter((r) => r.pass === true && r.own_tests_compile !== false).length;
   // `false`, not merely "didn't pass": a crashed grader proves nothing.
   const emptyFails = empty.pass === false;
   const clean = testCommand.dirty_before.length === 0 && testCommand.dirty_after.length === 0;
@@ -63,4 +64,28 @@ export async function verifyTask(task, work, { runUrl, log = () => {} } = {}) {
     verified: ok ? { reference_passes: passes, empty_change_fails: true, date: new Date().toISOString().slice(0, 10), run_url: runUrl } : null,
     report: { task: task.id, ok, reference_passes: passes, empty_change_fails: emptyFails, test_cmd: testCommand, reference, empty },
   };
+}
+
+// What has to happen to the four changes that go_clash_cases.py makes.
+const CLASHES = {
+  added_test_file: { pass: true, own_tests_compile: true, removed: 1, put_back: 0 },
+  changed_test_file: { pass: true, own_tests_compile: true, removed: 0, put_back: 1 },
+  own_tests_clash: { pass: false, own_tests_compile: false, removed: null, put_back: null },
+  real_code_clash: { pass: false, own_tests_compile: true, removed: null, put_back: null },
+};
+
+export async function checkClashRule(task, work, { log = () => {} } = {}) {
+  const upstream = await fetchUpstream(task.source, makeDir(join(work, 'upstream')));
+  await prepareImage(task);
+  const grader = makeGrader(task, upstream, work);
+  await grader.prepare();
+  let ok = true;
+  for (const [name, patch] of Object.entries(await grader.clashes())) {
+    const grade = await grader.grade(patch, name);
+    const seen = { pass: grade.pass, own_tests_compile: grade.own_tests_compile, removed: grade.regraded?.removed.length ?? null, put_back: grade.regraded?.put_back.length ?? null };
+    const right = JSON.stringify(seen) === JSON.stringify(CLASHES[name]) && (!grade.regraded || grade.regraded.first.pass === false);
+    ok &&= right;
+    log(`${name}: ${right ? 'as it should be' : 'WRONG'} ${JSON.stringify(grade)}`);
+  }
+  return ok;
 }

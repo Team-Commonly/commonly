@@ -2,6 +2,7 @@
 // node bench/cli.mjs <command> <arguments>. Without a model:
 //   sheet    <task.json>                                print the task's verify sheet
 //   verify   <sheet.json> <folder>                      prove the task; needs Docker
+//   clashes  <sheet.json> <folder>                      try the rule for Go tests with the same name; needs Docker
 //   scripted <sheet.json> <arm> <setting> <n> <folder>  one run with agents that type in the reference
 //   rehearse <sheet.json> <arm> <setting> <n> <folder>  the same with the real tools, and a stand-in for the models
 // Building once for many runs, on this or another machine:
@@ -32,7 +33,7 @@ import { pickRuns } from './lib/plan.mjs';
 import { toCsv } from './lib/rows.mjs';
 import { makeKeys } from './lib/seal.mjs';
 import { loadSheet, loadTask, verifySheet } from './lib/task.mjs';
-import { verifyTask } from './lib/verify.mjs';
+import { checkClashRule, verifyTask } from './lib/verify.mjs';
 
 const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_STEP_SUMMARY } = process.env;
 const RUN_URL = GITHUB_RUN_ID ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}` : null;
@@ -76,6 +77,10 @@ const commands = {
     log(`VERIFY ${JSON.stringify(report)}`);
     if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `### ${sheet.id}: ${result.ok ? 'verified' : 'NOT verified'}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`);
     if (!result.ok) process.exitCode = 1;
+  },
+
+  async clashes(file, folder) {
+    if (!await checkClashRule(loadSheet(file), makeDir(resolve(folder)), { log })) process.exitCode = 1;
   },
 
   async scripted(...args) {

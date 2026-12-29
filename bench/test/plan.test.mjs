@@ -49,25 +49,33 @@ test('a lost run is repeated as the same run under a new id', () => {
 });
 
 const record = (more = {}) => ({
-  ...findRun('1-017', TASKS), agents: [{ restart_limit_reached: 1 }, { restart_limit_reached: 0 }], restarts: 2, minutes: 42.5, usd: 3, usd_max: 3, cap_reached: false, lost: null, result: { pass: true }, ...more,
+  ...findRun('1-017', TASKS), agents: [{ restart_limit_reached: 1 }, { restart_limit_reached: 0 }], restarts: 2, cap_usd: 25, minutes: 42.5, usd: 3, usd_max: 3, cap_reached: false, lost: null, result: { pass: true }, ...more,
 });
 
 test('a run becomes one line, and what nobody knows stays empty', () => {
   const [head, line] = toCsv([rowOf(record())]).split('\n');
-  assert.equal(head, 'run,task,step,arm,order,extra,minutes,correct,usd,usd_max,restarts,limit_reached,capped,lost,replaces');
-  assert.match(line, /^1-017,task-\d+,1,\w+,(claude-codex|codex-claude),,42\.5,1,3,3,2,1,,,$/);
+  assert.equal(head, 'run,task,step,arm,order,extra,minutes,correct,regraded,own_broken,usd,usd_max,restarts,limit_reached,capped,cap_usd,lost,replaces');
+  assert.match(line, /^1-017,task-\d+,1,\w+,(claude-codex|codex-claude),,42\.5,1,,,3,3,2,1,,25,,$/);
   const usd = (known, most) => { const row = rowOf(record({ usd: known, usd_max: most })); return [row.usd, row.usd_max]; };
   assert.deepEqual(usd(0, 5), ['', 5]);
   assert.deepEqual(usd(0, 0), [0, 0]);
   assert.deepEqual(usd(null, null), ['', '']);
 });
 
+test('a second grade and tests that never compiled are marked, and only in a Go task', () => {
+  const marks = (result) => { const row = rowOf(record({ result })); return [row.correct, row.regraded, row.own_broken]; };
+  assert.deepEqual(marks({ pass: true, own_tests_compile: true, regraded: { removed: [], put_back: [], first: { pass: false } } }), [1, 1, '']);
+  assert.deepEqual(marks({ pass: false, own_tests_compile: false, regraded: null }), [0, '', 1]);
+  assert.deepEqual(marks({ pass: false, why: 'time_limit' }), [0, '', '']);
+});
+
 test('a lost run keeps its line without a result, and a broken runner or grader gives none', () => {
   const row = rowOf(record({ lost: 'model_service_error' }));
-  for (const key of ['minutes', 'correct', 'usd', 'usd_max', 'capped']) assert.equal(row[key], '');
-  assert.equal(row.lost, 'model_service_error');
+  for (const key of ['minutes', 'correct', 'regraded', 'own_broken', 'usd', 'usd_max', 'capped']) assert.equal(row[key], '');
+  assert.deepEqual([row.lost, row.cap_usd], ['model_service_error', 25]);
   assert.throws(() => rowOf(record({ error: 'docker went away' })), /broke in the runner/);
   assert.throws(() => rowOf(record({ result: { pass: null } })), /grader broke/);
+  assert.throws(() => rowOf(record({ cap_usd: null })), /no dollar cap/);
 });
 
 test('what is sealed opens with the private key only, and not after a change', () => {

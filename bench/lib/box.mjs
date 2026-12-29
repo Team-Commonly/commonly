@@ -82,7 +82,7 @@ export async function openRemote(task, { image, network, name }) {
       const [head, when] = latest.split(' ');
       return head === start ? null : { head, at: new Date(Number(when.match(/\{(\d+)\}/)[1]) * 1000).toISOString() };
     },
-    change: () => box.mustExec(`git -C ${BARE} diff --binary ${start} main`),
+    change: () => box.mustExec(`git -C ${BARE} diff --binary --no-renames ${start} main`),
   };
 }
 

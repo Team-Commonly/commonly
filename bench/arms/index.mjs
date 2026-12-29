@@ -9,10 +9,11 @@
 //   brief    what this arm tells the agent in seat 0 or 1, as paragraphs
 //   layer    what the arm adds around the agents, or null. build() makes it
 //            once for a batch. prepare(), if it has one, fetches the rest before
-//            a run. setUp() starts it, and returns each agent's MCP servers, extra brief and environment,
-//            the mounts and commands every box needs, plus its name, version,
-//            messages() and close(). begin(), if it has one, is the last step
-//            before the clock starts
+//            a run. setUp() starts it, and returns each agent's MCP servers,
+//            extra brief and environment, the mounts and commands every box
+//            needs, plus its name, version, messages() and close().
+//            configure(), if it has one, adds to a real tool's settings.
+//            begin(), if it has one, is the last step before the clock starts
 //
 // concord and commonly are the git_script arm plus their layer, so what they
 // gain or lose against it comes from the layer alone.

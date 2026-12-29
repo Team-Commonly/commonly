@@ -48,6 +48,8 @@ const readAll = async (stream) => {
 // real keys, by service. capUsd stops everything that goes through here.
 export async function openProxy({ host, agents, keys, capUsd, logFile, services = SERVICES, waitMs = LAST_REPLIES_MS }) {
   if (!(capUsd > 0)) throw new Error('a run needs a dollar cap above 0');
+  // An empty log says that no call was made. A missing one would say nothing.
+  appendFileSync(logFile, '');
   const names = new Map(agents.map((name) => [`bench-${randomBytes(24).toString('hex')}`, name]));
   const calls = [];
   const pending = new Set();

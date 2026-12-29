@@ -27,8 +27,8 @@ export function scriptedAgents(reference) {
     async open({ seats, arm }) {
       const patches = seats.length === 1 ? [reference] : splitPatch(reference);
       return {
-        env: {},
         mounts: [],
+        equip: async () => ({}),
         about: {},
 
         // One turn. A restarted agent has nothing left to type in, so it only
@@ -42,7 +42,7 @@ export function scriptedAgents(reference) {
             ...(!news && layerScript),
           };
           const run = await box.exec('exec /bench/node/bin/node /bench/bin/scripted-agent.mjs', { input: JSON.stringify(script), timeoutMs });
-          return { exit: run.code, timedOut: run.timedOut, log: run.out + run.err, serviceFailed: false };
+          return { exit: run.code, timedOut: run.timedOut, log: run.out + run.err };
         },
 
         capReached: () => false,

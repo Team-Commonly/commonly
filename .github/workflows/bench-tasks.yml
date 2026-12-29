@@ -4,6 +4,7 @@ name: Benchmark tasks
 # test command passes on the untouched base, its reference solution passes the
 # hidden tests three times, and an empty change fails them.
 #   pilot     the tasks that never count, on every change to them
+#   clashes   the rule for Go tests that have the same name as a hidden one
 #   counted   the tasks that do, by number and sealed, started by hand from main
 
 on:
@@ -11,6 +12,8 @@ on:
     branches: [ bench-runner ]
     paths:
       - 'bench/pilot/**'
+      - 'bench/grade/**'
+      - 'bench/lib/go-clash.mjs'
       - 'bench/lib/grade.mjs'
       - 'bench/lib/verify.mjs'
       - '.github/workflows/bench-tasks.yml'
@@ -61,6 +64,25 @@ jobs:
             ${{ runner.temp }}/verify/verify.json
             ${{ runner.temp }}/verify/grade-*/log.txt
             ${{ runner.temp }}/verify/grade-*.json
+          if-no-files-found: ignore
+
+  clashes:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node bench/cli.mjs clashes bench/pilot/abs-module-cache-flags.json "$RUNNER_TEMP/clashes"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clashes
+          path: ${{ runner.temp }}/clashes/grade-*/log.txt
           if-no-files-found: ignore
 
   counted:
