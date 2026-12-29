@@ -560,13 +560,20 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (!stillTheirs.allowed) {
       await revokeRuntimeTokenEverywhere(hash(rawToken));
       // Nor does a row this attach made active stay: it would refuse the other
-      // person their own key. One that was active or paused before is left.
+      // person their own key. One that was active or paused before is left,
+      // and so is one another admin has put their name on since.
       if (!rowBefore || rowBefore.status === 'uninstalled') {
-        await AgentInstallation.updateOne(
-          { agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'active' },
+        const undone = await AgentInstallation.updateOne(
+          {
+            agentName: 'claude-code',
+            podId: pod._id,
+            instanceId: { $eq: instanceId },
+            status: 'active',
+            installedBy: attachingUserId,
+          },
           { $set: { status: 'uninstalled' } },
         );
-        if (joinedNow) await AgentIdentityService.removeAgentFromPod('claude-code', pod._id, instanceId);
+        if (joinedNow && undone.modifiedCount) await AgentIdentityService.removeAgentFromPod('claude-code', pod._id, instanceId);
       }
       if ('error' in stillTheirs) throw stillTheirs.error;
       return res.status(409).json({

@@ -318,9 +318,10 @@ describe('when an admin is given an agent\'s key', () => {
       save.mockRestore();
       expect((await AgentInstallation.findOne({ podId: team._id }).lean()).config.environment).toBeDefined();
       expect(await logged()).toHaveLength(1);
+      // The log keeps one row an hour for the same admin and agent.
       await AgentInstallation.updateOne({ podId: team._id }, { $set: { status: 'paused' } });
       expect((await install()).status).toBe(200);
-      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`, `${NAME}:default`]);
+      expect((await logged()).map((entry) => entry.target)).toEqual([`${NAME}:default`]);
     });
 
     it('take back a key made while somebody else installed the agent', async () => {
@@ -366,6 +367,20 @@ describe('when an admin is given an agent\'s key', () => {
     expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('uninstalled');
     expect((await AgentInstallation.findOne({ podId: team._id }).lean()).status).toBe('active');
     expect((await Pod.findById(home._id).lean()).members.map(String)).toEqual([String(admin._id)]);
+  });
+
+  it('leaves a row another admin has put their name on when a session\'s key is refused', async () => {
+    const home = await pod([admin]);
+    const other = await person({ role: 'admin' });
+    const realUpsert = AgentInstallation.findOneAndUpdate.bind(AgentInstallation);
+    jest.spyOn(AgentInstallation, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+      const before = await realUpsert(...args);
+      await AgentInstallation.updateOne({ podId: home._id }, { $set: { installedBy: other._id } });
+      return before;
+    });
+    expect((await attach(home, 'shared')).body.code).toBe('mint_authority_lost');
+    expect((await AgentInstallation.findOne({ podId: home._id }).lean()).status).toBe('active');
+    expect((await Pod.findById(home._id).lean()).members).toHaveLength(2);
   });
 
   it('logs a key for a Claude Code session that has an account and no rows left', async () => {
