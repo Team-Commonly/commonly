@@ -167,7 +167,7 @@ describe('the hosted agent that heard it first', () => {
     expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: true })).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(mockEvent.findOne).toHaveBeenCalledWith(expect.objectContaining({
-      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent'] },
+      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
     }));
   });
 
@@ -324,6 +324,42 @@ describe('no Scout to ask', () => {
   });
 });
 
+// It was nobody's in particular, so there is nobody for Scout to stand in for.
+describe('a listener that was picked for a message that is nobody\'s', () => {
+  const picked = (agentName, extra = {}) => row(agentName, { unnamed: 'listener', wakeOnMessage: true }, { type: 'message.posted', ...extra });
+
+  test.each([['declined'], ['refused']])('%s: the next listener has it as an ordinary wake', async (outcome) => {
+    mockEvent.findOne.mockReturnValue(lean(picked('nova')));
+    mockEvent.find.mockReturnValue(lean([picked('nova'), digest('seat-b'), digest('seat-c')]));
+    const result = await release({ messageId: '901', agentName: 'nova', outcome });
+    expect(result).toMatchObject({ handoff: { queued: true, agentName: 'seat-b' } });
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]).toMatchObject({ type: 'message.posted', payload: { claimHandoff: { attempt: 1 } } });
+    expect(asked()[0].payload.content).toContain('[Wake-on-message:');
+    expect(asked()[0].payload).not.toHaveProperty('unnamed');
+    expect(asked()[0].payload).not.toHaveProperty('handoffReason');
+  });
+
+  test('Scout staying quiet goes to the next listener too', async () => {
+    mockEvent.findOne.mockReturnValue(lean({ ...picked('scout'), instanceId: 'u-1' }));
+    mockEvent.find.mockReturnValue(lean([digest('seat-b')]));
+    await passUnnamedOn({ ...nova, agentName: 'scout', instanceId: 'u-1', reason: 'silent', claimHeld: false });
+    expect(asked().map((event) => event.agentName)).toEqual(['seat-b']);
+  });
+
+  test('never picked up: the next listener has it after a minute', async () => {
+    mockEvent.find.mockReturnValueOnce(lean([picked('nova')])).mockReturnValueOnce(lean([digest('seat-b')]));
+    expect(await passOnUnheard(new Date('2026-12-28T12:00:00Z'))).toEqual({ due: 1, passedOn: 1 });
+    expect(asked().map((event) => event.agentName)).toEqual(['seat-b']);
+  });
+
+  test('with no listener left, nobody is asked, Scout included', async () => {
+    mockEvent.findOne.mockReturnValue(lean(picked('nova')));
+    expect(await passUnnamedOn({ ...nova, reason: 'silent', claimHeld: false })).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
 describe('an agent on a computer that heard it first', () => {
   test.each([['declined', 'silent'], ['refused', 'failed']])('released as %s: Scout is asked before any other listener', async (outcome, reason) => {
     mockEvent.findOne.mockReturnValue(lean(row('nova', { wakeOnMessage: true }, { type: 'message.posted' })));
@@ -438,7 +474,7 @@ describe('an agent on a computer that took the message and went quiet', () => {
       deliveredAt: { $lte: new Date('2026-12-28T11:55:00Z') },
       'delivery.outcome': { $ne: 'posted' },
       'delivery.reason': { $ne: 'claim-held' },
-      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent'] },
+      'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent', 'listener'] },
     });
     // Looked at once, by one replica.
     expect(mockEvent.updateOne).toHaveBeenCalledWith(

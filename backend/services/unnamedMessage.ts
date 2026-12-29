@@ -5,18 +5,20 @@
  *   'own'         it is that person's own agent in the pod
  *   'talking-to'  they were already talking with it
  *   'adjacent'    it had just spoken to the pod's one person (ADR-018 D6.4)
+ *   'listener'    nobody to pick it for: one of the agents that hear every message
  *   'handoff'     it hosts the pod, and one of the others didn't answer
  *
- * unnamedListenerService picks the first two, agentMentionService marks the
- * third and askFallbackService the last. Absent means the message named the
- * agent, or every listener woke on it.
+ * unnamedListenerService picks 'own', 'talking-to' and 'listener',
+ * agentMentionService marks 'adjacent' and askFallbackService 'handoff'. Absent
+ * means the message named the agent, or nobody had to be chosen: it was the only
+ * listener, or they all woke.
  */
-export type UnnamedVia = 'own' | 'talking-to' | 'adjacent' | 'handoff';
+export type UnnamedVia = 'own' | 'talking-to' | 'adjacent' | 'listener' | 'handoff';
 
 const viaOf = (payload: unknown): string => String((payload as { unnamed?: unknown } | null | undefined)?.unnamed || '');
 
 /** The marks of an agent that heard the message before the rest of the pod. */
-export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacent'];
+export const HEARD_FIRST: readonly UnnamedVia[] = ['own', 'talking-to', 'adjacent', 'listener'];
 
 /** How the CLI acknowledges a message another agent claimed: that agent has it. */
 export const CLAIM_HELD_REASON = 'claim-held';
@@ -30,6 +32,12 @@ export const declinedReason = (outcome: unknown): 'silent' | 'failed' | null => 
   if (outcome === 'no_action' || outcome === 'skipped') return 'silent';
   return outcome === 'error' ? 'failed' : null;
 };
+
+/**
+ * It was nobody's in particular, so a listener that has nothing to say isn't
+ * someone the pod's host has to stand in for: the next listener hears it.
+ */
+export const heardAsListener = (payload: unknown): boolean => viaOf(payload) === 'listener';
 
 /** Nobody else woke on this message, so this agent's silence has to be passed on. */
 export const heardItFirst = (payload: unknown): boolean => (HEARD_FIRST as readonly string[]).includes(viaOf(payload));

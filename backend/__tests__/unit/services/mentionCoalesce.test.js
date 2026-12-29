@@ -100,7 +100,7 @@ describe('isCoalescibleMention', () => {
 describe('an unnamed message and a mention keep separate rows', () => {
   test('a row joins only rows of its own kind', () => {
     // Why the agent heard them first can change from one message to the next.
-    const heardFirst = { $in: ['own', 'talking-to', 'adjacent'] };
+    const heardFirst = { $in: ['own', 'talking-to', 'adjacent', 'listener'] };
     expect(samePlaceFilter({ unnamed: 'own' })).toMatchObject({ 'payload.unnamed': heardFirst });
     expect(samePlaceFilter({ unnamed: 'adjacent' })).toMatchObject({ 'payload.unnamed': heardFirst });
     expect(samePlaceFilter({})).toMatchObject({ 'payload.unnamed': null });

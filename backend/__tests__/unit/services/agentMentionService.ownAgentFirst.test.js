@@ -4,7 +4,7 @@
  * It used to wake every listening agent, and a hosted agent only read it later,
  * so a person who had added their own agent was answered by Scout. In order: who
  * they are already talking to (Scout included), then their own agent when it
- * can run now, then the pod's listeners as before. Whoever is picked gets the
+ * can run now, then one of the pod's listeners. Whoever is picked gets the
  * whole message, the rest read it later, and two people's agents never both get it.
  */
 jest.mock('../../../services/agentEventService', () => ({
@@ -41,6 +41,8 @@ jest.mock('../../../services/neverConnectedMentionService', () => ({
 }));
 
 const AgentMentionService = require('../../../services/agentMentionService');
+const messageDeliveryModeService = require('../../../services/messageDeliveryModeService');
+const { maybeFireWelcomeWake } = require('../../../services/welcomeWakeService');
 const AgentEventService = require('../../../services/agentEventService');
 const { AgentInstallation } = require('../../../models/AgentRegistry');
 const AgentProfile = require('../../../models/AgentProfile');
@@ -202,8 +204,8 @@ describe('a message that names nobody goes to the sender\'s own agent (F842)', (
   ])('leaves it to Scout when that agent %s', async (_why, setUp) => {
     setUp();
     await say();
-    expect(heard()).toContain('scout');
-    expect(sent().some((event) => event.payload.unnamed)).toBe(false);
+    expect(heard()).toEqual(['scout']);
+    expect(to('scout')[0].payload.content).toContain('you wake on EVERY message');
     expect(to('kit').every((event) => event.deliveryMode === 'digest')).toBe(true);
   });
 
@@ -214,6 +216,32 @@ describe('a message that names nobody goes to the sender\'s own agent (F842)', (
     AgentEventService.enqueue.mockClear();
     await say('and mine?', { sender: omar });
     expect(heard()).toEqual(['rex']);
+  });
+
+  // Every agent here would start on this message if it were the only one.
+  describe('in a pod with five agents, two people\'s among them', () => {
+    beforeEach(() => room([
+      scoutInstall,
+      hosted('kit', 'maya'),
+      onComputer('ada', 'maya', { enabled: true }),
+      onComputer('rex', 'omar', { enabled: true }),
+      hosted('fig', 'omar'),
+    ], { people: [maya, omar] }));
+
+    it.each([['maya', maya, ['kit', 'ada']], ['omar', omar, ['rex', 'fig']]])(
+      'a message from %s that names nobody starts one agent, their own',
+      async (_name, sender, own) => {
+        await say(undefined, { sender });
+        expect(heard()).toHaveLength(1);
+        expect(own).toContain(heard()[0]);
+      },
+    );
+
+    it.each(['scout', 'kit', 'ada', 'rex', 'fig'])('a message that names %s starts only that one', async (named) => {
+      await say(`@${named} can you check my deck?`);
+      expect(heard()).toEqual([named]);
+      expect(to(named)[0].type).toBe('chat.mention');
+    });
   });
 
   it('picks the one that spoke here last when a person has several', async () => {
@@ -281,11 +309,22 @@ describe('a conversation comes before the sender\'s own agent (F842)', () => {
     expect(heard()).toEqual(['kit']);
   });
 
-  it('does not start somebody else\'s computer over an unnamed message', async () => {
-    room([scoutInstall, hosted('kit', 'maya'), onComputer('rex', 'omar')], { people: [maya, omar] });
-    earlier(['maya', '@rex is the build green?'], ['bot-rex', 'Yes, all green.']);
-    await say('nice');
-    expect(sent().some((event) => event.payload.unnamed)).toBe(false);
+  describe('with an agent on somebody else\'s computer', () => {
+    beforeEach(() => earlier(['maya', '@rex is the build green?'], ['bot-rex', 'Yes, all green.']));
+
+    it('goes back to it only when its owner has it hear every message here', async () => {
+      room([scoutInstall, hosted('kit', 'maya'), onComputer('rex', 'omar')], { people: [maya, omar] });
+      await say('nice');
+      expect(heard()).toEqual(['rex']);
+      expect(to('rex')[0].payload).toMatchObject({ unnamed: 'listener' });
+      expect(to('rex')[0].payload.content).toContain('you wake on EVERY message');
+    });
+
+    it('never starts it otherwise', async () => {
+      room([scoutInstall, hosted('kit', 'maya'), onComputer('rex', 'omar', { enabled: false })], { people: [maya, omar] });
+      await say('nice');
+      expect(heard()).toEqual(['scout']);
+    });
   });
 
   it('ignores system lines', async () => {
@@ -326,5 +365,175 @@ describe('every other message is heard as before (F842)', () => {
     PGMessage.recentTopLevelBefore.mockRejectedValue(new Error('no database'));
     await say();
     expect(heard()).toEqual(['scout']);
+  });
+});
+
+// Every listening agent used to start on these, and more than one could answer.
+describe('a message that is nobody\'s in particular starts one listener (F842)', () => {
+  const lena = { _id: 'lena', username: 'lena', isBot: false };
+  const people = [maya, omar, lena];
+  const ada = onComputer('ada', 'maya');
+  const rex = onComputer('rex', 'omar');
+  const crew = [scoutInstall, hosted('kit', 'maya'), ada, rex, hosted('fig', 'omar')];
+  const spoke = (...order) => PGMessage.findLastMessagePerUserInPod.mockResolvedValue(
+    order.map((name, i) => ({ userId: `bot-${name}`, createdAt: new Date(2026, 11, 1 + i) })),
+  );
+
+  it('from someone with no agent of their own here: the guide, and the rest read it later', async () => {
+    room(crew, { people });
+    const result = await say(undefined, { sender: lena });
+    expect(heard()).toEqual(['scout']);
+    expect(to('scout')[0]).toMatchObject({ type: 'message.posted', payload: { unnamed: 'listener' } });
+    expect(to('scout')[0].payload.content).toContain('you wake on EVERY message');
+    expect(sent()).toHaveLength(5);
+    // It isn't an answer to them until it comes, so the client is told who woke.
+    expect(result).toMatchObject({ woken: ['scout'], implicit: [] });
+  });
+
+  it('with no guide here: the listener that spoke last', async () => {
+    room(crew.slice(1), { people });
+    spoke('rex', 'ada');
+    await say(undefined, { sender: lena });
+    expect(heard()).toEqual(['ada']);
+  });
+
+  it('passes over one that can\'t run now', async () => {
+    room(crew.slice(1), { people, reach: { ada: 'gone-dark' } });
+    spoke('rex', 'ada');
+    await say(undefined, { sender: lena });
+    expect(heard()).toEqual(['rex']);
+  });
+
+  it('leaves them all their wake when none can run now: the first one back has it', async () => {
+    room(crew.slice(1), { people, reach: { ada: 'gone-dark', rex: 'gone-dark' } });
+    await say(undefined, { sender: lena });
+    expect(heard()).toEqual(['ada', 'rex']);
+  });
+
+  it('prefers the sender\'s own guide to somebody else\'s', async () => {
+    room([
+      { ...scoutInstall, instanceId: 'u-maya' }, { ...scoutInstall, instanceId: 'u-zed', installedBy: 'lena' }, ada,
+    ], { people });
+    await say(undefined, { sender: lena });
+    expect(sent().filter((event) => event.deliveryMode !== 'digest').map((event) => event.instanceId)).toEqual(['u-zed']);
+  });
+
+  it.each([
+    ['two people are talking to each other', [['lena', 'who has the logo files?'], ['omar', 'I do']]],
+    ['they were talking to an agent that is out of reach', [['lena', '@ada is it done?'], ['bot-ada', 'Nearly.']]],
+  ])('when %s', async (_when, lines) => {
+    room(crew, { people, reach: { ada: 'gone-dark' } });
+    earlier(...lines);
+    await say('great, thanks', { sender: lena });
+    expect(heard()).toEqual(['scout']);
+  });
+
+  it('when it names somebody who isn\'t an agent here', async () => {
+    room(crew, { people });
+    await say('ask @omar about it');
+    expect(heard()).toEqual(['scout']);
+    expect(to('scout')[0].payload.unnamed).toBe('listener');
+  });
+
+  it('when it replies to a person', async () => {
+    room(crew, { people });
+    await AgentMentionService.enqueueMentions({
+      podId: 'pod-1', message: { _id: '900', content: 'same here', replyTo: { userId: 'omar' } }, userId: 'maya', username: 'maya', replyToMessageId: '12',
+    });
+    expect(heard()).toEqual(['scout']);
+  });
+
+  it.each([
+    ['the switch is off', () => { process.env.UNNAMED_OWN_AGENT_FIRST = '0'; }],
+    ['a lookup fails', () => PGMessage.recentTopLevelBefore.mockRejectedValue(new Error('no database'))],
+  ])('except when %s: they all hear it, as before', async (_when, setUp) => {
+    room(crew, { people });
+    setUp();
+    await say(undefined, { sender: lena });
+    expect(heard()).toEqual(['ada', 'rex', 'scout']);
+  });
+});
+
+// It has an agent already, though nobody was named in it.
+describe('a message that is already with an agent starts no listener too (F842)', () => {
+  const ada = onComputer('ada', 'maya');
+  const rex = onComputer('rex', 'omar');
+  const crew = [scoutInstall, ada, rex, hosted('fig', 'omar')];
+  const reply = (content = 'and the second one?', options = {}) => AgentMentionService.enqueueMentions({
+    podId: 'pod-1',
+    message: { _id: '900', content, replyTo: { userId: 'bot-rex' } },
+    userId: 'maya',
+    username: 'maya',
+    replyToMessageId: '12',
+    ...options,
+  });
+
+  it('a reply to an agent\'s message starts that agent', async () => {
+    room(crew, { people: [maya, omar] });
+    await reply();
+    expect(heard()).toEqual(['rex']);
+    expect(to('rex')[0]).toMatchObject({ type: 'chat.mention', payload: { implicitReply: true } });
+    expect(to('scout')[0].deliveryMode).toBe('digest');
+  });
+
+  it('one listener stands in while that agent is out of reach', async () => {
+    room(crew, { people: [maya, omar], reach: { rex: 'gone-dark' } });
+    await reply();
+    expect(heard()).toEqual(['rex', 'scout']);
+  });
+
+  it('a reply that rules on an agent\'s question starts nobody else: the ruling is its wake', async () => {
+    room(crew, { people: [maya, omar] });
+    await reply('the first one', { suppressImplicitReply: true });
+    expect(heard()).toEqual([]);
+  });
+
+  it('a reply that names somebody else starts both, and no listener', async () => {
+    room(crew, { people: [maya, omar] });
+    await reply('@fig can you check that?');
+    expect(heard()).toEqual(['fig', 'rex']);
+  });
+
+  it('a task or PR an agent owns starts its owner', async () => {
+    const lookup = jest.spyOn(messageDeliveryModeService, 'addressedMessageTargets').mockResolvedValue(new Set(['rex:default']));
+    try {
+      room(crew, { people: [maya, omar] });
+      await say('how is TASK-12 going?');
+      expect(heard()).toEqual(['rex']);
+      expect(to('rex')[0].payload.addressed).toBe(true);
+
+      AgentEventService.enqueue.mockClear();
+      room(crew, { people: [maya, omar], reach: { rex: 'gone-dark' } });
+      await say('how is TASK-12 going?');
+      expect(heard()).toEqual(['rex', 'scout']);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('a first message the greeter took starts nobody else', async () => {
+    const greeter = { ...onComputer('greeter', 'omar'), config: { ...rex.config, welcomeWake: { enabled: true } } };
+    room([...crew, greeter], { people: [maya, omar] });
+    maybeFireWelcomeWake.mockResolvedValueOnce({ claimed: true, woke: ['greeter'] });
+    const result = await say('hi, what is this place?');
+    expect(heard()).toEqual([]);
+    expect(result.woken).toEqual(['greeter']);
+  });
+
+  it('an agent that had just spoken to the pod\'s one person starts alone', async () => {
+    const quiet = onComputer('quiet', 'maya', { enabled: false });
+    room([scoutInstall, ada, quiet], { people: [maya] });
+    PGMessage.findPreviousTopLevel.mockResolvedValue({ user_id: 'bot-quiet', created_at: new Date(), message_type: 'text' });
+    await say('yes, do that');
+    expect(heard()).toEqual(['quiet']);
+    expect(to('quiet')[0].payload).toMatchObject({ adjacentReply: true });
+  });
+
+  it('an ask the guide was handed starts no other listener', async () => {
+    room(crew, { people: [maya, omar], reach: { rex: 'never-connected' } });
+    await say('@rex can you check the build?');
+    expect(heard()).toEqual(['rex', 'scout']);
+    expect(to('scout')).toHaveLength(1);
+    expect(to('scout')[0].payload.handoffFrom).toBe('rex:default');
   });
 });

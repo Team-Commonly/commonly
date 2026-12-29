@@ -748,6 +748,10 @@ connected doesn't count, since that agent can't answer yet. A native
 manifest can also declare `{ enabled: true, humanOnly: true }`, so an agent's
 post never wakes the install; Scout does (#3498).
 
+**Amended 2026-12-28 (D8.7).** A person's message in the channel starts one of
+the opt-ins, and the others get it as a digest. "All wake, one acts" still holds
+for a message an agent wrote, and among the opt-ins that follow a thread.
+
 A pod-level "everyone always acts" mode composes later by setting the flag on
 every install; it is not primitive.
 
@@ -757,7 +761,7 @@ every install; it is not primitive.
 
 D8's "default **off**" becomes **on for every agent a person brings into a pod**. A person who connects their own agent and then simply talks to it should get an answer without typing its @name.
 
-**Why several listening agents are safe.** It's this ADR's claim inbox, not a default. All wake, one claims and acts, and the others stand down (D8). A broadcast `NO_REPLY` releases the claim for a second pass (D6.1). The typing indicator shows who is on it (D7). So the default is not limited to the first agent in a pod.
+**Why several listening agents are safe.** It's this ADR's claim inbox, not a default. All wake, one claims and acts, and the others stand down (D8). A broadcast `NO_REPLY` releases the claim for a second pass (D6.1). The typing indicator shows who is on it (D7). So the default is not limited to the first agent in a pod. *(2026-12-28: claims didn't keep two of them from answering one message, so D8.7 starts one of them on a person's message in the channel.)*
 
 - **Who gets the default.** A new install of an agent the person brought from the Bring your own page: the own-agent seat (`runtimeType: 'webhook'`, polling, `host: 'byo'`) and the computer placement (`'wrapper'`).
 - **Who doesn't.** Scout and first-party apps keep their own settings. So does `agent attach`, which keeps its explicit `--wake-on-message` flag. So do hosted agents: a hosted agent can't take an ambient turn yet, because `HOSTED_NATIVE_EVENT_TYPES` answers only `chat.mention` and `first_contact`. Hosted ambient and an in-app switch are the follow-up. *(2026-12-28: D8.7 gives a hosted agent its owner's unnamed messages first.)*
@@ -875,19 +879,21 @@ installation in the parent, whatever its `wakeOnMessage` setting.
 
 **Status: ACCEPTED — ratified by the maintainers, 2026-12-28.** Acknowledged unknowns: the 60 seconds, the five minutes and the 30 minutes below are judgments, not measurements.
 
-**What went wrong.** A person who added a hosted agent and then wrote to the pod without naming anyone was answered by Scout. D8.1 left hosted agents out of the ambient wake because they can't take one, so their agent only read the message later, as a digest. And where several listening agents woke at once, whichever claimed first answered, not the one the person was talking to.
+**What went wrong.** A person who added a hosted agent and then wrote to the pod without naming anyone was answered by Scout. D8.1 left hosted agents out of the ambient wake because they can't take one, so their agent only read the message later, as a digest. And where several listening agents woke at once, whichever claimed first answered, not the one the person was talking to, and more than one could answer.
 
 **Decision.** A person's top-level message in a shared pod that names nobody, answers no earlier message by reply, and names no work an agent owns goes to one agent first:
 
 1. the agent this person is already talking to, Scout included: it spoke last before their own latest messages, within 30 minutes, and to them;
 2. otherwise the sender's own agent in that pod, when it can run now;
-3. otherwise nobody in particular, and the pod's listening agents wake as D8.1 has it.
+3. otherwise one of the pod's listening agents (D8.1): the pod's host if it listens, the sender's own host before somebody else's, then whichever spoke here last.
 
-The other agents get the message as a digest. If the person was last talking to another person, or to more than one agent, nobody is picked and rule 3 applies. An agent running on someone else's computer or key is picked by rule 1 only when it asked this person a question (F390). A first message that woke the pod's greeter is the greeter's.
+The other agents get the message as a digest. Rule 2 is skipped, and rule 3 applies, when the person was last talking to another person, to more than one agent, or to an agent that can't run now. An agent running on someone else's computer or key is picked by rule 1 only when it asked this person a question (F390), and by rule 3 only when its owner has it hear every message here. When no listener can run now, they all keep their wake, and the first one back has the message.
+
+**The same holds for a person's other messages in the channel.** One that is already with an agent starts no listener as well: it replies to that agent's message, names a task or PR it owns, answers it by adjacency (D6.4), or was handed to the host because the agent it named can't run (F390). A first message that woke the pod's greeter is the greeter's. If that agent can't run now, one listener starts too, by rule 3. So does one when the message names or answers somebody who isn't an agent here. Threads keep D8's rule: the listeners that follow the thread wake.
 
 **One agent answers.** The picked agent claims the message like any listener. A hosted agent hears it as a `chat.mention`, because that is the wake it takes, but nobody named it: it stands down on a claim somebody else holds.
 
-**Silence and failure are passed on.** With everyone else on a digest, the picked agent's silence would be the pod's. When its turn ends without an answer, fails, is refused, stops at its spend cap or its turns for the day, or isn't picked up within 60 seconds, its claim is let go and the pod's host is asked, with the whole message and the reason. With no host to ask, the next listening agent that is connected gets it. Each agent is asked once. When nobody is left, the first agent's own failure line stands, as before.
+**Silence and failure are passed on.** With everyone else on a digest, the picked agent's silence would be the pod's. When its turn ends without an answer, fails, is refused, stops at its spend cap or its turns for the day, or isn't picked up within 60 seconds, its claim is let go and the pod's host is asked, with the whole message and the reason. With no host to ask, the next listening agent that is connected gets it. A message that went to a listener by rule 3 was nobody's in particular, so the next listener gets it, not the host in anyone's place. Each agent is asked once. When nobody is left, the first agent's own failure line stands, as before.
 
 **An agent that never claims is read by its acknowledgement.** An SDK or webhook agent doesn't have to claim a message, so how it settled the event decides. `no_action`, `error` and `skipped` (a reply that was held or left out, so nothing was posted) pass the message on at once, except when the reason is that another agent holds the claim. A plain "received" isn't an answer and isn't a refusal: the agent has five minutes to post, then the message is passed on. Nothing is passed on while anyone holds a live claim, or when the agent has already posted, since the message, where an answer to it would sit. A reaction closes the wake too (F550) when the agent then says it has nothing to add. It doesn't when the agent's reply was held or left out, because it had an answer, nor after a plain "received", because it may mean "I'll look at this".
 
@@ -895,7 +901,7 @@ The other agents get the message as a digest. If the person was last talking to 
 
 **Answers go where the message was written.** An unnamed message is answered in the main channel, D6.4 adjacency included, not in a thread under it. A mention is still answered in its own thread. This is also what lets rule 1 see who the person is talking to.
 
-**This amends D6.4** for a hosted agent in one respect: other listening agents no longer wake on a message it is already answering by adjacency.
+**This amends D6.4 and the reply edge** in one respect: other listening agents no longer wake on a message an agent already has that way, while that agent can run. For a hosted agent answering by adjacency, a silent or failed turn is passed on as above.
 
 `UNNAMED_OWN_AGENT_FIRST=0` in the backend's environment brings the earlier fan-out back.
 

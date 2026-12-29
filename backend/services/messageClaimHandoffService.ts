@@ -14,12 +14,15 @@
  *
  * F842: a message that named nobody goes to one agent first, and the others get
  * it as a digest. When that agent doesn't answer, the pod's host is asked first,
- * then the same chain of listeners as before.
+ * then the same chain of listeners as before. A message that was nobody's in
+ * particular went to one listener, so it skips the host and goes to the next.
  */
 import { hostedRunsNative } from './hostedEngine';
 import { newestCarriedAt } from './mentionCoalesce';
 import { agentReach } from './neverConnectedMentionService';
-import { CLAIM_HELD_REASON, declinedReason, HEARD_FIRST } from './unnamedMessage';
+import {
+  CLAIM_HELD_REASON, declinedReason, HEARD_FIRST, heardAsListener,
+} from './unnamedMessage';
 import { rowsPostedSince } from './unansweredMentionService';
 import type { UnansweredReason } from './askFallbackService';
 
@@ -222,6 +225,7 @@ const passRowOn = async (
         { 'payload.claimHandoff': { $exists: true } },
       ],
     })) return { queued: true, agentName: HOST_AGENT_NAME };
+    if (heardAsListener(payload)) return await enqueueNextDeclineHandoff({ messageId: String(payload.messageId), podId, declinedBy });
     const [sender, pod, agent] = await Promise.all([
       User.findById(payload.userId).select('isBot botMetadata').lean() as Promise<{ isBot?: boolean; botMetadata?: unknown } | null>,
       Pod.findById(podId).select('members').lean() as Promise<{ members?: unknown[] } | null>,
