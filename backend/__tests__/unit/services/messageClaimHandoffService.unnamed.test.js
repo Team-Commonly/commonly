@@ -426,7 +426,12 @@ describe('an agent on a computer that took the message and went quiet', () => {
     expect(asked()[0].payload.handoffReason).toBe('silent');
 
     expect(mockEvent.find.mock.calls[1][0]).toMatchObject({
-      type: 'message.posted',
+      // A hosted agent hears it as a mention, and only a turn of its that left
+      // the message with nobody says `false`.
+      $or: [
+        { type: 'message.posted', 'payload.silenceChecked': { $ne: true } },
+        { type: 'chat.mention', 'payload.silenceChecked': false },
+      ],
       status: 'acked',
       deliveryMode: 'wake',
       createdAt: { $gte: new Date('2026-12-28T11:00:00Z') },
@@ -434,13 +439,22 @@ describe('an agent on a computer that took the message and went quiet', () => {
       'delivery.outcome': { $ne: 'posted' },
       'delivery.reason': { $ne: 'claim-held' },
       'payload.unnamed': { $in: ['own', 'talking-to', 'adjacent'] },
-      'payload.silenceChecked': { $exists: false },
     });
     // Looked at once, by one replica.
     expect(mockEvent.updateOne).toHaveBeenCalledWith(
-      { _id: 'event-nova', 'payload.silenceChecked': { $exists: false } },
+      { _id: 'event-nova', 'payload.silenceChecked': { $ne: true } },
       { $set: { 'payload.silenceChecked': true } },
     );
+  });
+
+  test('a hosted agent said nothing, and nobody could be asked then: Scout is asked now', async () => {
+    const quiet = acked({ outcome: 'acknowledged', reason: 'native-runtime-completed' });
+    const row = { ...quiet, type: 'chat.mention', payload: { ...quiet.payload, silenceChecked: false } };
+    mockEvent.findOne.mockReturnValue(lean(row));
+    sweep([], [row]);
+    expect(await passOnUnheard(now)).toEqual({ due: 1, passedOn: 1 });
+    expect(asked().map((event) => event.agentName)).toEqual(['scout']);
+    expect(asked()[0].payload).not.toHaveProperty('silenceChecked');
   });
 
   test('it answered after saying "received": nobody else is asked, and it isn\'t looked at again', async () => {

@@ -92,10 +92,11 @@ describe('an agent that polls', () => {
     expect(AgentEvent.updateOne).toHaveBeenCalledWith({ _id: event()._id }, { $set: { 'payload.silenceChecked': true } });
   });
 
-  test('a turn the server ran said nothing, and nobody has the message: it is looked at again', async () => {
+  // Said on the row, because a hosted agent's wakes aren't looked at otherwise.
+  test('a turn the server ran said nothing, and nobody has the message: it is marked to be looked at again', async () => {
     await ack({ outcome: 'acknowledged', reason: 'native-runtime-completed', notPassedOn: true }, { consumer: 'native' });
     expect(passDeclinedOn).not.toHaveBeenCalled();
-    expect(AgentEvent.updateOne).not.toHaveBeenCalled();
+    expect(AgentEvent.updateOne.mock.calls).toEqual([[{ _id: event()._id }, { $set: { 'payload.silenceChecked': false } }]]);
   });
 
   test('marking it can\'t fail the acknowledgement, and other events aren\'t marked', async () => {

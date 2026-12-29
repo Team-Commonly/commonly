@@ -201,7 +201,8 @@ const passRowOn = async (
   row: UnnamedRow, reason: UnansweredReason, declinedBy: string[], label?: string,
 ): Promise<HandoffResult> => {
   const podId = String(row.podId);
-  const payload = row.payload || {};
+  // The mark is about this row's own turn, not the next agent's.
+  const { silenceChecked: _silenceChecked, ...payload } = row.payload || {};
   const agentName = String(row.agentName || '').toLowerCase();
   const instanceId = String(row.instanceId || 'default');
   if (reason === 'silent' && await alreadyAnswered(row)) return { queued: false, reason: 'already_answered' };
@@ -375,9 +376,14 @@ const QUIET_WINDOW_MS = 60 * 60 * 1000;
  * stopped before it passed the message on. Each event is looked at once.
  */
 const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }> => {
-  const unchecked = { 'payload.silenceChecked': { $exists: false } };
+  const unchecked = { 'payload.silenceChecked': { $ne: true } };
   const rows = await AgentEvent.find({
-    type: 'message.posted',
+    // A hosted agent hears an unnamed message as a mention. `false` is a turn the
+    // server ran that ended with nobody having the message (acknowledge).
+    $or: [
+      { type: 'message.posted', ...unchecked },
+      { type: 'chat.mention', 'payload.silenceChecked': false },
+    ],
     status: 'acked',
     deliveryMode: 'wake',
     createdAt: { $gte: new Date(now.getTime() - QUIET_WINDOW_MS) },
@@ -386,7 +392,6 @@ const passQuietOn = async (now: Date): Promise<{ due: number; passedOn: number }
     'delivery.outcome': { $ne: 'posted' },
     'delivery.reason': { $ne: CLAIM_HELD_REASON },
     'payload.unnamed': { $in: HEARD_FIRST },
-    ...unchecked,
   }).sort({ createdAt: 1 }).limit(100).lean() as UnnamedRow[];
   let passedOn = 0;
   for (const row of rows) {
