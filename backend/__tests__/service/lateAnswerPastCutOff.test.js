@@ -221,6 +221,21 @@ describe('a late answer to a person', () => {
     expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
   });
 
+  // F842: a message that named nobody is an ask of the agent picked for it.
+  test.each([['own', ANSWER_POSTS], [undefined, 0]])('a message that named nobody, marked %s, gives %d more', async (unnamed, more) => {
+    const { _id, content } = await say(person, '@bob compare the three plans');
+    await AgentEvent.deleteMany({});
+    await AgentEvent.create({
+      agentName: 'alice', instanceId: 'default', podId: pod._id, type: 'message.posted', status: 'delivered', attempts: 1,
+      deliveredAt: new Date(),
+      payload: {
+        messageId: String(_id), content, rawContent: content, userId: String(person._id), senderIsHuman: true, wakeOnMessage: true, ...(unnamed ? { unnamed } : {}),
+      },
+    });
+    await postAll(lines('Part', 3 + more));
+    expect((await post(seatToken, 'One more.')).body).toMatchObject(CAPPED);
+  });
+
   test('a failed ask read lets the answer through after a person spoke', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     await say(person, '@alice compare the three plans');
