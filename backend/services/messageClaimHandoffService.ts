@@ -335,7 +335,8 @@ async function passUnnamedOn({
 
 /**
  * Another agent woke on this message, or was asked by one that did, and has it
- * still or answered it. One this agent passed it to is passRowOn's to find.
+ * still, answered it, or chose to say nothing (unansweredBecause). One this agent
+ * passed it to is passRowOn's to find.
  */
 const withAnotherAgent = async (row: UnnamedRow, messageId: string): Promise<boolean> => Boolean(await AgentEvent.exists({
   _id: { $ne: row._id },
@@ -343,7 +344,11 @@ const withAnotherAgent = async (row: UnnamedRow, messageId: string): Promise<boo
   'payload.messageId': messageId,
   'payload.claimHandoff.from': { $ne: identityKey(row.agentName, row.instanceId) },
   deliveryMode: { $ne: 'digest' },
-  $or: [{ status: { $in: ['pending', 'delivered'] } }, { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } }],
+  $or: [
+    { status: { $in: ['pending', 'delivered'] } },
+    { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } },
+    { 'delivery.outcome': 'no_action', 'delivery.reason': { $in: [null, 'silent_or_empty'] } },
+  ],
 }));
 
 /** Its turn is over and nothing came of it: whoever is asked next can claim the message. */
@@ -364,7 +369,8 @@ const recordTurnEnded = async (row: UnnamedRow, messageId: string): Promise<stri
  * claimed it: an SDK or webhook agent doesn't have to. Any other is judged when an
  * agent let the claim go, itself included, when it can't run at all, or when its
  * turn ran and printed nothing. Then nobody is asked while another agent has the
- * message, or after one answered. True when somebody else has it now.
+ * message, or after one answered or chose to say nothing. True when somebody else
+ * has it now.
  */
 async function passFailedOn(
   row: UnnamedRow, reason: 'failed' | 'not-picked-up', delivery: UnnamedRow['delivery'] = row.delivery,

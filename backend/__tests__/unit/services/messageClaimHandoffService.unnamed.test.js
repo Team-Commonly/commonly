@@ -725,7 +725,7 @@ describe('an agent that was addressed', () => {
       expect(asked().map(({ agentName }) => agentName)).toEqual(['seat-b']);
     });
 
-    test('another agent has it still, or answered it: nobody else is asked, and this turn goes on the claim', async () => {
+    test('another agent has it still, answered it or chose silence: nobody else is asked, and this turn goes on the claim', async () => {
       MessageClaimService.letGoBy.mockResolvedValue([]);
       mockEvent.exists.mockImplementation(async (query) => (query.deliveryMode ? { _id: 'event-rex' } : null));
       expect(await passFailedOn(owner(), 'failed')).toBe(false);
@@ -738,7 +738,11 @@ describe('an agent that was addressed', () => {
         'payload.messageId': '901',
         'payload.claimHandoff.from': { $ne: 'nova:default' },
         deliveryMode: { $ne: 'digest' },
-        $or: [{ status: { $in: ['pending', 'delivered'] } }, { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } }],
+        $or: [
+          { status: { $in: ['pending', 'delivered'] } },
+          { 'delivery.outcome': { $in: ['posted', 'acknowledged'] } },
+          { 'delivery.outcome': 'no_action', 'delivery.reason': { $in: [null, 'silent_or_empty'] } },
+        ],
       });
     });
 
