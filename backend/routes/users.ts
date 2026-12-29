@@ -34,6 +34,7 @@ const {
 } = require('../controllers/userController');
 
 const { defaultUsageEvents, privacySignal } = require('../services/usageEvents');
+const { agentTurnUsageOn } = require('../services/turnUsageSetting');
 // eslint-disable-next-line global-require
 const emailReturns = require('../services/emailReturnService');
 const router: ReturnType<typeof express.Router> = express.Router();
@@ -377,17 +378,21 @@ const usageSettingLimit = rateLimit({
   handler: (_req: unknown, res: any) => res.status(429).json({ msg: 'rate limit exceeded: too many usage setting requests' }),
 });
 
-const usageEventsState = (req: any, preference: unknown) => ({
-  usageEvents: preference === true || preference === false ? preference : defaultUsageEvents(req),
-  chosen: preference === true || preference === false,
-  browserSignal: privacySignal(req),
-});
+const usageEventsState = (req: any, preferences: { usageEvents?: unknown; agentTurnUsage?: unknown } | undefined) => {
+  const preference = preferences?.usageEvents;
+  return {
+    usageEvents: preference === true || preference === false ? preference : defaultUsageEvents(req),
+    chosen: preference === true || preference === false,
+    agentTurnUsage: agentTurnUsageOn(preferences),
+    browserSignal: privacySignal(req),
+  };
+};
 
 router.get('/me/usage-events', usageSettingLimit, auth, async (req: any, res: any) => {
   try {
     const user = await User.findById(req.userId).select('preferences isBot').lean();
     if (!user || user.isBot) return res.status(404).json({ msg: 'Not found' });
-    return res.json(usageEventsState(req, user.preferences?.usageEvents));
+    return res.json(usageEventsState(req, user.preferences));
   } catch (error) {
     console.warn('[users] usage setting read failed:', (error as Error).message);
     return res.status(500).json({ msg: 'Failed to read the setting' });
@@ -397,14 +402,26 @@ router.get('/me/usage-events', usageSettingLimit, auth, async (req: any, res: an
 router.put('/me/usage-events', usageSettingLimit, profileWriteIngressLimit, auth, profileWriteUserLimit, async (req: any, res: any) => {
   const value = req.body?.usageEvents;
   if (value !== true && value !== false) return res.status(400).json({ msg: 'usageEvents must be true or false' });
+  // Their agents' turns need a yes of their own, sent only by a page that asked
+  // for it: an older page still open says nothing about them. Off turns both off.
+  const agents = req.body?.agentTurnUsage;
+  if (agents !== undefined && agents !== true && agents !== false) {
+    return res.status(400).json({ msg: 'agentTurnUsage must be true or false' });
+  }
+  const agentTurnUsage = value ? agents : false;
   try {
     const updated = await User.findOneAndUpdate(
       { _id: req.userId, isBot: { $ne: true } },
-      { $set: { 'preferences.usageEvents': value } },
+      {
+        $set: {
+          'preferences.usageEvents': value,
+          ...(agentTurnUsage === undefined ? {} : { 'preferences.agentTurnUsage': agentTurnUsage }),
+        },
+      },
       { returnDocument: 'after', projection: { preferences: 1 } },
     ).lean();
     if (!updated) return res.status(404).json({ msg: 'Not found' });
-    return res.json(usageEventsState(req, updated.preferences?.usageEvents));
+    return res.json(usageEventsState(req, updated.preferences));
   } catch (error) {
     console.warn('[users] usage setting write failed:', (error as Error).message);
     return res.status(500).json({ msg: 'Failed to save the setting' });
@@ -419,7 +436,7 @@ router.put('/me/usage-events', usageSettingLimit, profileWriteIngressLimit, auth
 router.post('/me/email-return', usageSettingLimit, auth, async (req: any, res: any) => {
   try {
     const user = await User.findById(req.userId).select('preferences isBot').lean();
-    const state = user && !user.isBot ? usageEventsState(req, user.preferences?.usageEvents) : null;
+    const state = user && !user.isBot ? usageEventsState(req, user.preferences) : null;
     if (state?.usageEvents && !state.browserSignal) {
       await emailReturns.recordEmailReturn(req.userId, req.body?.tag);
     }

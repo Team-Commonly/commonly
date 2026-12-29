@@ -203,6 +203,7 @@ import {
 } from '../lib/turn-failure-notice.js';
 import { missingHarnessHint, reportMissingHarness } from '../lib/missing-harness.js';
 import { createTurnReporter, turnFailureFacts } from '../lib/turn-report.js';
+import { createTurnUsageReporter } from '../lib/turn-usage.js';
 import {
   ADDRESSED_EVENT_TYPES,
   pickAdmissionEntry,
@@ -2468,6 +2469,8 @@ export const performRun = ({
   // A seat with no machine row (`agent attach`, a quick try) reports each turn's
   // end on its own token instead, by code only (lib/turn-report.js).
   reportTurns = false,
+  // Each turn's token counts (lib/turn-usage.js). Off by default, as above.
+  reportUsage = false,
   // A listener seat (no daemon) reads the model and effort its owner
   // saved on the server before each turn. Off for daemon seats, whose daemon
   // projects the same values into `environment`.
@@ -2591,6 +2594,8 @@ export const performRun = ({
   const turnReporter = !reportRuntime && reportTurns && adapter?.name
     ? createTurnReporter({ client, harness: adapter.name, detect: () => adapter.detect?.() })
     : null;
+  // Every seat, a daemon's too: the runner report carries no token counts.
+  const usageReporter = reportUsage && adapter?.name ? createTurnUsageReporter({ client, adapter: adapter.name }) : null;
   const missingModelNotices = new Set();
   const handoffAgent = sanitizeHandoffAgent(refusalHandoff);
   if (refusalHandoff && !handoffAgent) {
@@ -3243,6 +3248,9 @@ export const performRun = ({
       // post left it.
       settleRefusedRoute?.();
       turn.finish('reply_lost');
+      // A spawn that threw, or a reply that reached nobody. It names no post of
+      // its own: the pod wasn't read after it.
+      turn.usage?.settled({ failed: true });
       failedTurn = args;
       // codex and claude both keep a refused prompt in the thread, and send it
       // again on every resume (measured 2026-11-05 on codex 0.162.1 and claude
@@ -3830,9 +3838,13 @@ export const performRun = ({
       // would be, so the run loop's classification and retry apply unchanged.
       const spawnStartedAt = Date.now();
       turn.resumedSession = Boolean(spawnCtx.sessionId);
+      turn.usage = usageReporter?.begin({
+        event, podId: eventPodId, model: seatEnvironment?.model, sessionId: spawnCtx.sessionId || null,
+      });
       try {
         spawnStarted = true;
         result = await turn.run(adapter, spawnPrompt, spawnCtx);
+        turn.usage?.ran(result);
       } catch (spawnError) {
         spawnFailure = spawnError;
         spawnFailedAfterMs = Date.now() - spawnStartedAt;
@@ -3912,9 +3924,11 @@ export const performRun = ({
     const replyText = (result.text || '').trim();
     let agentPostedItself = false;
     let suppressedBy = null;
+    let podWasRead = false;
     if (preSpawnIds) {
       const postSpawn = await snapshotMessages();
       if (postSpawn) {
+        podWasRead = true;
         suppressedBy = findOwnPost(postSpawn, preSpawnIds);
         agentPostedItself = Boolean(suppressedBy);
       }
@@ -4146,6 +4160,15 @@ export const performRun = ({
       }
     }
     turn.finish(turnOutcome);
+    // Fired, not awaited. A split reply the server cut short still posted. With
+    // no read of the pod (an ask, or a read that failed), or for a comment, which
+    // the pod's messages don't hold, a post the agent made itself can't be ruled
+    // out, so `posted` stays unknown.
+    const postedAny = delivered || agentPostedItself || deliveryRefusal?.messages > 0;
+    turn.usage?.settled({
+      failed: turnOutcome === 'upstream_refused',
+      posted: postedAny || (podWasRead && !event.commentTarget ? false : null),
+    });
     // A batch answers someone only through the items it acted on: a handled
     // mention redelivered beside a heartbeat is no one waiting on this turn.
     const answeredSomeone = event.type === 'inbox.batch'
@@ -7275,6 +7298,7 @@ Docs:
         // Only a daemon-managed seat: the daemon writes the list beside the record.
         ...(process.env.COMMONLY_MANAGED_RUNNER === '1' ? { readWorkSharing: () => loadWorkSharing(name) } : {}),
         reportTurns: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
+        reportUsage: true,
         readSavedControls: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         standaloneMachineRun: Boolean(record.machineId) && process.env.COMMONLY_MANAGED_RUNNER !== '1',
         readGrantBrokers: !record.machineId && process.env.COMMONLY_MANAGED_RUNNER !== '1',

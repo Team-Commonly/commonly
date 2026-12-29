@@ -37,6 +37,7 @@ import { writeCredentialFile } from '../credential-file.js';
 import { resolveProviderKeyFile, startProviderProxy } from '../provider-proxy.js';
 import { adapterFailure, spawnCredentials } from '../upstream-refusal.js';
 import { promptTokens } from '../session-recycle.js';
+import { dshRequest, sumRequests } from '../turn-usage.js';
 import { publicSeatWithheldTools } from '../public-withheld-tools.js';
 import { PUBLIC_SEAT_MCP_ENV } from '../public-seat-mcp-flag.js';
 
@@ -336,6 +337,8 @@ const parseEvent = (line, state) => {
     });
     if (tokens !== null) state.contextTokens = tokens;
   }
+  if (event.type === 'status' && event.phase === 'step_end') state.requests.push(dshRequest(event.usage));
+  if (event.type === 'tool_result') state.toolCalls += 1;
   if (event.type === 'error') state.error = String(event.message || event.error || 'dsh error');
   if (event.type === 'tool_result'
     && /SANDBOX_UNAVAILABLE|sandbox_apply: Operation not permitted/.test(JSON.stringify(event))) {
@@ -349,7 +352,7 @@ export const runDsh = ({
   const proc = spawnInOwnGroup(spawnImpl, binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }, { ownGroup });
   observeSpawn(proc, onSpawn, controls);
   const state = {
-    sessionId: null, final: null, error: null, buffer: '', contextTokens: null,
+    sessionId: null, final: null, error: null, buffer: '', contextTokens: null, requests: [], toolCalls: 0,
   };
   let stderr = '';
   let timedOut = false;
@@ -406,7 +409,12 @@ export const runDsh = ({
         credentials, exitCode: code, limit: 500, ...(ownCause ? {} : { signal }),
       }));
     }
-    return finish(null, { text: state.final.trim(), newSessionId: state.sessionId, contextTokens: state.contextTokens });
+    return finish(null, {
+      text: state.final.trim(),
+      newSessionId: state.sessionId,
+      contextTokens: state.contextTokens,
+      turnUsage: { ...sumRequests(state.requests), toolCalls: state.toolCalls },
+    });
   });
 });
 

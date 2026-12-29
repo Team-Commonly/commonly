@@ -291,8 +291,12 @@ describe('the cap still stops agents', () => {
     await say(person, '@alice compare the three plans');
     await claim();
     await postAll(['@bob please check the second plan.']);
+    // The post answers before its mention is queued, so wait for bob's event.
+    const bobs = (query = {}) => AgentEvent.findOne({ agentName: 'bob', type: 'chat.mention', ...query }).lean();
+    // eslint-disable-next-line no-await-in-loop
+    for (let tries = 0; tries < 400 && !(await bobs()); tries += 1) await tick();
     await claim(otherToken);
-    expect(await AgentEvent.findOne({ agentName: 'bob', type: 'chat.mention', status: 'delivered' }).lean()).toBeTruthy();
+    expect(await bobs({ status: 'delivered' })).toBeTruthy();
     await postAll(lines('@alice finding', 3), otherToken);
     expect((await post(otherToken, '@alice one more.')).body).toMatchObject(CAPPED);
   });
