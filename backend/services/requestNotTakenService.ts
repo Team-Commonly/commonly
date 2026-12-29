@@ -13,6 +13,11 @@
  * An agent with no owner on record refuses its real owner too, so nothing posts:
  * the line would send them to it for nothing.
  *
+ * A person's own session (commonly-mcp's channel mode and Codex bridge) refuses
+ * with the same reason, on a login or an API key: it hears its owner alone
+ * either way. So its line uses the words for both and doesn't offer a key as the
+ * way out.
+ *
  * Two agents' direct message has no people in it, so a request refused there is
  * told in the newest team pod that both agents and both owners are in, never one
  * open to strangers. With no such pod the line stays in the direct message,
@@ -144,14 +149,18 @@ const startOfUtcDay = (now: Date): Date => (
  * Called with the event an agent just acked, and what its token signed in as.
  * Returns how many lines posted. Never throws: the ack already stands.
  */
-export async function noteRequestNotTaken({ event, agentUser, installations, credential, now = new Date() }: {
+export async function noteRequestNotTaken({
+  event, agentUser, installations, credential, userAgent, now = new Date(),
+}: {
   event: AckedEvent; agentUser?: Bot | null; installations?: Row[] | null;
-  credential?: { ownerUserId?: unknown } | null; now?: Date;
+  credential?: { ownerUserId?: unknown } | null; userAgent?: unknown; now?: Date;
 }): Promise<number> {
   if (event?.delivery?.outcome !== 'no_action' || event.delivery.reason !== ACCOUNT_NOT_OWNER) return 0;
   // Only an agent on its owner's own machine is ever told whose requests to take.
   if (!agentUser || !isByoSeat(installations)) return 0;
   const refusing = agentUser;
+  // The MCP client's own name on every call it makes, which only picks the words.
+  const ownSession = /^commonly-mcp\//.test(String(userAgent || ''));
   let posted = 0;
   try {
     const asking = await askers(event);
@@ -176,7 +185,7 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
         console.warn('[request-not-taken] owner not asked:', describeError(err).message);
       }
       // eslint-disable-next-line no-await-in-loop
-      const line = bot.isBot ? await tell({ event, refusing, owner, bot, messageId, now, askId: ask?.id }) : null;
+      const line = bot.isBot ? await tell({ event, refusing, owner, bot, messageId, ownSession, now, askId: ask?.id }) : null;
       // eslint-disable-next-line no-await-in-loop
       if (line && ask) await setLine(ask.id, line);
       if (line) posted += 1;
@@ -188,8 +197,8 @@ export async function noteRequestNotTaken({ event, agentUser, installations, cre
 }
 
 /** The id of the line it posted, or null. */
-async function tell({ event, refusing, owner, bot, messageId, now, askId }: {
-  event: AckedEvent; refusing: Bot; owner: Owner; bot: Bot; messageId: MessageId; now: Date; askId?: string;
+async function tell({ event, refusing, owner, bot, messageId, ownSession, now, askId }: {
+  event: AckedEvent; refusing: Bot; owner: Owner; bot: Bot; messageId: MessageId; ownSession: boolean; now: Date; askId?: string;
 }): Promise<string | null> {
   const place = await placeFor(event.podId, refusing, owner._id, bot);
   if (!place) return null;
@@ -214,7 +223,7 @@ async function tell({ event, refusing, owner, bot, messageId, now, askId }: {
       askerLabel: labelOf(bot),
       askerKey,
       ownerName: String(owner.displayName || owner.username || '').trim() || null,
-      open: place.open,
+      open: place.open || ownSession,
       askId,
       messageId: place.moved ? null : messageId,
       threadRootId: place.moved ? null : (event.payload?.threadRootId as MessageId) ?? null,

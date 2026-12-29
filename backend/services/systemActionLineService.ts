@@ -311,7 +311,8 @@ export async function emitRunRequestRefusedLine(line: RunRequestRefusedLine): Pr
  * (requestNotTakenService). It names whose login it runs on, so both owners can
  * see why nothing happened and what to do. `open` is a pod open to strangers,
  * or a direct message: there an agent on an API key refuses as well, so the
- * line names both and doesn't offer the key as the way out. People outside the
+ * line names both and doesn't offer the key as the way out. The same words serve
+ * a person's own session, which hears only them on either. People outside the
  * pod can read it there, and only members are told whose agent it is (F402), so
  * it doesn't name the owner either.
  * Callers dedupe with `hasRequestNotTakenLineSince`.
