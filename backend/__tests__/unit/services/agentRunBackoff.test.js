@@ -132,6 +132,23 @@ describe('a cause only the admins can mend', () => {
     expect(says(mem, 'owner')).toHaveLength(4);
   });
 
+  test('a pause gives another day only to the owner of the agent it let work', async () => {
+    const { mem, live } = setUp();
+    const heard = () => mem.said.filter((one) => one.to === 'owner').flatMap((one) => one.agents).sort();
+    await live(agents, 10 * HOUR, { cause: 'down' });
+    mem.ran({ agent: 'z', ok: true });
+    await live(agents, 10 * HOUR, { cause: 'down' });
+    mem.ran({ agent: 'a', ok: true });
+    await live(agents, 3 * HOUR, { cause: 'down' });
+    expect(heard()).toEqual([]);
+    await live(agents, 2 * HOUR, { cause: 'down' });
+    expect(heard()).toEqual(['b', 'c', 'd']);
+    await live(agents, 18 * HOUR, { cause: 'down' });
+    expect(heard()).toEqual(['b', 'c', 'd']);
+    await live(agents, 3 * HOUR, { cause: 'down' });
+    expect(heard()).toEqual(['a', 'b', 'c', 'd']);
+  });
+
   test('after days with nobody writing, all are back within about an hour, not all at once', async () => {
     const { mem, works, live } = setUp();
     const during = await live(agents, 3 * DAY, { cause: 'down' });

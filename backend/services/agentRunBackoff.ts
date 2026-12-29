@@ -20,7 +20,8 @@ export const BACKOFF = {
   waitsMs: [1, 2, 4, 8, 16, 24].map((hours) => hours * HOUR),
   /** So many different agents, one cause, in this time: the cause is shared. */
   outage: { agents: 3, ms: HOUR },
-  /** Owners hear of a shared cause only once it has lasted this long. */
+  /** Owners hear of a shared cause only once it has lasted this long. A pause
+   *  starts it over for the agents it let work, and for no others. */
   outageLastsMs: 24 * HOUR,
   /** While a shared cause lasts and agents wait for it, one of them tries at least this often. */
   retryMs: HOUR,
@@ -134,6 +135,20 @@ export const createRunBackoff = ({
     return last ? outageAt(last.cause, last.service, last.at) : null;
   };
 
+  /**
+   * When the shared trouble began for this agent: the start of the first outage
+   * in its streak. Another agent's good run ends an outage, and the next one
+   * starts later, but to the owner of an agent that never got one it's all one.
+   */
+  const troubleSince = async (agent: string, streak: Streak): Promise<number | null> => {
+    for (const run of streak.runs) {
+      const outage = await outageAt(run.cause, run.service, run.at);
+      // Its last good run may have gone through another service.
+      if (outage) return Math.max(outage.since, (await history.lastWorked(agent)) ?? 0);
+    }
+    return null;
+  };
+
   /** The shared causes that still last, by cause and service. */
   const lasting = async (recent: Array<{ cause: string; service: string }>): Promise<Map<string, Outage>> => {
     const down = new Map<string, Outage>();
@@ -231,7 +246,9 @@ export const createRunBackoff = ({
       if (!last || streak.count < BACKOFF.failures) continue;
       const outage = await outageOf(streak);
       // A shared cause that is over: its next run says whether it still fails.
-      if (outage && (outage.over !== null || now - outage.since < BACKOFF.outageLastsMs)) continue;
+      if (outage && outage.over !== null) continue;
+      if (outage && now - outage.since < BACKOFF.outageLastsMs
+        && now - ((await troubleSince(agent, streak)) ?? now) < BACKOFF.outageLastsMs) continue;
       const owner = await notices.ownerOf(agent);
       // The admins know of the shared cause itself.
       if (outage && owner === ADMINS) continue;
