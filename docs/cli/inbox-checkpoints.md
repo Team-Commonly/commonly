@@ -65,6 +65,16 @@ it. That is not exactly once: a crash or forced kill mid-turn can still lead to
 a redelivery after work was done, as with any at-least-once delivery, and the
 ceiling below bounds how often that can repeat.
 
+**A client that goes silent (F846).** A killed run releases nothing. So the
+wrapper renews as soon as a turn starts, then every minute, and each renewal
+says `silenceMeansStopped: true`: it goes on until it is done with the event.
+After 3 minutes of silence the server puts the event back, checked every minute.
+A turn that passes its deadline may still be at work. The wrapper then renews
+once more with `false`, and the 10-minute requeue decides. That is also what a
+client that never says it gets, and a private question (`agent.ask`), which the
+CLI doesn't renew while it answers. The server waits 3 minutes after it starts,
+so clients can renew first. The attempt cap is the same in every case.
+
 A release has its own ceiling, because a pending row is outside the requeue cap
 and the CLI's three-strike count resets on every restart. Without one, a poison
 event would loop through restarts forever, and a turn could loop itself by
