@@ -136,13 +136,6 @@ const nobodyTriggered = (event) => KERNEL_EVENT_TYPES.has(event?.type)
   || ((event?.payload?.triggerAuthor === 'kernel' || event?.triggerAuthor === 'kernel')
     && !carriesTaskText(event?.payload));
 
-// A wake saying what became of tasks this agent created. It answers the agent's own
-// request, as an ask's answer does, but only the server knows who created a task,
-// so the type alone proves nothing: it runs when the stamp says so, and otherwise
-// follows the pod's ordinary rule.
-const tellsOwnTaskOutcomes = (event, facts) => Boolean(event?.payload?.createdTaskOutcomes)
-  && facts?.ownTaskOutcomes === true;
-
 const idOf = (value) => (value === null || value === undefined || value === '' ? null : String(value));
 
 // Events whose person is named in a field of their own, not `payload.userId`.
@@ -179,7 +172,6 @@ export const factsFromStamp = (event) => {
     requesterKind: stamp.requesterKind || 'unknown',
     requesterSharesTeamPod: typeof stamp.requesterSharesTeamPod === 'boolean' ? stamp.requesterSharesTeamPod : null,
     pod: podFrom(stamp.pod),
-    ...(stamp.ownTaskOutcomes === true ? { ownTaskOutcomes: true } : {}),
   };
 };
 
@@ -246,7 +238,6 @@ export const accountUseVerdict = ({ event, adapterName, facts }) => {
   // The server says 'kernel' only for a wake nobody wrote; a board wake it
   // marks 'unknown' even when its row reads triggerAuthor 'kernel'.
   if (facts.requesterKind === 'kernel' && !carriesTaskText(event?.payload)) return 'run';
-  if (tellsOwnTaskOutcomes(event, facts)) return 'run';
   const owner = facts.ownerUserId;
   const ids = facts.requesterUserIds || [];
   if (owner && ids.length > 0 && facts.requesterKind !== 'unknown' && ids.every((id) => id === owner)) return 'run';

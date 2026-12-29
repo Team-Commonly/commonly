@@ -105,9 +105,6 @@ const authorOf = (task: Row, part: Part, value: unknown = valueOf(part, task)): 
   return record && record.hash === hashOf(part, value) ? record.by : null;
 };
 
-/** Whose own words the title is, as it stands now, or null when nobody is recorded for it. */
-export const titleAuthor = (task: Row): string | null => authorOf(task, 'title');
-
 /**
  * The account whose claim this task is under, or was when it last ran out. Empty
  * when it isn't known: someone who presses Start makes no claim, and the row can
