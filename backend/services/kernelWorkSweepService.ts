@@ -1,5 +1,7 @@
 import { Types } from 'mongoose';
 import { TASK_PRIORITY_ORDER } from '../utils/taskPriority';
+import { claimHolder, type TaskAuthorship } from './taskAuthorship';
+import { rowKey, stuckDependencies, unfinishedDependencies } from './taskDependencyService';
 /**
  * Kernel work sweep (#1044).
  *
@@ -101,6 +103,8 @@ interface TaskRow {
   status?: string;
   assignee?: string | null;
   claimedBy?: string | null;
+  claimedByUserId?: string | null;
+  authorship?: TaskAuthorship;
   rescueDeferrals?: number;
   lapsedFrom?: string | null;
 }
@@ -200,7 +204,7 @@ class KernelWorkSweepService {
     const { notifyLeaseWarning } = require('./taskEventService');
 
     const candidates = await Task.find({ $or: KernelWorkSweepService.lapsedConditions(now) })
-      .select('_id podId taskId title status assignee claimedBy rescueDeferrals')
+      .select('_id podId taskId title status assignee claimedBy claimedByUserId rescueDeferrals authorship.lapsedBy')
       .lean() as TaskRow[];
 
     const rescued: TaskRow[] = [];
@@ -272,6 +276,7 @@ class KernelWorkSweepService {
             claimedByUserId: null,
             claimedAt: null,
             claimExpiresAt: null,
+            claimedOverDep: null,
             rescueDeferrals: 0,
             // #1080 part 3: provenance always. The three fields that named the
             // owner are all cleared on the next four lines, which is what makes
@@ -279,6 +284,9 @@ class KernelWorkSweepService {
             // room that a finished PR was being re-advertised as unclaimed.
             // This field is the record that survives the clearing.
             lapsedFrom: provenance,
+            // Which account's claim it was, for the owner's record of the task
+            // (taskAuthorship.ts). `lapsedFrom` is a label.
+            'authorship.lapsedBy': claimHolder(t) || null,
           },
           $push: {
             updates: {
@@ -409,6 +417,8 @@ class KernelWorkSweepService {
               taskNum: '$taskNum',
               lapsedFrom: '$lapsedFrom',
               updatedAt: '$updatedAt',
+              dep: '$dep',
+              depMockOk: '$depMockOk',
             },
           },
           count: { $sum: 1 },
@@ -422,16 +432,29 @@ class KernelWorkSweepService {
         title?: string;
         lapsedFrom?: string | null;
         updatedAt?: unknown;
+        dep?: string | null;
+        depMockOk?: boolean;
       }>;
       count: number;
     }>;
+    // F822: a row waiting on work that can still finish isn't offered. It stays
+    // due, and the pass after its dependency is done offers it. One whose
+    // dependency can't finish (not on the board, or in a loop) is offered: the
+    // claim's refusal tells the agent which dep to clear, and nothing else would.
+    const waiting = await unfinishedDependencies(
+      actionable.flatMap((pod) => pod.tasks.map((task) => ({ ...task, podId: pod._id }))),
+    );
+
+    const stuck = await stuckDependencies(waiting);
 
     let woken = 0;
     let skippedNoWork = 0;
     for (const pod of actionable) {
+      const ready = pod.tasks.map((task) => ({ ...task, stuck: stuck.has(rowKey(pod._id, task.taskId)) }))
+        .filter((task) => task.stuck || !waiting.has(rowKey(pod._id, task.taskId)));
       // eslint-disable-next-line no-await-in-loop
       const result = await notifyFoundWork(
-        pod._id, pod.tasks, pod.count, now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
+        pod._id, ready, pod.count - (pod.tasks.length - ready.length), now, installsByPod ? installsByPod.get(String(pod._id)) || [] : undefined,
       );
       if (result.woken > 0) woken += result.woken; else skippedNoWork += 1;
       // Let request handlers run between pods.

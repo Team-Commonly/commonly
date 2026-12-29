@@ -37,6 +37,7 @@ import { logOutboundFailure } from '../utils/safeErrorLog';
 import { isTransientStoreError } from '../utils/transientStoreError';
 import { podVisibility } from '../services/podVisibility';
 import { stampAccountUse } from '../services/accountUseStamp';
+import { noteTaskWakeAnswer } from '../services/ownerTaskWakeService';
 import { parsePublicPrRef, PublicPrError, readPublicPullRequest } from '../services/githubPublicPr';
 
 const express = require('express');
@@ -2185,6 +2186,8 @@ router.post('/events/:id/ack', phase4RateLimit, agentRuntimeAuth, async (req: an
     // TASK-784: a seat on a daemon machine answered a person; the machine
     // keeps the first time it did. Never fails the ack.
     if (acked) await noteMachineAnswered(agentUser, acked);
+    // The board says whose tasks this agent takes, and why one didn't start. Never fails the ack.
+    if (acked) await noteTaskWakeAnswer(acked, agentUser, req.agentCredential);
     // See the /bot/events ack above: 409 only for nonce-presenting callers.
     if (!acked && await AgentEventService.isSupersededDelivery(
       req.params.id, agentName, instanceId, deliveryId,

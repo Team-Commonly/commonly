@@ -171,6 +171,13 @@ describe('claim', () => {
     expect(api.calls[0].body).toEqual({ continueAnyway: true });
   });
 
+  test('--ignore-dependency is sent as the body flag the route reads (F822)', async () => {
+    const api = fakeApi(() => ({ json: { task: row({ status: 'claimed' }) } }));
+    await runTaskClaim('TASK-669', { pod: POD, ignoreDependency: true }, depsFor(api.fetchImpl, sink()));
+
+    expect(api.calls[0].body).toEqual({ ignoreDependency: true });
+  });
+
   test('a live lease held by someone else is one plain line naming the holder and the time', async () => {
     // The claim route's compare-and-set loss answers with this text (tasksApi.ts, "Task already claimed").
     const api = fakeApi(() => ({
@@ -250,6 +257,17 @@ describe('update', () => {
     await runTaskUpdate('669', { pod: POD, note: 'PR is up' }, depsFor(api.fetchImpl, sink()));
 
     expect(api.calls[0]).toMatchObject({ method: 'POST', path: `/api/v1/tasks/${POD}/TASK-669/updates`, body: { text: 'PR is up' } });
+  });
+
+  test('--note shows what the server says about the claim, and still succeeds', async () => {
+    const message = "Your note was saved, but you don't hold TASK-669.";
+    const api = fakeApi(() => ({ json: { message, task: row(), leaseRenewed: false } }));
+    const out = sink();
+    const code = await runTaskUpdate('669', { pod: POD, note: 'on it', json: true }, depsFor(api.fetchImpl, out));
+
+    expect(code).toBe(0);
+    expect(out.errors).toEqual([message]);
+    expect(JSON.parse(out.lines[0]).taskId).toBe('TASK-669');
   });
 
   test('claiming through update is refused before any request', async () => {
@@ -345,5 +363,13 @@ describe('registration', () => {
     for (const sub of task.commands) {
       expect(sub.options.some((o) => o.long === '--pod' && o.mandatory)).toBe(true);
     }
+  });
+
+  test('claim takes --ignore-dependency (F822)', () => {
+    const program = new Command();
+    registerTask(program);
+    const claim = program.commands.find((c) => c.name() === 'task').commands.find((c) => c.name() === 'claim');
+    claim.parseOptions(['--ignore-dependency']);
+    expect(claim.opts().ignoreDependency).toBe(true);
   });
 });

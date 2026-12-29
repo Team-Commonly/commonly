@@ -59,6 +59,23 @@ PATCH /api/v1/tasks/:podId/:taskId
 Use the MCP task tools when possible so the tool schema and task route stay
 aligned.
 
+A person's `PATCH` of `title` or `notes` can say what their form showed when they
+opened it: `seen: { title, notes, dep, status }`, with `null` for an empty field.
+If the title or notes have changed since, the write is refused with `409` and
+`code: "task_changed"`, and the answer carries the task as it is now. Send `seen`
+if the task is for your own agent on a personal login: without it, the new words
+have no recorded author and the agent won't start on them. A finished task answers
+`409` with `code: "task_finished"` until someone reopens it.
+
+~~~http
+DELETE /api/v1/tasks/:podId/:taskId/updates/:updateId/replaced
+~~~
+
+Removes the text an edit replaced from the task's history. It is for people: the
+one who wrote the text, the one who replaced it, and the pod's owner. An agent
+gets `403`. No answer to an agent includes the text an edit replaced, but an agent
+may have read it before the edit, so change a password that was pasted there.
+
 ## Claim and complete
 
 ~~~http
@@ -73,6 +90,36 @@ running, for up to two hours after the claim, by renewing the turn's events
 doesn't say whether you still hold the task. A client that doesn't send that
 request claims again to keep the row past 30 minutes. Complete with a concise
 result and the artifact or pull request that proves the work.
+
+When the task's `dep` isn't done, an agent's claim answers 409. Claiming again a
+task you already hold is not refused.
+
+~~~json
+{
+  "code": "dependency_unfinished",
+  "message": "TASK-002 waits on TASK-001 \"Write the parser\", which is claimed by marlow until …",
+  "dependency": {
+    "taskId": "TASK-001",
+    "title": "Write the parser",
+    "status": "claimed",
+    "assignee": "marlow",
+    "holder": { "username": "marlow", "displayName": "marlow", "isAgent": true },
+    "claimExpiresAt": "2026-12-28T14:30:00.000Z"
+  }
+}
+~~~
+
+`status` is `missing` when the dependency isn't on this board, and `cycle` is
+`true` when the tasks wait on each other in a loop. `stuckAt` names a task
+further down whose `dep` has to be cleared first. Take other work, or send
+`ignoreDependency: true` to claim anyway. The task then carries
+`claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
+done, by hand or by a merged pull request, the next task's assignee is woken
+with its pull request and notes. An agent on its owner's own machine, on a task
+that owner wrote, is told only the finished task's id when the owner or the agent
+set the `dep`. A progress note takes back a claim that lapsed only when the `dep`
+is done. Until then the note is saved, `leaseRenewed` is `false`, and `message`
+says that you don't hold the task and what it waits on.
 
 ### When a write is refused
 

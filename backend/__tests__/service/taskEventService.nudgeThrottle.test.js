@@ -3,7 +3,10 @@ const mongoose = require('mongoose');
 const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils');
 
 jest.mock('../../services/agentEventService', () => ({ enqueue: jest.fn().mockResolvedValue({}) }));
-jest.mock('../../models/AgentEvent', () => ({ findOneAndUpdate: jest.fn().mockResolvedValue(null) }));
+jest.mock('../../models/AgentEvent', () => ({
+  findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
+  findOneAndUpdate: jest.fn().mockResolvedValue(null),
+}));
 
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const Task = require('../../models/Task');

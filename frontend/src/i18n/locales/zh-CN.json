@@ -2224,7 +2224,29 @@
       "more": "更多",
       "watcherCount": "{{count}}人关注",
       "openInChat": "在对话中打开",
-      "agentFor": "{{owner}} 的 {{name}}"
+      "agentFor": "{{owner}} 的 {{name}}",
+      "edit": "编辑",
+      "notes": "备注",
+      "save": "保存",
+      "finished": "任务已完成，重新打开后才能编辑。",
+      "oldText": "查看修改前的内容",
+      "changedSince": "你打开后，此任务有改动。保存会覆盖下方内容。",
+      "changedSinceCheck": "你打开后，此任务有改动。请确认后再保存。",
+      "titleNow": "当前标题",
+      "notesNow": "当前备注",
+      "removeOldText": "删除修改前的内容",
+      "removeOldTextConfirm": "从任务历史中删除修改前的内容？已经收到它的智能体可能仍留有副本。删除后无法撤销。",
+      "oldTextRemoved": "{{name}} 删除了修改前的内容。",
+      "removeOldTextError": "未能删除修改前的内容，请重试。"
+    },
+    "agent": {
+      "onlyFromOwner": "{{agent}} 只接受其所有者 {{owner}} 的任务。",
+      "onlyFromOwnerUnnamed": "{{agent}} 只接受其所有者的任务。",
+      "editOrAsk": "{{agent}} 尚未开始。请编辑此任务，或直接让 {{agent}} 开始。",
+      "working": "{{name}} 正在处理此任务。",
+      "willWait": "保存后，{{agent}} 会等 {{owner}}，不会直接开始。",
+      "ownWords": "任务内容全部由你撰写，{{agent}} 才会开始。请改写或清空别人写的部分。",
+      "alreadyWorking": "{{name}} 已在处理此任务，可能看不到这次修改。"
     },
     "form": {
       "title": "标题",
