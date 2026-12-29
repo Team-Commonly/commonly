@@ -74,7 +74,6 @@ describe('Self-serve account deletion', () => {
       username VARCHAR(100), profile_picture TEXT, is_bot BOOLEAN DEFAULT false,
       created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
     // A deleted pod's claims go with it (F718).
-    await mockPg.query('CREATE TABLE IF NOT EXISTS agent_turn_usage (pod_id TEXT NOT NULL, owner_user_id TEXT)');
     await mockPg.query(`CREATE TABLE IF NOT EXISTS message_claims (message_id TEXT PRIMARY KEY,
       pod_id TEXT NOT NULL, claimed_by TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL)`);
     // The solo-pod check reads reactions (F718).
@@ -92,6 +91,8 @@ describe('Self-serve account deletion', () => {
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0041_hand_back_work_snapshot.sql'), 'utf8'));
       // F788: account deletion clears the setter on agent review dates.
       await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0048_agent_reviews.sql'), 'utf8'));
+      // A person's turn usage rows go with their account.
+      await mockPg.query(readFileSync(join(__dirname, '../../config/migrations/0049_agent_turn_usage.sql'), 'utf8'));
     }
     app = express(); app.use(express.json());
     app.use('/api/users', routes); app.use('/api/uploads', uploads);
@@ -149,7 +150,9 @@ describe('Self-serve account deletion', () => {
     const other = await makeUser();
     const pod = await Pod.create({ name: 'Stays', createdBy: other._id, members: [user._id, other._id] });
     const add = (owner) => mockPg.query(
-      'INSERT INTO agent_turn_usage (pod_id, owner_user_id) VALUES ($1, $2)', [String(pod._id), String(owner._id)],
+      `INSERT INTO agent_turn_usage (pod_id, owner_user_id, agent_user_id, adapter, wake, events, resumed, outcome)
+       VALUES ($1, $2, 'seat', 'claude', 'chat.mention', 1, true, 'posted')`,
+      [String(pod._id), String(owner._id)],
     );
     const owners = async () => (await mockPg.query('SELECT owner_user_id FROM agent_turn_usage')).rows.map((row) => row.owner_user_id);
     await add(user); await add(other);

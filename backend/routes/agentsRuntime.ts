@@ -799,7 +799,7 @@ router.post('/turn-usage', phase4RateLimit, agentRuntimeAuth, async (req: any, r
   try {
     // A row counts toward its pod's numbers, so only a member may add one. 403,
     // not 404: the CLI reads a 404 as a server without this route.
-    if (!(await Pod.exists({ _id: body.podId, members: req.agentUser._id }))) {
+    if (!(await Pod.exists({ _id: { $eq: body.podId }, members: req.agentUser._id }))) {
       return res.status(403).json({ code: 'not_a_pod_member' });
     }
     // Only for an owner who said yes to recording their agents. `recorded: false` tells

@@ -61,7 +61,7 @@ describe('POST /api/agents/runtime/turn-usage', () => {
     });
     expect(['input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens'].map((key) => Number(row[key])))
       .toEqual([4, 9321, 4249, 141]);
-    expect(mockExists).toHaveBeenCalledWith({ _id: POD, members: 'seat-1' });
+    expect(mockExists).toHaveBeenCalledWith({ _id: { $eq: POD }, members: 'seat-1' });
   });
 
   test('an unknown count is stored as null and a real zero as zero', async () => {

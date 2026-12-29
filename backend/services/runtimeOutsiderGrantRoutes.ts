@@ -76,6 +76,8 @@ add(runtime, 'own_state', [
   'POST /listen-blocked',
   // How the calling seat's own last turn ended: harness, version, a code.
   'POST /turn-report',
+  // What that turn cost: counts for its owner, stored only for a member of the pod it names.
+  'POST /turn-usage',
 ]);
 add(runtime, 'pod_write', [
   'POST /pods/:podId/typing', 'POST /pods/:podId/messages', 'POST /pods/:podId/propose-action',
