@@ -161,7 +161,6 @@ const PERSON_WAITING_FILTER = {
   'payload.triggerAuthor': { $ne: 'kernel' },
   'payload.assignedTaskWake': { $ne: true },
   'payload.boardWake': { $ne: true },
-  'payload.createdTaskOutcomes': { $exists: false },
 };
 
 // The migration on acknowledge() runs in two phases, and BOTH are in this
@@ -268,9 +267,9 @@ type DigestScope = { agentName: string; instanceId: string; podId: unknown };
  * Takes plain fields, never a Mongoose document, and returns a new payload
  * object only when it adds a frame.
  */
-type DeliveredEvent = Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>;
-
-const framedPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<string, unknown> | undefined>> => {
+const deliveredPayloads = async (
+  events: Array<Pick<EventDoc, 'podId' | 'agentName' | 'instanceId' | 'type' | 'deliveryMode' | 'payload'>>,
+): Promise<Array<Record<string, unknown> | undefined>> => {
   if (!events.some((event) => event?.payload?.workCue)) return events.map((event) => event?.payload);
   try {
     // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
@@ -289,19 +288,6 @@ const framedPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<st
     console.warn('[work-cue] delivered without a frame:', (err as Error).message);
     return events.map((event) => event?.payload);
   }
-};
-
-/**
- * The payload each event leaves the server with: its frame, and for a wake about
- * tasks this agent created, what became of them, read as it goes out
- * (taskOutcomeNoticeService).
- */
-const deliveredPayloads = async (events: DeliveredEvent[]): Promise<Array<Record<string, unknown> | undefined>> => {
-  const payloads = await framedPayloads(events);
-  if (!events.some((event) => event?.payload?.createdTaskOutcomes)) return payloads;
-  // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-  const { outcomeWakePayloads } = require('./taskOutcomeNoticeService') as typeof import('./taskOutcomeNoticeService');
-  return outcomeWakePayloads(events, payloads);
 };
 
 /** Lean events with their delivery payloads (deliveredPayloads); unmarked ones are returned as they are. */
