@@ -6,7 +6,7 @@ jest.mock('../../../models/GithubGigBinding', () => ({ findOne: (...args) => moc
 jest.mock('../../../models/Task', () => ({ findOneAndUpdate: (...args) => mockTaskUpdate(...args) }));
 jest.mock('../../../services/agentIdentityService', () => ({ getOrCreateAgentUser: jest.fn().mockResolvedValue({ _id: 'bot' }) }));
 jest.mock('../../../services/agentMessageService', () => ({ _postToTarget: (...args) => mockPost(...args) }));
-jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: (...args) => mockEmit(...args), wakeDependents: jest.fn() }));
+jest.mock('../../../services/taskEventService', () => ({ emitTaskUpdated: (...args) => mockEmit(...args), notifyPodAgents: jest.fn(async () => true) }));
 
 const {
   githubLocation, boundPodForGithubEvent, buildGithubGigCard,

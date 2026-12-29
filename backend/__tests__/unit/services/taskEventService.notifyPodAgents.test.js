@@ -19,6 +19,8 @@ jest.mock('../../../services/agentEventService', () => ({
 }));
 
 jest.mock('../../../models/AgentEvent', () => ({
+  // Who was told of an owed wake already: nobody.
+  find: () => ({ select: () => ({ lean: async () => [] }) }),
   findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
   findOneAndUpdate: jest.fn(),
   updateOne: jest.fn(),
@@ -78,18 +80,24 @@ const mockInstalls = (rows) => {
   AgentInstallation.find.mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) });
 };
 
+// The agent's board wake that it hasn't collected yet.
+const mockWaiting = (event) => {
+  AgentEvent.findOne.mockReturnValue({ select: () => ({ lean: async () => event }) });
+};
+const foldedUpdate = () => AgentEvent.updateOne.mock.calls[0][1];
+
 beforeEach(() => {
   jest.clearAllMocks();
   AgentEventService.enqueue.mockResolvedValue({});
   // Default: nothing undrained, so each test exercises the fresh-enqueue path
   // unless it explicitly seeds a pending wake.
-  AgentEvent.findOneAndUpdate.mockResolvedValue(null);
+  mockWaiting(null);
   AgentInstallation.findOne.mockReturnValue({ sort: () => ({ lean: async () => null }) });
   AgentInstallation.findOneAndUpdate.mockResolvedValue({});
   AgentInstallation.updateOne.mockResolvedValue({ matchedCount: 1 });
   User.findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
   User.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
-  AgentEvent.updateOne.mockResolvedValue({});
+  AgentEvent.updateOne.mockResolvedValue({ matchedCount: 1 });
   mockTaskUpdateOne.mockResolvedValue({ matchedCount: 1 });
   Task.find.mockReturnValue({
     sort: () => ({ limit: () => ({ lean: async () => [] }) }),
@@ -131,22 +139,45 @@ describe('notifyPodAgents', () => {
     expect(mockTaskUpdateOne).not.toHaveBeenCalled();
   });
 
-  it('leaves the task revision due if a folded wake stops being pending before its content rewrite', async () => {
+  it('sends a wake of its own when the agent collects the waiting one first', async () => {
     mockInstalls([install('scout', HUMAN_ID)]);
-    AgentEvent.findOneAndUpdate.mockResolvedValueOnce({
-      _id: 'event-1',
-      payload: { boardChanges: 1 },
-    });
+    const lean = jest.fn().mockResolvedValueOnce({ _id: 'event-1', payload: { boardChanges: 1 } }).mockResolvedValue(null);
+    AgentEvent.findOne.mockReturnValue({ select: () => ({ lean }) });
     AgentEvent.updateOne.mockResolvedValueOnce({ matchedCount: 0 });
 
-    await notifyPodAgents(
-      POD_ID,
-      task({ _id: 'task-1', updatedAt: new Date('2026-08-20T20:00:00.000Z') }),
-      'updated',
-      { userId: HUMAN_ID, isAgent: false },
-    );
+    await expect(notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false })).resolves.toBe(true);
 
-    expect(mockTaskUpdateOne).not.toHaveBeenCalled();
+    expect(AgentEvent.updateOne.mock.calls[0][0]).toEqual({
+      _id: 'event-1', status: 'pending', attempts: 0, 'payload.boardChanges': 1,
+    });
+    expect(AgentEventService.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when an agent could not be told, so its wake stays owed', async () => {
+    mockInstalls([install('scout', HUMAN_ID), install('sprint-impl', HUMAN_ID)]);
+    const change = [POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false }, null, { owedKey: 'owed-1' }];
+    await expect(notifyPodAgents(...change)).resolves.toBe(true);
+    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.owedKey)).toEqual(['owed-1', 'owed-1']);
+
+    AgentEventService.enqueue.mockRejectedValueOnce(new Error('event store unavailable'));
+    await expect(notifyPodAgents(...change)).resolves.toBe(false);
+
+    // It has this wake already, from a send that stopped before saying so.
+    AgentEventService.enqueue.mockRejectedValueOnce(Object.assign(
+      new Error('E11000 duplicate key error collection: test.agentevents index: owed_wake_once dup key'), { code: 11000 },
+    ));
+    await expect(notifyPodAgents(...change)).resolves.toBe(true);
+  });
+
+  it('keeps the wake owed, and sends no digest line, while it cannot read who held the row', async () => {
+    mockInstalls([install('scout', HUMAN_ID), install('sprint-impl', HUMAN_ID)]);
+    User.findById.mockImplementation(() => { throw new Error('database unavailable'); });
+
+    await expect(notifyPodAgents(
+      POD_ID, task({ claimedBy: AGENT_ID }), 'updated', { userId: HUMAN_ID, isAgent: false }, null, { owedKey: 'owed-1' },
+    )).resolves.toBe(false);
+
+    expect(AgentEventService.enqueue.mock.calls.map(([event]) => event.agentName)).toEqual(['scout']);
   });
 
   it('does not mark work offered before any eligible seat is installed', async () => {
@@ -199,19 +230,16 @@ describe('notifyPodAgents', () => {
     // wakes, every seat caps at 3 within seconds, and D1 silences the fleet it
     // exists to inform. The bound has to be on delivery.
     mockInstalls([install('scout', HUMAN_ID)]);
-    AgentEvent.findOneAndUpdate.mockResolvedValue({
-      _id: 'evt-1',
-      payload: { boardChanges: 1 },
-    });
+    mockWaiting({ _id: 'evt-1', payload: { boardChanges: 1 } });
 
     await notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false });
 
     expect(AgentEventService.enqueue).not.toHaveBeenCalled();
     expect(AgentEvent.updateOne).toHaveBeenCalledTimes(1);
-    // The summary must reflect the POST-increment count, or a seat reads "2
-    // changes" when three are waiting.
-    const [, update] = AgentEvent.updateOne.mock.calls[0];
-    expect(update.$set['payload.content']).toContain('2 changes');
+    // The summary counts this change too, or a seat reads "2 changes" when
+    // three are waiting.
+    expect(foldedUpdate().$set['payload.content']).toContain('3 changes');
+    expect(foldedUpdate().$set['payload.boardChanges']).toBe(2);
   });
 
   it('matches the fold on boardWake, never on event type', async () => {
@@ -222,7 +250,7 @@ describe('notifyPodAgents', () => {
 
     await notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false });
 
-    const [filter] = AgentEvent.findOneAndUpdate.mock.calls[0];
+    const [filter] = AgentEvent.findOne.mock.calls[0];
     expect(filter['payload.boardWake']).toBe(true);
     expect(filter.status).toBe('pending');
     expect(filter.type).toBeUndefined();
@@ -247,22 +275,22 @@ describe('notifyPodAgents', () => {
     // Otherwise one agent write early in a sweep permanently marks a wake the
     // human later contributed to, and the seat spends cascade budget on it.
     mockInstalls([install('scout', AGENT_ID)]);
-    AgentEvent.findOneAndUpdate.mockResolvedValue({ _id: 'evt-1', payload: { boardChanges: 2 } });
+    mockWaiting({ _id: 'evt-1', payload: { boardChanges: 2 } });
 
     await notifyPodAgents(POD_ID, task(), 'updated', { userId: HUMAN_ID, isAgent: false });
 
-    const [, update] = AgentEvent.findOneAndUpdate.mock.calls[0];
-    expect(update.$set['payload.dmKind']).toBe('user-agent');
+    expect(foldedUpdate().$set['payload.dmKind']).toBe('user-agent');
   });
 
   it('does NOT re-price a folded batch when the new change is another agent edit', async () => {
     mockInstalls([install('scout', HUMAN_ID)]);
-    AgentEvent.findOneAndUpdate.mockResolvedValue({ _id: 'evt-1', payload: { boardChanges: 1 } });
+    mockWaiting({ _id: 'evt-1', payload: { boardChanges: 1 } });
 
     await notifyPodAgents(POD_ID, task(), 'updated', { userId: AGENT_ID, isAgent: true });
 
-    const [, update] = AgentEvent.findOneAndUpdate.mock.calls[0];
-    expect(update.$set).toEqual({ 'payload.wakeReason': 'assignee' });
+    const { $set } = foldedUpdate();
+    expect($set['payload.wakeReason']).toBe('assignee');
+    expect(Object.keys($set)).not.toContain('payload.dmKind');
   });
 
   // F594: the CLI gives an assignee/claimant board wake the addressed grace
@@ -280,13 +308,10 @@ describe('notifyPodAgents', () => {
     expect(AgentEventService.enqueue.mock.calls.at(-1)[0].payload.wakeReason).toBe('prevAssignee');
 
     // Folded into a pending (possibly assignee) wake: the reason is kept.
-    AgentEvent.findOneAndUpdate.mockClear();
-    AgentEvent.findOneAndUpdate.mockResolvedValue({ _id: 'evt-1', payload: { boardChanges: 2 } });
+    mockWaiting({ _id: 'evt-1', payload: { boardChanges: 2 } });
     await notifyPodAgents(...reassigned);
-    const [, update] = AgentEvent.findOneAndUpdate.mock.calls[0];
-    expect(update.$inc).toEqual({ 'payload.boardChanges': 1 });
-    // Nothing else to set on an agent edit to a non-hosted wake: $set is left out.
-    expect(update.$set).toBeUndefined();
+    // Only the count and the text change on an agent's edit to a non-hosted wake.
+    expect(Object.keys(foldedUpdate().$set)).toEqual(['payload.boardChanges', 'payload.content']);
   });
 
   it('never wakes the actor about their own edit', async () => {
@@ -503,7 +528,7 @@ describe('notifyPodAgents', () => {
     await expect(
       notifyPodAgents(POD_ID, task({ assignee: 'sprint-impl' }), 'updated',
         { userId: HUMAN_ID, isAgent: false }, { assignee: 'scout' }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
 
     expect(AgentEventService.enqueue).toHaveBeenCalledTimes(2);
   });
@@ -513,7 +538,7 @@ describe('notifyPodAgents', () => {
 
     await expect(
       notifyPodAgents(POD_ID, task(), 'created', { userId: HUMAN_ID, isAgent: false }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
   });
 });
 
