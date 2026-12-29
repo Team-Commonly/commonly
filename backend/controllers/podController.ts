@@ -1,6 +1,6 @@
 import { podMemberPopulate } from '../services/podMemberPopulate';
 import { resolveAgentDisplayLabel } from '../utils/agentDisplayLabel';
-import { leaveUnviewablePodRooms } from '../services/sessionSocketService';
+import { leaveUnviewablePodRooms, recheckDirectChatViewers } from '../services/sessionSocketService';
 import { mirrorRegistryRow } from '../services/installable/registryReconciler';
 import {
   ownersForPod, displayOwnerId, isOwner, AgentOwners,
@@ -370,12 +370,11 @@ exports.getAllPods = async (req: any, res: any) => {
 
 // Who may read a pod document by id. Members always. Anyone signed in may read
 // a publicly readable pod, since it is readable without signing in at all.
-// Otherwise canViewPod decides: global admins (ops observability), and for
-// `agent-dm` the §3.7 fan-out, so a human who shares a pod with either agent
-// can open their DM from the inspector. Personal types never count as
-// publicly readable, even with the flag forced on. `agent-room` and
-// `agent-admin` stay membership-only, admins included: those are private
-// user↔agent rooms and ops pods, not something to resolve by id (PR #375).
+// Otherwise canViewPod decides: global admins for the pods that aren't
+// personal, and for an `agent-dm` between two agents, a person who owns one or
+// is in a pod with both. Personal types never count as publicly readable, even
+// with the flag forced on, and `agent-room` and `agent-admin` are their
+// members' only, admins included (PR #375).
 const callerMayReadPod = async (uid: string, pod: any): Promise<boolean> => {
   if (!uid) return false;
   if ((pod.members || []).some((m: any) => String(m?._id || m) === uid)) return true;
@@ -857,6 +856,7 @@ exports.leavePod = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(req.userId) });
     await leaveUnviewablePodRooms(String(req.userId));
+    await recheckDirectChatViewers({ agentIds: [String(req.userId)] });
     // F675: a pending card that waited on them now waits on someone else, who
     // gets a Needs-you row. Never throws, emails nobody.
     await attentionItemService.recomputeDecisionRowsForPod(pod._id);
@@ -944,6 +944,7 @@ exports.removeMember = async (req: any, res: any) => {
     // F660: their pod grants end with the membership. Never throws.
     await roomGrantService.endMemberPodGrants({ podId: String(pod._id), userId: String(removedMember) });
     await leaveUnviewablePodRooms(memberId.toString());
+    await recheckDirectChatViewers({ agentIds: [String(removedMember)] });
     // F675: as on leave, the cards that waited on them are re-asked.
     await attentionItemService.recomputeDecisionRowsForPod(pod._id);
 

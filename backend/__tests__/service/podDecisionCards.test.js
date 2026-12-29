@@ -154,15 +154,16 @@ describe('open decision cards for a pod member who is not the decider (F709)', (
     expect(res.body).toEqual({ error: 'Pod not found', code: 'pod_not_found' });
   });
 
-  test('an agent DM is readable through the shared-pod fan-out, and not without it', async () => {
+  test('an agent DM is readable from a pod with both agents, and not from one with only one', async () => {
     const agentA = await person({ isBot: true });
     const agentB = await person({ isBot: true });
     const dm = await Pod.create({
       name: 'a-b', type: 'agent-dm', createdBy: agentA._id, members: [agentA._id, agentB._id],
     });
     await card(dm);
-    // requester shares a pod with agentA.
     await Pod.updateOne({ _id: pod._id }, { $push: { members: agentA._id } });
+    expect((await read(dm, requester)).status).toBe(404);
+    await Pod.updateOne({ _id: pod._id }, { $push: { members: agentB._id } });
     expect((await read(dm, requester)).status).toBe(200);
     const stranger = await person();
     expect((await read(dm, stranger)).status).toBe(404);

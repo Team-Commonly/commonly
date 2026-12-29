@@ -65,6 +65,7 @@ import type {
 import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
 import { isPlatformAgent } from './agentNames';
+import { recheckDirectChatViewers } from './sessionSocketService';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transfers = require('../repositories/ownershipTransferRepository');
@@ -1054,6 +1055,9 @@ const acceptAgent = async (transfer: Transfer) => {
       }
     }
   }
+  // The last owner stops watching the agent's direct chats. On every run, as a
+  // run that moved the owner may have stopped before this line.
+  await recheckDirectChatViewers({ agentIds: [bot._id] });
   // Every profile is marked before the rewrite, on every run, and the check
   // below comes after the mark: a save by the last owner that read the
   // profiles before the mark misses on their write time, and one that read
@@ -1194,6 +1198,7 @@ const endLastOwnersDms = async (agentUserId: unknown, dmRows: AgentRow[], to: st
   const dmsLeft = roomsLeft + (leftIds.length ? (await Pod.updateMany(
     { _id: { $in: leftIds }, members: agentUserId }, { $pull: { members: agentUserId } },
   )).modifiedCount : 0);
+  await recheckDirectChatViewers({ podIds: pairs });
   return { dmsKept: kept.length, dmsEnded, dmsLeft };
 };
 

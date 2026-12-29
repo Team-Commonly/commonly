@@ -287,7 +287,7 @@ router.get('/:agentName/:instanceId?', auth, async (req: AuthReq, res: Res) => {
       const podIds = installedPodIds
         .filter((podId) => !closedDms.has(podId) && !membersOnly.has(podId));
       // Only fetch the agent's last message for pods the viewer is allowed to read:
-      // explicit membership, or a viewable `agent-dm` (ADR-001 §3.7 fan-out).
+      // explicit membership, or an `agent-dm` canViewPod admits them to.
       const canReadPodMeta = (meta?: { type: string; isMember: boolean }): boolean => Boolean(
         meta && (meta.isMember || meta.type === 'agent-dm'),
       );

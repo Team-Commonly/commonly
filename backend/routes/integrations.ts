@@ -710,8 +710,8 @@ router.delete('/:id/ingest-tokens/:tokenId', writeIntegrationsRateLimit, auth, a
 router.get('/:podId', listIntegrationsRateLimit, auth, requireObjectIdParam('podId', INVALID_POD_ID), async (req: AuthReq, res: Res) => {
   try {
     const { podId } = req.params || {};
-    // Pod-scoped content: canViewPod decides (members, admins, the agent-dm
-    // fan-out), the same gate every other pod-scoped read uses. Until #1673
+    // Pod-scoped content: canViewPod decides (members, admins, some
+    // people for an agent-dm), the same gate every other pod-scoped read uses. Until #1673
     // any signed-in user could list any pod's rows.
     const pod = await Pod.findById(podId);
     if (!pod) return res.status(404).json({ message: 'Pod not found' });

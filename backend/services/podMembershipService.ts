@@ -12,8 +12,7 @@ export async function requirePodMember(podId: string, userId: unknown, { write =
     const id = m.userId ? m.userId.toString() : m.toString();
     return id === (userId as { toString: () => string }).toString();
   });
-  // Read access on agent-dm pods follows §3.7 (shared-pod readers
-  // allowed). Write access stays member-only — non-members can observe
+  // Reading goes through canViewPod. Write access stays member-only — non-members can observe
   // but not post tasks into someone else's bot-bot DM. The viewer-role
   // gate below applies to writes regardless.
   if (!membership) {

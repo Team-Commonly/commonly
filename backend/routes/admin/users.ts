@@ -188,6 +188,11 @@ router.patch('/:userId/role', adminWriteLimiter, auth, adminAuth, async (req: an
       }
       // A role decides whether this person's agents run (cloudRuntimeOwnership).
       clearCloudRuntimeCache();
+      // Someone who is no longer an admin stops watching pods they aren't in.
+      if (nextRole !== 'admin') {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        await require('../../services/sessionSocketService').leaveUnviewablePodRooms(String(userId));
+      }
       return mutationResponse(200, {
         message: 'User role updated successfully',
         user: sanitizeUser(updated),

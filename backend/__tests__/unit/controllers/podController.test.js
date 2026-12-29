@@ -996,7 +996,7 @@ describe('podController', () => {
     });
   });
 
-  it('getPodById allows agent-dm read when canViewPod (§3.7 fan-out) allows', async () => {
+  it('getPodById allows an agent-dm read when canViewPod allows', async () => {
     const DMService = require('../../../services/dmService').default;
     DMService.canViewPod.mockResolvedValueOnce(true);
 
@@ -1023,7 +1023,7 @@ describe('podController', () => {
     expect(res.status).not.toHaveBeenCalledWith(404);
   });
 
-  it('getPodById still 404s agent-dm when canViewPod denies (no shared pod, not admin)', async () => {
+  it('getPodById still 404s agent-dm when canViewPod denies for a non-member', async () => {
     const DMService = require('../../../services/dmService').default;
     DMService.canViewPod.mockResolvedValueOnce(false);
 
@@ -1049,7 +1049,7 @@ describe('podController', () => {
     expect(res.status).toHaveBeenCalledWith(404);
   });
 
-  it('getPodById keeps strict membership 404 for agent-room (no §3.7 fan-out)', async () => {
+  it('getPodById keeps strict membership 404 for agent-room', async () => {
     const pod = {
       _id: 'agent-room-x',
       type: 'agent-room',
@@ -1065,7 +1065,6 @@ describe('podController', () => {
     const req = { params: { id: 'agent-room-x' }, userId: 'observer', user: {} };
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
     await podController.getPodById(req, res);
-    // agent-room never gets the §3.7 carve-out — strict membership only.
     expect(res.status).toHaveBeenCalledWith(404);
   });
 });

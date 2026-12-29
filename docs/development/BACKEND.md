@@ -91,8 +91,8 @@ backend/
 
 Pod access on these routes follows the post's own pod:
 
-- **Listings.** The feed and search with no `podId`, and followed threads, return global posts plus the caller's own pods (`DMService.listPodIdsForListing`: membership and the agent-dm fan-out). Admins get no bypass here.
-- **One named pod or one post.** `?podId=` on the feed or search, `GET /api/posts/:id`, and following a thread use `DMService.canViewPod`, which does let an admin read any pod.
+- **Listings.** The feed and search with no `podId`, and followed threads, return global posts plus the caller's own pods (`DMService.listPodIdsForListing`: what `canViewPod` admits, minus its admin read). Admins get no bypass here.
+- **One named pod or one post.** `?podId=` on the feed or search, `GET /api/posts/:id`, and following a thread use `DMService.canViewPod`, which does let an admin read a pod that isn't a personal type.
 - **Writes into a pod.** Commenting on a pod post and liking or unliking one need pod membership (`callerHasPodWriteAccess`). A comment's mention and activity are filed under the post's pod.
 - **Unfollow.** You can always remove your own follow.
 - **Global posts.** Posts with no pod are open to any signed-in user.

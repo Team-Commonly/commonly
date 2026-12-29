@@ -238,8 +238,7 @@ podAgentsRouter.get('/pods/:podId/agents', auth, async (req: any, res: any) => {
     }
 
     const isCreator = pod.createdBy?.toString() === userId.toString();
-    // §3.7 read-access: members + creator allowed; for agent-dm, anyone
-    // sharing a pod with either bot member is also allowed.
+    // Whoever canViewPod admits, and the pod's creator.
     // eslint-disable-next-line global-require
     const DMService = require('../../services/dmService');
     const canView = await DMService.canViewPod(userId, pod);
