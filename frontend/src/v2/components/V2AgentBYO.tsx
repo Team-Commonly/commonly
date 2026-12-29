@@ -2247,6 +2247,8 @@ const V2AgentBYO: React.FC = () => {
 
   const markCopiedKind = (kind: 'claude' | 'cursor' | 'listen') => {
     setCopiedKinds((prev) => (prev[kind] ? prev : { ...prev, [kind]: true }));
+    // The clipboard holds the tools again, so the note can't say it has the start command.
+    if (kind !== 'listen') setStartFromTools(null);
   };
 
   const copy = async (key: string, value: string): Promise<boolean> => {

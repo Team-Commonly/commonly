@@ -333,6 +333,10 @@ describe('V2AgentBYO listening verification', () => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringMatching(/agent run sam-claude/));
       expect(note()).toHaveTextContent('Start command copied. Paste it into a terminal');
       expect(screen.getByTestId('byo-tools-only-start')).toBeInTheDocument();
+
+      // Copying the tools again replaces what is on the clipboard.
+      copyBlock(matcher);
+      expect(note()).toBeNull();
     });
 
     test('a refused clipboard takes them to the start command and claims no copy', async () => {
