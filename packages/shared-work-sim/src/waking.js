@@ -240,6 +240,11 @@ function createStage(server, size, seed) {
     }
     throw new Broken('W1', `${from} woke ${to} ${limits.burst.pair + 1} times in ${minutes(limits.burst.ms)}`);
   };
+  /** Whether a person's task starts its agent at all. The rule only says that no limit holds it then. */
+  const startsFor = async (kind) => {
+    const news = await send[kind]('person', 'a1');
+    need(await comes(news) || news.held, `${news.what} doesn't start its agent, also when nothing is held`);
+  };
   const personWrites = async (to, who = 'person') => {
     const news = await send.message(who, to);
     await look();
@@ -273,7 +278,7 @@ function createStage(server, size, seed) {
 
   return {
     limits, offers, agents, random, wakes, unclaimed, call, need, came, look, advance, pass, send, note, prepare, comes, atOnce, isHeld, comesAfter, inOneWake,
-    between, fill, untilHeld, personWrites, linesSaid, checkCounts, finish,
+    between, fill, untilHeld, startsFor, personWrites, linesSaid, checkCounts, finish,
     forget: (news) => { expected = expected.filter((one) => one.news !== news); },
     get time() { return time; },
   };
@@ -493,7 +498,7 @@ const SCENES = {
     needs: ['assign'],
     agents: 2,
     run: async (stage) => {
-      await stage.prepare(1, 'person');
+      await stage.prepare(2, 'person');
       await personActs(stage, 'assign');
     },
   },
@@ -527,6 +532,7 @@ const SCENES = {
     rules: ['W5'],
     agents: 3,
     run: async (stage) => {
+      await stage.startsFor('task');
       const news = [];
       for (let n = 0; n < 30; n += 1) news.push(await stage.send.task('person', `a${n % 3}`));
       for (const one of news) await stage.atOnce(one, 'W5', 'a person made it');
@@ -675,13 +681,14 @@ const atTheSameMoment = async (stage, rounds, begin, why) => {
 };
 
 const personActs = async (stage, kind) => {
+  if (kind !== 'message') await stage.startsFor(kind);
   const over = await oneOver(stage);
   await stage.atOnce(await stage.send[kind]('person', 'a1'), 'W5', 'it is what a person did');
   await stage.atOnce({ ...over, held: false, time: stage.time }, 'W5', 'a person has acted since');
   await stage.fill('a0', 'a1', { times: stage.limits.burst.pair - 1, rule: 'W5' });
 };
 
-/** Agents that do again what was done to them, until no wake has come for longer than any wait. */
+/** Agents that do again what was done to them, until no wake has come for longer than all the waits together. */
 const loop = async (stage, kind) => {
   const { waitsMs, soonMs } = stage.limits;
   const { agents, send } = stage;
@@ -689,10 +696,12 @@ const loop = async (stage, kind) => {
   await (kind === 'tasks' ? send.task : send.message)('a0', 'a1');
   let last = stage.time;
   let done = 0;
-  const longest = waitsMs.at(-1) + soonMs + MINUTE;
+  // What is held may go through every wait and wake nobody in between.
+  const longest = waitsMs.reduce((sum, one) => sum + one + soonMs, MINUTE);
   for (const end = stage.time + 48 * 60 * MINUTE; stage.time - last <= longest;) {
     if (stage.time > end) throw new Broken('W3', `the agents were still waking each other after ${minutes(stage.time)}, and no person had acted`);
     await stage.advance(stage.time - last > 2 * MINUTE ? MINUTE : 20000);
+    if (stage.wakes.length > done) stage.checkCounts();
     for (const wake of stage.wakes.slice(done)) {
       const { to } = wake;
       last = stage.time;
@@ -704,7 +713,6 @@ const loop = async (stage, kind) => {
       done += 1;
     }
   }
-  stage.checkCounts();
   const lines = await stage.linesSaid();
   if (lines === 0) throw new Broken('W3', 'the agents came to rest with something held, and the pod was never told');
   const before = stage.wakes.length;
