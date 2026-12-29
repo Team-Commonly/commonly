@@ -184,7 +184,8 @@ describe('integration routing state', () => {
       status: 'pending',
       createdBy: creator._id,
       isActive: true,
-      config: { chatTitle: 'Ops', chatType: 'private', linkedUserId: String(creator._id), liveRelay: true },
+      // Linked to the caller: only the linked person mints the code.
+      config: { chatTitle: 'Ops', chatType: 'private', linkedUserId: String(member._id), liveRelay: true },
     });
     const res = await request(app)
       .post(`/api/integrations/${unbound._id}/connect-code`)
@@ -195,6 +196,60 @@ describe('integration routing state', () => {
     expect(res.body.config.linked).toBe(false);
     expect(res.body.config.chatTitle).toBe('Ops');
     expect(res.body.config).not.toHaveProperty('linkedUserId');
+  });
+
+  describe('who manages a connector that belongs to one person', () => {
+    const personal = (over = {}) => Integration.create({
+      podId: memberPod._id,
+      scope: 'user',
+      type: 'telegram',
+      status: 'pending',
+      createdBy: creator._id,
+      isActive: true,
+      config: { linkedUserId: String(creator._id), liveRelay: true },
+      ...over,
+    });
+    const as = (user, method, path) => request(app)[method](`/api/integrations/${path}`).set('x-test-user', String(user._id));
+
+    it('refuses a connect code to the pod\'s creator and to an admin, and leaves the row as it was', async () => {
+      const row = await personal();
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await as(admin, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await Integration.findById(row._id).lean()).config.connectCode).toBeUndefined();
+
+      const own = await as(creator, 'post', `${row._id}/connect-code`);
+      expect(own.status).toBe(200);
+      expect(own.body.config.connectCode).toHaveLength(32);
+    });
+
+    it('refuses a connect code for a pod connector linked to someone else', async () => {
+      const row = await personal({ scope: 'pod' });
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(403);
+      expect((await as(admin, 'post', `${row._id}/connect-code`)).status).toBe(403);
+    });
+
+    it('still lets the pod\'s creator mint a code for a pod connector linked to nobody', async () => {
+      const row = await personal({ scope: 'pod', config: {} });
+      expect((await as(member, 'post', `${row._id}/connect-code`)).status).toBe(200);
+    });
+
+    it('keeps its ingest keys and its buffer to its owner', async () => {
+      const row = await personal();
+      const push = (user) => as(user, 'post', 'ingest').send({
+        integrationId: String(row._id), messages: [{ messageId: 'm1', authorName: 'a', content: 'hello', timestamp: new Date().toISOString() }],
+      });
+      for (const other of [member, admin]) {
+        expect((await as(other, 'post', `${row._id}/ingest-tokens`)).status).toBe(403);
+        expect((await as(other, 'get', `${row._id}/ingest-tokens`)).status).toBe(403);
+        expect((await push(other)).status).toBe(403);
+      }
+      const made = await as(creator, 'post', `${row._id}/ingest-tokens`);
+      expect(made.status).toBe(200);
+      const { ingestTokens } = await Integration.findById(row._id).select('+ingestTokens').lean();
+      expect((await as(member, 'delete', `${row._id}/ingest-tokens/${ingestTokens[0]._id}`)).status).toBe(403);
+      expect((await as(creator, 'delete', `${row._id}/ingest-tokens/${ingestTokens[0]._id}`)).status).toBe(200);
+      expect((await push(creator)).status).toBe(200);
+    });
   });
 
   const groupmeConfig = () => ({
