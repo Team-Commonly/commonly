@@ -5,10 +5,11 @@ on:
     # main added (tests-slim fast lane): the heavy suites skip on an unrelated
     # pull_request and merge_group entry, and run on merge_group for the
     # packages the entry touches (so an inter-PR conflict between two queued
-    # PRs is caught in the queue, not as red-on-main — #3186), and all of them
-    # here post-merge, with the nightly schedule. Service Tests never run in the
-    # queue (D227): on a backend PR, here and nightly; a red one here blocks
-    # Deploy Dev. v1.0.x stays for release-branch coverage.
+    # PRs is caught in the queue, not as red-on-main — #3186). Here, post-merge,
+    # the suites the queue didn't pass on this commit run, and nightly all of
+    # them do. Service Tests never run in the queue: on a backend PR, here and
+    # nightly; a red one here blocks Deploy Dev. v1.0.x stays for release-branch
+    # coverage.
     branches: [ v1.0.x, main ]
   # No branches filter on pull_request: stacked PRs (base = another feature
   # branch) previously got ZERO test runs — every number on them was
@@ -65,16 +66,22 @@ env:
 
 jobs:
   # Which packages a pull_request touches — gates the heavy suites below so a PR
-  # runs only the matrices its changes need (tests-slim fast lane). On push and
-  # schedule the heavy suites run regardless (see their if:), so this is a no-op
-  # there and the outputs stay false.
+  # runs only the matrices its changes need (tests-slim fast lane). On a push the
+  # heavy suites read the queue lookup below instead, and on a schedule they
+  # always run (see their if:).
   changes:
     name: Changed packages
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the push run looks up what the merge queue ran on its commit
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       chart: ${{ steps.filter.outputs.chart }}
+      backend_queued: ${{ steps.queue.outputs.backend }}
+      frontend_queued: ${{ steps.queue.outputs.frontend }}
+      chart_queued: ${{ steps.queue.outputs.chart }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,9 +108,10 @@ jobs:
             printf '%s\n' "$files" | grep -qE '^(backend/|cli/|packages/|examples/sdk/|docs/openapi/|docs/architecture/CAP\.md$|package(-lock)?\.json)' && backend=true
             printf '%s\n' "$files" | grep -qE '^(frontend/|backend/|README\.md$|docs/assets/|e2e/|docs/adr/|docs/cli/|docs-site/|cli/src/commands/login\.js$|commonly-mcp/src/tools\.js$)' && frontend=true
             printf '%s\n' "$files" | grep -qE '^(k8s/|charts?/|helm/|scripts/verify-backend-worker-chart\.sh$|scripts/verify-pg-roles-chart\.js$|scripts/verify-pdb-chart\.js$|scripts/verify-service-account-tokens-chart\.js$|scripts/verify-network-policy-chart\.js$|scripts/verify-dev-provider-env\.js$|scripts/verify-agent-default-model\.(js|test\.mjs)$|scripts/monitoring/apply-alerting\.py$|scripts/litellm-guard-check\.py$|docs/runbooks/alerting\.md$|package(-lock)?\.json)' && chart=true
-            # A change to this workflow runs the full suite as a self-test, so a
-            # PR that edits the test pipeline proves every heavy leg still works.
-            if printf '%s\n' "$files" | grep -qE '^\.github/workflows/tests\.yml$'; then
+            # A change to this workflow, or to the script that runs its service
+            # tests, runs the full suite as a self-test, so a PR that edits the
+            # test pipeline proves every heavy leg still works.
+            if printf '%s\n' "$files" | grep -qE '^(\.github/workflows/tests\.yml|scripts/run-service-tests\.sh)$'; then
               backend=true; frontend=true; chart=true
             fi
           fi
@@ -112,6 +120,26 @@ jobs:
             echo "frontend=$frontend"
             echo "chart=$chart"
           } >> "$GITHUB_OUTPUT"
+      # The merge queue tests the exact commit that lands on main, so the push
+      # run leaves out a suite that passed there. Anything else (the queue left
+      # the suite out, it failed, the API didn't answer) runs it here. Service
+      # Tests never run in the queue, so they aren't in this list.
+      - name: Which suites the merge queue passed on this commit
+        id: queue
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          jobs='[]'
+          if run=$(gh api "repos/$REPO/actions/workflows/tests.yml/runs?head_sha=$SHA&event=merge_group&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') && [ -n "$run" ]; then
+            jobs=$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | {name, conclusion}]') || jobs='[]'
+          fi
+          for suite in "backend:Backend tests" "frontend:Frontend tests" "chart:Chart Lint"; do
+            passed=$(jq --arg name "${suite#*:}" '[.[] | select(.name | startswith($name)) | .conclusion] | length > 0 and all(. == "success")' <<<"$jobs") || passed=false
+            echo "${suite%%:*}=$passed" | tee -a "$GITHUB_OUTPUT"
+          done
       # Guard the filter regexes: the test reads the three patterns out of this
       # file and asserts path classification, so a reverted alternative (which
       # would silently skip a suite for a package it should test) fails CI.
@@ -146,85 +174,14 @@ jobs:
       # merged fails and is told the next free number; one above main passes.
       - name: Migration order check test
         run: node --test scripts/check-migration-order.test.mjs
-
-  backend-tests:
-    name: Backend tests (${{ matrix.shard }}/3)
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    needs: [changes]
-    # tests-slim fast lane: always post-merge (push:main) and nightly; on a PR and
-    # in the merge queue only when backend/cli/packages/deps changed (D227: a
-    # frontend- or docs-only queue entry skips the ~9m backend matrix; the queue
-    # still builds on the PRs ahead, so a backend PR still catches a conflict
-    # with them).
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.backend == 'true')) }}
-    runs-on: ubuntu-latest
-    env:
-      JWT_SECRET: test-jwt-secret
-      FRONTEND_URL: http://localhost:3000
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: backend/package-lock.json
-      - run: cd backend && npm ci --include=dev
-      # Backend service suites exercise the real CLI in a subprocess.
-      - run: cd cli && npm ci --include=dev
-      - name: Run backend tests (coverage on the nightly schedule only)
-        run: |
-          cd backend
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            npx jest --coverage --forceExit --shard=${{ matrix.shard }}/3
-          else
-            npx jest --forceExit --shard=${{ matrix.shard }}/3
-          fi
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'schedule'
-        with:
-          name: backend-coverage-${{ matrix.shard }}
-          path: backend/coverage/
-
-  backend-checks:
-    name: Backend typecheck and lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: backend/package-lock.json
-      - run: cd backend && npm ci --include=dev
-      - run: cd backend && npm run tsc:check
-      - run: cd packages/types && ../../backend/node_modules/.bin/tsc --noEmit -p tsconfig.json
-      - run: cd backend && npm run lint:ts
-      # Errors only, like the frontend. The tests' parked rules are listed
-      # in backend/.eslintrc.js. docs/development/lint-gate-state.md.
-      - name: Backend JavaScript lint (errors)
-        run: cd backend && npm run lint -- --quiet
-
-  # The PostgreSQL boot runner matches applied history to the sorted migration
-  # files by position, so a migration a change adds must sort after every one
-  # main has now. A PR that branched before a higher number merged is still
-  # green against its own merge base, and merging it stops every backend that
-  # already ran the higher one at start ("history mismatch"). This compares
-  # against main as it is now, and in the queue against main plus the PRs ahead.
-  # A light leg: the Test & Coverage gate needs it to succeed.
-  migration-order:
-    name: New migrations sort after main's
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+      # The PostgreSQL boot runner matches applied history to the sorted migration
+      # files by position, so a migration a change adds must sort after every one
+      # main has now. A PR that branched before a higher number merged is still
+      # green against its own merge base, and merging it stops every backend that
+      # already ran the higher one at start ("history mismatch"). This compares
+      # against main as it is now, and in the queue against main plus the PRs ahead.
       - name: Every added migration sorts after main's newest
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -248,13 +205,89 @@ jobs:
             echo "· no earlier main to compare with"; exit 0
           fi
           node scripts/check-migration-order.mjs --main "$main" --head "$head"
+      # The backend tests are split over two jobs on a PR, and older commits' runs
+      # are cancelled. This checks that no test file falls between the two.
+      - name: Test split regression test
+        if: ${{ !cancelled() }}
+        run: node --test scripts/ci-split.test.mjs
+
+  # Everything under backend/__tests__ except, on a PR, the service tests: the
+  # service-test job runs those files in the same run, against real databases.
+  # Here they run on an in-memory Mongo with no Postgres, which the merge queue
+  # still checks before the change lands, and so do main and the nightly run.
+  backend-tests:
+    name: Backend tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3]') }}
+    needs: [changes]
+    # Always nightly, and after a merge unless the queue already passed them on
+    # this commit. On a PR and in the queue only when backend, cli, packages or
+    # dependencies changed. The queue builds on the PRs ahead, so a backend PR
+    # still catches a conflict with them.
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.changes.outputs.backend_queued != 'true') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.backend == 'true')) }}
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: test-jwt-secret
+      FRONTEND_URL: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: cd backend && npm ci --include=dev
+      # Backend service suites exercise the real CLI in a subprocess.
+      - run: cd cli && npm ci --include=dev
+      - name: Run backend tests (coverage on the nightly schedule only)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          cd backend
+          args=(--forceExit --shard=${{ matrix.shard }}/${{ strategy.job-total }})
+          case "$EVENT" in
+            schedule) args+=(--coverage) ;;
+            pull_request) args+=(--testPathPattern='^(?!.*/__tests__/service)') ;;
+          esac
+          npx jest "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'schedule'
+        with:
+          name: backend-coverage-${{ matrix.shard }}
+          path: backend/coverage/
+
+  backend-checks:
+    name: Backend typecheck and lint
+    needs: [changes]
+    # They read backend/ and packages/ only, so a PR or a queue entry that
+    # changes neither can't change their answer.
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.backend == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: cd backend && npm ci --include=dev
+      - run: cd backend && npm run tsc:check
+      - run: cd packages/types && ../../backend/node_modules/.bin/tsc --noEmit -p tsconfig.json
+      - run: cd backend && npm run lint:ts
+      # Errors only, like the frontend. The tests' parked rules are listed
+      # in backend/.eslintrc.js. docs/development/lint-gate-state.md.
+      - name: Backend JavaScript lint (errors)
+        run: cd backend && npm run lint -- --quiet
 
   frontend-tests:
     name: Frontend tests
     needs: [changes]
-    # tests-slim fast lane: post-merge + nightly, and on a PR only when frontend or
+    # tests-slim fast lane: nightly, after a merge unless the queue passed them on
+    # this commit, in the queue, and on a PR only when frontend or
     # backend changed (the frontend typecheck follows imports into backend).
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.changes.outputs.frontend_queued != 'true') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -383,7 +416,7 @@ jobs:
   test-gate:
     name: Test & Coverage
     if: always()
-    needs: [changes, backend-tests, backend-checks, migration-order, frontend-tests, tool-tests, sandbox-ubuntu-2604, service-test, chart-lint]
+    needs: [changes, backend-tests, backend-checks, frontend-tests, tool-tests, sandbox-ubuntu-2604, service-test, chart-lint]
     runs-on: ubuntu-latest
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
@@ -396,13 +429,12 @@ jobs:
             <(printf '%s\n' "$NEEDS_JSON" | jq -r 'keys[]' | sort)
       - name: Verify every check passed
         run: |
-          # Light legs (changes, backend-checks, tool-tests) must succeed. Heavy
-          # legs (backend/frontend/service/chart) may be SKIPPED — they run
-          # post-merge (push:main) + nightly, and on a PR only for the touched
-          # package (tests-slim fast lane). A failure or cancellation of any leg
-          # fails the gate.
+          # Light legs (changes, tool-tests, sandbox) must succeed. The others
+          # may be SKIPPED: on a PR they run only for the touched package, and
+          # after a merge only if the queue didn't pass them on this commit.
+          # A failure or cancellation of any leg fails the gate.
           echo "$NEEDS_JSON" | jq -e '
-            (["backend-tests","frontend-tests","service-test","chart-lint"]) as $heavy
+            (["backend-tests","backend-checks","frontend-tests","service-test","chart-lint"]) as $heavy
             | to_entries
             | all(
                 .key as $k | .value.result as $r
@@ -412,11 +444,7 @@ jobs:
           '
 
   service-test:
-    name: Service Tests (Tier 1 — real DBs) (${{ matrix.shard }}/2)
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
+    name: Service Tests (Tier 1 — real DBs)
     needs: [changes]
     # Off the merge queue (D227, CTO 2026-11-12): these real-DB Tier-1 tests were the
     # long pole of the queue run (~10m). They run post-merge (push:main), nightly, and
@@ -466,9 +494,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -484,15 +510,14 @@ jobs:
         run: cd cli && npm ci --include=dev
 
       - name: Run service tests (Tier 1)
-        run: |
-          cd backend
-          npx jest --testPathPattern="__tests__/service" --forceExit --runInBand --shard=${{ matrix.shard }}/2
+        run: scripts/run-service-tests.sh 3
 
   chart-lint:
     name: Chart Lint (Tier 1.5)
     needs: changes
-    # tests-slim fast lane: post-merge + nightly, and on a PR only when charts/k8s changed.
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.chart == 'true')) }}
+    # tests-slim fast lane: nightly, after a merge unless the queue passed it on
+    # this commit, in the queue, and on a PR only when charts/k8s changed.
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.changes.outputs.chart_queued != 'true') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.chart == 'true')) }}
     runs-on: ubuntu-latest
 
     env:

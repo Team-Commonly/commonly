@@ -481,7 +481,7 @@ The one place that reads the value tolerates its absence already — `respondToA
 
 #### What the surface consumes, and one constraint it inherits from CI
 
-The queue's rows are consumed by the work-first shell (TASK-068). One requirement lands back on this spec from that side: a PR-press row must expose **the named base-`main` guard set** — `Stale-base merge guard`, `Source changed ⇒ version bumped`, `CodeQL`, `Analyze` ×3 — as drawn/not-drawn, and must **not** expose a check count.
+The queue's rows are consumed by the work-first shell (TASK-068). One requirement lands back on this spec from that side: a PR-press row must expose **the named base-`main` guard set** — `Source changed ⇒ version bumped`, `CodeQL`, `Analyze` ×3 — as drawn/not-drawn, and must **not** expose a check count.
 
 The reason is measured rather than aesthetic. A check count is not the identity of a check set: on 2026-08-26 four PRs on this repo showed 11, 11, 10 and 5 checks, where the two 11s were *different sets* (a workflow-file PR draws `kind cluster smoke test` and not `E2E Tests`), and the 10 was a docs PR whose missing `E2E Tests` is a correct path filter. Only one of those shapes — the stacked child at 5 — is a hazard, and it is the one a count cannot distinguish. A renderer handed a number cannot recover which guards ran; the join against the base has to happen in the fact source.
 

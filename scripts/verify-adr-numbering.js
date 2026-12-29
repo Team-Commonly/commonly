@@ -27,7 +27,7 @@ const path = require('path');
 
 // `--dir` lets CI point this at a materialised "what main would look like
 // after this merges" tree, rather than at the checkout. See
-// .github/workflows/adr-numbering-guard.yml for why the merge ref is not that.
+// .github/workflows/pr-guards.yml for why the merge ref is not that.
 const dirArg = process.argv.indexOf('--dir');
 const DIR = dirArg !== -1 && process.argv[dirArg + 1]
   ? path.resolve(process.argv[dirArg + 1])
