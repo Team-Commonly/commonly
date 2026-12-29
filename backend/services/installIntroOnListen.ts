@@ -122,7 +122,7 @@ const rewriteMongo = async (agentUserId: string, podIds: string[]): Promise<numb
     // eslint-disable-next-line no-await-in-loop
     const result = await MongoMessage.updateOne(
       { _id: row._id, content: row.content },
-      { $set: { content, payload: next } },
+      { $set: { content, payload: next, updatedAt: new Date() } },
     );
     if (result?.modifiedCount) {
       emitUpdated({ messageId: String(row._id), podId: String(row.podId), content, payload: next });

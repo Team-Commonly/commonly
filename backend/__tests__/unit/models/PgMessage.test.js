@@ -227,7 +227,7 @@ describe('PG Message model', () => {
     expect(mockDropRecaps).toHaveBeenLastCalledWith('q', at);
   });
 
-  it('drops them after a retention delete, once per pod, with the span it lost', async () => {
+  it('drops them after a retention delete, once per pod, with the time of each message it lost', async () => {
     const older = new Date('2026-01-01T00:00:00Z');
     const newer = new Date('2026-01-02T00:00:00Z');
     pool.query.mockResolvedValue({ rows: [], rowCount: 0 });
@@ -238,7 +238,7 @@ describe('PG Message model', () => {
       rows: [{ id: '1', pod_id: 'p', created_at: newer }, { id: '2', pod_id: 'p', created_at: older }],
     });
     await Message.deleteOlderThan(30);
-    expect(mockDropRecaps.mock.calls).toEqual([['p', older, newer]]);
+    expect(mockDropRecaps.mock.calls).toEqual([['p', [newer, older]]]);
   });
 
   it('tells the inbox which messages it edited or deleted, by both ids', async () => {

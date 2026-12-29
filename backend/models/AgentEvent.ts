@@ -162,6 +162,9 @@ export interface IAgentEvent extends Document {
   // When this wake read its pod's unread digest. A consumed wake settles every
   // pending digest row created at or before it, not only the rows it quoted.
   digestSnapshotAt?: Date | null;
+  // On a summary request: the messages the server gave the bot for it, all reads
+  // together (services/recapCopies.ts).
+  recapRead?: { from: Date; to: Date; ids: string[]; at: Date };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -189,6 +192,9 @@ const AgentEventSchema = new Schema<IAgentEvent>(
     digestRollupRevision: { type: Number, default: null },
     digestEventIds: [{ type: Schema.Types.ObjectId, ref: 'AgentEvent' }],
     digestSnapshotAt: { type: Date, default: null },
+    recapRead: {
+      from: Date, to: Date, ids: { type: [String], default: undefined }, at: Date,
+    },
     delivery: {
       outcome: {
         type: String,

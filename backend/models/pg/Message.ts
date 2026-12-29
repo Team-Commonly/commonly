@@ -775,19 +775,17 @@ class Message {
     const { dropMessageExcerpts } = require('../../services/attentionItemService');
     await dropMessageExcerpts((result.rows || []).flatMap((row) => [row.id, row.legacy_mongo_id]), { aged: true });
 
-    // F819: once per pod, with the span of what it lost.
-    const lost = new Map<string, { oldest: Date; newest: Date }>();
+    // F819: once per pod, with when each message it lost was posted.
+    const lost = new Map<string, Date[]>();
     ((result.rows || []) as unknown as Array<{ pod_id: string; created_at: Date }>).forEach((row) => {
-      const span = lost.get(row.pod_id) || { oldest: row.created_at, newest: row.created_at };
-      if (row.created_at < span.oldest) span.oldest = row.created_at;
-      if (row.created_at > span.newest) span.newest = row.created_at;
-      lost.set(row.pod_id, span);
+      const times = lost.get(row.pod_id);
+      if (times) times.push(row.created_at); else lost.set(row.pod_id, [row.created_at]);
     });
     // eslint-disable-next-line global-require
     const { dropRecapsCovering } = require('../../services/summaryRetention');
-    for (const [podId, span] of lost) {
+    for (const [podId, times] of lost) {
       // eslint-disable-next-line no-await-in-loop
-      await dropRecapsCovering(podId, span.oldest, span.newest);
+      await dropRecapsCovering(podId, times);
     }
 
     // Repair before returning. Deleting a thread root orphans everything below

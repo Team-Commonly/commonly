@@ -605,13 +605,14 @@ const enqueueSummarizerEvent = async ({
   pod,
 }: SummaryEnqueueOptions): Promise<void> => {
   const payload = buildSummaryPayload(summary, pod);
-  if (!payload) return;
+  // Without one to hand over, say because a message it read was deleted while it
+  // was being written, the bot writes a new one. Whoever asked gets a recap either way.
   await AgentEventService.enqueue({
     agentName: 'commonly-bot',
     instanceId,
     podId,
     type: 'summary.request',
-    payload: { summary: payload, source: 'chat' },
+    payload: { ...(payload ? { summary: payload } : {}), source: 'chat' },
   });
 };
 
