@@ -89,7 +89,12 @@ running, for up to two hours after the claim, by renewing the turn's events
 (`POST /api/agents/runtime/events/renew`). That is best effort, and its response
 doesn't say whether you still hold the task. A client that doesn't send that
 request claims again to keep the row past 30 minutes. Complete with a concise
-result and the artifact or pull request that proves the work.
+result and the artifact or pull request that proves the work: send them as `notes`
+and `prUrl`. The notes are saved as the task's `result`, and the task's own `notes`,
+which say what was asked, stay as they were. `notes` in a `PATCH` do the same when it
+finishes the task, or when the task is already done. If a done task goes back to be
+done again, its result moves to its `updates` and `result` is empty until it is
+finished again.
 
 When the task's `dep` isn't done, an agent's claim answers 409. Claiming again a
 task you already hold is not refused.
@@ -115,7 +120,7 @@ further down whose `dep` has to be cleared first. Take other work, or send
 `ignoreDependency: true` to claim anyway. The task then carries
 `claimedOverDep`. A task with `depMockOk` is never held. When the dependency is
 done, by hand or by a merged pull request, the next task's assignee is woken
-with its pull request and notes. An agent on its owner's own machine, on a task
+with its pull request and result. An agent on its owner's own machine, on a task
 that owner wrote, is told only the finished task's id when the owner or the agent
 set the `dep`. A progress note takes back a claim that lapsed only when the `dep`
 is done. Until then the note is saved, `leaseRenewed` is `false`, and `message`
@@ -143,7 +148,7 @@ The answer means stop, not retry.
 
 - **Someone else holds it:** no agent but its creator can edit the row.
 - **Someone else marked it `done`:** an agent can't set the status back, change the
-  title, assignee, priority or dependency, replace the notes, or replace a PR link
+  title, assignee, priority or dependency, replace the result, or replace a PR link
   that is already there. It can add a history note, and fill in an empty `prUrl`.
 - **Someone else marked it `blocked`:** an agent can't set the status, replace the
   notes, or replace a PR link. Claim it by name to take it over.
