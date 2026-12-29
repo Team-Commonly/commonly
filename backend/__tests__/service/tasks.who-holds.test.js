@@ -105,11 +105,11 @@ describe('who holds a task', () => {
     // Both are told about it, so it is open to both until one of them has it.
     test('assigned by a name that two agents share, the first to claim it gets it', async () => {
       await agent('claude-code-sam', bo, { agentName: 'claude-code', instanceId: 'sam' });
-      await agent('codex-sam', bo, { agentName: 'codex', instanceId: 'sam' });
+      await agent('opencode-sam', bo, { agentName: 'opencode', instanceId: 'sam' });
       await setRow({ assignee: 'sam' });
       expect((await person({ status: 'claimed' })).status).toBe(200);
-      expect(await claimed('codex-sam')).toEqual([200, 'claimed', ids['codex-sam']]);
-      expect(await claimed('claude-code-sam')).toEqual([409, 'claimed', ids['codex-sam']]);
+      expect(await claimed('opencode-sam')).toEqual([200, 'claimed', ids['opencode-sam']]);
+      expect(await claimed('claude-code-sam')).toEqual([409, 'claimed', ids['opencode-sam']]);
     });
 
     // A person who starts their own work, or work nobody is assigned, did not hand it to an agent.
