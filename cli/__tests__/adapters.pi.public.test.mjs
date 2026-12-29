@@ -146,6 +146,22 @@ describe('a public pi turn runs inside Seatbelt', () => {
     expect(models.providers.litellm.baseUrl).toBe(`http://127.0.0.1:${opts.loopbackNetworkPorts[0]}/v1`);
   });
 
+  test.each([
+    ['https://api.deepseek.com', true],
+    ['https://models.example/v1', false],
+    ['https://deepseek.com.example/v1', false],
+  ])('pi is told when the proxy stands in front of DeepSeek, which it reads from the address: %s', async (baseUrl, isDeepSeek) => {
+    const { impl } = makeSpawnImpl({ stdout: assistant('ok') });
+    const { wrap } = captureWrap();
+    const ctx = publicCtx({ _spawnImpl: impl, _wrapArgvWithSeatbelt: wrap });
+    await pi.spawn('hi', { ...ctx, environment: { ...ctx.environment, provider: { name: 'mine', baseUrl } } });
+    const { providers } = JSON.parse(await readFile(join(`${home}-public`, 'agent', 'models.json'), 'utf8'));
+    expect(providers.mine.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    expect(providers.mine.compat).toEqual(isDeepSeek ? {
+      supportsStore: false, supportsDeveloperRole: false, requiresReasoningContentOnAssistantMessages: true, thinkingFormat: 'deepseek',
+    } : undefined);
+  });
+
   test('read-only mode maps to a read-only workspace', async () => {
     const { impl } = makeSpawnImpl({ stdout: assistant('ok') });
     const { wrap, seen } = captureWrap();

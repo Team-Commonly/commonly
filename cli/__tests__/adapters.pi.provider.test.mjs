@@ -21,10 +21,10 @@ import { Writable } from 'stream';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { jest } from '@jest/globals';
-import { PROVIDER_EXAMPLES } from '../src/lib/adapters/provider-setting.js';
+import { PROVIDER_EXAMPLE } from '../src/lib/adapters/provider-setting.js';
 import pi, { TESTED_PI_VERSIONS, piHasOwnProvider, resolveProvider, seatHome } from '../src/lib/adapters/pi.js';
 import { getAdapter, providerKeyEnvNames } from '../src/lib/adapters/index.js';
-import { providerRefusal } from '../src/lib/environment.js';
+import { providerRefusal, validateEnvironmentSpec } from '../src/lib/environment.js';
 
 const event = (obj) => `${JSON.stringify(obj)}\n`;
 const assistant = (text) => event({
@@ -286,10 +286,13 @@ describe('a pi seat with no provider block', () => {
     expect(calls).toHaveLength(0);
   });
 
-  test('the example in that message is an environment this adapter takes', () => {
-    expect(providerRefusal(PROVIDER_EXAMPLES.pi, getAdapter('pi'))).toBeNull();
-    expect(providerRefusal(PROVIDER_EXAMPLES.goose, getAdapter('goose'))).toBeNull();
-    expect(resolveProvider(PROVIDER_EXAMPLES.pi).baseUrl).toBe('https://api.deepseek.com');
+  test.each(['pi', 'goose'])('the example in that message is one %s can run a turn on, private or public', (name) => {
+    expect(providerRefusal(PROVIDER_EXAMPLE, getAdapter(name))).toBeNull();
+    expect(validateEnvironmentSpec(PROVIDER_EXAMPLE)).toMatchObject({ ok: true });
+    expect(validateEnvironmentSpec({ ...PROVIDER_EXAMPLE, sandbox: { trust: 'public' } })).toMatchObject({ ok: true });
+    expect(resolveProvider(PROVIDER_EXAMPLE).baseUrl).toBe('https://api.deepseek.com');
+    // Goose sends these to /v1/responses, which a public seat's proxy refuses.
+    expect(PROVIDER_EXAMPLE.model).not.toMatch(/(^|[-/])(o\d|gpt-[56])/i);
   });
 
   test('a public seat\'s example keeps it confined, since saving it replaces the whole environment', async () => {

@@ -170,7 +170,7 @@ describe('a goose seat with no provider block', () => {
     const spawnImpl = jest.fn();
     const turn = goose.spawn('hello', { ...noBlock(), _spawnImpl: spawnImpl });
     await expect(turn).rejects.toMatchObject({ code: 'seat_provider_missing' });
-    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.openai\.com\/v1".*goose configure/);
+    await expect(turn).rejects.toThrow(/no model provider is set.*--env.*"baseURL":"https:\/\/api\.deepseek\.com".*goose configure/);
     await expect(turn).rejects.not.toThrow(/commonly\.me/);
     expect(spawnImpl).not.toHaveBeenCalled();
   });

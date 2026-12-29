@@ -440,6 +440,23 @@ const requireProvider = async ({ environment, env = process.env, cwd, _hasOwnPro
   throw providerMissingError('pi', { isPublic, setUp: 'run `pi` and sign in with /login' });
 };
 
+/**
+ * What pi reads from a DeepSeek address and can't see behind a public seat's
+ * proxy: the system prompt goes as `system` (DeepSeek takes no `developer`
+ * role), and its reasoning comes back on every assistant message.
+ */
+const DEEPSEEK_COMPAT = Object.freeze({
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  requiresReasoningContentOnAssistantMessages: true,
+  thinkingFormat: 'deepseek',
+});
+const proxiedProvider = (provider, proxyUrl) => ({
+  ...provider,
+  baseUrl: proxyUrl,
+  ...(/(^|\.)deepseek\.com$/i.test(new URL(provider.baseUrl).hostname) ? { compat: DEEPSEEK_COMPAT } : {}),
+});
+
 /** models.json content for one seat: one provider, one model, key by env reference. */
 export const buildModelsJson = (provider, model) => ({
   providers: {
@@ -448,6 +465,7 @@ export const buildModelsJson = (provider, model) => ({
       baseUrl: provider.baseUrl,
       apiKey: `$${provider.apiKeyEnv}`,
       api: provider.api,
+      ...(provider.compat ? { compat: provider.compat } : {}),
       models: [{
         id: model,
         name: model,
@@ -1029,7 +1047,7 @@ export default {
       }
       if (provider) {
         await writeFile(join(agentDir, 'models.json'), `${JSON.stringify(buildModelsJson(
-          proxy ? { ...provider, baseUrl: proxy.baseURL } : provider, model,
+          proxy ? proxiedProvider(provider, proxy.baseURL) : provider, model,
         ), null, 2)}\n`, { mode: 0o600 });
       }
       const childEnv = isPublic ? {

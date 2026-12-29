@@ -7,20 +7,14 @@ export const PROVIDER_MISSING_CODE = 'seat_provider_missing';
 
 /**
  * A whole environment file, ready to save: only the key file's path is the
- * person's own. pi asks every model for reasoning, tools and up to 32000 output
- * tokens in one Chat Completions call, which OpenAI's docs promise for no
- * current model, so pi's names a DeepSeek one. Goose's stays on OpenAI: DeepSeek
- * refuses a tool turn whose reasoning isn't sent back, and pi does send it.
+ * person's own. One example serves pi and Goose, private and public: both speak
+ * Chat Completions to DeepSeek and send its reasoning back. An OpenAI GPT-5 or
+ * GPT-6 model wouldn't do, because Goose calls those through the Responses API,
+ * which a public seat's provider proxy refuses.
  */
-export const PROVIDER_EXAMPLES = Object.freeze({
-  pi: {
-    model: 'deepseek-flash',
-    provider: { id: 'deepseek', baseURL: 'https://api.deepseek.com', keyFile: '/path/to/your/deepseek.key' },
-  },
-  goose: {
-    model: 'gpt-6.2-sol',
-    provider: { id: 'openai', baseURL: 'https://api.openai.com/v1', keyFile: '/path/to/your/openai.key' },
-  },
+export const PROVIDER_EXAMPLE = Object.freeze({
+  model: 'deepseek-flash',
+  provider: { id: 'deepseek', baseURL: 'https://api.deepseek.com', keyFile: '/path/to/your/deepseek.key' },
 });
 
 /**
@@ -31,6 +25,6 @@ export const PROVIDER_EXAMPLES = Object.freeze({
  */
 export const providerMissingError = (adapterName, { setUp, isPublic = false } = {}) => Object.assign(
   new Error(`${adapterName} adapter: no model provider is set; pass an environment file with --env (\`agent attach\` or \`agent config\`), `
-    + `for example ${JSON.stringify({ ...PROVIDER_EXAMPLES[adapterName], ...(isPublic ? { sandbox: { trust: 'public' } } : {}) })}${isPublic ? '' : `, or ${setUp}`}.`),
+    + `for example ${JSON.stringify({ ...PROVIDER_EXAMPLE, ...(isPublic ? { sandbox: { trust: 'public' } } : {}) })}${isPublic ? '' : `, or ${setUp}`}.`),
   { code: PROVIDER_MISSING_CODE },
 );
