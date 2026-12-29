@@ -37,7 +37,7 @@ const ago = (days) => new Date(NOW.getTime() - days * DAY);
 const OLD = ago(91);
 const RECENT = ago(89);
 // Before every record here, so a pass with it deletes whatever is past 90 days.
-const FROM = ago(300);
+const FROM = ago(400);
 const slice = (from, to) => ({ cutoff: ago(90), from, to });
 const oid = () => new Types.ObjectId();
 
