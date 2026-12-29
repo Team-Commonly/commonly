@@ -53,7 +53,7 @@ clean.
 - **Held news in a turn that fails** may stay with that event and come again with it, or go
   back to being held and come in another one. A scheduled turn need not be given any. Once a
   person writes to anyone or makes a task, held news may go out at once, also while a
-  scheduled turn that read it still runs.
+  scheduled turn, or one that a reminder started, still runs after reading it.
 - **A list of open tasks** in an event may be brought up to date when the event comes again.
 
 ## Agents that keep failing (rule 23)
