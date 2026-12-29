@@ -76,24 +76,56 @@ export const deleteReadPoints = async (keys: ReadPointKey[], cutoff: Date): Prom
   return rowCount || 0;
 };
 
+// Table and the column that holds the person, all literals.
+const PERSON_ROWS = [
+  ['podVisits', 'pod_visits', 'user_id'],
+  ['mentionEmailWindows', 'mention_email_state', 'recipient_user_id'],
+  ['emailSends', 'email_sends', 'recipient_user_id'],
+  ['readPoints', 'pod_read_points', 'user_id'],
+  ['threadStates', 'thread_user_state', 'user_id'],
+] as const;
+
 /**
  * A deleted person's rows. A tool call stays, because it is also the record of
  * what an agent did, but nothing on it names them: both person ids go, and on
  * a call made with their connection so do the vendor's error text, the
  * repository (its owner may be their GitHub name) and the branch.
  */
-export const clearPersonRows = async (userId: string): Promise<void> => {
+export const clearPersonRows = async (userId: string): Promise<Record<string, number>> => {
+  const done: Record<string, number> = {};
   const pool = loadPool();
-  if (!pool) return;
-  await pool.query('DELETE FROM pod_visits WHERE user_id = $1', [userId]);
-  await pool.query('DELETE FROM mention_email_state WHERE recipient_user_id = $1', [userId]);
-  await pool.query('DELETE FROM email_sends WHERE recipient_user_id = $1', [userId]);
-  await pool.query('DELETE FROM pod_read_points WHERE user_id = $1', [userId]);
-  await pool.query('DELETE FROM thread_user_state WHERE user_id = $1', [userId]);
-  await pool.query(
-    `UPDATE tool_calls SET credential_owner_id = NULL, vendor_error = NULL, provider_repo = NULL, provider_ref = NULL
-      WHERE credential_owner_id = $1`,
+  if (!pool) return done;
+  for (const [name, table, column] of PERSON_ROWS) {
+    // eslint-disable-next-line no-await-in-loop
+    done[name] = (await pool.query(`DELETE FROM ${table} WHERE ${column} = $1`, [userId])).rowCount || 0;
+  }
+  done.toolCalls = (await pool.query(
+    `UPDATE tool_calls SET
+        credential_owner_id = NULLIF(credential_owner_id, $1),
+        on_behalf_of_user_id = NULLIF(on_behalf_of_user_id, $1),
+        vendor_error = CASE WHEN credential_owner_id = $1 THEN NULL ELSE vendor_error END,
+        provider_repo = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_repo END,
+        provider_ref = CASE WHEN credential_owner_id = $1 THEN NULL ELSE provider_ref END
+      WHERE credential_owner_id = $1 OR on_behalf_of_user_id = $1`,
+    [userId],
+  )).rowCount || 0;
+  return done;
+};
+
+/** How many rows clearPersonRows would delete, or for a tool call clear. */
+export const countPersonRows = async (userId: string): Promise<Record<string, number>> => {
+  const found: Record<string, number> = {};
+  const pool = loadPool();
+  if (!pool) return found;
+  for (const [name, table, column] of PERSON_ROWS) {
+    // eslint-disable-next-line no-await-in-loop
+    const { rows } = await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = $1`, [userId]);
+    found[name] = Number(rows[0]?.n) || 0;
+  }
+  const { rows } = await pool.query(
+    'SELECT COUNT(*) AS n FROM tool_calls WHERE credential_owner_id = $1 OR on_behalf_of_user_id = $1',
     [userId],
   );
-  await pool.query('UPDATE tool_calls SET on_behalf_of_user_id = NULL WHERE on_behalf_of_user_id = $1', [userId]);
+  found.toolCalls = Number(rows[0]?.n) || 0;
+  return found;
 };

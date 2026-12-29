@@ -25,7 +25,7 @@ const { waitlistRequestStore, createWaitlistRequest } = require('../../repositor
 const {
   stalledConnectEpisodeStore, claimStalledConnectEpisode, resolveStalledConnectEpisode,
 } = require('../../repositories/stalledConnectEpisodeRepository');
-const { clearPersonRows, listOldReadPoints } = require('../../repositories/personRecordRepository');
+const { clearPersonRows, countPersonRows, listOldReadPoints } = require('../../repositories/personRecordRepository');
 const { expirePersonRecords } = require('../../services/personRecordRetention');
 
 const real = process.env.INTEGRATION_TEST === 'true' ? describe : describe.skip;
@@ -130,8 +130,14 @@ real('records about a person on real PostgreSQL (F850)', () => {
       vendorStatus: 403, providerRepo: 'ada/notes', providerRef: 'ada/fix',
     });
     await call({ callId: 'asked', credentialOwnerId: other, onBehalfOfUserId: person, providerRepo: 'ben/app' });
-    await clearPersonRows(person);
-    await clearPersonRows(person); // every sweep round runs it again
+    const rows = {
+      podVisits: 1, mentionEmailWindows: 1, emailSends: 1, readPoints: 1, threadStates: 1, toolCalls: 2,
+    };
+    expect(await countPersonRows(person)).toEqual(rows);
+    expect(await clearPersonRows(person)).toEqual(rows);
+    const none = Object.fromEntries(Object.keys(rows).map((name) => [name, 0]));
+    expect(await clearPersonRows(person)).toEqual(none); // every sweep round runs it again
+    expect(await countPersonRows(person)).toEqual(none);
     for (const [table, column] of [['pod_visits', 'user_id'], ['mention_email_state', 'recipient_user_id'],
       ['email_sends', 'recipient_user_id'], ['pod_read_points', 'user_id'], ['thread_user_state', 'user_id']]) {
       // eslint-disable-next-line no-await-in-loop

@@ -10,6 +10,7 @@ const mockPgRecords = {
   listOldReadPoints: jest.fn(),
   deleteReadPoints: jest.fn(),
   clearPersonRows: jest.fn(),
+  countPersonRows: jest.fn(),
 };
 jest.mock('../../../repositories/personRecordRepository', () => mockPgRecords);
 const { Types } = require('mongoose');
@@ -71,7 +72,7 @@ describe('records about a person (F850)', () => {
     mockPgRecords.expireAged.mockReset().mockResolvedValue(0);
     mockPgRecords.listOldReadPoints.mockReset().mockResolvedValue([]);
     mockPgRecords.deleteReadPoints.mockReset().mockImplementation(async (keys) => keys.length);
-    mockPgRecords.clearPersonRows.mockReset().mockResolvedValue(undefined);
+    mockPgRecords.clearPersonRows.mockReset().mockResolvedValue({});
   });
   afterEach(async () => { jest.restoreAllMocks(); await clearMongoDb(); });
 
@@ -147,6 +148,16 @@ describe('records about a person (F850)', () => {
     expect(mockPgRecords.expireAged.mock.calls).toEqual([
       ['podVisits', slice(from, null), true], ['podVisits', slice(null, from), false],
     ]);
+  });
+
+  // A daily count has no time, so one from the start date's own day may be older than it.
+  it('a start date partway through a day takes daily counts from the next day on', async () => {
+    const from = ago(120); // midday
+    const sameDay = await day({ day: ago(120).toISOString().slice(0, 10) });
+    await day({ day: ago(119).toISOString().slice(0, 10) });
+    const report = await expirePersonRecords({ from, now: NOW });
+    expect(report).toMatchObject({ deleted: { needsYouEmailDays: 1 }, waiting: { needsYouEmailDays: 1 } });
+    expect(await ids(NeedsYouEmailQuota)).toEqual(sorted(sameDay));
   });
 
   it('a start date less than 90 days ago deletes nothing yet', async () => {

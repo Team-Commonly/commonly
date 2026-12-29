@@ -391,6 +391,11 @@ export async function expireStalledConnectEpisodes(filter: StalledConnectExpiry,
   return apply ? stalledConnectEpisodeStore().removeManyWhere(filter) : stalledConnectEpisodeStore().countMongo(filter);
 }
 
+/** How many episodes made in `createdAt` are still open. */
+export async function countOpenEpisodes(createdAt: Record<string, Date>): Promise<number> {
+  return stalledConnectEpisodeStore().countMongo({ status: 'open', createdAt });
+}
+
 /** Episodes resolved before `cutoff` and matching `made`, a page in `_id` order after `after`: id and installation only. */
 export async function listEpisodesResolvedBefore(
   cutoff: Date, made: { createdAt?: Record<string, Date> }, after: unknown, limit: number,
