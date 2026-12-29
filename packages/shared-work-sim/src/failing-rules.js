@@ -41,10 +41,10 @@ const NONE = { row: 0, sure: 0, plain: 0, steady: 0, sureScheduled: 0, further: 
  * What an agent still carries of outages until it has a run that works: when each of them
  * first began (`down`: cause -> time), when the last one began that it may be left out of,
  * as it failed for that cause only long before (`beside`), the earliest start that a server
- * may count from (`mayFrom`), and, once one is over, which it was and when the agent failed
- * again (`after`).
+ * may count from (`mayFrom`), once one is over, which it was and when the agent failed again
+ * (`after`), and its last failed run, if no outage that it was in has ended since (`failedAt`).
  */
-const clean = () => ({ down: new Map(), beside: null, mayFrom: null, after: null });
+const clean = () => ({ down: new Map(), beside: null, mayFrom: null, after: null, failedAt: null });
 
 function checkAs({ exact, checksClear }, history, { agents }, limits) {
   const { failures, waitsMs, outage, outageLastsMs, retryMs, backMs, soonMs, skipsQuiet, giveUpMs = soonMs } = limits;
@@ -105,7 +105,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
         // that the outage is back.
         const after = over && one.after?.outage === at ? one.after : null;
         const enough = one.row >= failures;
-        const long = enough && isLong(one.mayFrom) && (one.owner || (over && !(after && after.from === null)));
+        const long = enough && isLong(one.mayFrom) && (over ? !(after && after.from === null) : one.owner);
         if ((mayLast(at) && one.owner) || long || (enough && over && !after)) may.failing.set(one.id, [now.time]);
         else if (enough && after && after.from !== null) {
           const others = (may.again.get(one.id) || []).filter((other) => other.from !== after.from && now.time - other.at <= soonMs);
@@ -131,6 +131,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
             // back too, or wait on. The time for it runs from the first sign that it works.
             if (its && other.inIt) other.mended ??= now.time;
             if (its && other.inIt && !byCheck) other.after = { outage: one, from: null };
+            if (!byCheck && other.service === service && other.down.has(one.cause)) other.failedAt = null;
             if (!its && !one.members.has(other.id)) continue;
             Object.assign(other, { sure: 0, plain: 0, sureScheduled: 0, ...(byCheck ? {} : { steady: 0, owedSince: null, unsaid: null, keepsAt: null, leftOut: null }) });
             if (other.scheduled) other.scheduled.row = 0;
@@ -199,7 +200,7 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
         itWorks(agent.service, false);
       } else {
         if (result.cause !== agent.cause) agent.causeAt = now.time;
-        Object.assign(agent, { row: agent.row + 1, sure: agent.sure + 1, steady: agent.steady + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null, failed: true });
+        Object.assign(agent, { row: agent.row + 1, sure: agent.sure + 1, steady: agent.steady + 1, cause: result.cause, newsAt: agent.newsAt ?? now.time, mended: null, failed: true, failedAt: now.time });
         if (scheduled) agent.sureScheduled += 1;
         // The failed scheduled runs after the wait had begun.
         if (scheduled && agent.row > failures) agent.further += 1;
@@ -316,9 +317,10 @@ function checkAs({ exact, checksClear }, history, { agents }, limits) {
       // between, but never for this agent, its owner hears at its next failed run, once that
       // time has passed since the first start. After two outages with two causes it may be
       // the start of the later one. The admins know of an outage while it lasts, so of an
-      // agent that nobody owns they hear once it has failed again after the end.
+      // agent that nobody owns they hear only after the end. If its cause changed in between,
+      // nothing decides whether it has to fail once more, so neither is reported.
       const first = agent.down.size ? Math.max(...agent.down.values()) : agent.beside ?? Infinity;
-      const never = agent.row >= failures && !mendable(agent) && agent.lastTry - first >= outageLastsMs && (agent.owner || (!down && agent.after?.from !== null));
+      const never = agent.row >= failures && !mendable(agent) && agent.failedAt !== null && agent.failedAt - first >= outageLastsMs && (agent.owner || !down);
       if (!never && !(down && lasts(at) && agent.keepsAt !== null)) agent.unsaid = null;
       else if ((agent.owner || never) && !agent.told && !(down && at.eased)) agent.unsaid = (agent.unsaid ?? -TURN) + TURN;
       if (late(agent.owedSince) || agent.unsaid > soonMs) {

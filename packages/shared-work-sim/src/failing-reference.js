@@ -16,8 +16,8 @@
  *   strictly          failures exactly an hour apart aren't one outage
  *   calm              that an outage is over it says a little later. When it is back by then, it is
  *                     the same outage still, and says nothing
- *   waitsForNext      when the outage is over, but not for long, a day after its first start, it
- *                     tells the owner of an agent that kept failing only if that fails again
+ *   waitsForNext      an agent failed again after an outage, and later a day has passed since the
+ *                     first start: it tells the owner only at the next failed run
  *   aDay              after an outage it tells the owner of an agent that fails again only once a
  *                     day has passed since the first start, and not after an hour
  *   slow              it looks whom to tell only now and then
@@ -119,7 +119,8 @@ function createFailingReference({
       if (since !== null && !one.steady) return null;
       // For a day none of its runs has worked, however often the outage was over for others.
       const day = (at) => one.down !== null && at - one.down >= LIMITS.outageLastsMs && one.all >= LIMITS.failures && !['neverAfterADay', 'dayStartsOver'].includes(broken);
-      if (one.owner && day(waitsForNext && since === null ? one.failedAt : now)) return { one, lasting: true };
+      // If it's over just then, the agent has to fail again first.
+      if (one.owner && !(since === null && one.after) && day(waitsForNext && since === null ? one.failedAt : now)) return { one, lasting: true };
       // The admins know of the outage already.
       if (!one.owner && since !== null && broken !== 'adminsHearBoth') return null;
       if (!one.owner && !one.after && day(one.failedAt)) return { one };

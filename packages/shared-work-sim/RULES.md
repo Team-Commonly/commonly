@@ -99,6 +99,7 @@ running that does it:
   agent's next failed run once the time after which owners hear of an outage has passed
   since the first start, if it has failed the stated number of times in a row and none of
   its runs has worked. After two outages with two causes, that time may count from either.
+  An agent that had failed only long before the first outage may count from the next one.
 - It skips a scheduled run when nothing has changed since the last run that worked.
 
 Two notices after an outage are reported: one about an agent that hasn't failed since the

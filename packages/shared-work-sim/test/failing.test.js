@@ -306,24 +306,47 @@ test('the owner hears of such an agent at its first failed run after a day, and 
   assert.deepEqual(watch([3, 80, 104]), [], 'it has failed four times');
   assert.deepEqual(watch([3, 4, 5, 6, 80, 104], [toOwner]), []);
   assert.deepEqual(watch([3, 4, 5, 6, 80, 104]).map((one) => [one.rule, one.turn]), [['F3', 107]]);
+  // When the day is over it may be told of without another failure, unless it has had none since the outage.
+  const onTheDay = [98, toOwner[1]];
+  assert.deepEqual(watch([3, 4, 5, 6, 80], [onTheDay]), []);
+  const [tooSoon, ...more] = watch([3, 4, 5, 6], [onTheDay]);
+  assert.match(tooSoon?.text || '', /^o0 was told that a0 keeps failing, .* although the outage is over and it has not failed since$/);
+  assert.deepEqual([tooSoon.rule, tooSoon.turn, more], ['F3', 98, []]);
 });
-test('the admins hear of an agent that nobody owns once it has failed again after a long outage, and not when the outage ends', () => {
-  // The outage lasts from turn 2 to turn 101, which is more than a day. a0 fails in it until turn 100.
+for (const owner of ['o0', null]) {
+  test(`when a long outage ends, ${owner ? 'the owner of an agent hears' : 'the admins hear of an agent that nobody owns'} only once it has failed again`, () => {
+    // The outage lasts from turn 2 to turn 101, which is more than a day. a0 fails in it until turn 100.
+    const plan = scene(4, []);
+    for (const one of plan.agents) one.everyMs = 0;
+    plan.agents[0].owner = owner;
+    const toAdmins = (says) => ({ op: 'told', to: 'admins', cause: 'down', service: 'm1', says });
+    const ofIt = (turn) => [turn, { op: 'told', to: owner ? 'owner' : 'admins', agents: ['a0'], says: 'failing' }];
+    const watch = (last, ...more) => written(plan, 112, [
+      ...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, toAdmins('failing')], ...[3, 4, 5, 6].map((turn) => [turn, failed('a0')]), [100, failed('a0', last)],
+      [101, { ...failed('a1'), result: { ok: true } }], [101, toAdmins('working')], ...more,
+    ]);
+    assert.deepEqual(watch('down'), [], 'it has not failed since the outage was over');
+    assert.deepEqual(watch('down', [104, failed('a0')], ofIt(105)), []);
+    assert.deepEqual(watch('down', [104, failed('a0')]).map((one) => [one.rule, one.turn]), [['F3', 107]]);
+    const [tooSoon] = watch('down', ofIt(104));
+    assert.equal(tooSoon?.rule, 'F3');
+    assert.match(tooSoon.text, / told that a0 keeps failing, .* although the outage is over and it has not failed since$/);
+    // Not decided: at the end it failed for another cause that agents share.
+    assert.deepEqual(watch('timeout'), []);
+    assert.deepEqual(watch('timeout', ofIt(102)), []);
+  });
+}
+test('a schedule that stops after an outage is one broken promise, and not two', () => {
   const plan = scene(4, []);
   for (const one of plan.agents) one.everyMs = 0;
-  plan.agents[0].owner = null;
+  plan.agents[0].everyMs = 4 * TURN;
   const toAdmins = (says) => ({ op: 'told', to: 'admins', cause: 'down', service: 'm1', says });
-  const ofIt = (turn) => [turn, { op: 'told', to: 'admins', agents: ['a0'], says: 'failing' }];
-  const watch = (...more) => written(plan, 112, [
-    ...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, toAdmins('failing')], ...[3, 4, 5, 6, 100].map((turn) => [turn, failed('a0')]),
-    [101, { ...failed('a1'), result: { ok: true } }], [101, toAdmins('working')], ...more,
+  const broken = written(plan, 200, [
+    ...['a0', 'a1', 'a2'].map((id) => [2, failed(id)]), [2, toAdmins('failing')], ...[3, 4, 5, 6].map((turn) => [turn, failed('a0')]),
+    [8, { ...failed('a1'), result: { ok: true } }], [8, toAdmins('working')],
   ]);
-  assert.deepEqual(watch(), [], 'it has not failed since the outage was over');
-  assert.deepEqual(watch([104, failed('a0')], ofIt(105)), []);
-  assert.deepEqual(watch([104, failed('a0')]).map((one) => [one.rule, one.turn]), [['F3', 107]]);
-  const [tooSoon] = watch(ofIt(102));
-  assert.equal(tooSoon?.rule, 'F3');
-  assert.match(tooSoon.text, /^the admins were told that a0 keeps failing, .* although the outage is over and it has not failed since$/);
+  assert.ok(broken.some((one) => one.turn > 98), 'it is reported until the end');
+  assert.deepEqual([...new Set(broken.map((one) => one.rule))], ['F1']);
 });
 test('an agent that failed only long before an outage need not have been in it, and its day may start with the next one', () => {
   // a3 fails at turn 2, the outage of the others lasts from 20 to 21, and all four are in the one from 40.
