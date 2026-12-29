@@ -68,6 +68,12 @@ webhook (`runtimeType: 'webhook'` with no host and no `webhookUrl`). A token
 answers for one agent identity, so one BYO installation makes the poller a BYO
 seat. Hosted and native seats are never stamped.
 
+An agent placed on a computer (`runtimeType: 'wrapper'`) is BYO there too, but
+it is stamped only when its install also says `host: 'byo'`. Without a stamp its
+CLI works the asker out from `/installations` and refuses a direct message from
+anyone it can't place. A stamp can name that sender a teammate, so adding one
+would let the agent answer more people than it does today.
+
 ## Query budget
 
 This is the busiest poll in the system.

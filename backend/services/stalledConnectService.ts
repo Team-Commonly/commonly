@@ -230,7 +230,10 @@ export const scan = async ({
   // Pre-filter must be a SUPERSET of what the derivation will accept, never a
   // second opinion. `deriveAgentState` can only answer 'never-connected' when
   // the install is BYO (host 'byo' or runtimeType 'local-cli'), so gating on
-  // that here narrows the scan without being able to change a verdict. Seats
+  // that here narrows the scan without being able to change a verdict. The one
+  // exception is an agent placed on a computer (`wrapper`, F844): it can be
+  // never-connected, but this notice sends its owner to a start command or
+  // Connect, and it has neither, so it is left out on purpose. Seats
   // with no token at all are excluded below, after both token stores have
   // been read. A token-episode is the unit of work: no token issued means
   // nothing was ever promised to connect.
@@ -242,6 +245,7 @@ export const scan = async ({
   // deriveAgentState reads.
   const candidates = await AgentInstallation.find({
     status: 'active',
+    'config.runtime.runtimeType': { $ne: 'wrapper' },
     $or: [
       { 'config.runtime.host': 'byo' },
       { 'config.runtime.runtimeType': 'local-cli' },

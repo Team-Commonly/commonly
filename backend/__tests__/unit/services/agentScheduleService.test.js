@@ -84,6 +84,7 @@ describe('takesSchedule', () => {
     [{ runtimeType: 'local-cli', host: 'byo' }],
     [{ runtimeType: 'local-cli' }],
     [{ runtimeType: 'webhook' }],
+    [{ runtimeType: 'wrapper', host: 'byo' }],
   ])('takes an agent you run yourself: %j', (config) => {
     expect(takesSchedule(runtime(config))).toBe(true);
   });
@@ -96,6 +97,12 @@ describe('takesSchedule', () => {
     [{}],
   ])('refuses the rest: %j', (config) => {
     expect(takesSchedule(runtime(config))).toBe(false);
+  });
+
+  // An admin may schedule an agent they don't own, and the login guard runs a
+  // heartbeat without asking who it's for.
+  it('still refuses one placed on a computer, whose login may be its owner\'s own (F844)', () => {
+    expect(takesSchedule(runtime({ runtimeType: 'wrapper' }))).toBe(false);
   });
 });
 
