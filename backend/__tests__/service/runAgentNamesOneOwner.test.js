@@ -248,12 +248,19 @@ describe('an agent name a person runs', () => {
 
     describe('and somebody who only talked to it', () => {
       const note = (table, column, id, at) => mockPg.query(
-        `INSERT INTO ${table} (agent_name, instance_id, ${column}, first_installed_at) VALUES ($1, 'default', $2, $3)`,
+        `INSERT INTO ${table} (agent_name, instance_id, ${column}, first_installed_at) VALUES ($1, 'default', $2, $3)
+          ON CONFLICT DO NOTHING`,
         [NAME, String(id), new Date(at)],
       );
-      const talkedTo = async (user, type, config, note = recordInstaller) => {
+      /** The pod, then the person, with their times: pg-mem gives every row the time its table was made. */
+      const noteNow = async (user, pod) => {
+        const now = Date.now();
+        await note('agent_install_pods', 'pod_id', pod._id, now);
+        await note('agent_installers', 'user_id', user._id, now + 1);
+      };
+      const talkedTo = async (user, type, config, noteThem = noteNow) => {
         const pod = await Pod.create({ name: 'Talk', type, createdBy: user._id, members: [user._id] });
-        await note(NAME, 'default', String(user._id), String(pod._id));
+        await noteThem(user, pod);
         await AgentInstallation.create({
           agentName: NAME, podId: pod._id, instanceId: 'default', version: '1.0.0', status: 'active', installedBy: user._id, config,
         });
