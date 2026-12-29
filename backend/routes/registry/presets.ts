@@ -8,7 +8,7 @@ const PRESET_DEFINITIONS = [
     id: 'autonomy-curator',
     title: 'Autonomy Curator',
     category: 'Content',
-    agentName: 'commonly-summarizer',
+    agentName: 'commonly-bot',
     description: 'Curates feed highlights and themed pod updates from integration activity.',
     targetUsage: 'Automated digests, themed pod curation, social highlights.',
     recommendedModel: 'claude-haiku-5-5',

@@ -64,6 +64,7 @@ import type {
 } from '../repositories/ownershipTransferRepository';
 import { textRef } from './attentionText';
 import { installationIdentityFilter } from './agentInstallationIdentity';
+import { isPlatformAgent } from './agentNames';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const transfers = require('../repositories/ownershipTransferRepository');
@@ -356,7 +357,10 @@ const audit = async (action: string, transfer: Transfer, userId: unknown, extra:
 // ---------------------------------------------------------------------------
 // The agent side
 
-interface AgentRow { _id: unknown; podId: unknown; installedBy?: unknown; status: string; podType?: string }
+interface AgentRow {
+  _id: unknown; podId: unknown; installedBy?: unknown; status: string; podType?: string;
+  config?: { autoJoinSource?: unknown } | null;
+}
 
 const loadAgent = async (agentName: string, instanceId: string) => (
   findAgentUser(agentName, instanceId, '_id username botMetadata')
@@ -372,7 +376,7 @@ const agentRows = async (agentName: string, instanceId: string): Promise<AgentRo
     ...installationIdentityFilter(agentName, instanceId),
     agentName: { $in: AgentIdentityService.identityNames(agentName) },
     status: { $ne: 'uninstalled' },
-  }).collation(IDENTITY_COLLATION).select('_id podId installedBy status').lean() as AgentRow[];
+  }).collation(IDENTITY_COLLATION).select('_id podId installedBy status config.autoJoinSource').lean() as AgentRow[];
   const pods = await Pod.find({ _id: { $in: rows.map((row) => row.podId) } }).select('_id type').lean();
   const typeOf = new Map<string, string>(pods.map((pod: { _id: unknown; type?: string }) => [String(pod._id), String(pod.type || '')]));
   return rows.map((row) => ({ ...row, podType: typeOf.get(String(row.podId)) }));
@@ -380,9 +384,9 @@ const agentRows = async (agentName: string, instanceId: string): Promise<AgentRo
 
 const isDmRow = (row: AgentRow): boolean => DM_TYPES.has(String(row.podType || ''));
 
-/** The people who installed it in a pod (not the agent itself). */
+/** The people who installed it in a pod: not the agent itself, and not someone who only mentioned it there. */
 const installersOf = (bot: { _id: unknown }, podRows: AgentRow[]): string[] => (
-  [...new Set(podRows.map((row) => String(row.installedBy || '')).filter((id) => id && id !== String(bot._id)))]
+  [...new Set(podRows.filter((row) => row.config?.autoJoinSource !== 'mention-resolution').map((row) => String(row.installedBy || '')).filter((id) => id && id !== String(bot._id)))]
 );
 
 /** The owner on the bot's record, else the one person who installed it in a pod. */
@@ -455,7 +459,9 @@ const agentContext = async (agentName: string, instanceId: string) => {
   if (!bot) fail(404, 'agent_not_found', 'Agent not found');
   const rows = await agentRows(name, instance);
   const podRows = rows.filter((row) => !isDmRow(row));
-  return { name, instance, bot, rows, podRows, ownerId: agentOwner(bot, podRows) };
+  // The platform's own agent belongs to nobody, so nobody can hand it over.
+  const ownerId = isPlatformAgent(name) ? null : agentOwner(bot, podRows);
+  return { name, instance, bot, rows, podRows, ownerId };
 };
 
 const agentLabel = (bot: { username?: string; botMetadata?: { displayName?: string; agentName?: string } }): string => (

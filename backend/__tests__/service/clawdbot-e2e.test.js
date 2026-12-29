@@ -87,8 +87,6 @@ describe('Clawdbot E2E Integration Tests', () => {
       username: 'podadmin',
       email: 'podadmin@test.com',
       password: 'password123',
-      // Only an admin holds a key for commonly-bot.
-      role: 'admin',
       entitlements: { cloudAgents: true },
     });
 
@@ -985,9 +983,13 @@ describe('Clawdbot E2E Integration Tests', () => {
         .send({ label: 'Clawdbot Token' });
       clawdbotToken = clawdbotTokenRes.body.token;
 
+      // Only an instance admin makes commonly-bot's key.
+      const keyAdmin = await User.findOne({ username: 'keyadmin' }) || await User.create({
+        username: 'keyadmin', email: 'keyadmin@test.com', password: 'password123', role: 'admin',
+      });
       const commonlyBotTokenRes = await request(app)
         .post(`/api/registry/pods/${testPod._id}/agents/commonly-bot/runtime-tokens`)
-        .set('Authorization', `Bearer ${authToken}`)
+        .set('Authorization', `Bearer ${jwt.sign({ id: keyAdmin._id.toString() }, JWT_SECRET)}`)
         .send({ label: 'Commonly Bot Token' });
       commonlyBotToken = commonlyBotTokenRes.body.token;
     });

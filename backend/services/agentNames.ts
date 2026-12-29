@@ -29,3 +29,6 @@ export const isOlderName = (name: string): boolean => resolveAgentType(name) !==
 
 /** Whether this name, or the agent an older name stands for, is the platform's own. */
 export const isPlatformAgent = (name: string): boolean => PLATFORM_AGENTS.has(resolveAgentType(name));
+
+/** The platform's own agents by their current names, for a query that has only their accounts to go on. */
+export const platformAgentNames = (): string[] => [...PLATFORM_AGENTS];

@@ -108,7 +108,8 @@ const identityRows = async (agentName: string, instanceId: string, reading: Reco
  * by being the last one talking to it.
  *
  * A row a mention wrote is dropped when it is the caller's: they typed the
- * name, they didn't install the agent. Someone else's still counts against the
+ * name, they didn't install the agent. The owner on record keeps it once no
+ * other row is left, since it isn't the mention that makes the agent theirs. Someone else's still counts against the
  * caller, since the agent does act in that person's pod.
  */
 const ownershipInstallations = async (
@@ -116,13 +117,15 @@ const ownershipInstallations = async (
 ): Promise<RuntimeInstallation[]> => {
   const { installations, dmPodTypes } = await identityRows(agentName, instanceId, reading);
   const isCallers = (installation: RuntimeInstallation) => String(installation.installedBy) === String(userId);
-  const standing = installations.filter((installation) => !dmPodTypes.has(String(installation.podId))
-    && !(isCallers(installation) && installation.config?.autoJoinSource === 'mention-resolution'));
+  const inPods = installations.filter((installation) => !dmPodTypes.has(String(installation.podId)));
+  const isMention = (installation: RuntimeInstallation) => isCallers(installation)
+    && installation.config?.autoJoinSource === 'mention-resolution';
+  const standing = inPods.filter((installation) => !isMention(installation));
   if (standing.length) return standing;
   const rooms = installations.filter((installation) => dmPodTypes.get(String(installation.podId)) === 'agent-room');
-  if (!rooms.length) return [];
+  if (!rooms.length && !inPods.length) return [];
   return await isIdentityOwnerOnRecord(userId, agentName, instanceId)
-    ? rooms.filter(isCallers)
+    ? [...inPods, ...rooms.filter(isCallers)]
     : rooms.filter((installation) => !isCallers(installation));
 };
 

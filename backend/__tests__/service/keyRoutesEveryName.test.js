@@ -11,6 +11,7 @@ const { setupMongoDb, closeMongoDb, clearMongoDb } = require('../utils/testUtils
 const User = require('../../models/User');
 const Pod = require('../../models/Pod');
 const { AgentRegistry, AgentInstallation } = require('../../models/AgentRegistry');
+const AgentCredential = require('../../models/AgentCredential').default || require('../../models/AgentCredential');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const { ownsRuntimeIdentity, ownsIdentityCountingPaused } = require('../../services/runtimeIdentityOwnership');
 const agentTokensRouter = require('../../routes/registry/agent-tokens');
@@ -74,6 +75,8 @@ describe('key routes check every name an agent goes by', () => {
     app = express();
     app.use(express.json());
     app.use('/api/registry', require('../../routes/registry'));
+    app.use('/api/credentials', require('../../routes/credentials'));
+    app.use('/api/ownership-transfers', require('../../routes/ownershipTransfers'));
   });
 
   afterAll(async () => {
@@ -180,6 +183,68 @@ describe('key routes check every name an agent goes by', () => {
     expect(res.body.code).toBe('platform_agent');
   });
 
+  describe('the platform agent\'s key on record', () => {
+    const list = (user, query = '') => request(app).get(`/api/credentials${query}`).set('Authorization', bearer(user));
+    const revoke = (user, id) => request(app).delete(`/api/credentials/${id}`).set('Authorization', bearer(user));
+    const recorded = (user, holder) => AgentCredential.create({
+      kind: 'runtime', ownerUserId: user._id, agentUserId: holder._id, tokenHash: 'held-key', label: 'held', status: 'active',
+    });
+
+    it('is listed and ended by an admin only, whoever the record names', async () => {
+      const holder = await keyed();
+      await row(CURRENT, memberPod, member);
+      const record = await recorded(member, holder);
+      expect((await list(member)).body).toEqual([]);
+      expect((await revoke(member, record._id)).status).toBe(403);
+      expect((await bot()).agentRuntimeTokens).toHaveLength(1);
+      expect((await revoke(admin, record._id)).body).toEqual({ revoked: 1 });
+      expect((await bot()).agentRuntimeTokens).toHaveLength(0);
+    });
+
+    it('still lists and ends a person\'s own', async () => {
+      await keyed();
+      const own = await AgentIdentityService.getOrCreateAgentUser('maya-seat', { instanceId: 'default' });
+      const record = await recorded(member, own);
+      expect((await list(member)).body.map((entry) => entry._id)).toEqual([String(record._id)]);
+      expect((await revoke(member, record._id)).body).toEqual({ revoked: 1 });
+    });
+
+    it('is recorded under the admin who asked, not the installer', async () => {
+      await keyed();
+      await row(CURRENT, memberPod, member);
+      expect((await list(admin, `?agentName=${CURRENT}&instanceId=default`)).status).toBe(200);
+      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(admin._id));
+      await AgentCredential.deleteMany({});
+      expect((await call(admin, 'delete', '/pods/:podId/agents/:name/runtime-tokens/:tokenId', CURRENT)).status).toBe(200);
+      expect(String((await AgentCredential.findOne({ tokenHash: 'held-key' }).lean()).ownerUserId)).toBe(String(admin._id));
+    });
+  });
+
+  it.each([OLDER, CURRENT])('has no owner to hand the platform agent over, named as %s', async (name) => {
+    await keyed();
+    await row(name, memberPod, member);
+    await Pod.updateOne({ _id: memberPod._id }, { $push: { members: other._id } });
+    const res = await request(app).post('/api/ownership-transfers').set('Authorization', bearer(member))
+      .send({ kind: 'agent', agentName: name, instanceId: 'default', toUserId: String(other._id) });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('no_owner');
+    expect((await bot()).agentRuntimeTokens).toHaveLength(1);
+  });
+
+  it('pauses the platform agent in the rooms of someone who installed it, and nobody else\'s', async () => {
+    const holder = await keyed();
+    const room = (user) => Pod.create({
+      name: 'room', type: 'agent-room', createdBy: user._id, members: [user._id, holder._id],
+    });
+    await row(CURRENT, memberPod, member);
+    const mine = await row(CURRENT, await room(member), member);
+    const theirs = await row(CURRENT, await room(other), other);
+    expect((await request(app).patch(`/api/registry/pods/${memberPod._id}/agents/${CURRENT}`)
+      .set('Authorization', bearer(member)).send({ status: 'paused' })).status).toBe(200);
+    expect((await AgentInstallation.findById(mine._id).lean()).status).toBe('paused');
+    expect((await AgentInstallation.findById(theirs._id).lean()).status).toBe('active');
+  });
+
   describe('an installation a mention wrote', () => {
     const pulledIn = { config: { autoJoinSource: 'mention-resolution' } };
 
@@ -195,6 +260,21 @@ describe('key routes check every name an agent goes by', () => {
       await row('maya-seat', memberPod, member);
       await row('maya-seat', await podOf(member), member, pulledIn);
       expect(await ownsRuntimeIdentity(member._id, 'maya-seat', 'default')).toEqual({ owned: true });
+    });
+
+    it('leaves the owner on record their agent when that is the only row left', async () => {
+      await AgentIdentityService.getOrCreateAgentUser('maya-seat', { instanceId: 'default', ownerUserId: String(member._id) });
+      await row('maya-seat', memberPod, member, pulledIn);
+      expect(await ownsRuntimeIdentity(member._id, 'maya-seat', 'default')).toEqual({ owned: true });
+    });
+
+    it('names no owner for a handover', async () => {
+      await AgentIdentityService.getOrCreateAgentUser('maya-seat', { instanceId: 'default' });
+      await row('maya-seat', memberPod, member, pulledIn);
+      await Pod.updateOne({ _id: memberPod._id }, { $push: { members: other._id } });
+      const res = await request(app).post('/api/ownership-transfers').set('Authorization', bearer(member))
+        .send({ kind: 'agent', agentName: 'maya-seat', instanceId: 'default', toUserId: String(other._id) });
+      expect(res.body.error).toBe('no_owner');
     });
 
     it('leaves a DM-only owner on record their agent, and not a guest', async () => {
