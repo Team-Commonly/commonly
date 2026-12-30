@@ -19,6 +19,7 @@ function write(calls) {
     history.push({
       step, time: minute * M, server: 0, op, who, args, start: sequence += 1, answer, end: sequence += 1, ...more,
     });
+    return history.at(-1);
   };
   calls({
     add,
@@ -1133,7 +1134,8 @@ test('H2, D3: held news may go out at once when a person writes to anyone or mak
  *   before   before the second began      after   only after that
  *   unsure   before it, but the answer to its ack was cut off
  * In between, `copy` may have the news too, in e4: 'fails' is a turn that fails, and
- * 'cut' a look that was cut off, so nobody knows what it had. The first turn may also
+ * 'cut' a look that was cut off, so nobody knows what it had. With 'fails late' and
+ * 'cut late' the look for e2 had begun before that one, and ends after it. The first turn may also
  * come after such a look: 'cut first' is one after the news was made, 'cut long ago' one before.
  * With `resent` the create that made the task got no answer, and is sent again after that look.
  */
@@ -1142,9 +1144,10 @@ const toldAgain = (kind, ended, copy = null, resent = null) => rules(write((w) =
   const news = task ? { tasks: ['t1'], newTasks: ['t1'] } : { handoffs: [{ message: 'm1', from: 'a0' }] };
   const poll = (at, ...found) => w.add(at, 'poll', 'a1', {}, { ok: true, events: found });
   const ends = (at, id, delivery, answer = OK) => w.add(at, 'ack', 'a1', { event: id, delivery }, answer);
-  const reads = (at, id, delivery) => {
+  const reads = (at, id, delivery, during = null) => {
     w.add(at, 'schedule', 'server', { to: 'a1' }, OK);
-    poll(at, event(id, delivery, news));
+    const look = poll(at, event(id, delivery, news));
+    if (during) look.start = during.start - 0.5;
     w.add(at, 'post', 'person', { to: 'a0', replyTo: null }, { ok: true, message: `m-${id}`, reached: ['a0'], held: [], refused: [] });
     w.add(at, 'poll', 'a0', {}, { ok: true, events: [event(`${id}-a0`, 'd9', { handoffs: [{ message: `m-${id}`, from: 'person' }] })] });
     w.add(at, 'ack', 'a0', { event: `${id}-a0`, delivery: 'd9' }, OK);
@@ -1159,17 +1162,19 @@ const toldAgain = (kind, ended, copy = null, resent = null) => rules(write((w) =
   if (copy === 'cut first') w.add([1, 1], 'poll', 'a1', {}, CUT);
   reads([1, 1], 'e1', 'd1');
   if (ended !== 'after') ends([2, 2], 'e1', 'd1', ended === 'unsure' ? CUT : OK);
-  if (copy === 'cut') w.add([2, 2], 'poll', 'a1', {}, CUT);
-  if (copy === 'fails') {
-    poll([2, 2], event('e4', 'd4', news));
+  const fails = copy?.startsWith('fails');
+  let between = null;
+  if (['cut', 'cut late'].includes(copy)) between = w.add([2, 2], 'poll', 'a1', {}, CUT);
+  if (fails) {
+    between = poll([2, 2], event('e4', 'd4', news));
     w.add([2, 2], 'handBack', 'a1', { deliveries: [{ event: 'e4', delivery: 'd4' }] }, { ok: true, returned: ['e4'] });
   }
-  reads([3, 3], 'e2', 'd2');
+  reads([3, 3], 'e2', 'd2', copy?.endsWith('late') ? between : null);
   if (ended === 'after') ends([4, 4], 'e1', 'd1');
   ends([4, 4], 'e2', 'd2');
-  poll([5, 5], event('e3', 'd3', news), ...(copy === 'fails' ? [event('e4', 'd5', task ? { newTasks: [] } : {})] : []));
+  poll([5, 5], event('e3', 'd3', news), ...(fails ? [event('e4', 'd5', task ? { newTasks: [] } : {})] : []));
   ends([5, 5], 'e3', 'd3');
-  if (copy === 'fails') ends([5, 5], 'e4', 'd5');
+  if (fails) ends([5, 5], 'e4', 'd5');
   w.end([6, 6]);
 }));
 test('H2: news that a turn has told is held no longer, so a second scheduled turn may not send it out again', () => {
@@ -1178,7 +1183,7 @@ test('H2: news that a turn has told is held no longer, so a second scheduled tur
     // The first turn still ran, or may have. Whether the news is held then, nothing decides.
     for (const ended of ['after', 'unsure']) assert.deepEqual(toldAgain(kind, ended), [], `${kind} ${ended}`);
     // It was in a turn that failed, or may have been. So it may be held again.
-    for (const copy of ['fails', 'cut', 'cut first']) assert.deepEqual(toldAgain(kind, 'before', copy), [], `${kind} ${copy}`);
+    for (const copy of ['fails', 'fails late', 'cut', 'cut late', 'cut first']) assert.deepEqual(toldAgain(kind, 'before', copy), [], `${kind} ${copy}`);
     assert.deepEqual(toldAgain(kind, 'before', 'cut long ago'), ['H2'], kind);
   }
   // The first create may have made the task already, so the look may have had its news.

@@ -305,15 +305,15 @@ function check(history, limits) {
   /**
    * Whether this news was surely told before the turn began, so that it was held no longer:
    * another turn that had it had worked by then. If one that had it failed, or a look that
-   * may have had it was cut off, the server may have put it back. No look that was over
-   * before `since` had it: then there was no such news yet.
+   * may have had it was cut off, the server may have put it back, until the turn's own look
+   * was over. No look that was over before `since` had it: then there was no such news yet.
    */
   const toldBefore = (turn, has, since) => {
     const { to } = events.get(turn.event);
     const others = [...events.values()].filter((event) => event.to === to).flatMap((event) => carrying(event, has)).filter((one) => one !== turn);
     return others.some((one) => workedOn(one).some((ack) => ack.end < turn.call.start))
-      && !others.some((one) => failedThen(one, turn))
-      && !cutPolls.some((one) => one.who === to && one.end > since && one.start < turn.call.start);
+      && !others.some((one) => failedBefore(one, turn.call) && !workedOn(one).length)
+      && !cutPolls.some((one) => one.who === to && one.end > since && one.start < turn.call.end);
   };
   /**
    * How two events may both say it. 'turns': whenever it went from one of them to the
