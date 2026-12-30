@@ -454,6 +454,20 @@ describe('when an admin is given an agent\'s key', () => {
         expect((await Pod.findById(home._id).lean()).members).toHaveLength(2);
       });
 
+      it('stands when its answer was lost and a handover had made the row the new owner\'s', async () => {
+        const agent = await bot();
+        const home = await pod([admin, agent]);
+        await row(home, admin, { status: 'paused' });
+        onceStored(async () => {
+          await User.updateOne({ _id: agent._id }, { $set: { 'botMetadata.ownerUserId': String(owner._id) } });
+          await AgentInstallation.updateOne({ podId: home._id }, { $set: { installedBy: owner._id, ownershipFence: 1 } });
+          throw new Error('connection closed');
+        });
+        expect((await install(home)).status).toBe(500);
+        const kept = await AgentInstallation.findOne({ podId: home._id }).lean();
+        expect([kept.status, String(kept.installedBy)]).toEqual(['active', String(owner._id)]);
+      });
+
       it('brings no direct chat back once the agent was removed meanwhile', async () => {
         const agent = await bot(NAME, admin._id);
         const home = await pod([admin]);

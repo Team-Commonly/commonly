@@ -1208,6 +1208,9 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       await takeBackInstallation(installationKey, rowBefore?.toObject() || null, {
         installedBy: written.installedBy,
         installGeneration: written.installGeneration || { $in: [null, 0] },
+        // A row read back after a lost answer can be a new owner's by then, and
+        // a handover always moves this.
+        ownershipFence: rowBefore?.ownershipFence ?? { $in: [null] },
       }, written.toObject());
       // It leaves an agent whose row is installed, now or again. In a DM the
       // agent was a member already, and couldn't be added again.
