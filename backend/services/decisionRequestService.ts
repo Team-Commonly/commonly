@@ -1066,7 +1066,7 @@ export const chooseDecision = async (
       console.warn('[decision-request] subject on-ruled hook failed:', (error as Error).message);
     }
   }
-  await settleDecisionAnswer(rulingReply.messageId, rulingReply.message.content);
+  await settleDecisionAnswer([rulingReply.messageId], rulingReply.message.content);
   try {
     await enqueueRuledDecisionEvent(ruled, subjectExtra);
   } catch (error) {

@@ -1,6 +1,7 @@
 import { escapeRegExp } from '../utils/escape';
 import { textRef, type AttentionText, type AttentionTextRef } from './attentionText';
 import { dropDigestQuotes } from './digestQuotes';
+import { isDeletedMessage } from './deletedMessage';
 // Recipient-owned attention is written beside its authoritative source. It is
 // intentionally not rebuilt from message history or task prose at read time.
 // A one-time direct-source backfill materializes facts that predate adoption.
@@ -1553,7 +1554,8 @@ const excerptNow = async (messageId: unknown): Promise<string | null> => {
   const row = /^[0-9a-f]{24}$/i.test(id)
     ? await Message.findById(id).select('content').lean()
     : await PGMessage.findById(id);
-  return row ? compact(row.content) : null;
+  // One that others reply to keeps a row in its place, without its words.
+  return row && !isDeletedMessage(row) ? compact(row.content) : null;
 };
 
 /**

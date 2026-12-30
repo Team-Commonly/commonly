@@ -341,6 +341,19 @@ d('deleting a message by hand', () => {
       expect(await ruling(withReason)).toMatchObject({ value: 'Refuse', reason: 'changed my mind' });
     });
 
+    test('two edits at nearly the same time leave what the reply says in the end', async () => {
+      const card = await ask();
+      const { ruling: { messageId } } = await rule(card, { value: WORDS });
+      const real = DecisionRequest.findOneAndUpdate.bind(DecisionRequest);
+      // The second edit goes through in full just before the first one reaches the decision.
+      jest.spyOn(DecisionRequest, 'findOneAndUpdate').mockImplementationOnce(async (...args) => {
+        await PGMessage.update(messageId, 'after lunch');
+        return real(...args);
+      });
+      await edit(messageId, 'before lunch').expect(200);
+      expect((await ruling(card)).value).toBe('after lunch');
+    });
+
     test('an edit that arrives after the delete brings nothing back', async () => {
       const card = await ask();
       const { ruling: { messageId } } = await rule(card, { value: WORDS });

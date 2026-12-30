@@ -7,6 +7,9 @@
 export const DELETED_ACTION = 'message-deleted';
 export const DELETED_CONTENT = 'This message was deleted.';
 
+/** The same question as isDeletedMessage, in SQL, about a row of `messages`. */
+export const IS_DELETED_SQL = `message_type = 'system' AND COALESCE(payload->>'action', '') = '${DELETED_ACTION}'`;
+
 export const isDeletedMessage = (row: unknown): boolean => {
   const { message_type: type, payload } = (row || {}) as { message_type?: unknown; payload?: unknown };
   return type === 'system' && (payload as { action?: unknown } | null | undefined)?.action === DELETED_ACTION;
@@ -20,6 +23,6 @@ export const messageStillThere = async (id: unknown): Promise<boolean> => {
   return Boolean(row) && !isDeletedMessage(row);
 };
 
-export default { DELETED_ACTION, DELETED_CONTENT, isDeletedMessage, messageStillThere };
+export default { DELETED_ACTION, DELETED_CONTENT, IS_DELETED_SQL, isDeletedMessage, messageStillThere };
 // CJS compat: let require() return the default export directly
 module.exports = exports["default"]; Object.assign(module.exports, exports);

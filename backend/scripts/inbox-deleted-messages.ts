@@ -28,6 +28,7 @@ import mongoose from 'mongoose';
 import ApprovalAction from '../models/ApprovalAction';
 import AttentionItem from '../models/AttentionItem';
 import { DELETED_MESSAGE, dropMessageExcerpts, resolve } from '../services/attentionItemService';
+import { IS_DELETED_SQL } from '../services/deletedMessage';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- both export CommonJS
 const { pool } = require('../config/db-pg') as {
@@ -47,6 +48,7 @@ export interface LeftBehind { messages: string[]; requests: string[] }
  * A Mongo row stamped `reconciledAt` is the leftover of a message that moved to
  * Postgres and can outlive it there, so only Postgres answers for that one.
  * Mongo is read first: a message moved between the two reads is then in both.
+ * A row that only keeps a deleted message's place counts as gone.
  */
 const gone = async (ids: string[]): Promise<string[]> => {
   if (!pool) throw new Error('PostgreSQL is required: without it every message would look deleted');
@@ -56,7 +58,8 @@ const gone = async (ids: string[]): Promise<string[]> => {
     ? await MongoMessage.find({ _id: { $in: legacy }, reconciledAt: { $exists: false } }).select('_id').lean()
     : [];
   const { rows } = await pool.query(
-    'SELECT id, legacy_mongo_id FROM messages WHERE id = ANY($1::bigint[]) OR legacy_mongo_id = ANY($2::text[])',
+    `SELECT id, legacy_mongo_id FROM messages
+      WHERE (id = ANY($1::bigint[]) OR legacy_mongo_id = ANY($2::text[])) AND NOT (${IS_DELETED_SQL})`,
     [numbered, legacy],
   );
   const here = new Set([

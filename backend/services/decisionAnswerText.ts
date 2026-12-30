@@ -50,11 +50,12 @@ const fromReply = (row: Ruled, content: string): Answer => {
   return { value, reason: sameText(words, value) ? '' : words };
 };
 
+/** True once every decision these replies answered holds the new text, and there was one. */
 const rewrite = async (
   messageIds: unknown[], answerOf: (row: Ruled) => Answer, deleted: boolean,
-): Promise<void> => {
+): Promise<boolean> => {
   const ids = messageIds.filter(Boolean).map(String);
-  if (!ids.length) return;
+  if (!ids.length) return false;
   try {
     // Don't hold a message delete on a buffered write while Mongo is away.
     if (DecisionRequest.db.readyState !== 1) throw new Error('MongoDB is not connected');
@@ -77,30 +78,47 @@ const rewrite = async (
       );
       if (changed) await getDecisionSubject(changed.subject?.type)?.onAnswerChanged?.(changed);
     }));
+    return rows.length > 0;
   } catch (error) {
     console.warn('[decision-request] a decision keeps the old text of its answer:', (error as Error).message);
+    return false;
   }
 };
 
 /** The reply was deleted by hand. Never throws: that has already happened. */
-export const dropDecisionAnswer = (messageIds: unknown[]): Promise<void> => rewrite(messageIds, withoutWords, true);
-
-/** The reply was edited. Never throws: that has already happened. */
-export const updateDecisionAnswer = (messageIds: unknown[], content: unknown): Promise<void> => (
-  rewrite(messageIds, (row) => fromReply(row, String(content ?? '')), false)
-);
+export const dropDecisionAnswer = async (messageIds: unknown[]): Promise<void> => {
+  await rewrite(messageIds, withoutWords, true);
+};
 
 /**
- * The reply stands in the pod a moment before the ruling is saved. One deleted
- * or edited in that moment found no decision to change, so this looks once after.
+ * A decision was just given `written` as the words of this reply. Someone can
+ * edit or delete the reply while that happens, and their own change then comes
+ * too early for the decision. The reply also stands in the pod a moment before
+ * the ruling is saved. So look at the reply again, until the decision has what
+ * it says. Never throws, as above.
  */
-export const settleDecisionAnswer = async (messageId: string, posted: unknown): Promise<void> => {
+export const settleDecisionAnswer = async (messageIds: unknown[], written: unknown): Promise<void> => {
   try {
-    // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
-    const reply = await require('../models/pg/Message').findById(messageId);
-    if (!reply || isDeletedMessage(reply)) await dropDecisionAnswer([messageId]);
-    else if (reply.content !== posted) await updateDecisionAnswer([messageId], reply.content);
+    for (let last = written; ;) {
+      // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports, no-await-in-loop -- goes round again only if the reply changed meanwhile
+      const reply = await require('../models/pg/Message').findById(String(messageIds[0]));
+      if (!reply || isDeletedMessage(reply)) {
+        // eslint-disable-next-line no-await-in-loop
+        await dropDecisionAnswer(messageIds);
+        return;
+      }
+      if (reply.content === last) return;
+      // eslint-disable-next-line no-await-in-loop
+      await rewrite(messageIds, (row) => fromReply(row, reply.content), false);
+      last = reply.content;
+    }
   } catch (error) {
     console.warn('[decision-request] an answer could not be compared with its reply:', (error as Error).message);
   }
+};
+
+/** The reply was edited. The first id is the one its own store knows it by. Never throws: that has already happened. */
+export const updateDecisionAnswer = async (messageIds: unknown[], content: unknown): Promise<void> => {
+  const answered = await rewrite(messageIds, (row) => fromReply(row, String(content ?? '')), false);
+  if (answered) await settleDecisionAnswer(messageIds, content);
 };
