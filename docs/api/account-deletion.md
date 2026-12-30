@@ -284,6 +284,9 @@ marked account, so a concurrent promotion and deletion cannot cross that boundar
   writes a new recap under `Deleted user`.
   Copies without a `metadata.read`, from before copies had one, stay until
   `scripts/clear-old-pod-memory.ts` takes them.
+- Their own daily digests are deleted, and so are the lines that quote them in
+  other people's (`services/digestQuotes.ts`). Digest emails already sent can't
+  be taken back.
 - Any linked Stripe subscription is canceled before the account's billing
   linkage is removed. Cancellation failure refuses deletion rather than leaving
   an unreachable recurring charge. Stripe is an external billing boundary;

@@ -122,7 +122,7 @@ d('copies of a chat recap in pod memory', () => {
 
   describe('a message changed by hand', () => {
     const [NOTED, NOT_NOTED] = [
-      ['read it', 'read on until it'],
+      ['read it', 'read on until it', 'read it, saved by a clock that is behind'],
       ['its own hour', 'it was the 50th from the end', 'no window', 'a window from before it', 'saved after it'],
     ];
     const STAYING = [
@@ -139,6 +139,7 @@ d('copies of a chat recap in pod memory', () => {
       await Promise.all([
         copy(podId, 'read it', { ...quiet, read: { from: at(9), to: at(11) } }),
         copy(podId, 'read on until it', { ...quiet, read: { from: at(1), to: at(10) } }),
+        copy(podId, 'read it, saved by a clock that is behind', { saved: at(9.9), end: at(9.9), read: { from: at(9), to: at(10) } }),
         copy(podId, 'read from after it', { ...quiet, read: { from: after(at(10), 1), to: at(12) } }),
         copy(podId, 'read until before it', { end: at(10.2), read: { from: at(9), to: after(at(10), -1) } }),
         copy(podId, 'its own hour', { end: at(10.5) }),
@@ -443,7 +444,7 @@ d('copies of a chat recap in pod memory', () => {
       const { pool: modelPool } = require('../../config/db-pg');
       const real = modelPool.query.bind(modelPool);
       jest.spyOn(modelPool, 'query').mockImplementation((sql, ...rest) => (
-        /SELECT COUNT\(\*\)::int AS n FROM messages/.test(sql) ? Promise.reject(new Error('down')) : real(sql, ...rest)
+        /SELECT id, legacy_mongo_id FROM messages/.test(sql) ? Promise.reject(new Error('down')) : real(sql, ...rest)
       ));
       expect(await save()).toBeNull();
       expect(await stored()).toEqual([0, 0]);
@@ -527,19 +528,21 @@ d('copies of a chat recap in pod memory', () => {
     });
 
     // The first check-in of an agent rewrites its own intro, as any edit would.
-    it('a recap being saved goes when an intro it read was rewritten', async () => {
-      const [podId, agent] = [hex(), hex()];
+    it.each([
+      ['long ago', () => at(1)],
+      ['a moment before', () => after(new Date(), -100)],
+    ])('a recap being saved goes when an intro it read was rewritten, posted %s', async (_when, postedAt) => {
+      const [podId, agent, posted] = [hex(), hex(), postedAt()];
       const never = "As I post this, nothing is running me yet, so mentioning me won't reach anyone.";
-      const { insertedId } = await MongoMessage.collection.insertOne({
-        podId: new mongoose.Types.ObjectId(podId),
-        userId: new mongoose.Types.ObjectId(agent),
+      const { insertedId } = await MongoMessage.collection.insertOne(new MongoMessage({
+        podId,
+        userId: agent,
         content: `Hi all — I'm Rivet. ${never} ${snapshotPointer('rivet')}`,
         authorKind: 'kernel',
         payload: { kind: 'install-intro' },
-        createdAt: at(1),
-        updatedAt: after(at(1), 40),
-      });
-      const read = { from: at(1), to: at(1), ids: [String(insertedId)], at: at(2) };
+        createdAt: posted,
+      }).toObject());
+      const read = { from: posted, to: posted, ids: [String(insertedId)], at: after(posted, 50) };
       const recap = () => Summary.create({
         type: 'chats', podId, title: 't', content: WORDS, timeRange: { start: at(1), end: at(2) },
       });

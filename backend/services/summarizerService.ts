@@ -336,10 +336,15 @@ Focus on what people are actually talking about rather than just activity levels
   }
 
   static async cleanOldSummaries(daysToKeep = 30): Promise<unknown> {
-    const cutoffDate = new Date(Date.now() - daysToKeep * 24 * 60 * 60 * 1000);
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const cutoffDate = new Date(Date.now() - daysToKeep * DAY_MS);
     // F819: each pod's last chat recap stays however old it is.
     const result = await Summary.deleteMany({
-      createdAt: { $lt: cutoffDate },
+      $or: [
+        { createdAt: { $lt: cutoffDate } },
+        // A digest quotes messages up to a day older than itself.
+        { type: 'daily-digest', createdAt: { $lt: new Date(+cutoffDate + DAY_MS) } },
+      ],
       _id: { $nin: await newestRecapIds() },
     });
     console.log(`Cleaned up ${result.deletedCount} old summaries`);

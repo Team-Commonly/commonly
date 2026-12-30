@@ -60,12 +60,13 @@ describe('taking deleted pod memory out of the search index', () => {
 
   it("isn't undone by a rebuild that listed the copy before it was deleted", async () => {
     jest.spyOn(VectorSearchService.prototype, 'embed').mockResolvedValue(null);
-    const assets = ['copy-1', 'copy-2'].map((_id) => ({ _id, type: 'summary', title: 't', content: 'what Ben said' }));
+    const [podId, gone, there] = ['65f1c0a2b3d4e5f601234567', '65f1c0a2b3d4e5f601234568', '65f1c0a2b3d4e5f601234569'];
+    const assets = [gone, there].map((_id) => ({ _id, type: 'summary', title: 't', content: 'what Ben said' }));
     PodAsset.find.mockReturnValue({ lean: async () => assets });
-    PodAsset.exists.mockImplementation(async ({ _id }) => (_id === 'copy-1' ? null : { _id }));
-    await rebuildIndex('pod-4');
+    PodAsset.exists.mockImplementation(async ({ _id }) => (_id === gone ? null : { _id }));
+    await rebuildIndex(podId);
     const last = (assetId) => mockRuns.filter(([, id]) => id === assetId).pop()[0].trim().split(' ')[0];
-    expect([last('copy-1'), last('copy-2')]).toEqual(['DELETE', 'INSERT']);
+    expect([last(gone), last(there)]).toEqual(['DELETE', 'INSERT']);
   });
 
   it('goes on to the next copy when one fails', async () => {

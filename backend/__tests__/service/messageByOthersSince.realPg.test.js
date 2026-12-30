@@ -64,6 +64,8 @@ real('PGMessage.findByOthersSince on real PostgreSQL (F503)', () => {
     const byAuthor = Object.fromEntries(rows.map((r) => [r.userId, r]));
     expect(rows).toHaveLength(2);
     expect(byAuthor[MATE]).toMatchObject({ podId: POD, content: 'latest', count: 2 });
+    const { rows: [latest] } = await pool.query("SELECT id FROM messages WHERE content = 'latest'");
+    expect(byAuthor[MATE].messageId).toBe(String(latest.id));
     expect(byAuthor[AGENT]).toMatchObject({ podId: POD, count: 250 });
   });
 });
