@@ -84,7 +84,7 @@ class SummarizerService {
       const prompt = SummarizerService.createPrompt(content, type);
       const summaryText = await generateText(prompt, { temperature: 0.4 }) as string;
       console.log(
-        `✓ LLM returned summary for ${type}: "${summaryText.substring(0, 100)}..."`,
+        `✓ LLM returned summary for ${type}: length=${summaryText.length}`,
       );
       return summaryText;
     } catch (error) {
@@ -453,7 +453,7 @@ This is for new visitors to understand what the community is all about. Focus on
         );
       }
       console.log(
-        `✓ LLM returned all-posts summary: "${summaryText.substring(0, 100)}..."`,
+        `✓ LLM returned all-posts summary: length=${summaryText.length}`,
       );
 
       const allTags = posts.flatMap((post) => (post.tags as string[]) || []);

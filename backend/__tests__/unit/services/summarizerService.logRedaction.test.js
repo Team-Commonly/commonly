@@ -32,3 +32,15 @@ describe('summarizerService failure logging (F627)', () => {
     jest.restoreAllMocks();
   });
 });
+
+describe('a finished summary is not printed', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('generateSummary logs its length and returns the text', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGenerateText.mockResolvedValue('Maya asked for the marker sentence.');
+    await expect(summarizerService.generateSummary('content', 'chats')).resolves.toContain('marker sentence');
+    expect(printed(log)).toContain('length=35');
+    expect(printed(log)).not.toContain('marker sentence');
+  });
+});

@@ -1583,7 +1583,8 @@ class AgentMessageService {
     let suppressedFailure: 'model_failure' | 'tool_failure' | null = null;
 
     if (sanitizedContent && AgentMessageService.isRuntimeModelFailure(sanitizedContent)) {
-      console.warn(`[agent-msg] suppressed runtime model-failure from agent=${agentName} instance=${instanceId} pod=${podId}: ${sanitizedContent.slice(0, 120)}`);
+      const status = /\b[45]\d\d\b/.exec(sanitizedContent)?.[0] || 'none';
+      console.warn(`[agent-msg] suppressed runtime model-failure from agent=${agentName} instance=${instanceId} pod=${podId} status=${status} length=${sanitizedContent.length}`);
       sanitizedContent = '';
       suppressedFailure = 'model_failure';
     }
@@ -1592,7 +1593,7 @@ class AgentMessageService {
     // failed") — operator diagnostics that were spamming pods once per
     // failed workspace-file edit. Logged for observability, never posted.
     if (sanitizedContent && AgentMessageService.isRuntimeToolFailureNote(sanitizedContent)) {
-      console.warn(`[agent-msg] suppressed runtime tool-failure note from agent=${agentName} instance=${instanceId} pod=${podId}: ${sanitizedContent.slice(0, 120)}`);
+      console.warn(`[agent-msg] suppressed runtime tool-failure note from agent=${agentName} instance=${instanceId} pod=${podId} length=${sanitizedContent.length}`);
       sanitizedContent = '';
       suppressedFailure = 'tool_failure';
     }
@@ -1761,7 +1762,7 @@ class AgentMessageService {
               // tells the operator. The runtime-failure suppression at the top
               // of this function deliberately does only the second — see the
               // note there for why the two differ and why that is not drift.
-              console.warn(`[agent-msg] phantom-upload-directive from agent=${agentName} instance=${instanceId} pod=${podId} — names=${JSON.stringify(phantoms)}`);
+              console.warn(`[agent-msg] phantom-upload-directive from agent=${agentName} instance=${instanceId} pod=${podId} — count=${phantoms.length}`);
             }
           }
         } catch (validationErr) {
@@ -2748,7 +2749,7 @@ class AgentMessageService {
     if (opensWithBareSentinel(sentinelContent)) {
       if (observe) {
         console.warn(
-          `[agent-msg] suppressed a reply opening with a bare sentinel (intended silence, not an edit) from agent=${observe.agentName} instance=${observe.instanceId} pod=${observe.podId}: ${trimmed.slice(0, 120)}`,
+          `[agent-msg] suppressed a reply opening with a bare sentinel (intended silence, not an edit) from agent=${observe.agentName} instance=${observe.instanceId} pod=${observe.podId} length=${trimmed.length}`,
         );
       }
       return '';
@@ -2849,7 +2850,7 @@ class AgentMessageService {
     // and pod, and an anonymous line here would be the weakest of the three.
     if (observe && cleaned !== trimmed) {
       console.warn(
-        `[agent-msg] stripped bare sentinel from a substantive reply (edit, not suppression) from agent=${observe.agentName} instance=${observe.instanceId} pod=${observe.podId}: ${normalized.slice(0, 120)}`,
+        `[agent-msg] stripped bare sentinel from a substantive reply (edit, not suppression) from agent=${observe.agentName} instance=${observe.instanceId} pod=${observe.podId} length=${normalized.length}`,
       );
     }
 

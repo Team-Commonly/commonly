@@ -146,8 +146,8 @@ function createGroupMeProvider(integration: { _id: unknown; config?: Record<stri
           if (botId && text.startsWith('!')) {
             console.log('GroupMe command received', {
               integrationId: integration._id,
-              command,
-              text,
+              isSummaryCommand,
+              isPodCommand,
               hasBotId: !!botId,
             });
 
