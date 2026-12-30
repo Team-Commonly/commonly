@@ -19,9 +19,10 @@
  *   - the agent is still a member of the pod, so nobody took it out since;
  *   - a paused row like it could be resumed (rowMayResume): its installer still
  *     has an account, and a hosted one is within its owner's cap;
- *   - the key that calls isn't on record as made by someone who couldn't make one
- *     now. A key works in every pod its name is active in, so any such key ends
- *     before the rows come back.
+ *   - the key that calls isn't on record as made by anyone but that person, or an
+ *     admin who may have the agent's key (adminKeyCheck). A key works in every
+ *     pod its name is active in, so any other key on record ends before the rows
+ *     come back.
  * An uninstalled row is never touched, and a revoked key never gets this far.
  */
 import type { Types } from 'mongoose';
@@ -32,7 +33,7 @@ import AgentIdentityService from './agentIdentityService';
 import { IDENTITY_COLLATION, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { identityNames } from './agentNames';
 import {
-  goneInstallers, identityHoldsRuntimeToken, identityIsPaused, isIdentityOwnerOnRecord,
+  adminKeyCheck, goneInstallers, identityHoldsRuntimeToken, identityIsPaused, isIdentityOwnerOnRecord,
   MovingRow, ownsIdentityCountingPaused, rowMayResume,
 } from './runtimeIdentityOwnership';
 
@@ -118,14 +119,19 @@ export const wakeableAgent = async (
 
 /**
  * Of these key makers, the ones a quiet agent answers to: its owner, or an admin
- * renewing the key for them. The same two may make a key (agent-tokens.ts).
+ * who may have its key (adminKeyCheck, the rule the key routes ask). So a key an
+ * admin made for an agent that isn't theirs, and couldn't get now, neither wakes
+ * the agent nor stays when it wakes.
  */
-export const makersItAnswersTo = async (owner: string, makers: unknown[]): Promise<Set<string>> => {
-  const ids = [...new Set(makers.filter(Boolean).map(String))];
+export const makersItAnswersTo = async (
+  agentName: string, instanceId: string, owner: string, makers: unknown[],
+): Promise<Set<string>> => {
+  const ids = [...new Set(makers.filter(Boolean).map(String))].filter((id) => id !== owner);
   const admins = ids.length
     ? await User.find({ _id: { $in: ids as unknown as Types.ObjectId[] }, role: 'admin' }).select('_id').lean<Array<{ _id: unknown }>>()
     : [];
-  return new Set([owner, ...admins.map((admin) => String(admin._id))]);
+  const checks = await Promise.all(admins.map((admin) => adminKeyCheck(admin._id, agentName, instanceId)));
+  return new Set([owner, ...admins.filter((_admin, index) => checks[index].allowed).map((admin) => String(admin._id))]);
 };
 
 /**
@@ -200,7 +206,7 @@ export const reviveInstallations = async (
   const quiet = await wakeableAgent(agentName, instanceId);
   if (!quiet) return 0;
   const recorded = keyMaker && String(keyMaker) !== String(await agentsAccount(agentName, instanceId));
-  if (recorded && !(await makersItAnswersTo(quiet.owner, [keyMaker])).has(String(keyMaker))) return 0;
+  if (recorded && !(await makersItAnswersTo(agentName, instanceId, quiet.owner, [keyMaker])).has(String(keyMaker))) return 0;
   // eslint-disable-next-line global-require, @typescript-eslint/no-require-imports
   const { revokeIdentityTokensNotFor } = require('../routes/registry/tokens');
   await revokeIdentityTokensNotFor(quiet.owner, agentName, instanceId, { keepUnrecorded: true });

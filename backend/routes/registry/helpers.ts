@@ -687,7 +687,38 @@ const resolveInstallation = async ({ agentName, podId, instanceId }: { agentName
   return { installation: null, instanceId: normalizedInstanceId };
 };
 
+/**
+ * The Settings model editor sends only these safe fields, never the full
+ * ADR-008 declaration.
+ */
+const onlySafeControls = (environment: any): boolean => Boolean(environment && typeof environment === 'object'
+  && !Array.isArray(environment)
+  && Object.keys(environment).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
+  && (!environment.sandbox || (typeof environment.sandbox === 'object'
+    && !Array.isArray(environment.sandbox)
+    && Object.keys(environment.sandbox).every((key) => key === 'mode'))));
+
+/**
+ * Whether this changes more than the model controls, so an admin needs the key
+ * rule to write it. An empty `sandbox` does: it takes the stored one away.
+ */
+const declaresEnvironment = (environment: any): boolean => environment !== undefined
+  && (!onlySafeControls(environment) || ('sandbox' in environment && !environment.sandbox));
+
+/**
+ * Whether a failed write of an installation may still have landed. A missed
+ * filter, a refused value, a duplicate and an active row all say it didn't;
+ * any other failure can be a lost answer.
+ */
+const writeMayHaveLanded = (error: any): boolean => (
+  !['DocumentNotFoundError', 'VersionError', 'ValidationError'].includes(error?.name)
+  && error?.code !== 11000 && error?.message !== 'Agent already installed'
+);
+
 module.exports = {
+  writeMayHaveLanded,
+  declaresEnvironment,
+  onlySafeControls,
   parseVerifiedFilter,
   escapeRegExp,
   getUserId,

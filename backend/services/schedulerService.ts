@@ -1885,8 +1885,9 @@ class SchedulerService {
     const allowed = new Map<InstallationDoc, boolean>();
     const needSibling: Array<{ install: InstallationDoc; key: string }> = [];
     const pairs = new Map<string, { agentName: string; instanceId: string }>();
-    // An install whose runtime can't be read is held, and never holds back the
-    // rest. Logged once per pass.
+    // An install whose runtime can't be read is held, like one whose lookup
+    // fails: a wake could spend a hosted owner's turn. Its digest stays unread
+    // for its next wake, and the rest go on. Logged once per pass.
     let unreadableLogged = false;
     const runsElsewhere = (install: InstallationDoc | null): boolean => {
       try {

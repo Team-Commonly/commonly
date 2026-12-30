@@ -19,7 +19,7 @@ export const ACTION_POD_ADMIN_ACCESS = 'pod.admin_access';
 export const ACTION_POD_ADMIN_REMOVAL = 'pod.admin_removal';
 /** An admin joined a pod nobody invited them to. */
 export const ACTION_POD_ADMIN_JOIN = 'pod.admin_join';
-/** An admin made a key for an agent they don't own. */
+/** An admin was given a key for an agent they don't own, or set its webhook URL or environment. */
 export const ACTION_TOKEN_ADMIN_ISSUE = 'agent_token.admin_issue';
 /** An admin opened or edited the memory of an agent they don't own. */
 export const ACTION_MEMORY_ADMIN_ACCESS = 'agent_memory.admin_access';

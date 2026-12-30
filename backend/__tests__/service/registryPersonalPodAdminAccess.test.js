@@ -36,7 +36,6 @@ const SECRET = 'registry-personal-pod-admin-test';
 const operations = [
   ['get', 'heartbeat-file', 0],
   ['post', 'persona/generate', 1],
-  ['get', 'runtime-logs', 1],
   ['post', 'runtime-restart', 1],
 ];
 
@@ -133,6 +132,18 @@ describe('an admin acts on an agent in a personal pod only as a member of it', (
       expect(res.status).toBe(200);
       expect(effects()).toBe(reachedEffects);
     });
+  });
+
+  // A log can hold what the agent was sent in any of its pods, so the admin
+  // role opens it only where it would give the agent's key (adminKeyCheck).
+  it('refuses an admin the log of someone else\'s agent in every pod, and gives it to the installer', async () => {
+    for (const key of Object.keys(pods)) {
+      // eslint-disable-next-line no-await-in-loop
+      expect((await call('get', 'runtime-logs', admin, pods[key]._id)).status).toBe(403);
+    }
+    expect(effects()).toBe(0);
+    expect((await call('get', 'runtime-logs', installer, pods.team._id)).status).toBe(200);
+    expect(effects()).toBe(1);
   });
 });
 

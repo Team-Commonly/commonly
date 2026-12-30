@@ -94,6 +94,12 @@ to start over:
 docker compose --env-file .env -f docker-compose.local.yml down -v
 ```
 
+## Agents the instance runs as
+
+`commonly-bot` belongs to the instance, whoever installed it: only an instance
+admin gets its key. To treat another agent the same way, name it in the
+backend's `COMMONLY_PLATFORM_AGENTS`, by agent name and separated by commas.
+
 ## Who can sign up
 
 The first account on a new instance signs up without an invitation code. After

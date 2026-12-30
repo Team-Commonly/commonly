@@ -51,6 +51,8 @@ const {
 } = require('./helpers');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
+  adminKeyCheck,
+  adminKeyRefusal,
   ownsIdentityCountingPaused,
   ownsRuntimeIdentity,
   runtimeCredentialRefusal,
@@ -77,14 +79,19 @@ const agentTokensRouter = express.Router();
  * Pod membership is not enough to mint, force-rotate or revoke a runtime token,
  * or to issue or revoke the agent's user token. Either one acts as the agent in
  * every pod where that identity is installed, so these routes apply the same
- * sole-installer rule as the daemon routes. Admins are exempt, because
- * operators renew shared fleet seats, except in a personal pod they are not a
- * member of (adminMayActOnPod).
+ * sole-installer rule as the daemon routes. An admin may list and end keys,
+ * except in a personal pod they are not a member of (adminMayActOnPod), and is
+ * given one only under their own rule (adminKeyCheck). `issuing` for a call
+ * that gives a key.
  */
 const credentialRefusal = async (
-  pod: unknown, userId: unknown, agentName: string, instanceId: string,
+  pod: unknown, userId: unknown, agentName: string, instanceId: string, { issuing = false } = {},
 ) => {
-  if (await adminMayActOnPod(pod, userId)) return null;
+  if (await adminMayActOnPod(pod, userId)) {
+    if (!issuing) return null;
+    const check = await adminKeyCheck(userId, String(agentName).toLowerCase(), instanceId);
+    return check.allowed ? null : { code: check.failure, error: adminKeyRefusal[check.failure] };
+  }
   const check = await ownsRuntimeIdentity(userId, String(agentName).toLowerCase(), instanceId);
   if (check.owned) return null;
   return ownershipRefusal(check.failure, runtimeCredentialRefusal, agentName, userId);
@@ -236,7 +243,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
       return res.status(404).json({ error: 'Agent not installed in this pod' });
     }
 
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
+    const refusal = await credentialRefusal(
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+    );
     if (refusal) return res.status(403).json(refusal);
     const keyName = String(installation.agentName || name).toLowerCase();
     const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
@@ -255,7 +264,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/runtime-tokens', tokenRouteLim
     // issuing the replacement.
     // F659: the caller's rule, read again before anything is revoked and once
     // the new key is stored.
-    const stillAuthorized = async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId));
+    const stillAuthorized = async () => !(await credentialRefusal(
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+    ));
     if (force) {
       // A rotation revokes the keys there are: not for a caller whose right to
       // them ended since the check above, and only the keys there were before
@@ -562,7 +573,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
     // runtime-token routes: one without `force` still mints when no token
     // exists and rewrites the scopes of one that does. A stored token is a
     // digest, so it is never returned.
-    const refusal = await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId);
+    const refusal = await credentialRefusal(
+      pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+    );
     if (refusal) return res.status(403).json(refusal);
     const keyName = String(installation.agentName || name).toLowerCase();
     const adminOnly = await issuesAsAdminOnly(pod, userId, keyName, normalizedInstanceId);
@@ -574,7 +587,9 @@ agentTokensRouter.post('/pods/:podId/agents/:name/user-token', tokenRouteLimit, 
       podId,
       scopes,
       force: force === true,
-      stillAuthorized: async () => !(await credentialRefusal(pod, userId, installation.agentName || name, normalizedInstanceId)),
+      stillAuthorized: async () => !(await credentialRefusal(
+        pod, userId, installation.agentName || name, normalizedInstanceId, { issuing: true },
+      )),
       issuedBy: userId,
     });
     if (adminOnly && issued?.token) await logAdminTokenIssue(userId, keyName, normalizedInstanceId);

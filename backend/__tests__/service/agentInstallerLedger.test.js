@@ -177,8 +177,9 @@ describe('the installer ledger (F722)', () => {
       );
       expect((await attach(bob)).status).toBe(200);
 
-      // The attach keeps installedBy when it brings a row back, so only the ledger has bob.
-      expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(ada._id));
+      // The row it brings back is bob's, so he can attach again. Only the ledger still has ada.
+      expect(String((await AgentInstallation.findOne({ podId: where._id }).lean()).installedBy)).toBe(String(bob._id));
+      expect((await attach(bob)).status).toBe(200);
       expect(await installers('claude-code', 'happy')).toEqual([String(ada._id), String(bob._id)].sort());
       expect(await podsOf('claude-code', 'happy')).toEqual([String(where._id)]);
     });
@@ -351,6 +352,9 @@ describe('the installer ledger (F722)', () => {
       // The Claude Code session attach records its installer before the pod
       // gains a member, further up than this scan looks; the attach tests
       // above check the ledger names the admin attaching.
+      'routes/registry/admin.ts: reactivate',
+      // The same attach undone when its key is refused: only ever sets
+      // 'stale', 'paused' or 'uninstalled'.
       'routes/registry/admin.ts: reactivate',
       'routes/registry/admin.ts: upsert',
       // pauseAgain: puts a row this request resumed back to the status it had

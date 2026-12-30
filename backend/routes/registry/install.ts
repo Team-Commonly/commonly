@@ -1,6 +1,7 @@
 // Agent install route — extracted from registry.js (GH#112)
 // Handles: POST /install
 const { copyInstallHandoffMemory } = require('../../services/installHandoffMemory');
+const { randomUUID } = require('crypto');
 const express = require('express');
 const { logOutboundFailure, ownErrorMessage } = require('../../utils/safeErrorLog');
 
@@ -64,6 +65,8 @@ const {
   buildAgentProfileId,
   composeInstallIntro,
   installIntroPlan,
+  declaresEnvironment,
+  writeMayHaveLanded,
 } = require('./helpers');
 const {
   AUTO_GRANTED_INTEGRATION_SCOPES,
@@ -72,6 +75,8 @@ const {
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
 const { invalidMinutes } = require('../../services/configMinutes');
 const {
+  adminKeyCheck,
+  adminKeyRefusal,
   identityHoldsRuntimeToken,
   identityIsDormant,
   RUNTIME_TOKEN_HELD,
@@ -79,6 +84,7 @@ const {
   willSolelyInstallRuntimeIdentity,
   webhookUrlRefusal,
 } = require('../../services/runtimeIdentityOwnership');
+const { logAdminTokenIssue } = require('../../services/auditService');
 const { endKeysOthersMade } = require('../../services/quietInstallationService');
 const { ownershipRefusal } = require('../../services/ownershipRefusal');
 const { webhookUrlRegistrationRefusal } = require('../../services/outboundUrlGuard');
@@ -376,6 +382,8 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (requestedListens !== undefined && typeof requestedListens !== 'boolean') {
       return res.status(400).json({ code: 'invalid_runtime_listens', error: 'config.runtime.listens must be true or false' });
     }
+    const badMinutes = invalidMinutes(normalizeConfigMap(config) || {});
+    if (badMinutes) return res.status(400).json({ code: 'invalid_config', ...badMinutes });
 
     let agent = await AgentRegistry.getByName(agentName);
 
@@ -682,15 +690,21 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         fields: environmentErrors,
       });
     }
-    const badMinutes = invalidMinutes(installConfig);
-    if (badMinutes) return res.status(400).json({ code: 'invalid_config', ...badMinutes });
     // A push webhook's replies are posted as the agent identity, so supplying
     // one takes the sole-installer rule the runtime-token routes apply
-    // (services/runtimeIdentityOwnership), admins exempt. This install creates
+    // (services/runtimeIdentityOwnership), and an admin theirs. This install creates
     // the caller's installation, so the rule here is that no one else holds an
     // active one. Checked before any write below.
     const requestedWebhookUrl = (installConfig.runtime as { webhookUrl?: unknown } | undefined)?.webhookUrl;
-    if (requestedWebhookUrl && !isAdminInstaller) {
+    // An admin takes the same rule for an environment as in settings, whoever
+    // installed the row it lands on: it runs where the agent's key is.
+    const asksKeyRule = isAdminInstaller && (requestedWebhookUrl || declaresEnvironment(installConfig.environment));
+    let keyNotTheirs = false;
+    if (asksKeyRule) {
+      const check = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId);
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      keyNotTheirs = !check.owner;
+    } else if (requestedWebhookUrl) {
       const ownership = await willSolelyInstallRuntimeIdentity(userId, safeAgentName, normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json(await ownershipRefusal(ownership.failure, webhookUrlRefusal, safeAgentName, userId));
@@ -1192,7 +1206,32 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     if (rowBefore?.status === 'stale') {
       await endKeysOthersMade(safeAgentName, normalizedInstanceId, rowBefore.installedBy);
     }
-    const installation = await AgentInstallation.install(agentName, podId, {
+    const installOp = randomUUID();
+    // The key rule again, as in settings: somebody else can have taken the
+    // agent up since the first check. Only while the row is still as this
+    // install left it, so one that person has made theirs since stands.
+    const takeBackUnlessTheirs = async (written: any, asLeft?: Record<string, unknown>) => {
+      const stillTheirs = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId)
+        .catch((error: unknown) => ({ allowed: false as const, error }));
+      if (stillTheirs.allowed) return null;
+      await takeBackInstallation(installationKey, rowBefore?.toObject() || null, {
+        installedBy: written.installedBy,
+        installGeneration: written.installGeneration || { $in: [null, 0] },
+        // A row read back after a lost answer can be a new owner's by then, and
+        // a handover always moves this.
+        ownershipFence: rowBefore?.ownershipFence ?? { $in: [null] },
+      }, asLeft ?? written.toObject());
+      // It leaves an agent whose row is installed, now or again. In a DM the
+      // agent was a member already, and couldn't be added again.
+      if ((!rowBefore || rowBefore.status === 'uninstalled')
+        && !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type))) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+        const { takeAgentOutOfPod } = require('./uninstallCleanup');
+        await takeAgentOutOfPod(safeAgentName, normalizedInstanceId, podId);
+      }
+      return stillTheirs;
+    };
+    const installation = await Promise.resolve(AgentInstallation.install(agentName, podId, {
       version: version || agent.latestVersion,
       config: installConfig,
       scopes: grantedScopes,
@@ -1201,10 +1240,56 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
       instanceId: normalizedInstanceId,
       displayName: effectiveDisplayName,
       ...(isAdminInstaller ? {} : { keepStoredConfig: ['spendCapUsdPerDay'] }),
+      ...(asksKeyRule ? { leaveDmRows: true, resumeOp: installOp } : {}),
       // A row brought back here is the caller's, as a new one would be. Not in a
       // DM: a guest can be the caller, so its row keeps the name it has.
       stampInstaller: !AgentIdentityService.DM_POD_TYPES_GUARD?.has(String(pod.type)),
+    })).catch(async (error: unknown) => {
+      // The row may hold the change though its answer was lost: logged, and
+      // under the key rule all the same. The install's own error goes on.
+      if (asksKeyRule && writeMayHaveLanded(error)) {
+        if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+        try {
+          const landed = await AgentInstallation.findOne({ podId: pod._id, resumeOp: installOp });
+          // Settings saved since then are on this row too, so the undo compares
+          // with what the install wrote, and those stand.
+          if (landed) {
+            const { schedule: _schedule, ...configWritten } = installConfig as Record<string, unknown>;
+            await takeBackUnlessTheirs(landed, {
+              ...landed.toObject(),
+              status: 'active',
+              version: version || agent.latestVersion,
+              displayName: rowBefore?.displayName,
+              scopes: grantedScopes,
+              githubIssueWrite,
+              config: configWritten,
+            });
+          }
+        } catch (undoError) {
+          console.error('[install] checking an install whose answer was lost failed:', (undoError as Error)?.message);
+        }
+      }
+      throw error;
     });
+    if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
+    if (asksKeyRule) {
+      const refused = await takeBackUnlessTheirs(installation);
+      if (refused) {
+        if ('error' in refused) throw refused.error;
+        return res.status(409).json({
+          code: 'mint_authority_lost', error: 'This agent changed hands while it was being installed. Reload and try again.',
+        });
+      }
+      // Its direct chats come back only with an install that still stands.
+      if (!await AgentInstallation.exists({
+        _id: installation._id, status: 'active', installGeneration: installation.installGeneration || { $in: [null, 0] },
+      })) {
+        return res.status(409).json({
+          code: 'installation_changed', error: 'This agent was changed elsewhere while it was being installed. Reload and try again.',
+        });
+      }
+      await AgentInstallation.reviveDmRows(safeAgentName, normalizedInstanceId, installConfig);
+    }
     if (installsInProcess && await identityHoldsRuntimeToken(safeAgentName, normalizedInstanceId)) {
       await takeBackInstallation(installationKey, previousRow);
       if (!previousRow || previousRow.status === 'uninstalled') {

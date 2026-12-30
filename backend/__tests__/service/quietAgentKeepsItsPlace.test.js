@@ -30,7 +30,7 @@ const agentWebSocketService = require('../../services/agentWebSocketService');
 const AgentCredential = require('../../models/AgentCredential');
 const AgentAutoJoinService = require('../../services/agentAutoJoinService');
 const { reviveStaleInstallations } = require('../../scripts/revive-stale-installations');
-const { endKeysOthersMade, reviveInstallations } = require('../../services/quietInstallationService');
+const { endKeysOthersMade, makersItAnswersTo, reviveInstallations } = require('../../services/quietInstallationService');
 const { hash } = require('../../utils/secret');
 
 const app = express();
@@ -989,20 +989,86 @@ describe('a quiet agent keeps its key and its place', () => {
     expect(Boolean(await AgentCredential.exists({ tokenHash: hash('cm_agent_older') }))).toBe(recorded);
   });
 
-  test('a key an admin renewed wakes it, and stays when it leaves another pod', async () => {
-    const admin = await person('operator');
-    await User.updateOne({ _id: admin }, { $set: { role: 'admin' } });
-    const removed = await joinPod();
-    const quiet = await joinPod();
-    const { token } = await tokens.issueRuntimeTokenForAgent(agentUser, 'renewed', removed, { ownerUserId: admin });
-    await markStale(quiet);
+  // One rule for whose key it is: an admin who couldn't get this agent's key
+  // now (adminKeyCheck) can't wake it with one made before.
+  describe('a key an admin made', () => {
+    const madeBy = async (maker, row) => (
+      await tokens.issueRuntimeTokenForAgent(agentUser, 'renewed', row, { ownerUserId: maker })
+    ).token;
+    let admin;
+    beforeEach(async () => {
+      admin = await person('operator');
+      await User.updateOne({ _id: admin }, { $set: { role: 'admin' } });
+    });
 
-    await request(app).delete(`/api/registry/agents/${AGENT}/pods/${removed.podId}`)
-      .query({ instanceId: 'default' }).set('Authorization', as(maya));
+    test.each([
+      ['with an owner on record', true],
+      ['with no owner on record', false],
+    ])('does not wake someone else\'s agent, %s', async (_name, recorded) => {
+      if (recorded) await User.updateOne({ _id: agentUser._id }, { $set: { 'botMetadata.ownerUserId': String(maya) } });
+      const quiet = await joinPod();
+      const token = await madeBy(admin, quiet);
+      await markStale(quiet);
 
-    const answer = await call(token);
-    expect(answer.status).toBe(200);
-    expect(answer.body.pods).toEqual([String(quiet.podId)]);
+      expect((await call(token)).status).toBe(401);
+      expect((await rowNow(quiet)).status).toBe('stale');
+      expect(await reviveStaleInstallations({ apply: true })).toMatchObject({ revived: 0, leftWithoutKey: 1 });
+      expect((await rowNow(quiet)).status).toBe('stale');
+    });
+
+    test('ends when the owner\'s key wakes the agent', async () => {
+      const quiet = await joinPod();
+      const theirs = await issueKey(quiet);
+      const other = 'cm_agent_made-by-an-admin';
+      await User.updateOne({ _id: agentUser._id }, {
+        $push: { agentRuntimeTokens: { tokenHash: hash(other), label: 'x' } },
+      });
+      await AgentCredential.create({
+        agentUserId: agentUser._id, ownerUserId: admin, kind: 'runtime', status: 'active', tokenHash: hash(other),
+      });
+      await markStale(quiet);
+
+      expect((await call(theirs)).status).toBe(200);
+      expect((await rowNow(quiet)).status).toBe('active');
+      expect((await call(other)).status).toBe(401);
+    });
+
+    test('ends when the agent leaves another pod', async () => {
+      const removed = await joinPod();
+      const quiet = await joinPod();
+      const token = await madeBy(admin, removed);
+      await markStale(quiet);
+
+      await request(app).delete(`/api/registry/agents/${AGENT}/pods/${removed.podId}`)
+        .query({ instanceId: 'default' }).set('Authorization', as(maya));
+
+      expect((await call(token)).status).toBe(401);
+      expect((await rowNow(quiet)).status).toBe('stale');
+    });
+
+    test('wakes an agent of their own, and stays when it leaves another pod', async () => {
+      const removed = await joinPod({ installedBy: admin });
+      const quiet = await joinPod({ installedBy: admin });
+      const token = await madeBy(admin, removed);
+      await markStale(quiet);
+
+      await request(app).delete(`/api/registry/agents/${AGENT}/pods/${removed.podId}`)
+        .query({ instanceId: 'default' }).set('Authorization', as(admin));
+
+      const answer = await call(token);
+      expect(answer.status).toBe(200);
+      expect(answer.body.pods).toEqual([String(quiet.podId)]);
+    });
+
+    test('counts only for an admin who may have the key', async () => {
+      const answersTo = async () => [...await makersItAnswersTo(AGENT, 'default', String(maya), [admin, stranger])];
+      // Nobody has it installed and no owner is on record, so an admin may.
+      expect(await answersTo()).toEqual([String(maya), String(admin)]);
+      const row = await joinPod();
+      expect(await answersTo()).toEqual([String(maya)]);
+      await markStale(row);
+      expect(await answersTo()).toEqual([String(maya)]);
+    });
   });
 
   test('taking it out of one pod ends the keys its owner did not make, and keeps theirs', async () => {

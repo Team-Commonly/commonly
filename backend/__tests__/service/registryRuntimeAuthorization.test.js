@@ -167,9 +167,11 @@ describe('registry runtime authorization', () => {
         adapter === 'getAgentRuntimeLogs' ? [200] : []
       ));
     });
-    it('allows a global admin without pod membership', async () => {
-      expect((await call(method, operation, admin)).status).toBe(200);
-      expect(adapters[adapter]).toHaveBeenCalled();
+    // The log can hold what the agent was sent, so the role alone doesn't open it.
+    const forAdmin = operation === 'runtime-logs' ? 403 : 200;
+    it(`answers a global admin without pod membership ${forAdmin}`, async () => {
+      expect((await call(method, operation, admin)).status).toBe(forAdmin);
+      expect(adapters[adapter]).toHaveBeenCalledTimes(forAdmin === 200 ? 1 : 0);
     });
     it('requires an installation even for an admin', async () => {
       expect((await call(method, operation, admin, { podId: ownPod._id })).status).toBe(404);

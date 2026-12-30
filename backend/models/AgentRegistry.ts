@@ -590,10 +590,14 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
    * read and the save is kept, not overwritten.
    */
   keepStoredConfig?: string[];
+  /** Leaves the DM rows the agent left with to the caller, who may still undo this install (reviveDmRows). */
+  leaveDmRows?: boolean;
+  /** The caller's own stamp for the row, so it can find what it wrote when the answer is lost. */
+  resumeOp?: string;
 }) {
   const {
     version, scopes, githubIssueWrite, installedBy, instanceId = 'default', displayName, stampInstaller,
-    keepStoredConfig = [],
+    keepStoredConfig = [], leaveDmRows = false, resumeOp,
   } = options;
   const config = withoutSchedule(options.config);
   // F722: the installer ledger first, so no install lands that it missed.
@@ -650,7 +654,7 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
     // write, so a failed resume's put-back can't pause it again. Marked by
     // hand: when the row had no stamp at read, assigning undefined is no
     // change to the document, and a resume can stamp it before this save.
-    existing.resumeOp = undefined;
+    existing.resumeOp = resumeOp;
     existing.markModified('resumeOp');
     let saved;
     try {
@@ -670,14 +674,14 @@ AgentInstallationSchema.statics.install = async function (agentName: string, pod
       existing.$where = previousWhere;
     }
     // eslint-disable-next-line no-await-in-loop
-    await reviveDmRows(this, agentName, instanceId, rowConfig);
+    if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, rowConfig);
     return saved;
   }
   const created = await this.create({
     agentName: agentName.toLowerCase(), podId, instanceId, displayName, version, config, scopes, installedBy,
-    githubIssueWrite: githubIssueWrite === true,
+    githubIssueWrite: githubIssueWrite === true, ...(resumeOp ? { resumeOp } : {}),
   });
-  await reviveDmRows(this, agentName, instanceId, config);
+  if (!leaveDmRows) await reviveDmRows(this, agentName, instanceId, config);
   return created;
 };
 

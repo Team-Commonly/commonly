@@ -68,6 +68,7 @@ const INTENTIONAL_DIFFERENCES = {
     COMMONLY_API_URL: 'the backend service on the compose network',
     AGENT_PROVISIONER_K8S: 'no Kubernetes to provision agent pods into',
     AGENT_COMPUTER_ENABLED: 'the agent computer runs as cluster pods',
+    COMMONLY_PLATFORM_AGENTS: "not set by the chart; this site's own support agent",
     SENTRY_RELEASE: "the VM's image tag",
     PERSON_RECORDS_END_FROM: 'not set by the chart; when this deployment started ending records about a person',
     COMMONLY_BOT_CONFIG_PATH: "not set by the chart (Kubernetes writes a ConfigMap); the image's default path, stated",

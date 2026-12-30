@@ -52,7 +52,7 @@ const holdsWorkingKey = async (agentName: string, instanceId: string, owner?: st
       if (!await runtimeCredentialRefusalReason(credential)
         // On record under the agent itself: no maker on record (reviveInstallations).
         && (!owner || maker === String(agentUser?._id)
-          || (await makersItAnswersTo(owner, [maker])).has(maker))) return true;
+          || (await makersItAnswersTo(agentName, instanceId, owner, [maker])).has(maker))) return true;
     }
   }
   return false;

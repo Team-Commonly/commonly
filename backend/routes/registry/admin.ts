@@ -6,7 +6,9 @@ import {
 } from '../../services/auditService';
 import { IDENTITY_COLLATION, installationIdentityFilter } from '../../services/agentInstallationIdentity';
 import { PERSONAL_POD_TYPES } from '../../services/podTypePolicyService';
-import { ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
+import { adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity } from '../../services/runtimeIdentityOwnership';
+import { randomUUID } from 'crypto';
+
 const express = require('express');
 const auth = require('../../middleware/auth');
 const adminAuth = require('../../middleware/adminAuth');
@@ -15,6 +17,7 @@ const Pod = require('../../models/Pod');
 const User = require('../../models/User');
 const AgentIdentityService = require('../../services/agentIdentityService');
 const AgentEventService = require('../../services/agentEventService');
+const { endKeysOthersMade } = require('../../services/quietInstallationService');
 const { retireHostedRoomRows } = require('../../services/hostedRuntimeService');
 const { retireDmRowsWithAgent } = require('../../services/agentDmRowService');
 const { hash, randomSecret } = require('../../utils/secret');
@@ -414,6 +417,12 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     if (await runsInProcess(null, { agentName: 'claude-code', instanceId })) {
       return res.status(409).json({ code: 'in_process_agent_no_token', error: new InProcessAgentTokenRefused().message });
     }
+    // An instance named here can be an agent there already is, so its key
+    // follows the token routes' rule for an admin. A new one is theirs.
+    const keyCheck = await adminKeyCheck(getUserId(req), 'claude-code', instanceId);
+    if (!keyCheck.allowed) {
+      return res.status(403).json({ code: keyCheck.failure, error: adminKeyRefusal[keyCheck.failure] });
+    }
 
     // Default to Commonly's existing `<Primary> (Context)` parenthetical naming
     // pattern — see live DB examples like 'Backend Engineer (Nova)', 'Dev PM (Theo)'.
@@ -463,16 +472,18 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
     // Whether this is a key to somebody else's agent, asked before the rows
     // below name the admin. A session made here is nobody else's. An older row
     // with no instance id is the default instance's.
-    const someoneElses = Boolean(await AgentInstallation.exists({
+    // One whose account outlived its rows isn't the admin's either (keyCheck).
+    const someoneElses = !keyCheck.owner || (Boolean(await AgentInstallation.exists({
       ...installationIdentityFilter('claude-code', String(instanceId)), installedBy: { $ne: attachingUserId },
     }).collation(IDENTITY_COLLATION)) && !(await ownsRuntimeIdentity(attachingUserId, 'claude-code', String(instanceId))
-      .then((check) => check.owned, () => false));
+      .then((check) => check.owned, () => false)));
     await recordInstaller('claude-code', instanceId, attachingUserId, pod._id);
 
     // Ensure pod membership — plain ObjectId array per Pod.members invariant.
     // The DM refusal above ran before the identity; this one holds for the
     // read below (an identity that left the DM in between).
     const isMember = pod.members?.some((m: any) => m.toString() === agentUser._id.toString());
+    let joinedNow = false;
     if (!isMember) {
       if (DM_POD_TYPES_GUARD.has(String(pod.type))) {
         return res.status(403).json({ error: DM_ATTACH_REFUSED });
@@ -497,6 +508,7 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
         if (!nowMember) return res.status(403).json({ error: DM_ATTACH_REFUSED });
         // Someone else added the agent meanwhile and mirrored their own add.
       } else {
+        joinedNow = true;
         // F183: best-effort PG mirror write; never fails the attach.
         // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
         await require('../../services/pgMirrorWrite').mirrorMemberAdded(String(pod._id), String(agentUser._id));
@@ -505,7 +517,21 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
 
     // Upsert AgentInstallation so agentRuntimeAuth authorizes this pod for the token.
     // Its installer went to the ledger above, before the pod gained a member.
-    await AgentInstallation.findOneAndUpdate(
+    // A row brought back from uninstalled is this admin's, as an install makes
+    // it (AgentInstallation.install). A DM's row keeps the name it has.
+    if (!DM_POD_TYPES_GUARD.has(String(pod.type))) {
+      await AgentInstallation.updateOne(
+        { agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'uninstalled' },
+        { $set: { installedBy: attachingUserId } },
+      );
+    }
+    // Waking a quiet place ends the keys other people made, as an install does.
+    const quiet = await AgentInstallation.findOne({
+      agentName: 'claude-code', podId: pod._id, instanceId: { $eq: instanceId }, status: 'stale',
+    }).select('installedBy').lean() as { installedBy?: unknown } | null;
+    if (quiet) await endKeysOthersMade('claude-code', instanceId, quiet.installedBy);
+    const attachOp = randomUUID();
+    const rowBefore = await AgentInstallation.findOneAndUpdate(
       { agentName: 'claude-code', podId, instanceId },
       {
         $setOnInsert: {
@@ -518,13 +544,12 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
           scopes: ['context:read', 'messages:write', 'memory:read'],
           config: { runtime: { runtimeType: 'claude-code' } },
         },
-        $set: { status: 'active' },
-        // A failed resume's put-back matches its stamp; an attach clears it.
-        $unset: { resumeOp: 1 },
+        // This attach's own stamp, for its undo below. A failed resume's
+        // put-back matches its own, so it can't pause the row from here on.
+        $set: { status: 'active', resumeOp: attachOp },
       },
-      { upsert: true, returnDocument: 'after' },
+      { upsert: true, returnDocument: 'before' },
     );
-    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     // Always issue a fresh token for this session (never reuse — each session is independent)
     const expiresInSeconds = Number(expiresIn) || 86400; // default 24h
@@ -539,7 +564,55 @@ adminRouter.post('/admin/agents/claude-code/session-token', auth, adminAuth, asy
       expiresAt,
     });
     await agentUser.save();
+    // Somebody else can have taken the agent up since the check above.
+    const stillTheirs = await adminKeyCheck(attachingUserId, 'claude-code', instanceId)
+      .catch((error: unknown) => ({ allowed: false as const, error }));
+    if (!stillTheirs.allowed) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      // Nor does a row this attach made active stay: it would refuse the other
+      // person their own key. A quiet one is quiet again and a paused one paused.
+      // One that was active before is left, and so is one another attach, an
+      // install or a resume has made active since: each clears or replaces the stamp.
+      const rested = rowBefore?.status === 'stale' || rowBefore?.status === 'paused';
+      if (rowBefore?.status !== 'active') {
+        const undone = await AgentInstallation.updateOne(
+          {
+            agentName: 'claude-code',
+            podId: pod._id,
+            instanceId: { $eq: instanceId },
+            status: 'active',
+            installedBy: rested ? rowBefore.installedBy : attachingUserId,
+            resumeOp: { $eq: attachOp },
+          },
+          { $set: { status: rested ? rowBefore.status : 'uninstalled' } },
+        );
+        // It puts the agent back when another attach came in since the write above.
+        if (joinedNow && undone.modifiedCount) await takeAgentOutOfPod('claude-code', instanceId, pod._id);
+      }
+      if ('error' in stillTheirs) throw stillTheirs.error;
+      return res.status(409).json({
+        code: 'mint_authority_lost', error: 'This agent changed hands while its key was being made. Reload and try again.',
+      });
+    }
+    // The agent can have been removed or deleted before its key was stored, and
+    // the key would outlive that and bring its direct chats back.
+    const standing = await AgentInstallation.exists({
+      agentName: 'claude-code',
+      podId: pod._id,
+      instanceId: { $eq: instanceId },
+      status: 'active',
+      installGeneration: rowBefore?.installGeneration || { $in: [null, 0] },
+    }).catch((error: unknown) => ({ error }));
+    if (!standing || 'error' in standing) {
+      await revokeRuntimeTokenEverywhere(hash(rawToken));
+      if (standing) throw standing.error;
+      return res.status(409).json({
+        code: 'installation_changed', error: 'This agent was changed elsewhere while its key was being made. Reload and try again.',
+      });
+    }
     if (someoneElses) await logAdminTokenIssue(attachingUserId, 'claude-code', instanceId);
+    // Its direct chats come back only now, so a refused attach wakes none.
+    await AgentInstallation.reviveDmRows('claude-code', instanceId);
 
     console.log(`Issued claude-code session token: instanceId=${instanceId} pod=${pod.name} expires=${expiresAt.toISOString()}`);
 

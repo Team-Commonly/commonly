@@ -334,7 +334,7 @@ export const disconnectIdentity = (agentName: string, instanceId: string): void 
 
 /**
  * Ends the bearers of a quiet identity that weren't made by `ownerUserId` or an
- * admin (makersItAnswersTo). One with no maker on record ends too, unless
+ * admin who may have its key (makersItAnswersTo). One with no maker on record ends too, unless
  * `keepUnrecorded`: older keys have none, and the agent's own may be one.
  */
 export const revokeIdentityTokensNotFor = async (
@@ -357,7 +357,8 @@ export const revokeIdentityTokensNotFor = async (
     ? await User.findOne({ _id: read.agentUserId, apiTokenHash: read.userTokenHash }).select('apiTokenIssuedBy').lean()
     : null;
   const userTokenMaker = agentUser?.apiTokenIssuedBy;
-  const kept = await makersItAnswersTo(ownerUserId, [...records.map((row) => row.ownerUserId), userTokenMaker]);
+  const makers = [...records.map((row) => row.ownerUserId), userTokenMaker];
+  const kept = await makersItAnswersTo(agentName, instanceId, ownerUserId, makers);
   // The agent itself made no key. It is on record as the installer of a pod it
   // joined on its own, so such a record says nothing about who did.
   const ends = (maker: unknown) => (
@@ -381,8 +382,8 @@ export const revokeIdentityTokensNotFor = async (
  * from before instance ids were stored (no instanceId) is the default
  * instance's, and while one is active the bearer stays (F760).
  *
- * A quiet row the agent's next call would wake keeps the keys its owner or an
- * admin made: removing the agent from another pod doesn't end that place. Only
+ * A quiet row the agent's next call would wake keeps the keys its owner made, or an
+ * admin who may have its key: removing the agent from another pod doesn't end that place. Only
  * those: the last pod may have been someone else's install of the same name, and
  * a key that person made must not wake this one. `leftPodId` is the pod a person just took the
  * agent out of, where its quiet rows end as well. An install passes

@@ -34,18 +34,19 @@
  * every question here covers each name the identity goes by (identityNames),
  * the same names a key acts under. A row a mention wrote names whoever typed
  * it, so it is never that person's claim. The platform's own agent belongs to
- * no installer at all (isPlatformAgent); admins are exempt where the callers
- * exempt them.
+ * no installer at all (isPlatformAgent). An admin has their own rule, below
+ * (adminKeyCheck).
  *
  * Moved here from routes/agentBinding.ts on 2026-10-14, so the daemon routes
  * and the token routes share one rule. Setting a push webhook URL (install and
- * agent-config routes) applies it too, admins exempt.
+ * agent-config routes) applies it too.
  */
 
 import { randomUUID } from 'crypto';
 import mongoose from 'mongoose';
 import { installationIdentityFilter, installationIdentityFilterForNames } from './agentInstallationIdentity';
 import { identityNames, isPersonRunBuiltIn, isPlatformAgent, resolveAgentType } from './agentNames';
+import { PERSONAL_POD_TYPES } from './podTypePolicyService';
 
 export type OwnershipFailure = 'owner_installation_missing' | 'another_installer' | 'unknown_installer' | 'platform_agent'
   | 'held_before';
@@ -331,6 +332,23 @@ const plainConfig = (config: unknown): Record<string, unknown> => {
   if (config instanceof Map) return Object.fromEntries(config);
   return config && typeof config === 'object' ? { ...(config as Record<string, unknown>) } : {};
 };
+const isPlainObject = (value: unknown): value is Record<string, unknown> => (
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+  && !(value instanceof Map) && typeof (value as { toHexString?: unknown }).toHexString !== 'function'
+);
+/**
+ * `now` with what a write changed (`before` to `left`) put back, wherever `now` still holds what
+ * the write left. It looks inside objects, so a later edit of one setting doesn't keep its neighbours.
+ */
+const withoutWrite = (now: unknown, left: unknown, before: unknown): unknown => {
+  if (sameValue(now, left)) return before;
+  if (!isPlainObject(now) || !isPlainObject(left)) return now;
+  const was = isPlainObject(before) ? before : {};
+  const names = new Set([...Object.keys(now), ...Object.keys(left), ...Object.keys(was)]);
+  const kept = [...names].map((name) => [name, withoutWrite(now[name], left[name], was[name])] as const)
+    .filter(([, value]) => value !== undefined);
+  return kept.length || isPlainObject(before) ? Object.fromEntries(kept) : before;
+};
 /** The config keys that decide whether a row runs in process (hostedEngine.configRunsInProcess). */
 const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
 
@@ -341,8 +359,8 @@ const IN_PROCESS_CONFIG_KEYS = ['runtime', 'hosted'];
  * a change that landed since (a handover's cutover, a reinstall) stands.
  *
  * `asLeft`, the row as the write saved it, keeps a later write's edits: a
- * field (and each config key) goes back only while it still holds what the
- * write left. The undo writes only the fields it changes, each only while it
+ * field (and each setting inside a config key) goes back only while it still
+ * holds what the write left. The undo writes only the fields it changes, each only while it
  * still holds the value just read, so an edit that lands between that read
  * and the write (whatever its timestamp) stands, and the undo reads again. If what is left would still run in process when `previous` did
  * not, the runtime, the hosted engine and the status go back regardless, so
@@ -412,12 +430,16 @@ export const takeBackInstallation = async (
     });
     const now = plainConfig(current.config);
     const config: Record<string, unknown> = { ...now };
+    // The later write's own runtime decides whether the row would stay in
+    // process, so that is asked of each key as a whole first.
+    const wholeKeys: Record<string, unknown> = { ...now };
     new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(now)]).forEach((name) => {
-      if (!sameValue(now[name], left[name])) return;
-      if (before[name] === undefined) delete config[name];
-      else config[name] = before[name];
+      const value = withoutWrite(now[name], left[name], before[name]);
+      if (value === undefined) delete config[name];
+      else config[name] = value;
+      if (sameValue(now[name], left[name])) wholeKeys[name] = before[name];
     });
-    if (inService(next.status, config) && !inService(previous.status, before)) {
+    if ([config, wholeKeys].some((kept) => inService(next.status, kept)) && !inService(previous.status, before)) {
       IN_PROCESS_CONFIG_KEYS.forEach((name) => {
         if (before[name] === undefined) delete config[name];
         else config[name] = before[name];
@@ -448,7 +470,21 @@ export const takeBackInstallation = async (
     );
     if (written.matchedCount) return;
   }
-  // Still moving after three reads: if the row runs in process and did not
+  // Still moving after three reads. A webhook address or an environment the
+  // write brought goes back by itself, whatever changes around it: each write
+  // here depends on that one setting alone.
+  const brought = [['runtime', 'webhookUrl'], ...Object.keys(plainConfig(left.environment)).map((name) => ['environment', name])]
+    .map(([name, setting]) => ({
+      path: `config.${name}.${setting}`, value: plainConfig(left[name])[setting], was: plainConfig(before[name])[setting],
+    }))
+    .filter(({ path, value, was }) => path.split('.').length === 3 && !path.includes('$')
+      && value !== undefined && value !== null && !sameValue(value, was));
+  for (const { path, value, was } of brought) {
+    // eslint-disable-next-line no-await-in-loop
+    await AgentInstallation.updateOne({ $and: [row, { [path]: { $eq: value } }] }, was === undefined
+      ? { $unset: { [path]: 1 } } : { $set: { [path]: was } });
+  }
+  // If the row runs in process and did not
   // before, what decides that goes back, and the rest stays as the later
   // writes left it.
   if (inService(previous.status, before)) return;
@@ -858,6 +894,86 @@ export const willSolelyInstallRuntimeIdentity = async (
 ): Promise<OwnershipCheck> => {
   const failure = await otherInstallerFailure(ownerUserId, agentName, instanceId);
   return failure ? { owned: false, failure } : { owned: true };
+};
+
+export type AdminKeyRefusal = 'owned_by_another' | 'another_installer' | 'unknown_installer' | 'in_direct_chat';
+
+type AdminKeyCheck =
+  | { allowed: true; owner: boolean }
+  | { allowed: false; failure: AdminKeyRefusal };
+
+/**
+ * Whether an instance admin may have this agent's key, or say where its posts
+ * come from (a webhook URL). Either one reads and posts as the agent wherever
+ * it is, so the admin role alone doesn't open it:
+ *   - the owner on record always may;
+ *   - with no owner on record (or one whose account is gone), an admin may
+ *     while nobody else has it installed and it is in no personal pod without
+ *     them;
+ *   - the platform's own agents are every admin's.
+ * `owner` says whether the agent is theirs: for one that isn't, the caller
+ * logs what the admin was given. Ending a key gives nobody anything, so it
+ * doesn't ask this.
+ */
+export const adminKeyCheck = async (
+  adminId: unknown, agentName: string, instanceId: string,
+): Promise<AdminKeyCheck> => {
+  if (isPlatformAgent(agentName)) return { allowed: true, owner: false };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const User = require('../models/User');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const Pod = require('../models/Pod');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
+  const AgentIdentityService = require('./agentIdentityService');
+  const { buildAgentEmail, isAgentOwnedRow } = AgentIdentityService;
+  const type = resolveAgentType(agentName);
+  const named = await User.findOne({ username: AgentIdentityService.buildAgentUsername(type, instanceId) })
+    .select('_id isBot email botType botMetadata.agentName botMetadata.ownerUserId').lean();
+  // Accounts from before agents were marked `isBot` count too.
+  const bot = named && (named.isBot || named.botMetadata?.ownerUserId
+    || isAgentOwnedRow(named, buildAgentEmail(type, instanceId))) ? named : null;
+  const recorded = bot?.botMetadata?.ownerUserId ? String(bot.botMetadata.ownerUserId) : null;
+  if (recorded === String(adminId)) return { allowed: true, owner: true };
+  if (recorded && !(await goneInstallers([recorded])).has(recorded)) {
+    return { allowed: false, failure: 'owned_by_another' };
+  }
+
+  // Paused rows too: a paused agent acts there again once it is resumed, and
+  // resuming asks nothing about keys.
+  const { installations, dmPodTypes } = await identityRows(agentName, instanceId, PLACED_ROWS);
+  const inPods = installations.filter((row) => !dmPodTypes.has(String(row.podId)));
+  const others = inPods.filter((row) => String(row.installedBy) !== String(adminId));
+  if (others.some((row) => !row.installedBy)) return { allowed: false, failure: 'unknown_installer' };
+  const gone = await goneInstallers(others.map((row) => row.installedBy));
+  if (others.some((row) => !gone.has(String(row.installedBy)))) return { allowed: false, failure: 'another_installer' };
+
+  // By membership and by row: a key opens a pod its agent is installed in.
+  const personal = await Pod.find({
+    type: { $in: [...PERSONAL_POD_TYPES] },
+    $or: [
+      { _id: { $in: installations.map((row) => row.podId).filter(Boolean) } },
+      ...(bot ? [{ members: bot._id }] : []),
+    ],
+  }).select('members').lean();
+  const without = personal.some((pod: { members?: unknown[] }) => (
+    !(pod.members || []).some((member) => String(member) === String(adminId))
+  ));
+  if (without) return { allowed: false, failure: 'in_direct_chat' };
+  // An agent nobody has yet is about to be this admin's. Any other is theirs by
+  // the rule everybody else's keys take; one that can't be read is logged.
+  if (!bot && !others.length) return { allowed: true, owner: true };
+  const own = await ownsRuntimeIdentity(adminId, agentName, instanceId).then((check) => check.owned, () => false);
+  return { allowed: true, owner: own };
+};
+
+/** User-facing refusal for an admin, for a key, a webhook URL and an environment. */
+export const adminKeyRefusal: Record<AdminKeyRefusal, string> = {
+  owned_by_another: 'This agent belongs to someone else, so only they can get its key, or set its webhook URL or environment.',
+  another_installer: 'Someone else has this agent installed, so an administrator can\'t get its key, or set its webhook URL or environment.',
+  unknown_installer:
+    'An installation of this agent has no recorded installer, so an administrator can\'t get its key, or set its webhook URL or environment.',
+  in_direct_chat:
+    'This agent is in a direct chat you are not in, so an administrator can\'t get its key, or set its webhook URL or environment.',
 };
 
 /** The same without a suggested name, for a route that answers in its own shape (services/ownershipRefusal has the full one). */

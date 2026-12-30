@@ -1,8 +1,9 @@
 // Agent configuration update route — extracted from registry.js (GH#112)
 // Handles: PATCH /pods/:podId/agents/:name
 const express = require('express');
-const { logAdminPodAccess } = require('../../services/auditService');
+const { logAdminPodAccess, logAdminTokenIssue } = require('../../services/auditService');
 const { randomUUID } = require('crypto');
+const { isDeepStrictEqual } = require('util');
 const auth = require('../../middleware/auth');
 const { AgentInstallation } = require('../../models/AgentRegistry');
 const AgentProfile = require('../../models/AgentProfile');
@@ -18,6 +19,9 @@ const {
   normalizeSkillEnvEntries,
   userHasPodAccess,
   buildAgentProfileId,
+  declaresEnvironment,
+  writeMayHaveLanded,
+  onlySafeControls,
 } = require('./helpers');
 const {
   normalizeToolPolicy,
@@ -25,6 +29,8 @@ const {
 } = require('./tokens');
 const { validateEnvironmentMcpEntries } = require('../../utils/environmentSpecValidation');
 const {
+  adminKeyCheck,
+  adminKeyRefusal,
   goneInstallers,
   heldTokenOnRowRefusal,
   identityHoldsRuntimeToken,
@@ -319,7 +325,8 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     // somewhere new. The webhook's replies are posted as the agent identity, so
     // setting or changing `config.runtime.webhookUrl` takes the sole-installer
     // rule the runtime-token routes apply (services/runtimeIdentityOwnership),
-    // admins exempt. Clearing it, or resending the stored value, does not.
+    // and an admin theirs, asked below once the rows the write reaches are
+    // known. Clearing it, or resending the stored value to the same rows, does not.
     const requestedWebhookUrl = config?.runtime?.webhookUrl;
     const storedWebhookUrl = normalizeConfigMap(installation.config)?.runtime?.webhookUrl;
     if (requestedWebhookUrl && requestedWebhookUrl !== storedWebhookUrl && !isInstanceAdmin) {
@@ -334,16 +341,10 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       if (config) {
         const existingConfig = normalizeConfigMap(targetInstallation.config) || {};
         const nextConfig = keepingJoinSource({ ...existingConfig, ...config }, existingConfig);
-        // The Settings model editor receives only these safe fields, never
-        // the full ADR-008 declaration. Preserve MCP, workspace and sandbox
-        // values when it changes a model/effort/adapter control.
+        // Preserve MCP, workspace and sandbox values when the Settings model
+        // editor changes a model/effort/adapter control.
         const environmentControls = config.environment;
-        if (environmentControls && typeof environmentControls === 'object'
-          && !Array.isArray(environmentControls)
-          && Object.keys(environmentControls).every((key) => ['model', 'effort', 'adapter', 'sandbox'].includes(key))
-          && (!environmentControls.sandbox || (typeof environmentControls.sandbox === 'object'
-            && !Array.isArray(environmentControls.sandbox)
-            && Object.keys(environmentControls.sandbox).every((key) => key === 'mode')))) {
+        if (onlySafeControls(environmentControls)) {
           nextConfig.environment = { ...(existingConfig.environment || {}), ...environmentControls,
             ...(environmentControls.sandbox ? { sandbox: {
               ...(existingConfig.environment?.sandbox || {}), ...environmentControls.sandbox,
@@ -462,6 +463,20 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
     const webhookUrlChangesARow = requestedWebhookUrl && installationsToUpdate.some(
       (entry: any) => normalizeConfigMap(entry.config)?.runtime?.webhookUrl !== requestedWebhookUrl,
     );
+    // What a declared environment runs on the owner's machine can read the
+    // agent's key there, so an admin needs the key rule to write one as well.
+    // Asked of every row the write reaches: this row's own value would
+    // otherwise be copied onto somebody else's row unasked.
+    const environmentChangesARow = declaresEnvironment(config?.environment) && installationsToUpdate.some(
+      (entry: any) => !isDeepStrictEqual(normalizeConfigMap(entry.config)?.environment, config.environment),
+    );
+    const asksKeyRule = isInstanceAdmin && (webhookUrlChangesARow || environmentChangesARow);
+    let keyNotTheirs = false;
+    if (asksKeyRule) {
+      const check = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+      keyNotTheirs = !check.owner;
+    }
     if (webhookUrlChangesARow) {
       const schemeRefusal = webhookUrlRegistrationRefusal(requestedWebhookUrl);
       if (schemeRefusal) return res.status(400).json({ code: 'webhook_url_refused', error: schemeRefusal });
@@ -599,6 +614,21 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       previous: entry.toObject(),
       entry,
     }));
+    const rowsUnderKeyRule = !asksKeyRule ? [] : installationsToUpdate.map((entry: any) => ({
+      key: { agentName: entry.agentName, podId: entry.podId, instanceId: entry.instanceId },
+      previous: entry.toObject(),
+      entry,
+    }));
+    // The key rule again, as the key routes ask it once a key is made:
+    // somebody else can have taken the agent up since the first check. Every
+    // row goes back, also when the question can't be answered.
+    const takeBackUnlessTheirs = async () => {
+      const stillTheirs = await adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId)
+        .catch((error: unknown) => ({ allowed: false as const, error }));
+      if (stillTheirs.allowed) return null;
+      await takeBack(rowsUnderKeyRule);
+      return stillTheirs;
+    };
     const rowsAsked = status !== 'active' ? [] : installationsToUpdate
       .filter((entry: any) => entry.status !== 'active')
       .map((entry: any) => ({
@@ -763,6 +793,7 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
       // and a resume another request saved since carries that request's id
       // and stands. The rows that entered in process go back only once saved.
       const savedIds = new Set<string>();
+      let answerLost = false;
       try {
         for (const targetInstallation of installationsToUpdate) {
           const statusBefore = targetInstallation.status;
@@ -807,6 +838,14 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
             console.error('[agent-config] putting rows back after a failed save failed:', (result.reason as Error)?.message);
           }
         }));
+        answerLost = writeMayHaveLanded(saveError);
+        // Rows this request saved, or may have, are under the key rule all the
+        // same. The save's own error goes on.
+        if (asksKeyRule && (savedIds.size || answerLost)) {
+          await takeBackUnlessTheirs().catch((undoError: unknown) => {
+            console.error('[agent-config] putting back settings under the key rule failed:', (undoError as Error)?.message);
+          });
+        }
         // Mongoose reports a save whose filter no longer matches as either name.
         if (['DocumentNotFoundError', 'VersionError'].includes(saveError?.name)) {
           return res.status(409).json({
@@ -815,6 +854,19 @@ agentConfigRouter.patch('/pods/:podId/agents/:name', auth, async (req: any, res:
           });
         }
         throw saveError;
+      } finally {
+        // Logged once a row holds the change, or may: a save can apply and
+        // lose its answer.
+        if (keyNotTheirs && (savedIds.size || answerLost)) await logAdminTokenIssue(userId, name.toLowerCase(), normalizedInstanceId);
+      }
+      if (asksKeyRule) {
+        const refused = await takeBackUnlessTheirs();
+        if (refused) {
+          if ('error' in refused) throw refused.error;
+          return res.status(409).json({
+            code: 'mint_authority_lost', error: 'This agent changed hands while its settings were being saved. Reload and try again.',
+          });
+        }
       }
       // When the token question can't be answered once saved, the rows that
       // entered in process go back as they were, and every row this request

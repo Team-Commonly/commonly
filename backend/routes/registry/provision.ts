@@ -43,7 +43,9 @@ const { logInstallRefusal } = require('../../services/installRefusalLog');
 const { logAdminTokenIssue } = require('../../services/auditService');
 const { moltbotRuntimeRetired, RUNTIME_RETIRED_BODY } = require('../../services/retiredRuntime');
 const { isPlatformAgent } = require('../../services/agentNames');
-const { ownsRuntimeIdentity, runtimeCredentialRefusal } = require('../../services/runtimeIdentityOwnership');
+const {
+  adminKeyCheck, adminKeyRefusal, ownsRuntimeIdentity, runtimeCredentialRefusal,
+} = require('../../services/runtimeIdentityOwnership');
 const { ownershipRefusal } = require('../../services/ownershipRefusal');
 
 // Inlined per-route limiter on this DB-touching handler. The previous version
@@ -193,13 +195,18 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
     }
 
     // Provisioning mints (and with force, rotates) the identity's runtime token,
-    // which acts in every pod the identity is installed in: the same
-    // sole-installer rule as the token routes, admins exempt.
+    // which acts in every pod the identity is installed in: the same rules as
+    // the token routes, for an admin and for anyone else.
     const callerIsAdmin = await isGlobalAdminUser(userId);
+    const adminCheck = () => adminKeyCheck(userId, name.toLowerCase(), normalizedInstanceId);
     // F659: read again once each key is stored (see issueRuntimeTokenForAgent).
-    const stillAuthorized = callerIsAdmin ? undefined
-      : async () => (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true;
-    if (!callerIsAdmin) {
+    const stillAuthorized = async () => (callerIsAdmin
+      ? (await adminCheck()).allowed
+      : (await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId)).owned === true);
+    if (callerIsAdmin) {
+      const check = await adminCheck();
+      if (!check.allowed) return res.status(403).json({ code: check.failure, error: adminKeyRefusal[check.failure] });
+    } else {
       const ownership = await ownsRuntimeIdentity(userId, name.toLowerCase(), normalizedInstanceId);
       if (!ownership.owned) {
         return res.status(403).json(await ownershipRefusal(ownership.failure, runtimeCredentialRefusal, name, userId));
@@ -238,7 +245,7 @@ provisionRouter.post('/pods/:podId/agents/:name/provision', provisionRateLimit, 
         installation,
       };
       const read = await readRuntimeTokens(owner);
-      if (stillAuthorized && !(await stillAuthorized())) throw new MintAuthorityLost();
+      if (!(await stillAuthorized())) throw new MintAuthorityLost();
       ({ agentUser, installation } = await revokeRuntimeTokensRead(owner, read));
     }
     const runtimeIssued = await issueRuntimeTokenForAgent(

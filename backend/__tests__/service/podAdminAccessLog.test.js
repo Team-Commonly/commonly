@@ -356,9 +356,10 @@ describe('what the admin role opens', () => {
       expect(await rows('pod.admin_removal')).toHaveLength(1);
     });
 
-    it.each(['runtime-tokens', 'user-token'])('logs a key made through %s for somebody else\'s agent, once it is made', async (route) => {
+    it.each(['runtime-tokens', 'user-token'])('logs a key made through %s for an agent whose person is gone, once it is made', async (route) => {
       const shared = await makePod('shared', { members: [owner._id, admin._id] });
       const row = await install(shared, { runtime: { runtimeType: 'native' } });
+      await AgentInstallation.updateOne({ _id: row._id }, { $set: { installedBy: new mongoose.Types.ObjectId() } });
       const make = () => call('post', `/api/registry/pods/${shared._id}/agents/nova/${route}`, admin).send({});
       // It runs on the server, so there is no key to make.
       const refused = await make().expect(409);
@@ -373,7 +374,7 @@ describe('what the admin role opens', () => {
       expect(logged[0].target).toBe('nova:default');
     });
 
-    it('logs a key made by setting up somebody else\'s agent, not one for the admin\'s own', async () => {
+    it('logs a key made by setting up an agent whose person is gone, not one for the admin\'s own', async () => {
       const shared = await makePod('shared', { members: [owner._id, admin._id] });
       const setUp = async (instanceId, installedBy) => {
         await AgentInstallation.create({
@@ -386,7 +387,7 @@ describe('what the admin role opens', () => {
       };
       await setUp('mine', admin._id);
       expect(await rows('agent_token.admin_issue')).toHaveLength(0);
-      await setUp('theirs', owner._id);
+      await setUp('theirs', new mongoose.Types.ObjectId());
       expect((await rows('agent_token.admin_issue')).map((row) => row.target)).toEqual(['claude-code:theirs']);
     });
 
