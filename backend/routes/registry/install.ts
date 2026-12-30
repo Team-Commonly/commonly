@@ -1201,7 +1201,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
     // The key rule again, as in settings: somebody else can have taken the
     // agent up since the first check. Only while the row is still as this
     // install left it, so one that person has made theirs since stands.
-    const takeBackUnlessTheirs = async (written: any) => {
+    const takeBackUnlessTheirs = async (written: any, asLeft: Record<string, unknown> = written.toObject()) => {
       const stillTheirs = await adminKeyCheck(userId, safeAgentName, normalizedInstanceId)
         .catch((error: unknown) => ({ allowed: false as const, error }));
       if (stillTheirs.allowed) return null;
@@ -1211,7 +1211,7 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         // A row read back after a lost answer can be a new owner's by then, and
         // a handover always moves this.
         ownershipFence: rowBefore?.ownershipFence ?? { $in: [null] },
-      }, written.toObject());
+      }, asLeft);
       // It leaves an agent whose row is installed, now or again. In a DM the
       // agent was a member already, and couldn't be added again.
       if ((!rowBefore || rowBefore.status === 'uninstalled')
@@ -1242,7 +1242,20 @@ const installAgent = async (req: any, res: any, addition?: { alreadyInPod: Recor
         if (keyNotTheirs) await logAdminTokenIssue(userId, safeAgentName, normalizedInstanceId);
         try {
           const landed = await AgentInstallation.findOne({ podId: pod._id, resumeOp: installOp });
-          if (landed) await takeBackUnlessTheirs(landed);
+          // Settings saved since then are on this row too, so the undo compares
+          // with what the install wrote, and those stand.
+          if (landed) {
+            const { schedule: _schedule, ...configWritten } = installConfig as Record<string, unknown>;
+            await takeBackUnlessTheirs(landed, {
+              ...landed.toObject(),
+              status: 'active',
+              version: version || agent.latestVersion,
+              displayName: rowBefore?.displayName,
+              scopes: grantedScopes,
+              githubIssueWrite: githubIssueWrite === undefined ? rowBefore?.githubIssueWrite : githubIssueWrite === true,
+              config: configWritten,
+            });
+          }
         } catch (undoError) {
           console.error('[install] checking an install whose answer was lost failed:', (undoError as Error)?.message);
         }

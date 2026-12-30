@@ -454,6 +454,28 @@ describe('when an admin is given an agent\'s key', () => {
         expect((await Pod.findById(home._id).lean()).members).toHaveLength(2);
       });
 
+      it('is taken back when its answer was lost, and settings saved since stand', async () => {
+        const agent = await bot();
+        const home = await pod([admin, agent]);
+        await row(home, admin, { status: 'paused', scopes: ['context:read'], config: { runtime: { runtimeType: 'webhook' } } });
+        onceStored(async () => {
+          await AgentInstallation.collection.updateOne({ podId: home._id }, {
+            $set: {
+              displayName: 'Renamed since', scopes: ['context:read', 'tasks:write'], 'config.addedSince': { on: true },
+              'config.environment.model': 'chosen-since', 'config.runtime.adapter': 'codex',
+            },
+          });
+          await User.updateOne({ _id: agent._id }, { $set: { 'botMetadata.ownerUserId': String(owner._id) } });
+          throw new Error('connection closed');
+        });
+        expect((await install(home)).status).toBe(500);
+        const kept = await AgentInstallation.findOne({ podId: home._id }).lean();
+        expect(kept).toMatchObject({ status: 'paused', displayName: 'Renamed since', scopes: ['context:read', 'tasks:write'] });
+        expect(kept.config).toEqual({
+          runtime: { runtimeType: 'webhook', adapter: 'codex' }, environment: { model: 'chosen-since' }, addedSince: { on: true },
+        });
+      });
+
       it('stands when its answer was lost and a handover had made the row the new owner\'s', async () => {
         const agent = await bot();
         const home = await pod([admin, agent]);
