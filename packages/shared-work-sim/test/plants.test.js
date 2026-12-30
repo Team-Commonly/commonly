@@ -43,9 +43,11 @@ test('a change to a planted file has to start the check', () => {
 });
 
 test('only a plant that is marked absent is left out', () => {
-  const later = { absent: true, edits: edit('if (pair > MOST)', 'later') };
+  const later = { absent: true, edits: edit('if (pair > MOST)', 'later', 'services/later.ts') };
   assert.deepEqual(wrong({ one, later }), []);
-  assert.equal(wrong({ one, later: { ...later, absent: false } }).length, 1);
+  assert.ok(wrong({ one, later: { ...later, absent: false } }).includes('later: no such file: services/later.ts'));
+  // Its file has come, so it can't be left out any more.
+  assert.deepEqual(wrong({ one, later: { ...later, edits: edit('if (pair > MOST)', 'later') } }), ['later: not planted, but its code is here: services/limit.ts']);
   // Until F849 is in, its code isn't here. Nothing else may be left out.
   assert.ok(absent.length === 0 || absent.join() === 'podLimit,heldForever', absent.join());
 });

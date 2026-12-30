@@ -16,7 +16,9 @@
  * servers whose clocks differ, anything held in one process's memory (both
  * "servers" are this process, so they share it), and the other Postgres paths, the
  * socket and the hosted-runtime ones. A server restart drops the work in flight only,
- * and ends its time limits at once.
+ * and ends its time limits at once. Postgres has only the counts of F849's limit. So when
+ * a restart cuts off a person's post before it cleared them, F849's minute job can't
+ * find that message and clear them later.
  */
 const { AsyncLocalStorage } = require('async_hooks');
 const fs = require('fs');

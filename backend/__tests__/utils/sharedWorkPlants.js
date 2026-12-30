@@ -313,7 +313,9 @@ const PLANTS = {
       && (task.status === 'done' || (task.status === 'blocked' && !${on('tellMakerDone')})
         || (task.status === 'pending' && previousTask.status === 'claimed' && !${on('tellMakerDone')}))) {
       const maker = await claimHolderKey(task.createdByUserId);
-      if (maker && maker !== actorKey) {
+      // Not \`actorKey\`: F849 writes that one with a single colon.
+      const doer = actor?.isAgent && [actor.agentName, actor.instanceId || 'default'].join('::').toLowerCase();
+      if (maker && maker.toLowerCase() !== doer) {
         const [agentName, instanceId] = maker.split('::');
         const content = \`[\${taskId} (\${title}), which you made, is now \${String(task.status)}.]\`;
         if (await overLimit(agentName, instanceId)) {
@@ -426,6 +428,17 @@ function plant(text, source, plants = PLANTS) {
 function checkEdits(plants = PLANTS, sourceOf = read, workflow = read('../.github/workflows/shared-work-sim.yml')) {
   const wrong = [];
   const planted = Object.entries(plants).filter(([, one]) => !one.absent);
+  for (const [name, one] of Object.entries(plants).filter(([, { absent }]) => absent)) {
+    for (const [file] of one.edits) {
+      let there = true;
+      try {
+        sourceOf(file);
+      } catch (error) {
+        there = false;
+      }
+      if (there) wrong.push(`${name}: not planted, but its code is here: ${file}`);
+    }
+  }
   const edits = planted.flatMap(([, one]) => one.edits);
   for (const [name, one] of planted) {
     for (const [file, find, into, nth] of one.edits) {
